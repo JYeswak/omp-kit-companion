@@ -1,7 +1,7 @@
 /**
- * A role whose model provider is unavailable is respawned once on the next
- * model of its ordered list; a role that ran and returned a verdict, or hit a
- * usage limit, never falls back.
+ * A role whose model provider is unavailable or refuses is respawned once on
+ * the next model of its ordered list; a role that ran and returned a verdict,
+ * or hit a timeout, never falls back.
  *
  * The module under test is loaded through PIPELINE_MODULE so the planted box
  * can point this same test at the parent commit's src/bead-pipeline.ts.
@@ -121,15 +121,6 @@ test("a fallback equal to the builder's model is skipped and the role ends BLOCK
 	expect(out.data["state"]).toBe("BLOCKED:ROLE_FAILED");
 	expect(modelsRunBy(h, "kit-fb4", "reviewer")).toEqual(["test-prov/r1"]);
 	expect(events(h, "kit-fb4").some((line) => line.includes("skipped") && line.includes("builder's model"))).toBe(true);
-}, fixtureDeadlineS(120) * 1000);
-
-test("a usage-limit refusal parks the bead and never falls back to the next model", async () => {
-	const h = await makeHarness();
-	installModelShim(h);
-	h.mkBead("kit-fb5");
-	const out = await runPipeline(h, "kit-fb5", { "--builder-model": "test-prov/b", "--reviewer-model": "test-prov/r1,test-prov/r2" }, { FAKE_LIMITED: "test-prov/r1" });
-	expect(out.data["state"]).toBe("PARKED:provider-refusal");
-	expect(modelsRunBy(h, "kit-fb5", "reviewer")).toEqual(["test-prov/r1"]);
 }, fixtureDeadlineS(120) * 1000);
 
 test("a provider-unavailable role with no further model ends BLOCKED:ROLE_FAILED as before", async () => {

@@ -104,6 +104,10 @@ export interface RoleRecord {
 	maxTokens: number | null;
 	/** Which TTSR mode the role ran under (PIPELINE_ROLE_TTSR); null before first spawn. */
 	ttsrMode: RoleTtsrMode | null;
+	/** Exact argv of the role's last spawn; absent before the first spawn. */
+	argv?: string[];
+	/** Tail of the child's stderr from the role's last spawn; absent before the first spawn. */
+	stderrTail?: string;
 }
 
 /** One acceptance box disposition (FrankenGit agent-protocol idea 1): exactly one per box, none missing. */
@@ -829,7 +833,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		paths: declared,
 		seat,
 		lead,
-		boardChannel: opts.boardChannel ?? env["PIPELINE_BOARD_CHANNEL"] ?? null,
+		boardChannel: opts.boardChannel?.trim() || env["PIPELINE_BOARD_CHANNEL"]?.trim() || null,
 		attempt: opts.attempt ?? 1,
 		labels,
 		priorBuilders: [],
@@ -1187,7 +1191,7 @@ function event(ledger: PipelineLedger, line: string): void {
 
 /** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
 async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number, handoffUnconfirmed = false): Promise<void> {
-	if (ledger.boardChannel === null) {
+	if (ledger.boardChannel === null || ledger.boardChannel.trim() === "") {
 		event(ledger, `blocker Board post skipped: no board channel (pass --board-channel or PIPELINE_BOARD_CHANNEL); ${code} ${detail}`);
 		return;
 	}
@@ -1899,7 +1903,7 @@ function advanceRoleModel(ledger: PipelineLedger, role: PacketRole, reason: "pro
 		ledger.models[role] = next;
 		ledger.roles[role].model = next;
 		event(ledger, reason === "provider"
-			? `${role} (${ledger.labels[role]}) hit a provider-unavailable error on ${failed}; respawned once on ${next} with the same packet and checkout`
+			? `${role} (${ledger.labels[role]}) hit a provider refusal or unavailable error on ${failed}; respawned once on ${next} with the same packet and checkout`
 			: `reviewer changed from ${failed} to ${next} to keep a distinct lab from the actual builder ${ledger.models.builder}`);
 		return next;
 	}
@@ -1954,6 +1958,12 @@ function roleFailedReason(child: ChildRun): string {
 	if (terminal !== "") return terminal.slice(0, 300);
 	const tail = child.stderr.split("\n").filter((line) => !/^\s*fleet-guard:/.test(line)).join(" ").replace(/\s+/g, " ").trim().slice(-240).trim();
 	return tail !== "" ? tail : "no error output (stderr held only fleet-guard lines)";
+}
+
+/** The retry command a failed role's detail names: the role model flag, the failed model, and the channel when absent. */
+function roleRetryHint(role: PacketRole, model: string, boardChannel: string | null): string {
+	const channel = boardChannel === null || boardChannel.trim() === "" ? "; pass --board-channel CHANNEL or PIPELINE_BOARD_CHANNEL so the pod hears of the park" : "";
+	return `retry with --${role}-model PROVIDER/ID (failed model: ${model}) or set PIPELINE_${role.toUpperCase()}_MODEL${channel}`;
 }
 
 /**
@@ -2016,7 +2026,7 @@ async function spawnRole(
 				event(ledger, `second reviewer fallback ${next} skipped: ${skip.code === "REVIEW_MODEL_EQUALS_BUILD_MODEL" ? "--require-distinct-review-model is set and it is the builder's model" : skip.message}`);
 				continue;
 			}
-			event(ledger, `second reviewer (${label}) hit a provider-unavailable error on ${spawnModel}; respawned once on ${next} with the same packet`);
+			event(ledger, `second reviewer (${label}) hit a provider refusal or unavailable error on ${spawnModel}; respawned once on ${next} with the same packet`);
 			spawnModel = next;
 			return next;
 		}
@@ -2057,29 +2067,31 @@ async function spawnRole(
 			promptBytes = new TextEncoder().encode(prompt).length;
 			writeFileSync(promptFile, prompt, "utf8");
 			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
+			ledger.roles[role].argv = [...argv];
 			// A result file left by an earlier attempt must never pass for this one.
 			if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
 			ledger.activeRoles.push(role);
 			try {
-				return await shSpawn(argv, {
+				const result = await shSpawn(argv, {
 					cwd: spawnCwd,
 					env: { ...env, AGENT_NAME: label },
 					timeoutS,
 				}, `role ${role} (${label}) in ${spawnCwd}`);
+				ledger.roles[role].stderrTail = result.stderr.slice(-4000);
+				return result;
 			} finally {
 				ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
 			}
 		};
 		let runResult = await runOnce();
-		// A role that exited on a provider-unavailable error without a result
-		// is respawned on the next listed model with the same packet and
-		// checkout. A role that ran and wrote a verdict (REWORK/FAIL included),
-		// a usage-limit refusal, a timeout and a clean exit never fall back.
+		// A role that exited on a provider refusal or a provider-unavailable
+		// error without a result is respawned on the next listed model with the
+		// same packet and checkout. A role that ran and wrote a verdict
+		// (REWORK/FAIL included), a timeout and a clean exit never fall back.
 		while (
 			runResult.rc !== 0 && !runResult.timedOut
 			&& !validRoleResult(input.output.resultFile, ledger.bead, role, label)
-			&& !providerRefused(childErrorText(runResult))
-			&& providerUnavailable(childErrorText(runResult))
+			&& (providerUnavailable(childErrorText(runResult)) || providerRefused(childErrorText(runResult)))
 			&& advanceSpawn() !== null
 		) {
 			runResult = await runOnce();
@@ -2090,13 +2102,14 @@ async function spawnRole(
 		// strings only matter when it wrote none, and then only in the child's
 		// error lines, never in the free text of its work.
 		if (!validRoleResult(input.output.resultFile, ledger.bead, role, label) && providerRefused(childErrorText(runResult))) {
-			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; parking with custody released and partials kept`);
+			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; ${roleRetryHint(role, model, ledger.boardChannel)}; parking with custody released and partials kept`);
 		}
 		// The result file is the role's contract; the process exit is bookkeeping. A role that wrote this attempt's
 		// valid verdict but had not exited by the deadline keeps it (the child was stopped; its rc is the kill's).
 		const lateAccepted = runResult.timedOut && validRoleResult(input.output.resultFile, ledger.bead, role, label);
 		if (runResult.rc === 3 && /cost-gate|max-cost/i.test(combined)) {
-			throw new PipelineRefusal("BLOCKED:role-max-cost", `role ${role} (${label}) hit the --max-cost cap; raise PIPELINE_ROLE_MAX_COST or shrink the bead`);
+			const channel = ledger.boardChannel === null ? "; pass --board-channel CHANNEL or PIPELINE_BOARD_CHANNEL so the pod hears of the park" : "";
+			throw new PipelineRefusal("BLOCKED:role-max-cost", `role ${role} (${label} on ${model}) hit the --max-cost cap; raise PIPELINE_ROLE_MAX_COST or shrink the bead${channel}`);
 		}
 		if (lateAccepted) {
 			event(ledger, `role ${role} (${label}) wrote its result but did not exit within ${timeoutS}s; result accepted, process stopped`);
@@ -2120,10 +2133,10 @@ async function spawnRole(
 					committedNote = timedOutCommitNote(ledger.parent, sha, onParent);
 					if (committedNote !== "") event(ledger, `builder timed out after committing ${sha} on ${ledger.parent}; candidate not adopted`);
 				}
-				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label}) did not exit within ${timeoutS}s${committedNote}`);
+				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label} on ${model}) did not exit within ${timeoutS}s; ${roleRetryHint(role, model, ledger.boardChannel)}${committedNote}`);
 			}
 			if (runResult.rc !== 0) {
-				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}`);
+				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label} on ${model}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 			}
 		}
 		let raw: string;
@@ -2132,10 +2145,10 @@ async function spawnRole(
 			raw = readFileSync(input.output.resultFile, "utf8");
 			file = JSON.parse(raw) as RoleFile;
 		} catch {
-			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) exited 0 but wrote no readable result file at ${input.output.resultFile}`);
+			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) exited 0 but wrote no readable result file at ${input.output.resultFile}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 		}
 		if (file === null || typeof file !== "object" || Array.isArray(file)) {
-			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) wrote a result file that is not a JSON object at ${input.output.resultFile}`);
+			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) wrote a result file that is not a JSON object at ${input.output.resultFile}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 		}
 		fillRoleIdentity(ledger, role, file, spawnModel !== undefined || opts?.label !== undefined ? { agent: label, model } : undefined);
 		// Ledger tokens come from the measured JSON event stream; the result
@@ -2154,11 +2167,11 @@ async function spawnRole(
 		const used = stream.uncachedTokens ?? ledger.roles[role].tokens;
 		if (budget !== null && used !== null && used > budget) {
 			const measure = stream.uncachedTokens === null ? "aggregate" : "uncached";
-			const error = new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label}) used ${used} ${measure} tokens over its ${budget} budget; parking with custody released`);
+			const error = new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label} on ${model}) used ${used} ${measure} tokens over its ${budget} budget; raise it with --${role}-max-tokens N or PIPELINE_${role.toUpperCase()}_MAX_TOKENS; parking with custody released`);
 			if (role !== "builder") throw error;
 			return { file, promptBytes, budgetError: error };
 		}
-		if (verdict === null) throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label}) reported no string verdict`);
+		if (verdict === null) throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) reported no string verdict; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 		return { file, promptBytes };
 	} finally {
 		owned.cleanup();
@@ -6750,7 +6763,7 @@ function baseOpts(request: ParsedCommand, sub: string): { env: Env; resultDir: s
 	if (!Number.isFinite(timeoutS) || timeoutS <= 0) {
 		throw new PipelineRefusal("INVALID_FLAG", "--timeout-s needs a positive number of seconds");
 	}
-	const boardChannel = flag(request, "--board-channel") ?? env["PIPELINE_BOARD_CHANNEL"] ?? null;
+	const boardChannel = flag(request, "--board-channel") ?? (env["PIPELINE_BOARD_CHANNEL"]?.trim() || null);
 	return { env, resultDir, timeoutS, boardChannel };
 }
 
