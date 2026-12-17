@@ -95,7 +95,7 @@ import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
-import { defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
+import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import type { ScratchReleaseOptions } from "./scratch.ts";
 import { appendLog } from "./scratch.ts";
@@ -5125,6 +5125,42 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		return { code: 0, data: { overall: "CHANGED", action: sub === "use" ? "USER_REGISTERED" : "USER_REMOVED", dir: used.dir,
 			user: used.user, users: used.users, pruned: used.pruned }, verification: "UNVERIFIED" };
 	}
+	if (sub === "budget") {
+		// WRITERBUDGET1 (ompkit-9kunz): the write-side answer the creation cap never gave. Actual bytes, not
+		// reserved nominal bytes; an unmeasurable tree is refused, never admitted blind.
+		const dirFlag = request.flags.get("--dir");
+		const bytesFlag = request.flags.get("--bytes");
+		const dir = typeof dirFlag === "string" ? dirFlag : undefined;
+		if (dir !== undefined && !isAbsolute(dir))
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--dir needs an absolute scratch directory",
+				"Pass the reservation's absolute dir as recorded in the budget ledger; nothing was measured.");
+		let requested: number | undefined;
+		if (bytesFlag !== undefined) {
+			if (typeof bytesFlag !== "string" || !/^\d{1,18}$/.test(bytesFlag))
+				return refusal("SCRATCH_BUDGET_BYTES_INVALID", "--bytes needs a non-negative integer byte count",
+					"Pass the exact additional bytes the writer intends; nothing was measured.");
+			requested = Number(bytesFlag);
+		}
+		if (requested !== undefined && dir === undefined)
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--bytes needs the --dir it writes into",
+				"Pass --dir ABSOLUTE_DIR with --bytes N; nothing was measured.");
+		const rows = auditScratchBudgets(defaultBudgetLedgerPath(process.env), dir === undefined ? null : { dir });
+		if (requested === undefined)
+			return { code: 0, data: { overall: rows.some(candidate => candidate.over || candidate.reason !== null) ? "FINDINGS" : "OK",
+				dir: dir ?? null, rows }, verification: "PERFORMED" };
+		if (dir === undefined)
+			return refusal("SCRATCH_BUDGET_DIR_REQUIRED", "--bytes needs the --dir it writes into",
+				"Pass --dir ABSOLUTE_DIR with --bytes N; nothing was measured.");
+		const admission = admitScratchWrite(dir, requested);
+		const data = { overall: admission.admitted ? "OK" : "FINDINGS", dir: admission.dir, writer: admission.writer,
+			bead: admission.bead, budgetBytes: admission.budgetBytes, consumedBytes: admission.consumedBytes,
+			requestedBytes: admission.requestedBytes, admitted: admission.admitted, pool: admission.pool, detail: admission.detail };
+		if (admission.admitted) return { code: 0, data, verification: "PERFORMED" };
+		return { code: 2, data,
+			errors: [{ code: admission.code ?? "SCRATCH_WRITE_REFUSED", message: admission.detail,
+				remediation: "Release or shrink this reservation, or write outside it; the write was refused, nothing was written." }],
+			verification: "PERFORMED" };
+	}
 	if (sub === "release") {
 		if (!request.argument) return refusal("SCRATCH_RELEASE_PATH_REQUIRED", "scratch release needs a directory path",
 			"Run omp-kit scratch release ABSOLUTE_DIR from the owning session or one of its child processes.");
@@ -5373,7 +5409,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 	return refusal("UNKNOWN_SCRATCH_COMMAND", `Unknown scratch subcommand: ${sub}`, "Run omp-kit help scratch for exact grammar.");
 }
-for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
+for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
 
 async function checkoutsCommand(request: ParsedCommand): Promise<CliResult> {
 	const sub = request.command.name;

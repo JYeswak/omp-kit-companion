@@ -1861,16 +1861,16 @@ test("scratch apply reports reclaimed bytes as a free-space measurement, not a g
   const root = agentTmp("scratch-measured");
   roots.push(root);
   process.env.OMP_KIT_SCRATCH_ROOTS = root;
-  const dir = join(root, "dead.9901");
+  const pid = deadPid();
+  const dir = join(root, `dead.${pid}`);
   mkdirSync(dir);
   writeFileSync(join(dir, ".owner"), JSON.stringify({
-    pid: 9901, label: "measured", repo: root, created: "2020-01-01T00:00:00Z", agent: "TestSeat", session: "s-9901",
+    pid, label: "measured", repo: fixtureRepo, created: "2020-01-01T00:00:00Z",
   }));
   writeFileSync(join(dir, "payload"), "x".repeat(4096));
-  // SCRATCHBIGREAP1: reclaimed bytes come from the volume, not from the plan's estimate. The stub is a
-  // single constant state, so the assertion is the receipt's own consistency: the delta it reports is
-  // exactly the difference of the two free-byte readings it also reports, and the result exposes the
-  // same number. A call-count-dependent stub would prove nothing about the code.
+  // SCRATCHBIGREAP1: reclaimed bytes come from the volume, not from the plan's estimate. The stub holds one
+  // free state, so the volume delta is exactly 0 while the run really moves rows: a receipt that fabricated
+  // the delta from the reclaimed rows would not report 0 here.
   const base = depsFor({ now, statfs: () => ({ bavail: 262_144, blocks: 1_048_576 }) });
   const result = applyScratch(home, {
     ...base,
@@ -1878,12 +1878,49 @@ test("scratch apply reports reclaimed bytes as a free-space measurement, not a g
     home,
     now,
     liveness: { ...depsFor().liveness, seatLive: () => false },
+    lsofSnapshot: new Set(),
   });
   const receipt = result.receipt ?? {};
+  expect(result.applied.find(row => row.dir === dir)?.action).toBe("REAP");
   expect(receipt.free_bytes_before).toBe(262_144 * 4096);
   expect(receipt.free_bytes_after).toBe(262_144 * 4096);
   expect(receipt.measured_reclaimed_bytes).toBe(0);
   expect(result.measuredReclaimedBytes).toBe(receipt.measured_reclaimed_bytes);
+});
+
+test("WRITERBUDGET1 the scheduled receipt reports the volume's reclaimed bytes, not the rows it deleted", () => {
+  const home = useState();
+  const now = Date.now();
+  const root = agentTmp("scratch-reclaimed");
+  roots.push(root);
+  process.env.OMP_KIT_SCRATCH_ROOTS = root;
+  const pid = deadPid();
+  const dir = join(root, `dead.${pid}`);
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".owner"), JSON.stringify({
+    pid, label: "reclaimed", repo: fixtureRepo, created: "2020-01-01T00:00:00Z",
+  }));
+  writeFileSync(join(dir, "payload"), "x".repeat(4096));
+  const blocks = 1_048_576;
+  let reads = 0;
+  const base = depsFor({ now });
+  const result = applyScratch(home, {
+    ...base,
+    home,
+    now,
+    // The first free sample is the before reading; the after reading shows the volume 64 blocks larger. A run
+    // that moved rows but reclaimed nothing reports 0, so the delta is never inferred from deleted/gb counts.
+    statfs: () => ({ bavail: reads++ === 0 ? 262_144 : 262_208, blocks }),
+    liveness: { ...base.liveness, seatLive: () => false },
+    lsofSnapshot: new Set(),
+  });
+  const receipt = result.receipt ?? {};
+  expect(receipt.free_bytes_before).toBe(262_144 * 4096);
+  expect(receipt.free_bytes_after).toBe(262_208 * 4096);
+  expect(receipt.measured_reclaimed_bytes).toBe(64 * 4096);
+  // The rows did move: this is a real reclamation, not a fabricated delta over an empty plan.
+  expect(result.applied.find(row => row.dir === dir)?.action).toBe("REAP");
+  expect((receipt.reaped_gb ?? 0) + (receipt.quarantined_gb ?? 0) + (receipt.deleted_gb ?? 0)).toBeGreaterThan(0);
 });
 
 test("scratch apply writes one metrics receipt and rotates logs at one MiB", () => {

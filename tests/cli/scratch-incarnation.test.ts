@@ -136,7 +136,7 @@ test("planted: an unknown probe never deletes a quarantined dir; control: a dead
 	expect(existsSync(entry)).toBe(false);
 });
 
-test("SCRATCHLIVE1: an unproven seat does not keep expired quarantine forever; control: a live seat keeps it", () => {
+test("WRITERBUDGET1: an unproven seat is not death proof; only a seat proven dead drains expired quarantine", () => {
 	const home = tempDir("scratchlive-home");
 	process.env.XDG_STATE_HOME = join(home, "state");
 	process.env.XDG_CONFIG_HOME = join(home, "config");
@@ -154,7 +154,15 @@ test("SCRATCHLIVE1: an unproven seat does not keep expired quarantine forever; c
 		liveness: { ...planted("dead"), seatLive: () => seat }, run: clearRun, home, now, lsofSnapshot: new Set(),
 	});
 	const expired = plant("seated.424242");
-	expect(applyQuarantineExpiry(home, deps(null)).find((row) => row.dir === expired)).toMatchObject({ action: "DELETE", reason: "quarantine-expired-owner-dead" });
+	// The scheduled job's own stop marker is not proof that the seat is gone: no open FDs and an unknown seat
+	// still leave the entry untouched.
+	mkdirSync(join(home, ".local", "state", "omp-kit", "jobs"), { recursive: true });
+	writeFileSync(join(home, ".local", "state", "omp-kit", "jobs", "scratch-reaper.json"),
+		JSON.stringify({ status: "FAILED", exit: 1, interruptedAction: "BROWSER_INSPECT" }));
+	expect(applyQuarantineExpiry(home, deps(null)).find((row) => row.dir === expired)).toMatchObject({ action: "SKIP", reason: "owner-seat-liveness-unproven" });
+	expect(existsSync(expired)).toBe(true);
+	// Control: a seat proven dead falls through to the dead incarnation and drains the entry.
+	expect(applyQuarantineExpiry(home, deps(false)).find((row) => row.dir === expired)).toMatchObject({ action: "DELETE", reason: "quarantine-expired-owner-dead" });
 	expect(existsSync(expired)).toBe(false);
 	const live = plant("seated-live.424242");
 	expect(applyQuarantineExpiry(home, deps(true)).find((row) => row.dir === live)).toMatchObject({ action: "LIVE", reason: "owner-seat-alive" });
@@ -250,8 +258,12 @@ test.each(["live", "unknown"] as const)("SCRATCHLSOF1 rechecks an owner seat tha
 		expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");
 		expect(existsSync(entry)).toBe(false);
 	} else {
-		// SCRATCHLIVE1: an unknown seat is not use; the completed recursive proof and dead owner authorize expiry.
-		expect(row).toMatchObject({ action: "DELETE", reason: "quarantine-expired-owner-dead" });
+		// WRITERBUDGET1: an unknown seat is not proof of death; a completed recursive proof and a dead owner do
+		// not authorize expiry while the seat cannot be proven dead.
+		expect(row).toMatchObject({ action: "SKIP", reason: "owner-seat-liveness-unproven" });
+		expect(readFileSync(join(entry, "payload"), "utf8")).toBe("preserve");
+		seat = false;
+		expect(applyQuarantineExpiry(home, { ...deps, run: defaultRunner }).find(value => value.dir === entry)?.action).toBe("DELETE");
 		expect(existsSync(entry)).toBe(false);
 	}
 }, 60_000);
