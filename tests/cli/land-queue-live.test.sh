@@ -10,6 +10,8 @@ KITREPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 REPO_TMP="$KITREPO/var/agent-tmp"
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$KITREPO/scripts/kitlib-tmp.sh"
+# shellcheck source=scripts/kitlib-proc.sh
+. "$KITREPO/scripts/kitlib-proc.sh"
 # shellcheck disable=SC2034
 printenv TMPDIR >/dev/null || KITLIB_TMP_ROOT=$REPO_TMP
 kitlib_tmp TMP land-queue-live || exit 1
@@ -74,8 +76,29 @@ esac
 GH
 chmod +x "$TMP/bin/gh"
 
+# QUEUELIVEBOARD1: land reads the seat's reservations from the Board, and a Linux suite worker has no Board server,
+# so the release's main-role run refused BOARD_UNREACHABLE (2026-12-17, tree aedd8fbe). Serve the same out-of-process
+# fake Board the TypeScript land fixtures use (tests/cli/private-index-land.helpers.ts), with no holds seeded.
+BOARD_HOME="$TMP/board-home"
+mkdir -p "$BOARD_HOME/xdg/board/local" "$BOARD_HOME/seeds" "$BOARD_HOME/state"
+printf '{"token":"t"}\n' >"$BOARD_HOME/xdg/board/local/t.json"
+# fixtureDeadlineS scales by load and can be fractional; shell arithmetic needs an integer (dash aborts on "31.4").
+FIXTURE_DEADLINE=$("$BUN" --no-env-file --config=/dev/null -e 'const { fixtureDeadlineS } = await import(process.argv[1]); console.log(Math.ceil(fixtureDeadlineS(20)));' "$KITREPO/tests/cli/fixture-process.ts")
+"$BUN" "$KITREPO/tests/cli/lib/fake-board-server.ts" "$BOARD_HOME/port" "$BOARD_HOME/seeds" "$((FIXTURE_DEADLINE * 30))" >"$BOARD_HOME/server.log" 2>&1 &
+BOARD_PID=$!
+# The server's own parent watch missed this shell's exit in a measured run (still serving 111 s later), so stop it here.
+kitlib_tmp_atexit "kitlib_signal TERM $BOARD_PID 2>/dev/null || :"
+waited=0
+while [ ! -s "$BOARD_HOME/port" ] && [ "$waited" -lt "$((FIXTURE_DEADLINE * 10))" ]; do
+	sleep 0.1
+	waited=$((waited + 1))
+done
+[ -s "$BOARD_HOME/port" ] || { printf 'FAIL LANDQUEUE1 live: the fake Board published no URL within %s s\n' "$FIXTURE_DEADLINE" >&2; exit 1; }
+BOARD_URL=$(cat "$BOARD_HOME/port")
+
 land() {
-	( cd "$TMP/work" && AGENT_NAME=LandQueueLive TMUX_PANE=%60 OMP_KIT_GH="$TMP/bin/gh" "$BUN" "$KITREPO/src/cli.ts" land \
+	( cd "$TMP/work" && AGENT_NAME=LandQueueLive TMUX_PANE=%60 OMP_KIT_GH="$TMP/bin/gh" BOARD_URL="$BOARD_URL" \
+		XDG_CONFIG_HOME="$BOARD_HOME/xdg" FLEET_BOARD_RES_STATE="$BOARD_HOME/state/land-$3" "$BUN" "$KITREPO/src/cli.ts" land \
 		--exact-parent "$1" --queue --approved-diff "$2" --apply --yes --json ) >"$TMP/land-$3.json" 2>"$TMP/land-$3.err"
 }
 
