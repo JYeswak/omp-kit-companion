@@ -413,3 +413,12 @@ scp	network	cli	secure copy	ssh	none	macOS built-in
 netstat	network	cli	network sockets	network-security-isp	none	macOS built-in
 route	network	cli	routing table	network-security-isp	none	macOS built-in
 greadelf	reverse,build	cli	ELF inspection on macOS	reverse-engineer-anything	--version	brew install binutils
+7zz	build,data	cli	7-Zip extractor	archive-operations	i	brew install sevenzip
+unzip	build,data	cli	ZIP extraction	archive-operations	none	macOS built-in
+zip	build,data	cli	ZIP creation	archive-operations	none	macOS built-in
+gzip	build,data	cli	gzip compression	archive-operations	none	macOS built-in
+bzip2	build,data	cli	bzip2 compression	archive-operations	none	macOS built-in
+ansible-playbook	deploy,cloud	cli	Ansible playbook runner	deployment-strategy	--version	brew install ansible
+ansible-galaxy	deploy,cloud	cli	Ansible role installer	deployment-strategy	--version	brew install ansible
+ansible-lint	deploy,review	cli	Ansible lint	deployment-strategy	--version	brew install ansible-lint
+ansible-vault	deploy,secrets	cli	Ansible vault	secrets-management	--version	brew install ansible
