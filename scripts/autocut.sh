@@ -57,6 +57,37 @@ run_bounded() (
 	exec python3 -B pysafe.py run "$@"
 )
 
+# LANDORWAIT1: a bot-created next-version advance PR used to wait for a human forever.
+# Land a clean one; wait only when it conflicts, is off-main, or the repository is absent.
+advance_land_pr() { # URL VERSION SOURCE -- 0 landed, 3 wait (reason on stderr)
+	url=$1 version=$2 source=$3
+	git -C "$ROOT" fetch -q origin '+refs/heads/main:refs/remotes/origin/main' || { printf 'advance PR %s: fetch main failed\n' "$url" >&2; return 3; }
+	pr_number=$(printf '%s' "$url" | sed 's#.*/##')
+	case "$pr_number" in ''|*[!0-9]*) printf 'advance PR %s: no pull request number\n' "$url" >&2; return 3 ;; esac
+	git -C "$ROOT" fetch -q origin "refs/pull/$pr_number/head:refs/remotes/origin/advance-pr" 2>/dev/null || { printf 'advance PR %s: cannot fetch the pull request head\n' "$url" >&2; return 3; }
+	candidate=$(git -C "$ROOT" rev-parse -q --verify 'refs/remotes/origin/advance-pr^{commit}') || { printf 'advance PR %s: no candidate commit\n' "$url" >&2; return 3; }
+	main_tip=$(git -C "$ROOT" rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || return 3
+	if [ "$(git -C "$ROOT" rev-parse "$candidate^" 2>/dev/null)" != "$main_tip" ]; then
+		printf 'advance PR %s: candidate parent is not the current main; waiting for review\n' "$url" >&2
+		return 3
+	fi
+	changes=$(git -C "$ROOT" diff --name-only "$candidate^" "$candidate") || return 3
+	for path in $changes; do
+		case "$path" in
+			package.json|packages/*/package.json|changelog.d/*|docs/releases/*|README.md) ;;
+			*) printf 'advance PR %s: unexpected path %s; waiting for review\n' "$url" "$path" >&2; return 3 ;;
+		esac
+	done
+	diffsha=$(git -C "$ROOT" diff "$candidate^" "$candidate" -- | shasum -a 256 | awk '{print $1}')
+	kit=$(command -v omp-kit 2>/dev/null) || kit="$HOME/.local/bin/omp-kit"
+	AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" "$kit" land --exact-parent "$candidate" --queue --approved-diff "$diffsha" --apply --yes >&2 || {
+		printf 'advance PR %s: land refused; waiting for review\n' "$url" >&2
+		return 3
+	}
+	printf 'landed advance PR %s as %s for v%s (%s)\n' "$url" "$candidate" "$version" "$source" >&2
+	return 0
+}
+
 decide() { # ACTION REASON [SOURCE VERSION]: one JSON line to stdout and the log
 	line=$(jq -cn --arg action "$1" --arg reason "$2" --arg source "${3:-}" --arg version "${4:-}" \
 		--arg base "${base_tag:-}" --arg mode "$mode" --argjson dry "$dry_run" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -202,7 +233,11 @@ if [ -z "$source_sha" ]; then
 				fi
 				heal_source=${base_sha:-$main}
 				if [ -n "$heal_pending" ]; then
-					decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_pending; waiting for review, not a failure" "$heal_source" "$heal_base_version"
+					if advance_land_pr "$heal_pending" "$heal_base_version" "$heal_source"; then
+						decide ADVANCE_OK "v$heal_base_version next-version advance PR $heal_pending landed; qualification follows normal post-land checks" "$heal_source" "$heal_base_version"
+					else
+						decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_pending; waiting for review, not a failure" "$heal_source" "$heal_base_version"
+					fi
 					exit 0
 				fi
 				heal_controller="$WORK/release-local.sh"
