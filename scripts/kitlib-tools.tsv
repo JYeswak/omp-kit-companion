@@ -146,6 +146,19 @@ stat	core,system	builtin	file metadata	-	none	-
 touch	core,system	builtin	update timestamps	-	none	-
 tr	core,system	builtin	translate characters	-	none	-
 md5	core,security	builtin	legacy checksum	-	none	-
+bunx	core,testing	cli	run package binaries without install	-	--version	brew install bun
+ast_edit	core,review	builtin	AST-aware edits	ast-parsing-engineering	none	builtin OMP tool
+pgrep	process,system	builtin	find processes by name	process-triage	none	-
+kill	process,system	builtin	signal processes	process-triage	none	-
+mount	process,system	builtin	mounted filesystems	-	none	-
+perl	core,data	cli	text processing	-	--version	brew install perl
+realpath	core,system	builtin	canonical paths	-	none	-
+base64	core,security	builtin	encode and decode base64	-	none	-
+od	core,system	builtin	octal dump	-	none	-
+sysctl	process,system	builtin	kernel parameters	-	none	-
+unlink	core,system	builtin	remove one link	-	none	-
+whoami	core,system	builtin	current user	-	none	-
+fold	core,system	builtin	wrap lines	-	none	-
 tar	core,data	builtin	archive files	-	none	-
 shasum	core,security	builtin	checksum files	-	none	-
 fd	core,search	cli	fast filesystem find	search-tool-routing-doctrine	--version	brew install fd

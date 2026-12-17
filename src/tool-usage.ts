@@ -71,6 +71,8 @@ const NON_TOOLS: Readonly<Record<string, true>> = {
 	b: true, run: true, scratch: true, pipeline: true, "rev-parse": true, show: true, status: true, log: true,
 	"cat-file": true, "for-each-ref": true, "write-tree": true, "ls-files": true, "rev-list": true,
 	"merge-base": true, "symbolic-ref": true, keys: true, length: true, tostring: true,
+	close: true, resolve: true, gate: true, new: true, verify: true, comments: true, config: true,
+	branch: true, reflog: true, worktree: true, "merge-tree": true,
 };
 const PROGRAM_KEYWORDS: Readonly<Record<string, true>> = {
 	import: true, from: true, def: true, class: true, const: true, let: true, var: true,
