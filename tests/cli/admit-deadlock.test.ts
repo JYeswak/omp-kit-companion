@@ -7,7 +7,7 @@
 // decision is never consulted.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -187,6 +187,32 @@ print(json.dumps({
 		expect(doc.calls).toEqual([]);
 	}, DEADLINE_MS);
 
+	test("reclaim-admit: a locally refused preflight runs the export list through rch with no local pack", () => {
+		const bin = join(DECISION.path, "remote-bin");
+		const log = join(DECISION.path, "remote-rch.log");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(bin, "rch"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+		chmodSync(join(bin, "rch"), 0o755);
+		const result = runSync(["python3", "-I", "-B", "-c", `
+import json, os, runpy, sys
+sys.path.insert(0, "scripts")
+mod = runpy.run_path("scripts/commit-preflight.py")
+def refuse(*a, **k):
+    raise mod["DiskAdmissionRefused"]("DISK_ADMISSION_REFUSED", "canonical refused")
+mod["export_tests"].__globals__["admit_expected_bytes"] = refuse
+mod["export_tests"].__globals__["reclaim_export_decision"] = lambda *a, **k: {"admitted": False, "line": "no alternate"}
+rc = mod["export_tests"](["tests/cli/admit-deadlock.test.ts"], dict(os.environ),
+                         mod["Path"]("."), mod["Path"]("."), 1,
+                         admission_labels=["storage"], admission_changed=["scripts/commit-preflight.py"])
+print("remote_rc", rc)
+`,], { cwd: ROOT, deadline_s: fixtureDeadlineS(60),
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, PYTHONPATH: join(ROOT, "scripts") } });
+		expect(result.rc).toBe(0);
+		const lines = readFileSync(log, "utf8");
+		expect(lines).toContain("exec --job --require-remote");
+		expect(lines).toContain("scripts/suite-metrics.py stage");
+		expect(lines).toContain("--overlay-path scripts/commit-preflight.py");
+	}, DEADLINE_MS);
 	test("reclaim-admit: an alternate that refuses the export keeps the refusal and creates nothing", () => {
 		process.env["ALT_MODE"] = "under";
 		try {
