@@ -145,6 +145,11 @@ file	core,system	builtin	file type	-	none	-
 stat	core,system	builtin	file metadata	-	none	-
 touch	core,system	builtin	update timestamps	-	none	-
 tr	core,system	builtin	translate characters	-	none	-
+tee	core,system	builtin	duplicate output to files	-	none	-
+nproc	core,system	builtin	CPU count	-	none	-
+pidwait	core,process	omp	wait for processes	-	none	-
+setsid	core,process	omp	run in a new session	-	none	-
+o2ctl	agents	omp	OMP service and MCP control	omp-native	none	OMP builtin
 md5	core,security	builtin	legacy checksum	-	none	-
 bunx	core,testing	cli	run package binaries without install	-	--version	brew install bun
 ast_edit	core,review	omp	AST-aware edits	ast-parsing-engineering	none	OMP builtin
