@@ -260,6 +260,22 @@ figure{margin:0}
 figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
+.fig-body{max-width:100%;overflow-x:auto}
+.fig-body svg{max-width:100%;height:auto;display:block}
+.fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
+.fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
+.fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
+.fig-body .exhibit-question{fill:var(--text);font-size:.8rem}
+.fig-body rect,.fig-body circle{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.fig-body rect.state-verified{fill:var(--state-verified)}
+.fig-body rect.state-measured{fill:var(--state-measured)}
+.fig-body rect.state-pending{fill:var(--panel)}
+.fig-body rect.state-refused{fill:var(--state-refused)}
+.fig-body .exhibit-bar{fill:var(--accent-soft)}
+.fig-body .edge,.fig-body .row-rule,.fig-body .plate-leader,.fig-body .delta-axis{stroke:var(--line);stroke-width:1.2}
+.fig-body .plate-dot{fill:var(--accent)}
+.fig-body .plate-subject{fill:var(--panel)}
+.fig-body .delta-label{fill:var(--accent)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 </style>
 </head>

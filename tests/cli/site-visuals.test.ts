@@ -23,9 +23,10 @@ describe("v2 diagram items", () => {
 	});
 
 	test("the R40 equivalent count is nodes plus edges, generated from the same data", () => {
-		const nodes = four(4);
-		const edges = [{ from: "n0", to: "n1", label: "x" }, { from: "n1", to: "n2", label: "y" }];
+		const nodes = four(6);
+		const edges = ["0→1", "1→2", "2→3", "3→4", "4→5"].map((s) => ({ from: `n${s[0]}`, to: `n${s[2]}`, label: `step ${s[0]}` }));
 		const r = renderVisual("sequence_rail", { title: "count", nodes, edges });
+		expect(r.ok).toBe(true);
 		expect(r.equivalent.count).toBe(nodes.length + edges.length);
 	});
 
@@ -42,7 +43,8 @@ describe("v2 diagram items", () => {
 	});
 
 	test("no raster and no script reaches the item's svg", () => {
-		const r = renderVisual("arch_map", { title: "clean", nodes: four(4), edges: [{ from: "n0", to: "n1", label: "x" }] });
+		const r = renderVisual("arch_map", { title: "clean", nodes: four(6), edges: [{ from: "n0", to: "n1", label: "x" }, { from: "n1", to: "n2", label: "y" }, { from: "n2", to: "n3", label: "z" }, { from: "n3", to: "n4", label: "w" }, { from: "n4", to: "n5", label: "v" }] });
+		expect(r.ok).toBe(true);
 		expect(r.svg).not.toContain("<image");
 		expect(r.svg).not.toContain("<script");
 	});

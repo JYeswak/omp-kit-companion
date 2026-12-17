@@ -279,6 +279,8 @@ export function extractInPage() {
           table: !!scope.querySelector('table'),
           details: !!scope.querySelector('details'),
           data_link: !!scope.querySelector('a[href$=".csv"],a[href$=".json"],a[download]'),
+          // The generator's accessible equivalent is an inst-fallback list rendered from the same data.
+          list: !!scope.querySelector('ul.inst-fallback, ol.inst-fallback'),
         };
         records.push(rec);
       }
@@ -300,7 +302,7 @@ export function extractInPage() {
       share_with_alt: share(kind('img'), (v) => v.alt_present),
       share_with_rest: share(records, (v) => !!v.rest),
       share_with_motion: share(records, (v) => !!(v.motion && (v.motion.css || v.motion.smil || v.motion.js))),
-      share_with_equivalent: share(records, (v) => v.equivalent.table || v.equivalent.details || v.equivalent.data_link),
+      share_with_equivalent: share(records, (v) => v.equivalent.table || v.equivalent.details || v.equivalent.data_link || v.equivalent.list),
       ink_px: records.reduce((a, v) => a + v.box.w * v.box.h, 0),
     };
   }
