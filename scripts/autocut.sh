@@ -249,7 +249,8 @@ if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
 else
 	set -- /bin/bash "$controller"
 fi
-OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
+# ADVANCEIDENT1 (ompkit-zxrgx): the launchd job has neither AGENT_NAME nor a Tern pane.
+AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
 	OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
 	run_bounded --timeout 3600 -- "$@" \
 	--advance-only --fresh-main --version "$version" >"$WORK/advance.log" 2>&1 &
@@ -261,7 +262,12 @@ finish_advance() {
 	if [ "$advance_rc" = 0 ]; then
 		decide ADVANCE_OK "v$version next-version metadata is on hosted main; qualification follows normal post-land checks" "$source_sha" "$version" >&2
 	else
-		decide ADVANCE_FAILED "v$version next-version advance failed (rc $advance_rc); retry: release-local --advance-only --fresh-main --version $version" "$source_sha" "$version" >&2
+		pending_url=$(grep -m1 'NEXT_VERSION_PR_PENDING' "$WORK/advance.log" 2>/dev/null | awk '{print $2}') || pending_url=
+		if [ "$advance_rc" = 3 ] && [ -n "$pending_url" ]; then
+			decide ADVANCE_PENDING "v$version next-version advance PR pending $pending_url; waiting for review, not a failure" "$source_sha" "$version" >&2
+		else
+			decide ADVANCE_FAILED "v$version next-version advance failed (rc $advance_rc); retry: release-local --advance-only --fresh-main --version $version" "$source_sha" "$version" >&2
+		fi
 	fi
 }
 kitlib_tmp_atexit finish_advance
