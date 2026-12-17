@@ -1332,7 +1332,7 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		expect(res.acts.find(a => a[1] === "close")?.join(" ") ?? "").toContain(fam);
 		expect(readFileSync(join(tdir, ".beads", "issues.jsonl"), "utf8")).toBe(before);
 		// Official candidate smoke through the existing verify consumer (dry-run: no mutation, no live claim).
-		const official = await run([ompBin, "verify", id, "--export", sha, "--project", cdir, "--actor", "Peer", "--family", "official-binary", "--lesson", "native replay-barrier fixture", "--dry-run", "--json"], { cwd: root, deadline_s: fixtureDeadlineS(600), env: verifyEnv });
+		const official = await run([ompBin, "verify", id, "--export", sha, "--project", cdir, "--actor", "Peer", "--family", "official-binary", "--lesson", "native replay-barrier fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--dry-run", "--json"], { cwd: root, deadline_s: fixtureDeadlineS(600), env: verifyEnv });
 		const officialDoc: unknown = JSON.parse(utf8(official.stdout));
 		const officialData: unknown = typeof officialDoc === "object" && officialDoc !== null && "data" in officialDoc ? officialDoc.data : null;
 		const officialReplays = typeof officialData === "object" && officialData !== null && "replays" in officialData && Array.isArray(officialData.replays) ? officialData.replays as Array<{ letter?: unknown; pass?: unknown }> : null;
@@ -1342,7 +1342,7 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		// replicate the production tracker's workflow policy into the fixture.
 		writeFileSync(join(tdir, ".beads", "policy.yaml"), "workflow:\n  strict: true\n  statuses: [open, in_progress, in_review, rework, blocked, deferred, closed]\n  transitions:\n    initial: [open]\n    open: [in_progress, blocked, deferred, closed]\n    in_progress: [in_review, open, blocked, deferred]\n    in_review: [closed, rework]\n    rework: [in_progress, in_review, open]\n    blocked: [open, in_progress]\n    deferred: [open]\n    closed: [open]\n  gates:\n    \"in_review -> closed\":\n      require_all:\n        - min_reviewers: 1\n");
 		const cliPath = resolve(import.meta.dir, "..", "..", "src", "cli.ts");
-		const closed = await run([process.execPath, "run", "--silent", cliPath, "verify", id, "--export", sha, "--project", cdir, "--actor", "Peer", "--family", fam, "--lesson", "native replay-barrier fixture", "--json"], { cwd: root, deadline_s: fixtureDeadlineS(600), env: verifyEnv });
+		const closed = await run([process.execPath, "run", "--silent", cliPath, "verify", id, "--export", sha, "--project", cdir, "--actor", "Peer", "--family", fam, "--lesson", "native replay-barrier fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], { cwd: root, deadline_s: fixtureDeadlineS(600), env: verifyEnv });
 		if (closed.rc !== 0) throw new Error(`cli close -> ${closed.rc}: out=${utf8(closed.stdout).slice(0, 500)} err=${utf8(closed.stderr).slice(0, 300)}`);
 		const closedDoc: unknown = JSON.parse(utf8(closed.stdout));
 		const closedPayload: unknown = typeof closedDoc === "object" && closedDoc !== null && "data" in closedDoc ? closedDoc.data : closedDoc;

@@ -932,6 +932,8 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--actor", value: "NAME", description: "The closing seat; defaults to AGENT_NAME" },
 		{ name: "--family", value: "TEXT", description: "Verifier model family, disclosed in the close reason (e.g. 'same (claude)')" },
 		{ name: "--lesson", value: "TEXT", description: "Optional close lesson; overrides the author's newest Lesson: comment. Missing both prints a warning, never blocks replay or close." },
+		{ name: "--lesson-class", value: "CLASS", description: "LESSONCLASS1: failure class the close lesson records (never the OTHER:* catch-all); required whenever a lesson is recorded, checked before any tracker act." },
+		{ name: "--lesson-target", value: "PATH:LINE|NONE: WHY", description: "LESSONCLASS1: the gate, test, tool or skill line the lesson changes, checked to exist in the export; or 'NONE: <reason>'." },
 		{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
 		{ name: "--tracker", value: "PATH", description: "Repository holding the tracker. Code replays in --project; tracker reads, close acts and lessons use --tracker. Required for live readback from an ovnfs or known foreign checkout." },
 		{ name: "--dry-run", description: "Replay and print the acts; change nothing in the tracker" },

@@ -636,7 +636,8 @@ export interface CloseLessonInput {
  * `OTHER:*` class, a missing target, or a cited file:line the export does not contain is refused
  * and writes nothing. The refusal names the list so the closer can pick without another lookup.
  */
-export function appendCloseLesson(repoRoot: string, input: CloseLessonInput, options: LessonEntryOptions = {}): LessonEntry {
+export function prepareCloseLesson(repoRoot: string, input: CloseLessonInput): AddLessonInput {
+	if (!validNonblank(input.what)) throw new Error("LESSON_WHAT_REQUIRED");
 	const choices = Object.keys(LESSON_FAILURE_CLASSES).join(", ");
 	if (!validNonblank(input.bead)) throw new Error("LESSON_BEAD_INVALID");
 	if (!validNonblank(input.sha) || !/^[0-9a-f]{7,64}$/i.test(input.sha.trim())) throw new Error("LESSON_EXPORT_SHA_INVALID");
@@ -650,8 +651,12 @@ export function appendCloseLesson(repoRoot: string, input: CloseLessonInput, opt
 	const sha = input.sha.trim();
 	if (!lessonTargetInExport(repoRoot, target, sha))
 		throw new Error(`LESSON_TARGET_NOT_IN_EXPORT: ${input.target.trim()} is not in export ${sha}`);
-	return appendLocalLesson(repoRoot, { kind: "LESSON", class: failureClass, what: input.what, evidence: `verify ${input.bead.trim()} export ${sha}`,
-		bead: input.bead, target: input.target }, options);
+	return { kind: "LESSON", class: failureClass, what: input.what, evidence: `verify ${input.bead.trim()} export ${sha}`,
+		bead: input.bead, target: input.target };
+}
+
+export function appendCloseLesson(repoRoot: string, input: CloseLessonInput, options: LessonEntryOptions = {}): LessonEntry {
+	return appendLocalLesson(repoRoot, prepareCloseLesson(repoRoot, input), options);
 }
 
 /**
