@@ -67,13 +67,12 @@ lsof	process	builtin	open files and sockets	process-triage	none	-
 pandoc	reports,docs	cli	convert documents	technical-writing	--version	brew install pandoc
 quarto	reports,docs	cli	reproducible reports	technical-writing	--version	brew install --cask quarto
 typst	reports,docs	cli	typeset reports	technical-writing	--version	brew install typst
-dot	reports	cli	Graphviz diagrams	architecture-diagram	none	brew install graphviz
+dot	reports	cli	Graphviz diagrams	architecture-diagram	-V	brew install graphviz
 gnuplot	reports	cli	plots and charts	data-visualization	--version	brew install gnuplot
 sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	brew install sqlite
 duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
 mlr	data,reports	cli	CSV and TSV processing	csv-export-import	--version	brew install miller
 xsv	data	cli	fast CSV indexing	csv-export-import	--version	cargo install xsv
-qsv	data,reports	cli	CSV toolkit and stats	csv-export-import	--version	brew install qsv
 csvkit	data	cli	CSV inspection and conversion	csv-export-import	--version	uv tool install csvkit
 visidata	data	cli	interactive data browser	data-quality-validation	--version	uv tool install visidata
 br	conveyor	cli	tracker of record	beads-br	--version	see skill beads-br
@@ -90,8 +89,8 @@ nm	reverse	builtin	symbol tables	reverse-engineer-anything	none	-
 codesign	reverse	builtin	code signatures	apple-signing-notarization	none	-
 lipo	reverse	builtin	fat binary inspection	reverse-engineer-anything	none	-
 plutil	reverse	builtin	property lists	reverse-engineer-anything	none	-
-volatility3	reverse	cli	memory forensics	reverse-engineer-anything	--version	uv tool install volatility3
-sleuthkit	reverse	cli	filesystem forensics	reverse-engineer-anything	--version	brew install sleuthkit
+vol	reverse	cli	memory forensics	reverse-engineer-anything	none	pipx install volatility3
+fls	reverse	cli	filesystem forensics	reverse-engineer-anything	-V	brew install sleuthkit
 pwntools	reverse	library	binary exploitation	reverse-engineer-anything	none	uv add pwntools
 class-dump	reverse	cli	Objective-C headers	reverse-engineer-anything	--version	brew install class-dump
 cutter	reverse	cli	GUI disassembly	radare2-binary-analysis	--version	brew install --cask cutter
