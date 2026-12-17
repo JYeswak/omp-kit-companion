@@ -33,10 +33,10 @@ function spawns(h: Harness, bead: string, role: "builder" | "reviewer" | "verifi
 	return h.calls("omp").filter((line) => line.includes(`--agent-name TestSeat-${role}-${bead}`)).length;
 }
 
-/** Bead fields as the driver hands them to admissibility; the new-path finding is recorded by the driver, so it is passed separately. */
-function fieldsOf(boxes: string[], paths: string[], newPaths?: string[]): PipelineModule.BeadFields {
+/** Bead fields as the driver hands them to admissibility; the new-path finding is recorded by the driver, so it is passed separately, and so is the plant-parent declaration (null = none declared). */
+function fieldsOf(boxes: string[], paths: string[], newPaths?: string[], plantParentDecl: PipelineModule.BeadFields["plantParentDecl"] = { path: "work.txt", symbol: "one" }): PipelineModule.BeadFields {
 	const parsed = mod.parseAcceptanceBoxes(boxes.join("\n"));
-	const fields: PipelineModule.BeadFields = { acceptance: { commands: parsed.boxes.map((box) => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes: parsed.boxes }, paths, live: parsed.live, unreplayable: parsed.unreplayable, assignee: null, status: null };
+	const fields: PipelineModule.BeadFields = { acceptance: { commands: parsed.boxes.map((box) => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes: parsed.boxes }, paths, live: parsed.live, unreplayable: parsed.unreplayable, assignee: null, status: null, plantParentDecl };
 	return newPaths === undefined ? fields : { ...fields, newPaths };
 }
 
@@ -195,6 +195,56 @@ test("a multi-hyphen bead's fragment is the last hyphen segment: changelog.d/2fd
 	expect(mod.fragmentPathFor("ompkit-release-floor-pack-2fdu7")).toBe("changelog.d/2fdu7.md");
 	// The real fragment is a write even though it exists at the parent; the mis-named file is not the bead's fragment.
 	expect(mod.acceptancePathsUncovered(["src/x.ts"], boxes, "ompkit-release-floor-pack-2fdu7", () => true)).toEqual(["changelog.d/2fdu7.md"]);
+});
+
+/** ADMITPLANT1 (ompkit-nm3sx): a build bead declares `plant-parent: <file> <symbol>`; the driver resolves both against the parent commit at admit. */
+test("planted parent: a bead without a plant-parent line, or naming a module or symbol the parent lacks, is refused at admit; a resolvable line is admitted", async () => {
+	const paths = "src/x.ts src/work.txt tests/x.test.ts changelog.d/ap1.md";
+	// The admission clause itself: no declaration, and the parent-tree problem the driver records.
+	const missing = mod.admissibility(fieldsOf(MISSING, ["src/x.ts", "src/work.txt", "tests/x.test.ts"], [], null));
+	expect(missing.ok).toBe(false);
+	expect(missing.ok ? "" : missing.reason).toContain("plant-parent");
+	expect(missing.ok ? "" : missing.reason).toContain("plant-parent: <file> <symbol>");
+	const unresolvable = mod.admissibility({ ...fieldsOf(MISSING, ["src/x.ts", "src/work.txt", "tests/x.test.ts"]), plantParentProblem: "plant-parent line names src/nope.ts, which the parent abc does not hold" });
+	expect(unresolvable.ok).toBe(false);
+	expect(unresolvable.ok ? "" : unresolvable.reason).toContain("src/nope.ts");
+	// Driver path: no declaration spawns no builder and refuses BLOCKED:needs-spec naming the line.
+	const h = await makeHarness();
+	h.mkBead("kit-ap1", { boxes: MISSING, paths, plantParent: null });
+	const refused = await h.run("run", flags(h, "kit-ap1"));
+	expect(refused.data["state"]).toBe("BLOCKED:needs-spec");
+	expect(ledgerOf(h, "kit-ap1").events.join("\n")).toContain("plant-parent");
+	expect(spawns(h, "kit-ap1", "builder")).toBe(0);
+	// A module the parent lacks, and a symbol the parent file does not name: both refused at admit naming the name.
+	h.mkBead("kit-ap2", { boxes: MISSING, paths, plantParent: "src/nope.ts one" });
+	const noModule = await h.run("run", flags(h, "kit-ap2"));
+	expect(noModule.data["state"]).toBe("BLOCKED:needs-spec");
+	expect(ledgerOf(h, "kit-ap2").events.join("\n")).toContain("src/nope.ts");
+	expect(spawns(h, "kit-ap2", "builder")).toBe(0);
+	h.mkBead("kit-ap3", { boxes: MISSING, paths, plantParent: "work.txt missingSymbol" });
+	const noSymbol = await h.run("run", flags(h, "kit-ap3"));
+	expect(noSymbol.data["state"]).toBe("BLOCKED:needs-spec");
+	expect(ledgerOf(h, "kit-ap3").events.join("\n")).toContain("missingSymbol");
+	expect(spawns(h, "kit-ap3", "builder")).toBe(0);
+	// A resolvable line (the parent's work.txt holds `one`) is admitted and builds.
+	h.mkBead("kit-ap4", { boxes: MISSING, paths, plantParent: "work.txt one" });
+	const admitted = await h.run("run", flags(h, "kit-ap4"));
+	expect(ledgerOf(h, "kit-ap4").events.join("\n")).not.toContain("not admissible");
+	expect(spawns(h, "kit-ap4", "builder")).toBe(1);
+	expect(String(admitted.data["state"]).split(" ")[0]).toBe("CLOSED");
+}, fixtureDeadlineS(360) * 1000);
+
+test("no build box: a bead whose boxes are only landed/after is not asked for a planted parent, while one build box without a declaration is refused in the same clause", () => {
+	const landedOnly = "- [ ] [a] [landed] control: the landed file is present: `true` -> rc 0\n- [ ] [b] [landed] planted: the parent lacks it: `false` -> rc 1";
+	const landed = mod.parseAcceptanceBoxes(landedOnly);
+	const fields: PipelineModule.BeadFields = { acceptance: { commands: landed.boxes.map((box) => box.cmd), passingControl: "", plantedFailure: "", pitfalls: [], boxes: landed.boxes }, paths: [], live: landed.live, unreplayable: landed.unreplayable, assignee: null, status: null, plantParentDecl: null };
+	expect(mod.admissibility(fields)).toEqual({ ok: true });
+	// One [build] box is enough to require the declaration, whatever the other boxes' phases.
+	const oneBuild = "- [ ] [a] [build] control: it runs: `true` -> rc 0\n- [ ] [b] [landed] planted: it fails: `false` -> rc 1";
+	const built = mod.parseAcceptanceBoxes(oneBuild);
+	const refused = mod.admissibility({ ...fields, acceptance: { ...fields.acceptance, commands: built.boxes.map((box) => box.cmd), boxes: built.boxes }, unreplayable: built.unreplayable });
+	expect(refused.ok).toBe(false);
+	expect(refused.ok ? "" : refused.reason).toContain("plant-parent");
 });
 
 /** F8: a path inside a test-name filter is prose, not a file. */
