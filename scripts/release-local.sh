@@ -1887,7 +1887,10 @@ if [ -n "${SRC:-}" ] && grep -qF -- '--attach-draft-siblings' "$SRC/.github/work
 fi
 for name in "${public_names[@]}"; do
 	[ "${#download_args[@]}" -eq 4 ] || download_args+=(--next)
-	download_args+=(-fsSL --retry 3 -o "$PUB/$name" --write-out "$name"$'\t''%{time_total}'$'\t''%{exitcode}\n'
+	# --retry-all-errors: curl's plain --retry covers 28/429/5xx but not a truncated or reset transfer
+	# (curl 56), and 0.2.215's autocut verify died on exactly that after the release was already published
+	# and installed (19:31Z, 2026-12-17). A transient receive failure must not fail a release that is fine.
+	download_args+=(-fsSL --retry 3 --retry-all-errors --retry-delay 1 -o "$PUB/$name" --write-out "$name"$'\t''%{time_total}'$'\t''%{exitcode}\n'
 		"https://github.com/$REPO/releases/download/v$VERSION/$name")
 done
 download_rc=0
