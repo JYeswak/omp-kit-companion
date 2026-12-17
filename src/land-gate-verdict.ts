@@ -155,6 +155,9 @@ export function readGateVerdict(dir: string | null, key: GateVerdictKey, candida
  * changed producer cannot silently reopen the hole.
  */
 export const VERDICT_COMPLETION_PREFIX = "FRESH-GATE: COMPLETION ";
+// The producer (scripts/fresh-gate.sh judge_budget) emits exactly `complete ci=<state>` when it
+// judged every selected file; a prefix match would also admit `complete-invalid ci=active`.
+const VERDICT_COMPLETE_LINE = /^FRESH-GATE: COMPLETION complete ci=\S+$/;
 
 /** Build a record from an observed GREEN run; null when the run is not recordable. */
 export function gateVerdictFromRun(input: {
@@ -164,7 +167,7 @@ export function gateVerdictFromRun(input: {
 	const green = input.greenLine;
 	if (green === undefined || !green.startsWith(`FRESH-GATE: GREEN commit=${input.candidate}`)) return null;
 	const completion = input.completionLine?.trim();
-	if (completion === undefined || !completion.startsWith(`${VERDICT_COMPLETION_PREFIX}complete`)) return null;
+	if (completion === undefined || !VERDICT_COMPLETE_LINE.test(completion)) return null;
 	return {
 		version: 1,
 		key: input.key,
