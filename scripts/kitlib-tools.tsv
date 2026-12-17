@@ -330,6 +330,16 @@ omp-trust	agents,security	cli	trust and provenance	security-posture	none	see ski
 swift-inspect	apple,build	cli	Swift runtime inspection	apple-platform-build-tools	none	xcode-select --install
 swiftc	apple,build	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
 xcode-select	apple,build	cli	Xcode toolchain selection	apple-platform-build-tools	--version	xcode-select --install
+networksetup	apple,network	cli	network service configuration	apple-platform-permission-flows	-help	macOS built-in
+ifconfig	apple,network	cli	interface configuration	ssh	none	macOS built-in
+scutil	apple,network	cli	SystemConfiguration state	apple-platform-permission-flows	none	macOS built-in
+dig	core,network	cli	DNS query	dns-ssl-configuration	-h	brew install bind
+arp	apple,network	cli	ARP table	network-security-isp	-a	macOS built-in
+brew	core,deploy	cli	Homebrew packages	installer-workmanship	--version	builtin Homebrew
+black	build,testing	cli	Python formatter	python-best-practices	--version	pipx install black
+cfs	agents,conveyor	cli	ClutterFreeSpaces project CLI	zeststream-onboarding	--help	see skill zeststream-onboarding
+clutterfreespaces	agents,conveyor	cli	ClutterFreeSpaces project CLI	zeststream-onboarding	--help	see skill zeststream-onboarding
+cloudflared	core,network	cli	Cloudflare tunnels	cloudflare-api	--version	brew install cloudflared
 pipx	core,build	cli	isolated Python apps	python-best-practices	--version	brew install pipx
 pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	brew install pnpm
 rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
