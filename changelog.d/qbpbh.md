@@ -1,0 +1,1 @@
+- when a conveyor builder is stopped at its deadline after it has already committed, the run's timeout now names that commit (and the kept snapshot) instead of leaving a silent candidateSha of null
