@@ -120,6 +120,32 @@ cp	core,system	builtin	copy files	-	none	-
 ln	core,system	builtin	link files	-	none	-
 sh	core,system	builtin	POSIX shell	shellcheck	none	-
 sha256sum	core,security	builtin	SHA-256 checksum	-	--version	brew install coreutils
+node	core,testing	cli	JavaScript runtime	typescript-best-practices	--version	brew install node
+npm	core,testing	cli	Node package manager	-	--version	brew install node
+yarn	core,testing	cli	Yarn package manager	-	--version	brew install yarn
+corepack	core,testing	builtin	Node package manager shim	-	--version	brew install node
+xcodebuild	build,apple	cli	Xcode build	apple-platform-build-tools	-version	xcode-select --install
+xcrun	build,apple	cli	Xcode tool launcher	apple-platform-build-tools	--version	xcode-select --install
+xcodegen	build,apple	cli	Xcode project generator	apple-platform-build-tools	--version	brew install xcodegen
+swift	build,apple	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
+swiftlint	review,apple	cli	Swift lint	apple-platform-build-tools	--version	brew install swiftlint
+sd	core,search	cli	structured find and replace	-	--version	cargo install sd
+uniq	core,system	builtin	collapse adjacent lines	-	none	-
+which	core,system	builtin	locate a command	-	none	-
+nl	core,system	builtin	number lines	-	none	-
+mv	core,system	builtin	move files	-	none	-
+readlink	core,system	builtin	resolve symlinks	-	none	-
+rmdir	core,system	builtin	remove empty directories	-	none	-
+uptime	core,system	builtin	system load	-	none	-
+cmp	core,system	builtin	compare bytes	-	none	-
+date	core,system	builtin	date and time	-	none	-
+ps	core,system	builtin	process status	-	none	-
+chmod	core,system	builtin	file modes	-	none	-
+file	core,system	builtin	file type	-	none	-
+stat	core,system	builtin	file metadata	-	none	-
+touch	core,system	builtin	update timestamps	-	none	-
+tr	core,system	builtin	translate characters	-	none	-
+md5	core,security	builtin	legacy checksum	-	none	-
 tar	core,data	builtin	archive files	-	none	-
 shasum	core,security	builtin	checksum files	-	none	-
 fd	core,search	cli	fast filesystem find	search-tool-routing-doctrine	--version	brew install fd
