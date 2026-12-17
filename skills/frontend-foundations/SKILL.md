@@ -94,7 +94,7 @@ A page is generated, never hand-edited. `omp-kit site` is the installed path:
 ```sh
 omp-kit site render content.json out.html   # refuses a slot it cannot fill, by code
 omp-kit site check out.html --browser       # 24 static + 5 browser rules on the bytes
-omp-kit site selftest                       # 21 planted negatives; each must fire
+omp-kit site selftest                       # 24 planted negatives (21 page, 3 token); each must fire
 omp-kit site metrics --dir <cohort>         # the five numbers the tick reports
 ```
 
@@ -113,12 +113,22 @@ must be namespaced (`--c-text:var(--text,…)`): a self-referential `--text:var(
 invalid at computed-value time and paints text black on black.
 
 Measured 2026-12-17 on a ten-page cold start with three models: 10/10 green, zero hand edits
-(verified by re-rendering each content file and byte-comparing), zero refusals, every page under
-ten minutes, and after the contract rule an independent read returned 0 decision findings and 5
-content findings. The fleet metric is `omp-kit site metrics --dir <cohort>`: decisions_open,
-hand_fixes per site, first_pass_yield, slowest time to green, decision findings per site. The
-hand-fix number compares a shipped page with a fresh render under the current generator, so a
-generator change makes old pages differ: regenerate, then re-measure.
+(verified by re-rendering each content file and byte-comparing), zero refusals, and after the
+contract rule an independent read returned 0 decision findings and 5 content findings. The fleet
+metric is `omp-kit site metrics --dir <cohort>`: decisions_open, hand_fixes per site,
+first_pass_yield, slowest time to green, decision findings per site. The hand-fix number compares
+a shipped page with a fresh render under the current generator, so a generator change makes old
+pages differ: regenerate, then re-measure.
+
+Two rules about that metric, learned the hard way on 2026-12-17. **A self-report is not a
+measurement.** The first cohort carried `{"minutes": 10, "source": "agent self-report"}` on three
+sites; with a `<=` comparator the tick called a stated bar of "under ten minutes" met. Only
+`source: harness` (a clock the harness took around the run) feeds the aggregate; self-reported
+values are listed under `time_coverage` and never averaged in, and the bar is strict. **A check
+that reads the token registry needs a token-level negative.** R04, R05 and R06 — the rules that
+caught the accent-as-state and dE-1.5 colour failures — had no planted negative at all, because
+the suite mutated only rendered HTML and those three read `tokens.json`. They now mutate a token
+set and call `runChecks(html, tk)`; a rule with no negative is an unproven rule, whatever its code.
 
 Portability: Bun plus Playwright, no Mac dependency. On a Linux worker,
 `bun add playwright && ./node_modules/.bin/playwright install --only-shell chromium && ./node_modules/.bin/playwright install-deps chromium`.
