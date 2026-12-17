@@ -148,10 +148,11 @@ export function sbhCallCounts(root: string): string {
 
 /** The processes still naming the fixture root: the evidence that separates a starved start from a race. */
 export function fixtureProcesses(root: string): string {
-	const run = runSync(["/bin/sh", "-c", `ps -o pid,ppid,etime,command -ax | grep -F ${JSON.stringify(root)} | grep -v grep || true`], { deadline_s: 20 });
-	const out = new TextDecoder().decode(run.stdout ?? new Uint8Array()).trim();
-	if (out === "") return "no live process names the fixture root";
-	const lines = out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+	// ps reads the whole table; the filter runs here, so no caller text ever reaches a shell.
+	const run = runSync(["ps", "-o", "pid,ppid,etime,command", "-ax"], { deadline_s: 20 });
+	const all = new TextDecoder().decode(run.stdout ?? new Uint8Array()).split("\n");
+	const lines = all.map((line) => line.trim()).filter((line) => line.includes(root) && !line.startsWith("PID") && !line.includes("ps -o pid,ppid"));
+	if (lines.length === 0) return "no live process names the fixture root";
 	return `processes naming the fixture root (${lines.length}):\n${lines.slice(0, 8).join("\n")}`;
 }
 
