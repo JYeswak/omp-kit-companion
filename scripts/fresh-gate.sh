@@ -555,6 +555,12 @@ select_affected_tests() {
 	for file in $CHANGED; do
 		[ -n "$file" ] && set -- "$@" --changed-file "$file"
 	done
+	if [ "${FRESH_GATE_PLANNER_BOUNDED:-1}" = 1 ]; then
+		(cd "$SCRIPT_DIR" && PYTHONPATH='' python3 -B pysafe.py run --timeout 30 -- \
+			bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/affected-tests.ts" --root "$ARCHIVE_DIR" --explain --order distance \
+				--status-out "$WORK/plan-status" "$@")
+		return
+	fi
 	bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/affected-tests.ts" --root "$ARCHIVE_DIR" --explain --order distance \
 		--status-out "$WORK/plan-status" "$@"
 }
@@ -1870,7 +1876,17 @@ fi
 			[ -n "$file" ] && set -- "$@" --changed-file "$file"
 		done
 		set -- "$@" --timings "$ARCHIVE_DIR/.github/core-test-timings.json"
+		measured_tables=
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 1 ]; then
+			measured_tables=$(cd "$SCRIPT_DIR" && PYTHONPATH='' python3 -B pysafe.py run --timeout 10 -- \
+				python3 "$SCRIPT_DIR/full-suite-verdict-store.py" timings --repo "${FRESH_GATE_REPO:-$ROOT}" 2>/dev/null) || measured_tables=
+		fi
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 0 ]; then
 		if measured_tables=$(python3 "$SCRIPT_DIR/full-suite-verdict-store.py" timings --repo "${FRESH_GATE_REPO:-$ROOT}" 2>/dev/null); then
+			set -- "$@" --timings "$measured_tables/core-test-timings.json" --timings "$measured_tables/script-test-timings.json"
+		fi
+		fi
+		if [ "${FRESH_GATE_TIMINGS_BOUNDED:-1}" = 1 ] && [ -n "$measured_tables" ]; then
 			set -- "$@" --timings "$measured_tables/core-test-timings.json" --timings "$measured_tables/script-test-timings.json"
 		fi
 		# shellcheck disable=SC2086
