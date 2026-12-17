@@ -96,6 +96,8 @@ export interface RoleRecord {
 	sawBuilderResult: boolean;
 	/** Per-role token budget; null means unbounded. Recorded, never silent. */
 	maxTokens: number | null;
+	/** Which TTSR mode the role ran under (PIPELINE_ROLE_TTSR); null before first spawn. */
+	ttsrMode: RoleTtsrMode | null;
 }
 
 /** One acceptance box disposition (FrankenGit agent-protocol idea 1): exactly one per box, none missing. */
@@ -647,7 +649,7 @@ export function applyResumeModels(ledger: PipelineLedger, opts: RoleModelChoice)
 }
 
 function blankRole(label: string, model: string): RoleRecord {
-	return { label, model, attempt: 0, outcome: "PENDING", calls: null, tokens: null, candidateSha: null, workspace: null, sawBuilderResult: false, maxTokens: null };
+	return { label, model, attempt: 0, outcome: "PENDING", calls: null, tokens: null, candidateSha: null, workspace: null, sawBuilderResult: false, maxTokens: null, ttsrMode: null };
 }
 export const DEFAULT_BUILDER_MAX_TOKENS = 4000000;
 export const DEFAULT_REVIEWER_MAX_TOKENS = 2000000;
@@ -689,6 +691,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 		if (record.workspace === undefined) record.workspace = null;
 		if (record.sawBuilderResult === undefined) record.sawBuilderResult = false;
 		if (record.maxTokens === undefined) record.maxTokens = null;
+		if (record.ttsrMode === undefined) record.ttsrMode = null;
 	}
 	// PATHSEXT1: ledgers written before extensions existed carry no request.
 	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = [];
@@ -1662,10 +1665,44 @@ export function roleTimeout(role: PacketRole, timeoutS: number, env: Env): numbe
  * `--config` overlay that sets `async.printWake: false`,
  * `todo.reminders: false` and `goal.continuationModes: []`. Never
  * `--wait-async` (it re-arms the wake the overlay disables). `--max-cost`
- * rides along only when PIPELINE_ROLE_MAX_COST sets a budget.
+ * rides along only when PIPELINE_ROLE_MAX_COST sets a budget. The overlay
+ * also carries the role's TTSR mode (see resolveRoleTtsr).
  */
-export function roleOverlayYaml(): string {
-	return "async:\n  printWake: false\ntodo:\n  reminders: false\ngoal:\n  continuationModes: []\n";
+/**
+ * The role's TTSR interrupt mode, from the one setting PIPELINE_ROLE_TTSR.
+ * `interrupt`: mid-stream rule interrupts (the status quo ante); `warn`: the
+ * same rules arrive as after-turn warnings. Unset (or empty) means
+ * `interrupt`. Anything else refuses: a typo must never silently run a trial
+ * arm the ledger cannot name.
+ */
+export type RoleTtsrMode = "interrupt" | "warn";
+export const ROLE_TTSR_MODES: readonly RoleTtsrMode[] = ["interrupt", "warn"];
+export const DEFAULT_ROLE_TTSR_MODE: RoleTtsrMode = "interrupt";
+export const ROLE_TTSR_ENV = "PIPELINE_ROLE_TTSR";
+
+export function resolveRoleTtsr(env: Env): RoleTtsrMode {
+	const raw = (env[ROLE_TTSR_ENV] ?? "").trim();
+	if (raw === "") return DEFAULT_ROLE_TTSR_MODE;
+	if (raw === "interrupt" || raw === "warn") return raw;
+	throw new PipelineRefusal("INVALID_ROLE_TTSR", `${ROLE_TTSR_ENV} must be "interrupt" or "warn", got ${JSON.stringify(raw)}; refusing a trial arm the ledger cannot name`);
+}
+
+export function roleOverlayYaml(mode: RoleTtsrMode = DEFAULT_ROLE_TTSR_MODE): string {
+	if (mode !== "interrupt" && mode !== "warn") {
+		throw new PipelineRefusal("INVALID_ROLE_TTSR", `role overlay TTSR mode must be "interrupt" or "warn", got ${JSON.stringify(mode)}`);
+	}
+	return `async:\n  printWake: false\ntodo:\n  reminders: false\ngoal:\n  continuationModes: []\nttsr:\n  mode: ${mode}\n`;
+}
+
+/**
+ * Record which TTSR mode a role ran under on its ledger record, so a
+ * randomized trial can compare conveyor roles with mid-stream rule
+ * interrupts against roles where the same rules arrived as after-turn
+ * warnings. Returns the overlay YAML the spawn must write.
+ */
+export function applyRoleTtsrMode(ledger: { roles: Record<PacketRole, Pick<RoleRecord, "ttsrMode">> }, role: PacketRole, mode: RoleTtsrMode): string {
+	ledger.roles[role].ttsrMode = mode;
+	return roleOverlayYaml(mode);
 }
 
 export interface RoleSpawnSpec {
@@ -1973,7 +2010,10 @@ async function spawnRole(
 	try {
 		const promptFile = join(owned.path, "prompt.md");
 		const overlayFile = join(owned.path, "overlay.yml");
-		writeFileSync(overlayFile, roleOverlayYaml(), "utf8");
+		const ttsrMode = resolveRoleTtsr(env);
+		ledger.roles[role].ttsrMode = ttsrMode;
+		event(ledger, `role ${role} (${label}) runs under TTSR mode ${ttsrMode} (${ROLE_TTSR_ENV}=${JSON.stringify(env[ROLE_TTSR_ENV] ?? "")})`);
+		writeFileSync(overlayFile, roleOverlayYaml(ttsrMode), "utf8");
 		if (!existsSync(overlayFile)) {
 			throw new PipelineRefusal("OVERLAY_MISSING", `refusing to spawn ${role}: the single-shot overlay was not written; a bare omp -p is a loop, not one shot`);
 		}
