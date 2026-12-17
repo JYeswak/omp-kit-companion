@@ -101,8 +101,8 @@ test("legacy budget measures the aggregate, and partial evidence does not become
 	const h = await makeHarness();
 	const partial = { ...message, usage: { ...usage, cacheWrite: undefined } };
 	const specimens: [string, Record<string, string>][] = [
-		["kit-token-legacy", { OMP_ROLE_TOKENS: "5600000" }],
-		["kit-token-partial", { OMP_BUILDER_USAGE_EVENTS: JSON.stringify([{ type: "message_end", message: partial }]) }],
+		["kit-token-legacy", { OMP_ROLE_TOKENS: "5600000", PIPELINE_BUILDER_MAX_TOKENS: "4000000" }],
+		["kit-token-partial", { OMP_BUILDER_USAGE_EVENTS: JSON.stringify([{ type: "message_end", message: partial }]), PIPELINE_BUILDER_MAX_TOKENS: "4000000" }],
 	];
 	for (const [bead, env] of specimens) {
 		h.mkBead(bead);
@@ -111,5 +111,10 @@ test("legacy budget measures the aggregate, and partial evidence does not become
 		expect(old.data["detail"]).toContain("5600000 aggregate");
 		expect(ledger(h, bead).roles.builder).toMatchObject({ calls: 1, tokens: 5_600_000, uncachedTokens: null });
 	}
-	console.log("TOKENBUDGET1_COMPAT=legacy_parked,unknown_not_zero,raw_unchanged");
+	// NOCAP1: the same aggregate usage with no configured cap runs through instead of parking.
+	h.mkBead("kit-token-nocap");
+	const free = await h.run("run", flags(h, "kit-token-nocap"), { OMP_ROLE_TOKENS: "5600000" });
+	expect(free.data["state"]).toBe("CLOSED");
+	expect(ledger(h, "kit-token-nocap").roles.builder).toMatchObject({ calls: 1, tokens: 5_600_000, uncachedTokens: null });
+	console.log("TOKENBUDGET1_COMPAT=legacy_parked,unknown_not_zero,raw_unchanged,nocap_closes");
 }, fixtureDeadlineS(90) * 1000);

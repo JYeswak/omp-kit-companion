@@ -657,23 +657,25 @@ export function applyResumeModels(ledger: PipelineLedger, opts: RoleModelChoice)
 function blankRole(label: string, model: string): RoleRecord {
 	return { label, model, attempt: 0, outcome: "PENDING", calls: null, tokens: null, candidateSha: null, workspace: null, sawBuilderResult: false, maxTokens: null, ttsrMode: null };
 }
-export const DEFAULT_BUILDER_MAX_TOKENS = 4000000;
-export const DEFAULT_REVIEWER_MAX_TOKENS = 2000000;
-export const DEFAULT_VERIFIER_MAX_TOKENS = 2000000;
+// No built-in token cap (J-2026-12-17-05): roles run unbounded unless the
+// run passes an explicit per-role flag or PIPELINE_<ROLE>_MAX_TOKENS env.
+// A present-but-invalid value is still refused rather than run silent.
 
-/** Per-role token budgets (idea 4): flags, then env, then built-in defaults. Recorded in the ledger. */
+/** Per-role token budgets (idea 4): flags, then env, else unbounded (null). Recorded in the ledger. */
 export function resolveBudgets(opts: RoleBudgetChoice, env: Env): { builder: number | null; reviewer: number | null; verifier: number | null } {
-	const resolve = (flagValue: number | undefined, envKey: string, fallback: number): number | null => {
-		const raw = flagValue ?? (env[envKey] !== undefined && env[envKey] !== "" ? Number(env[envKey]) : fallback);
+	const resolve = (flagValue: number | undefined, envKey: string): number | null => {
+		const text = env[envKey];
+		const raw = flagValue ?? (text !== undefined && text !== "" ? Number(text) : null);
+		if (raw === null) return null;
 		if (!Number.isFinite(raw) || (raw as number) <= 0) {
-			throw new PipelineRefusal("INVALID_BUDGET", `${envKey} (or flag) must be a positive token count; refusing an unbounded-or-typo budget silently`);
+			throw new PipelineRefusal("INVALID_BUDGET", `${envKey} (or flag) must be a positive token count; refusing a typo budget silently`);
 		}
 		return Math.floor(raw as number);
 	};
 	return {
-		builder: resolve(opts.builderMaxTokens, "PIPELINE_BUILDER_MAX_TOKENS", DEFAULT_BUILDER_MAX_TOKENS),
-		reviewer: resolve(opts.reviewerMaxTokens, "PIPELINE_REVIEWER_MAX_TOKENS", DEFAULT_REVIEWER_MAX_TOKENS),
-		verifier: resolve(opts.verifierMaxTokens, "PIPELINE_VERIFIER_MAX_TOKENS", DEFAULT_VERIFIER_MAX_TOKENS),
+		builder: resolve(opts.builderMaxTokens, "PIPELINE_BUILDER_MAX_TOKENS"),
+		reviewer: resolve(opts.reviewerMaxTokens, "PIPELINE_REVIEWER_MAX_TOKENS"),
+		verifier: resolve(opts.verifierMaxTokens, "PIPELINE_VERIFIER_MAX_TOKENS"),
 	};
 }
 
@@ -690,7 +692,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 	}
 	if (!Array.isArray(ledger.reparents)) ledger.reparents = [];
 	if (ledger.budgets === undefined || ledger.budgets === null) {
-		ledger.budgets = { builder: DEFAULT_BUILDER_MAX_TOKENS, reviewer: DEFAULT_REVIEWER_MAX_TOKENS, verifier: DEFAULT_VERIFIER_MAX_TOKENS };
+		ledger.budgets = { builder: null, reviewer: null, verifier: null };
 	}
 	for (const role of ["builder", "reviewer", "verifier"] as const) {
 		const record = ledger.roles[role];
