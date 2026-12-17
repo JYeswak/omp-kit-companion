@@ -20,7 +20,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason } from "./pipeline-andon.ts";
 import type { StopOutcome } from "./pipeline-andon.ts";
@@ -3412,10 +3412,55 @@ export interface DriverReplayResult {
 type ReplayMissHook = (box: AcceptanceBox, run: { rc: number | null; timedOut: boolean; output: string }) => Promise<string>;
 
 /**
+ * REPLAYLOG1 (ompkit-uj2sa): a replay-fail used to keep only the command and
+ * rc, so every miss cost a hand rerun to tell flake, load and real failure
+ * apart. The driver now keeps each replayed box's bounded output tail in a
+ * per-box log file and reruns a missed box once in the same checkout, so the
+ * cause is readable without a hand rerun.
+ */
+const REPLAY_TAIL_LINES = 200;
+const REPLAY_TAIL_BYTES = 64 * 1024;
+const REPLAY_COMMENT_LINES = 8;
+const REPLAY_COMMENT_CHARS = 800;
+
+/** Last 200 lines of the combined box output, then the last 64 KiB of those. */
+export function replayTail(output: string): string {
+	const tail = output.split(/\r?\n/).slice(-REPLAY_TAIL_LINES).join("\n");
+	return tail.length > REPLAY_TAIL_BYTES ? tail.slice(-REPLAY_TAIL_BYTES) : tail;
+}
+
+/** Per-box log file for a replayed box: <resultDir>/<bead>.replay-<letter>.log, label lowercased. */
+export function replayLogPath(resultDir: string, bead: string, label: string): string {
+	return join(resultDir, `${bead}.replay-${label.toLowerCase()}.log`);
+}
+
+/**
+ * Last up-to-8 non-empty tail lines, capped at 800 chars with per-line
+ * truncation, for the ledger event and the bead comment; the full tail lives
+ * in the log file.
+ */
+export function replayTailLines(tail: string): string {
+	const lines = tail.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.trim() !== "").slice(-REPLAY_COMMENT_LINES);
+	const clipped = lines.map((line) => line.length > 200 ? `${line.slice(0, 200)}...` : line);
+	let out = "";
+	for (const line of clipped) {
+		const next = out === "" ? line : `${out} | ${line}`;
+		if (next.length > REPLAY_COMMENT_CHARS) break;
+		out = next;
+	}
+	if (out === "" && clipped.length > 0) return clipped[0]!.slice(0, REPLAY_COMMENT_CHARS);
+	return out === "" ? "(no output)" : out;
+}
+
+/**
  * The driver itself replays every acceptance box in a checkout at the given
  * SHA (code only, zero model calls). Each box passes iff its rc matches the
  * house-form expectation (control exits 0, planted exits non-zero, others
- * exit the stated rc). The first mismatch records a blocked box and throws.
+ * exit the stated rc). Every replayed box keeps its bounded output tail in a
+ * per-box log file in resultDir, green boxes included. A miss reruns the box
+ * once in the same checkout with the same timeout and appends the second
+ * bounded tail under a --- rerun --- marker; the rerun is diagnostic only and
+ * never satisfies the box. The first mismatch records a blocked box and throws.
  */
 export async function driverReplayAt(
 	ledger: PipelineLedger,
@@ -3424,24 +3469,38 @@ export async function driverReplayAt(
 	sha: string,
 	acceptance: BeadAcceptance,
 	timeoutS: number,
+	resultDir: string,
 	onMiss?: ReplayMissHook,
 ): Promise<DriverReplayResult> {
 	ensureBoxes(ledger, acceptance);
+	mkdirSync(resultDir, { recursive: true });
 	const records: EvidenceRecord[] = [];
 	for (const box of acceptance.boxes) {
 		const run = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver replay of box [${box.label}] in ${cwd}`);
 		const output = `${run.stdout}\n${run.stderr}`;
+		const path = replayLogPath(resultDir, ledger.bead, box.label);
+		const firstTail = replayTail(output);
+		writeFileSync(path, `# box [${box.label}] rc ${run.timedOut ? "timeout" : String(run.rc)}\n${firstTail}\n`);
 		if (run.timedOut) {
 			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
+			const rerun = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver rerun of box [${box.label}] in ${cwd}`);
+			const rerunOutput = `${rerun.stdout}\n${rerun.stderr}`;
+			appendFileSync(path, `--- rerun ---\n# box [${box.label}] rerun rc ${rerun.timedOut ? "timeout" : String(rerun.rc)}\n${replayTail(rerunOutput)}\n`);
 			const note = onMiss === undefined ? "" : await onMiss(box, { rc: null, timedOut: true, output });
-			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; land refused${note}`);
+			const rerunDesc = rerun.timedOut ? "rerun timed out" : `rerun rc ${String(rerun.rc)}`;
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] timed out at ${sha.slice(0, 12)}; ${rerunDesc}; land refused; log ${path}: ${replayTailLines(firstTail)}${note}`);
 		}
 		const verdict = judge(box.expected, run.rc, output);
 		const passed = verdict.pass;
 		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed }));
 		if (!passed) {
+			const rerun = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver rerun of box [${box.label}] in ${cwd}`);
+			const rerunOutput = `${rerun.stdout}\n${rerun.stderr}`;
+			appendFileSync(path, `--- rerun ---\n# box [${box.label}] rerun rc ${rerun.timedOut ? "timeout" : String(rerun.rc)}\n${replayTail(rerunOutput)}\n`);
 			const note = onMiss === undefined ? "" : await onMiss(box, { rc: run.rc, timedOut: false, output });
-			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)}, which does not meet its stated outcome "${box.expected}" (${verdict.detail}) at ${sha.slice(0, 12)}; land refused${note}`);
+			const rerunPass = !rerun.timedOut && judge(box.expected, rerun.rc, rerunOutput).pass;
+			const rerunDesc = rerun.timedOut ? "rerun timed out" : `rerun rc ${String(rerun.rc)}${rerunPass ? " (flake: nondeterministic in the shared replay checkout)" : ""}`;
+			throw new PipelineRefusal("BLOCKED:replay-fail", `driver replay: box [${box.label}] \`${box.cmd}\` exited rc ${String(run.rc)}, which does not meet its stated outcome "${box.expected}" (${verdict.detail}) at ${sha.slice(0, 12)}; ${rerunDesc}; land refused; log ${path}: ${replayTailLines(firstTail)}${note}`);
 		}
 	}
 	event(ledger, `driver replay green at ${sha.slice(0, 12)}: ${records.map((record) => `${record.box}=${record.id}`).join(" ")}`);
@@ -3498,7 +3557,7 @@ async function bringCandidateIntoRepo(ledger: PipelineLedger, env: Env, candidat
  * acted on only when the driver's own replay is green, so a reviewer that
  * waves through a passing planted failure can never reach land.
  */
-async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance; serial?: number; parentCheck?: boolean }): Promise<void> {
+async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; serial?: number; parentCheck?: boolean }): Promise<void> {
 	const candidate = ledger.shas.candidate ?? "";
 	await bringCandidateIntoRepo(ledger, env, candidate, opts.timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
@@ -3513,7 +3572,7 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const onMiss: ReplayMissHook | undefined = opts.parentCheck === true
 		? (box, run) => parentMissCheck(ledger, env, { box, run, candidate, acceptance: opts.acceptance, timeoutS: opts.timeoutS })
 		: undefined;
-	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS, onMiss);
+	await driverReplayAt(ledger, env, replayPath, candidate, opts.acceptance, opts.timeoutS, opts.resultDir, onMiss);
 }
 
 /** What a bun test run reports in its summary: the `N pass` and `N fail` lines; null for a count the output does not carry. */
@@ -4009,7 +4068,7 @@ function releaseLandLease(hold: LandLeaseHold): void {
  * Null when the tip is already our parent, or when the fetch cannot be read (the land loop handles that refusal).
  * A rework from the align is returned as-is; the lease is released by the caller.
  */
-async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; requireFreshReview: boolean }): Promise<ReparentRework | null> {
+async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir: string; requireFreshReview: boolean }): Promise<ReparentRework | null> {
 	const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 	if (fetched.rc !== 0) return null;
 	const tipRead = await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS);
@@ -4278,7 +4337,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 	}
 	// Hosted CI waits outside the repository-wide publication lease.
 	const prCi = await qualifyCandidatePr(ledger, env, timeoutS, ctx.persist);
-	const reparentContext = { acceptance: ctx.acceptance, requireFreshReview: prCi !== null };
+	const reparentContext = { acceptance: ctx.acceptance, resultDir: ctx.resultDir, requireFreshReview: prCi !== null };
 	const hold = await acquireLandLease(ledger, env, timeoutS);
 	ledger.landTiming = { waitMs: hold.waitMs, qualifyMs: 0 };
 	event(ledger, `land lease acquired after ${String(hold.waitMs)}ms (${hold.waited ? "waited" : "uncontended"})`);
@@ -4448,7 +4507,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
  * BLOCKED:parent-moved is for the machinery failing (no checkout, fetch, tip
  * or merge), never for the change itself.
  */
-export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; requireFreshReview?: boolean }): Promise<ReparentRework | null> {
+export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir?: string; requireFreshReview?: boolean }): Promise<ReparentRework | null> {
 	const blocked = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and ${why}; rebuild on the new tip`);
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const old = ledger.shas.candidate;
@@ -4511,8 +4570,11 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 	event(ledger, `re-parented ${old} onto origin/main ${tip} as ${next}; reviewed diff ${reviewed} byte-identical (parent was ${fromParent})`);
 	// A replay checkout that cannot be removed stays in the ledger so custody release cleans it; the next replay takes a distinct name.
 	await removeReplayCheckouts(ledger, env, timeoutS);
+	// REPLAYLOG1: the re-parented replay writes its per-box logs under the result dir. Every pipeline caller passes one; a
+	// direct caller without it is refused by name here instead of replaying with nowhere to keep the evidence.
+	if (ctx.resultDir === undefined) throw blocked("no result dir was given to keep the re-parented replay's box logs");
 	// Not persisted here: the ledger on disk keeps the reviewed state until the land finishes or the run ends, so a kill mid-re-parent resumes from review, never from a half-landed state.
-	await replayEvidence(ledger, env, { timeoutS, acceptance: ctx.acceptance, serial: ledger.reparents.length });
+	await replayEvidence(ledger, env, { timeoutS, resultDir: ctx.resultDir, acceptance: ctx.acceptance, serial: ledger.reparents.length });
 	try {
 		await postBeadComment(env, ledger, `REPARENT ${old.slice(0, 12)} -> ${next.slice(0, 12)} onto origin/main ${tip.slice(0, 12)} | reviewed diff ${reviewed.slice(0, 12)} byte-identical | acceptance replayed green at the new commit`, timeoutS);
 	} catch (error) {
@@ -4582,7 +4644,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	if (file.verdict === "PASS") {
 		ledger.roles.verifier.outcome = "PASS";
 		event(ledger, `verifier PASS at ${landed.slice(0, 12)}`);
-		await driverReplayAt(ledger, env, checkoutPath, landed, opts.acceptance, opts.timeoutS);
+		await driverReplayAt(ledger, env, checkoutPath, landed, opts.acceptance, opts.timeoutS, opts.resultDir);
 		requireBoxesClosed(ledger);
 		return;
 	}
@@ -5925,7 +5987,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 						const remaining = await removeReplayCheckouts(ledger, env, timeoutS);
 						serial = ledger.reparents.length + remaining;
 					}
-					await replayEvidence(ledger, env, { timeoutS, acceptance, parentCheck: true, ...(serial === undefined ? {} : { serial }) });
+					await replayEvidence(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, parentCheck: true, ...(serial === undefined ? {} : { serial }) });
 					delete ledger.replayEnv;
 				} catch (error) {
 					if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
