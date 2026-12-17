@@ -349,6 +349,18 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		if (pr && !seenPrs.has(pr)) seenPrs.set(pr, row.slice(0, tab));
 	}
 	const mergedPrs = [...seenPrs.keys()];
+	// RETRONOTES1 (ompkit-bry96): a fragment may name a PR merged after the release floor but before
+	// this range's base - unreleased work whose note belongs to the next release. Without this the
+	// narrow push-gate range (live main..candidate) refuses every retroactive note, so a missing
+	// fragment on an already-merged PR could never be repaired and main stayed red forever.
+	const floor = latestReleaseTag(git, base);
+	const unreleasedPrs = new Set<string>();
+	if (floor) {
+		for (const subject of git(["log", "--format=%s", `${floor}..${base}`]).split(/\r?\n/).filter(Boolean)) {
+			const match = subject.match(/^Merge pull request #(\d+)\b/) ?? subject.match(/\(#(\d+)\)$/);
+			if (match?.[1]) unreleasedPrs.add(match[1]);
+		}
+	}
 
 	const { fragments, folded } = rangeFragments(git, gitOk, base, base, head, head);
 	const byPr = new Map<string, Fragment>();
@@ -369,7 +381,8 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		if (!pr) continue;
 		if (!seenPrs.has(pr) && priorUnreleased.has(line.text)) continue;
 		if (unreleasedByPr.has(pr)) fail(`CHANGELOG.md ## [Unreleased] has multiple lines naming PR #${pr}`);
-		if (!seenPrs.has(pr)) fail(`CHANGELOG.md:${line.lineNumber} references PR #${pr}, absent from ${baseTag}..${headRef}`);
+		if (!seenPrs.has(pr) && !unreleasedPrs.has(pr))
+			fail(`CHANGELOG.md:${line.lineNumber} references PR #${pr}, absent from ${baseTag}..${headRef}`);
 		unreleasedByPr.set(pr, { ...line, pr });
 	}
 
@@ -416,7 +429,7 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 	const baseReleasedPrs = prsReleasedIn(baseReleaseSection);
 
 	for (const fragment of fragments) {
-		if (fragment.pr && !seenPrs.has(fragment.pr) && !baseReleasedPrs.has(fragment.pr))
+		if (fragment.pr && !seenPrs.has(fragment.pr) && !baseReleasedPrs.has(fragment.pr) && !unreleasedPrs.has(fragment.pr))
 			fail(`fragment ${fragment.path} references PR #${fragment.pr}, absent from ${baseTag}..${headRef}`);
 	}
 	// Do not re-emit historical notes when their fragments are edited after the base release.
