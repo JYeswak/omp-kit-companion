@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
 import type { PresentationResult } from "./output.ts";
@@ -767,24 +767,11 @@ function planShipRatio(snapshot: PlanningScoreSnapshot, tuning: PlanningScoreTun
 	return { value, status: value <= limit ? "PASS" : "FAIL", evidence: { planning_commits: tagged.length, code_commits: code.length } };
 }
 
-// PLANSCORETRACKER1 (ompkit-60ts4): a fleet row names its tracker three ways — the repository that
-// holds it, its `.beads` directory, or the beads database file (the shape the fleet-lessons overlay
-// writes, `trackerDatabase` in fleet-lessons.ts). History and issues are read from the repository,
-// so every shape resolves to that root instead of passing a `.db` file to `git log` and `readIssues`.
-function trackerRepositoryPath(path: string): string {
-	const base = basename(path);
-	if (base === ".beads") return dirname(path);
-	if (base.endsWith(".db")) {
-		const parent = dirname(path);
-		return basename(parent) === ".beads" ? dirname(parent) : parent;
-	}
-	return path;
-}
 /** planConfig: a plan config file read instead of <repo>/.omp/plan.toml (single-repo mode only). */
 export type PlanningScoreOptions = { kitRoot: string; repoPath?: string; fleet?: boolean; cwd?: string; home?: string; planConfig?: string };
 function scoreRepoEntry(entry: FleetRepo, kitRoot: string, home: string, defaultTuning: PlanningScoreTuning, nowEpochSeconds: number): MissionScore[] {
 	const repoPath = expandPath(entry.path, home, kitRoot);
-	const trackerPath = trackerRepositoryPath(expandPath(entry.tracker ?? entry.path, home, kitRoot));
+	const trackerPath = expandPath(entry.tracker ?? entry.path, home, kitRoot);
 	let config: LoadedPlanningScoreConfig;
 	let planConfig: PlanConfigEntry | null;
 	try {

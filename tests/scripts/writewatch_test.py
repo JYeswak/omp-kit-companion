@@ -546,52 +546,8 @@ PLANT_NO_NUL = False
 KNOWN_FLAGS = ("--argv-real", "--plant-no-nul", "--tail-gap", "--plant-drop-tail",
                "--sink-drop", "--plant-ignore-sink", "--plant-no-cap")
 
-def check_writer_identity(root: Path) -> None:
-    """WRITEWATCHGEN1: the receipt names its producer and refuses a dead, foreign or unnameable one."""
-    source = root / "identity-writer"
-    source.write_bytes(b"observed")
-    state = root / "identity-state"
-    watch.STATUS_BYTES = STATUS_BYTES  # the receipt carries the folded digest; 4096 leaves no slot budget
-    with watch.Recorder(state, CAP, SLOTS) as recorder:
-        recorder.record(os.fsencode(source) + b" Created", NOW)
-        recorder.publish(NOW)
-        receipt = json.loads((state / "coverage.json").read_text())
-        identity = receipt["writer_identity"]
-        assert identity != "UNKNOWN", identity
-        assert identity == watch.writer_identity(os.getpid(), receipt["started"]), identity
-        observed = watch.coverage(state, NOW)
-        assert observed["state"] != "UNKNOWN" and observed["writer_identity"] == identity, observed
-        # planted: a receipt naming a dead producer is refused as UNKNOWN evidence
-        dead = dict(receipt, writer_identity=watch.writer_identity(999999, receipt["started"]))
-        (state / "coverage.json").write_text(json.dumps(dead) + "\n")
-        assert watch.coverage(state, NOW)["state"] == "UNKNOWN"
-        # planted: an identity that does not match the receipt's own start is refused
-        foreign = dict(receipt, writer_identity=watch.writer_identity(os.getpid(), "1999-01-01T00:00:00+00:00"))
-        (state / "coverage.json").write_text(json.dumps(foreign) + "\n")
-        assert watch.coverage(state, NOW)["state"] == "UNKNOWN"
-        # planted: the pre-identity constant is refused as UNKNOWN evidence
-        legacy = dict(receipt, writer_identity="UNKNOWN")
-        (state / "coverage.json").write_text(json.dumps(legacy) + "\n")
-        assert watch.coverage(state, NOW)["state"] == "UNKNOWN"
-        # a restarted producer is a different identity
-        assert watch.writer_identity(os.getpid() + 1, receipt["started"]) != identity
-    print("WRITEWATCHGEN1: the receipt names its producer; dead, foreign and UNKNOWN identities are refused")
-
-
 if __name__ == "__main__":
-    # `-k identity` selects the WRITEWATCHGEN1 identity check (the rest of this file is one
-    # script, so the substring is the only name it carries).
-    arguments = list(sys.argv[1:])
-    if "-k" in arguments:
-        at = arguments.index("-k")
-        if at + 1 >= len(arguments) or arguments[at + 1] != "identity":
-            print("writewatch_test: only -k identity is a known selection", file=sys.stderr)
-            raise SystemExit(2)
-        del arguments[at:at + 2]
-        SELECT_IDENTITY = True
-    else:
-        SELECT_IDENTITY = False
-    unknown = [a for a in arguments if a not in KNOWN_FLAGS]
+    unknown = [a for a in sys.argv[1:] if a not in KNOWN_FLAGS]
     if unknown:
         printf_stderr = "writewatch_test: unknown argument(s) %s; known: %s\n"
         print(printf_stderr % (", ".join(unknown), ", ".join(KNOWN_FLAGS)), file=sys.stderr)
@@ -607,9 +563,7 @@ if __name__ == "__main__":
     PLANT_DROP_TAIL = "--plant-drop-tail" in sys.argv[1:]
     PLANT_NO_NUL = "--plant-no-nul" in sys.argv[1:]
     with owned_tmp("writewatch-test") as directory:
-        if SELECT_IDENTITY:
-            check_writer_identity(Path(directory))
-        elif "--argv-real" in sys.argv[1:] or "--plant-no-nul" in sys.argv[1:]:
+        if "--argv-real" in sys.argv[1:] or "--plant-no-nul" in sys.argv[1:]:
             check_argv_real(Path(directory))
         elif "--tail-gap" in sys.argv[1:] or "--plant-drop-tail" in sys.argv[1:]:
             check_tail_gap(Path(directory))

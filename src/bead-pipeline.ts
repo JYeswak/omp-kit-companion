@@ -1227,7 +1227,10 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, path: string, ti
 		// candidate, and with no result file that commit is the only copy. keepBuilderWork snapshots a dirty
 		// tree and returns no snapshot for a clean one, so the checkout would be removed with the commit still
 		// unrecorded (review finding, 2026-12-17). Keep it, as cancelLedger already does for its own sweep.
-		if (checkout.role === "builder" && ledger.shas.landed === null) {
+		// Scoped to BLOCKED:ROLE_TIMEOUT with nothing recorded: that is the state where the builder had no
+		// result file at all (ompkit-jyrsu). Every other blocked path keeps its existing cleanup — the
+		// keep-partial PIPELINESNAPKEEP1 tests require a clean committed checkout to be removed there.
+		if (checkout.role === "builder" && ledger.state === "BLOCKED:ROLE_TIMEOUT" && ledger.shas.candidate === null) {
 			const head = existsSync(checkout.path) ? await runGit(env, checkout.path, ["rev-parse", "HEAD"], timeoutS) : null;
 			const sha = head !== null && head.rc === 0 ? head.stdout.trim() : "";
 			if (timedOutCommitIsCandidate(ledger.parent, sha)) {
