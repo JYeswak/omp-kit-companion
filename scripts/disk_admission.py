@@ -253,7 +253,7 @@ def reclaim_export_decision(labels: list, changed: list, canonical_target: Path,
         return {'admitted': False, 'route': None, 'zero': {'bytes': export_bytes},
                 'line': 'ADMITDEADLOCK1: no positive export size; the floor still refuses'}
     if alternate_root is None:
-        return {'admitted': False, 'route': None,
+        return {'admitted': False, 'route': None, 'scope': scope,
                 'line': ('ADMITDEADLOCK1: reclaim change but no alternate export root was named; set '
                          'OMP_KIT_EXPORT_ROOT to a physically distinct admitted volume')}
     alternate = Path(alternate_root)
