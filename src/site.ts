@@ -144,6 +144,36 @@ export async function siteCatalogCommand(request: ParsedCommand): Promise<CliRes
 	return { code: 0, data: { overall: "OK", text: lines.length ? lines.join("\n") : `no items match (${wantClass ?? "any class"}, ${wantStatus})`, items: rows, counts, spec: catalog.spec_version ?? null }, verification: "PERFORMED" };
 }
 
+export async function siteScoreCommand(request: ParsedCommand): Promise<CliResult> {
+	const args = positionals(request);
+	if (args.length < 2) return refusal("SITE_ARGS", "site score needs <page-extract.json> <reference-extract.json...>", "omp-kit site score page.json ref-a.json ref-b.json");
+	const res = await bun([join(siteDir(), "score.mjs"), ...args]);
+	const parsed = asRecord(res.stdout);
+	if (!Array.isArray(parsed.rows)) {
+		return { code: 2, data: { overall: "ERROR", code: "SITE_SCORE_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
+	}
+	const rows = parsed.rows as Record<string, unknown>[];
+	const failed = rows.filter((r) => r.verdict !== "PASS").map((r) => String(r.axis));
+	const ok = parsed.ok === true;
+	return { code: ok ? 0 : 1, data: { overall: ok ? "OK" : "FINDINGS",
+		text: ok ? `${rows.length} axes pass against ${String(parsed.reference_files ?? args.length - 1)} reference extracts` : `${failed.length} axes fail: ${failed.join(", ")}`,
+		rows, page: parsed.page ?? null, references: parsed.references ?? [], code: ok ? null : "SITE_SCORE_FINDINGS" }, verification: "PERFORMED" };
+}
+
+export async function siteNewCommand(request: ParsedCommand): Promise<CliResult> {
+	const [archetype] = positionals(request);
+	if (!archetype) return refusal("SITE_ARGS", "site new needs <archetype>", "omp-kit site new hero --out hero.content.json");
+	const out = typeof request.flags.get("--out") === "string" ? String(request.flags.get("--out")) : `${archetype}.content.json`;
+	const res = await bun([join(siteDir(), "new.mjs"), archetype, out]);
+	const parsed = asRecord(res.stdout.trim().split("\n").pop() ?? "{}");
+	if (res.code === 0 && parsed.ok === true) {
+		const slots = Array.isArray(parsed.slots) ? parsed.slots as string[] : [];
+		return { code: 0, data: { ...parsed, overall: "OK", text: `scaffolded ${archetype} -> ${String(parsed.out ?? out)} (slots: ${slots.join(", ")}); replace every __placeholder__ before render` }, verification: "PERFORMED" };
+	}
+	if (res.code === 3) return { code: 3, data: { overall: "REFUSED", code: String(parsed.code ?? "R18_UNKNOWN_TOKEN"), text: String(parsed.detail ?? res.stderr), hint: "Known archetypes: hero, opener, claim, instrument_section, compare, ledger, gallery, close" }, verification: "PERFORMED" };
+	return { code: 2, data: { overall: "ERROR", code: "SITE_NEW_FAILED", text: res.stderr.trim() || `new exited ${String(res.code)}` }, verification: "NOT_RUN" };
+}
+
 export async function siteSelftestCommand(): Promise<CliResult> {
 	const res = await bun([join(siteDir(), "check-negatives.mjs")]);
 	const ok = res.code === 0;
@@ -164,6 +194,10 @@ export const siteCommand: Command = {
 		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page", usage: "site check <page.html> [--browser]", argument: "PAGE", maxArguments: 1, flags: [
 			{ name: "--browser", description: "Also measure the four rules that need a browser (overflow at 200%, faces, fold, reduced motion); reports UNVERIFIED without Playwright" },
 		], example: "omp-kit site check --browser out.html", runnable: false, dataSchema: baseSchema },
+		{ name: "new", description: "Scaffold one archetype's content.json: every required slot, the catalogue ids, one focal visual and the absent-visual fallback", usage: "site new <archetype> [--out <file>]", argument: "ARCHETYPE", maxArguments: 1, flags: [
+			{ name: "--out", value: "FILE", description: "Where to write the scaffold, default <archetype>.content.json" },
+		], example: "omp-kit site new hero --out hero.content.json", runnable: false, dataSchema: baseSchema },
+		{ name: "score", description: "Score one page extract against the reference extracts: absolute floors and composition medians, one row per axis", usage: "site score <page-extract.json> <reference-extract.json...>", argument: "PAGE REF...", maxArguments: 64, flags: [], example: "omp-kit site score page.json ref-a.json ref-b.json", runnable: false, dataSchema: baseSchema },
 		{ name: "catalog", description: "List the spec-v2 visual catalogue: id@version, class, tier, status and what the item shows", usage: "site catalog [--json] [--class <c>] [--status <s>]", flags: [
 			{ name: "--json", description: "Print the item contracts as JSON" },
 			{ name: "--class", value: "CLASS", description: "Only this class (live_canvas_exhibit, diagram_set, instrument, plate, image_card)" },
