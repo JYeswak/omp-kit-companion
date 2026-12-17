@@ -1,3 +1,0 @@
-- feat(tools): add the third observed-usage batch and filter subcommand tokens (TOOLCAT3 ompkit-tool-catalog-third-batch-w1uml)
-- Adds bunx, ast_edit, pgrep, kill, mount, perl, realpath, base64, od, sysctl, unlink, whoami and fold.
-- Filters `close`, `resolve`, `gate`, `new`, `verify`, `comments`, `config`, `branch`, `reflog`, `worktree` and `merge-tree` as subcommands, not missing tools.

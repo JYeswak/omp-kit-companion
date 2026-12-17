@@ -1,1 +1,0 @@
-- feat(tools): add 49 installed performance, storage, reverse-engineering, security and deploy tools to `scripts/kitlib-tools.tsv`, covering macOS sampling and leak tools, restic/age/gpg, radare2/rabin2/z3, nmap/nuclei/trivy/grype, and the cloud CLIs already on the Studio (TOOLCAT3 ompkit-toolcat3-t7ugg).

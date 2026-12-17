@@ -1,1 +1,0 @@
-- feat(tools): add 10 installed network and project CLIs (`networksetup`, `ifconfig`, `scutil`, `dig`, `arp`, `brew`, `black`, `cloudflared`, `cfs`, `clutterfreespaces`) to the catalog (TOOLCAT11 ompkit-toolcat11-6rfzh).

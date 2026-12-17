@@ -1,1 +1,0 @@
-- `omp-kit verify` names both next actions when no commit carries a bead, and the decision-close route it prints now runs as printed: the box tick command first, then `omp-kit preflight close`, then `br close --reason --transition-comment`, which is what preflight requires.

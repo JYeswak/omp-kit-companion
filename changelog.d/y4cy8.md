@@ -1,1 +1,0 @@
-- fix(test): release-advance-reparent runs inside its own bound; the new `pr-hang` case plants the unrepaired PR step, and both controls run in 3 s and 5 s (REPARENTTEST1 ompkit-y4cy8).

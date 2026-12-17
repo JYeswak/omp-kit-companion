@@ -1,1 +1,0 @@
-- feat(tools): add the installed llama.cpp companions (`llama-bench`, `llama-quantize`, `llama-perplexity`, `llama-embedding`, `llama-gguf`) to the learning profile (TOOLCAT9 ompkit-toolcat9-jdai3).

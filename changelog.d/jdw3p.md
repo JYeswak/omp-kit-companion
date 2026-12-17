@@ -1,3 +1,0 @@
-- fix(gate): bound the focused planner so a hung push refuses in seconds (GATEFAILFAST ompkit-gate-planner-timeout-jdw3p)
-- `affected-tests.ts` runs through `pysafe run --timeout 30`; the measured-timings lookup runs through `pysafe run --timeout 10`.
-- A planner that hangs now exits 124 and the gate refuses with `focused: affected-test selection failed` instead of parking at `== focused`.

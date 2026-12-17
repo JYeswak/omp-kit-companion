@@ -1,1 +1,0 @@
-- docs(kitlib): the tool catalog section now names the `omp` kind, the `none` probe, and how `cli`, `builtin`, `mcp`, `library` and `manual` rows are judged (TOOLCAT8 ompkit-toolcat8-2nq7k).

@@ -1,1 +1,0 @@
-- **pre-push admits a behind-but-clean WIP candidate.** `WIP_BASE_NOT_ANCESTOR` required the live main tip to be an ancestor of the candidate, which a fleet landing faster than a gate runs can never satisfy; it now refuses only a candidate that shares no history with the tip, and land still re-parents and re-gates the successor (WIPBEHIND1, J-2026-12-17).
