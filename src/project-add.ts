@@ -2,9 +2,9 @@
  * named seats and proves their initial goal delivery. Status reads live seats
  * and their latest recorded mail wake; registration is not a monitoring service.
  */
-import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
@@ -1671,9 +1671,22 @@ export interface ProjectSeatStatus {
 	wake: { outcome: string; at: string | null };
 }
 
+/**
+ * STATUSGOAL1 (ompkit-l97t1): the goal record a seat's own extension wrote, read per session so a
+ * verb can answer "is every seat on a goal" instead of leaving it to tick prose. `record` names the
+ * searched directory even for `none`, so an absent record is explicit and never a silent success.
+ */
+export interface ProjectGoalStatus {
+	status: "active" | "paused" | "none";
+	updated_at: string | null;
+	record: string | null;
+	reason: string | null;
+}
+
 export interface ProjectStatusResult {
 	session: string;
 	repo: string;
+	goal: ProjectGoalStatus;
 	/** Missing pane slots stay explicit even when other recorded seats can be read. */
 	panesRecorded: boolean;
 	seats: ProjectSeatStatus[];
@@ -1913,6 +1926,75 @@ function statusJournal(file: string | null, sources: ProjectStatusSource[], io: 
 	return state;
 }
 
+const GOAL_STATE_MAX_FILES = 64;
+const GOAL_STATE_MAX_BYTES = 64 << 10;
+
+/**
+ * The `goal-state/` records written by the seat's own extension (extensions/kit-goal-state.ts).
+ * Bounded: at most GOAL_STATE_MAX_FILES records of GOAL_STATE_MAX_BYTES are read, and the newest
+ * matching `updated_at` wins. A session with no matching record is `none` with the searched
+ * directory named, never an empty success.
+ */
+function statusGoalState(stateRoot: string, sessionFile: string | null, session: string): ProjectGoalStatus {
+	const dir = join(stateRoot, "goal-state");
+	const none = (reason: string | null): ProjectGoalStatus => ({ status: "none", updated_at: null, record: dir, reason });
+	// The writer gives every session a deterministic path (extensions/kit-goal-state.ts:45:
+	// sha1(sessionFile) first 16 hex + .json), so the exact record is read directly. Without this a
+	// scan slice could miss it once the directory holds more records than the cap - the same
+	// unmeasurability this row exists to remove (GapGrill REWORK, 2026-12-17).
+	const exact = (file: string): ProjectGoalStatus | null => {
+		const path = join(dir, `${createHash("sha1").update(file).digest("hex").slice(0, 16)}.json`);
+		try {
+			const stat = statSync(path);
+			if (!stat.isFile() || stat.size > GOAL_STATE_MAX_BYTES) return null;
+			const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (parsed === null || typeof parsed !== "object") return null;
+			const row = parsed as Record<string, unknown>;
+			if (row.status !== "active" && row.status !== "paused") return null;
+			const stamp = typeof row.updated_at === "number" ? new Date(row.updated_at).toISOString()
+				: typeof row.updated_at === "string" ? row.updated_at : null;
+			if (stamp === null || !Number.isFinite(Date.parse(stamp))) return null;
+			return { status: row.status, updated_at: stamp, record: path, reason: null };
+		} catch { return null; }
+	};
+	if (sessionFile !== null) {
+		const hit = exact(sessionFile);
+		if (hit !== null) return hit;
+	}
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter(name => name.endsWith(".json")).sort().slice(0, GOAL_STATE_MAX_FILES);
+	} catch (error) {
+		return none(`goal-state directory is unreadable: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (names.length === 0) return none("no goal-state record exists for any seat");
+	const stem = sessionFile === null ? null : basename(sessionFile).replace(/\.jsonl$/, "");
+	let best: { status: "active" | "paused"; updated_at: string; record: string } | null = null;
+	for (const name of names) {
+		const path = join(dir, name);
+		let parsed: unknown;
+		try {
+			const stat = statSync(path);
+			if (!stat.isFile() || stat.size > GOAL_STATE_MAX_BYTES) continue;
+			parsed = JSON.parse(readFileSync(path, "utf8"));
+		} catch { continue; }
+		if (parsed === null || typeof parsed !== "object") continue;
+		const row = parsed as Record<string, unknown>;
+		const rowFile = typeof row.session_file === "string" ? row.session_file : null;
+		const rowId = typeof row.session_id === "string" ? row.session_id : null;
+		const matches = (rowFile !== null && sessionFile !== null && rowFile === sessionFile) ||
+			(rowId !== null && (rowId === session || (stem !== null && rowId === stem)));
+		if (!matches) continue;
+		if (row.status !== "active" && row.status !== "paused") continue;
+		const stamp = typeof row.updated_at === "number" ? new Date(row.updated_at).toISOString()
+			: typeof row.updated_at === "string" ? row.updated_at : null;
+		if (stamp === null || !Number.isFinite(Date.parse(stamp))) continue;
+		if (best === null || Date.parse(stamp) >= Date.parse(best.updated_at)) best = { status: row.status, updated_at: stamp, record: path };
+	}
+	if (best === null) return none("no goal-state record matches this session");
+	return { status: best.status, updated_at: best.updated_at, record: best.record, reason: null };
+}
+
 async function statusSeat(entry: StatusEntry, frame: StatusFrame, slot: StatusSlot,
 	row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): Promise<ProjectSeatStatus> {
 	const name = await statusSeatName(entry, frame, slot.id);
@@ -1990,7 +2072,12 @@ async function statusForEntry(entry: StatusEntry, frame: StatusFrame): Promise<{
 	const lastCommit = await statusLastCommit(entry, frame, sources);
 	if (errors.length > 0) reasons.push("TRACKER_UNAVAILABLE");
 	if (lastCommit === null) reasons.push("LAST_COMMIT_UNAVAILABLE");
-	return { ok: true, status: { session: entry.session, repo: entry.repo, panesRecorded, seats, sources,
+	// STATUSGOAL1: the session's own goal record, matched on the coordinator's journal file when one
+	// is live, else on the recorded session id. A `none` row names the searched directory.
+	const goalFile = [coordinator, ...workers].map(id => id === null ? undefined : panes.get(id)?.omp_session_file)
+		.find((file): file is string => typeof file === "string" && isAbsolute(file)) ?? null;
+	const goal = statusGoalState(frame.stateRoot, goalFile, entry.session);
+	return { ok: true, status: { session: entry.session, repo: entry.repo, goal, panesRecorded, seats, sources,
 		coverage: { state: reasons.length === 0 ? "OBSERVED" : "UNKNOWN", expectedPanes: slots.map(slot => `tern:${slot.id}`),
 			observedPanes: seats.filter(seat => seat.alive !== null).map(seat => seat.pane), reasons },
 		beads: { ready: "value" in ready ? ready.value : null, inProgress: "value" in inProgress ? inProgress.value : null,
