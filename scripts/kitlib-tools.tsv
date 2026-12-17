@@ -350,3 +350,5 @@ pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	
 rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
 cargo-clippy	build,testing	cli	Rust linter	rust-best-practices	none	rustup component add clippy
 tailscale	core,network	cli	mesh VPN	ssh	none	brew install tailscale
+spindump	profiling,process	cli	system spin diagnostics	profiling-software-performance	none	xcode-select --install
+size	reverse,build	cli	Mach-O section sizes	reverse-engineer-anything	none	xcode-select --install
