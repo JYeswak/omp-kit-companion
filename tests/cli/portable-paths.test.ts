@@ -216,14 +216,14 @@ async function newPrepushRepo(name: string, includeBaseline = true): Promise<str
 	return repo;
 }
 
-async function runPrepush(repo: string, base: string, head: string, destination?: string) {
+async function runPrepush(repo: string, base: string, head: string, destination?: string, extraEnv: Record<string, string> = {}) {
 	const ref = destination === undefined ? "refs/heads/main" : "refs/heads/wip/fixture/sample";
 	return command(
 		["sh", join(repoRoot, "scripts", "pre-push-gate.sh"), ...(destination === undefined ? [] : ["origin", destination])],
 		repo,
 		{
 			stdin: `refs/heads/main ${head} ${ref} ${base}\n`,
-			env: { GIT_DIR: join(repo, ".git"), GIT_WORK_TREE: repo },
+			env: { GIT_DIR: join(repo, ".git"), GIT_WORK_TREE: repo, ...extraEnv },
 		},
 	);
 }
@@ -538,6 +538,42 @@ test("PRBRANCHBASE1: new WIP refs use destination main and its trusted portabili
 	const refused = await runPrepush(repo, zero, diverged, origin);
 	expect(refused.rc).toBe(1);
 	expect(output(refused)).toContain("WIP_BASE_NOT_ANCESTOR");
+}, fixtureDeadlineS(120) * 1_000);
+
+test("PUSHBEHIND1: a behind WIP candidate is judged on merge-base while destination main supplies the trusted checkers", async () => {
+	const zero = "0".repeat(40);
+	const repo = await newPrepushRepo("prepush-behind-range");
+	const origin = join(scratch.path, "prepush-behind-range-origin");
+	await okay(["git", "init", "-q", "--bare", origin], repo);
+	await gitOkay(repo, "remote", "add", "origin", origin);
+	await gitOkay(repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+	const initial = output(await git(repo, "rev-parse", "HEAD")).trim();
+	mkdirSync(join(repo, "src"), { recursive: true });
+	writeFileSync(join(repo, "src", "behind-clean.ts"), "export const behind = true;\n");
+	await gitOkay(repo, "add", "--", "src/behind-clean.ts");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] behind candidate");
+	const candidate = output(await git(repo, "rev-parse", "HEAD")).trim();
+	// Destination main advances with a recording fresh-gate and an unrelated file.
+	await gitOkay(repo, "switch", "-q", "--detach", initial);
+	mkdirSync(join(repo, "extensions"), { recursive: true });
+	writeFileSync(join(repo, "scripts", "fresh-gate.sh"), "#!/bin/sh\nprintf 'TRUSTED_DESTINATION_MAIN\\n' >> \"$WIPBEHIND_LOG\"\nprintf '%s\\n' \"$@\" >> \"$WIPBEHIND_LOG\"\nexit 0\n");
+	writeFileSync(join(repo, "extensions", "ahead-only.ts"), "export const ahead = true;\n");
+	await gitOkay(repo, "add", "--", "scripts/fresh-gate.sh", "extensions/ahead-only.ts");
+	await gitOkay(repo, "commit", "-q", "-m", "[test] destination main advances");
+	const advanced = output(await git(repo, "rev-parse", "HEAD")).trim();
+	await gitOkay(repo, "push", "-q", "origin", "HEAD:refs/heads/main");
+	const log = join(scratch.path, "pushbehind.log");
+	const result = await runPrepush(repo, zero, candidate, "origin", { WIPBEHIND_LOG: log });
+	const transcript = output(result);
+	expect(transcript).not.toContain("WIP_BASE_NOT_ANCESTOR");
+	expect(transcript).not.toContain("FRESH-GATE: SELECTION GAP");
+	expect(existsSync(log), transcript).toBe(true);
+	const recorded = readFileSync(log, "utf8");
+	expect(recorded).toContain("TRUSTED_DESTINATION_MAIN");
+	expect(recorded).toContain(`--base\n${initial}`);
+	expect(recorded).toContain("--changed-file\nsrc/behind-clean.ts");
+	expect(recorded).not.toContain("extensions/ahead-only.ts");
+	expect(recorded).not.toContain(`\n${advanced}\n`);
 }, fixtureDeadlineS(120) * 1_000);
 
 test("gates: pre-push admits a clean range without a baseline", async () => {

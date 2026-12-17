@@ -167,6 +167,7 @@ case "${remote_ref:-}" in
 		fi
 		;;
 esac
+trusted_ref=""
 case "${remote_ref:-}:${remote_sha:-}" in
 	refs/heads/wip/*:"$ZERO40")
 		# PRBRANCHBASE1: a new WIP ref has no old OID. Judge against the exact push
@@ -178,7 +179,7 @@ case "${remote_ref:-}:${remote_sha:-}" in
 			printf 'pre-push-gate: WIP_BASE_UNAVAILABLE: cannot read destination main; nothing was pushed\n' >&2
 			exit 1
 		fi
-		base_ref=$(printf '%s\n' "$main_advertisement" |
+		main_tip=$(printf '%s\n' "$main_advertisement" |
 			awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" && length($1) == 40 && $1 ~ /^[0-9a-f]+$/ { print $1 }')
 		# WIPBEHIND1: a merge queue accepts a candidate that is BEHIND the tip and
 		# refuses only a DIVERGED one. The old predicate required the live tip to be
@@ -186,16 +187,19 @@ case "${remote_ref:-}:${remote_sha:-}" in
 		# run can never satisfy: main moved three times in the twenty minutes it took
 		# to observe one. Land still re-parents and re-gates the successor, so a
 		# behind-but-clean candidate is retested on the composed tip either way.
-		if [ -z "$base_ref" ]; then
+		if [ -z "$main_tip" ]; then
 			printf 'pre-push-gate: WIP_BASE_UNAVAILABLE: destination main advertisement had no main ref; nothing was pushed\n' >&2
 			exit 1
 		fi
-		if git -C "$ROOT" merge-base --is-ancestor "$base_ref" "$local_sha" 2>/dev/null; then
-			: # the candidate already contains the live tip
-		elif git -C "$ROOT" merge-base "$base_ref" "$local_sha" >/dev/null 2>&1; then
-			# Behind the tip but sharing its history: a merge queue admits this and
-			# retests the composed tip. Refusing it here is what deadlocked the fleet.
-			:
+		if git -C "$ROOT" merge-base --is-ancestor "$main_tip" "$local_sha" 2>/dev/null; then
+			base_ref=$main_tip # the candidate already contains the live tip
+		elif git -C "$ROOT" merge-base "$main_tip" "$local_sha" >/dev/null 2>&1; then
+			# PUSHBEHIND1: a behind candidate's patch is merge-base..candidate, not
+			# destination-main..candidate (that is main's landed changes reversed).
+			# Keep destination main as the trusted checker archive, but judge the
+			# candidate's own range against the merge-base.
+			trusted_ref=$main_tip
+			base_ref=$(git -C "$ROOT" merge-base "$main_tip" "$local_sha") || { printf 'pre-push-gate: cannot find merge base with destination main\n' >&2; exit 1; }
 		else
 			printf 'pre-push-gate: WIP_BASE_NOT_ANCESTOR: the candidate diverged from destination main; rebase before opening this branch\n' >&2
 			exit 1
@@ -439,7 +443,8 @@ fi
 gate_scripts="$archive"
 if [ -n "${base_ref:-}" ]; then
 	base_archive="$base_root/tree"
-	git -C "$ROOT" archive "$base_ref" | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
+	trusted_base=${trusted_ref:-$base_ref}
+	git -C "$ROOT" archive "$trusted_base" | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
 	gate_scripts="$base_archive"
 fi
  # PUSHIDENTITY1 (ompkit-fp72.135.3.75): the push hook resolves the pushing
