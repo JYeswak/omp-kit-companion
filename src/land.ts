@@ -414,15 +414,6 @@ export async function executePushCheckScript(repo: string, script: Buffer, execu
 	}
 }
 
-/** sha256 of the .omp/push-check blob at a revision, or null when absent/unreadable (never throws). */
-export function pushCheckHeadSha256(repo: string, revision = "HEAD"): string | null {
-	const entry = pushCheckTreeBlob(repo, revision);
-	if (entry.kind !== "blob") return null;
-	const blob = pushCheckBlob(repo, entry.oid);
-	if ("reason" in blob) return null;
-	return createHash("sha256").update(blob.bytes).digest("hex");
-}
-
 /** Raw .omp/push-check bytes at a revision for the push-check verb (never throws). */
 export function pushCheckHeadBytes(repo: string, revision = "HEAD"): { bytes: Buffer; sha256: string; oid: string } | { kind: "missing" } | { kind: "unavailable"; reason: string } {
 	const entry = pushCheckTreeBlob(repo, revision);
