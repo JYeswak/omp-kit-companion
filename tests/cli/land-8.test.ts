@@ -60,11 +60,11 @@ test("LANDGATE2 exact-parent: only the parent's GREEN for exactly the candidate 
 	expect(responseCode(hung.body)).toBe("LAND_PUBLICATION_REFUSED");
 	expect(JSON.stringify(hung.body)).toContain("timed out after 2 s");
 	expect(remoteHead(slow.work)).toBe(slow.base);
-	// The parent's gate gets the quiet-window budget: the 2400 s default deadline less 600 s for the runs themselves.
+	// The parent's gate gets the quiet-window budget capped at 300 s inside the 2400 s default deadline less 600 s.
 	const waitFile = join(scratch, `parent-gate-quiet-${globalThis.fixtureNumber++}.txt`);
 	const quiet = exactParentSetup(null, `printf '%s' "\${FRESH_GATE_QUIET_WAIT_S:-unset}" >'${waitFile}'\nprintf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
 	expect(exactParentRun(quiet, quiet.reviewed).status).toBe(0);
-	expect(readFileSync(waitFile, "utf8")).toBe("1800");
+	expect(readFileSync(waitFile, "utf8")).toBe("300");
 });
 
 // DISKADMIT1 (ompkit-774u.9.8): the private ovnfs checkout is admitted through the one disk rule before

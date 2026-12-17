@@ -3159,7 +3159,7 @@ export async function exactParentCandidateGate(
 	try {
 		// The parent gate uses the exact verified base, never a tag, and can retry unqualified load in its legacy budget.
 		// REUSEMEASURE1: identify land as the gate's producer in the ledger.
-		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, deadlineS - 600)) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
+		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
 		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
 		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
