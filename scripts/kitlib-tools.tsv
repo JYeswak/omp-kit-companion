@@ -359,8 +359,8 @@ protoc	build	cli	Protocol Buffers compiler	api-design-patterns	--version	brew in
 wasm-pack	build	cli	Rust to WebAssembly	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-pack
 deno	build	cli	TypeScript runtime	typescript-best-practices	--version	brew install deno
 syft	security	cli	SBOM generation	compliance-automation	--version	brew install syft
-cosign	security	cli	artifact signing	apple-signing-notarization	version	brew install cosign
-slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	none	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
+cosign	security	cli	artifact signing	apple-signing-notarization	--version	brew install cosign
+slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	--version	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
 mmdc	docs,reports	cli	Mermaid rendering	technical-writing	--version	npm install -g @mermaid-js/mermaid-cli
 marp	docs,reports	cli	Markdown slides	technical-writing	--version	npm install -g @marp-team/marp-cli
 asciinema	docs,media	cli	terminal recording	technical-writing	--version	brew install asciinema
@@ -375,3 +375,16 @@ mise	build	cli	toolchain manager	environment-configuration	--version	brew instal
 glab	core	cli	GitLab CLI	gh-cli	--version	brew install glab
 git-cliff	release	cli	changelog generator	changelog-md-workmanship	--version	brew install git-cliff
 pgcli	data	cli	PostgreSQL REPL	database-operations	--version	pipx install pgcli
+gcc	build	cli	clang C compiler frontend	cross-platform-builds	none	xcode-select --install
+ld	build	cli	Mach-O linker	cross-platform-builds	none	xcode-select --install
+ar	build	cli	static archive tool	cross-platform-builds	none	xcode-select --install
+ranlib	build	cli	archive indexer	cross-platform-builds	none	xcode-select --install
+strip	build	cli	symbol stripping	apple-signing-notarization	none	xcode-select --install
+dsymutil	build	cli	debug symbol aggregation	apple-signing-notarization	none	xcode-select --install
+atos	build	cli	address to symbol	apple-signing-notarization	none	xcode-select --install
+install_name_tool	build	cli	Mach-O install names	apple-signing-notarization	none	xcode-select --install
+xxd	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select --install
+hexdump	reverse,build	cli	hex dump	reverse-engineer-anything	none	xcode-select --install
+stapler	apple,release	cli	notarization ticket stapler	apple-signing-notarization	none	xcode-select --install
+devicectl	apple,testing	cli	Apple device control	mobile-app-readiness	--version	xcode-select --install
+xctrace	apple,profiling	cli	Instruments trace CLI	apple-signing-notarization	none	xcode-select --install
