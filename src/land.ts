@@ -678,8 +678,24 @@ async function runPushCheck(repo: string, base: string, candidate: string, exact
 				return unavailable("candidate_source_unavailable");
 			// Compare directory entry names rather than lstat alone: on a case-insensitive
 			// destination two Git paths may otherwise appear to exist as one file.
-			const paths = new Set(readdirSync(cwd, { recursive: true, withFileTypes: true })
-				.filter((entry) => !entry.isDirectory()).map((entry) => relative(cwd, join(entry.parentPath, entry.name))));
+			// Walk without descending into symlinks: a tracked symlink to a
+			// directory (mode 120000) is one blob in ls-tree, but a recursive
+			// readdir follows it and lists the target's contents under the link
+			// path, so the exported tree never matches (candidate_source_incomplete).
+			// Dirent.isDirectory() is false for a symlink to a directory, so only
+			// true directories descend here and every link counts as one entry.
+			const paths = new Set<string>();
+			{
+				const stack: string[] = [cwd];
+				while (stack.length > 0) {
+					const dir = stack.pop() as string;
+					for (const entry of readdirSync(dir, { withFileTypes: true })) {
+						const full = join(dir, entry.name);
+						if (entry.isDirectory()) stack.push(full);
+						else paths.add(relative(cwd, full));
+					}
+				}
+			}
 			if (paths.size !== blobNames.length ||
 				blobNames.some((name) => !paths.has(name)))
 				return unavailable("candidate_source_incomplete");
