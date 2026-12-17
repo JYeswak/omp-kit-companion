@@ -26,9 +26,8 @@ const RC_EVIDENCE = /\b(?:rc|exit)\s*=?\s*[0-9]+\b/i;
 const LEDGER_EVIDENCE = /\bledger\b/i;
 const PLANTED_BOX = /(?:^|[\s;:,])planted(?:\s+negative)?\s*:/im;
 const PLANT_SCRIPT = /plant-parent\.sh/;
-const FAIL_LINE = /^\s*\(fail\)/m;
-const SUMMARY = /(\d+)\s+pass[^\n]*?(\d+)\s+fail/i;
-const FAIL_ONLY = /(\d+)\s+fail\b/i;
+const BOX_LINE = /^\s*-\s*\[[ xX]\]\s+\[([a-z0-9]+)\]\s+(.*)$/;
+const BOX_COMMAND = /`([^`]+)`\s*->\s*([^;]+?)\s*(?:;|$)/;
 
 export type Clause = "no-evidence" | "no-verifier" | "unpinned" | "vacuous" | "reopened";
 export const CLAUSES: readonly Clause[] = ["no-evidence", "no-verifier", "unpinned", "vacuous", "reopened"];
@@ -88,17 +87,77 @@ export function declaresPlanted(text: string): boolean {
 	return PLANTED_BOX.test(text) || PLANT_SCRIPT.test(text);
 }
 
+export interface PlantedBox {
+	scope: string;
+	command: string;
+	expected: string;
+}
+export interface BoxOutcome {
+	scope: string;
+	command: string;
+	outcome: string;
+}
+
+/** Acceptance boxes that declare planted evidence, with their scope letter, command and declared expectation. */
+export function plantedBoxes(acceptance: string): PlantedBox[] {
+	const boxes: PlantedBox[] = [];
+	for (const line of acceptance.split("\n")) {
+		const box = BOX_LINE.exec(line);
+		if (box === null) continue;
+		if (!/(?:^|[\s;:,])planted(?:\s+negative)?\s*:/i.test(line) && !/plant-parent\.sh/.test(line)) continue;
+		const command = BOX_COMMAND.exec(box[2]!);
+		if (command === null) continue;
+		boxes.push({ scope: box[1]!.toLowerCase(), command: command[1]!.trim(), expected: command[2]!.trim().toLowerCase() });
+	}
+	return boxes;
+}
+
+/** The verifier's recorded per-box outcomes in a close_reason (`[c] <cmd> -> rc 1, expected 1; ...`). */
+export function verifyBoxOutcomes(reason: string): BoxOutcome[] {
+	let tail = reason;
+	let last = -1;
+	for (let at = reason.indexOf("): "); at >= 0; at = reason.indexOf("): ", at + 3)) last = at + 3;
+	if (last >= 0) tail = reason.slice(last);
+	const outcomes: BoxOutcome[] = [];
+	for (const raw of tail.split(/;\s*(?=\[[a-z0-9]+\]\s)/i)) {
+		const part = raw.trim();
+		const split = part.indexOf(" -> ");
+		if (split < 0) continue;
+		const head = /^\[([a-z0-9]+)\]\s+(.+)$/s.exec(part.slice(0, split));
+		if (head === null) continue;
+		outcomes.push({ scope: head[1]!.toLowerCase(), command: head[2]!.trim(), outcome: part.slice(split + 4).trim().toLowerCase() });
+	}
+	return outcomes;
+}
+
 /**
- * The recorded evidence shows a test that MATCHED and FAILED at the parent: a `(fail)` line plus a
- * summary with at least one test run and at least one failure. A bare non-zero exit, or a zero-match
- * filter (`bun test -t NAME` with nothing selected), never counts.
+ * The recorded omp-kit verify outcome for a planted box satisfies it only when the outcome matches the
+ * box's own declared expectation: `rc N, expected N` for a box declaring `-> rc N`, or
+ * `summary <expected>: found` for a box declaring that summary expectation (e.g. `-> 0 fail`).
+ */
+export function verifiedPlantedOutcome(acceptance: string, closeReason: string): boolean {
+	const outcomes = verifyBoxOutcomes(closeReason);
+	if (outcomes.length === 0) return false;
+	return plantedBoxes(acceptance).some((box) => outcomes.some((outcome) => {
+		if (outcome.scope !== box.scope || outcome.command !== box.command) return false;
+		const rc = /^rc\s+(\d+),\s*expected\s+(\d+)$/.exec(outcome.outcome);
+		if (rc !== null) return rc[1] === rc[2] && `rc ${rc[1]}` === box.expected;
+		if (!outcome.outcome.startsWith("summary ") || !outcome.outcome.endsWith(": found")) return false;
+		return outcome.outcome.slice("summary ".length, -": found".length).trim() === box.expected;
+	}));
+}
+
+/**
+ * The recorded evidence shows a test that MATCHED and FAILED at the parent, in any runner's own output:
+ * bun (`(fail)` line + a failing count), pytest (`FAILED <nodeid>` + `N failed`), unittest (`FAIL: name`
+ * + `Ran N tests` + `FAILED`), or any `N pass M fail` / `N failed` summary with M > 0. A bare non-zero
+ * exit, or a zero-match filter (`bun test -t NAME` with nothing selected prints `0 fail`), never counts.
  */
 export function showsPlantedFailure(text: string): boolean {
-	if (!FAIL_LINE.test(text)) return false;
-	const summary = SUMMARY.exec(text);
-	if (summary !== null) return Number(summary[1]) + Number(summary[2]) > 0 && Number(summary[2]) > 0;
-	const only = FAIL_ONLY.exec(text);
-	return only !== null && Number(only[1]) > 0;
+	if (/^\s*\(fail\)/m.test(text) && /(?:^|\n)\s*[1-9]\d*\s+fail\b/.test(text)) return true;
+	if (/^FAILED\s+\S/m.test(text) && /\b[1-9]\d* failed\b/.test(text)) return true;
+	if (/^FAIL: /m.test(text) && /\bRan [1-9]\d* tests?\b/.test(text) && /^FAILED\b/m.test(text)) return true;
+	return /\b[1-9]\d*\s+fail(?:ed)?\b/.test(text);
 }
 
 export function classifyClose(
@@ -115,7 +174,9 @@ export function classifyClose(
 	if (!hasForeignVerifierPass(gates, bead.assignee ?? "")) return { clean: false, clause: "no-verifier" };
 	const acceptance = bead.acceptance_criteria ?? "";
 	if (!declaresPlanted(acceptance) && !declaresPlanted(evidence)) return { clean: false, clause: "unpinned" };
-	if (!showsPlantedFailure(evidence)) return { clean: false, clause: "vacuous" };
+	if (!showsPlantedFailure(evidence) && !verifiedPlantedOutcome(acceptance, bead.close_reason ?? "")) {
+		return { clean: false, clause: "vacuous" };
+	}
 	return { clean: true, clause: null };
 }
 
@@ -207,35 +268,48 @@ export async function cleanClosesCommand(request: ParsedCommand): Promise<CliRes
 	}
 	const clean: string[] = [];
 	const buckets: Record<Clause, string[]> = { "no-evidence": [], "no-verifier": [], unpinned: [], vacuous: [], reopened: [] };
-	for (const bead of inWindow) {
-		const gates = await callBr(["gate", "list", bead.id, "--json"]);
-		const comments = await callBr(["comments", "list", bead.id, "--json"]);
-		let gateRows: CleanCloseGate[] = [];
-		let commentsRows: CleanCloseComment[] = [];
-		try {
-			const parsed: unknown = gates.rc === 0 ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(gates.stdout)) : null;
-			gateRows = gateRowsOf(parsed);
-		} catch {
-			gateRows = [];
+	// Per-bead reads run in bounded batches, and a bead whose close reason already carries the planted evidence
+	// skips the comments read: a day-sized window spends one gate read per bead, not two spawns.
+	const batchSize = 8;
+	for (let start = 0; start < inWindow.length; start += batchSize) {
+		const batch = inWindow.slice(start, start + batchSize);
+		const fetched = await Promise.all(batch.map(async (bead) => {
+			const gates = await callBr(["gate", "list", bead.id, "--json"]);
+			let gateRows: CleanCloseGate[] = [];
+			try {
+				const parsed: unknown = gates.rc === 0 ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(gates.stdout)) : null;
+				gateRows = gateRowsOf(parsed);
+			} catch {
+				gateRows = [];
+			}
+			const acceptance = bead.acceptance_criteria ?? "";
+			const reason = bead.close_reason ?? "";
+			let commentsRows: CleanCloseComment[] = [];
+			if (!showsPlantedFailure(reason) && !verifiedPlantedOutcome(acceptance, reason)) {
+				const comments = await callBr(["comments", "list", bead.id, "--json"]);
+				try {
+					const parsed: unknown = comments.rc === 0 ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(comments.stdout)) : null;
+					commentsRows = commentRowsOf(parsed);
+				} catch {
+					commentsRows = [];
+				}
+			}
+			return { bead, gateRows, commentsRows };
+		}));
+		for (const { bead, gateRows, commentsRows } of fetched) {
+			if (bead.status !== "closed") {
+				const closedRow = gateRows.some((row) => {
+					if ((row.to_status ?? "").trim() !== "closed") return false;
+					const at = instant(row.recorded_at ?? null);
+					return at !== null && at >= since.ms;
+				});
+				if (closedRow) buckets.reopened.push(bead.id);
+				continue;
+			}
+			const verdict = classifyClose(bead, gateRows, commentsRows);
+			if (verdict.clean) clean.push(bead.id);
+			else if (verdict.clause !== null) buckets[verdict.clause].push(bead.id);
 		}
-		try {
-			const parsed: unknown = comments.rc === 0 ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(comments.stdout)) : null;
-			commentsRows = commentRowsOf(parsed);
-		} catch {
-			commentsRows = [];
-		}
-		if (bead.status !== "closed") {
-			const closedRow = gateRows.some((row) => {
-				if ((row.to_status ?? "").trim() !== "closed") return false;
-				const at = instant(row.recorded_at ?? null);
-				return at !== null && at >= since.ms;
-			});
-			if (closedRow) buckets.reopened.push(bead.id);
-			continue;
-		}
-		const verdict = classifyClose(bead, gateRows, commentsRows);
-		if (verdict.clean) clean.push(bead.id);
-		else if (verdict.clause !== null) buckets[verdict.clause].push(bead.id);
 	}
 	const counted = clean.length + CLAUSES.reduce((total, clause) => total + buckets[clause].length, 0);
 	const parts = CLAUSES.filter((clause) => buckets[clause].length > 0).map((clause) => `${buckets[clause].length} ${clause}`);
