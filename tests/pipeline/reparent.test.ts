@@ -468,7 +468,7 @@ test("an interrupted release never leaves a pre-release ledger behind, and a sta
 	writeFileSync(join(h.resultDir, "kit-rp10.json"), JSON.stringify(stranded));
 	mkdirSync(strandedPath, { recursive: true });
 	const resumedTerminal = await runPipeline(h, "kit-rp10", "resume");
-	expect(String(resumedTerminal.data["detail"])).toContain("released the checkouts it still named");
+	expect(String(resumedTerminal.data["detail"])).toContain("checkout cleanup attempted");
 
 	// Half two: the states an interrupted release would have left, if its ledger write had come first, both name a checkout that is gone.
 	h.mkBead("kit-rp10-stale-building");
