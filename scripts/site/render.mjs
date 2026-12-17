@@ -3,7 +3,27 @@
 // owns slots. A slot it cannot fill is refused with a named code, never approximated.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+import { renderVisual } from './visuals.mjs';
+
+/** A published visual: content names an id@version and supplies its data; the item renders it. */
+function catalogueFigure(f) {
+  if (f.svg || f.html || f.raw) refuse('R35_RAW_MARKUP_IN_CONTENT', 'a figure carries raw markup instead of a catalogue item');
+  const named = String(f.visual || '');
+  const [id, version] = named.split('@');
+  if (!id || !version) refuse('R34_VISUAL_NOT_IN_CATALOG', `figure names '${named || '(nothing)'}' instead of id@version`);
+  const r = renderVisual(id, f.data || {});
+  if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
+  const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
+  const equivalent = r.equivalent.rows.length
+    ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : '';
+  return `<figure data-visual="${esc(named)}" data-source="${source}">
+  <div class="fig-body">${r.svg}</div>
+  <figcaption>${esc(f.caption)}</figcaption>${equivalent}
+</figure>`;
+}
 
 const here = dirname(new URL(import.meta.url).pathname);
 const SPEC_DIR = resolve(process.argv.includes('--spec')
@@ -106,10 +126,11 @@ const SECTION = {
   claim(s) {
     requireSlots(s);
     if (!s.receipt || !s.receipt.href) refuse('R01_NO_RECEIPT', `claim '${s.h3}' has no receipt`);
+    const fig = s.figure ? catalogueFigure(s.figure) : '';
     return `<section class="claim">
   <p class="kicker">${esc(s.kicker)}</p>
   <h2>${esc(s.h3)}</h2>
-  <p>${esc(s.body)}</p>${receipt(s.receipt)}
+  <p>${esc(s.body)}</p>${fig}${receipt(s.receipt)}
 </section>`;
   },
   instrument_section(s) {
@@ -146,7 +167,8 @@ const SECTION = {
   },
   gallery(s) {
     requireSlots(s);
-    const figs = (s.figures || []).map((f) => `<figure><div class="fig-body">${f.svg || ''}</div><figcaption>${esc(f.caption)}</figcaption></figure>`).join('');
+    if (!(s.figures || []).length) refuse('R22_SECTION_NO_ARTIFACT', 'gallery has no figures');
+    const figs = (s.figures || []).map(catalogueFigure).join('');
     return `<section class="gallery"><h2>${esc(s.h2)}</h2><div class="fig-grid">${figs}</div></section>`;
   },
   close(s) {
