@@ -24,8 +24,8 @@ typos	docs	cli	spelling check	technical-writing	--version	brew install typos-cli
 knip	review	cli	unused files and exports	code-simplifier	--version	bunx knip
 vulture	review	cli	unused Python code	code-simplifier	--version	uv tool install vulture
 mutmut	testing	cli	Python mutation testing	testing-fuzzing	--version	uv tool install mutmut
-hypothesis	testing	library	property-based tests	testing-fuzzing	none	uv add hypothesis
-fast-check	testing	library	property-based tests	testing-fuzzing	none	bun add -d fast-check
+hypothesis	testing	library	property-based tests	testing-fuzzing	none	project library; check with python3 -c 'import hypothesis'
+fast-check	testing	library	property-based tests	testing-fuzzing	none	project library; check with bun pm ls
 stryker	testing	cli	JavaScript mutation testing	testing-fuzzing	--version	bun add -d @stryker-mutator/core
 check-jsonschema	data	cli	JSON Schema validation	data-quality-validation	--version	uv tool install check-jsonschema
 yq	data	cli	YAML query and validation	-	--version	brew install yq
@@ -91,7 +91,7 @@ lipo	reverse	builtin	fat binary inspection	reverse-engineer-anything	none	-
 plutil	reverse	builtin	property lists	reverse-engineer-anything	none	-
 vol	reverse	cli	memory forensics	reverse-engineer-anything	none	pipx install volatility3
 fls	reverse	cli	filesystem forensics	reverse-engineer-anything	-V	brew install sleuthkit
-pwntools	reverse	library	binary exploitation	reverse-engineer-anything	none	uv add pwntools
+pwntools	reverse	library	binary exploitation	reverse-engineer-anything	none	project library; check with python3 -c 'import pwn'
 class-dump	reverse	cli	Objective-C headers	reverse-engineer-anything	--version	brew install class-dump
 cutter	reverse	cli	GUI disassembly	radare2-binary-analysis	--version	brew install --cask cutter
 omp-kit	conveyor	cli	the kit command surface	omp-kit-guide	--version	see skill omp-kit-guide
@@ -282,7 +282,7 @@ cwebp	media	cli	WebP encoder	image-editor	-version	brew install webp
 avifenc	media	cli	AVIF encoder	image-editor	--version	brew install libavif
 gs	docs,media	cli	Ghostscript PDF and PostScript	ocr-and-documents	--version	brew install ghostscript
 ollama	agents,learning	cli	local LLM runtime	ollama-ops	--version	brew install ollama
-whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-and-meetings	--help	pipx install openai-whisper
+whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-and-meetings	--help	pipx install --python python3.12 openai-whisper
 say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	none	macOS built-in
 cmake	build	cli	build generator	cross-platform-builds	--version	brew install cmake
 ninja	build	cli	fast build runner	cross-platform-builds	--version	brew install ninja
