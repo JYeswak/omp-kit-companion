@@ -62,7 +62,11 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
 	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
-	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py"];
+	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py",
+	"scripts/site/render.mjs", "scripts/site/check.mjs", "scripts/site/tierb.mjs", "scripts/site/metrics.mjs",
+	"scripts/site/coldstart.mjs", "scripts/site/extract.mjs", "scripts/site/extract.run.mjs",
+	"scripts/site/fixtures/content.btp.json",
+];
 export const PACKAGE_FILES = files;
 const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
@@ -84,7 +88,7 @@ const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/skill-search.ts": "SKILL_SEARCH_BUNDLE_FAILED",
 	// UPGRADEHOLD1: the notice reads the fleet upgrade hold through src/upgrade-hold.ts, which the kit-update job shares; shipped raw it would resolve outside the package.
 	"extensions/kit-upgrade-notice.ts": "UPGRADE_NOTICE_BUNDLE_FAILED",
-	"skills/fleet-round/scripts/fleet-round.ts": "FLEET_ROUND_BUNDLE_FAILED",
+"skills/fleet-round/scripts/fleet-round.ts": "FLEET_ROUND_BUNDLE_FAILED",
 	"scripts/ttsr-harness.ts": "HARNESS_BUNDLE_FAILED",
 	"scripts/external-live.mjs": "EXTERNAL_LIVE_BUNDLE_FAILED",
 	"scripts/foundations-runtime.mjs": "FOUNDATIONS_RUNTIME_BUNDLE_FAILED",

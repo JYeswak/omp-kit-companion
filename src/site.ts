@@ -12,10 +12,17 @@ import { fileURLToPath } from "node:url";
 import type { Command, DataSchema } from "./commands.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run } from "./kitlib/run.ts";
+import { releaseRoot } from "./paths.ts";
 
-// Resolved from this module so the verbs work from the checkout and from an installed release
-// that ships scripts/, identically.
-const SITE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "site");
+// In a checkout the scripts live beside this module. In the compiled binary import.meta.url is
+// $bunfs, so the installed release's own root is the only path that can exist there. Resolved
+// lazily: the gate harness compiles the CLI to a bare file, and a boot-time throw there would
+// fail every `--version` for a verb that was never called.
+function siteDir(): string {
+	if (Bun.main.endsWith(".ts")) return resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "site");
+	try { return join(releaseRoot(process.execPath), "scripts", "site"); }
+	catch { return join(dirname(process.execPath), "..", "scripts", "site"); }
+}
 const RUN_DEADLINE_S = 120;
 const decoder = new TextDecoder();
 
@@ -55,7 +62,7 @@ const positionals = (request: ParsedCommand): string[] => (request.argument ?? "
 export async function siteRenderCommand(request: ParsedCommand): Promise<CliResult> {
 	const [content, out] = positionals(request);
 	if (!content || !out) return refusal("SITE_ARGS", "site render needs <content.json> <out.html>", "omp-kit site render content.json out.html");
-	const res = await bun([join(SITE_DIR, "render.mjs"), content, out]);
+	const res = await bun([join(siteDir(), "render.mjs"), content, out]);
 	const parsed = asRecord(res.stdout.trim().split("\n").pop() ?? "{}");
 	if (res.code === 0 && parsed.ok === true) {
 		return { code: 0, data: { ...parsed, overall: "OK", text: `rendered ${out} (${String(parsed.bytes)} bytes, spec ${String(parsed.spec)})` }, verification: "PERFORMED" };
@@ -69,7 +76,7 @@ export async function siteRenderCommand(request: ParsedCommand): Promise<CliResu
 export async function siteCheckCommand(request: ParsedCommand): Promise<CliResult> {
 	const [page] = positionals(request);
 	if (!page) return refusal("SITE_ARGS", "site check needs <page.html>", "omp-kit site check out.html");
-	const res = await bun([join(SITE_DIR, "check.mjs"), page, ...(request.flags.has("--browser") ? ["--browser"] : [])]);
+	const res = await bun([join(siteDir(), "check.mjs"), page, ...(request.flags.has("--browser") ? ["--browser"] : [])]);
 	const parsed = asRecord(res.stdout);
 	if (typeof parsed.ok !== "boolean") {
 		return { code: 2, data: { overall: "ERROR", code: "SITE_CHECK_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
@@ -88,7 +95,7 @@ export async function siteCheckCommand(request: ParsedCommand): Promise<CliResul
 
 export async function siteMetricsCommand(request: ParsedCommand): Promise<CliResult> {
 	const dir = typeof request.flags.get("--dir") === "string" ? String(request.flags.get("--dir")) : undefined;
-	const res = await bun([join(SITE_DIR, "metrics.mjs"), ...(dir ? [dir] : [])]);
+	const res = await bun([join(siteDir(), "metrics.mjs"), ...(dir ? [dir] : [])]);
 	const parsed = asRecord(res.stdout);
 	const m = parsed.metrics && typeof parsed.metrics === "object" ? parsed.metrics as Record<string, unknown> : null;
 	if (!m) return { code: 2, data: { overall: "ERROR", code: "SITE_METRICS_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
@@ -99,7 +106,7 @@ export async function siteMetricsCommand(request: ParsedCommand): Promise<CliRes
 }
 
 export async function siteSelftestCommand(): Promise<CliResult> {
-	const res = await bun([join(SITE_DIR, "check-negatives.mjs")]);
+	const res = await bun([join(siteDir(), "check-negatives.mjs")]);
 	const ok = res.code === 0;
 	return { code: ok ? 0 : 1, data: { overall: ok ? "SELFTEST_PASS" : "FINDINGS",
 		text: ok ? "every planted negative fired and the control page passed" : res.stdout.trim().split("\n").filter((l) => l.startsWith("FAIL")).join("; ") || "selftest failed",
