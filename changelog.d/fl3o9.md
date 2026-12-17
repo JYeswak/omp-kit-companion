@@ -1,0 +1,1 @@
+- fix(release): one machine-wide release-cutter lease; a second release-local refuses naming the live holder (pid, seat, version, source, started) and a dead holder is reclaimed once (ONECUTTER1 ompkit-fl3o9).

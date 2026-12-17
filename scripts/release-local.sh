@@ -200,6 +200,9 @@ if [ "$RESUME_FROM_DRAFT" = 1 ]; then
 	if [ -n "$SOURCE" ]; then RESUME_FROM_TAG=1; RESUME_FROM_DRAFT=0; fi
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an owned scratch directory first"; fi # tempsafe: requires the caller's owned scratch, creates nothing
+# ONECUTTER1 (ompkit-fl3o9): one machine-wide cutter lease helper; acquired after cleanup is registered.
+# shellcheck source=scripts/release-cutter-lock.sh
+. "$ROOT/scripts/release-cutter-lock.sh" || die "cannot load the release cutter lock helper"
 
 # Cancel safety: every external step runs bounded, with stdin from /dev/null, as a waited background child that
 # the exit work kills; the keychain re-locks and the build tree is removed on every exit path. kitlib owns the
@@ -220,8 +223,11 @@ cleanup() {
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
 	drain_package_children
 	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
+	release_cutter_lock_release "${CUTTER_LOCK_DIR:-}"
 }
 kitlib_tmp_atexit cleanup
+CUTTER_LOCK="${OMP_KIT_RELEASE_CUTTER_LOCK:-$HOME/.local/state/omp-kit/release-cutter.lock}"
+release_cutter_lock_acquire "$CUTTER_LOCK" "$$" "${AGENT_NAME:-unknown}" "${VERSION:-next}" "${SOURCE:-origin/main}" || exit 4
 # bounded SECONDS CMD...: run CMD with a deadline and no terminal stdin, interruptible by the trap.
 bounded() {
 	local seconds=$1; shift
