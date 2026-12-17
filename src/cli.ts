@@ -1497,7 +1497,7 @@ function stateRootRefusal(issue: StateRootIssue): CliResult {
 		"Make it a real directory you own with mode 0700 (or move it aside); the kit will not change it.");
 }
 
-function receiptCommand(request: ParsedCommand): CliResult {
+async function receiptCommand(request: ParsedCommand): Promise<CliResult> {
 	const stateRoot = receiptStateRoot();
 	if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
 		"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset; no receipt was changed.");
@@ -1520,7 +1520,7 @@ function receiptCommand(request: ParsedCommand): CliResult {
 					const storeHash = receipt.rows.find(row => row.after?.package_hash)?.after?.package_hash ??
 						receipt.rows.find(row => row.before?.package_hash)?.before?.package_hash ?? "";
 					const runner = createPluginRunner(omp, home, pluginProfiles(home), receipt.store, storeHash);
-					const rows = undoPlugin(receipt, runner, stateRoot);
+					const rows = await undoPlugin(receipt, runner, stateRoot);
 					return { code: rows.some(row => row.status === "REFUSED") ? 1 : 0, data: { overall: "UNVERIFIED", status: rows.some(row => row.status === "REFUSED") ? "PARTIAL" : "RESTORED", receipt_id: request.argument, rows }, verification: "UNVERIFIED" };
 				}
 				const policyPath = join(stateRoot, `policy-${request.argument}.json`);
@@ -1732,16 +1732,35 @@ function pluginProfiles(home: string): PluginProfile[] {
 	return profiles;
 }
 
-export function nativePluginInvoke(omp: string, home: string, profile: string, args: readonly string[]): { code: number; stdout: string; stderr: string } {
-	const env = { ...process.env, HOME: home };
+const PLUGIN_NATIVE_DEADLINE_S = 60;
+
+export async function nativePluginInvoke(omp: string, home: string, profile: string, args: readonly string[], deadlineS = PLUGIN_NATIVE_DEADLINE_S): Promise<{
+	code: number; stdout: string; stderr: string; failure?: string;
+}> {
+	const env: Record<string, string> = { ...process.env, HOME: home };
 	delete env.OMP_PROFILE; delete env.PI_PROFILE; delete env.PI_CODING_AGENT_DIR;
 	// PLUGINCWD1 (ompkit-hc7gs): never inherit the caller's cwd. Under launchd it is $HOME, and omp started in $HOME
 	// without --cwd moves to /tmp, where any stray untrusted project file makes omp-trust-guard refuse to start
 	// (2026-10-22: every auto-relink since 0.2.6x was REFUSED PLUGIN_LIST_UNAVAILABLE by /private/tmp/bunfig.toml).
 	const cwd = join(home, ".local", "state", "omp-kit", "plugin-invoke");
 	mkdirSync(cwd, { recursive: true, mode: 0o700 });
-	const result = Bun.spawnSync([omp, ...(profile === "default" ? [] : ["--profile", profile]), ...args], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-	return { code: result.exitCode ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+	// Await group teardown before observing a postimage or letting undo touch the profile.
+	const stage = args.slice(0, 2).join(" ");
+	try {
+		const result = await runBounded([omp, ...(profile === "default" ? [] : ["--profile", profile]), ...args], {
+			cwd, env, deadline_s: deadlineS, max_output_bytes: 1 << 20,
+		});
+		const elapsed = `${Math.round(result.elapsed_s * 1000)}ms`;
+		const failure = result.timed_out ? `PLUGIN_NATIVE_TIMEOUT:${stage} after ${elapsed}`
+			: result.killed ? `PLUGIN_NATIVE_STOPPED:${stage} after ${elapsed}`
+			: result.truncated ? `PLUGIN_NATIVE_OUTPUT_TRUNCATED:${stage} after ${elapsed}`
+			: undefined;
+		return { code: result.timed_out ? 124 : failure ? 1 : result.rc ?? 1,
+			stdout: Buffer.from(result.stdout).toString(), stderr: Buffer.from(result.stderr).toString(), ...(failure ? { failure } : {}) };
+	} catch (error) {
+		return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error),
+			failure: `PLUGIN_NATIVE_START_FAILED:${stage}` };
+	}
 }
 
 function pluginFilesystemKind(path: string): "ABSENT" | "FILE" | "DIRECTORY" | "SYMLINK" | "OTHER" {
@@ -1768,13 +1787,13 @@ function pluginPackageMetadata(root: string): { hash: string; version: string; r
 	return { hash: pluginPackageHash(root), version: manifest.version, rules };
 }
 
-export function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string): PluginRunner {
+export function createPluginRunner(omp: string, home: string, profiles: readonly PluginProfile[], store: string, storeHash: string, deadlineS = PLUGIN_NATIVE_DEADLINE_S): PluginRunner {
 	const byName = new Map(profiles.map(profile => [profile.name, profile]));
 	const invoke = (profile: string, args: readonly string[]) => {
 		const normalized = args[0] === "--profile" && args[1] === profile ? args.slice(2) : args;
-		return nativePluginInvoke(omp, home, profile, normalized);
+		return nativePluginInvoke(omp, home, profile, normalized, deadlineS);
 	};
-	const snapshot = (name: string): PluginSnapshot => {
+	const snapshot = async (name: string): Promise<PluginSnapshot> => {
 		const profile = byName.get(name);
 		const pluginDir = profile?.pluginDir;
 		const linkPath = join(home, name === "default" ? ".omp/plugins" : `.omp/profiles/${name}/plugins`, "node_modules/omp-kit-companion");
@@ -1796,8 +1815,8 @@ export function createPluginRunner(omp: string, home: string, profiles: readonly
 			try { hashes = pluginProfileHashes(pluginDir); }
 			catch (error) { issue ??= error instanceof Error ? error.message : String(error); }
 
-			const listedResult = invoke(name, ["plugin", "list", "--json"]);
-			if (listedResult.code !== 0 || listedResult.stderr.trim()) issue ??= "PLUGIN_LIST_UNAVAILABLE";
+			const listedResult = await invoke(name, ["plugin", "list", "--json"]);
+			if (listedResult.code !== 0 || listedResult.stderr.trim()) issue ??= listedResult.failure ?? "PLUGIN_LIST_UNAVAILABLE";
 			let listed: Record<string, unknown> = {};
 			try {
 				const parsed: unknown = JSON.parse(listedResult.stdout);
@@ -1826,9 +1845,9 @@ export function createPluginRunner(omp: string, home: string, profiles: readonly
 					version = metadata.version;
 				} catch (error) { issue ??= error instanceof Error ? error.message : String(error); }
 			}
-			const policy = invoke(name, ["config", "get", "ttsr.disabledRules", "--json"]);
+			const policy = await invoke(name, ["config", "get", "ttsr.disabledRules", "--json"]);
 			let disabledRules: readonly string[] | undefined;
-			if (policy.code !== 0 || policy.stderr.trim() || policy.stdout.length > 64 * 1024) issue ??= "PROFILE_POLICY_UNVERIFIED";
+			if (policy.code !== 0 || policy.stderr.trim() || policy.stdout.length > 64 * 1024) issue ??= policy.failure ?? "PROFILE_POLICY_UNVERIFIED";
 			else {
 				try {
 					const value = JSON.parse(policy.stdout) as Record<string, unknown>;
@@ -1864,7 +1883,7 @@ export function createPluginRunner(omp: string, home: string, profiles: readonly
 		setDisabledRules: (profile, rules) => invoke(profile, ["config", "set", "ttsr.disabledRules", JSON.stringify(rules), "--json"]),
 		// PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): judge the snapshot its caller already took. A second
 		// snapshot here launched another `omp plugin list` and `omp config get` per profile for the same fact.
-		postcheck: (profile, current = snapshot(profile)) =>
+		postcheck: (_profile, current) =>
 			current.snapshot_issue === undefined && current.installed &&
 				(current.target === store || (current.link_kind !== "SYMLINK" && current.package_hash === storeHash))
 				? { ok: true }
@@ -1872,7 +1891,7 @@ export function createPluginRunner(omp: string, home: string, profiles: readonly
 	};
 }
 
-function pluginCommand(request: ParsedCommand): CliResult {
+async function pluginCommand(request: ParsedCommand): Promise<CliResult> {
 	const root = kitIdentity().release.root, home = process.env.HOME, stateRoot = receiptStateRoot();
 	if (!root || !home || !isAbsolute(home) || resolve(home) !== home || !stateRoot)
 		return refusal("INSTALL_UNAVAILABLE", "An installed kit, canonical absolute HOME and private state root are required", "Run the compiled kit release with a canonical HOME; no plugin mutation was attempted.");
@@ -1920,7 +1939,8 @@ function pluginCommand(request: ParsedCommand): CliResult {
 			regexBudget = analyzeRegexBudgetOutput(reportOutput);
 		}
 		const runner = createPluginRunner(omp, home, allProfiles, store, metadata.hash);
-		const snapshots = new Map(profiles.map(profile => [profile.name, runner.snapshot(profile.name)]));
+		const snapshots = new Map<string, PluginSnapshot>();
+		for (const profile of profiles) snapshots.set(profile.name, await runner.snapshot(profile.name));
 		const plan = planPlugin(store, profiles, snapshots, {
 			store_version: metadata.version,
 			package_hash: metadata.hash,
@@ -1939,7 +1959,7 @@ function pluginCommand(request: ParsedCommand): CliResult {
 			receipt_id: null as string | null,
 		};
 		if (!request.flags.has("--apply")) return { code: blocked ? 1 : 0, data, verification: "UNVERIFIED" };
-		const receipt = applyPlugin(plan, runner, stateRoot, reportOutput);
+		const receipt = await applyPlugin(plan, runner, stateRoot, reportOutput);
 		const failed = receipt.rows.some(row => row.status !== "APPLIED" && row.status !== "UNCHANGED");
 		return {
 			code: failed ? 1 : 0,

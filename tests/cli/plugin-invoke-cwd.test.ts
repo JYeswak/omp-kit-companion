@@ -31,7 +31,7 @@ function fixture(): { home: string; omp: string } {
 // Runs the real nativePluginInvoke in a child whose cwd is the fixture $HOME, as the launchd job's is.
 function invokeFromHome(home: string, omp: string, extraEnv: Record<string, string> = {}) {
 	const script = `import { nativePluginInvoke } from ${JSON.stringify(CLI)};
-console.log(JSON.stringify(nativePluginInvoke(${JSON.stringify(omp)}, ${JSON.stringify(home)}, "default", ["plugin", "list", "--json"])));`;
+console.log(JSON.stringify(await nativePluginInvoke(${JSON.stringify(omp)}, ${JSON.stringify(home)}, "default", ["plugin", "list", "--json"])));`;
 	const child = Bun.spawnSync([process.execPath, "-e", script], {
 		cwd: home, env: { ...process.env, ...extraEnv }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
 	});

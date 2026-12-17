@@ -7,7 +7,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 const bunFile = (path: string) => Bun.file(path);
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { nativeTestEnv } from "./apply-policy.helpers.ts";
-import { analyzeRegexBudgetOutput, applyPlugin, planPlugin, pluginPackageHash, pluginProfileHashes, pluginReceiptPaths, pluginRowErrors, readPluginReceipt, undoPlugin, type PluginProfile, type PluginRunner, type PluginSnapshot } from "../../src/apply-plugin.ts";
+import { analyzeRegexBudgetOutput, applyPlugin, planPlugin, pluginPackageHash, pluginProfileHashes, pluginReceiptPaths, pluginRowErrors, undoPlugin, type PluginReceipt, type PluginRunner, type PluginSnapshot } from "../../src/apply-plugin.ts";
 import { createPluginRunner } from "../../src/cli.ts";
 
 const store = "/fixture/releases/0.2.5";
@@ -31,7 +31,7 @@ function filesystemKind(path: string): "ABSENT" | "FILE" | "DIRECTORY" | "SYMLIN
 	}
 }
 
-function runner(): { runner: PluginRunner; calls: string[][]; state: Map<string, PluginSnapshot> } {
+function runner() {
 	const calls: string[][] = [];
 	const state = new Map<string, PluginSnapshot>();
 	const initial = (profile: string): PluginSnapshot => ({
@@ -55,7 +55,7 @@ function runner(): { runner: PluginRunner; calls: string[][]; state: Map<string,
 			state.set(profile, { ...snapshot(profile), disabled_rules: [...rules] });
 			return { code: 0, stdout: "", stderr: "" };
 		},
-	} };
+	} satisfies PluginRunner };
 }
 
 test("plans all writable profiles and names DUAL_CONFIG skips", () => {
@@ -64,11 +64,11 @@ test("plans all writable profiles and names DUAL_CONFIG skips", () => {
 	expect(plan.skipped).toEqual([{ profile: "claude", reason: "DUAL_CONFIG" }]);
 });
 
-test("applies per-profile links and persists one receipt", () => {
+test("applies per-profile links and persists one receipt", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("apply");
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
 		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "APPLIED" });
 		expect(fake.calls[0]).toEqual(["default", "plugin", "link", store]);
 		const receiptPath = join(stateRoot, `plugin-${receipt.id}.json`);
@@ -79,12 +79,12 @@ test("applies per-profile links and persists one receipt", () => {
 	}
 });
 
-test("undo restores an absent prior plugin", () => {
+test("undo restores an absent prior plugin", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("undo-absent");
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
-		const rows = undoPlugin(receipt, fake.runner);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
+		const rows = await undoPlugin(receipt, fake.runner);
 		expect(rows).toEqual([{ profile: "default", status: "RESTORED" }]);
 		expect(fake.calls).toEqual([["default", "plugin", "link", store], ["default", "plugin", "uninstall", "omp-kit-companion"]]);
 	} finally {
@@ -94,11 +94,11 @@ test("undo restores an absent prior plugin", () => {
 test("refuses a store nested inside a profile plugin directory", () => {
 	expect(() => planPlugin("/fixture/user-home/.omp/plugins/node_modules/omp-kit-companion", [{ name: "default", configFiles: ["config.yml"], pluginDir: "/fixture/user-home/.omp/plugins" }])).toThrow("STORE_INSIDE_PROFILE_PLUGIN_DIR");
 });
-test("names a profile when postcheck loses its plugin rules", () => {
+test("names a profile when postcheck loses its plugin rules", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("postcheck");
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }, { name: "codex", configFiles: ["config.yml"] }]), { ...fake.runner, postcheck: profile => profile === "codex" ? { ok: false, reason: "POSTCHECK_PARTIAL:PLUGIN_RULES_DIR_MISSING" } : { ok: true } }, stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }, { name: "codex", configFiles: ["config.yml"] }]), { ...fake.runner, postcheck: profile => profile === "codex" ? { ok: false, reason: "POSTCHECK_PARTIAL:PLUGIN_RULES_DIR_MISSING" } : { ok: true } }, stateRoot);
 		expect(receipt.rows.find(row => row.profile === "default")?.status).toBe("APPLIED");
 		expect(receipt.rows.find(row => row.profile === "codex")).toMatchObject({ status: "PARTIAL", reason: "POSTCHECK_PARTIAL:PLUGIN_RULES_DIR_MISSING" });
 	} finally {
@@ -117,14 +117,14 @@ function observingRunner(fake: ReturnType<typeof runner>, reads: string[], postc
 		...(postcheck ? { postcheck } : {}),
 	};
 }
-test("PLUGINPOSTIMAGE1: the terminal postcheck and the receipt read one snapshot per linked profile", () => {
+test("PLUGINPOSTIMAGE1: the terminal postcheck and the receipt read one snapshot per linked profile", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("postimage-count");
 	const reads: string[] = [];
 	const judged: PluginSnapshot[] = [];
 	const profiles = Array.from({ length: 24 }, (_, index) => ({ name: index === 0 ? "default" : `p${String(index).padStart(2, "0")}`, configFiles: ["config.yml"] }));
 	try {
-		const receipt = applyPlugin(planPlugin(store, profiles), observingRunner(fake, reads, (_profile, snapshot) => {
+		const receipt = await applyPlugin(planPlugin(store, profiles), observingRunner(fake, reads, (_profile, snapshot) => {
 			if (snapshot) judged.push(snapshot);
 			return { ok: true };
 		}), stateRoot);
@@ -134,13 +134,13 @@ test("PLUGINPOSTIMAGE1: the terminal postcheck and the receipt read one snapshot
 		// The postcheck judged the very snapshot the receipt persisted, so no mutation can slip between them.
 		expect(judged.length).toBe(profiles.length);
 		for (const [index, row] of receipt.rows.entries()) expect(judged[index]).toBe(row.after as PluginSnapshot);
-		for (const row of receipt.rows) expect(fake.runner.snapshot(row.profile)).toEqual(row.after);
+		for (const row of receipt.rows) expect(row.after).toEqual(fake.runner.snapshot(row.profile));
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
 
-test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to the postcheck and the receipt", () => {
+test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to the postcheck and the receipt", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("postimage-unchanged");
 	const before = { ...fake.runner.snapshot("default"), installed: true, target: resolve(store), link_kind: "SYMLINK" as const };
@@ -151,7 +151,7 @@ test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to 
 	const plan = planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }], new Map([["default", before]]));
 	try {
 		expect(plan.steps[0]?.action).toBe("UNCHANGED");
-		const receipt = applyPlugin(plan, { ...constant, postcheck: (_profile, snapshot) => {
+		const receipt = await applyPlugin(plan, { ...constant, postcheck: (_profile, snapshot) => {
 			if (snapshot) observed.push(snapshot);
 			return { ok: snapshot?.target === before.target };
 		} }, stateRoot);
@@ -165,7 +165,7 @@ test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to 
 	}
 });
 
-test("PLUGINPOSTIMAGE1 planted: a wrong link after the link is PARTIAL on that postimage and refuses undo", () => {
+test("PLUGINPOSTIMAGE1 planted: a wrong link after the link is PARTIAL on that postimage and refuses undo", async () => {
 	const stateRoot = makeStateRoot("postimage-wrong-link");
 	const profile = "default", pluginDir = join(stateRoot, "plugins");
 	mkdirSync(join(pluginDir, "node_modules"), { recursive: true });
@@ -197,7 +197,7 @@ test("PLUGINPOSTIMAGE1 planted: a wrong link after the link is PARTIAL on that p
 	try {
 		const plan = planPlugin(store, [{ name: profile, configFiles: ["config.yml"], pluginDir }], new Map([[profile, observing()]]));
 		expect(plan.steps[0]?.action).toBe("LINK");
-		const receipt = applyPlugin(plan, runnerWithWrongLink, stateRoot);
+		const receipt = await applyPlugin(plan, runnerWithWrongLink, stateRoot);
 		const row = receipt.rows[0];
 		// Planted negative: the terminal postimage saw the wrong link, so this is PARTIAL, never APPLIED.
 		expect(row).toMatchObject({ profile, status: "PARTIAL", reason: "POSTCHECK_PARTIAL:PLUGIN_PACKAGE_MISMATCH" });
@@ -207,7 +207,7 @@ test("PLUGINPOSTIMAGE1 planted: a wrong link after the link is PARTIAL on that p
 		// to restore over a link it cannot prove it wrote.
 		let reads = 0;
 		const undoing: PluginRunner = { ...runnerWithWrongLink, snapshot: name => { reads++; return observing(); } };
-		expect(undoPlugin(receipt, undoing, stateRoot)).toEqual([{ profile, status: "REFUSED", reason: "PLUGIN_UNDO_LINK_POSTIMAGE_MISMATCH" }]);
+		expect(await undoPlugin(receipt, undoing, stateRoot)).toEqual([{ profile, status: "REFUSED", reason: "PLUGIN_UNDO_LINK_POSTIMAGE_MISMATCH" }]);
 		expect(reads).toBe(2);
 		expect(linked).toBe(true);
 	} finally {
@@ -416,7 +416,7 @@ test("a symlink already pointing at the store is unchanged", () => {
 	expect(plan.steps[0]?.action).toBe("UNCHANGED");
 });
 
-test("receipt undo restores runtime exclusions and refuses changed postimages", () => {
+test("receipt undo restores runtime exclusions and refuses changed postimages", async () => {
 	const stateRoot = makeStateRoot("policy-undo");
 	try {
 		const output = budgetReport("FAIL", { complete: true, total_ms: 250, budget_ms: 500,
@@ -428,26 +428,26 @@ test("receipt undo restores runtime exclusions and refuses changed postimages", 
 		const fake = runner();
 		const before = { ...fake.runner.snapshot("codex"), disabled_rules: ["user-rule"] };
 		fake.state.set("codex", before);
-		const receipt = applyPlugin(planPlugin(store, [{ name: "codex", configFiles: ["config.yml"], pluginDir: "/fixture/codex/plugins" }],
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "codex", configFiles: ["config.yml"], pluginDir: "/fixture/codex/plugins" }],
 			new Map([["codex", before]]), { regex_budget: budget, available_rules: ["rule-a"] }), fake.runner, stateRoot, output);
 		expect(receipt.regex_budget?.report_sha256).toBe(budget.report_sha256);
 		expect(receipt.regex_budget_report_file).toBe(`plugin-${receipt.id}.regex-budget.out`);
 		expect(readFileSync(join(stateRoot, receipt.regex_budget_report_file!), "utf8")).toBe(output);
 		expect(receipt.rows[0]).toMatchObject({ profile: "codex", status: "APPLIED", after: { disabled_rules: ["user-rule", "rule-a"] } });
-		expect(undoPlugin(receipt, fake.runner)).toEqual([{ profile: "codex", status: "RESTORED" }]);
+		expect(await undoPlugin(receipt, fake.runner)).toEqual([{ profile: "codex", status: "RESTORED" }]);
 		expect(fake.runner.snapshot("codex")).toEqual(before);
 		expect(fake.calls).toContainEqual(["codex", "config", "set", "ttsr.disabledRules", "[\"user-rule\",\"rule-a\"]"]);
 		expect(fake.calls).toContainEqual(["codex", "config", "set", "ttsr.disabledRules", "[\"user-rule\"]"]);
 
-		const secondReceipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
+		const secondReceipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
 		const postimage = fake.runner.snapshot("default");
 		fake.state.set("default", { ...postimage, lock_hash: "concurrent-change" });
-		expect(undoPlugin(secondReceipt, fake.runner)).toEqual([{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" }]);
+		expect(await undoPlugin(secondReceipt, fake.runner)).toEqual([{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" }]);
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
-test("budgeted apply requires the exact captured report before mutation", () => {
+test("budgeted apply requires the exact captured report before mutation", async () => {
 	const stateRoot = makeStateRoot("budget-report-required");
 	try {
 		const output = budgetReport("FAIL", { complete: true, total_ms: 250, budget_ms: 500,
@@ -460,14 +460,14 @@ test("budgeted apply requires the exact captured report before mutation", () => 
 		const before = fake.runner.snapshot("codex");
 		const plan = planPlugin(store, [{ name: "codex", configFiles: ["config.yml"], pluginDir: "/fixture/codex/plugins" }],
 			new Map([["codex", before]]), { regex_budget: budget, available_rules: ["rule-a"] });
-		expect(() => applyPlugin(plan, fake.runner, stateRoot)).toThrow("REGEX_BUDGET_REPORT_OUTPUT_REQUIRED");
-		expect(() => applyPlugin(plan, fake.runner, stateRoot, `${output}\nchanged`)).toThrow("REGEX_BUDGET_PLAN_REPORT_MISMATCH");
+		await expect(applyPlugin(plan, fake.runner, stateRoot)).rejects.toThrow("REGEX_BUDGET_REPORT_OUTPUT_REQUIRED");
+		await expect(applyPlugin(plan, fake.runner, stateRoot, `${output}\nchanged`)).rejects.toThrow("REGEX_BUDGET_PLAN_REPORT_MISMATCH");
 		expect(fake.calls).toEqual([]);
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
-test("filesystem undo restores plugin config and lock while ignoring a >512 MiB cache", () => {
+test("filesystem undo restores plugin config and lock while ignoring a >512 MiB cache", async () => {
 	const stateRoot = makeStateRoot("filesystem-undo");
 	try {
 		const storePath = join(stateRoot, "store");
@@ -530,13 +530,13 @@ test("filesystem undo restores plugin config and lock while ignoring a >512 MiB 
 				postcheck: () => ({ ok: true }),
 			};
 			const before = snapshot();
-			const receipt = applyPlugin(planPlugin(storePath, [{ name: profile, configFiles: ["config.yml"], pluginDir }],
+			const receipt = await applyPlugin(planPlugin(storePath, [{ name: profile, configFiles: ["config.yml"], pluginDir }],
 				new Map([[profile, before]]), { package_hash: packageHash }), testRunner, stateRoot);
 			expect(receipt.rows[0]).toMatchObject({
 				status: "APPLIED",
 				backup: { lock_state: initialLock ? "FILE" : "ABSENT", runtime_config_state: initialLock ? "FILE" : "ABSENT" },
 			});
-			expect(undoPlugin(receipt, testRunner, stateRoot)).toEqual([{ profile, status: "RESTORED" }]);
+			expect(await undoPlugin(receipt, testRunner, stateRoot)).toEqual([{ profile, status: "RESTORED" }]);
 			const restored = snapshot();
 			expect(restored.plugins_dir_hash).toBe(before.plugins_dir_hash);
 			expect(restored.lock_hash).toBe(before.lock_hash);
@@ -556,7 +556,7 @@ test("filesystem undo restores plugin config and lock while ignoring a >512 MiB 
 	}
 });
 
-test("undo refuses tampering of the plugin link, runtime config, or lock", () => {
+test("undo refuses tampering of the plugin link, runtime config, or lock", async () => {
 	for (const tamper of ["symlink", "runtime-config", "lock"] as const) {
 		const stateRoot = makeStateRoot(`mutation-tamper-${tamper}`);
 		try {
@@ -612,7 +612,7 @@ test("undo refuses tampering of the plugin link, runtime config, or lock", () =>
 				postcheck: () => ({ ok: true }),
 			};
 			const before = snapshot();
-			const receipt = applyPlugin(
+			const receipt = await applyPlugin(
 				planPlugin(storePath, [{ name: "default", configFiles: ["config.yml"], pluginDir }],
 					new Map([["default", before]]), { package_hash: pluginPackageHash(storePath) }),
 				runner,
@@ -626,7 +626,7 @@ test("undo refuses tampering of the plugin link, runtime config, or lock", () =>
 			} else if (tamper === "runtime-config") writeFileSync(runtimeConfig, "{\"plugins\":[\"tampered\"]}\n");
 			else writeFileSync(lockPath, "{\"plugins\":[\"tampered\"]}\n");
 
-			expect(undoPlugin(receipt, runner, stateRoot)).toEqual([
+			expect(await undoPlugin(receipt, runner, stateRoot)).toEqual([
 				{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" },
 			]);
 			if (tamper === "symlink") expect(readlinkSync(linkPath)).toBe(tamperedStore);
@@ -637,7 +637,7 @@ test("undo refuses tampering of the plugin link, runtime config, or lock", () =>
 		}
 	}
 });
-test("directory-backed default plugin is replaced with an exact reversible backup", () => {
+test("directory-backed default plugin is replaced with an exact reversible backup", async () => {
 	const stateRoot = makeStateRoot("directory-undo");
 	try {
 		const storePath = join(stateRoot, "store");
@@ -696,12 +696,12 @@ test("directory-backed default plugin is replaced with an exact reversible backu
 		const plan = planPlugin(storePath, [{ name: profile, configFiles: ["config.yml"], pluginDir }],
 			new Map([[profile, before]]), { package_hash: storePackageHash });
 		expect(plan.steps[0]?.action).toBe("LINK");
-		const receipt = applyPlugin(plan, runnerWithFilesystem, stateRoot);
+		const receipt = await applyPlugin(plan, runnerWithFilesystem, stateRoot);
 		expect(receipt.rows[0]).toMatchObject({
 			status: "APPLIED",
 			backup: { package_state: "DIRECTORY", lock_state: "FILE" },
 		});
-		expect(undoPlugin(receipt, runnerWithFilesystem, stateRoot)).toEqual([{ profile, status: "RESTORED" }]);
+		expect(await undoPlugin(receipt, runnerWithFilesystem, stateRoot)).toEqual([{ profile, status: "RESTORED" }]);
 		const restored = snapshot();
 		expect(restored.plugins_dir_hash).toBe(before.plugins_dir_hash);
 		expect(restored.lock_hash).toBe(before.lock_hash);
@@ -730,13 +730,13 @@ test("planted: receipt candidates include the top-level write location", () => {
 	}
 });
 
-test("ompkit-fp72.29: pre-apply incomplete snapshot refuses with the specific cause, not a generic label", () => {
+test("ompkit-fp72.29: pre-apply incomplete snapshot refuses with the specific cause, not a generic label", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("fp72-29-pre");
 	const issue = "PLUGIN_SNAPSHOT_INCOMPLETE:/fixture/user-home/.omp/plugins";
 	fake.state.set("default", { installed: true, target: "/fixture/releases/0.2.25", link_path: "/fixture/user-home/default/plugins/node_modules/omp-kit-companion", plugins_dir_hash: null, lock_hash: null, link_kind: "SYMLINK", snapshot_issue: issue });
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), fake.runner, stateRoot);
 		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "REFUSED" });
 		expect(receipt.rows[0]?.reason).toContain("PLUGIN_SNAPSHOT_INCOMPLETE");
 		expect(fake.calls).toEqual([]);
@@ -745,7 +745,7 @@ test("ompkit-fp72.29: pre-apply incomplete snapshot refuses with the specific ca
 	}
 });
 
-test("ompkit-fp72.29: post-mutation incomplete snapshot is PARTIAL with the specific cause, never success", () => {
+test("ompkit-fp72.29: post-mutation incomplete snapshot is PARTIAL with the specific cause, never success", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("fp72-29-post");
 	const issue = "PLUGIN_SNAPSHOT_INCOMPLETE:/fixture/user-home/.omp/plugins";
@@ -763,7 +763,7 @@ test("ompkit-fp72.29: post-mutation incomplete snapshot is PARTIAL with the spec
 		},
 	};
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), invoking, stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), invoking, stateRoot);
 		expect(receipt.rows[0]?.status).toBe("PARTIAL");
 		expect(receipt.rows[0]?.reason).toContain("PLUGIN_SNAPSHOT_INCOMPLETE");
 	} finally {
@@ -844,9 +844,8 @@ test("OUTSIDERDOCS2: a bare plugin plan with an unreadable profile listing refus
 
 // PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): the real runner's postcheck judges the snapshot the caller took,
 // so the receipt neither launches a second `omp plugin list` / `omp config get` pair nor replays the postcheck.
-// The compiled kit is the omp stand-in: `plugin list` / `config get` are unknown commands, so it logs each launch
-// and answers them from the environment without touching a real profile.
-function countingOmp(compiled: string): string {
+// The stand-in logs and handles only the native commands this fixture expects.
+function countingOmp(): string {
 	return [
 		"#!/bin/sh",
 		'if [ "$1" = --profile ]; then PROFILE=$2; shift 2; else PROFILE=default; fi',
@@ -864,31 +863,20 @@ function countingOmp(compiled: string): string {
 		'\tprintf \'{"key":"ttsr.disabledRules","value":[]}\n\'',
 		'\texit 0',
 		'fi',
-		`exec "${compiled}" "$@"`,
+		'printf "unexpected native command: %s\\n" "$*" >&2',
+		'exit 2',
 		"",
 	].join("\n");
-}
-let compiledKit: string | undefined;
-function compileKit(dir: string): string {
-	if (compiledKit) return compiledKit;
-	const result = runSync([process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
-		"--no-compile-autoload-bunfig", "--no-compile-autoload-tsconfig", join(import.meta.dir, "../../src/cli.ts"),
-		`--outfile=${join(dir, "omp-kit-cli")}`], { deadline_s: fixtureDeadlineS(120) });
-	if (result.rc !== 0) throw new Error(`kit compile failed: ${Buffer.from(result.stderr).toString()}`);
-	compiledKit = join(dir, "omp-kit-cli");
-	return compiledKit;
 }
 function postimageFixture(label: string, names: readonly string[]): { owned: ReturnType<typeof ownedTmp>; home: string; target: string; stateRoot: string; log: string; previous: Record<string, string | undefined> } {
 	const owned = ownedTmp(label, { root: scratchRoot });
 	const home = join(owned.path, "home"), target = join(owned.path, "release");
-	const compiled = compileKit(owned.path);
 	for (const dir of [join(target, "rules"), join(target, "extensions"), join(owned.path, "tmp"), join(home, "bin")]) mkdirSync(dir, { recursive: true });
 	writeFileSync(join(target, "package.json"), "{\"name\":\"omp-kit-companion\",\"version\":\"0.2.5\"}\n");
 	const plugins = names.map(name => name === "default" ? join(home, ".omp", "plugins") : join(home, ".omp", "profiles", name, "plugins"));
 	for (const pluginDir of plugins) mkdirSync(join(pluginDir, "node_modules"), { recursive: true });
 	const launcher = join(home, "bin", "omp");
-	writeFileSync(launcher, countingOmp(compiled), { mode: 0o755 });
-	// PATH lets every read launch the stand-in; its `exec` line reaches the compiled kit by absolute path.
+	writeFileSync(launcher, countingOmp(), { mode: 0o755 });
 	const previous = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, OMP_CALL_LOG: process.env.OMP_CALL_LOG, FAKE_PLUGIN_TARGET: process.env.FAKE_PLUGIN_TARGET };
 	process.env.PATH = [join(home, "bin"), dirname(process.execPath), "/usr/bin", "/bin"].join(":");
 	process.env.TMPDIR = join(owned.path, "tmp");
@@ -907,7 +895,7 @@ function countCalls(log: string): { list: number; get: number } {
 	return { list: lines.filter(line => line.endsWith(" plugin list --json")).length,
 		get: lines.filter(line => line.endsWith(" config get ttsr.disabledRules --json")).length };
 }
-test("PLUGINPOSTIMAGE1 planted: a postimage that cannot be verified still fails the receipt when the postcheck passes", () => {
+test("PLUGINPOSTIMAGE1 planted: a postimage that cannot be verified still fails the receipt when the postcheck passes", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("postimage-unverified");
 	const issue = "PLUGIN_SNAPSHOT_INCOMPLETE:/fixture/user-home/default/plugins";
@@ -926,39 +914,39 @@ test("PLUGINPOSTIMAGE1 planted: a postimage that cannot be verified still fails 
 		postcheck: () => ({ ok: true }),
 	};
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), runnerWithBadPostimage, stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), runnerWithBadPostimage, stateRoot);
 		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "PARTIAL", reason: issue });
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
 
-test("PLUGINPOSTIMAGE1: a mutation after the postimage is detected by undo, which reads the receipt's postimage", () => {
+test("PLUGINPOSTIMAGE1: a mutation after the postimage is detected by undo, which reads the receipt's postimage", async () => {
 	const fake = runner();
 	const stateRoot = makeStateRoot("postimage-drift");
 	const reads: string[] = [];
 	try {
-		const receipt = applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), observingRunner(fake, reads, () => ({ ok: true })), stateRoot);
+		const receipt = await applyPlugin(planPlugin(store, [{ name: "default", configFiles: ["config.yml"] }]), observingRunner(fake, reads, () => ({ ok: true })), stateRoot);
 		const postimage = receipt.rows[0]?.after;
 		expect(postimage).toBeDefined();
 		// Plant the mutation the postimage would have hidden: the state now differs from what the postcheck judged.
 		fake.state.set("default", { ...(postimage as PluginSnapshot), lock_hash: "mutated-after-postimage" });
-		expect(undoPlugin(receipt, fake.runner)).toEqual([{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" }]);
+		expect(await undoPlugin(receipt, fake.runner)).toEqual([{ profile: "default", status: "REFUSED", reason: "POSTIMAGE_CHANGED" }]);
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
 });
 
-test("PLUGINPOSTIMAGE1: the real runner launches one plugin list and one config get per profile", () => {
+test("PLUGINPOSTIMAGE1: the real runner launches one plugin list and one config get per profile", async () => {
 	const f = postimageFixture("prof1-postimage-native", ["default"]);
 	try {
 		const pluginDir = join(f.home, ".omp", "plugins");
 		const runner = createPluginRunner(join(f.home, "bin", "omp"), f.home,
 			[{ name: "default", configFiles: ["config.yml"], pluginDir }], f.target, pluginPackageHash(f.target));
 		const plan = planPlugin(f.target, [{ name: "default", configFiles: ["config.yml"], pluginDir }],
-			new Map([["default", runner.snapshot("default")]]));
+			new Map([["default", await runner.snapshot("default")]]));
 		expect(plan.steps[0]?.action).toBe("LINK");
-		const receipt = applyPlugin(plan, runner, f.stateRoot);
+		const receipt = await applyPlugin(plan, runner, f.stateRoot);
 		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "APPLIED", after: { target: resolve(f.target), version: "0.2.5" } });
 		// Initial, recheck and pre-mutation snapshots, then the one terminal snapshot shared with the receipt.
 		// Planted negative: a receipt that re-observed would launch five pairs.
@@ -969,15 +957,71 @@ test("PLUGINPOSTIMAGE1: the real runner launches one plugin list and one config 
 	}
 }, fixtureDeadlineS(60) * 1000);
 
-test("PLUGINPOSTIMAGE1: 24 profiles cost 4 read pairs each, not 5", () => {
+test("PLUGINREADBATCH1: a timed-out link stops its descendant before explicit undo", async () => {
+	const f = postimageFixture("prof1-deadline", ["default", "next"]);
+	try {
+		const launcher = join(f.home, "bin", "omp");
+		const lateWrite = join(f.owned.path, "late-write");
+		const childPidFile = join(f.owned.path, "child-pid");
+		const command = '\tln -s "$3" "$DIR/node_modules/omp-kit-companion"';
+		const fault = [
+			command,
+			'\tif [ "$PROFILE" = default ]; then',
+			`\t\t(trap '' TERM; sleep 2; printf late > ${JSON.stringify(lateWrite)}) &`,
+			`\t\tprintf '%s\\n' "$!" > ${JSON.stringify(childPidFile)}`,
+			'\t\twait',
+			'\tfi',
+		].join("\n");
+		writeFileSync(launcher, readFileSync(launcher, "utf8").replace(command, fault));
+		const profiles = ["default", "next"].map(name => ({ name, configFiles: ["config.yml"],
+			pluginDir: join(f.home, name === "default" ? ".omp/plugins" : `.omp/profiles/${name}/plugins`) }));
+		const runner = createPluginRunner(launcher, f.home, profiles, f.target, pluginPackageHash(f.target), 0.75);
+		const snapshots = new Map<string, PluginSnapshot>();
+		for (const profile of profiles) snapshots.set(profile.name, await runner.snapshot(profile.name));
+		let checkedBeforeNext = false;
+		const checkedRunner: PluginRunner = {
+			...runner,
+			snapshot: name => {
+				if (name === "next" && !checkedBeforeNext) {
+					const pid = readFileSync(childPidFile, "utf8").trim();
+					const live = runSync(["ps", "-p", pid, "-o", "stat="], { deadline_s: 2 });
+					const status = Buffer.from(live.stdout).toString().trim();
+					expect(live.rc === 1 || (live.rc === 0 && status.startsWith("Z"))).toBe(true);
+					expect(existsSync(lateWrite)).toBe(false);
+					checkedBeforeNext = true;
+				}
+				return runner.snapshot(name);
+			},
+		};
+		const receipt = await applyPlugin(planPlugin(f.target, profiles, snapshots), checkedRunner, f.stateRoot);
+		expect(checkedBeforeNext).toBe(true);
+		const defaultLink = join(profiles[0]!.pluginDir, "node_modules/omp-kit-companion");
+		const nextLink = join(profiles[1]!.pluginDir, "node_modules/omp-kit-companion");
+		expect(receipt.rows.map(row => [row.profile, row.status])).toEqual([["default", "PARTIAL"], ["next", "APPLIED"]]);
+		expect(receipt.rows[0]?.reason).toMatch(/^PLUGIN_NATIVE_TIMEOUT:plugin link /);
+		expect(readlinkSync(defaultLink)).toBe(f.target);
+		expect(readlinkSync(nextLink)).toBe(f.target);
+		expect(await undoPlugin(receipt, runner, f.stateRoot)).toEqual([
+			{ profile: "default", status: "RESTORED" }, { profile: "next", status: "RESTORED" },
+		]);
+		expect([existsSync(defaultLink), existsSync(nextLink), existsSync(lateWrite)]).toEqual([false, false, false]);
+	} finally {
+		restoreEnv(f.previous);
+		f.owned.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1_000);
+
+test("PLUGINPOSTIMAGE1: 24 profiles cost 4 read pairs each, not 5", async () => {
 	const names = Array.from({ length: 24 }, (_, index) => index === 0 ? "default" : `p${String(index).padStart(2, "0")}`);
 	const f = postimageFixture("prof1-postimage-native-n", names);
 	try {
 		const profiles = names.map(name => ({ name, configFiles: ["config.yml"],
 			pluginDir: name === "default" ? join(f.home, ".omp", "plugins") : join(f.home, ".omp", "profiles", name, "plugins") }));
 		const runner = createPluginRunner(join(f.home, "bin", "omp"), f.home, profiles, f.target, pluginPackageHash(f.target));
-		const plan = planPlugin(f.target, profiles, new Map(profiles.map(profile => [profile.name, runner.snapshot(profile.name)])));
-		const receipt = applyPlugin(plan, runner, f.stateRoot);
+		const snapshots = new Map<string, PluginSnapshot>();
+		for (const profile of profiles) snapshots.set(profile.name, await runner.snapshot(profile.name));
+		const plan = planPlugin(f.target, profiles, snapshots);
+		const receipt = await applyPlugin(plan, runner, f.stateRoot);
 		expect(receipt.rows.map(row => row.status)).toEqual(names.map(() => "APPLIED"));
 		expect(countCalls(f.log)).toEqual({ list: 4 * names.length, get: 4 * names.length });
 	} finally {

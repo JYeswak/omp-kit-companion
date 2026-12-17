@@ -72,12 +72,13 @@ export interface PluginReceipt {
 		backup?: PluginUndoBackup;
 	}[];
 }
+type PluginInvocation = { code: number; stdout: string; stderr: string; failure?: string };
 export interface PluginRunner {
-	snapshot(profile: string): PluginSnapshot;
-	invoke(profile: string, args: readonly string[]): { code: number; stdout: string; stderr: string };
-	setDisabledRules?(profile: string, rules: readonly string[]): { code: number; stdout: string; stderr: string };
-	/** Validate an observation someone else already took; applyPlugin never calls it. */
-	postcheck?: (profile: string, snapshot?: PluginSnapshot) => { ok: boolean; reason?: string };
+	snapshot(profile: string): PluginSnapshot | Promise<PluginSnapshot>;
+	invoke(profile: string, args: readonly string[]): PluginInvocation | Promise<PluginInvocation>;
+	setDisabledRules?(profile: string, rules: readonly string[]): PluginInvocation | Promise<PluginInvocation>;
+	/** Validate the terminal snapshot without taking a second observation. */
+	postcheck?: (profile: string, snapshot: PluginSnapshot) => { ok: boolean; reason?: string };
 }
 /** The terminal observation one profile operation takes after its last mutation, and what the receipt records. */
 export interface PluginPostimage {
@@ -502,8 +503,8 @@ function restorePluginFilesystem(
  * Every value is read once, after the last mutation, and the postcheck and the receipt both consume it, so no
  * caller repeats the native plugin list / config get / tree hashes that a second snapshot would launch.
  */
-export function pluginPostimage(runner: Pick<PluginRunner, "snapshot" | "postcheck">, profile: string): PluginPostimage {
-	const snapshot = runner.snapshot(profile);
+export async function pluginPostimage(runner: Pick<PluginRunner, "snapshot" | "postcheck">, profile: string): Promise<PluginPostimage> {
+	const snapshot = await runner.snapshot(profile);
 	return { check: runner.postcheck?.(profile, snapshot), after: snapshot };
 }
 
@@ -574,7 +575,7 @@ export function planPlugin(
 	return { store, steps, skipped, ...(options.regex_budget ? { regex_budget: options.regex_budget } : {}) };
 }
 
-export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: string, regexBudgetReportOutput?: string): PluginReceipt {
+export async function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: string, regexBudgetReportOutput?: string): Promise<PluginReceipt> {
 	if (!isAbsolute(stateRoot) || resolve(stateRoot) !== stateRoot) throw new Error("PLUGIN_BACKUP_ROOT_INVALID");
 	const id = randomUUID();
 	mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
@@ -591,14 +592,14 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 		...plan.skipped.map(item => ({ profile: item.profile, status: "SKIPPED" as const, before: null, after: null, reason: item.reason })),
 	];
 	for (const step of plan.steps) {
-		const before = step.before ?? runner.snapshot(step.profile);
-		const current = runner.snapshot(step.profile);
+		const before = step.before ?? await runner.snapshot(step.profile);
+		const current = await runner.snapshot(step.profile);
 		if (step.refusal_reason) {
 			rows.push({ profile: step.profile, status: "REFUSED", before, after: current, reason: step.refusal_reason });
 			continue;
 		}
 		if (step.before && !sameSnapshot(step.before, current)) {
-			rows.push({ profile: step.profile, status: "REFUSED", before, after: current, reason: "FRESH_PLAN" });
+			rows.push({ profile: step.profile, status: "REFUSED", before, after: current, reason: current.snapshot_issue ?? "FRESH_PLAN" });
 			continue;
 		}
 		if (before.snapshot_issue || before.plugins_dir_hash === null || before.lock_hash === null) {
@@ -615,16 +616,16 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 				continue;
 			}
 		}
-		const preMutation = runner.snapshot(step.profile);
+		const preMutation = await runner.snapshot(step.profile);
 		if (!sameSnapshot(before, preMutation)) {
-			rows.push({ profile: step.profile, status: "REFUSED", before, after: preMutation, reason: "FRESH_PLAN" });
+			rows.push({ profile: step.profile, status: "REFUSED", before, after: preMutation, reason: preMutation.snapshot_issue ?? "FRESH_PLAN" });
 			continue;
 		}
 		const desiredRules = step.disabled_rules_after;
 		const rulesChanged = desiredRules !== undefined &&
 			JSON.stringify(desiredRules) !== JSON.stringify(before.disabled_rules ?? []);
 		if (step.action === "UNCHANGED" && !rulesChanged) {
-			const postimage = pluginPostimage(runner, step.profile);
+			const postimage = await pluginPostimage(runner, step.profile);
 			rows.push(postimage.check && !postimage.check.ok
 				? { profile: step.profile, status: "REFUSED", before, after: postimage.after, reason: postimage.check.reason ?? "POSTCHECK_FAILED" }
 				: { profile: step.profile, status: "UNCHANGED", before, after: postimage.after });
@@ -632,19 +633,19 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 		}
 		if (rulesChanged) {
 			if (!runner.setDisabledRules) {
-				rows.push({ profile: step.profile, status: "REFUSED", before, after: runner.snapshot(step.profile), reason: "PROFILE_POLICY_WRITE_UNAVAILABLE" });
+				rows.push({ profile: step.profile, status: "REFUSED", before, after: await runner.snapshot(step.profile), reason: "PROFILE_POLICY_WRITE_UNAVAILABLE" });
 				continue;
 			}
-			const result = runner.setDisabledRules(step.profile, desiredRules);
-			const after = runner.snapshot(step.profile);
+			const result = await runner.setDisabledRules(step.profile, desiredRules);
+			const after = await runner.snapshot(step.profile);
 			if (result.code !== 0 || JSON.stringify(after.disabled_rules) !== JSON.stringify(desiredRules)) {
 				rows.push({ profile: step.profile, status: sameSnapshot(before, after) ? "REFUSED" : "PARTIAL", before, after,
-					reason: result.stderr || "PROFILE_POLICY_POSTCHECK_FAILED", ...(backup ? { backup } : {}) });
+					reason: result.failure ?? (result.stderr || after.snapshot_issue || "PROFILE_POLICY_POSTCHECK_FAILED"), ...(backup ? { backup } : {}) });
 				continue;
 			}
 			if (!samePluginSnapshot(before, after)) {
-				const restore = runner.setDisabledRules(step.profile, before.disabled_rules ?? []);
-				const restored = runner.snapshot(step.profile);
+				const restore = await runner.setDisabledRules(step.profile, before.disabled_rules ?? []);
+				const restored = await runner.snapshot(step.profile);
 				rows.push({
 					profile: step.profile,
 					status: "REFUSED",
@@ -652,21 +653,21 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 					after: restored,
 					reason: restore.code === 0 && sameSnapshot(before, restored)
 						? "PLUGIN_CHANGED_DURING_POLICY_UPDATE"
-						: "PROFILE_CHANGED_DURING_POLICY_UPDATE",
+						: restore.failure ?? restored.snapshot_issue ?? "PROFILE_CHANGED_DURING_POLICY_UPDATE",
 				});
 				continue;
 			}
 		}
 		if (step.action === "LINK") {
-			const result = runner.invoke(step.profile, step.command.slice(1));
+			const result = await runner.invoke(step.profile, step.command.slice(1));
 			if (result.code !== 0) {
-				const after = runner.snapshot(step.profile);
+				const after = await runner.snapshot(step.profile);
 				rows.push({ profile: step.profile, status: sameSnapshot(before, after) ? "REFUSED" : "PARTIAL", before, after,
-					reason: result.stderr || `plugin link exited ${result.code}`, ...(backup ? { backup } : {}) });
+					reason: result.failure ?? (result.stderr || `plugin link exited ${result.code}`), ...(backup ? { backup } : {}) });
 				continue;
 			}
 		}
-		const { check, after } = pluginPostimage(runner, step.profile);
+		const { check, after } = await pluginPostimage(runner, step.profile);
 		if (check && !check.ok)
 			rows.push({ profile: step.profile, status: "PARTIAL", before, after, reason: check.reason ?? "POSTCHECK_FAILED", ...(backup ? { backup } : {}) });
 		else if (after.snapshot_issue || after.plugins_dir_hash === null || after.lock_hash === null)
@@ -721,11 +722,11 @@ export function pluginReceiptPaths(stateRoot: string): string[] {
 	return found;
 }
 
-export function undoPlugin(
+export async function undoPlugin(
 	receipt: PluginReceipt,
 	runner: PluginRunner,
 	stateRoot?: string,
-): readonly { profile: string; status: "RESTORED" | "REFUSED"; reason?: string }[] {
+): Promise<readonly { profile: string; status: "RESTORED" | "REFUSED"; reason?: string }[]> {
 	const rows: { profile: string; status: "RESTORED" | "REFUSED"; reason?: string }[] = [];
 	for (const row of receipt.rows) {
 		if (row.status !== "APPLIED" && row.status !== "PARTIAL") continue;
@@ -733,9 +734,9 @@ export function undoPlugin(
 			rows.push({ profile: row.profile, status: "REFUSED", reason: "RECEIPT_SNAPSHOT_MISSING" });
 			continue;
 		}
-		const current = runner.snapshot(row.profile);
-		if (!sameSnapshot(row.after, current)) {
-			rows.push({ profile: row.profile, status: "REFUSED", reason: "POSTIMAGE_CHANGED" });
+		const current = await runner.snapshot(row.profile);
+		if (current.snapshot_issue || !sameSnapshot(row.after, current)) {
+			rows.push({ profile: row.profile, status: "REFUSED", reason: current.snapshot_issue ?? "POSTIMAGE_CHANGED" });
 			continue;
 		}
 		let reason: string | undefined;
@@ -755,19 +756,19 @@ export function undoPlugin(
 			else {
 				const command = row.before.installed ? "link" : "uninstall";
 				const target = row.before.target ?? "omp-kit-companion";
-				const result = runner.invoke(row.profile, profileArgs(row.profile, command, target).slice(1));
-				if (result.code !== 0) reason = result.stderr || `plugin undo exited ${result.code}`;
+				const result = await runner.invoke(row.profile, profileArgs(row.profile, command, target).slice(1));
+				if (result.code !== 0) reason = result.failure ?? (result.stderr || `plugin undo exited ${result.code}`);
 			}
 		}
 		if (!reason && JSON.stringify(row.before.disabled_rules ?? []) !== JSON.stringify(row.after.disabled_rules ?? [])) {
 			if (!runner.setDisabledRules || !row.before.disabled_rules) reason = "PROFILE_POLICY_UNDO_UNAVAILABLE";
 			else {
-				const result = runner.setDisabledRules(row.profile, row.before.disabled_rules);
-				if (result.code !== 0) reason = result.stderr || "PROFILE_POLICY_UNDO_FAILED";
+				const result = await runner.setDisabledRules(row.profile, row.before.disabled_rules);
+				if (result.code !== 0) reason = result.failure ?? (result.stderr || "PROFILE_POLICY_UNDO_FAILED");
 			}
 		}
-		const after = runner.snapshot(row.profile);
-		if (!reason && !sameSnapshot(row.before, after)) reason = "UNDO_POSTCHECK_CHANGED";
+		const after = await runner.snapshot(row.profile);
+		if (!reason && !sameSnapshot(row.before, after)) reason = after.snapshot_issue ?? "UNDO_POSTCHECK_CHANGED";
 		rows.push(reason ? { profile: row.profile, status: "REFUSED", reason } : { profile: row.profile, status: "RESTORED" });
 	}
 	return rows;

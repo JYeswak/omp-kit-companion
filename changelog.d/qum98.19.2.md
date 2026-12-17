@@ -1,0 +1,1 @@
+- Plugin refresh and undo now bound each native OMP command. A stalled command reports its stage and stops its process group before the profile is checked or restored.
