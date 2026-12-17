@@ -767,13 +767,19 @@ def _verify_final(args: argparse.Namespace) -> int:
     return 0
 
 
+class ApiNotFound(ValueError):
+    """A `gh api` read answered 404; the caller decides whether that is terminal."""
+
+
 def _command(argv: list[str], *, cwd: str | None = None, timeout: int = 120) -> str:
     result = subprocess.run(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # pysafe: short-lived git/gh leaf commands with no descendants; timeout bounds the wait, DEVNULL stdin
                             timeout=timeout, stdin=subprocess.DEVNULL)
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
     if result.returncode:
-        raise ValueError(f"command failed ({result.returncode}): {argv!r}\n{result.stdout}")
+        # stderr is part of the refusal: `gh` reports 401/403/404 there while stdout stays empty,
+        # and callers classify a 404 from this text (see _api/_api_artifact).
+        raise ValueError(f"command failed ({result.returncode}): {argv!r}\n{result.stdout}{result.stderr}")
     return result.stdout.strip()
 
 
@@ -781,7 +787,31 @@ def _api(repository: str, endpoint: str, *, paginate: bool = False) -> Any:
     argv = ["gh", "api", f"repos/{repository}/{endpoint}"]
     if paginate:
         argv += ["--paginate", "--slurp"]
-    return json.loads(_command(argv))
+    try:
+        return json.loads(_command(argv))
+    except ValueError as error:
+        if "HTTP 404" in str(error):
+            raise ApiNotFound(str(error)) from error
+        raise
+
+
+# A fresh artifact can answer 404 to the step that created it while the read
+# replica catches up (measured: train run 50103835151 uploaded artifact
+# 17140376763, then the next step got 404 for that same id; the identical read
+# returned 200 minutes later with the same token).
+ARTIFACT_READ_DEADLINE_S = float(os.environ.get("RELEASE_REUSE_ARTIFACT_READ_DEADLINE_S", "60"))
+ARTIFACT_READ_POLL_S = float(os.environ.get("RELEASE_REUSE_ARTIFACT_READ_POLL_S", "3"))
+
+
+def _api_artifact(repository: str, artifact_id: str) -> dict[str, Any]:
+    deadline = time.monotonic() + ARTIFACT_READ_DEADLINE_S
+    while True:
+        try:
+            return _api(repository, f"actions/artifacts/{artifact_id}")
+        except ApiNotFound:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(ARTIFACT_READ_POLL_S)
 
 
 def _run_rows(repository: str, workflow: str, event: str = "workflow_dispatch", since: str = "") -> list[dict[str, Any]]:
@@ -1073,7 +1103,7 @@ def _dispatch_allocation(args: argparse.Namespace) -> int:
     plan = _read_json(args.plan)
     if plan.get("kind") != "allocate" or plan.get("qualification_run_id"):
         raise ValueError("this plan cannot allocate a second qualification")
-    artifact = _api(args.repository, f"actions/artifacts/{args.allocation_artifact_id}")
+    artifact = _api_artifact(args.repository, args.allocation_artifact_id)
     owner = _api(args.repository, f"actions/runs/{plan['train_id']}/attempts/{plan['train_attempt']}")
     if (str(owner.get("id")) != plan["train_id"] or owner.get("path") != OWNER_WORKFLOW or owner.get("repository", {}).get("full_name") != args.repository
             or owner.get("head_branch") != "main" or owner.get("run_attempt") != int(plan["train_attempt"])):
