@@ -239,6 +239,38 @@ A failed reconcile leaves `PUSHED` standing and names the converge command to
 run. Remove the verb if it ever publishes a commit that is not a descendant of
 the remote tip.
 
+### Merge-queue mode (LANDQUEUE1)
+
+`omp-kit land --exact-parent SHA --queue --approved-diff SHA256 --apply --yes`
+lands a reviewed single-commit candidate whose parent is an *ancestor* of
+`origin/main`, binding the approval to the patch instead of the sha. The digest
+is the reviewer's own: sha256 over `git diff <candidate>^ <candidate> --`.
+
+When the tip has moved, the queue re-parents through the same `merge-tree`,
+`git commit-tree` and `range-diff` prover exact-parent mode uses, and then
+refuses by name rather than publishing:
+- `LAND_QUEUE_NOT_SINGLE_COMMIT` when the candidate is not one commit;
+- `LAND_QUEUE_DIFF_CHANGED` when the reviewed patch's sha256 is not
+  `--approved-diff` (re-review the diff, or pass the digest that was reviewed);
+- `LAND_QUEUE_INHERITED_TRUNK_CHANGE` when the trunk changed a path this patch
+  also changes. The merge would then publish trunk content for a reviewed path
+  - the one case `range-diff` and the raw-blob comparison cannot see - so the
+  queue refuses instead of publishing the combination.
+Otherwise it runs the parent's gate on the *successor* and publishes that
+commit, recording both shas, both digests and the `range-diff` verdict in
+`exact_parent_queue` beside `exact_parent_rebase`. A candidate whose sole
+parent is already the tip lands through the ordinary exact-parent path
+unchanged; without `--queue` every existing refusal stands, including the
+J-34 successor HOLD.
+
+One queue run at a time: admission is recorded under
+`<gitdir>/omp-kit/land-queue.json` before the first gate, and a second
+`--queue` admission while that run is live is refused `LAND_QUEUE_BUSY`,
+naming the candidate and pid, so main cannot move under a candidate that is
+already testing. A record whose process is gone is ignored and replaced.
+`--approved-diff` without `--queue` is `LAND_QUEUE_APPROVAL_UNUSED`, and
+`--queue` without `--exact-parent` is `LAND_QUEUE_REQUIRES_EXACT_PARENT`.
+
 ## Review mode (LANDPIPE1)
 
 `omp-kit land --checkout NAME --bead ID --review auto --message MSG --apply --yes`

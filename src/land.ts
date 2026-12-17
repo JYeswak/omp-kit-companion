@@ -2562,6 +2562,83 @@ function findAdoptableStrandedTip(repo: string, paths: string[]): StrandedTip | 
 // which merges it and leaves every held commit where it was.
 const EXACT_PARENT_EXCLUSIVE = ["--paths", "--patch", "--base", "--message", "--review", "--bead", "--checkout", "--keep-checkout"] as const;
 
+/**
+ * LANDQUEUE1 (ompkit-land-queue-37n99): the landable shape is a commit whose sole parent is the live origin/main
+ * tip, so a reviewed candidate falls out of shape the moment main moves, and every re-parent mints a new sha that
+ * voids the approval and the hosted CI bound to the old one. The queue keeps the approval bound to the *patch*:
+ * the caller passes the digest of the reviewed diff, the queue re-parents onto fresh origin/main, refuses when the
+ * trunk changed a reviewed path (the successor would then carry trunk content the reviewer never saw), runs the
+ * parent's gate on the successor and publishes it, recording both shas and both digests.
+ */
+const LAND_QUEUE_APPROVAL = /^[0-9a-f]{64}$/;
+const LAND_QUEUE_STATE_FILE = "land-queue.json";
+
+type LandQueueRecord = {
+	approved_diff_sha256: string;
+	reviewed_diff_sha256: string;
+	root_candidate: string;
+	candidate: string;
+	base: string;
+};
+
+type LandQueueState = { pid?: number; candidate?: string; since?: string };
+
+function landQueueStatePath(repo: string): string | null {
+	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
+	if (gitDir.code !== 0 || gitDir.interrupted || gitDir.out.trim() === "") return null;
+	return join(gitDir.out.trim(), "omp-kit", LAND_QUEUE_STATE_FILE);
+}
+
+function processAlive(pid: unknown): boolean {
+	if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function readLandQueueState(path: string): LandQueueState | null {
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+		return parsed !== null && typeof parsed === "object" ? (parsed as LandQueueState) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Admit one queue run: a second admission while a live run holds the queue is refused by name, never waited on. */
+function admitLandQueue(repo: string, candidate: string): { release: () => void } | { refusal: CliResult } {
+	const path = landQueueStatePath(repo);
+	if (path === null)
+		return { refusal: refused("LAND_QUEUE_STATE_UNAVAILABLE", "The queue state directory could not be resolved", "Repair the repository (git rev-parse --absolute-git-dir) and retry; nothing was published.") };
+	const held = readLandQueueState(path);
+	if (held !== null && processAlive(held.pid)) {
+		return { refusal: refused(
+			"LAND_QUEUE_BUSY",
+			`The land queue is already running ${String(held.candidate ?? "a candidate")} (pid ${String(held.pid)}, since ${String(held.since ?? "unknown")}); main must not move under a candidate that is already testing`,
+			"Wait for that queue run to publish or refuse, then admit this candidate; nothing was published.",
+		) };
+	}
+	try {
+		mkdirSync(dirname(path), { recursive: true });
+		const pending = `${path}.${process.pid}.tmp`;
+		writeFileSync(pending, JSON.stringify({ pid: process.pid, candidate, since: new Date().toISOString() } satisfies LandQueueState), { flag: "wx", mode: 0o600 });
+		renameSync(pending, path);
+	} catch (error) {
+		return { refusal: refused("LAND_QUEUE_STATE_UNAVAILABLE", `The queue admission could not be recorded: ${previewText(error instanceof Error ? error.message : String(error), 300)}`, "Repair the repository's Git directory and retry; nothing was published.") };
+	}
+	return {
+		release: () => {
+			try {
+				const current = readLandQueueState(path);
+				if (current !== null && current.pid === process.pid) rmSync(path, { force: true });
+			} catch { /* a stale admission record is refused by the next live check */ }
+		},
+	};
+}
+
 const LAND_EXACT_GATE_DEADLINE_ENV = "OMP_KIT_LAND_EXACT_GATE_DEADLINE_S";
 
 /**
@@ -3086,7 +3163,19 @@ export async function acquireLandTipLock(
 	};
 }
 
+/** LANDQUEUE1: one queue run at a time, admitted before the first gate so a second admission is refused by name. */
 async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
+	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped);
+	const admission = admitLandQueue(repo, String(request.flags.get("--exact-parent") ?? ""));
+	if ("refusal" in admission) return admission.refusal;
+	try {
+		return await landExactParentRun(repo, request, holds, ciScoped);
+	} finally {
+		admission.release();
+	}
+}
+
+async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean): Promise<CliResult> {
 	const started = performance.now();
 	const firstTiming: ExactLandAttemptTiming = {};
 	const timing: ExactLandTiming = { total: 0, tip_lock: 0, tip_lock_held: 0, attempts: [firstTiming] };
@@ -3169,6 +3258,7 @@ async function landExactParentBody(
 	let result = "code" in first ? first :
 		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock);
 	const rebases: RebaseRecord[] = [];
+	let queueRecord: LandQueueRecord | null = null;
 	let rebaseRefusal: CliResult | null = null;
 	for (let retries = 0; ;) {
 		const code = result.errors?.[0]?.code;
@@ -3194,7 +3284,43 @@ async function landExactParentBody(
 			// identity and stops immediately; the successor proceeds only through an explicit fresh land of
 			// that sha carrying its own approval and its own CI. A repository that declares no pull-request CI
 			// keeps the inapplicable semantics it has always had, because J-34 does not apply there.
-			if (ciScoped) {
+			if (ciScoped && request.flags.has("--queue")) {
+				// LANDQUEUE1: the queue lands the successor the HOLD below would hand back, because the approval is
+				// bound to the reviewed *patch* and the queue runs the parent's gate on the successor it publishes.
+				const approved = String(request.flags.get("--approved-diff") ?? "").trim();
+				if (!LAND_QUEUE_APPROVAL.test(approved))
+					return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", "Pass the sha256 of `git diff <candidate>^ <candidate> --` that the reviewer approved; nothing was published.");
+				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
+				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
+				if (parent === "")
+					return refused("LAND_QUEUE_PARENT_UNREADABLE", `The reviewed commit ${candidate.slice(0, 12)} has no readable parent, so the queue cannot bind its patch`, "Repair the commit and retry; nothing was published.");
+				const single = git(repo, ["rev-list", "--count", `${rebased.candidate}^..${rebased.candidate}`]);
+				if (single.code !== 0 || single.interrupted || single.out.trim() !== "1")
+					return refused("LAND_QUEUE_NOT_SINGLE_COMMIT", `The queue lands one reviewed commit, and ${candidate.slice(0, 12)} produced ${single.out.trim() === "" ? "an unreadable commit count" : `${single.out.trim()} commits`}`, "Squash the pull request to one commit on fresh main and review that exact diff; nothing was published.");
+				const reviewedBytes = gitBytes(repo, ["diff", parent, candidate, "--"]);
+				if (reviewedBytes.code !== 0 || reviewedBytes.interrupted)
+					return refused("LAND_QUEUE_DIFF_UNREADABLE", `The reviewed patch of ${candidate.slice(0, 12)} could not be read: ${landGitDetail({ ...reviewedBytes, out: "" })}`, "Repair the repository and retry; nothing was published.");
+				const reviewedDigest = createHash("sha256").update(reviewedBytes.out).digest("hex");
+				if (reviewedDigest !== approved)
+					return refused("LAND_QUEUE_DIFF_CHANGED", `The reviewed patch of ${candidate.slice(0, 12)} hashes to ${reviewedDigest}, not the approved ${approved}`, "Approve the exact diff the queue would publish, or pass the digest of the diff that was reviewed; nothing was published.");
+				// The one thing range-diff and the raw-blob check cannot see: a trunk commit that changed a path this
+				// patch also changes. merge-tree then combines both sides, so the successor publishes trunk content for
+				// a reviewed path - bytes no reviewer saw. Refuse by name instead of publishing the combination.
+				const touched = candidateTouchedPaths(repo, candidate) ?? [];
+				const inherited = touched.filter((path) => {
+					const atBase = treeBlob(repo, rebased.record.base, path);
+					const atParent = treeBlob(repo, parent, path);
+					if (atBase === null || atParent === null) return true;
+					return atBase.oid !== atParent.oid;
+				});
+				if (inherited.length > 0)
+					return refused("LAND_QUEUE_INHERITED_TRUNK_CHANGE", `origin/main changed ${previewText(inherited.join(", "), 300)} since ${parent.slice(0, 12)}, so publishing ${rebased.candidate.slice(0, 12)} would carry trunk content for a reviewed path`, "Rebase the reviewed patch onto the new tip and have that exact diff reviewed again; nothing was published.");
+				queueRecord = queueRecord ?? {
+					approved_diff_sha256: approved, reviewed_diff_sha256: reviewedDigest,
+					root_candidate: candidate, candidate: rebased.candidate, base: rebased.record.base,
+				};
+				queueRecord = { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base };
+			} else if (ciScoped) {
 				const successorParent = git(repo, ["rev-parse", `${rebased.candidate}^`]);
 				const successorTree = git(repo, ["rev-parse", `${rebased.candidate}^{tree}`]);
 				const identity = {
@@ -3260,6 +3386,7 @@ async function landExactParentBody(
 		? " The tip moved a hunk's line numbers, so the full-index diff sha256 changed; git range-diff binds and reports the same patch."
 		: "";
 	const note = `Rebased the reviewed patch ${root.slice(0, 12)} -> ${last.to.slice(0, 12)} onto origin/main ${last.base.slice(0, 12)} after the tip moved; git range-diff reports ${String(last.commits)} identical commit and no patch line changed.${shifted}`;
+	const queueNote = queueRecord === null ? "" : ` The land queue published ${last.to.slice(0, 12)} for the approved patch ${queueRecord.approved_diff_sha256.slice(0, 12)} (reviewed ${queueRecord.root_candidate.slice(0, 12)}) and ran the gate on that published sha.`;
 	return withSurvivors({
 		...result,
 		data: {
@@ -3269,7 +3396,8 @@ async function landExactParentBody(
 				range_diff: last.range_diff, commits: last.commits,
 				reviewed_diff_sha256: last.reviewed_diff_sha256, published_diff_sha256: last.published_diff_sha256,
 			},
-			...(typeof data.text === "string" ? { text: `${data.text} ${note}` } : {}),
+			...(queueRecord === null ? {} : { exact_parent_queue: { ...queueRecord, candidate: last.to, base: last.base } }),
+			...(typeof data.text === "string" ? { text: `${data.text} ${note}${queueNote}` } : {}),
 		},
 	});
 }
@@ -3851,6 +3979,21 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 	const fileMessage = landMessage(request);
 	if (fileMessage !== null && request.flags.get("--message") === undefined)
 		request = { ...request, flags: new Map(request.flags).set("--message", fileMessage) };
+	// LANDQUEUE1: the queue is a modifier on --exact-parent and its approval digest is mandatory - without it the
+	// re-parented successor would publish bytes no review names.
+	const queueMode = request.flags.has("--queue");
+	const approvedDiff = request.flags.get("--approved-diff");
+	if (queueMode && request.flags.get("--exact-parent") === undefined)
+		return refused("LAND_QUEUE_REQUIRES_EXACT_PARENT", "--queue lands a reviewed commit through --exact-parent and takes no other route", "Name the reviewed commit with --exact-parent and pass --approved-diff; nothing was published.");
+	if (queueMode) {
+		const digest = typeof approvedDiff === "string" ? approvedDiff.trim() : "";
+		if (digest === "")
+			return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", "Pass the sha256 of `git diff <candidate>^ <candidate> --` that the reviewer approved; nothing was published.");
+		if (!LAND_QUEUE_APPROVAL.test(digest))
+			return refused("LAND_QUEUE_APPROVAL_MALFORMED", `--approved-diff must be 64 lowercase hex characters: ${previewText(digest, 80)}`, "Quote the sha256 exactly as `git diff <candidate>^ <candidate> -- | shasum -a 256` printed it; nothing was published.");
+	} else if (approvedDiff !== undefined) {
+		return refused("LAND_QUEUE_APPROVAL_UNUSED", "--approved-diff binds a queue re-parent and needs --queue", "Add --queue (with --exact-parent) or drop --approved-diff; nothing was published.");
+	}
 	// PRBRANCH1 (J-2026-12-11-34): every route reads the hosted CI of the commit it is about to publish, before
 	// it publishes anything. --exact-parent names a commit that already exists; --patch and --review mint a new
 	// one in this run; --paths normally mints one too but can adopt a stranded existing tip, which is read below.
