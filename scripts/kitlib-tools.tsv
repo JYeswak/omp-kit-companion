@@ -302,6 +302,34 @@ llama-quantize	learning,agents	cli	llama.cpp model quantization	llama-cpp	none	b
 llama-perplexity	learning,agents	cli	llama.cpp perplexity evaluation	llama-cpp	none	brew install llama.cpp
 llama-embedding	learning,agents	cli	llama.cpp embeddings	llama-cpp	none	brew install llama.cpp
 llama-gguf	learning,agents	cli	GGUF inspection	llama-cpp	none	brew install llama.cpp
+agent-browser	testing,web	cli	browser automation	browser-testing-with-ntm	--version	see skill dev-browser
+cargo-cache	build,storage	cli	Cargo cache management	rust-best-practices	--version	cargo install cargo-cache
+cargo-flamegraph	perf,profiling	cli	Rust flame graphs	profiling-software-performance	none	cargo install flamegraph
+cargo-fmt	build	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
+cargo-insta	testing	cli	snapshot testing	testing-golden-artifacts	--version	cargo install cargo-insta
+cargo-miri	testing,security	cli	Rust UB interpreter	rust-undefined-behavior-exorcist	none	rustup component add miri
+cargo-outdated	build	cli	dependency freshness	dependency-management	none	cargo install cargo-outdated
+cargo-sqlx	build,data	cli	SQLx migrations	sqlmodel-rust	none	cargo install sqlx-cli
+cargo-tarpaulin	testing	cli	Rust coverage	testing-conformance-harnesses	--version	cargo install cargo-tarpaulin
+cargo-udeps	build	cli	unused dependencies	dependency-management	none	cargo install cargo-udeps
+cargo-git-reaper	core	cli	git worktree and branch cleanup	git-repo-janitor	none	cargo install cargo-git-reaper
+cargo-lane-budget	build,conveyor	cli	RCH lane budget	rch	none	cargo install cargo-lane-budget
+clang	build	cli	C and C++ compiler	cross-platform-builds	--version	xcode-select --install
+clang++	build	cli	C++ compiler	cross-platform-builds	--version	xcode-select --install
+docker-compose	core,deploy	cli	Compose workloads	containerization	version	brew install docker-compose
+git-provenance	core,review	cli	git provenance checks	substrate-provenance-gate	none	see skill substrate-provenance-gate
+git-recovery	core	cli	git recovery	git-stash-janitor	none	see skill git-stash-janitor
+mcp-cf-access-shim	agents,network	cli	Cloudflare Access MCP shim	mcp-cf-access-shim	none	see skill mcp-cf-access-shim
+mcp-z3-prover	agents,reverse	cli	Z3 MCP prover	testing-fuzzing	none	see skill testing-fuzzing
+omp-deepseek	agents	cli	DeepSeek model profile	omp-kit-guide	none	see skill omp-kit-guide
+omp-glm	agents	cli	GLM model profile	omp-kit-guide	none	see skill omp-kit-guide
+omp-kimi	agents	cli	Kimi model profile	kimi-k3	none	see skill kimi-k3
+omp-idle-dispatch	agents,conveyor	cli	idle-seat dispatch	omp-kit-native	none	see skill omp-kit-native
+omp-skill-ledger-import	agents,learning	cli	skill ledger import	jsm	none	see skill jsm
+omp-trust	agents,security	cli	trust and provenance	security-posture	none	see skill security-posture
+swift-inspect	apple,build	cli	Swift runtime inspection	apple-platform-build-tools	none	xcode-select --install
+swiftc	apple,build	cli	Swift compiler	apple-platform-build-tools	--version	xcode-select --install
+xcode-select	apple,build	cli	Xcode toolchain selection	apple-platform-build-tools	--version	xcode-select --install
 pipx	core,build	cli	isolated Python apps	python-best-practices	--version	brew install pipx
 pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	brew install pnpm
 rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
