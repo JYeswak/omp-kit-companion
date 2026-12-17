@@ -5941,6 +5941,17 @@ registerCommandHandler("verify", async request => {
 	if (lessonFlag !== undefined && (typeof lessonFlag !== "string" || !lessonFlag.trim()))
 		return refusal("INVALID_FLAG", "--lesson requires non-empty text", "Pass --lesson TEXT or leave an author Lesson: comment before verification.");
 	const lesson = typeof lessonFlag === "string" ? lessonFlag : undefined;
+	// LESSONCLASS1 (ompkit-oomwx): the close lesson is typed. Both flags are required whenever a lesson is
+	// recorded; each is validated by the lessons writer before any tracker act, so a bad class or a target
+	// the export does not contain refuses the close instead of writing an unusable row.
+	const lessonClassFlag = request.flags.get("--lesson-class");
+	if (lessonClassFlag !== undefined && (typeof lessonClassFlag !== "string" || !lessonClassFlag.trim()))
+		return refusal("INVALID_FLAG", "--lesson-class requires a failure class", "Pass --lesson-class CLASS from omp-kit lessons add --help, or leave the lesson unrecorded.");
+	const lessonClass = typeof lessonClassFlag === "string" ? lessonClassFlag.trim() : undefined;
+	const lessonTargetFlag = request.flags.get("--lesson-target");
+	if (lessonTargetFlag !== undefined && (typeof lessonTargetFlag !== "string" || !lessonTargetFlag.trim()))
+		return refusal("INVALID_FLAG", "--lesson-target requires path:line or 'NONE: <reason>'", "Pass --lesson-target src/x.ts:12, or 'NONE: no code target'.");
+	const lessonTarget = typeof lessonTargetFlag === "string" ? lessonTargetFlag.trim() : undefined;
 	// VERIFYBG1 (ompkit-1ra0d.258): a background task verifier rides --verifier-label with its parent
 	// seat and session id; the recorder stays --actor/AGENT_NAME. Any one flag requires all three.
 	const verifierText = (name: string): string | null | undefined => {
@@ -5998,7 +6009,7 @@ registerCommandHandler("verify", async request => {
 	if (request.flags.get("--live-readback") === true) {
 		if (!actor) return refusal("NO_SEAT_IDENTITY", "no --actor and no AGENT_NAME", "Pass --actor NAME or export AGENT_NAME.");
 		if (request.flags.get("--all") === true) {
-			const all = await liveReadbackAll({ repo, trackerRepo, actor, family, lesson, dryRun });
+			const all = await liveReadbackAll({ repo, trackerRepo, actor, family, lesson, dryRun, ...(lessonClass === undefined ? {} : { lessonClass }), ...(lessonTarget === undefined ? {} : { lessonTarget }) });
 			const unread = all.visited.length === 0 && !all.ok;
 			let code: 0 | 1 | 2 = unread ? 2 : 0;
 			let replayed = false;
@@ -6010,7 +6021,7 @@ registerCommandHandler("verify", async request => {
 			return { code, data: { overall: unread ? "UNVERIFIED" : all.ok ? "OK" : "FINDINGS", visited: all.visited, results: all.results.map(r => ({ bead: r.bead, code: r.code, replays: r.replays, acts: r.acts, log: r.log, ...(r.rollback === undefined ? {} : { rollback: r.rollback }) })), log: all.log }, verification: dryRun || !replayed ? "NOT_RUN" : "PERFORMED" };
 		}
 		if (!request.argument) return refusal("MISSING_ARGUMENT", "A LIVEREADBACK bead id is required", "Use omp-kit verify CHILD --live-readback, or --live-readback --all.");
-		const live = await liveReadback({ bead: request.argument, repo, trackerRepo, actor, family, lesson, dryRun });
+		const live = await liveReadback({ bead: request.argument, repo, trackerRepo, actor, family, lesson, dryRun, ...(lessonClass === undefined ? {} : { lessonClass }), ...(lessonTarget === undefined ? {} : { lessonTarget }) });
 		return { code: live.code === "CLOSED" || live.code === "DRY_RUN" ? 0 : live.code === "REWORK" ? 1 : 2, data: { overall: live.code, bead: live.bead, export: live.export, replays: live.replays, acts: live.acts, log: live.log, ...(live.rollback === undefined ? {} : { rollback: live.rollback }) }, verification: live.code === "DRY_RUN" || live.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
 	}
 	if (!request.argument) return refusal("MISSING_ARGUMENT", "A bead id is required", "Use omp-kit verify BEAD --export SHA.");
@@ -6020,7 +6031,7 @@ registerCommandHandler("verify", async request => {
 	const recorder = actor ?? verifier?.parent ?? "";
 	if (verifier !== undefined && recorder === "") return refusal("NO_SEAT_IDENTITY", "no --actor, no AGENT_NAME and no verifiable parent seat", "Pass --verifier-label L --verifier-parent P --verifier-session S with a registered parent seat.");
 	// The producer of --input files is the process that started this CLI run.
-	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }), ...(inputs.length > 0 ? { inputs, inputProducer: process.ppid } : {}) });
+	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(lessonClass === undefined ? {} : { lessonClass }), ...(lessonTarget === undefined ? {} : { lessonTarget }), ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }), ...(inputs.length > 0 ? { inputs, inputProducer: process.ppid } : {}) });
 	const code = res.code === "SELF_REPLAY" ? (res.ok ? (res.receipt?.path === null ? 2 : 0) : 1) : res.code === "CLOSED" || res.code === "DRY_RUN" ? 0 : res.code === "REWORK" ? 1 : 2;
 	return { code, data: { overall: res.code, bead: res.bead, export: res.export, replays: res.replays, acts: res.acts, log: res.log, ...(res.receipt === undefined ? {} : { receipt: res.receipt }), ...(res.child === undefined ? {} : { child: res.child }), ...(res.rollback === undefined ? {} : { rollback: res.rollback }) }, verification: res.code === "DRY_RUN" || res.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
 });

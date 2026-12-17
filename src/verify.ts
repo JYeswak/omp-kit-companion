@@ -39,7 +39,8 @@ import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { run } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
-import { appendLocalLesson, readLessonsLog } from "./lessons.ts";
+import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
+import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts";
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
@@ -196,7 +197,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -1052,7 +1053,7 @@ export async function exportNamesBead(repo: string, exportCommit: string, bead: 
 }
 
 export interface BackgroundVerifier { label: string; parent: string; session: string }
-export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; trackerRepo?: string; verifier?: BackgroundVerifier;
+export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; /** LESSONCLASS1 (ompkit-oomwx): the typed failure class the close lesson records (`--lesson-class`); a close without one is refused before any act runs. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line a lesson names as `path:line`, or `NONE: <reason>`. */ lessonTarget?: string; trackerRepo?: string; verifier?: BackgroundVerifier;
 	/** EXPORTCFSENV1 (ompkit-m3nny): inputs the export declares in .omp/verify-inputs.json, offered by the producer that started this run (verify-inputs.ts). */
 	inputs?: RunInputRequest[];
 	/** The process that started this run and produced `inputs`: the CLI passes its parent; a library caller defaults to itself. */
@@ -1131,14 +1132,14 @@ async function closeLesson(explicit: string | undefined, bead: BeadRow, repo: st
  * same bead appends nothing. Best effort: a lesson-write failure is logged, never a
  * close failure.
  */
-function recordCloseLesson(repo: string, bead: string, lesson: string, sha: string, log: string[]): void {
+function recordCloseLesson(repo: string, bead: string, lesson: string, sha: string, log: string[], typed: AddLessonInput): void {
 	try {
 		const existing = readLessonsLog(repo);
 		if (existing.status !== "INVALID" && existing.entries.some(entry => entry.bead === bead)) {
 			log.push(`lesson: ${bead} already recorded in .omp/lessons.local.jsonl; skipping`);
 			return;
 		}
-		appendLocalLesson(repo, { kind: "LESSON", class: "OTHER:verify_close", what: lesson, evidence: `verify ${bead} export ${sha}`, bead });
+		appendLocalLesson(repo, typed);
 		log.push(`lesson: recorded ${bead} in .omp/lessons.local.jsonl`);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -1214,6 +1215,28 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	}
 	const lesson = selfReplay ? "Lesson: self-replay closes nothing" : await closeLesson(input.lesson, row, trackerCwd, env);
 	if (lesson === null) log.push("WARNING: no author Lesson: comment or --lesson supplied; continuing without a lesson");
+	// LESSONCLASS1 (ompkit-oomwx): a close lesson is recorded only with a failure class from
+	// LESSON_FAILURE_CLASSES and a target that is checked, never typed on trust. Prepare it BEFORE
+	// any act: an invalid class or a cited path:line the export does not contain refuses the whole
+	// close rather than failing after the bead is already closed.
+	let preparedLesson: AddLessonInput | null = null;
+	if (!dry && lesson !== null && !selfReplay) {
+		// Only a typed lesson is ever recorded: no catch-all OTHER:verify_close row is written.
+		// A missing class never blocks the close (the fleet's verifiers close with an author
+		// `Lesson:` comment and no class), but the lesson is then not recorded and the log says
+		// how to record it. A supplied class or target is validated before any tracker act.
+		if (input.lessonClass === undefined && input.lessonTarget === undefined) {
+			log.push("lesson: not recorded — every lesson row carries a failure class and a checked target; pass --lesson-class CLASS --lesson-target path:line|'NONE: <reason>' to record it. No catch-all row is written.");
+		} else {
+			try {
+				preparedLesson = prepareCloseLesson(trackerCwd, { bead: input.bead, sha: input.exportSha, what: lesson, class: input.lessonClass, target: input.lessonTarget });
+			} catch (error) {
+				const why = error instanceof Error ? error.message : String(error);
+				log.push(`refused: ${why}; no tracker act ran`);
+				return { ok: false, code: "LESSON_INVALID", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+			}
+		}
+	}
 	// AMPROBE1 (ompkit-yc1am): no verifier-registration probe. Agent Mail is retired, and each `am agents show` copied
 	// the ~125 MB mailbox and leaked the copy when the 10 s deadline killed am first (68 GB on 2026-12-06).
 	const isFullCommit = (value: string) => {
@@ -1745,7 +1768,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const done = await executeActs(acts, trackerCwd, env, { bead: row, actor: input.actor, ...(resume !== null && "revision" in resume ? { resumedChild: resume.child } : {}) });
 	if (done.failure !== null) return await finishAttempt({ ok: false, code: "ACT_FAILED", bead: input.bead, export: input.exportSha, replays, log: log.concat(done.failure).join("\n"), acts: done.acts, child: done.child ?? reuse, rollback: done.rollback });
 	if (done.skippedGate !== null) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${done.skippedGate}'; skipping gate report`);
-	if (lesson !== null) recordCloseLesson(trackerCwd, input.bead, lesson, input.exportSha, log);
+	if (preparedLesson !== null) recordCloseLesson(trackerCwd, input.bead, lesson!, input.exportSha, log, preparedLesson);
 	return await finishAttempt({ ok: true, code: "CLOSED", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts: done.acts, child: done.child ?? reuse });
 	} catch (error) {
 		try { cleanupScratch(); }
@@ -1975,7 +1998,7 @@ async function showBead(id: string, repo: string, env: Record<string, string>, r
 	return { id: field("id") ?? id, title, description: field("description") ?? "", acceptance: field("acceptance_criteria") ?? "", status: field("status") ?? "", assignee: field("assignee"), createdBy: field("created_by"), createdAt: field("created_at"), updatedAt: field("updated_at"), labels, parent: field("parent"), related, openBlockers, readbacks, externalRef: field("external_ref"), sourceRepo: field("source_repo_path") || null };
 }
 
-export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string }
+export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string; /** LESSONCLASS1: the typed failure class the close lesson records. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line the lesson changes, or `NONE: <reason>`. */ lessonTarget?: string }
 
 type LiveTracker = { cwd: string; env: Record<string, string> } | string;
 
@@ -2073,6 +2096,38 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	const lesson = await closeLesson(input.lesson, child, trackerCwd, env)
 		?? (parent.id === child.id ? null : await closeLesson(undefined, parent, trackerCwd, env));
 	if (lesson === null) log.push("WARNING: no author Lesson: comment or --lesson supplied; continuing without a lesson");
+	// LESSONCLASS1: the same typed class/target rule as the export path, prepared before any act. A live
+	// readback closes on the installed kit, so a cited target is checked against the export the bead was
+	// verified on — the `on export <sha>` its description names — never trusted as text. A readback with no
+	// typed class supplied records no lesson and says so, rather than failing after the bead is closed.
+	let preparedLesson: AddLessonInput | null = null;
+	if (!input.dryRun && lesson !== null) {
+		if (input.lessonClass === undefined && input.lessonTarget === undefined) {
+			log.push("lesson: not recorded — every lesson row carries a failure class and a checked target; pass --lesson-class CLASS --lesson-target path:line|'NONE: <reason>' to record it. No catch-all row is written.");
+		} else {
+			// The readback bead, and the bead it reads back, both name the export they judged: the
+			// `on export <sha>` in a generated child's description, or the child's own external-ref
+			// `<kind>:<sha>`. A hand-made child names none, so the installed tree's HEAD is the
+			// artifact a cited target is checked against.
+			const externals = [child.externalRef, parent.externalRef].map(ref => typeof ref === "string" ? ref.split(":").pop() : "");
+			const descriptions = [child.description ?? "", parent.description ?? ""];
+			const head = await run(["git", "rev-parse", "--verify", "HEAD"], { cwd: input.repo, deadline_s: 30, env });
+			const headSha = head.rc === 0 ? text(head.stdout).trim() : "";
+			const lessonExport = [...descriptions.map(text => /on export ([0-9a-f]{7,64})/.exec(text)?.[1]), ...externals, headSha]
+				.find(candidate => typeof candidate === "string" && /^[0-9a-f]{7,64}$/.test(candidate)) ?? "";
+			if (lessonExport === "") {
+				log.push("lesson: no artifact commit could be derived for the typed lesson target; the close proceeds and records no lesson.");
+			} else {
+				try {
+					preparedLesson = prepareCloseLesson(input.repo, { bead: child.id, sha: lessonExport, what: lesson, class: input.lessonClass, target: input.lessonTarget });
+				} catch (error) {
+					const why = error instanceof Error ? error.message : String(error);
+					log.push(`refused: ${why}; no tracker act ran`);
+					return refuse("LESSON_INVALID", why);
+				}
+			}
+		}
+	}
 	const harnessRoot = process.env.GRADE_WAVE_SCRATCH || undefined;
 	const scratch = ownedTmp("verify-live", { bead: input.bead, ...(harnessRoot === undefined ? {} : { root: harnessRoot }) });
 	const realBr = resolveRealBr(env.PATH);
@@ -2117,7 +2172,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	const done = await executeActs(acts, trackerCwd, env, failed.length > 0 ? undefined : { bead: child, actor: input.actor });
 	if (done.failure !== null) return { ok: false, code: "ACT_FAILED", bead: input.bead, export: "installed", replays, log: log.concat(done.failure).join("\n"), acts: done.acts, rollback: done.rollback };
 	if (done.skippedGate !== null) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${done.skippedGate}'; skipping gate report`);
-	if (failed.length === 0 && lesson !== null) recordCloseLesson(trackerCwd, child.id, lesson, "installed", log);
+	if (failed.length === 0 && preparedLesson !== null) recordCloseLesson(trackerCwd, child.id, lesson!, "installed", log, preparedLesson);
 	return { ok: failed.length === 0, code, bead: input.bead, export: "installed", replays, log: log.join("\n"), acts: done.acts };
 }
 

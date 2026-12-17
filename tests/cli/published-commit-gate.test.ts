@@ -53,7 +53,7 @@ test("omp-kit verify refuses an unpublished export before replay and admits it a
 	const args = (exportSha: string) => [
 		"bun", "run",
 		...(process.env.PUBLISH_GATE_MUTATION_PRELOAD ? ["--preload", process.env.PUBLISH_GATE_MUTATION_PRELOAD] : []),
-		"--silent", cliPath, "verify", "kit-1", "--export", exportSha, "--project", dir, "--actor", "Peer", "--lesson", "publication fixture", "--dry-run", "--json",
+		"--silent", cliPath, "verify", "kit-1", "--export", exportSha, "--project", dir, "--actor", "Peer", "--lesson", "publication fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--dry-run", "--json",
 	];
 
 	const missingSha = "0".repeat(40);
@@ -102,7 +102,7 @@ test("VERIFYFETCHDIAG1 preserves UNKNOWN and classifies exact-ref lock and incom
 	const verify = async (extra: Record<string, string> = {}) => {
 		const result = await runFixtureAsync([process.execPath, "run", "--no-env-file", "--config=/dev/null", "--silent",
 			cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson",
-			"publication diagnostic fixture", "--dry-run", "--json"],
+			"publication diagnostic fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--dry-run", "--json"],
 		{ cwd: root, env: { ...env, LC_ALL: "C", ...extra }, floor_s: 15 });
 		return { rc: result.rc, stderr: decoder.decode(result.stderr),
 			json: JSON.parse(decoder.decode(result.stdout)) as {
