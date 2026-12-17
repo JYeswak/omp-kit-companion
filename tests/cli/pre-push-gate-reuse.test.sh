@@ -7,6 +7,7 @@
 # either the shell mirror or the module fails a case instead of silently widening the skip.
 pass=0
 fail=0
+# shellcheck source=tests/cli/pre-push-gate-fixtures.sh
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/pre-push-gate-fixtures.sh"
 
 marker="$TMP/reuse-marker"
@@ -22,7 +23,9 @@ for f in scripts/test-budget.ts scripts/full-suite-verdict-store.py scripts/affe
 done
 git -C "$repo" add -A
 git -C "$repo" commit -qm '[test] judging closure'
-printf '#!/bin/sh\nprintf "gate-ran\n" >> "$GATEREUSE_MARKER"\nexit 0\n' > "$repo/scripts/fresh-gate.sh"
+# The stub reads GATEREUSE_MARKER when it runs, so the variable must survive into the written file.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf "gate-ran\\n" >> "$GATEREUSE_MARKER"\nexit 0\n' > "$repo/scripts/fresh-gate.sh"
 printf 'tests/x.test.ts\n' > "$repo/scripts/gate-ci-only.tsv"
 git -C "$repo" add -A
 git -C "$repo" commit -qm '[test] candidate'
