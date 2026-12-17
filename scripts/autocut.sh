@@ -19,7 +19,7 @@
 #
 # Usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]
 # Test seams: AUTOCUT_RELEASES_JSON (file with `gh api .../releases` output), AUTOCUT_RELEASE_LOCAL (release
-# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, and AUTOCUT_ADVANCE
+# command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, AUTOCUT_ADVANCE
 # (the advance worker command).
 # Exit: 0 decided (CUT done, WAIT, or dry-run done), 2 usage, 4 refused or failed (named on stderr).
 set -u
@@ -173,6 +173,67 @@ for sha in $candidates; do
 done
 
 if [ -z "$source_sha" ]; then
+	# ADVANCEHEAL1 (ompkit-67w0m): a release published outside autocut never ran its
+	# post-publish advance, so main still states the published version and every tick
+	# logs WAIT like a quiet hour. Heal it here: when main's package version equals
+	# the newest published tag, run the same guarded --advance-only --fresh-main once
+	# per tick instead of WAIT. An open advance PR logs ADVANCE_PENDING with its URL
+	# and never opens a second PR. Plan and dry-run stay read-only and keep WAIT.
+	if [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+		heal_main_version=''
+		heal_base_version=${base_tag#v}
+		if git -C "$ROOT" show "$main:package.json" >"$WORK/heal-main-package.json" 2>"$WORK/heal-main-package.err"; then
+			heal_main_version=$(jq -r .version "$WORK/heal-main-package.json" 2>"$WORK/heal-main-version.err") || heal_main_version=''
+			case "$heal_main_version" in ''|null) heal_main_version='' ;; esac
+		fi
+		if [ -n "$heal_main_version" ] && [ "$heal_main_version" = "$heal_base_version" ]; then
+			heal_next=$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$heal_base_version" 2>"$WORK/heal-next.err") || heal_next=''
+			if [ -n "$heal_next" ]; then
+				heal_prs="$WORK/heal-prs.json"
+				heal_prs_rc=0
+				if [ -n "${AUTOCUT_PRS_JSON:-}" ]; then
+					cp "$AUTOCUT_PRS_JSON" "$heal_prs" 2>"$WORK/heal-prs.err" || heal_prs_rc=$?
+				else
+					gh pr list --state open --base main --repo "$REPO_SLUG" --json url,title,headRefName --limit 50 >"$heal_prs" 2>"$WORK/heal-prs.err" || heal_prs_rc=$?
+				fi
+				heal_pending=''
+				if [ "$heal_prs_rc" = 0 ]; then
+					heal_pending=$(jq -r --arg next "$heal_next" '[.. | objects | select(has("url"))] | map(select((.url // "" | contains($next)) or (.title // "" | contains($next)) or (.headRefName // "" | contains($next)))) | .[0].url // empty' "$heal_prs" 2>"$WORK/heal-pending.err") || heal_pending=''
+				fi
+				heal_source=${base_sha:-$main}
+				if [ -n "$heal_pending" ]; then
+					decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_pending; waiting for review, not a failure" "$heal_source" "$heal_base_version"
+					exit 0
+				fi
+				heal_controller="$WORK/release-local.sh"
+				cp "$scripts/release-local.sh" "$heal_controller" || die "cannot stage the release controller"
+				if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
+					# shellcheck disable=SC2086 # fixture command may carry its interpreter
+					set -- $AUTOCUT_ADVANCE
+				else
+					set -- /bin/bash "$heal_controller"
+				fi
+				heal_log="$WORK/advance.log"
+				heal_rc=0
+				AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" OMP_KIT_RELEASE_EXPECTED_SOURCE="$heal_source" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
+					OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
+					run_bounded --timeout 3600 -- "$@" \
+					--advance-only --fresh-main --version "$heal_base_version" >"$heal_log" 2>&1 || heal_rc=$?
+				cat "$heal_log" >&2
+				if [ "$heal_rc" = 0 ]; then
+					decide ADVANCE_OK "v$heal_base_version next-version metadata is on hosted main; qualification follows normal post-land checks" "$heal_source" "$heal_base_version" >&2
+				else
+					heal_url=$(grep -m1 'NEXT_VERSION_PR_PENDING' "$heal_log" | awk '{print $2}') || heal_url=
+					if [ "$heal_rc" = 3 ] && [ -n "$heal_url" ]; then
+						decide ADVANCE_PENDING "v$heal_base_version next-version advance PR pending $heal_url; waiting for review, not a failure" "$heal_source" "$heal_base_version" >&2
+					else
+						decide ADVANCE_FAILED "v$heal_base_version next-version advance failed (rc $heal_rc); retry: release-local --advance-only --fresh-main --version $heal_base_version" "$heal_source" "$heal_base_version" >&2
+					fi
+				fi
+				exit 0
+			fi
+		fi
+	fi
 	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version, a main-role PASS and green CI;${skipped:- no candidates}"
 	exit 0
 fi
