@@ -1,0 +1,1 @@
+- pr open: a checkout with no installed kit pre-push members is now judged by a canonical checkout of the same origin through `core.hooksPath`, and refused with `PR_HOOKS_UNAVAILABLE` when no trusted chain exists, instead of publishing a wip branch with no pre-push gate (PRHOOKGATE1, ompkit-y6j5k.2.2)
