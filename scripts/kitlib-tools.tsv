@@ -359,8 +359,8 @@ protoc	build	cli	Protocol Buffers compiler	api-design-patterns	--version	brew in
 wasm-pack	build	cli	Rust to WebAssembly	optimizing-your-rust-projects-for-wasm-in-browsers-and-phones	--version	cargo install wasm-pack
 deno	build	cli	TypeScript runtime	typescript-best-practices	--version	brew install deno
 syft	security	cli	SBOM generation	compliance-automation	--version	brew install syft
-cosign	security	cli	artifact signing	apple-signing-notarization	--version	brew install cosign
-slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	--version	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
+cosign	security	cli	artifact signing	apple-signing-notarization	version	brew install cosign
+slsa-verifier	security	cli	SLSA provenance verification	compliance-automation	none	go install github.com/slsa-framework/slsa-verifier/v2/cli/slsa-verifier@latest
 mmdc	docs,reports	cli	Mermaid rendering	technical-writing	--version	npm install -g @mermaid-js/mermaid-cli
 marp	docs,reports	cli	Markdown slides	technical-writing	--version	npm install -g @marp-team/marp-cli
 asciinema	docs,media	cli	terminal recording	technical-writing	--version	brew install asciinema
