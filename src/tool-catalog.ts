@@ -10,7 +10,7 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run } from "./kitlib/run.ts";
 import { usageGapReport, type UsageOptions, type UsageReport } from "./tool-usage.ts";
 
-export type ToolKind = "cli" | "builtin" | "mcp" | "library";
+export type ToolKind = "cli" | "builtin" | "omp" | "mcp" | "library";
 export type ToolStatus = "available" | "missing" | "unknown";
 
 export interface ToolSpec {
@@ -69,7 +69,7 @@ export class ToolCatalogError extends Error {
 }
 
 const COLUMNS = ["name", "profiles", "kind", "job", "skill", "probe", "install"] as const;
-const KIND: Record<ToolKind, true> = { cli: true, builtin: true, mcp: true, library: true };
+const KIND: Record<ToolKind, true> = { cli: true, builtin: true, omp: true, mcp: true, library: true };
 const NAME = /^[a-z0-9][a-z0-9+._-]*$/;
 /** Tools the fleet has retired; naming one in the catalog would recommend a dead surface. */
 const RETIRED = new Set(["cass"]);
@@ -134,6 +134,7 @@ function probeArgs(spec: ToolSpec): string[] | null {
 
 async function probe(spec: ToolSpec, env: Record<string, string | undefined>): Promise<ToolReport> {
 	const base = { ...spec, path: null, version: null };
+	if (spec.kind === "omp") return { ...base, status: "available", reason: "OMP builtin; provided by the harness" };
 	if (spec.kind === "mcp" || spec.kind === "library" || spec.probe === "manual") {
 		return { ...base, status: "unknown", reason: `${spec.kind} or manual probe; load the skill to confirm availability` };
 	}

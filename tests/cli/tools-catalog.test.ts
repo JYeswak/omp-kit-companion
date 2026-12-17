@@ -35,6 +35,7 @@ function writeFixture(): void {
 		"unknown-tool\ttest\tcli\tunknown fixture\t-\t--version\tbrew install unknown-tool",
 		"manual-tool\ttest\tmcp\tmanual fixture\tskill\tmanual\tsee skill",
 		"builtin-tool\ttest\tbuiltin\tbuiltin fixture\t-\tnone\t-",
+		"omp-tool\ttest\tomp\tOMP fixture\t-\tnone\tOMP builtin",
 		"",
 	].join("\n"));
 }
@@ -42,8 +43,8 @@ writeFixture();
 
 test("catalog reports available, missing and unknown tools with versions and install hints", async () => {
 	const report = await catalogReport("test", { catalog, env: { PATH: bin }, discover: true });
-	expect(report.total).toBe(5);
-	expect(report.available).toBe(1);
+	expect(report.total).toBe(6);
+	expect(report.available).toBe(2);
 	expect(report.missing).toBe(2);
 	expect(report.unknown).toBe(2);
 	expect(report.overall).toBe("FINDINGS");
@@ -52,6 +53,7 @@ test("catalog reports available, missing and unknown tools with versions and ins
 	expect(report.tools.find(tool => tool.name === "unknown-tool")).toMatchObject({ status: "unknown" });
 	expect(report.tools.find(tool => tool.name === "manual-tool")).toMatchObject({ status: "unknown" });
 	expect(report.tools.find(tool => tool.name === "builtin-tool")).toMatchObject({ status: "missing" });
+	expect(report.tools.find(tool => tool.name === "omp-tool")).toMatchObject({ status: "available" });
 	expect(report.install_plan).toEqual(["brew install missing-tool"]);
 	expect(report.discovery?.scanned).toBe(3);
 	expect(report.discovery?.uncatalogued.map(tool => tool.name)).toContain("extra-tool");
@@ -93,6 +95,6 @@ test("the CLI exposes the same catalog and profile filter", () => {
 	expect(new TextDecoder().decode(result.stderr)).toBe("");
 	expect(result.rc).toBe(0);
 	const envelope = JSON.parse(stdout) as { data: { overall: string; available: number; missing: number; unknown: number; discovery: { uncatalogued: { name: string }[] } } };
-	expect(envelope.data).toMatchObject({ overall: "FINDINGS", available: 1, missing: 2, unknown: 2 });
+	expect(envelope.data).toMatchObject({ overall: "FINDINGS", available: 2, missing: 2, unknown: 2 });
 	expect(envelope.data.discovery.uncatalogued.map(tool => tool.name)).toContain("extra-tool");
 }, fixtureDeadlineS(60) * 1000);

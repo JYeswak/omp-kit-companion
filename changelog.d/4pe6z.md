@@ -1,0 +1,1 @@
+- fix(tools): add an `omp` kind so OMP builtins (timeout, sd, ast_edit, watchexec, entr) report available without a PATH entry, and fix the restic/ctags probes; the core profile is now 88 available, 0 missing, 0 unknown (TOOLCAT7 ompkit-toolcat7-4pe6z).
