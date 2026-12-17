@@ -3089,26 +3089,16 @@ function readJobFinishedAt(home: string, jobName: string): string | null {
  * SVCSKIP1 (ompkit-h3pto.44): the kit's own jobs answer exit 4 when an attempt DEFERS (SKIPPED-OVERLAP with the
  * holder pid, SKIPPED-LOAD above the load ceiling) and never wrote a mutation. Reading that as a failed body is
  * what kept scratch-reaper, session-retain, cache-retain, kit-update and ci-poller "red" through healthy runs.
- * The class is derived from the exit code the job contract defines, plus the receipt's own status when it names a
- * skip, so a caller can separate a deferred attempt from a failed one without parsing prose.
+ * The class is derived from the exit code alone. The receipt is deliberately not consulted (SVCSKIP1 review,
+ * 2026-12-17): receipts are not rewritten on every failing path, so a stale SKIPPED receipt from an earlier tick
+ * would relabel a later exit 1/3/137 failure as deferred — the same false-green this class exists to remove.
  */
 export type LastExitClass = "ok" | "deferred" | "failed" | "unknown";
-export function classifyLastExit(lastExit: number | null, receiptStatus?: string | null): LastExitClass {
+export function classifyLastExit(lastExit: number | null): LastExitClass {
 	if (lastExit === null) return "unknown";
 	if (lastExit === 0) return "ok";
 	if (lastExit === 4) return "deferred";
-	if (typeof receiptStatus === "string" && /^SKIPPED\b/.test(receiptStatus.trim())) return "deferred";
 	return "failed";
-}
-/** The receipt's own status string, when the job wrote one; null otherwise. */
-function readJobReceiptStatus(home: string, jobName: string): string | null {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(jobReceiptPath(home, jobName), "utf8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("status" in parsed)) return null;
-		return typeof parsed.status === "string" ? parsed.status : null;
-	} catch {
-		return null;
-	}
 }
 
 /** Write a job receipt; false when the state root refuses (caller reports). Three guarded call sites share this shape. */
@@ -3550,7 +3540,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const state = linux ? systemctlState(job, defaultRunner) : null;
 			const loaded = print !== null ? launchdLoaded(print) : (state !== null && (state.enabled || state.active));
 			return { name, label: job.label, kind: job.kind, launcher, installed: installed !== null, loaded,
-				lastExit: print?.lastExit ?? null, last_exit_class: classifyLastExit(print?.lastExit ?? null, readJobReceiptStatus(home, name)), runs: print?.runs ?? null, last_run_at: readJobFinishedAt(home, name),
+				lastExit: print?.lastExit ?? null, last_exit_class: classifyLastExit(print?.lastExit ?? null), runs: print?.runs ?? null, last_run_at: readJobFinishedAt(home, name),
 				note: loaded && installed === null ? "Loaded in the live domain but not installed by this kit; list inspects without changing it." : null };
 		}) }, verification: "UNVERIFIED" };
 	}
@@ -3667,7 +3657,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const loaded = launchdLoaded(print);
 				row = { name, label: job.label, installed: installed !== null, loaded,
 					query_ok: print.query_ok, query_error: print.query_error,
-					state: print.state, pid: print.pid, runs: print.runs, lastExit: print.lastExit, last_exit_class: classifyLastExit(print.lastExit, readJobReceiptStatus(home, name)), loaded_plist: print.path, last_run_at: readJobFinishedAt(home, name) };
+					state: print.state, pid: print.pid, runs: print.runs, lastExit: print.lastExit, last_exit_class: classifyLastExit(print.lastExit), loaded_plist: print.path, last_run_at: readJobFinishedAt(home, name) };
 				liveness = daemonLiveness({ loaded, pid: print.pid, query_error: print.query_error });
 			}
 			const loopUnset = loopCloseUnset[name];

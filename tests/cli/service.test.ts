@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import { checkService, checkServiceLinux, ciPollerEnvironment, installService, installServiceDisabled, installSystemd, installSystemdDisabled, KNOWN_JOBS, lockedJobCapMs, notifyJobFailure, parseLaunchctlPrint, planInstall, plistDiff, queryPrint, renderLaunchdPlist, renderSystemdUnits, serviceLabel, systemctlState, systemdTimer, uninstallService, uninstallSystemd, validateLabel, type ServiceJobDef, type ServiceRunResult } from "../../src/service.ts";
 import { backupDir, launchdLoaded, superviseScratchJob } from "../../src/service.ts";
+import { classifyLastExit } from "../../src/cli.ts";
 import { checkPlistContract, checkSystemdContract } from "../../src/service-contract.ts";
 import { collectBrowserProcesses } from "../../src/browser-doctor.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -799,6 +800,31 @@ test("SVCSKIP1: exit 4 is a deferred attempt and passes last-exit; a real failur
   // Planted negative: the same row with a body failure must still warn, or the skip would mask it.
   expect(status(1)?.status).toBe("WARN");
   expect(status(0)?.status).toBe("PASS");
+});
+
+test("SVCSKIP1: a job running its own program keeps its own exit meanings - autocut exit 4 is a failure, not a skip", () => {
+  // Review finding 1 (2026-12-17): the deferred contract belongs to the kit's supervising launcher. A job whose
+  // own argv is rendered directly never goes through it, and scripts/autocut.sh documents 4 as "refused or
+  // failed". Reading that as a skip reported a failed release cut as OK, so this row is the guard against it.
+  const { home, launcher, watch } = fixture();
+  const direct: ServiceJobDef = { ...job, program: { argv: ["/bin/true"] } } as ServiceJobDef;
+  const row = (target: ServiceJobDef, lastExit: number) => checkService({ home, job: target, launcher, watch,
+    rendered: renderLaunchdPlist(home, target, launcher, watch).text,
+    installed: { path: "x", text: renderLaunchdPlist(home, target, launcher, watch).text },
+    print: { loaded: true, path: "x", state: "not running", pid: null, runs: 252, lastExit } }).find(check => check.id === "last-exit");
+  expect(row(direct, 4)?.status).toBe("WARN");
+  // A kit-supervised job on the same exit keeps the deferred PASS the fix is for.
+  expect(row(job, 4)?.status).toBe("PASS");
+});
+
+test("SVCSKIP1: the last-exit class comes from the exit code alone, so a stale SKIPPED receipt cannot relabel a failure", () => {
+  // Review finding 2 (2026-12-17): receipts are not rewritten on every failing path (kit-update exit 1, ci-poller
+  // exit 3, SIGKILL all leave the previous one). A receipt override would then read a later failure as deferred.
+  expect(classifyLastExit(1)).toBe("failed");
+  expect(classifyLastExit(3)).toBe("failed");
+  expect(classifyLastExit(4)).toBe("deferred");
+  expect(classifyLastExit(0)).toBe("ok");
+  expect(classifyLastExit(null)).toBe("unknown");
 });
 
 test("CC14: a running daemon whose previous instance ended on SIGTERM passes last-exit; SIGKILL, not running, or an interval job warns", () => {
