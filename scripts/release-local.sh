@@ -1116,6 +1116,12 @@ bounded 300 python3 "$SRC/scripts/devid_release.py" verify --qualified-archive "
 	--qualified-index "$WORK/unsigned/release-index.json" --signed-archive "$WORK/out/$DARWIN" --version "$VERSION" \
 	--entitlements "$ENTITLEMENTS" --no-notarization >/dev/null || die "the signed archive does not verify"
 ditto -c -k --keepParent "$WORK/signed" "$WORK/notarize.zip"
+# NOTARYLOCK1 (ompkit-v3cos): sign-darwin-release.sh re-locks the keychain in its exit trap, so the
+# notary roundtrip below would submit against a LOCKED keychain (measured 2026-12-17: rc 1, "the
+# uds-signing keychain-db is locked", notarization ended 'no status'). Re-open it from the same
+# sanctioned password file the signing step reads; the stage still re-locks at its end.
+bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
+	die "cannot unlock the signing keychain for notarization (missing or unreadable $KEYCHAIN_PASSWORD)"
 substep sign.notary-roundtrip
 notary_rc=0
 bounded 2100 xcrun notarytool submit "$WORK/notarize.zip" --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --wait --timeout 30m \
