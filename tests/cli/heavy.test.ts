@@ -28,7 +28,7 @@ test.concurrent("machine admission blocks only above 2.5 times the core count", 
 	expect(machineLoadBlockReason(80, 32)).toBeNull();
 	expect(machineLoadBlockReason(80.01, 32)).toContain("LOAD1");
 	expect(machineLoadBlockReason(1, 4)).toBeNull();
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
 	const root = fixture();
@@ -292,7 +292,7 @@ test.concurrent("SCANNERADMIT refuses a zero-budget start while GITHUB_ACTIONS b
 	expect(result.stderr).toContain("admission deadline expired before child start");
 	expect(result.stderr).not.toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("SCANNERADMIT preserves genuine child exit 75 without refusal marker", async () => {
 	const root = fixture();
@@ -300,7 +300,7 @@ test.concurrent("SCANNERADMIT preserves genuine child exit 75 without refusal ma
 	const result = await invoke(root, ["heavy", "--", "sh", "-c", "exit 75"]);
 	expect(result.code).toBe(75);
 	expect(result.stderr).not.toContain("RESOURCE_DEFERRED");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("heavy streams the child and preserves its exit code", async () => {
  	const root = fixture();
@@ -310,7 +310,7 @@ test.concurrent("heavy streams the child and preserves its exit code", async () 
  	expect(result.code).toBe(23);
  	expect(result.stdout).toBe("child");
  	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
- });
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("no-wait defers on a full machine slot without starting the command", async () => {
 	const root = fixture();
@@ -323,7 +323,7 @@ test.concurrent("no-wait defers on a full machine slot without starting the comm
 	expect(result.stderr).toContain("deferred: all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["slot-owner.json"]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("a pane cannot start a second heavy command when another global slot is free", async () => {
 	const root = fixture();
@@ -333,7 +333,7 @@ test.concurrent("a pane cannot start a second heavy command when another global 
 
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("pane already has running job existing");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("process-reused ledger entries are reaped before admission", async () => {
 	const root = fixture();
@@ -344,7 +344,7 @@ test.concurrent("process-reused ledger entries are reaped before admission", asy
 	expect(result.code).toBe(0);
 	expect(result.stdout).toBe("fresh");
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual([]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 /**
  * ompkit-5m6ej subjects, through kitlib run: /bin/sh forks two sleeps, writes their pids, then exec's into sleep, which
@@ -401,7 +401,7 @@ test.concurrent("a zero wait budget returns 75 when admission remains blocked", 
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("deferred: all 1 heavy-work slot is occupied");
 	expect(result.stderr).toContain("queue timeout");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("two concurrent runs serialize on one slot", async () => {
 	const root = fixture();
@@ -538,7 +538,7 @@ test("planted contention queues the job even with a free slot", async () => {
 	expect(result.stderr).toContain("deferred:");
 	expect(result.stderr).toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("planted no-wait under contention exits 75 without starting", async () => {
 	const root = fixture();
@@ -550,7 +550,7 @@ test.concurrent("planted no-wait under contention exits 75 without starting", as
 	expect(result.stderr).toContain("deferred:");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("a waiting job reports position, running jobs and the contention reason", async () => {
 	const root = fixture();
@@ -562,7 +562,7 @@ test("a waiting job reports position, running jobs and the contention reason", a
 	expect(result.stderr).toContain("running=none");
 	expect(result.stderr).toContain("LOAD1");
 	expect(result.stderr).toContain("deferred:");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // RELFAILFAST1 (ompkit-fp72.120.16.104, Joshua J-2026-11-03-34): a caller with a short budget caps the queue wait, so a
 // held queue is named in seconds instead of surfacing as the caller's own timeout (0.2.86: a 900 s ladder test against
@@ -596,7 +596,7 @@ test.concurrent("RELFAILFAST1 an invalid OMP_KIT_HEAVY_MAX_WAIT_S refuses before
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("OMP_KIT_HEAVY_MAX_WAIT_S must be whole seconds");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("GITHUB_ACTIONS=true bypasses LOAD1 and starts the command", async () => {
 	const root = fixture();
@@ -608,7 +608,7 @@ test.concurrent("GITHUB_ACTIONS=true bypasses LOAD1 and starts the command", asy
 		{ GITHUB_ACTIONS: "true", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
 	expect(result.code).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("ran");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	const root = fixture();
@@ -619,7 +619,7 @@ test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 test("HEAVYLOGBOUND1: LOAD1 admission summary is bounded while the private census retains all synthetic findings", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 1 });
@@ -653,7 +653,7 @@ esac
 	expect(census.processes).toHaveLength(160);
 	expect(census.processes[0].owner).toContain("cron:");
 	expect(census.processes[0].command).toContain(marker);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async () => {
 	const root = fixture();
@@ -666,7 +666,7 @@ test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async 
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["gha-slot-owner.json"]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (ompkit-j5c4k): the release preflight ran under `omp-kit heavy`, and its export-test stage
 // acquired a SECOND slot inside it — both slots on a two-slot machine, or a self-deadlock when the
@@ -785,7 +785,7 @@ test("HEAVYNEST1: a nested row counts again once its parent slot is released", a
 	const control = await invoke(root, ["heavy", "--no-wait", "--label", "control", "--", "sh", "-c", `printf ran > '${marker}'`], QUIET_LOAD);
 	expect(control.code, control.stderr).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("ran");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (3): a correct token proves nothing on its own — the holder must be an ancestor of the
 // caller. PID 1 is live and, by construction, is nobody's descendant in this tree.
@@ -802,7 +802,7 @@ test("HEAVYNEST1: a correct token whose holder is live but not an ancestor still
 	expect(result.code, result.stderr).toBe(75);
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (4): the ancestry walk is bound to the holder's recorded incarnation. Here the pid IS a
 // live ancestor of the caller, but the ledger records a different (dead) incarnation for it. The
@@ -823,7 +823,7 @@ test("HEAVYNEST1: a reused holder pid cannot pass the ancestry walk", async () =
 	// A reused pid: the ledger's recorded incarnation is gone while the pid now names our ancestor.
 	await seedJob(root, { id: REUSED, pid: ancestor, process_start: DEAD_START, nonce });
 	expect(await inheritedSlot(stateRoot, `${REUSED}.${nonce}`, process.pid)).toBeNull();
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // The same reuse end to end: admission must not run the command on such a token either.
 test("HEAVYNEST1: a reused holder pid still queues for a real slot", async () => {
@@ -840,7 +840,7 @@ test("HEAVYNEST1: a reused holder pid still queues for a real slot", async () =>
 	expect(result.code, result.stderr).toBe(75);
 	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (a): reusing a parent's slot is not a licence to ignore the machine. The nested caller
 // still stops at the load ceiling.
@@ -887,7 +887,7 @@ test("HEAVYNEST1: a nested child keeps its parent's lane", async () => {
 		const finished = await parent;
 		expect(finished.code, finished.stderr).toBe(0);
 	}
-});
+}, fixtureDeadlineS(30) * 1000);
 // HEAVYNEST1 (b): with the parent row gone, the surviving nested row still occupies that lane.
 test("HEAVYNEST1: a nested child keeps its lane after its parent slot is gone", async () => {
 	const root = fixture();
@@ -898,7 +898,7 @@ test("HEAVYNEST1: a nested child keeps its lane after its parent slot is gone", 
 	expect(neighbour.code, neighbour.stderr).toBe(75);
 	expect(neighbour.stderr).toContain("lane lead-measure");
 	expect(existsSync(marker)).toBe(false);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (c): lending a slot needs positive liveness. Dead, reused, absent and queued parents
 // lend nothing, nor does a parent that holds no global slot or another lane.
@@ -914,7 +914,7 @@ test("HEAVYNEST1: a parent without positive liveness lends nothing", async () =>
 	expect(parentLendsSlot({ ...lender, lane: "remote-verdict" }, "parent-row", "remote-verdict")).toBe(false);
 	expect(parentLendsSlot({ ...lender, lane: "lead-measure" }, "parent-row", "other-lane")).toBe(false);
 	expect(parentLendsSlot({ ...lender, lane: "lead-measure" }, "parent-row", "lead-measure")).toBe(true);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (3): an unknown liveness read is not an observed death. The parent lends nothing from
 // it, and the ledger's reaping rule keeps the row, so its slot is never treated as freed.
@@ -929,7 +929,7 @@ test("HEAVYNEST1: an unknown parent liveness lends nothing and is never counted 
 	expect(isDead("unknown")).toBe(false);
 	expect(isDead("dead")).toBe(true);
 	expect(isDead("reused")).toBe(true);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (1): a covered pair is one slot, lane capacity included. The parent holds the lane and
 // the global slot; the nested child charges neither, so both neighbours are admitted concurrently.
@@ -1092,4 +1092,4 @@ exit 0
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-afterAll(() => cleanupAllOwnedTmp());
+afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(30) * 1000);
