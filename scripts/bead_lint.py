@@ -221,6 +221,77 @@ BOX_LINT = Path(__file__).resolve().parent / "box-lint.ts"
 BOX_LINT_TIMEOUT_S = 15
 REPLAYABLE_CHECK = "r-verify-replayable"
 
+# OUTCOMEGRAMMAR1 (ompkit-hybr0): an acceptance outcome after `-> rc N` is a rc, `and prints <text>` or
+# `and contains <text>`. Anything else is free prose the box grammar reads as literal output, so a green
+# run fails verify on text it never printed (J-2026-12-09, ompkit-ipctz.2). The outcome clause ends where
+# src/verify.ts's EXPECTED_CLAUSE ends: at a `;` or at a `.` followed by whitespace or the line end.
+OUTCOME_CHECK = "r-outcome-grammar"
+_BOX_FIRST_TAG = re.compile(r"^\s*-\s*\[[ xX]\]\s*\[([^\]]+)\]")
+_OUTCOME_RC_TAIL = re.compile(
+    r"`[^`]+`\s*(?:->|expect(?:ed)?:)\s*(?:rc|exit)\s+\d+"
+    r"(?P<tail>(?:[^;.]|\.(?![\s;]|$))*)",
+    re.I,
+)
+_OUTCOME_ALLOWED_TAIL = re.compile(r"^and\s+(?:prints|contains)\s+\S", re.I)
+
+
+def outcome_prose_boxes(acceptance: str) -> list[dict]:
+    """OUTCOMEGRAMMAR1: non-[v] boxes whose outcome after `-> rc N` carries free prose.
+
+    Each entry is {"line", "tail", "corrected"}; corrected keeps the box's command and `-> rc N` and drops the
+    prose (and any trailing non-citation text), so the refusal can show the author the form to keep."""
+    boxes: list[dict] = []
+    for line in iter_box_lines(acceptance or ""):
+        tag = _BOX_FIRST_TAG.match(line)
+        if tag is not None and tag.group(1).strip().split(",")[0].strip().lower() == "v":
+            continue
+        match = _OUTCOME_RC_TAIL.search(line)
+        if match is None:
+            continue
+        tail = (match.group("tail") or "").strip()
+        if tail == "" or _OUTCOME_ALLOWED_TAIL.match(tail):
+            continue
+        head = line[:match.start("tail")].rstrip()
+        rest = line[match.end("tail"):]
+        corrected = head + (rest if rest.lstrip().startswith(";") else "")
+        boxes.append({"line": line.strip(), "tail": tail, "corrected": corrected.strip()})
+    return boxes
+
+
+def outcome_prose_detail(bead_id: str, box: dict) -> str:
+    return (
+        f"{bead_id}: acceptance box outcome after `-> rc N` carries free prose {box['tail'][:120]!r}; "
+        "an outcome is `-> rc N`, `-> rc N and prints <text>` or `-> rc N and contains <text>`; "
+        f"corrected form: {box['corrected'][:300]} (box: {box['line'][:240]})"
+    )
+
+
+def outcome_prose_findings(bead: dict, baseline: str | None) -> tuple[list[str], list[str]]:
+    """OUTCOMEGRAMMAR1 create/update admission: (failures, notices) for one prospective bead.
+
+    A box whose line is unchanged from `baseline` is reported legacy (not refused), the same
+    rule REPLAYABLE1 applies to unchanged boxes; a new or changed box is refused.
+    """
+    bead_id = str(bead.get("id") or "<new>")
+    baseline_lines = {line.strip() for line in iter_box_lines(baseline or "")} if baseline is not None else set()
+    failures: list[str] = []
+    notices: list[str] = []
+    for box in outcome_prose_boxes(str(bead.get("acceptance_criteria") or "")):
+        detail = outcome_prose_detail(bead_id, box)
+        if box["line"] in baseline_lines:
+            notices.append(f"OUTCOME_PROSE_LEGACY {detail}")
+        else:
+            failures.append(f"{OUTCOME_CHECK}: {detail}")
+    return failures, notices
+
+
+def outcome_prose_claim_refusal(bead: dict) -> list[str]:
+    """OUTCOMEGRAMMAR1 claim gate: one line per prose-outcome box, old and new alike (claim is where
+    legacy boxes migrate, as in REPLAYABLE1)."""
+    bead_id = str(bead.get("id") or "<new>")
+    return [outcome_prose_detail(bead_id, box)
+            for box in outcome_prose_boxes(str(bead.get("acceptance_criteria") or ""))]
+
 
 class BoxGrammarUnavailable(RuntimeError):
     """box-lint.ts could not run or answered off-contract; callers warn, never refuse blind."""
@@ -300,6 +371,9 @@ def replayable_findings(
             f"ACCEPTANCE_NOT_REPLAYABLE_LEGACY {row['id']}: unchanged boxes omp-kit "
             f"verify cannot replay (reported, not refused): "
             + " ; ".join(f["detail"] for f in legacy))
+    outcome_failures, outcome_notices = outcome_prose_findings(bead, baseline)
+    failures.extend(outcome_failures)
+    notices.extend(outcome_notices)
     return failures, notices
 
 

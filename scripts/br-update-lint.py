@@ -875,8 +875,9 @@ def main(argv: list[str]) -> int:
     repair_base = None
     admission = None
     try:
-        from bead_lint import (BoxGrammarUnavailable, lint_bead_failures, pitfalls_legacy,
-                               priorart_failure, replayable_claim_refusal, replayable_findings)
+        from bead_lint import (BoxGrammarUnavailable, lint_bead_failures, outcome_prose_claim_refusal,
+                               pitfalls_legacy, priorart_failure, replayable_claim_refusal,
+                               replayable_findings)
         import ac_phase
         live = show_bead(real, project, db, args.bead_id)
         bead = prospective(live, args, project)
@@ -889,6 +890,9 @@ def main(argv: list[str]) -> int:
         if claim_gate or (activating and live.get("status") != "in_progress"):
             try:
                 claim_refusal = replayable_claim_refusal(bead)
+                # OUTCOMEGRAMMAR1 (ompkit-hybr0): prose after `-> rc N` reads as literal output to verify, so
+                # a claim refuses it until the box names a rc, `and prints <text>` or `and contains <text>`.
+                claim_refusal += outcome_prose_claim_refusal(bead)
             except BoxGrammarUnavailable as exc:
                 if activating:
                     print(f"br-shim: REPLAYABLE_GATE_UNVERIFIED {exc}; explicit in_progress refused",
@@ -907,9 +911,11 @@ def main(argv: list[str]) -> int:
                 replay_failures, notices = replayable_findings(
                     bead, live.get("acceptance_criteria") or "", authoring=authoring)
                 failures.extend(replay_failures)
-                # On an edit that didn't touch acceptance, keep unrelated legacy findings quiet.
+                # On an edit that didn't touch acceptance, keep unrelated legacy findings quiet; the outcome
+                # grammar notice still rides an open bead's own edit so the prose box stays visible.
                 replay_notices.extend(notice for notice in notices
-                                      if acceptance_changed or notice.startswith("ASSERTION_LIKE_SUFFIX "))
+                                      if acceptance_changed
+                                      or notice.startswith(("ASSERTION_LIKE_SUFFIX ", "OUTCOME_PROSE_LEGACY ")))
             except BoxGrammarUnavailable as exc:
                 if activating:
                     print(f"br-shim: REPLAYABLE_GATE_UNVERIFIED {exc}; explicit in_progress refused",
