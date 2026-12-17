@@ -423,7 +423,7 @@ test("LANDSIBLING1 exact-parent gives the gate its quiet-window budget and refus
 	expect(held.status, JSON.stringify(held.body)).not.toBe(0);
 	expect(responseCode(held.body)).toBe("LAND_FRESH_GATE_UNQUALIFIED");
 	expect(JSON.stringify(held.body)).toContain("FRESH-GATE: UNQUALIFIED");
-	expect(readFileSync(waitFile, "utf8")).toBe("1800"); // the 2400 s default deadline less 600 s for the runs themselves
+	expect(readFileSync(waitFile, "utf8")).toBe("300"); // the 300 s quiet-window cap inside the 2400 s default deadline less 600 s for the runs themselves
 	expect(remoteHead(setup.work)).toBe(setup.base);
 	expectUnpublished(setup, setup.reviewed);
 	// A deadline too short to leave room for a rerun turns the wait off instead of going negative.
