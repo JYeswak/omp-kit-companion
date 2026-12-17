@@ -1,3 +1,4 @@
 - `omp-kit site review record <page> --verdict pass|fail --cue <text>` writes a review receipt bound to the page digest, with the reviewer identity taken from `AGENT_NAME` and the rendering seat read from the page's `rendered-by` meta; a receipt from the seat that rendered the page is refused as self-review (R43).
 - `omp-kit site review show --page <page> [--level 1]` counts distinct valid seats for that digest (level 1 needs three) and exits nonzero below the bar.
 - The renderer records the seat that produced the bytes (`<meta name="rendered-by">`), which is what makes self-review detectable.
+- Digest-only lookups (`site review show --digest`) require the receipt to carry a harness session and at least one cue, the strongest check available without the page to compare against.
