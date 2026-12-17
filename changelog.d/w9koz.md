@@ -1,1 +1,0 @@
-- test(tools): lock the `mcp` profile invariant in both catalog readers with a planted failure (TOOLCAT33 ompkit-toolcat33-w9koz).

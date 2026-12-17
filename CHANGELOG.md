@@ -4,6 +4,31 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.214] - 2026-12-17
+
+### Changed
+
+- feat(tools): catalog `gcc`, `ld`, `ar`, `ranlib`, `strip`, `dsymutil`, `atos`, `install_name_tool`, `xxd`, `hexdump`, `stapler`, `devicectl` and `xctrace`; all 13 report available (TOOLCAT21 ompkit-toolcat21-2kkcb).
+- feat(tools): catalog `nc`, `nslookup`, `traceroute`, `wget`, `ssh`, `scp`, `netstat` and `route`; all eight report available (TOOLCAT26 ompkit-toolcat26-2q7dg).
+- feat(tools): catalog `grok-cli`, `aider`, `qwen`, `vllm`, `sglang`, `lmstudio`, `llamafile`, `jan`, `gpt4all`, `comfy-cli` and `invokeai`; the first two report available (TOOLCAT30 ompkit-toolcat30-37g19).
+- feat(tools): catalog `psql`, `redis-cli`, `qsv`, `scc`, `tokei`, `protoc`, `wasm-pack`, `deno`, `markdownlint-cli2` and 18 install-hint rows; nine report available (TOOLCAT19 ompkit-toolcat19-7i669).
+- fix(autocut): a clean next-version advance PR is landed, not waited on forever; only a conflicting or unreadable repository waits (LANDORWAIT1).
+- fix(tools): `greadelf` and `grok-cli` hints now name the exact symlink command, so a fresh machine reproduces the probed binary (TOOLCAT34 ompkit-toolcat34-br7hy).
+- feat(tools): catalog `flywheel-daemon`, `flywheel-loop`, `flywheel-actions-gate`, `flywheel-cleanup-scratch`, `flywheel-doctrine-sync` and `flywheel-watchers`; all six report available (TOOLCAT31 ompkit-toolcat31-g8se8).
+- fix(scripts): suite-worker-lease fixture grants live 30 s instead of 2 s so a slow Linux worker cannot expire the grant between two receiver spawns and answer NO_UPLOAD (rc 2) where the blocked-read case expects PAYLOAD_INCOMPLETE (rc 3) (LEASE-EVENT ompkit-gjijt).
+- feat(tools): give every `kind mcp` row an `mcp` profile so `--profile mcp` lists all configured servers in one call (TOOLCAT25 ompkit-toolcat25-lvbm6).
+- fix(tools): `cosign` probes `version` and `slsa-verifier` uses `none`; both now report available (TOOLCAT20 ompkit-toolcat20-m26es).
+- fix(tools): `cargo` and `mutmut` report available; `codex` and `whisper` stay unknown with working hints; the three library rows say availability is a project check (TOOLCAT32 ompkit-toolcat32-nm0du).
+- feat(tools): catalog `bv`, `rchd`, `ntm` and `casr`; the first three report available and `casr` stays missing with its skill hint (TOOLCAT23 ompkit-toolcat23-pa3h9).
+- feat(tools): catalog `supabase` and 18 cloud/deploy install hints (`helm`, `terraform`, `tofu`, `flyctl`, `az`, `doctl`, `hcloud`, `k9s`, `kind`, `minikube`, `tflint`, `checkov`, `kubeconform`, `kustomize`, `helmfile`, `argocd`, `podman`, `colima`) (TOOLCAT29 ompkit-toolcat29-q4ni0).
+- fix(tools): `cargo`, `dot`, `nuclei`, `subfinder`, `katana` and `pdftotext` report available via `probe none` (TOOLCAT22 ompkit-toolcat22-qd5ua).
+- feat(tools): catalog the 17 configured MCP servers (mathlas, sympy-mcp, z3-prover, wolfram-alpha, macos-ui, xcode-native, grok, ms, franken-harvest, frankenterm, morph, infisical-v4, ks, browsirai, comfyui, railway, zesttube-obs) as `kind mcp` with `probe manual` (TOOLCAT24 ompkit-toolcat24-t2y0f).
+- feat(tools): catalog `7zz`, `unzip`, `zip`, `gzip`, `bzip2`, `ansible-playbook`, `ansible-galaxy`, `ansible-lint` and `ansible-vault`; all nine report available (TOOLCAT28 ompkit-toolcat28-t51nd).
+- feat(tools): add `greadelf` and point the `readelf` hint at the macOS binutils binary (TOOLCAT27 ompkit-toolcat27-uk15y).
+- `omp-kit land --exact-parent` no longer refuses a candidate that tracks sanctioned gitlinks: commit entries are skipped when budgeting and comparing the exported candidate source instead of ending `candidate_source_incomplete`, so the registered push check runs and its verdict decides (`ompkit-v02ou`).
+- feat(pipeline): `PIPELINE_ROLE_TTSR` (`interrupt` | `warn`, default `interrupt`) sets the role overlay's TTSR interrupt mode; the overlay carries `ttsr.mode` (`warn` delivers the same rules as after-turn warnings instead of mid-stream interrupts) and the ledger records which mode each role ran under (`roles.<role>.ttsrMode`, forward-filled to `null` on old ledgers) for the randomized trial (ompkit-v2z09).
+- test(tools): lock the `mcp` profile invariant in both catalog readers with a planted failure (TOOLCAT33 ompkit-toolcat33-w9koz).
+
 ## [0.2.213] - 2026-12-17
 
 ### Changed

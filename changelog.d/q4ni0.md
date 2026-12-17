@@ -1,1 +1,0 @@
-- feat(tools): catalog `supabase` and 18 cloud/deploy install hints (`helm`, `terraform`, `tofu`, `flyctl`, `az`, `doctl`, `hcloud`, `k9s`, `kind`, `minikube`, `tflint`, `checkov`, `kubeconform`, `kustomize`, `helmfile`, `argocd`, `podman`, `colima`) (TOOLCAT29 ompkit-toolcat29-q4ni0).
