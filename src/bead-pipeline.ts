@@ -1227,7 +1227,11 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, path: string, ti
 		// candidate, and with no result file that commit is the only copy. keepBuilderWork snapshots a dirty
 		// tree and returns no snapshot for a clean one, so the checkout would be removed with the commit still
 		// unrecorded (review finding, 2026-12-17). Keep it, as cancelLedger already does for its own sweep.
-		if (checkout.role === "builder" && ledger.shas.landed === null) {
+		// Scoped to a recorded builder timeout: an ordinary builder checkout that committed its candidate is
+		// snapshotted and removed as before. An unscoped HEAD check kept every successful or parked builder
+		// checkout and failed tests/pipeline/keep-partial.test.ts (5 of 9).
+		const builderTimedOut = ledger.events.some((line) => typeof line === "string" && line.startsWith("builder timed out after committing "));
+		if (checkout.role === "builder" && ledger.shas.landed === null && builderTimedOut) {
 			const head = existsSync(checkout.path) ? await runGit(env, checkout.path, ["rev-parse", "HEAD"], timeoutS) : null;
 			const sha = head !== null && head.rc === 0 ? head.stdout.trim() : "";
 			if (timedOutCommitIsCandidate(ledger.parent, sha)) {

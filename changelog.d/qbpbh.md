@@ -1,1 +1,2 @@
 - when a conveyor builder is stopped at its deadline after it has already committed, the run's timeout now names that commit (and the kept snapshot) instead of leaving a silent candidateSha of null
+- Regression fix: the timed-out-builder custody keep is scoped to the recorded `builder timed out after committing` event; the unscoped head check kept every builder checkout that had committed its candidate and failed `tests/pipeline/keep-partial.test.ts` (5 of 9) on main from ffe1290d81.
