@@ -1,0 +1,91 @@
+{
+ "artifact": "visuals.reference-page-score/v1",
+ "measured": "2026-12-17",
+ "page": "skills/frontend-foundations/reference/examples/refpage.content.json",
+ "renderer": "scripts/site/render.mjs spec v1",
+ "check": "29/29 rules pass (scripts/site/check.mjs)",
+ "extractor_checks": {
+  "elements": true,
+  "rules": true
+ },
+ "page_summary": {
+  "site": "Visuals reference page",
+  "count": 3,
+  "hero_dominance": 0.555,
+  "svg_median_primitives": 17,
+  "svg_with_labels": 3,
+  "share_with_rest": 1,
+  "share_with_equivalent": 1,
+  "share_with_motion": 0.333
+ },
+ "references": [
+  "Asupersync \u00b7 Async Rust that finishes what it starts",
+  "FrankenTUI \u2014 The Monster Terminal UI Kernel for Rust",
+  "FrankenSQLite \u2014 SQLite, Rebuilt in Rust for Concurrent Writers",
+  "FrankenChemistry \u00b7 Every number in the lab, with its receipts",
+  "MCP Agent Mail: mail, file leases and air traffic control for coding agents"
+ ],
+ "rows": [
+  {
+   "axis": "rest_state",
+   "family": "floor",
+   "direction": ">=",
+   "page_value": 1,
+   "reference_median": 1,
+   "threshold": 1,
+   "verdict": "PASS",
+   "why": "every visual has a rest state"
+  },
+  {
+   "axis": "a11y_equivalent",
+   "family": "floor",
+   "direction": ">=",
+   "page_value": 1,
+   "reference_median": 0,
+   "threshold": 1,
+   "verdict": "PASS",
+   "why": "every visual is paired with a data equivalent (the reference median is 0.00, so this floor is absolute)"
+  },
+  {
+   "axis": "hero_dominance",
+   "family": "composition",
+   "direction": ">=",
+   "page_value": 0.555,
+   "reference_median": 0.367,
+   "threshold": 0.367,
+   "verdict": "PASS",
+   "why": "largest visual area / total visual area"
+  },
+  {
+   "axis": "svg_median_primitives",
+   "family": "composition",
+   "direction": ">=",
+   "page_value": 17,
+   "reference_median": 15,
+   "threshold": 15,
+   "verdict": "PASS",
+   "why": "the density of the explanatory objects"
+  },
+  {
+   "axis": "svg_with_labels",
+   "family": "composition",
+   "direction": ">=",
+   "page_value": 3,
+   "reference_median": 3,
+   "threshold": 3,
+   "verdict": "PASS",
+   "why": "how many diagrams carry live text"
+  },
+  {
+   "axis": "visual_count",
+   "family": "band",
+   "direction": "in-band",
+   "page_value": 3,
+   "reference_median": 7,
+   "threshold": "[2, 10]",
+   "verdict": "PASS",
+   "why": "the reference median is 5.5; a floor invites filler, zero invites a wall of prose"
+  }
+ ],
+ "ok": true
+}

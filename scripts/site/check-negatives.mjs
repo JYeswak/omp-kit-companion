@@ -35,6 +35,16 @@ const MUTATIONS = [
   ['R23_LOREM_OR_PLACEHOLDER', (h) => h.replace('What actually took the year', 'Lorem ipsum dolor')],
   ['R27_VERSION_MISMATCH', (h) => h.replace('name="spec-version" content="v1"', 'name="spec-version" content="v0"')],
   ['R33_RAW_CSS_VALUE', (h) => h.replace('</style>', '.handmade{color:#123456}</style>').replace('<body>', '<body><div class="handmade">raw</div>')],
+  // The v2 visual gates (R34, R34b, R41, R42): each mutation is the defect the rule exists for.
+  ['R34_VISUAL_NOT_IN_CATALOG', (h) => h.replace('<figure class="inst" data-instrument="state_machine"', '<figure class="inst"')],
+  ['R34b_VISUAL_VERSION_UNKNOWN', (h) => h.replace('data-instrument="state_machine"', 'data-instrument="ghost_item"')],
+  ['R41_ROLE_ARIA_MISMATCH', (h) => h.replace('<svg class="inst-svg', '<svg aria-hidden="true" class="inst-svg')],
+  ['R42_DUPLICATE_VISUAL_DATA', (h) => h.replace('</body>', '<figure data-visual="arch_map@1" data-source="dup"><div class="fig-body"><svg viewBox="0 0 10 10" role="img" aria-label="dup a"><rect width="10" height="10"/></svg></div></figure><figure data-visual="arch_map@1" data-source="dup"><div class="fig-body"><svg viewBox="0 0 10 10" role="img" aria-label="dup b"><rect width="10" height="10"/></svg></div></figure></body>')],
+  // The review's edge cases: a visual after </figure> must not inherit the last figure's identity,
+  // an uppercase tag is still a tag, and a named version must match the catalogue.
+  ['R34_VISUAL_NOT_IN_CATALOG', (h) => h.replace('</body>', '</figure><svg aria-label="after" viewBox="0 0 10 10"><rect width="10" height="10"/></svg></body>')],
+  ['R34_VISUAL_NOT_IN_CATALOG', (h) => h.replace('</body>', '</figure><SVG viewBox="0 0 10 10"><rect width="10" height="10"/></SVG></body>')],
+  ['R34b_VISUAL_VERSION_UNKNOWN', (h) => h.replace('data-instrument="state_machine"', 'data-instrument="state_machine@99"')],
 ];
 
 // Token-level negatives: R04, R05 and R06 read the token registry, not the page, so their mutation

@@ -3,7 +3,33 @@
 // owns slots. A slot it cannot fill is refused with a named code, never approximated.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+import { renderVisual } from './visuals.mjs';
+
+/** A published visual: content names an id@version and supplies its data; the item renders it. */
+function catalogueFigure(f) {
+  if (f.svg || f.html || f.raw) refuse('R35_RAW_MARKUP_IN_CONTENT', 'a figure carries raw markup instead of a catalogue item');
+  const named = String(f.visual || '');
+  const [id, version] = named.split('@');
+  if (!id || !version) refuse('R34_VISUAL_NOT_IN_CATALOG', `figure names '${named || '(nothing)'}' instead of id@version`);
+  const item = catalogV2.items.find((i) => i.id === id);
+  if (!item || Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `figure names '${named}', the catalogue carries ${item ? `${id}@${item.version}` : 'no such item'}`);
+  const r = renderVisual(id, f.data || {});
+  if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
+  const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
+  const equivalent = r.equivalent.rows.length
+    ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : '';
+  // A decorative item is charged no caption: the section's own caption already covers it.
+  const caption = r.role === 'decorative' ? '' : `<figcaption>${esc(f.caption)}</figcaption>`;
+  // An exhibit carries its opt-in script: catalogue-validated id and numeric values only.
+  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
+  return `<figure data-visual="${esc(named)}" data-source="${source}">
+  <div class="fig-body">${r.svg}</div>
+  ${caption}${equivalent}${motionLayer}
+</figure>`;
+}
 
 const here = dirname(new URL(import.meta.url).pathname);
 const SPEC_DIR = resolve(process.argv.includes('--spec')
@@ -14,6 +40,7 @@ const tokens = JSON.parse(readFileSync(join(SPEC_DIR, 'tokens.json'), 'utf8'));
 const grammar = JSON.parse(readFileSync(join(SPEC_DIR, 'grammar.json'), 'utf8'));
 const refusals = JSON.parse(readFileSync(join(SPEC_DIR, 'refusals.json'), 'utf8'));
 const instruments = JSON.parse(readFileSync(join(SPEC_DIR, 'instruments.json'), 'utf8'));
+const catalogV2 = JSON.parse(readFileSync(join(SPEC_DIR, '..', 'v2', 'catalog.json'), 'utf8'));
 
 export class Refusal extends Error {
   constructor(code, detail) { super(`${code}: ${detail}`); this.code = code; this.detail = detail; }
@@ -106,10 +133,11 @@ const SECTION = {
   claim(s) {
     requireSlots(s);
     if (!s.receipt || !s.receipt.href) refuse('R01_NO_RECEIPT', `claim '${s.h3}' has no receipt`);
+    const fig = s.figure ? catalogueFigure(s.figure) : '';
     return `<section class="claim">
   <p class="kicker">${esc(s.kicker)}</p>
   <h2>${esc(s.h3)}</h2>
-  <p>${esc(s.body)}</p>${receipt(s.receipt)}
+  <p>${esc(s.body)}</p>${fig}${receipt(s.receipt)}
 </section>`;
   },
   instrument_section(s) {
@@ -146,7 +174,8 @@ const SECTION = {
   },
   gallery(s) {
     requireSlots(s);
-    const figs = (s.figures || []).map((f) => `<figure><div class="fig-body">${f.svg || ''}</div><figcaption>${esc(f.caption)}</figcaption></figure>`).join('');
+    if (!(s.figures || []).length) refuse('R22_SECTION_NO_ARTIFACT', 'gallery has no figures');
+    const figs = (s.figures || []).map(catalogueFigure).join('');
     return `<section class="gallery"><h2>${esc(s.h2)}</h2><div class="fig-grid">${figs}</div></section>`;
   },
   close(s) {
@@ -196,6 +225,7 @@ function renderSite(content) {
 <title>${esc(content.site.title)}</title>
 <meta name="description" content="${esc(content.site.description || '')}">
 <meta name="spec-version" content="${esc(grammar.spec_version)}">
+<meta name="rendered-by" content="${esc(process.env.AGENT_NAME || '')}">
 <style>
 :root{${rootVars}}
 *,*::before,*::after{box-sizing:border-box}
@@ -238,6 +268,22 @@ figure{margin:0}
 figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
+.fig-body{max-width:100%;overflow-x:auto}
+.fig-body svg{max-width:100%;height:auto;display:block}
+.fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
+.fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
+.fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
+.fig-body .exhibit-question{fill:var(--text);font-size:.8rem}
+.fig-body rect,.fig-body circle{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.fig-body rect.state-verified{fill:var(--state-verified)}
+.fig-body rect.state-measured{fill:var(--state-measured)}
+.fig-body rect.state-pending{fill:var(--panel)}
+.fig-body rect.state-refused{fill:var(--state-refused)}
+.fig-body .exhibit-bar{fill:var(--accent-soft)}
+.fig-body .edge,.fig-body .row-rule,.fig-body .plate-leader,.fig-body .delta-axis{stroke:var(--line);stroke-width:1.2}
+.fig-body .plate-dot{fill:var(--accent)}
+.fig-body .plate-subject{fill:var(--panel)}
+.fig-body .delta-label{fill:var(--accent)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 </style>
 </head>

@@ -241,6 +241,102 @@ add('R27_VERSION_MISMATCH', (html) => {
   return { ok: !!m && m[1] === tokens.spec_version, detail: m ? m[1] : 'no spec-version meta' };
 });
 
+// --- the v2 visual gates (R34, R34b, R41, R42) ---------------------------------------------
+// Every rendered graphic must come from a catalogue item, and the page must say which one. The
+// catalogue is read once; without it these rules report UNVERIFIED-boxed failures rather than pass.
+const CATALOG = (() => {
+  try {
+    const dir = dirname(new URL(import.meta.url).pathname);
+    return JSON.parse(readFileSync(join(dir, '..', '..', 'skills', 'frontend-foundations', 'reference', 'spec', 'v2', 'catalog.json'), 'utf8'));
+  } catch { return null; }
+})();
+const ITEM = new Map((CATALOG?.items ?? []).map((i) => [i.id, i]));
+const VISUAL_TAG = /<(svg|canvas|img|video|iframe|object|embed)\b/gi;
+// An opening tag whose attribute values may contain '>': quoted runs are consumed first.
+const FIGURE_OPEN = /<figure\b((?:"[^"]*"|'[^']*'|[^>])*)>/gi;
+const FIGURE_BLOCK = new RegExp(FIGURE_OPEN.source + '([\\s\\S]*?)<\\/figure\\s*>', 'gi');
+
+/** Every figure opening tag (nested ones included), and the page with every figure block removed. */
+function figureBlocks(html) {
+  const openTags = [...html.matchAll(FIGURE_OPEN)].map((m) => {
+    const attrs = m[1] ?? '';
+    const named = [...attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
+    return { attrs, named };
+  });
+  // For role checks, each opening tag owns the text up to the next closing tag.
+  const bodies = [...html.matchAll(new RegExp(FIGURE_OPEN.source + '([\\s\\S]*?)<\\/figure\\s*>', 'gi'))].map((m) => ({ attrs: m[1] ?? '', body: m[2] ?? '' }));
+  const remainder = html.replace(FIGURE_BLOCK, ' ');
+  const loose = [...remainder.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
+  return { openTags, bodies, loose };
+}
+
+/** Every figure as its own bounded block, plus the page with the figures removed (so a visual that
+ *  sits after </figure> is not attributed to the figure before it). Case-insensitive: HTML tags are. */
+
+add('R34_VISUAL_NOT_IN_CATALOG', (html) => {
+  const { bodies, loose } = figureBlocks(html);
+  const bad = loose.map((t) => `${t} outside any figure`);
+  for (const b of bodies) {
+    const tags = [...b.body.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
+    const named = [...b.attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)];
+    if (tags.length && named.length === 0) bad.push(`${tags[0]} in a figure that names no catalogue item`);
+  }
+  return { ok: bad.length === 0, detail: bad };
+});
+
+/** id or id@N, nothing else: a third @ segment or a non-numeric version is unknown. */
+const parseNamed = (v) => {
+  const m = String(v).match(/^([^@]+)(?:@(\d+))?$/);
+  return m ? { id: m[1], version: m[2] === undefined ? null : Number(m[2]) } : null;
+};
+
+add('R34b_VISUAL_VERSION_UNKNOWN', (html) => {
+  const { openTags } = figureBlocks(html);
+  const unknown = [];
+  for (const b of openTags) {
+    for (const v of b.named) {
+      const p = parseNamed(v);
+      if (!p) { unknown.push(v); continue; }
+      const item = ITEM.get(p.id);
+      if (!item) { unknown.push(v); continue; }
+      if (p.version !== null && p.version !== item.version) unknown.push(v);
+    }
+  }
+  return { ok: unknown.length === 0, detail: [...new Set(unknown)] };
+});
+
+add('R41_ROLE_ARIA_MISMATCH', (html) => {
+  const { bodies } = figureBlocks(html);
+  const wrong = [];
+  for (const b of bodies) {
+    const namedIds = [...b.attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
+    for (const v of namedIds) {
+      const p = parseNamed(v);
+      const item = p ? ITEM.get(p.id) : null;
+      if (!item) continue;
+      const hidden = /aria-hidden="true"/i.test(b.body);
+      const hasName = /aria-label="[^"]+"/i.test(b.body);
+      if (item.role === 'decorative' && !hidden) wrong.push(`${v}: decorative but exposed`);
+      if (item.role === 'informative' && hidden) wrong.push(`${v}: informative but aria-hidden`);
+      if (item.role === 'informative' && !hasName) wrong.push(`${v}: informative with no accessible name`);
+    }
+  }
+  return { ok: wrong.length === 0, detail: wrong };
+});
+
+add('R42_DUPLICATE_VISUAL_DATA', (html) => {
+  const { openTags } = figureBlocks(html);
+  const sources = [];
+  for (const b of openTags) for (const m of b.attrs.matchAll(/data-source="([^"]*)"/gi)) sources.push(m[1]);
+  const seen = new Map();
+  const dup = [];
+  for (const s of sources) {
+    if (seen.has(s)) dup.push(s);
+    seen.set(s, true);
+  }
+  return { ok: dup.length === 0, detail: dup };
+});
+
 export const TIER_B = ['R12_OVERFLOW_AT_200', 'R13_CONTROL_OVERRIDES_TYPE', 'R14_FOLD_UNMEASURED', 'R17_NO_REDUCED_MOTION'];
 
 const declaredFaces = [tokens.type.sans.value, tokens.type.mono.value].map((v) => v.split(',')[0].replace(/["']/g, '').trim());
