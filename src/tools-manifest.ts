@@ -93,7 +93,7 @@ export async function toolsVerifyCommand(request: ParsedCommand): Promise<CliRes
 
 export const TOOLS_COMMAND: Command = {
 	name: "tools", description: "Pinned external-tool provenance and ovnfs update with proven swap",
-	usage: "tools verify NAME [--artifact PATH] [--platform OS_ARCH] | tools update ovnfs [--plan | --apply] | tools catalog [--profile NAME] [--query TEXT] [--catalog PATH] [--discover]", flags: [],
+	usage: "tools verify NAME [--artifact PATH] [--platform OS_ARCH] | tools update ovnfs [--plan | --apply] | tools catalog [--profile NAME] [--query TEXT] [--catalog PATH] [--discover] [--usage]", flags: [],
 	example: "omp-kit tools update ovnfs --apply --json", runnable: false,
 	subcommands: [{ name: "verify", description: "Verify downloaded or local archive and binary hashes against kit-owned pins; never executes the canary",
 		usage: "tools verify NAME [--artifact PATH] [--platform OS_ARCH]", argument: "NAME", flags: [
@@ -106,11 +106,17 @@ export const TOOLS_COMMAND: Command = {
 		} },
 	},
 	{ name: "catalog", description: "Read the shared tool catalog and report each tool's availability, version, skill and install hint by profile; never installs or executes a tool beyond its declared probe",
-		usage: "tools catalog [--profile NAME] [--query TEXT] [--catalog PATH] [--discover]", flags: [
+		usage: "tools catalog [--profile NAME] [--query TEXT] [--catalog PATH] [--discover] [--usage]", flags: [
 			{ name: "--profile", value: "NAME", description: "Only tools carrying this profile (core, review, reverse, learning, ...)" },
 			{ name: "--catalog", value: "PATH", description: "Read this catalog instead of the release's scripts/kitlib-tools.tsv" },
 			{ name: "--discover", description: "Also list executable names on PATH that the catalog does not name (bounded)" },
 			{ name: "--query", value: "TEXT", description: "Only tools whose name, job, skill or profiles match every whitespace-separated term" },
+			{ name: "--usage", description: "Also rank shell tools observed in OMP session transcripts that the catalog does not name" },
+			{ name: "--root", value: "PATH", description: "With --usage, read session JSONL from this file or directory instead of the OMP profile default" },
+			{ name: "--days", value: "N", description: "With --usage, only sessions modified in the last N days (0 means no age filter; default 7)" },
+			{ name: "--sessions", value: "N", description: "With --usage, newest session files to scan (default 200)" },
+			{ name: "--max-file-bytes", value: "N", description: "With --usage, skip session files larger than N bytes" },
+			{ name: "--limit", value: "N", description: "With --usage, maximum uncatalogued tools to report (default 40)" },
 		], example: "omp-kit tools catalog --profile reverse --json", runnable: false,
 		dataSchema: { type: "object", required: ["overall", "catalog", "total", "available", "missing", "unknown", "tools", "install_plan", "text"], properties: {
 			overall: { enum: ["OK", "FINDINGS", "REFUSED"] }, profile: { type: ["string", "null"] }, catalog: { type: "string" },
@@ -123,6 +129,19 @@ export const TOOLS_COMMAND: Command = {
 			discovery: { type: "object", required: ["scanned", "truncated", "uncatalogued"], properties: {
 				scanned: { type: "number" }, truncated: { type: "boolean" },
 				uncatalogued: { type: "array", items: { type: "object", required: ["name", "path"], properties: { name: { type: "string" }, path: { type: "string" } } } },
+			} },
+			usage: { type: "object", required: ["overall","roots","days","catalog","files_scanned","files_skipped","sessions_truncated","lines","tool_calls","commands","known","uncatalogued","discouraged","gaps","text"], properties: {
+				overall: { enum: ["OK", "FINDINGS"] }, roots: { type: "array", items: { type: "string" } }, days: { type: "number" },
+				catalog: { type: "string" }, files_scanned: { type: "number" }, files_skipped: { type: "number" }, sessions_truncated: { type: "boolean" },
+				lines: { type: "number" }, tool_calls: { type: "number" }, commands: { type: "number" }, known: { type: "number" }, uncatalogued: { type: "number" },
+				discouraged: { type: "array", items: { type: "object", required: ["name", "count", "replacement"], properties: {
+					name: { type: "string" }, count: { type: "number" }, replacement: { type: "string" },
+				} } },
+				gaps: { type: "array", items: { type: "object", required: ["name", "count", "sample", "first_seen", "last_seen"], properties: {
+					name: { type: "string" }, count: { type: "number" }, sample: { type: "string" },
+					first_seen: { type: ["string", "null"] }, last_seen: { type: ["string", "null"] },
+				} } },
+				text: { type: "string" },
 			} },
 		} },
 	},
