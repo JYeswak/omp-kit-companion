@@ -399,6 +399,40 @@ test("release check rejects a fragment for an unknown PR", () => {
 	expect(check.output).toContain("fragment changelog.d/unknown-pr.md references PR #99, absent from v0.2.2..HEAD");
 });
 
+test("RETRONOTES1 accepts a fragment naming a PR merged after the release floor but before the base", () => {
+	writeFileSync(join(fixture, "CHANGELOG.md"), headChangelog);
+	git("update-ref", "refs/heads/main", releaseHead);
+
+	const base = releaseHead;
+	const prTree = treeWithFiles(base, { "fixture-later.txt": "merged docs change\n" });
+	const prCommit = commitTree(prTree, [base], "docs change [test]");
+	const prMerge = commitTree(prTree, [base, prCommit], "Merge pull request #77 from fixture/pr-77 [test]");
+	git("update-ref", "refs/heads/main", prMerge);
+	const fragmentCommit = commitTree(treeWithFiles(prMerge, { "changelog.d/77.md": "- Later docs change. (PR #77)\n" }),
+		[prMerge], "Note the docs change [test]");
+	git("update-ref", "refs/heads/main", fragmentCommit);
+
+	// The narrow push-gate range starts after the merge; the retroactive note must still be admissible.
+	const narrow = release("check", "--base-ref", prMerge, "--head", "HEAD");
+	expect(narrow.exitCode, narrow.output).toBe(0);
+	// The release range covers the same PR through the same fragment.
+	const wide = release("check", "--base-tag", "v0.2.2", "--head", "HEAD");
+	expect(wide.exitCode, wide.output).toBe(0);
+	expect(wide.output).toContain("PR #77 covered by changelog.d/77.md");
+});
+
+test("RETRONOTES1 still refuses a fragment naming a PR older than the release floor", () => {
+	writeFileSync(join(fixture, "CHANGELOG.md"), headChangelog);
+	git("update-ref", "refs/heads/main", releaseHead);
+
+	const oldCommit = commitTree(treeWithFiles(releaseHead, { "changelog.d/66.md": "- Old note. (PR #66)\n" }),
+		[releaseHead], "Old note [test]");
+	git("update-ref", "refs/heads/main", oldCommit);
+	const narrow = release("check", "--base-ref", releaseHead, "--head", "HEAD");
+	expect(narrow.exitCode).toBe(1);
+	expect(narrow.output).toContain("fragment changelog.d/66.md references PR #66, absent");
+});
+
 test("release check requires direct main-commit fragments or a reasoned waiver", () => {
 	writeFileSync(join(fixture, "CHANGELOG.md"), headChangelog);
 	git("update-ref", "refs/heads/main", releaseHead);
