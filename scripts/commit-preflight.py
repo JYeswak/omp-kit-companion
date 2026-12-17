@@ -526,6 +526,46 @@ def bead_labels(message: Path, env: dict, root: Path) -> list:
     return [str(label) for label in labels] if isinstance(labels, list) else []
 
 
+def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
+                        changed: Optional[list] = None, tree: Optional[str] = None) -> int:
+    """Run the export test list on a worker through rch, with no local archive.
+
+    The worker receives a clean HEAD baseline plus the judged changed paths as an
+    overlay, then runs the same suite-metrics stage the local export would run.
+    A missing rch, an inadmissible worker or a remote failure is a refusal, never
+    a local fallback: the caller is already below the floor.
+    """
+    rch = shutil.which('rch', path=env.get('PATH'))
+    if rch is None:
+        print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH', flush=True)
+        return 1
+    groups = ([[path] for path in tests if path] if workers <= 1 else
+              [[path for path in tests if path.endswith(('.test.sh', '.py'))],
+               [path for path in tests if not path.endswith(('.test.sh', '.py'))]])
+    for index, group in enumerate(groups):
+        group = [path for path in group if path]
+        if not group:
+            continue
+        runner = 'scripts' if group[0].endswith(('.test.sh', '.py')) else 'bun'
+        records = f'.rch-export-records-{index}'
+        summary = f'.rch-export-summary-{index}.json'
+        stage = ['python3', 'scripts/suite-metrics.py', 'stage', '--runner', runner,
+                 '--records', records, '--cwd', '.', '--tree', tree or 'HEAD',
+                 '--summary', summary, '--workers', str(min(workers, len(group))), '--deadline', '3600']
+        argv = [rch, 'exec', '--job', '--require-remote', '--clean-overlay', '--base', 'HEAD']
+        for path in changed or []:
+            argv += ['--overlay-path', path]
+        argv += ['--', 'env', 'PATH=' + env.get('PATH', ''), *stage, *group]
+        print('== export-test-remote:' + ' '.join(group), flush=True)
+        result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
+                     env=env, cwd=str(root))
+        sys.stdout.write(result.stdout.decode(errors='replace'))
+        sys.stdout.write(result.stderr.decode(errors='replace'))
+        if result.rc != 0 or result.timed_out or result.truncated:
+            return result.rc or 1
+    return 0
+
+
 def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
                  admission_labels: Optional[list] = None, admission_changed: Optional[list] = None,
                  alternate_root: Optional[Path] = None) -> int:
@@ -564,7 +604,10 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
                                            alternate_root, expected, env, error.code)
         print(decision['line'], flush=True)
         if not decision['admitted']:
-            raise
+            if alternate_root is not None:
+                raise
+            print(error.line, flush=True)
+            return remote_export_tests(tests, env, root, workers, admission_changed, tree)
         parent = Path(decision['root'])
     parent.mkdir(parents=True, exist_ok=True)
     return run_export_tests(tests, env, Path(_settle_owned(
