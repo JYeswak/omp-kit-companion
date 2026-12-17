@@ -3084,6 +3084,21 @@ async function reviewReduceCommand(request: ParsedCommand): Promise<CliResult> {
 }
 
 registerCommandHandler("review reduce", reviewReduceCommand);
+/**
+ * SVCSKIP1 (ompkit-h3pto.44): the kit's own jobs answer exit 4 when an attempt DEFERS (SKIPPED-OVERLAP with the
+ * holder pid, SKIPPED-LOAD above the load ceiling) and never wrote a mutation. Reading that as a failed body is
+ * what kept scratch-reaper, session-retain, cache-retain, kit-update and ci-poller "red" through healthy runs.
+ * The class is derived from the exit code alone (receipts are not rewritten on every failing path, so a stale
+ * SKIPPED receipt would relabel a later failure as deferred). directProgram: a job that renders its own argv and
+ * never runs through the kit's supervising launcher keeps its own exit meanings - autocut documents 4 as refused.
+ */
+export type LastExitClass = "ok" | "deferred" | "failed" | "unknown";
+export function classifyLastExit(lastExit: number | null, directProgram = false): LastExitClass {
+	if (lastExit === null) return "unknown";
+	if (lastExit === 0) return "ok";
+	if (lastExit === 4) return directProgram ? "failed" : "deferred";
+	return "failed";
+}
 /** Last run time from the job receipt; null when the job never wrote one. */
 function readJobFinishedAt(home: string, jobName: string): string | null {
 	try {
@@ -3534,7 +3549,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const state = linux ? systemctlState(job, defaultRunner) : null;
 			const loaded = print !== null ? launchdLoaded(print) : (state !== null && (state.enabled || state.active));
 			return { name, label: job.label, kind: job.kind, launcher, installed: installed !== null, loaded,
-				lastExit: print?.lastExit ?? null, runs: print?.runs ?? null, last_run_at: readJobFinishedAt(home, name),
+				lastExit: print?.lastExit ?? null, last_exit_class: classifyLastExit(print?.lastExit ?? null, job.program !== undefined && job.lockedRun !== true), runs: print?.runs ?? null, last_run_at: readJobFinishedAt(home, name),
 				note: loaded && installed === null ? "Loaded in the live domain but not installed by this kit; list inspects without changing it." : null };
 		}) }, verification: "UNVERIFIED" };
 	}
@@ -3651,7 +3666,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				const loaded = launchdLoaded(print);
 				row = { name, label: job.label, installed: installed !== null, loaded,
 					query_ok: print.query_ok, query_error: print.query_error,
-					state: print.state, pid: print.pid, runs: print.runs, lastExit: print.lastExit, loaded_plist: print.path, last_run_at: readJobFinishedAt(home, name) };
+					state: print.state, pid: print.pid, runs: print.runs, lastExit: print.lastExit, last_exit_class: classifyLastExit(print.lastExit, job.program !== undefined && job.lockedRun !== true), loaded_plist: print.path, last_run_at: readJobFinishedAt(home, name) };
 				liveness = daemonLiveness({ loaded, pid: print.pid, query_error: print.query_error });
 			}
 			const loopUnset = loopCloseUnset[name];

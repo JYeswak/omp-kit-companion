@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import { checkService, checkServiceLinux, ciPollerEnvironment, installService, installServiceDisabled, installSystemd, installSystemdDisabled, KNOWN_JOBS, lockedJobCapMs, notifyJobFailure, parseLaunchctlPrint, planInstall, plistDiff, queryPrint, renderLaunchdPlist, renderSystemdUnits, serviceLabel, systemctlState, systemdTimer, uninstallService, uninstallSystemd, validateLabel, type ServiceJobDef, type ServiceRunResult } from "../../src/service.ts";
 import { backupDir, launchdLoaded, superviseScratchJob } from "../../src/service.ts";
+import { classifyLastExit } from "../../src/cli.ts";
 import { checkPlistContract, checkSystemdContract } from "../../src/service-contract.ts";
 import { collectBrowserProcesses } from "../../src/browser-doctor.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -798,6 +799,46 @@ test("CC14: a running daemon whose previous instance ended on SIGTERM passes las
   expect(lastExit(daemon, { state: "running", pid: 6040, lastExit: 137 })).toBe("WARN");
   expect(lastExit(daemon, { state: "spawn scheduled", pid: null, lastExit: 143 })).toBe("WARN");
   expect(lastExit(job, { state: "running", pid: 1, lastExit: 143 })).toBe("WARN");
+});
+
+test("SVCSKIP1: exit 4 is a deferred attempt and passes last-exit; a real failure still warns", () => {
+  const { home, launcher, watch } = fixture();
+  const status = (lastExit: number) => checkService({ home, job, launcher, watch,
+    rendered: renderLaunchdPlist(home, job, launcher, watch).text,
+    installed: { path: "x", text: renderLaunchdPlist(home, job, launcher, watch).text },
+    print: { loaded: true, path: "x", state: "not running", pid: null, runs: 291, lastExit } }).find(check => check.id === "last-exit");
+  const deferred = status(4);
+  expect(deferred?.status).toBe("PASS");
+  expect(deferred?.message).toContain("deferred");
+  expect(deferred?.message).toContain("no mutation ran");
+  // Planted negative: the same row with a body failure must still warn, or the skip would mask it.
+  expect(status(1)?.status).toBe("WARN");
+  expect(status(0)?.status).toBe("PASS");
+});
+
+test("SVCSKIP1: a job running its own program keeps its own exit meanings - autocut exit 4 is a failure, not a skip", () => {
+  // The deferred contract belongs to the kit's supervising launcher. A job whose own argv is rendered directly
+  // never goes through it, and scripts/autocut.sh documents 4 as "refused or failed" - reading that as a skip
+  // reported a failed release cut as OK.
+  const { home, launcher, watch } = fixture();
+  const direct: ServiceJobDef = { ...job, program: { argv: ["/bin/true"] } } as ServiceJobDef;
+  const row = (target: ServiceJobDef, lastExit: number) => checkService({ home, job: target, launcher, watch,
+    rendered: renderLaunchdPlist(home, target, launcher, watch).text,
+    installed: { path: "x", text: renderLaunchdPlist(home, target, launcher, watch).text },
+    print: { loaded: true, path: "x", state: "not running", pid: null, runs: 252, lastExit } }).find(check => check.id === "last-exit");
+  expect(row(direct, 4)?.status).toBe("WARN");
+  // A kit-supervised job on the same exit keeps the deferred PASS the fix is for.
+  expect(row(job, 4)?.status).toBe("PASS");
+});
+
+test("SVCSKIP1: the last-exit class comes from the exit code alone, and a direct-program job keeps exit 4 as failed", () => {
+  expect(classifyLastExit(1)).toBe("failed");
+  expect(classifyLastExit(3)).toBe("failed");
+  expect(classifyLastExit(4)).toBe("deferred");
+  expect(classifyLastExit(0)).toBe("ok");
+  expect(classifyLastExit(null)).toBe("unknown");
+  expect(classifyLastExit(4, true)).toBe("failed");
+  expect(classifyLastExit(0, true)).toBe("ok");
 });
 
 test("planted: spawn-scheduled flood fails crash-loop", () => {
