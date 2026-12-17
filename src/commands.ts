@@ -1369,6 +1369,10 @@ export const COMMANDS: readonly Command[] = [
 				overall: { enum: ["OK", "FINDINGS"] }, apply: { type: "boolean" }, migrations: { type: "array" },
 			},
 		} },
+		{ name: "clean-closes", description: "Count beads closed cleanly since a date; every close that fails a clause (no-evidence, no-verifier, unpinned, vacuous, reopened) is named in its own bucket", usage: "beads clean-closes --since DATE [--project PATH] [--json]", flags: [
+			{ name: "--since", value: "DATE", description: "Window start: YYYY-MM-DD (UTC day start) or a full instant; required" },
+			{ name: "--project", value: "PATH", description: "Tracker root (default: cwd)" },
+		], example: "omp-kit beads clean-closes --since 2026-12-17 --json", runnable: false, dataSchema: REFUSAL_DATA_SCHEMA },
 	], example: "omp-kit beads migrate --actor Reviewer --json", dataSchema: REFUSAL_DATA_SCHEMA },
 	{ name: "intake", description: "Record one request from Joshua, resolve the receiving seat's role, print DO or ROUTE <bead> -> <seat>", usage: "intake --from joshua --text TEXT --seat SEAT [--kind rule|work]", flags: [
 		{ name: "--from", value: "NAME", description: "Request source; only joshua is recorded" },
