@@ -539,6 +539,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: ancestry for a commit, holders and remaining seconds for a path, a fetched remote tip; unknown is never reported as free or unchanged | `omp-kit help state` |
 | `omp-kit brief` | `brief --repo PATH [--paths PATH...]` \| `brief frontier` \| `brief build` | Gate contract, frontier or operations brief | `omp-kit brief frontier` |
 | `omp-kit sha` | `sha SHA [--repo PATH]...` | Which fleet repos hold a commit; exit 0 found, 1 absent everywhere | `omp-kit sha dd82fb4e --json` |
+| `omp-kit prior-art` | `prior-art QUERY [--limit N]` | Bounded cass lookup; slow is UNKNOWN | `omp-kit prior-art Q` |
 | `omp-kit custody` | `custody check --repo PATH [--agent NAME] [--reserve [--ttl SECONDS] [--reason TEXT]] PATH` | Answer whether one repo-relative path may be edited, from git and reservations | `omp-kit custody check --repo /path/to/repo --json doc/README.md` |
 | `omp-kit beads` | `beads migrate [--apply --yes]` | Lossless non-author repair | `omp-kit beads migrate --actor Reviewer` |
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the receiving seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
@@ -636,12 +637,12 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `--scope plugin_release` | Linked vs latest published plugin version, per profile | |
 | `--scope mission` | Repos building through rch and whether their gate calls the kit lease | |
 | `--scope hooks` | Stale hook members per fleet repo | |
-| `--scope push-latency` | Repo median/max pre-push span and five slowest members from gate-events; excludes transport and untimed rows; incomplete input is `PARTIAL` | `omp-kit doctor --scope push-latency --json` |
+| `--scope push-latency` | Repo median/max pre-push span and five slowest members from gate-events; incomplete input is `PARTIAL` | `omp-kit doctor --scope push-latency --json` |
 | `--scope rch` | Worker gc roots and health | |
-| `--scope land` | Land guard identity: pane identity and reservations qualified against the publication parent | `omp-kit doctor --scope land --project PATH` |
-| `--scope activation` | ON, OFF-WITH-REASON, or OFF-NO-REASON for rule packs, extensions, profile links, kit services, and hook members; OFF-NO-REASON exits nonzero | |
-| `--scope release` | Exact origin/main cut readiness, including hosted CI for that commit; no suites or signing | `omp-kit doctor --scope release --project PATH` |
-| `--scope release_skew` | Installed release vs `origin/main`: FAIL past 24 h of unreleased commits; unreadable refs are UNVERIFIED, never OK | |
+| `--scope land` | Land guard identity: pane identity and reservations against the publication parent | `omp-kit doctor --scope land --project PATH` |
+| `--scope activation` | ON, OFF-WITH-REASON or OFF-NO-REASON for rule packs, extensions, profile links, services and hook members; OFF-NO-REASON exits nonzero | |
+| `--scope release` | origin/main cut readiness with hosted CI; no suites or signing | `omp-kit doctor --scope release --project PATH` |
+| `--scope release_skew` | Installed release vs main: FAIL past 24 h unreleased; unreadable is UNVERIFIED | |
 | `--scope access` | Opens `~/Desktop`, `~/Documents` and each network or removable mount with the kit's own binary under a 5 s deadline; a blocked open is `TCC_CONSENT_PENDING` (an unanswered prompt hangs new omp starts), a refused one `DENIED` | |
 `doctor` also takes rules-calibration flags (`--corpus-report`, `--labels`,
 `--seed`, `--sample-size`, `--noisy-lower-bound`) for reading an F2 corpus

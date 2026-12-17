@@ -383,6 +383,12 @@ const sendData: DataSchema = { type: "object", required: ["overall", "session", 
 	session_file: { type: ["string", "null"] }, offset: { type: ["number", "null"] }, tern_code: { type: "string" },
 	pending_path: { type: "string" },
 } };
+const priorArtData: DataSchema = { type: "object", required: ["overall", "query", "status", "hits", "reason"], properties: {
+	overall: { enum: ["OK", "UNKNOWN"] }, status: { enum: ["OK", "UNKNOWN"] }, query: { type: "string" },
+	limit: { type: "integer" }, budget_ms: { type: "integer" }, latency_ms: { type: ["integer", "null"] },
+	sources: { type: "array", items: { type: "string" } }, hits: { type: "array", items: { type: "object" } },
+	reason: { type: ["string", "null"] }, text: { type: "string" },
+} };
 const shaData: DataSchema = { type: "object", required: ["overall", "sha", "hits"], properties: {
 	overall: { enum: ["OK", "NOT_FOUND"] },
 	sha: { type: "string" }, repos: { type: "array", items: { type: "string" } },
@@ -1337,6 +1343,10 @@ export const COMMANDS: readonly Command[] = [
 			flags: [{ name: "--date", value: "YYYY-MM-DD", description: "Brief date (default: local day)" }],
 			example: "omp-kit brief build", dataSchema: textData, runnable: false, mutation: true },
 	] },
+	{ name: "prior-art", description: "Bounded prior-art lookup over the cass index: always capped by hits and wall budget; a failed or slow lookup is UNKNOWN with its reason, never an empty no-prior-art", usage: "prior-art QUERY [--limit N] [--budget-ms N] [--json]", argument: "QUERY", flags: [
+		{ name: "--limit", value: "N", description: "Maximum hits returned (1-50, default 10); an unbounded cass query returned 12 MB in 10.5 s" },
+		{ name: "--budget-ms", value: "N", description: "Wall budget for the cass call (minimum 500 ms, default 8000); over budget is UNKNOWN" },
+	], example: "omp-kit prior-art \"gate reuse\" --limit 10 --json", runnable: false, dataSchema: priorArtData },
 	{ name: "sha", description: "Resolve a commit sha across every fleet repo (kit, companion, ~/.claude, project repos) and report which repos hold it", usage: "sha SHA [--repo PATH]...", argument: "SHA", flags: [
 		{ name: "--repo", value: "PATH", repeatable: true, description: "Search exactly these repos instead of the discovered fleet set" },
 	], example: "omp-kit sha dd82fb4e --json", runnable: false, dataSchema: shaData },
