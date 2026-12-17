@@ -175,7 +175,7 @@ dprint	review,docs	cli	multi-language formatter	-	--version	brew install dprint
 shfmt	review	cli	shell formatter	shellcheck	--version	brew install shfmt
 vale	docs,review	cli	prose style checker	technical-writing	--version	brew install vale
 codespell	docs,review	cli	spelling	technical-writing	--version	uv tool install codespell
-markdownlint	docs,review	cli	Markdown lint	technical-writing	--version	bun add -g markdownlint-cli2
+markdownlint-cli2	docs,review	cli	Markdown lint	technical-writing	--version	brew install markdownlint-cli2
 cargo-nextest	build,testing	cli	Rust test runner	rust-best-practices	--version	cargo install cargo-nextest --locked
 cargo-mutants	testing,review	cli	mutation testing	testing-fuzzing	--version	cargo install cargo-mutants
 cargo-deny	security,build	cli	dependency policy and advisories	dependency-management	--version	cargo install cargo-deny
