@@ -341,10 +341,16 @@ export function readLessonsConfig(kitRoot: string, home: string): LessonsConfig 
 		const base = parseLessonsConfig(readFileSync(join(kitRoot, "config", "lessons.toml"), "utf8"), home, kitRoot);
 		const overlay = readUserFleetOverlay(home, kitRoot);
 		if (!overlay) return base;
+		const repos = [...base.repos, ...overlay.repos];
+		// LESSONSINTAKE1 (ompkit-wqa59): the stock base config ships `repos = []` so the base parse
+		// computes no default intake; an overlay that supplies the fleet list resolves intake from the
+		// merged list the same way parseLessonsConfig does for a non-empty base list.
+		const intakeTracker = overlay.intakeTracker ?? base.intakeTracker
+			?? repos.find(repo => repo.name === "omp-kit-companion")?.trackerPath ?? null;
 		return {
 			...base,
-			repos: [...base.repos, ...overlay.repos],
-			intakeTracker: overlay.intakeTracker ?? base.intakeTracker,
+			repos,
+			intakeTracker,
 			classifier: { ...base.classifier, ...overlay.classifier },
 		};
 	} catch (error) {
