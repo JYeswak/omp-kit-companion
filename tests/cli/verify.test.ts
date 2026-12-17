@@ -1109,3 +1109,29 @@ assert.equal(body.data.overall, "NON_AUTHOR_REQUIRED", JSON.stringify(body));
 		expect(await row(t, nested)).toEqual(nestedBefore);
 	}, fixtureDeadlineS(90) * 1000);
 }
+
+// LIVEREADBACKBIND1 (ompkit-livereadbackbind1-brp0u): the canonical checkout links its .beads at the tracker it
+// uses, and the bind refused every link, so no live readback could run from the repository everyone works in.
+test("LIVEREADBACKBIND1 a .beads link to this checkout's own physical tracker binds and replays; a link to a directory that is not that tracker stays refused", async () => {
+	const t = await sharedTracker(base, "bind-phys");
+	const linked = join(base, "bind-linked");
+	mkdirSync(linked, { recursive: true });
+	symlinkSync(join(t.dir, ".beads"), join(linked, ".beads"));
+	const { dir } = await repo("bind-code");
+	const child = await shapedBead(t, "live readback through a linked tracker", "- [ ] [a] [live] `sh scripts/t.sh` -> 0 fail");
+	const opened = await brun(["update", child, "--uncheck-acceptance", "1", "--assignee", "Author", "--actor", FIXTURE_AGENT], t.dir, trackerEnv(t));
+	expect(opened.rc, opened.out).toBe(0);
+	const before = await row(t, child);
+	const bound = await liveReadback({ bead: child, repo: dir, trackerRepo: linked, actor: "Peer", dryRun: true, env: { ...trackerEnv(t) } });
+	expect(bound.code, bound.log).not.toBe("TRACKER_UNBOUND");
+	expect(bound.replays.map(replay => [replay.pass, replay.rc])).toEqual([[true, 0]]);
+	expect(await row(t, child)).toEqual(before);
+	// A link whose target holds no readable tracker is still refused before any act.
+	const unrelated = join(base, "bind-unrelated");
+	mkdirSync(join(unrelated, "not-a-tracker"), { recursive: true });
+	symlinkSync(join(unrelated, "not-a-tracker"), join(unrelated, ".beads"));
+	const refused = await liveReadback({ bead: child, repo: dir, trackerRepo: unrelated, actor: "Peer", dryRun: true, env: { ...trackerEnv(t) } });
+	expect(refused.code).toBe("TRACKER_UNBOUND");
+	expect(refused.replays).toEqual([]);
+	expect(await row(t, child)).toEqual(before);
+}, fixtureDeadlineS(90) * 1000);
