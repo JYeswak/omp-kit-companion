@@ -1,0 +1,1 @@
+- Fix: `omp-kit land --exact-parent` refuses to reparent a stacked commit whose parent is not already on hosted `main`, rather than publishing only the tip and silently dropping its prerequisites.
