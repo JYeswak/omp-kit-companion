@@ -23,9 +23,11 @@ function catalogueFigure(f) {
     : '';
   // A decorative item is charged no caption: the section's own caption already covers it.
   const caption = r.role === 'decorative' ? '' : `<figcaption>${esc(f.caption)}</figcaption>`;
+  // An exhibit carries its opt-in script: catalogue-validated id and numeric values only.
+  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
   return `<figure data-visual="${esc(named)}" data-source="${source}">
   <div class="fig-body">${r.svg}</div>
-  ${caption}${equivalent}
+  ${caption}${equivalent}${motionLayer}
 </figure>`;
 }
 

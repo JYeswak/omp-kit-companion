@@ -158,8 +158,10 @@ export async function siteReviewCommand(request: ParsedCommand): Promise<CliResu
 		if (typeof cue === "string") for (const c of cue.split(";").map((s) => s.trim()).filter(Boolean)) args.push("--cue", c);
 	} else {
 		const page = typeof request.flags.get("--page") === "string" ? String(request.flags.get("--page")) : parts[1];
-		if (!page) return refusal("SITE_ARGS", "site review show needs --page <page.html>", "omp-kit site review show --page out.html --level 1");
-		args.push("show", "--page", page);
+		const digest = typeof request.flags.get("--digest") === "string" ? String(request.flags.get("--digest")) : null;
+		if (!page && !digest) return refusal("SITE_ARGS", "site review show needs --page <page.html> or --digest <sha>", "omp-kit site review show --page out.html --level 1");
+		if (page) args.push("show", "--page", page);
+		if (digest) args.push("show", "--digest", digest);
 		for (const f of ["--level", "--dir"]) if (typeof request.flags.get(f) === "string") args.push(f, String(request.flags.get(f)));
 	}
 	const res = await bun([join(siteDir(), "review.mjs"), ...args]);
@@ -243,6 +245,7 @@ export const siteCommand: Command = {
 			{ name: "--verdict", value: "PASS|FAIL", description: "record: the verdict" },
 			{ name: "--cue", value: "TEXT", description: "record: the discriminating cue(s) the reviewer saw, separated by ;" },
 			{ name: "--page", value: "FILE", description: "show: the page whose receipts to count" },
+			{ name: "--digest", value: "SHA", description: "show: look receipts up by page digest prefix without the page file" },
 			{ name: "--level", value: "N", description: "show: 1 requires three distinct seats, 0 requires one" },
 			{ name: "--dir", value: "DIR", description: "Receipt store directory, default .omp-kit/site-reviews" },
 		], example: "omp-kit site review show --page out.html --level 1", runnable: false, dataSchema: baseSchema },

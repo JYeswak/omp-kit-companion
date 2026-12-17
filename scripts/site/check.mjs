@@ -252,67 +252,82 @@ const CATALOG = (() => {
 })();
 const ITEM = new Map((CATALOG?.items ?? []).map((i) => [i.id, i]));
 const VISUAL_TAG = /<(svg|canvas|img|video|iframe|object|embed)\b/gi;
-const FIGURE_BLOCK = /<figure\b([^>]*)>([\s\S]*?)<\/figure\s*>/gi;
+// An opening tag whose attribute values may contain '>': quoted runs are consumed first.
+const FIGURE_OPEN = /<figure\b((?:"[^"]*"|'[^']*'|[^>])*)>/gi;
+const FIGURE_BLOCK = new RegExp(FIGURE_OPEN.source + '([\\s\\S]*?)<\\/figure\\s*>', 'gi');
+
+/** Every figure opening tag (nested ones included), and the page with every figure block removed. */
+function figureBlocks(html) {
+  const openTags = [...html.matchAll(FIGURE_OPEN)].map((m) => {
+    const attrs = m[1] ?? '';
+    const named = [...attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
+    return { attrs, named };
+  });
+  // For role checks, each opening tag owns the text up to the next closing tag.
+  const bodies = [...html.matchAll(new RegExp(FIGURE_OPEN.source + '([\\s\\S]*?)<\\/figure\\s*>', 'gi'))].map((m) => ({ attrs: m[1] ?? '', body: m[2] ?? '' }));
+  const remainder = html.replace(FIGURE_BLOCK, ' ');
+  const loose = [...remainder.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
+  return { openTags, bodies, loose };
+}
 
 /** Every figure as its own bounded block, plus the page with the figures removed (so a visual that
  *  sits after </figure> is not attributed to the figure before it). Case-insensitive: HTML tags are. */
-function figureBlocks(html) {
-  const blocks = [];
-  for (const m of html.matchAll(FIGURE_BLOCK)) {
-    const attrs = m[1] ?? '';
-    const named = [...attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
-    blocks.push({ attrs, body: m[2] ?? '', named });
-  }
-  const remainder = html.replace(FIGURE_BLOCK, ' ');
-  const loose = [...remainder.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
-  return { blocks, loose };
-}
 
 add('R34_VISUAL_NOT_IN_CATALOG', (html) => {
-  const { blocks, loose } = figureBlocks(html);
+  const { bodies, loose } = figureBlocks(html);
   const bad = loose.map((t) => `${t} outside any figure`);
-  for (const b of blocks) {
+  for (const b of bodies) {
     const tags = [...b.body.matchAll(VISUAL_TAG)].map((m) => m[1].toLowerCase());
-    if (tags.length && b.named.length === 0) bad.push(`${tags[0]} in a figure that names no catalogue item`);
+    const named = [...b.attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)];
+    if (tags.length && named.length === 0) bad.push(`${tags[0]} in a figure that names no catalogue item`);
   }
   return { ok: bad.length === 0, detail: bad };
 });
 
+/** id or id@N, nothing else: a third @ segment or a non-numeric version is unknown. */
+const parseNamed = (v) => {
+  const m = String(v).match(/^([^@]+)(?:@(\d+))?$/);
+  return m ? { id: m[1], version: m[2] === undefined ? null : Number(m[2]) } : null;
+};
+
 add('R34b_VISUAL_VERSION_UNKNOWN', (html) => {
-  const { blocks } = figureBlocks(html);
+  const { openTags } = figureBlocks(html);
   const unknown = [];
-  for (const b of blocks) {
+  for (const b of openTags) {
     for (const v of b.named) {
-      const [id, ver] = v.split('@');
-      const item = ITEM.get(id);
+      const p = parseNamed(v);
+      if (!p) { unknown.push(v); continue; }
+      const item = ITEM.get(p.id);
       if (!item) { unknown.push(v); continue; }
-      if (ver !== undefined && Number(ver) !== item.version) unknown.push(v);
+      if (p.version !== null && p.version !== item.version) unknown.push(v);
     }
   }
   return { ok: unknown.length === 0, detail: [...new Set(unknown)] };
 });
 
 add('R41_ROLE_ARIA_MISMATCH', (html) => {
-  const { blocks } = figureBlocks(html);
+  const { bodies } = figureBlocks(html);
   const wrong = [];
-  for (const b of blocks) {
-    for (const v of b.named) {
-      const item = ITEM.get(v.split('@')[0]);
+  for (const b of bodies) {
+    const namedIds = [...b.attrs.matchAll(/data-(?:visual|instrument)="([^"]*)"/gi)].map((x) => x[1]);
+    for (const v of namedIds) {
+      const p = parseNamed(v);
+      const item = p ? ITEM.get(p.id) : null;
       if (!item) continue;
       const hidden = /aria-hidden="true"/i.test(b.body);
-      const named = /aria-label="[^"]+"/i.test(b.body);
+      const hasName = /aria-label="[^"]+"/i.test(b.body);
       if (item.role === 'decorative' && !hidden) wrong.push(`${v}: decorative but exposed`);
       if (item.role === 'informative' && hidden) wrong.push(`${v}: informative but aria-hidden`);
-      if (item.role === 'informative' && !named) wrong.push(`${v}: informative with no accessible name`);
+      if (item.role === 'informative' && !hasName) wrong.push(`${v}: informative with no accessible name`);
     }
   }
   return { ok: wrong.length === 0, detail: wrong };
 });
 
 add('R42_DUPLICATE_VISUAL_DATA', (html) => {
-  const { blocks } = figureBlocks(html);
+  const { openTags } = figureBlocks(html);
   const sources = [];
-  for (const b of blocks) for (const m of b.attrs.matchAll(/data-source="([^"]*)"/gi)) sources.push(m[1]);
+  for (const b of openTags) for (const m of b.attrs.matchAll(/data-source="([^"]*)"/gi)) sources.push(m[1]);
   const seen = new Map();
   const dup = [];
   for (const s of sources) {

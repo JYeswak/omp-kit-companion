@@ -20,6 +20,7 @@ export function receiptProblems(receipt, html) {
 	if (!receipt || typeof receipt !== 'object') return ['no receipt'];
 	if (receipt.page_sha256 !== sha256(html)) problems.push('page digest does not match these bytes');
 	if (!receipt.reviewer_id) problems.push('no reviewer identity');
+	if (!receipt.reviewer_session) problems.push('no reviewer session');
 	const author = renderedBy(html);
 	// Fail closed: a page that does not name its renderer cannot prove a non-author pass.
 	if (!author) problems.push('the page names no rendered-by seat, so a non-author receipt cannot be established');
@@ -55,7 +56,10 @@ export function showByDigest(receipts, prefix, level = 1) {
 function identity() {
 	const name = process.env.AGENT_NAME;
 	if (!name) return null;
-	const session = process.env.OMP_SESSION_ID || process.env.CLAUDE_SESSION_ID || `${name}:${process.ppid}`;
+	// A receipt needs a session identity the harness set, not a pid: a synthesised session is not
+	// distinctness. Absent the env var the record refuses instead of inventing one.
+	const session = process.env.OMP_SESSION_ID || process.env.CLAUDE_SESSION_ID;
+	if (!session) return { missingSession: true };
 	return { id: name, session };
 }
 
@@ -68,6 +72,7 @@ function loadStore(dir) {
 export function recordReceipt(html, opts, dir) {
 	const who = identity();
 	if (!who) return { ok: false, code: 'NO_SEAT_IDENTITY', detail: 'AGENT_NAME is not set: a receipt needs a seat identity, not a free-text name' };
+	if (who.missingSession) return { ok: false, code: 'NO_SESSION_IDENTITY', detail: 'neither OMP_SESSION_ID nor CLAUDE_SESSION_ID is set: a receipt needs the harness session, not a synthesised one' };
 	const receipt = {
 		page_sha256: sha256(html),
 		reviewer_id: who.id,
