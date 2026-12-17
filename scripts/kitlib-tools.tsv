@@ -67,12 +67,13 @@ lsof	process	builtin	open files and sockets	process-triage	none	-
 pandoc	reports,docs	cli	convert documents	technical-writing	--version	brew install pandoc
 quarto	reports,docs	cli	reproducible reports	technical-writing	--version	brew install --cask quarto
 typst	reports,docs	cli	typeset reports	technical-writing	--version	brew install typst
-dot	reports	cli	Graphviz diagrams	architecture-diagram	-V	brew install graphviz
+dot	reports	cli	Graphviz diagrams	architecture-diagram	none	brew install graphviz
 gnuplot	reports	cli	plots and charts	data-visualization	--version	brew install gnuplot
 sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	brew install sqlite
 duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
 mlr	data,reports	cli	CSV and TSV processing	csv-export-import	--version	brew install miller
 xsv	data	cli	fast CSV indexing	csv-export-import	--version	cargo install xsv
+qsv	data,reports	cli	CSV toolkit and stats	csv-export-import	--version	brew install qsv
 csvkit	data	cli	CSV inspection and conversion	csv-export-import	--version	uv tool install csvkit
 visidata	data	cli	interactive data browser	data-quality-validation	--version	uv tool install visidata
 br	conveyor	cli	tracker of record	beads-br	--version	see skill beads-br
