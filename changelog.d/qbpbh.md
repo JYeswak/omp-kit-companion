@@ -1,2 +1,0 @@
-- when a conveyor builder is stopped at its deadline after it has already committed, the run's timeout now names that commit and keeps its checkout for the next attempt instead of leaving a silent candidateSha of null
-- the kept checkout applies only to that timeout state; every other blocked run cleans up exactly as before

@@ -1,1 +1,0 @@
-- Spec v2 now carries all eight v1 instruments: the four promoted ones are advertised, the other four (state_machine, timeline_rail, meter, diff) are `supported` so a page may name them while the catalogue advertises the promoted set.

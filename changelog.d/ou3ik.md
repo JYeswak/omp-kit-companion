@@ -1,1 +1,0 @@
-The fresh-gate ledger is capped at its write site: rows past the newest window move to a `.gz` archive beside it, so `.git/omp-kit/fresh-gate-runs.jsonl` cannot grow without bound (measured 144,979 KB and never rotated on 2026-12-17).

@@ -1,2 +1,0 @@
-### Fixed
-- **pre-push judges a behind WIP candidate on its own patch.** WIPBEHIND1 admitted a behind candidate but then diffed it against live main, turning main's landed changes into reversed `SELECTION GAP` and release-notes ancestor refusals (measured on `9080e4274f` and `dd4aedf1f3ac`). A behind WIP branch now uses `merge-base..candidate` for range checks and fresh-gate, while the destination main archive still supplies the trusted checker scripts.

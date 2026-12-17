@@ -4,6 +4,102 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.216] - 2026-12-17
+
+### Changed
+
+- **visuals plan: review round 6 recorded (PR #904).** The visuals plan's sixth review
+  round landed on main; docs only, no change to the shipped kit.
+- **visuals site review: receipts bound to the page digest and the rendering seat (PR #928).**
+  The visuals site-review artifacts now bind each receipt to the page digest and the
+  rendering seat; docs only, no change to the shipped kit.
+- **visuals: coverage check 1 lands on main (PR #937).** The first visuals coverage check
+  landed on main; docs only, no change to the shipped kit.
+- the pipeline land station now carries repos with a standing no-hosted-PR-CI decision: `.omp/absent-pr-ci.json` plus a recorded local-CI PASS takes the `--allow-absent-pr-ci` bootstrap route without opening a pull request, and missing evidence refuses with LAND_PR_CI_UNAVAILABLE before any side effect
+- removed three dead pieces from the writewatch recorder: an unused subprocess import, a never-read gap_names_at_publish attribute and a never-called _started_at method
+- fix(release): one machine-wide release-cutter lease inline in release-local.sh; a second cutter refuses naming the live holder (pid, seat, version, source, started), a dead holder is reclaimed once, and a child of the holder (the advance reproduction) is the same cutter, not a second one (ONECUTTER1 ompkit-fl3o9).
+- `omp-kit site review record <page> --verdict pass|fail --cue <text>` writes a review receipt bound to the page digest, with the reviewer identity taken from `AGENT_NAME` and the rendering seat read from the page's `rendered-by` meta; a receipt from the seat that rendered the page is refused as self-review (R43).
+- `omp-kit site review show --page <page> [--level 1]` counts distinct valid seats for that digest (level 1 needs three) and exits nonzero below the bar.
+- The renderer records the seat that produced the bytes (`<meta name="rendered-by">`), which is what makes self-review detectable.
+- Digest-only lookups (`site review show --digest`) require the receipt to carry a harness session and at least one cue, the strongest check available without the page to compare against.
+- Spec v2 now carries all eight v1 instruments: the four promoted ones are advertised, the other four (state_machine, timeline_rail, meter, diff) are `supported` so a page may name them while the catalogue advertises the promoted set.
+- The checker refuses ad-hoc art: `R34_VISUAL_NOT_IN_CATALOG` fails any svg/canvas/img/video/iframe/object/embed outside a figure naming a catalogue item, `R34b_VISUAL_VERSION_UNKNOWN` fails an id the catalogue does not carry, `R41_ROLE_ARIA_MISMATCH` fails an informative visual that is aria-hidden (or a decorative one exposed), and `R42_DUPLICATE_VISUAL_DATA` fails two visual roots sharing a data-source digest.
+- The renderer refuses raw markup in a figure (`R35_RAW_MARKUP_IN_CONTENT`); a figure now names `visual: "id@version"` plus its data, and renders with `data-visual`, `data-source` and the computed equivalent.
+- 15 new refusal codes are declared with condition, hazard, approver and planted negative (R34 through R47); the planted-negative suite grew to 29 mutations and every one fires.
+- PR #928 review fixes: the R34 walk bounds each figure at `</figure>` and matches tags case-insensitively (a visual after a figure or an uppercase `<SVG>` no longer inherits an identity); R34b checks the named version against the catalogue; R41 reads only the item's own figure body; R42 reads `data-source` from figure attributes only; the standalone renderer escapes every interpolation; exhibits enforce the 15-primitive floor, the item `min_h`, and clamp content's `js_budget_bytes` to the catalogue ceiling; review receipts count only passing verdicts, fail closed when the page names no renderer, require `--verdict`, and `show --digest` looks the digest up directly.
+- PR #928 re-review fixes: the figure opening tag now tolerates a `>` inside a quoted attribute and nested figures are each inspected; an `id@N@X` name is refused; a receipt needs the harness session (`OMP_SESSION_ID` / `CLAUDE_SESSION_ID`) instead of a synthesised one, and `site review show --digest` works from the CLI; the renderer emits the exhibit's canvas and script; a page that renders an exhibit carries its motion layer.
+- The four `diagram_set` items render from data: `arch_map`, `sequence_rail`, `state_ladder` and `contrast_pair`, each a deterministic inline SVG with live labels and a list equivalent generated from the same nodes and edges (R40 count = nodes + edges).
+- `omp-kit site visual render <id> --data <file> [--out <file>]` renders one catalogue item standalone; a diagram under the joint density floor (>=15 primitives and >=4 live labels) is refused rather than shipped thin.
+- `hero_flow` and `figure_flow` render as exhibit items: a static final-frame SVG at full label density is the rest state, and the opt-in script steps frames only while visible, only when reduced motion is off, and only inside `js_budget_bytes` (65,536 / 32,768); motion without a declared consequence is refused (R38), as is a script over budget (R46).
+- `plate_section` (informative: label list plus callouts as the equivalent) and `plate_close` (decorative: `aria-hidden`, no equivalent and no caption) render from label coordinates; an unknown item id is refused against the catalogue (R34).
+- `site visual render` is registered on the CLI, so the item renderer is a verb rather than a script path.
+- A reference page assembled only from catalogue items (`hero` state machine, `arch_map@1`, `sequence_rail@1`, `console`) renders, passes 29/29 rules and scores PASS on every axis against five reference extracts: hero dominance 0.555 (ref 0.367), svg primitives 17 (ref 15), labels 3 (ref 3), visual count 3 in band 2-10, rest state 1.0 (floor), accessible equivalent 1.0 (floor; the reference median is 0.00).
+- The diagram density floor now counts geometric primitives only (rect, line, circle, path, polyline, polygon, ellipse) as the extractor does, and each node carries a state dot; the floor bites as designed (`sequence_rail` with 4 nodes refuses at 11 primitives).
+- The extractor counts the generator's `ul.inst-fallback` list as an accessible equivalent; the renderer styles the v2 visual classes with tokens.
+- `omp-kit site catalog` lists the spec-v2 visual catalogue: id@version, class, tier, status and what each item shows; blocked items (image cards without an attestation) are excluded unless `--status` asks for them.
+- Spec v2 (`skills/frontend-foundations/reference/spec/v2/catalog.json`): 14 visual items over 5 classes (2 live canvas exhibits, 4 diagrams, 4 promoted instruments, 2 plates, 2 blocked image cards) and its validator.
+- `omp-kit site new <archetype>` scaffolds one archetype's content.json (every required slot, the catalogue ids, one focal visual, the absent-visual fallback); the scaffold is refused by the renderer's placeholder rule until the author fills it.
+- `omp-kit site score <page-extract> <reference-extract...>` reports one row per axis in two families - absolute floors (rest state, accessible equivalent) and composition against the reference median (hero dominance, svg primitives, live labels, count band) - and exits nonzero on any failed axis.
+- `site catalog`, `site new` and `site score` are registered on the CLI, so the three verbs are runnable rather than documented-only.
+- The fresh-gate ledger is capped at its write site: rows past the newest window move to a `.gz` archive beside it, so `.git/omp-kit/fresh-gate-runs.jsonl` cannot grow without bound (measured 144,979 KB and never rotated on 2026-12-17).
+- when a conveyor builder is stopped at its deadline after it has already committed, the run's timeout now names that commit and keeps its checkout for the next attempt instead of leaving a silent candidateSha of null
+- the kept checkout applies only to that timeout state; every other blocked run cleans up exactly as before
+- the release verify stage now retries a truncated or reset public download (curl 56) instead of failing a release that is already published
+- `omp-kit writewatch` keeps a bounded per-hour rollup of written bytes and event counts beside the 64 MiB event ring, so `census` can state a full 24 h window after the ring has rotated
+- `writewatch census --require-clearance` exits 5 when the requested window is not fully covered and 0 only on FULL; unreadable or overflowing buckets are counted, never silent
+- a failed bucket write names `ROLLUP_UNAVAILABLE` and keeps the observer alive (including the first observation of a new hour through `publish`); a non-numeric bucket is unreadable, not fatal
+
+### Fixed
+
+- **writewatch: a coverage receipt now names the process that wrote it.** The
+  receipt carried `writer_identity: "UNKNOWN"` as a constant, so a reader could
+  not tell which daemon produced coverage or see a restart; three chief ticks in
+  a row reported `native writewatch generation UNKNOWN`. The producer now writes
+  `pid:<pid>@<started>` (stable for one daemon instance), and the reader refuses
+  a dead pid, a start that does not match the receipt, or the pre-identity
+  `UNKNOWN` constant as UNKNOWN evidence.
+- Bead: ompkit-2f67o
+- **autocut: a published release that failed its post-publish verify is installed on the
+  next tick.** A cut that published v0.2.215 and then failed the public-download probe
+  (`curl 56`) left the release Latest but not installed; the next tick saw the published
+  tag as its base, looked only for newer candidates, and waited forever while the
+  installed kit stayed on the old version. The install step is now one shared function,
+  and a run whose newest published tag is newer than the installed kit with nothing
+  newer to cut downloads the three release assets, verifies SHA256SUMS and runs
+  `omp-kit update --apply`, recording `INSTALLED_PUBLISHED`.
+- Bead: ompkit-2hvrj
+- The registered macOS `pipeline-serve` service can land a reviewed exact-parent commit without a terminal pane. Land still checks the configured service identity, the same reservations and publication gates, and refuses before pushing if the live service or its claim changes.
+- **planning-score: a fleet row whose tracker is a beads database path scores its repository.** A
+  fleet overlay row names its tracker as `<repo>/.beads/beads.db` (the shape `fleet-lessons`
+  writes) or its `.beads` directory; `planning score` passed that path to `git log` and
+  `readIssues`, so every tracker-bearing row reported UNKNOWN "Repository or tracker history is
+  unreadable" and `fleet-lessons` stayed BLOCKED with `planning-score-unavailable`. The tracker
+  now resolves to the repository that holds it.
+- Bead: ompkit-60ts4
+- **pre-push judges a behind WIP candidate on its own patch.** WIPBEHIND1 admitted a behind candidate but then diffed it against live main, turning main's landed changes into reversed `SELECTION GAP` and release-notes ancestor refusals (measured on `9080e4274f` and `dd4aedf1f3ac`). A behind WIP branch now uses `merge-base..candidate` for range checks and fresh-gate, while the destination main archive still supplies the trusted checker scripts.
+- **release notes: a note for a PR merged since the last release can be added after the fact.**
+  `release-notes check` refused any fragment naming a PR merged after the release floor but
+  before the checked range's base, so a merged PR that missed its fragment could never be
+  repaired: the push gate (live main..candidate) refused the retroactive note while the
+  release range (last tag..HEAD) required it, leaving main's notes gate red. The check now
+  collects PRs merged in floor..base (floor is the latest stable tag reachable from the base)
+  and accepts fragment and CHANGELOG references to them; references older than the floor
+  still fail.
+- **skill-mine: the primary cass session list may use half the cass share (60 s), not 30 s.** A
+  cold `cass sessions --since 21d --json --limit 1000` on the current index measured 32.41 s; the
+  30 s per-call cap killed a call that would finish, marked the cass source UNAVAILABLE and made
+  the daily `skill-mine` job exit 1 (`ompkit-gqkdi`). Per-workspace merge calls keep 30 s.
+- Bead: ompkit-gqkdi
+- Exact-parent land no longer refuses `LAND_CHECK_UNRUN candidate_source_incomplete`
+  for candidates that track a symlink to a directory. The export comparison walks
+  without descending into symlinks, so each link counts as the single blob
+  `ls-tree` reports (`ompkit-it1go`).
+- **fleet-lessons: an operator overlay that supplies the fleet list no longer needs an
+  `intake_tracker` line.** The stock config ships `repos = []`, so the base parse computed no
+  intake; an overlay with `omp-kit-companion` in `fleet.repos` now resolves the intake to that
+  row's tracker instead of refusing `FLEET_LESSONS_INTAKE_NOT_REGISTERED` (`ompkit-wqa59`).
+- Bead: ompkit-wqa59
+
 ## [0.2.215] - 2026-12-17
 
 ### Changed
