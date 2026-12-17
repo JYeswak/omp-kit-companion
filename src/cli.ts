@@ -2064,7 +2064,7 @@ async function projectStatusOneCommand(session: string): Promise<CliResult> {
 	const status = result.status, named = status.seats.filter(seat => seat.named).length;
 	const complete = status.coverage.state === "OBSERVED";
 	return { code: complete ? 0 : 1, data: { overall: complete ? "OBSERVED" : "UNKNOWN", scope: "project", action: "STATUS",
-		session: status.session, repo: status.repo, panesRecorded: status.panesRecorded, seats: status.seats, beads: status.beads, sources: status.sources,
+		session: status.session, repo: status.repo, goal: status.goal, panesRecorded: status.panesRecorded, seats: status.seats, beads: status.beads, sources: status.sources,
 		coverage: status.coverage, last_commit: status.lastCommit, census: { named: `${named}/${status.seats.length}` }, observation_only: true }, verification: "UNVERIFIED" };
 }
 
