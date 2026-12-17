@@ -1,1 +1,0 @@
-- feat(tools): add the observed coreutils `tee`, `nproc`, `pidwait`, `setsid` and the OMP control CLI `o2ctl`; core profile is 99 available, 0 missing, 0 unknown (TOOLCAT12 ompkit-toolcat12-c93hd).

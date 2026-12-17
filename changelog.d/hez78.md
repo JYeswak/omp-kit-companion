@@ -1,4 +1,0 @@
-- feat(tools): report observed agent shell tools the catalog does not name and teach documented replacements (TOOLGAPS1 ompkit-tool-usage-gaps-hez78)
-- `omp-kit tools catalog --usage` reads OMP session transcripts and reports uncatalogued tools plus documented anti-patterns with the stronger replacement.
-- The catalog gains the high-value tools the first real scan found: Python/bash/coreutils basics, fd/watchexec/entr, Rust test/mutation/coverage/fuzz/semver tools, sccache/mold, media/OCR, and the agent/network/X tools that were absent.
-- `grep`, `head`, `tail`, `sed`, `cat`, `awk`, `find`, `du`, `pkill`, `sleep` and `strings` are reported as discouraged defaults with the stronger replacement, never as missing catalog rows.
