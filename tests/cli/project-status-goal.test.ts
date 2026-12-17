@@ -2,6 +2,7 @@
 // "is every seat on a goal" is answered by a verb instead of tick prose. Three sessions: one active
 // record, one paused record, one with no record at all.
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectStatus } from "../../src/project-add.ts";
@@ -81,6 +82,29 @@ test("STATUSGOAL1: each session reports its own goal record, and an absent recor
 
 		const viaCli = await cli(f, ["project", "status", paused.session, "--json"]);
 		expect(JSON.parse(viaCli.out).data.goal.status).toBe("paused");
+	} finally { dispose(f); }
+}, fixtureDeadlineS(90) * 1000);
+
+test("STATUSGOAL1 control: a matching record past the scan cap is still read from its exact path", async () => {
+	const f = await fixture();
+	try {
+		const row = { session: "late-seat", pane: f.directorBlock };
+		statusInputs(f, [row]);
+		const dir = join(f.stateRoot, "goal-state");
+		mkdirSync(dir, { recursive: true });
+		// Sixty-four unrelated records sort ahead of any name the matching record could carry, so a
+		// capped scan would never see it; the writer's own path is the only way to read it.
+		for (let index = 0; index < 64; index += 1) {
+			writeFileSync(join(dir, `0000${String(index).padStart(4, "0")}.json`),
+				JSON.stringify({ session_file: `/unrelated/${index}.jsonl`, session_id: `u${index}`, status: "active", updated_at: Date.parse("2026-12-17T01:00:00Z") }) + "\n");
+		}
+		const key = createHash("sha1").update(f.sessionFile(f.directorBlock)).digest("hex").slice(0, 16);
+		writeFileSync(join(dir, `${key}.json`),
+			JSON.stringify({ session_file: f.sessionFile(f.directorBlock), session_id: "late", status: "paused", updated_at: Date.parse("2026-12-17T03:00:00Z") }) + "\n");
+		const result = await projectStatus({ session: row.session, env: f.env });
+		if (!result.ok) throw new Error(`${result.code}: ${result.detail}`);
+		expect(result.status.goal.status).toBe("paused");
+		expect(result.status.goal.record).toBe(join(dir, `${key}.json`));
 	} finally { dispose(f); }
 }, fixtureDeadlineS(90) * 1000);
 

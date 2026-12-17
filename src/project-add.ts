@@ -1934,6 +1934,29 @@ const GOAL_STATE_MAX_BYTES = 64 << 10;
 function statusGoalState(stateRoot: string, sessionFile: string | null, session: string): ProjectGoalStatus {
 	const dir = join(stateRoot, "goal-state");
 	const none = (reason: string | null): ProjectGoalStatus => ({ status: "none", updated_at: null, record: dir, reason });
+	// The writer gives every session a deterministic path (extensions/kit-goal-state.ts:45:
+	// sha1(sessionFile) first 16 hex + .json), so the exact record is read directly. Without this a
+	// scan slice could miss it once the directory holds more records than the cap - the same
+	// unmeasurability this row exists to remove (GapGrill REWORK, 2026-12-17).
+	const exact = (file: string): ProjectGoalStatus | null => {
+		const path = join(dir, `${createHash("sha1").update(file).digest("hex").slice(0, 16)}.json`);
+		try {
+			const stat = statSync(path);
+			if (!stat.isFile() || stat.size > GOAL_STATE_MAX_BYTES) return null;
+			const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (parsed === null || typeof parsed !== "object") return null;
+			const row = parsed as Record<string, unknown>;
+			if (row.status !== "active" && row.status !== "paused") return null;
+			const stamp = typeof row.updated_at === "number" ? new Date(row.updated_at).toISOString()
+				: typeof row.updated_at === "string" ? row.updated_at : null;
+			if (stamp === null || !Number.isFinite(Date.parse(stamp))) return null;
+			return { status: row.status, updated_at: stamp, record: path, reason: null };
+		} catch { return null; }
+	};
+	if (sessionFile !== null) {
+		const hit = exact(sessionFile);
+		if (hit !== null) return hit;
+	}
 	let names: string[];
 	try {
 		names = readdirSync(dir).filter(name => name.endsWith(".json")).sort().slice(0, GOAL_STATE_MAX_FILES);
