@@ -5,7 +5,7 @@ import { resolveOmpIdentity } from "./paths.ts";
 import { inspectStateRoot, repairStateRootMode } from "./state-root.ts";
 import { censusLoad, writeCensus } from "./load-doctor.ts";
 import { checkPlistContract, checkSystemdContract, plistEnvironment, systemdEnvironment, unquoteUnit } from "./service-contract.ts";
-import { KIT_UPDATE_REPO_PATTERN } from "./kit-update-job.ts";
+import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";

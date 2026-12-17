@@ -2,6 +2,9 @@ import { isAbsolute } from "node:path";
 import { looksSecret } from "./mcp-sources.ts";
 import type { ServiceCheck, ServiceQos } from "./service.ts";
 
+/** Owner/repo shape for OMP_KIT_UPDATE_REPO; a leaf constant so service.ts does not import kit-update-job.ts. */
+export const KIT_UPDATE_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
 /**
  * SVC1 contract checks over rendered/installed job definitions.
  *

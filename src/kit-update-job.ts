@@ -13,6 +13,8 @@ import { readUpgradeHold } from "./upgrade-hold.ts";
 import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
 import { makeDirsWritable } from "./kitlib/tmp.ts";
 import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
+import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
+export { KIT_UPDATE_REPO_PATTERN };
 import { observeKitCanary, writeCanaryPass, type KitCanaryInput, type KitCanaryObservation } from "./kit-release-canary.ts";
 
 /** The job installs the kit for the whole machine: it has no project, and its service cwd (HOME) is never watched as one. */
@@ -108,7 +110,6 @@ export function kitUpdateJobOverall(result: KitUpdateJobResult): "OK" | "FINDING
 }
 
 /** owner/repo slug for OMP_KIT_UPDATE_REPO; shared by the service renderer and the CLI gate. */
-export const KIT_UPDATE_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const PLATFORMS: Record<string, string> = {
 	"darwin/arm64/none": "darwin-arm64-none",
