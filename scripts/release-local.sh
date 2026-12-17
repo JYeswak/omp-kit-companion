@@ -118,6 +118,55 @@ die() {
 	exit 4
 }
 say() { echo "== $*"; }
+# ONECUTTER1 (ompkit-fl3o9): one machine-wide release-cutter lease. Inline so the copied runner and
+# every sliced release fixture stay self-contained; a second cutter refuses naming the live holder and
+# exits 4, a dead holder's lease is reclaimed once, and a child of the holder is the same cutter.
+release_cutter_lock_acquire() { # DIR PID SEAT VERSION SOURCE
+	_lock=$1 _pid=$2 _seat=$3 _version=$4 _source=$5
+	if [ "${OMP_KIT_RELEASE_CUTTER_HELD:-}" = "$_lock" ]; then
+		CUTTER_LOCK_DIR=''
+		return 0
+	fi
+	/bin/mkdir -p "$(/usr/bin/dirname "$_lock")" 2>/dev/null || return 4
+	if ! /bin/mkdir "$_lock" 2>/dev/null; then
+		_holder_pid=$(/usr/bin/sed -n 's/^pid=//p' "$_lock/owner" 2>/dev/null | /usr/bin/head -1)
+		if [ -n "$_holder_pid" ] && ! /bin/kill -0 "$_holder_pid" 2>/dev/null; then
+			_stale="$_lock.stale.$$"
+			if /bin/mv "$_lock" "$_stale" 2>/dev/null; then
+				/bin/rm -f "$_stale/owner" 2>/dev/null || true
+				/bin/rmdir "$_stale" 2>/dev/null || true
+			fi
+			/bin/mkdir "$_lock" 2>/dev/null || {
+				echo "release-local: REFUSED: another release cutter holds $_lock" >&2
+				return 4
+			}
+		else
+			echo "release-local: REFUSED: another release cutter holds $_lock: $(/usr/bin/tr '\n' ' ' < "$_lock/owner" 2>/dev/null)" >&2
+			return 4
+		fi
+	fi
+	{
+		printf 'pid=%s\n' "$_pid"
+		printf 'seat=%s\n' "${_seat:-unknown}"
+		printf 'version=%s\n' "${_version:-next}"
+		printf 'source=%s\n' "${_source:-origin/main}"
+		printf 'started=%s\n' "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
+	} >"$_lock/owner" 2>/dev/null || {
+		/bin/rm -f "$_lock/owner" 2>/dev/null || true
+		/bin/rmdir "$_lock" 2>/dev/null || true
+		echo "release-local: REFUSED: cannot record the release cutter lease at $_lock" >&2
+		return 4
+	}
+	export CUTTER_LOCK_DIR="$_lock"
+	export OMP_KIT_RELEASE_CUTTER_HELD="$_lock"
+	return 0
+}
+
+release_cutter_lock_release() { # DIR
+	[ -n "${1:-}" ] || return 0
+	/bin/rm -f "$1/owner" 2>/dev/null || true
+	/bin/rmdir "$1" 2>/dev/null || echo "release-local: WARNING: could not remove the release cutter lease at $1; a later cutter reclaims it when this pid is dead" >&2
+}
 
 DRY_RUN=0
 ADVANCE_ONLY=0
@@ -200,6 +249,8 @@ if [ "$RESUME_FROM_DRAFT" = 1 ]; then
 	if [ -n "$SOURCE" ]; then RESUME_FROM_TAG=1; RESUME_FROM_DRAFT=0; fi
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an owned scratch directory first"; fi # tempsafe: requires the caller's owned scratch, creates nothing
+# ONECUTTER1 (ompkit-fl3o9): the one machine-wide cutter lease lives in kitlib-tmp.sh (sourced below,
+# before acquisition) so the copied release runner stays self-contained.
 
 # Cancel safety: every external step runs bounded, with stdin from /dev/null, as a waited background child that
 # the exit work kills; the keychain re-locks and the build tree is removed on every exit path. kitlib owns the
@@ -220,8 +271,12 @@ cleanup() {
 	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
 	drain_package_children
 	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
+	if command -v release_cutter_lock_release >/dev/null 2>&1; then release_cutter_lock_release "${CUTTER_LOCK_DIR:-}"; fi
 }
 kitlib_tmp_atexit cleanup
+# ONECUTTER1 (ompkit-fl3o9): one machine-wide cutter lease; a second cutter refuses naming the holder.
+CUTTER_LOCK="${OMP_KIT_RELEASE_CUTTER_LOCK:-$HOME/.local/state/omp-kit/release-cutter.lock}"
+release_cutter_lock_acquire "$CUTTER_LOCK" "$$" "${AGENT_NAME:-unknown}" "${VERSION:-next}" "${SOURCE:-origin/main}" || exit 4
 # bounded SECONDS CMD...: run CMD with a deadline and no terminal stdin, interruptible by the trap.
 bounded() {
 	local seconds=$1; shift
