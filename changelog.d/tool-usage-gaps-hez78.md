@@ -1,0 +1,1 @@
+- Fix: `omp-kit tools gaps` now ranks the shell tools agents actually run but that are missing from the catalog, and reports documented anti-patterns (`grep`, `head`, `tail`, `sed`, `cat`, `awk`, `find`, `du`, `pkill`, `sleep`, `strings`) separately with the stronger replacement instead of listing them as missing tools.
