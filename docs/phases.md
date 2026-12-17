@@ -39,7 +39,13 @@ run by a seat that did not write the change:
 3. Ticks the passing boxes and records the reviewer gate under the verifier's
    identity.
 4. Closes the bead with the command log and a lesson. A failing box reopens the
-   bead as REWORK, naming the box.
+   bead as REWORK, naming the box. The lesson is typed: `--lesson-class CLASS`
+   (a failure class from the list, never the `OTHER:*` catch-all) and
+   `--lesson-target path:line` (a gate, test, tool or skill line in the exact
+   export) or `--lesson-target 'NONE: <reason>'`. Both are validated before any
+   tracker act; an invalid class or a bad target is refused `LESSON_INVALID`
+   and closes nothing, and a lesson with no typed flags records no row at all,
+   so `fleet-lessons` can group by class and file code.
 
 Unticked `[live]` and `[after]` boxes move word for word into an open
 `LIVEREADBACK` child. Once the change is released and installed, run

@@ -39,7 +39,7 @@ function porcelain(dir: string): string {
 test("LESSONAUTO1 CLOSED verify appends one lessons.local.jsonl row with the bead id and lesson text", async () => {
 	const { dir, sha } = await repo("lessonauto-closed", {}, true);
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "close lesson fixture" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "close lesson fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	const row = localRow(dir);
 	expect(row.bead).toBe("kit-1");
@@ -62,7 +62,7 @@ test("VERIFYLESSONSGREEN1 fixture closes with isolated history and restores unto
 		try {
 			const { dir, sha } = await fixture.repo("isolated-history", {}, true);
 			const br = fixture.fakeBr(fixture.inReview("- [ ] [a] [build] \`sh scripts/t.sh\` -> 0 fail"));
-			result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "isolated history fixture" });
+			result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "isolated history fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 		} finally {
 			fixture.restoreFixtureIdentity();
 		}
@@ -81,7 +81,7 @@ test("LESSONAUTO1 a second verify of the same bead appends none", async () => {
 	mkdirSync(join(dir, ".omp"), { recursive: true });
 	writeFileSync(join(dir, ".omp", "lessons.local.jsonl"), JSON.stringify({ ts: new Date().toISOString(), repo: "lessonauto-dedup", agent: null, pane: null, model: null, kind: "LESSON", class: "OTHER:verify_close", what: "Lesson: earlier close", evidence: "verify kit-1 export earlier", cost_minutes: null, applies_to: "repo", proposed_fix: null, bead: "kit-1" }) + "\n");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "new lesson text" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "new lesson text", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(String(localRow(dir).what)).toContain("earlier close");
 }, fixtureDeadlineS(60) * 1_000);
@@ -89,7 +89,7 @@ test("LESSONAUTO1 a second verify of the same bead appends none", async () => {
 test("LESSONAUTO1 a REWORK verdict adds no lessons row", async () => {
 	const { dir, sha } = await repo("lessonauto-rework", {}, true);
 	const br = fakeBr(inReview("- [ ] [b] [build] `sh scripts/bad.sh` -> prints PASS"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "rework lesson fixture" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "rework lesson fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("REWORK");
 	expect(existsSync(join(dir, ".omp", "lessons.local.jsonl"))).toBe(false);
 	expect(existsSync(join(dir, ".omp", "lessons.jsonl"))).toBe(false);
@@ -98,7 +98,7 @@ test("LESSONAUTO1 a REWORK verdict adds no lessons row", async () => {
 test("LESSONAUTO1 planted: a PENDING verify leaves lessons unchanged", async () => {
 	const { dir, sha } = await repo("lessonauto-pending", {}, true);
 	const br = fakeBr(inReview("- [ ] [a] [live] `sh scripts/t.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "pending lesson fixture" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "pending lesson fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("PENDING");
 	expect(existsSync(join(dir, ".omp", "lessons.local.jsonl"))).toBe(false);
 	expect(existsSync(join(dir, ".omp", "lessons.jsonl"))).toBe(false);
@@ -107,7 +107,7 @@ test("LESSONAUTO1 planted: a PENDING verify leaves lessons unchanged", async () 
 test("LESSONDIRT1 a CLOSED verify leaves git status --porcelain empty", async () => {
 	const { dir, sha } = await repo("lessondirt-clean", {}, true);
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "clean status fixture" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "clean status fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(porcelain(dir)).toBe("");
 }, fixtureDeadlineS(60) * 1_000);
@@ -115,7 +115,7 @@ test("LESSONDIRT1 a CLOSED verify leaves git status --porcelain empty", async ()
 test("LESSONDIRT1 the lessons reader returns the new local lesson", async () => {
 	const { dir, sha } = await repo("lessondirt-reader", {}, true);
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "reader lesson fixture" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "reader lesson fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	const log = readLessonsLog(dir);
 	expect(log.status).toBe("OK");
@@ -152,7 +152,7 @@ test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consume
 		{ id: 2, author: "Author", text: "Review notes\nLesson: preserve the committed frontier", created_at: "2026-02-01T00:00:00Z" },
 		{ id: 1, author: "Author", text: "Lesson: old lesson", created_at: "2026-01-01T00:00:00Z" },
 	] });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	const closed = br.state();
 	expect(closed.status).toBe("closed");
@@ -169,7 +169,7 @@ test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consume
 test("LESSONOPTIONAL1 CLI supplied lesson is recorded on the close", async () => {
 	const { dir, sha } = await repo("lesson-cli");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
-	const r = await run(["bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson", "explicit reviewer finding", "--json"], {
+	const r = await run(["bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson", "explicit reviewer finding", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], {
 		cwd: dir, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...br.env } as Record<string, string>,
 	});
 	expect(new TextDecoder().decode(r.stderr)).not.toContain("Unknown flag");
@@ -183,7 +183,7 @@ test("LESSONPAYLOAD1 refused final act reports ACT_FAILED and restores original 
 	const { dir, sha } = await repo("lesson-act-failed");
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail";
 	const br = fakeBr(inReview(acceptance), { failOn: "close kit-1", failMessage: `policy denies final close ${"detail ".repeat(80)}ACTION_STDERR_END` });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.replays.map(r => r.pass)).toEqual([true]);
 	expect(res.code).toBe("ACT_FAILED");
 	expect(res.log).toContain("policy denies final close");
@@ -196,7 +196,7 @@ test("LESSONPAYLOAD1 refused final act reports ACT_FAILED and restores original 
 test("LESSONPAYLOAD1 genuine failed replay remains REWORK with its named box", async () => {
 	const { dir, sha } = await repo("lesson-real-rework");
 	const br = fakeBr(inReview("- [ ] [b] [build] `sh scripts/bad.sh` -> prints PASS"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("REWORK");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["b", false]]);
 	expect(res.log).toContain("[b]");
@@ -206,7 +206,7 @@ test("LESSONPAYLOAD1 rollback refusal reports the unmet atomic boundary honestly
 	const { dir, sha } = await repo("lesson-rollback-refused");
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail";
 	const br = fakeBr(inReview(acceptance), { failOn: ["close kit-1", "--acceptance-criteria"], failMessage: "tracker refuses close and restoration" });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("ACT_FAILED");
 	expect(res.rollback).toMatchObject({ status: "ROLLBACK_REFUSED" });
 	expect(res.log).toContain("tracker refuses close and restoration");
@@ -219,7 +219,7 @@ test("LESSONPAYLOAD1 an update committed before its nonzero exit is not reported
 	const { dir, sha } = await repo("lesson-update-committed");
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail";
 	const br = fakeBr(inReview(acceptance), { failOn: "--check-acceptance", commitBeforeRefusal: true, failMessage: "post-commit export refused" });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("ACT_FAILED");
 	expect(res.log).toContain("post-commit export refused");
 	expect(res.rollback).toMatchObject({ status: "RESTORED" });
@@ -232,7 +232,7 @@ test("LESSONPAYLOAD1 concurrent acceptance is preserved and reported STATE_UNPRO
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail";
 	const peerAcceptance = "- [ ] [c] [build] peer's revised obligation `sh scripts/t.sh` -> 0 fail";
 	const br = fakeBr(inReview(acceptance), { failOn: "close kit-1", refusalAcceptance: peerAcceptance });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("ACT_FAILED");
 	expect(res.rollback).toMatchObject({ status: "STATE_UNPROVEN" });
 	expect(br.state().acceptance_criteria).toBe(peerAcceptance);
@@ -266,7 +266,7 @@ test("LESSONPAYLOAD1 CLI live-all refused act is nonzero ACT_FAILED with boxes u
 	const { dir } = await repo("lesson-live-act");
 	const acceptance = "- [ ] [c] [live] `sh scripts/t.sh` -> 0 fail";
 	const br = fakeBr(liveBead(acceptance), { liveTracker: true, extraBeads: [sourceBead], failOn: "close kit-live", failMessage: "readback close refused" });
-	const r = await run(["bun", "run", "--silent", cliPath, "verify", "--live-readback", "--all", "--project", dir, "--tracker", br.trackerRepo, "--actor", "Peer", "--lesson", "readback evidence", "--json"], {
+	const r = await run(["bun", "run", "--silent", cliPath, "verify", "--live-readback", "--all", "--project", dir, "--tracker", br.trackerRepo, "--actor", "Peer", "--lesson", "readback evidence", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], {
 		cwd: dir, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...br.env } as Record<string, string>,
 	});
 	const result = JSON.parse(new TextDecoder().decode(r.stdout));
@@ -282,7 +282,7 @@ test("LESSONPAYLOAD1 empty CLI lesson is rejected without replay", async () => {
 	const { dir, sha } = await repo("lesson-empty");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
 	const before = br.state();
-	const r = await run(["bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson", "", "--json"], {
+	const r = await run(["bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson", "", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], {
 		cwd: dir, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...br.env } as Record<string, string>,
 	});
 	const result = JSON.parse(new TextDecoder().decode(r.stdout));
@@ -305,7 +305,7 @@ test("AMPROBE1: a verifier the mailbox never registered is judged like any other
 	const { dir, sha } = await repo("verifygate-identity", { "entered.sh": "#!/bin/sh\nprintf entered > \"$VERIFYGATE_REPLAY_MARKER\"\nprintf '0 fail\\n'\n" });
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/entered.sh` -> 0 fail"));
 	const am = verifygateAgentMailBin("verifygate-unknown-am");
-	const closed = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Stranger", env: { ...br.env, PATH: `${am.bin}${delimiter}${br.env.PATH ?? ""}`, VERIFYGATE_REPLAY_MARKER: marker } });
+	const closed = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Stranger", env: { ...br.env, PATH: `${am.bin}${delimiter}${br.env.PATH ?? ""}`, VERIFYGATE_REPLAY_MARKER: marker }, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	// Replay, ticks, gate report and close, as for any verifier.
 	expect(closed.code).toBe("CLOSED");
 	expect(closed.acts.map(a => a.slice(0, 3).join(" "))).toContain("br gate report");
@@ -315,7 +315,7 @@ test("AMPROBE1: a verifier the mailbox never registered is judged like any other
 test("planted: a failing reviewer-gate report fails the close as ACT_FAILED naming the act, never a silent pass", async () => {
 	const { dir, sha } = await repo("gaterefail");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"), { failOn: "gate" });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("ACT_FAILED");
 	expect(res.log).toContain("act failed");
 	expect(res.log).toContain("gate report");
@@ -353,7 +353,7 @@ test("VERIFYGATE1 [a]: in a fixture tracker whose workflow has no min_reviewers 
 		const r = await brun(m, t.dir, envT);
 		if (r.rc !== 0) throw new Error(`${m.slice(0, 3).join(" ")} -> ${r.rc}: ${r.out.slice(0, 300)}`);
 	}
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, family: "same (bun)", lesson: "verifygate1 no-gate fixture" });
+	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, family: "same (bun)", lesson: "verifygate1 no-gate fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.acts.map(a => a.slice(0, 3).join(" "))).not.toContain("br gate report");
 	expect(res.log).toContain("skipping gate report");
@@ -367,7 +367,7 @@ test("VERIFYGATE1-readback gate: live-readback on an open bead skips the unrequi
 	const noGate = `Error: Validation failed: to: workflow does not require gate 'min_reviewers' for transition 'open -> closed'`;
 	const parent = { id: "kit-parent", status: "open", assignee: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [], acceptance_criteria: "" };
 	const br = fakeBr({ id: "kit-live", status: "open", assignee: null, created_by: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [LIVE_READBACK_LABEL], acceptance_criteria: "- [ ] [c] [live] `sh scripts/t.sh` -> 16 pass", dependencies: [{ dependency_type: "related", id: "kit-parent" }] }, { liveTracker: true, failOn: ["gate list", "gate report"], failMessage: noGate, extraBeads: [parent] });
-	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 readback gate fixture" });
+	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 readback gate fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.log).toContain("skipping gate report");
 	expect(res.log).toContain("open -> closed");
@@ -380,7 +380,7 @@ test("VERIFYGATE1-readback in-review: live-readback accepts an in_review bead wh
 	const { dir } = await repo("verifygate-readback-inreview");
 	const parent = { id: "kit-parent", status: "open", assignee: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [], acceptance_criteria: "" };
 	const br = fakeBr({ id: "kit-live", status: "in_review", assignee: null, created_by: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [LIVE_READBACK_LABEL], acceptance_criteria: "- [ ] [c] [live] `sh scripts/t.sh` -> 16 pass", dependencies: [{ dependency_type: "related", id: "kit-parent" }] }, { liveTracker: true, extraBeads: [parent] });
-	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 in-review readback fixture" });
+	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 in-review readback fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.acts.map(a => a.slice(0, 3).join(" "))).toContain("br gate report");
 	expect(res.log).not.toContain("skipping gate report");
@@ -393,7 +393,7 @@ test("VERIFYGATE1-readback in-review judgement: an unchecked [v][build] box refu
 	const parent = { id: "kit-parent", status: "open", assignee: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [], acceptance_criteria: "" };
 	const acceptance = "- [ ] [v] [build] reviewer judgement; planted negative: a rubber stamp is refused. `echo judgement` -> judgement\n- [ ] [c] [live] `sh scripts/t.sh` -> 16 pass";
 	const br = fakeBr({ id: "kit-live", status: "in_review", assignee: null, created_by: "Author", updated_at: "2026-01-01T00:00:00Z", labels: [LIVE_READBACK_LABEL], acceptance_criteria: acceptance, dependencies: [{ dependency_type: "related", id: "kit-parent" }] }, { liveTracker: true, extraBeads: [parent] });
-	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 judgement fixture" });
+	const res = await liveReadback({ bead: "kit-live", repo: dir, trackerRepo: br.trackerRepo, actor: "Peer", env: br.env, family: "same (bun)", lesson: "verifygate1 judgement fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("PENDING");
 	expect(res.log).toContain("build judgement remains");
 	expect(res.replays).toEqual([]);
@@ -478,7 +478,7 @@ test("VERIFYACTOR1 [a]: passing verify binds the reviewer on ticks, gate report 
 	const beforeEvents = await auditActors(t, id);
 	const controlBefore = (await brun(["show", control, "--json"], t.dir, envT)).out;
 	const controlEventsBefore = await auditActors(t, control);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, family: "same (bun)", lesson: "reviewer identity fixture" });
+	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, family: "same (bun)", lesson: "reviewer identity fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	const afterEvents = await auditActors(t, id);
 	expect(afterEvents.length).toBeGreaterThan(beforeEvents.length);
@@ -503,7 +503,7 @@ test("VERIFYACTOR1 [a]: failing probe REWORK carries the reviewer identity, neve
 	const envT = ambientEnv(t.db);
 	const id = await actorBead(t, "actor rework probe", "- [ ] [a] [build] `sh scripts/bad.sh` -> prints PASS");
 	const beforeEvents = await auditActors(t, id);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, family: "same (bun)", lesson: "replay-failure identity fixture" });
+	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, family: "same (bun)", lesson: "replay-failure identity fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("REWORK");
 	expect(res.acts[0]).toEqual(["br", "update", id, "--status", "rework", "--transition-comment", expect.stringContaining(`REWORK ${id}:`), "--actor", REVIEWER]);
 	const afterEvents = await auditActors(t, id);
@@ -517,12 +517,12 @@ test("VERIFYACTOR1 [a]: explicit-author refusal and dry-run leave fixture state 
 	const id = await actorBead(t, "actor untouched probe", "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass");
 	const beforeHash = stateHash(t);
 	const beforeEvents = await auditActors(t, id);
-	const refused = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Author", env: envT, lesson: "self-author refusal fixture" });
+	const refused = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Author", env: envT, lesson: "self-author refusal fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(refused.code).toBe("NON_AUTHOR_REQUIRED");
 	expect(refused.acts).toEqual([]);
 	expect(stateHash(t)).toBe(beforeHash);
 	expect(await auditActors(t, id)).toEqual(beforeEvents);
-	const dry = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, dryRun: true, family: "same (bun)", lesson: "dry-run identity fixture" });
+	const dry = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, dryRun: true, family: "same (bun)", lesson: "dry-run identity fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(dry.code).toBe("DRY_RUN");
 	expect(dry.acts.length).toBeGreaterThan(0);
 	expect(stateHash(t)).toBe(beforeHash);
@@ -592,13 +592,13 @@ test("VERIFYOPEN1 [a]: non-author verify of an open bead with unticked boxes rep
 	const env = trackerEnv(t);
 	const id = await openBead(t, "verifyopen pass", OPEN_PASS_BOXES);
 	// Planted negative first: the author running the same verify is refused before replay and ticks nothing.
-	const refused = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Author", env, family: "same (bun)", lesson: "author attempt fixture" });
+	const refused = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Author", env, family: "same (bun)", lesson: "author attempt fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(refused.code).toBe("NON_AUTHOR_REQUIRED");
 	expect(refused.replays).toEqual([]);
 	expect(refused.acts).toEqual([]);
 	expect((await row(t, id)).status).toBe("open");
 	expect((await row(t, id)).acceptance_criteria).toBe(OPEN_PASS_BOXES);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Peer", env, family: "same (bun)", lesson: "open-bead close fixture" });
+	const res = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Peer", env, family: "same (bun)", lesson: "open-bead close fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true]]);
 	const after = await row(t, id);
@@ -612,7 +612,7 @@ test("VERIFYOPEN1 [b]: a failing box on an open bead leaves it unclosed with the
 	const env = trackerEnv(t);
 	const ac = "- [ ] [a] [build] `sh scripts/bad.sh` -> prints PASS";
 	const id = await openBead(t, "verifyopen rework", ac);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Peer", env, family: "same (bun)", lesson: "open-bead rework fixture" });
+	const res = await verifyBead({ bead: id, exportSha: sha, repo: dir, actor: "Peer", env, family: "same (bun)", lesson: "open-bead rework fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("REWORK");
 	expect(res.acts[0]).toEqual(["br", "update", id, "--status", "rework", "--transition-comment", expect.stringContaining(`REWORK ${id}:`), "--actor", "Peer"]);
 	const after = await row(t, id);

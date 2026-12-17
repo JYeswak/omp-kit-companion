@@ -208,7 +208,7 @@ test("READBACKTRACKER1: live readback runs fork code but changes only the explic
 	expect(wrong.data).toMatchObject({ overall: "TRACKER_UNBOUND", replays: [], acts: [] });
 
 	// An ambient database pointing at the fork must not outrank the explicit flag.
-	const passed = await runCli([direct, "--tracker", owner.dir, "--lesson", "readback from an explicit tracker"], conflict);
+	const passed = await runCli([direct, "--tracker", owner.dir, "--lesson", "readback from an explicit tracker", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target"], conflict);
 	expect(passed.rc, JSON.stringify(passed.data)).toBe(0);
 	expect(passed.data).toMatchObject({ overall: "CLOSED", replays: [{ pass: true }] });
 	const all = await runCli(["--all", "--tracker", owner.dir], conflict);

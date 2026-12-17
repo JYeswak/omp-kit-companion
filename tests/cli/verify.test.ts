@@ -1046,7 +1046,7 @@ test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused befor
 	const before = await row(t, id);
 	const invoke = () => run([
 		"bun", "run", "--silent", cliPath, "verify", id, "--export", unpublished,
-		"--project", code.dir, "--actor", "Peer", "--lesson", "handoff state fixture", "--json",
+		"--project", code.dir, "--actor", "Peer", "--lesson", "handoff state fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json",
 	], { cwd: code.dir, deadline_s: fixtureDeadlineS(30), env });
 	const refused = await invoke();
 	const refusal = JSON.parse(new TextDecoder().decode(refused.stdout));
