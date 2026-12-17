@@ -1,0 +1,3 @@
+- `omp-kit writewatch` keeps a bounded per-hour rollup of written bytes and event counts beside the 64 MiB event ring, so `census` can state a full 24 h window after the ring has rotated
+- `writewatch census --require-clearance` exits 5 when the requested window is not fully covered and 0 only on FULL; unreadable or overflowing buckets are counted, never silent
+- a failed bucket write names `ROLLUP_UNAVAILABLE` and keeps the observer alive (including the first observation of a new hour through `publish`); a non-numeric bucket is unreadable, not fatal
