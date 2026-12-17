@@ -30,6 +30,39 @@ from kitlib_run import run as bounded_run  # type: ignore[reportMissingImports] 
 FUTURE_SKEW_S = 300.0  # rows dated further ahead than this are clock skew, not activity
 SCHEMA = "omp-kit.writewatch.v1"
 SOURCE = "fswatch-path-observations"
+
+
+# WRITEWATCHGEN1 (ompkit-2f67o): the producer names the process that wrote the receipt. The
+# chief tick reported "native writewatch generation UNKNOWN" for three runs in a row because
+# the receipt said writer_identity UNKNOWN, so a reader could neither name a producer nor see a
+# daemon restart. The identity is stable for one producer instance (pid + the receipt's own
+# `started` instant) and a reader binds it to a live process: a dead pid or a malformed value is
+# refused as UNKNOWN evidence, so a forged receipt cannot claim coverage.
+_WRITER_IDENTITY = re.compile(r"^pid:([1-9][0-9]{0,9})@(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$")
+
+
+def writer_identity(pid: int, started: str) -> str:
+    return f"pid:{pid}@{started}"
+
+
+def _valid_writer_identity(value: object, started: str, alive: bool) -> bool:
+    # A receipt from before this identity existed says UNKNOWN and is refused: an unnameable
+    # producer is UNKNOWN evidence, not coverage.
+    if not isinstance(value, str):
+        return False
+    match = _WRITER_IDENTITY.match(value)
+    if match is None or match.group(2) != started:
+        return False
+    if alive:
+        try:
+            os.kill(int(match.group(1)), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    return True
 CAP_BYTES = 64 * 1024**2
 STATUS_BYTES = 4096
 SLOTS = 8
@@ -514,7 +547,8 @@ class Recorder:
                    "slot_prefixes_sha256": fold_prefix_digests(
                        [h.digest() if extent is not None else None for h, extent in zip(self.prefix_hashes, extents)]),
                    "seen": self.seen, "recorded": self.recorded, "omitted": self.omitted,
-                   "evicted_bytes": self.evicted_bytes, "gaps": named_gaps, "writer_identity": "UNKNOWN",
+                   "evicted_bytes": self.evicted_bytes, "gaps": named_gaps,
+                   "writer_identity": writer_identity(os.getpid(), started),
                    # `contiguous_from` is the earliest instant this receipt can vouch for: the
                    # last gap, else the first publish. It clears nothing by itself - a reader must
                    # still bind it to a signed prefix receipt and see no gap inside the window.
@@ -618,7 +652,10 @@ def coverage(root: Path, now: dt.datetime) -> dict[str, object]:
                     raise ValueError("oversized coverage status")
                 value = json.loads(os.read(fd, STATUS_BYTES))
                 if (not isinstance(value, dict) or value["schema_version"] != SCHEMA
-                        or value["source"] != SOURCE or value["writer_identity"] != "UNKNOWN"
+                        or value["source"] != SOURCE
+                        or not isinstance(value.get("started"), str)
+                        or not isinstance(value.get("alive"), bool)
+                        or not _valid_writer_identity(value.get("writer_identity"), value["started"], value["alive"])
                         or type(value["slots"]) is not int or not 1 <= value["slots"] <= SLOTS
                         or type(value["cap_bytes"]) is not int
                         or not 2 * STATUS_BYTES < value["cap_bytes"] <= CAP_BYTES
