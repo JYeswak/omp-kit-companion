@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { ownedTmp } from "../../src/kitlib/tmp";
+import { runSync } from "../../src/kitlib/run";
 import { readJsonl } from "../../src/kitlib/jsonl";
 import type { diskVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -129,6 +130,30 @@ export async function waitForFile(path: string, timeoutMs: number): Promise<void
 	const deadline = Date.now() + fixtureDeadlineS(timeoutMs / 1000) * 1000;
 	while (!existsSync(path) && Date.now() < deadline) await Bun.sleep(50);
 	if (!existsSync(path)) throw new Error(`${path} was not written within ${timeoutMs}ms`);
+}
+
+/** Per-pid fake-sbh call counts: the fixture evidence a wedge leaves behind (HEAVYNESTWEDGE1). */
+export function sbhCallCounts(root: string): string {
+	const prefix = "sbh-calls.";
+	let names: string[] = [];
+	try { names = readdirSync(root).filter((name) => name.startsWith(prefix)).sort(); } catch { return "sbh call counts unreadable"; }
+	if (names.length === 0) return "no sbh call was recorded";
+	const rows = names.map((name) => {
+		let count = "?";
+		try { count = readFileSync(join(root, name), "utf8").trim() || "?"; } catch { /* concurrent write */ }
+		return `${name.slice(prefix.length)}:${count}`;
+	});
+	return `sbh calls by pid (${rows.join(", ")})`;
+}
+
+/** The processes still naming the fixture root: the evidence that separates a starved start from a race. */
+export function fixtureProcesses(root: string): string {
+	// ps reads the whole table; the filter runs here, so no caller text ever reaches a shell.
+	const run = runSync(["ps", "-o", "pid,ppid,etime,command", "-ax"], { deadline_s: 20 });
+	const all = new TextDecoder().decode(run.stdout ?? new Uint8Array()).split("\n");
+	const lines = all.map((line) => line.trim()).filter((line) => line.includes(root) && !line.startsWith("PID") && !line.includes("ps -o pid,ppid"));
+	if (lines.length === 0) return "no live process names the fixture root";
+	return `processes naming the fixture root (${lines.length}):\n${lines.slice(0, 8).join("\n")}`;
 }
 
 /** Waits until a RUNNING ledger row with `label` exists and returns it (real-clock poll). */

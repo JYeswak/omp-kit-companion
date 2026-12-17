@@ -7,7 +7,7 @@ import { incarnation, isDead, probeIncarnation } from "../../src/kitlib/proc";
 import { run } from "../../src/kitlib/run";
 import { inheritedSlot, machineLoadBlockReason, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
+import { entry, fixture, configure, fixtureProcesses, heavyEnv, invoke, seedJob, QUIET_LOAD, sbhCallCounts, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
 // only then writing its owner.json, so a writer killed in that window stranded a directory with no
@@ -1044,6 +1044,9 @@ n=0
 if [ -r "$f" ]; then IFS= read -r n < "$f"; fi
 n=$((n + 1))
 printf '%s\\n' "$n" > "$f"
+	if [ -n "$HEAVY_WINDOW_SKIP" ] && [ "$n" -ge 2 ]; then
+	exit 0
+fi
 if [ -n "$HEAVY_WINDOW_MARKER" ] && [ "$n" -eq 2 ]; then
 	printf reached > "$HEAVY_WINDOW_MARKER.reached"
 	i=0
@@ -1060,8 +1063,17 @@ exit 0
 	try {
 		// The parent is running before its child starts the nested heavy, so its row is read first;
 		// only then does the nested job reach the held verdict.
-		const parentRow = await waitForRunningRow(root, "parent", 30000);
-		await waitForFile(`${window}.reached`, 30000);
+		let parentRow: Record<string, unknown>;
+		try {
+			parentRow = await waitForRunningRow(root, "parent", 30000);
+		} catch (error) {
+			throw new Error(`the parent heavy never reached its running row (a wedge, not slowness); ${sbhCallCounts(root)}; ${fixtureProcesses(root)}; ${(error as Error).message}`);
+		}
+		try {
+			await waitForFile(`${window}.reached`, 30000);
+		} catch {
+			throw new Error(`the fixture sbh's second call never landed, so the admission-to-spawn window never opened (a wedge, not slowness); ${sbhCallCounts(root)}; marker exists=${existsSync(`${window}.reached`)}`);
+		}
 		// The parent's child exited when the verdict was held; prove the recorded holder is not live,
 		// then close the window so the re-validation runs against a dead parent.
 		const parentPid = Number(parentRow.pid);

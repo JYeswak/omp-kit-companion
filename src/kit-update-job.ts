@@ -914,12 +914,28 @@ async function recordActivationCanary(
 	}
 }
 
+/**
+ * SEATVERSION1 (ompkit-xspe2): the seat this job ran for, from the environment the kit verbs already use.
+ * `AGENT_NAME` is the seat identity every other kit write path reads; when it is absent the seat is null,
+ * and a null seat is recorded as null rather than filled from the machine's name.
+ */
+export function seatFromEnvironment(env: Record<string, string | undefined>): string | null {
+	const name = env.AGENT_NAME;
+	return name === undefined || name.trim() === "" ? null : name.trim();
+}
+
 function record(config: { stateRoot: string; prefix: string }, runId: string, result: KitUpdateJobResult): KitUpdateJobResult {
 	// Measured here so every receipt carries it, whatever the status: a caller may inject a value in tests, but a receipt
 	// written by the job never claims currency it did not measure.
 	const measured = result.launcher ?? observeServiceLauncher(config.prefix);
+	// SEATVERSION1 (ompkit-xspe2): the seat this tick ran for and the release version it is running, measured
+	// here for the same reason as the launcher above — a receipt must never claim a version it did not
+	// measure — and recorded on every path, including SKIPPED. A receipt that names only the machine cannot
+	// answer "every eligible seat current" (J-2026-12-11-35). A seat the environment does not name stays null.
+	const runningVersion = runningReleaseVersion(config.prefix);
+	const seat = seatFromEnvironment(process.env);
 	mkdirSync(config.stateRoot, { recursive: true, mode: 0o700 });
-	writeFileSync(join(config.stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result, launcher: measured }) + "\n", { mode: 0o600 });
+	writeFileSync(join(config.stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result, launcher: measured, runningVersion, seat }) + "\n", { mode: 0o600 });
 	pruneKitUpdateRunRecords(config.stateRoot);
 	return { ...result, launcher: measured };
 }
