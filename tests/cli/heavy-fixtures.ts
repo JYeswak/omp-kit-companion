@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { ownedTmp } from "../../src/kitlib/tmp";
+import { runSync } from "../../src/kitlib/run";
 import { readJsonl } from "../../src/kitlib/jsonl";
 import type { diskVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -143,6 +144,15 @@ export function sbhCallCounts(root: string): string {
 		return `${name.slice(prefix.length)}:${count}`;
 	});
 	return `sbh calls by pid (${rows.join(", ")})`;
+}
+
+/** The processes still naming the fixture root: the evidence that separates a starved start from a race. */
+export function fixtureProcesses(root: string): string {
+	const run = runSync(["/bin/sh", "-c", `ps -o pid,ppid,etime,command -ax | grep -F ${JSON.stringify(root)} | grep -v grep || true`], { deadline_s: 20 });
+	const out = new TextDecoder().decode(run.stdout ?? new Uint8Array()).trim();
+	if (out === "") return "no live process names the fixture root";
+	const lines = out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+	return `processes naming the fixture root (${lines.length}):\n${lines.slice(0, 8).join("\n")}`;
 }
 
 /** Waits until a RUNNING ledger row with `label` exists and returns it (real-clock poll). */

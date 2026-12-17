@@ -7,7 +7,7 @@ import { incarnation, isDead, probeIncarnation } from "../../src/kitlib/proc";
 import { run } from "../../src/kitlib/run";
 import { inheritedSlot, machineLoadBlockReason, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, sbhCallCounts, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
+import { entry, fixture, configure, fixtureProcesses, heavyEnv, invoke, seedJob, QUIET_LOAD, sbhCallCounts, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
 // only then writing its owner.json, so a writer killed in that window stranded a directory with no
@@ -1067,7 +1067,7 @@ exit 0
 		try {
 			parentRow = await waitForRunningRow(root, "parent", 30000);
 		} catch (error) {
-			throw new Error(`the parent heavy never reached its running row (a wedge, not slowness); ${sbhCallCounts(root)}; ${(error as Error).message}`);
+			throw new Error(`the parent heavy never reached its running row (a wedge, not slowness); ${sbhCallCounts(root)}; ${fixtureProcesses(root)}; ${(error as Error).message}`);
 		}
 		try {
 			await waitForFile(`${window}.reached`, 30000);
