@@ -18,3 +18,4 @@
 - The release payload lists the site scripts and the one fixture; the spec under `skills/` ships with the existing `skills` root, and listing it again fails the packager with DUPLICATE_RELEASE_SOURCE.
 - `site selftest` works from an installed release: the payload also carries the three negatives scripts, so the installed binary runs the same planted negatives as the checkout.
 - `check-negatives.mjs` proves R04, R05 and R06 (the three rules that read the token registry, not the page) by passing a mutated token set to `runChecks(html, tk)`: 24 mutations, 21 page and 3 token, control 24/24. No subprocess, no temp dir.
+- `site metrics` no longer counts an agent self-report as a measurement: only `source: harness|measured` feeds `time_to_first_green_minutes`, self-reported values are listed under `time_coverage`, and the bar is strict (< 10 min). Current cohort: 0 measured, 10 self-reported, metric null, verdict false.
