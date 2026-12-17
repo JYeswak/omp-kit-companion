@@ -1,1 +1,0 @@
-- Conveyor builders now receive the bead’s implementation context, safety constraints, and non-goals alongside the original acceptance commands. Long rationale and fix notes are bounded without silently dropping safety constraints.

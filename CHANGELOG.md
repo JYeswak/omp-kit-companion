@@ -4,6 +4,35 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.208] - 2026-12-17
+
+### Added
+
+- `kitlib` now has one shared, probeable tool catalog: `scripts/kitlib-tools.tsv` with TypeScript (`catalogReport`) and Python (`catalog_report`) readers plus `omp-kit tools catalog --profile ... --json`. It reports available, missing and unknown tools with versions, skills and install hints, can search name/job/skill/profile with `--query` and list uncatalogued PATH executables with `--discover`, and refuses duplicate or malformed rows instead of dropping them.
+- The catalog refuses a retired tool name (`RETIRED_TOOL`) instead of recommending a dead surface; `cass` is removed in favor of `omp archive`.
+- The catalog now names the installed FrankenSuite CLIs: `fw`, `ft`, `fmd`, `focr`, `ftts`, `fsqlite` and `frankenmermaid`.
+- The catalog now names the core CLIs every agent uses: `git`, `gh`, `bun`, `uv`, `cargo`, `rustc`, `tmux` and `fzf`.
+- Writewatch coverage now records a digest of the published journal bytes. Readers can validate that snapshot even if new events have been appended. The digest does not clear reported coverage gaps.
+
+### Changed
+
+- Conveyor builders now receive the bead’s implementation context, safety constraints, and non-goals alongside the original acceptance commands. Long rationale and fix notes are bounded without silently dropping safety constraints.
+- The bead pipeline opens a pull request for the reviewed commit and waits for hosted CI before landing it. Failed checks park the bead and name the failures. The pipeline ledger records the pull request, its CI verdict, and the landed commit. Repositories outside the pull-request CI policy keep their existing land route.
+- The SAVEFIRST1 pre-push fixture now commits `.github/release-test-tiers.json`, selects a test role whose tools answer the pinned versions, and reaches the coordinator's shellcheck runner and the full-suite refusal instead of aborting before either (`ompkit-81zee`).
+- A kit update no longer fails its postcheck because the scheduled scratch reaper archived a `claude-save` receipt during the isolated test in a run that also reported findings. When a scratch root is unreadable to the service (for example a removable volume the launchd job has no access to), the reaper's census is PARTIAL and the run exits 1; it now still records the receipt archives it made, so the postcheck can attribute them. A run that timed out or was cancelled still proves nothing, and the PARTIAL census stays visible in the reaper receipt.
+- The regexploit range gate now reads Git objects from the repository named by `--repo`, so pushes from an ovnfs checkout whose `.git` is a file no longer fail with `Could not access '<base>'` when the checker runs from an extracted base archive (`ompkit-cjgav`).
+- `commit-preflight` quotes the tree git is about to archive instead of `HEAD`: the judged
+  index is written with `git write-tree`, sized from that exact tree, and the export tarball is
+  streamed straight into the extractor with both child statuses checked. A staged addition that
+  `HEAD` never saw can no longer pass the budget check and then be written, and the tar and the
+  extracted copy no longer sit on disk together.
+- repair: `omp-kit repair --scope repo-index` reports a `.git/index` that belongs to another repository and promisor remotes that are not the origin, keeps the foreign bytes and rebuilds the index from HEAD only when nothing coherent is staged, and refuses with `REPO_INDEX_STAGED_WORK` when real staged work would be discarded (REPOINDEX1, ompkit-repo-index-jjalr)
+- Fix: `omp-kit land --exact-parent` refuses to reparent a stacked commit whose parent is not already on hosted `main`, rather than publishing only the tip and silently dropping its prerequisites.
+- `pipeline run` now waits up to 30 minutes for a pending pull-request CI before deferring the bead, re-reading it every 30 seconds. A check suite that turns green inside the wait lands in the same run; one still pending past the wait defers as before for the next resume to re-read. Set `PIPELINE_PR_CI_WAIT_S` to change the wait (0 defers at once, the previous behaviour) and `PIPELINE_PR_CI_POLL_S` to change the re-read interval.
+- `omp-kit pipeline run --new-attempt --reuse-candidate --reuse-sha SHA` adopts an operator-named commit, such as a parked builder's head or its reworked successor, instead of rebuilding. The commit must not be on main, must share history with it, may touch only the bead's paths and must carry the bead's `Bead:` trailer and fragment; a fresh conveyor review binds it before it lands. An adopted commit that touches paths outside the bead or is malformed now refuses instead of starting a rebuild.
+- pr open: a checkout with no installed kit pre-push members is now judged by a canonical checkout of the same origin through `core.hooksPath`, and refused with `PR_HOOKS_UNAVAILABLE` when no trusted chain exists, instead of publishing a wip branch with no pre-push gate (PRHOOKGATE1, ompkit-y6j5k.2.2)
+- `omp-kit pipeline run --new-attempt --reuse-candidate` adopts the archived attempt's approved commit instead of rebuilding it. The digest of the archived diff must still match the recorded approval, otherwise the run is refused with nothing changed; when origin/main moved, the candidate is re-parented with a clean merge-tree cherry-pick and refused on conflict or changed bytes. The adopted commit skips the builder but still gets a fresh reviewer, replay, reserve, land and verify pass.
+
 ## [0.2.207] - 2026-12-16
 
 ### Changed
