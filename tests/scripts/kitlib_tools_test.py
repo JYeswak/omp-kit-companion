@@ -68,6 +68,21 @@ class ToolCatalogTest(unittest.TestCase):
         for name in ("git", "gh", "bun", "uv", "cargo", "rustc", "tmux", "fzf"):
             self.assertIn(name, names)
 
+    @staticmethod
+    def _assert_mcp_profile(tools) -> None:
+        for tool in tools:
+            if tool["kind"] == "mcp" and "mcp" not in tool["profiles"]:
+                raise AssertionError(f"mcp row {tool['name']} lacks the mcp profile")
+
+    def test_every_mcp_row_carries_the_mcp_profile(self) -> None:
+        tools = kitlib_tools.load_catalog(ROOT / "scripts" / "kitlib-tools.tsv")
+        self.assertGreater(len([tool for tool in tools if tool["kind"] == "mcp"]), 0)
+        self._assert_mcp_profile(tools)
+
+    def test_planted_mcp_row_without_profile_is_rejected(self) -> None:
+        with self.assertRaises(AssertionError):
+            self._assert_mcp_profile([{"name": "mcp-without-profile", "kind": "mcp", "profiles": ["research"]}])
+
     def test_duplicate_and_malformed_refuse(self) -> None:
         with self.assertRaises(kitlib_tools.ToolCatalogError):
             kitlib_tools.parse_catalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\n"

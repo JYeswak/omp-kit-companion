@@ -74,6 +74,20 @@ test("the shipped catalog names the installed FrankenSuite tools and not the ret
 	for (const name of ["git", "gh", "bun", "uv", "cargo", "rustc", "tmux", "fzf"]) expect(names).toContain(name);
 });
 
+function assertMcpProfile(tools: { name: string; kind: string; profiles: readonly string[] }[]): void {
+	for (const tool of tools) if (tool.kind === "mcp" && !tool.profiles.includes("mcp")) throw new Error(`mcp row ${tool.name} lacks the mcp profile`);
+}
+
+test("every kind mcp row carries the mcp profile", () => {
+	const tools = loadToolCatalog(resolve(root, "scripts/kitlib-tools.tsv"));
+	expect(tools.filter(tool => tool.kind === "mcp").length).toBeGreaterThan(0);
+	expect(() => assertMcpProfile(tools)).not.toThrow();
+});
+
+test("planted: an mcp row without the mcp profile is rejected", () => {
+	expect(() => assertMcpProfile([{ name: "mcp-without-profile", kind: "mcp", profiles: ["research"] }])).toThrow(/lacks the mcp profile/);
+});
+
 test("catalog refuses duplicate and malformed rows instead of dropping them", () => {
 	expect(() => parseToolCatalog("name\tprofiles\tkind\tjob\tskill\tprobe\tinstall\nx\ttest\tcli\tjob\t-\tnone\tinstall\nx\ttest\tcli\tjob\t-\tnone\tinstall\n"))
 		.toThrow(ToolCatalogError);
