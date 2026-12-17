@@ -204,26 +204,26 @@ openssl	core,secrets	cli	cryptography and certificates	dns-ssl-configuration	ver
 zstd	core,storage	cli	fast compression	repo-hygiene	--version	brew install zstd
 xz	core,storage	cli	high-ratio compression	repo-hygiene	--version	brew install xz
 lz4	core,storage	cli	low-latency compression	repo-hygiene	--version	brew install lz4
-diskutil	apple,system	cli	disks, APFS and volumes	apfs-snapshot-ops	-h	macOS built-in
+diskutil	apple,system	cli	disks, APFS and volumes	apfs-snapshot-ops	none	macOS built-in
 tmutil	apple,system	cli	Time Machine and local snapshots	apfs-snapshot-ops	help	macOS built-in
 rsync	core,storage	cli	incremental file sync	ssh	--version	brew install rsync
 fswatch	core,process	cli	filesystem event stream	storage-health	--version	brew install fswatch
 radare2	reverse,security	cli	reverse-engineering framework	radare2-binary-analysis	-version	brew install radare2
 rabin2	reverse	cli	binary metadata and sections	radare2-binary-analysis	-version	brew install radare2
 z3	reverse,testing	cli	SMT solver for proofs	testing-fuzzing	--version	brew install z3
-dtrace	apple,perf	cli	system and process tracing	profiling-software-performance	-h	macOS built-in
-sample	apple,perf	cli	process sampling profiler	profiling-software-performance	-h	macOS built-in
-vmmap	apple,perf	cli	virtual memory map	profiling-software-performance	-help	macOS built-in
-leaks	apple,perf	cli	leak detection	profiling-software-performance	-help	macOS built-in
-heap	apple,perf	cli	heap inspection	profiling-software-performance	-help	macOS built-in
-malloc_history	apple,perf	cli	allocation history	profiling-software-performance	-help	macOS built-in
-fs_usage	apple,perf	cli	filesystem syscall trace	profiling-software-performance	-help	macOS built-in
-iostat	apple,perf	cli	disk I/O statistics	system-performance-remediation	-h	macOS built-in
-vm_stat	apple,perf	cli	VM page statistics	system-performance-remediation	-h	macOS built-in
-powermetrics	apple,perf	cli	CPU, GPU and power sampling	system-performance-remediation	-h	macOS built-in
+dtrace	apple,perf	cli	system and process tracing	profiling-software-performance	none	macOS built-in
+sample	apple,perf	cli	process sampling profiler	profiling-software-performance	none	macOS built-in
+vmmap	apple,perf	cli	virtual memory map	profiling-software-performance	none	macOS built-in
+leaks	apple,perf	cli	leak detection	profiling-software-performance	none	macOS built-in
+heap	apple,perf	cli	heap inspection	profiling-software-performance	none	macOS built-in
+malloc_history	apple,perf	cli	allocation history	profiling-software-performance	none	macOS built-in
+fs_usage	apple,perf	cli	filesystem syscall trace	profiling-software-performance	none	macOS built-in
+iostat	apple,perf	cli	disk I/O statistics	system-performance-remediation	none	macOS built-in
+vm_stat	apple,perf	cli	VM page statistics	system-performance-remediation	none	macOS built-in
+powermetrics	apple,perf	cli	CPU, GPU and power sampling	system-performance-remediation	none	macOS built-in
 flamegraph	perf,profiling	cli	flame graph renderer	profiling-software-performance	--version	brew install flamegraph
 samply	perf,profiling	cli	sampling profiler	profiling-software-performance	--version	brew install samply
-dtruss	apple,perf	cli	syscall tracer	gdb-for-debugging	-help	macOS built-in
+dtruss	apple,perf	cli	syscall tracer	gdb-for-debugging	none	macOS built-in
 bats	testing	cli	bash test runner	testing-e2e-shell-harness-skeleton	--version	brew install bats-core
 k6	testing,perf	cli	load testing	performance-review	--version	brew install k6
 playwright	testing,web	cli	browser automation	browser-testing-with-ntm	--version	bun add -d playwright && bunx playwright install
@@ -253,24 +253,24 @@ bandit	security,testing	cli	Python security linter	security-audit	--version	pipx
 pip-audit	security,testing	cli	Python dependency audit	dependency-management	--version	pipx install pip-audit
 katana	security	cli	web crawler	infra-recon	-version	brew install katana
 mas	apple	cli	App Store CLI	installing-xcode-on-new-mac	--version	brew install mas
-defaults	apple	cli	macOS preferences	apple-platform-permission-flows	help	macOS built-in
-spctl	apple,security	cli	Gatekeeper assessment	apple-signing-notarization	-h	macOS built-in
-xattr	apple	cli	extended attributes	apple-signing-notarization	-h	macOS built-in
-launchctl	apple,process	cli	launchd services	canonical-owner-runtime-state	help	macOS built-in
-log	apple,process	cli	unified log	diagnosing-bugs	help	macOS built-in
-pmset	apple,system	cli	power management	system-performance-remediation	-h	macOS built-in
-caffeinate	apple,process	cli	prevent sleep	system-performance-remediation	-h	macOS built-in
-osascript	apple	cli	AppleScript	apple-shortcuts-engineering	-h	macOS built-in
-shortcuts	apple	cli	Shortcuts automation	apple-shortcuts-engineering	--help	macOS built-in
-mdfind	apple,search	cli	Spotlight query	search-tool-routing-doctrine	-h	macOS built-in
-qlmanage	apple,media	cli	Quick Look thumbnails	web-visual-qa	-h	macOS built-in
-sips	apple,media	cli	image processing	image-editor	-h	macOS built-in
-textutil	apple,docs	cli	text conversion	document-processing	-h	macOS built-in
-hdiutil	apple,storage	cli	disk images	storage-health	help	macOS built-in
-system_profiler	apple,system	cli	hardware and software inventory	system-health	-help	macOS built-in
-ioreg	apple,system	cli	I/O registry	system-health	-h	macOS built-in
-pkgutil	apple,deploy	cli	package receipts	installer-workmanship	--help	macOS built-in
-softwareupdate	apple,system	cli	OS updates	system-health	--help	macOS built-in
+defaults	apple	cli	macOS preferences	apple-platform-permission-flows	none	macOS built-in
+spctl	apple,security	cli	Gatekeeper assessment	apple-signing-notarization	none	macOS built-in
+xattr	apple	cli	extended attributes	apple-signing-notarization	none	macOS built-in
+launchctl	apple,process	cli	launchd services	canonical-owner-runtime-state	none	macOS built-in
+log	apple,process	cli	unified log	diagnosing-bugs	none	macOS built-in
+pmset	apple,system	cli	power management	system-performance-remediation	none	macOS built-in
+caffeinate	apple,process	cli	prevent sleep	system-performance-remediation	none	macOS built-in
+osascript	apple	cli	AppleScript	apple-shortcuts-engineering	none	macOS built-in
+shortcuts	apple	cli	Shortcuts automation	apple-shortcuts-engineering	none	macOS built-in
+mdfind	apple,search	cli	Spotlight query	search-tool-routing-doctrine	none	macOS built-in
+qlmanage	apple,media	cli	Quick Look thumbnails	web-visual-qa	none	macOS built-in
+sips	apple,media	cli	image processing	image-editor	none	macOS built-in
+textutil	apple,docs	cli	text conversion	document-processing	none	macOS built-in
+hdiutil	apple,storage	cli	disk images	storage-health	none	macOS built-in
+system_profiler	apple,system	cli	hardware and software inventory	system-health	none	macOS built-in
+ioreg	apple,system	cli	I/O registry	system-health	none	macOS built-in
+pkgutil	apple,deploy	cli	package receipts	installer-workmanship	none	macOS built-in
+softwareupdate	apple,system	cli	OS updates	system-health	none	macOS built-in
 ffprobe	media	cli	media metadata	ffmpeg-analyse-video	-version	brew install ffmpeg
 sox	media	cli	audio processing	ffmpeg-audio-processing	--version	brew install sox
 cwebp	media	cli	WebP encoder	image-editor	-version	brew install webp
@@ -278,6 +278,6 @@ avifenc	media	cli	AVIF encoder	image-editor	--version	brew install libavif
 gs	docs,media	cli	Ghostscript PDF and PostScript	ocr-and-documents	--version	brew install ghostscript
 ollama	agents,learning	cli	local LLM runtime	ollama-ops	--version	brew install ollama
 whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-and-meetings	--help	pipx install openai-whisper
-say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	-h	macOS built-in
+say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	none	macOS built-in
 cmake	build	cli	build generator	cross-platform-builds	--version	brew install cmake
 ninja	build	cli	fast build runner	cross-platform-builds	--version	brew install ninja
