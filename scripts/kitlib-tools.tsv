@@ -104,3 +104,54 @@ focr	docs,reverse	cli	OCR and document extraction	focr	--version	see skill focr
 ftts	reports	cli	text-to-speech narration	ftts	--version	see skill ftts
 fsqlite	data	cli	SQLite rewrite with MVCC	frankensqlite	--version	see skill frankensqlite
 frankenmermaid	reports	cli	render Mermaid diagrams locally	architecture-diagram	--version	see skill architecture-diagram
+python3	core,data	cli	Python runtime and tests	python-best-practices	--version	brew install python
+bash	core,conveyor	cli	POSIX shell	shellcheck	--version	brew install bash
+timeout	core,conveyor	cli	bounded command deadline	-	--version	brew install coreutils
+curl	core,deploy	cli	HTTP requests	-	--version	brew install curl
+diff	core,review	cli	file and patch comparison	-	--version	brew install diffutils
+ls	core,system	builtin	list directory	-	none	-
+pwd	core,system	builtin	print working directory	-	none	-
+wc	core,system	builtin	count lines, words and bytes	-	none	-
+cut	core,system	builtin	select columns from text	-	none	-
+sort	core,system	builtin	sort text	-	none	-
+mkdir	core,system	builtin	create directories	-	none	-
+rm	core,system	builtin	remove files	-	none	-
+cp	core,system	builtin	copy files	-	none	-
+ln	core,system	builtin	link files	-	none	-
+sh	core,system	builtin	POSIX shell	shellcheck	none	-
+sha256sum	core,security	builtin	SHA-256 checksum	-	--version	brew install coreutils
+tar	core,data	builtin	archive files	-	none	-
+shasum	core,security	builtin	checksum files	-	none	-
+fd	core,search	cli	fast filesystem find	search-tool-routing-doctrine	--version	brew install fd
+watchexec	core,testing	cli	rerun commands on change	-	--version	brew install watchexec
+entr	core,testing	cli	rerun commands on change	-	-V	brew install entr
+just	build,conveyor	cli	project task runner	-	--version	brew install just
+direnv	core,secrets	cli	per-directory environment	-	--version	brew install direnv
+dprint	review,docs	cli	multi-language formatter	-	--version	brew install dprint
+shfmt	review	cli	shell formatter	shellcheck	--version	brew install shfmt
+vale	docs,review	cli	prose style checker	technical-writing	--version	brew install vale
+codespell	docs,review	cli	spelling	technical-writing	--version	uv tool install codespell
+markdownlint	docs,review	cli	Markdown lint	technical-writing	--version	bun add -g markdownlint-cli2
+cargo-nextest	build,testing	cli	Rust test runner	rust-best-practices	--version	cargo install cargo-nextest --locked
+cargo-mutants	testing,review	cli	mutation testing	testing-fuzzing	--version	cargo install cargo-mutants
+cargo-deny	security,build	cli	dependency policy and advisories	dependency-management	--version	cargo install cargo-deny
+cargo-audit	security,build	cli	RustSec advisory audit	dependency-management	--version	cargo install cargo-audit
+cargo-llvm-cov	testing,reports	cli	Rust coverage	testing-conformance-harnesses	--version	cargo install cargo-llvm-cov
+cargo-fuzz	testing,review	cli	coverage-guided fuzzing	testing-fuzzing	--version	cargo install cargo-fuzz
+cargo-semver-checks	review,build	cli	semver API compatibility	api-versioning	--version	cargo install cargo-semver-checks
+sccache	build,perf	cli	shared compile cache	-	--version	brew install sccache
+mold	build,perf	cli	fast linker	-	--version	brew install mold
+ffmpeg	docs,reports	cli	media conversion	ffmpeg-toolkit	-version	brew install ffmpeg
+magick	docs,reports	cli	image processing	image-editor	-version	brew install imagemagick
+tesseract	docs,reverse	cli	OCR	focr	--version	brew install tesseract
+yt-dlp	docs,reports	cli	media download	youtube-fetch-2026	--version	brew install yt-dlp
+rano	process,security	cli	network connection observer	rano	--version	see skill rano
+csctf	learning,docs	cli	AI conversation capture	csctf	--version	see skill csctf
+giil	docs,media	cli	image download from share links	giil	--version	see skill giil
+xf	learning,research	cli	X archive search	xf	--version	see skill xf
+xurl	learning,research	cli	X API shell	xurl	--version	see skill xurl
+codex	conveyor,agents	cli	OpenAI coding agent	codex	--version	see skill codex
+claude	conveyor,agents	cli	Claude Code coding agent	claude-code	--version	see skill claude-code
+gemini	conveyor,agents	cli	Gemini coding agent	-	--version	see vendor docs
+opencode	conveyor,agents	cli	open coding agent	opencode	--version	see skill opencode
+cua-driver	process,testing	cli	native GUI driver	cua-driver	--version	see skill cua-driver

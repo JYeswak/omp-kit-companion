@@ -8,6 +8,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run } from "./kitlib/run.ts";
+import { usageGapReport, type UsageOptions, type UsageReport } from "./tool-usage.ts";
 
 export type ToolKind = "cli" | "builtin" | "mcp" | "library";
 export type ToolStatus = "available" | "missing" | "unknown";
@@ -52,6 +53,7 @@ export interface CatalogReport {
 	readonly tools: readonly ToolReport[];
 	readonly install_plan: readonly string[];
 	readonly discovery?: DiscoveryReport;
+	readonly usage?: UsageReport;
 	readonly text: string;
 }
 
@@ -185,7 +187,7 @@ export function discoverUncatalogued(tools: readonly ToolSpec[], env: Record<str
 }
 
 export async function catalogReport(profile: string | null = null,
-	options: { catalog?: string; env?: Record<string, string | undefined>; discover?: boolean; query?: string } = {}): Promise<CatalogReport> {
+	options: { catalog?: string; env?: Record<string, string | undefined>; discover?: boolean; query?: string; usage?: UsageOptions } = {}): Promise<CatalogReport> {
 	const catalog = resolve(options.catalog ?? defaultCatalogPath());
 	const query = (options.query ?? "").trim().toLowerCase();
 	const terms = query === "" ? [] : query.split(/\s+/);
@@ -205,6 +207,7 @@ export async function catalogReport(profile: string | null = null,
 	const unknown = reports.filter(tool => tool.status === "unknown").length;
 	const installPlan = [...new Set(reports.filter(tool => tool.status === "missing" && tool.install !== "-").map(tool => tool.install))].sort();
 	const discovery = options.discover ? discoverUncatalogued(tools, env) : undefined;
+	const usage = options.usage ? await usageGapReport({ catalog, ...options.usage }) : undefined;
 	const noMatch = terms.length > 0 && reports.length === 0;
 	const lines = [`tool catalog${profile ? ` profile=${profile}` : ""}: ${reports.length} tool(s), ${available} available, ${missing} missing, ${unknown} unknown`];
 	if (noMatch) lines.push(`  no tool matched query ${JSON.stringify(query)}`);
@@ -214,8 +217,9 @@ export async function catalogReport(profile: string | null = null,
 	}
 	if (installPlan.length > 0) lines.push(`install plan: ${installPlan.join("; ")}`);
 	if (discovery) lines.push(`uncatalogued PATH tools: ${discovery.uncatalogued.length}${discovery.truncated ? " (truncated)" : ""}`);
+	if (usage) lines.push(usage.text);
 	return {
-		overall: noMatch || missing > 0 || unknown > 0 ? "FINDINGS" : "OK",
+		overall: noMatch || missing > 0 || unknown > 0 || usage?.overall === "FINDINGS" ? "FINDINGS" : "OK",
 		profile,
 		catalog,
 		total: reports.length,
@@ -225,6 +229,7 @@ export async function catalogReport(profile: string | null = null,
 		tools: reports,
 		install_plan: installPlan,
 		...(discovery ? { discovery } : {}),
+		...(usage ? { usage } : {}),
 		text: lines.join("\n"),
 	};
 }
@@ -234,7 +239,14 @@ export async function toolsCatalogCommand(request: ParsedCommand): Promise<CliRe
 	const catalog = typeof request.flags.get("--catalog") === "string" ? String(request.flags.get("--catalog")) : undefined;
 	try {
 		const query = typeof request.flags.get("--query") === "string" ? String(request.flags.get("--query")) : undefined;
-	const report = await catalogReport(profile, { catalog, discover: request.flags.has("--discover"), ...(query === undefined ? {} : { query }) });
+		const usage = request.flags.has("--usage") ? {
+			root: typeof request.flags.get("--root") === "string" ? String(request.flags.get("--root")) : undefined,
+			days: flagInt(request, "--days", 7),
+			sessions: flagInt(request, "--sessions", 200),
+			maxFileBytes: flagInt(request, "--max-file-bytes", 64 * 1024 * 1024),
+			limit: flagInt(request, "--limit", 40),
+		} : undefined;
+		const report = await catalogReport(profile, { catalog, discover: request.flags.has("--discover"), ...(query === undefined ? {} : { query }), ...(usage === undefined ? {} : { usage }) });
 		return { code: 0, data: report, verification: "PERFORMED" };
 	} catch (error) {
 		const code = error instanceof ToolCatalogError ? error.code : "CATALOG_FAILED";
@@ -246,4 +258,12 @@ export async function toolsCatalogCommand(request: ParsedCommand): Promise<CliRe
 			verification: "NOT_RUN",
 		};
 	}
+}
+
+function flagInt(request: ParsedCommand, name: string, fallback: number): number {
+	const raw = request.flags.get(name);
+	if (raw === undefined || raw === true) return fallback;
+	const value = Number(raw);
+	if (!Number.isFinite(value)) throw new Error(`${name} expects a number`);
+	return Math.trunc(value);
 }
