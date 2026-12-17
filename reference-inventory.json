@@ -29,6 +29,12 @@
     { "site": "frankenchemistry", "kind": "canvas", "box": "874x676", "primitives": null, "labels": 0, "hidden": false, "rest": false, "motion": "js" },
     { "site": "asupersync", "kind": "svg", "box": "279x154", "primitives": 8, "labels": 0, "hidden": true, "rest": true, "motion": "none" }
   ],
+  "hero_dominance": {
+    "formula": "largest visual area / sum of visual areas (visuals are every svg/canvas/img/video/iframe with box >= 160x100)",
+    "per_page": { "asupersync": 0.143, "frankenchemistry": 0.367, "frankensqlite": 0.622, "frankentui": 0.453, "mcpagentmail": 0.148 },
+    "median_over_pages_with_visuals": 0.367,
+    "pages_without_visuals": ["brennerbot", "classic-patents", "agent-flywheel"]
+  },
   "conclusions": [
     "The median reference page carries 5.5 large visuals; three of eight carry none. Per-page count is a band (2-10), not a floor.",
     "Quality is concentrated: the densest page's largest object carries 126 primitives and 40 live text labels, and no page's largest object is smaller than 279x154.",
