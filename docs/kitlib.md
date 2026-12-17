@@ -415,3 +415,25 @@ const report = await catalogReport("review");
 import kitlib_tools
 report = kitlib_tools.catalog_report("review")
 ```
+
+### Observed usage gaps (TOOLGAPS1)
+
+`omp-kit tools catalog --usage` answers the next question after `--discover`: which tools do agents **actually run**
+that the catalog does not name? It reads OMP session JSONL transcripts, extracts `bash` tool-call commands, counts
+the first executable of each shell segment, and reports uncatalogued names with count, first/last timestamp and a
+sample under the catalog's `usage` object.
+
+```sh
+omp-kit tools catalog --usage --days 7 --limit 40 --json
+omp-kit tools catalog --usage --root /path/to/sessions --catalog scripts/kitlib-tools.tsv --days 0 --json
+```
+
+The scan is read-only and bounded: newest `--sessions` files (default 200), files newer than `--days` (default 7),
+files larger than `--max-file-bytes` skipped and counted, and at most `--limit` gap rows returned. It never executes a
+tool. A command is split at newlines, `;`, `&&`, `||` and `|` with quote awareness; assignments and common wrappers
+(`sudo`, `env`, `timeout`, `time`) are skipped, and paths, shell builtins and programming-language noise are ignored.
+
+A **discouraged** name is reported separately with the stronger replacement (`grep` -> `rg`/`find`/`ripwire`,
+`head`/`tail`/`cat` -> `read`, `du` -> `sbh blame`, `sleep` -> `wait`, `strings` -> `rea`/`dsm`). This is deliberately not
+a catalog gap: the fleet does not want a weaker default recommended just because agents still use it. The output is
+an adoption queue: add a genuinely useful missing tool, or teach the replacement through the owning skill/rule.
