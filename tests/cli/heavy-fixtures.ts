@@ -131,6 +131,20 @@ export async function waitForFile(path: string, timeoutMs: number): Promise<void
 	if (!existsSync(path)) throw new Error(`${path} was not written within ${timeoutMs}ms`);
 }
 
+/** Per-pid fake-sbh call counts: the fixture evidence a wedge leaves behind (HEAVYNESTWEDGE1). */
+export function sbhCallCounts(root: string): string {
+	const prefix = "sbh-calls.";
+	let names: string[] = [];
+	try { names = readdirSync(root).filter((name) => name.startsWith(prefix)).sort(); } catch { return "sbh call counts unreadable"; }
+	if (names.length === 0) return "no sbh call was recorded";
+	const rows = names.map((name) => {
+		let count = "?";
+		try { count = readFileSync(join(root, name), "utf8").trim() || "?"; } catch { /* concurrent write */ }
+		return `${name.slice(prefix.length)}:${count}`;
+	});
+	return `sbh calls by pid (${rows.join(", ")})`;
+}
+
 /** Waits until a RUNNING ledger row with `label` exists and returns it (real-clock poll). */
 export async function waitForRunningRow(root: string, label: string, timeoutMs: number): Promise<Record<string, unknown>> {
 	const directory = join(root, "state", "omp-kit", "load", "jobs");
