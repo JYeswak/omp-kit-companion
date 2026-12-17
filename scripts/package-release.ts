@@ -65,6 +65,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py",
 	"scripts/site/render.mjs", "scripts/site/check.mjs", "scripts/site/tierb.mjs", "scripts/site/metrics.mjs",
 	"scripts/site/coldstart.mjs", "scripts/site/extract.mjs", "scripts/site/extract.run.mjs",
+	"scripts/site/check-negatives.mjs", "scripts/site/render-negatives.mjs", "scripts/site/tierb-negatives.mjs",
 	"scripts/site/fixtures/content.btp.json",
 ];
 export const PACKAGE_FILES = files;
