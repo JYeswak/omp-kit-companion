@@ -2,3 +2,4 @@
 - Spec v2 (`skills/frontend-foundations/reference/spec/v2/catalog.json`): 14 visual items over 5 classes (2 live canvas exhibits, 4 diagrams, 4 promoted instruments, 2 plates, 2 blocked image cards) and its validator.
 - `omp-kit site new <archetype>` scaffolds one archetype's content.json (every required slot, the catalogue ids, one focal visual, the absent-visual fallback); the scaffold is refused by the renderer's placeholder rule until the author fills it.
 - `omp-kit site score <page-extract> <reference-extract...>` reports one row per axis in two families - absolute floors (rest state, accessible equivalent) and composition against the reference median (hero dominance, svg primitives, live labels, count band) - and exits nonzero on any failed axis.
+- `site catalog`, `site new` and `site score` are registered on the CLI, so the three verbs are runnable rather than documented-only.
