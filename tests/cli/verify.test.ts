@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import type * as VerifyModule from "../../src/verify.ts";
 // The module path is runtime-selected so an F04 acceptance box can point this file at the PARENT's
 // verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
 // without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
-const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, parseBoxes, verifyBead } =
+const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes, verifyBead } =
 	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -1109,3 +1109,40 @@ assert.equal(body.data.overall, "NON_AUTHOR_REQUIRED", JSON.stringify(body));
 		expect(await row(t, nested)).toEqual(nestedBefore);
 	}, fixtureDeadlineS(90) * 1000);
 }
+
+// LIVEREADBACKBIND1 (ompkit-livereadbackbind1-brp0u): the canonical checkout links its .beads at the tracker it
+// uses, and the bind refused every link, so no live readback could run from the repository everyone works in.
+test("LIVEREADBACKBIND1 a .beads link to this checkout's own physical tracker binds and replays; a link to a directory that is not that tracker stays refused", async () => {
+	const t = await sharedTracker(base, "bind-phys");
+	const linked = join(base, "bind-linked");
+	mkdirSync(linked, { recursive: true });
+	symlinkSync(join(t.dir, ".beads"), join(linked, ".beads"));
+	const { dir } = await repo("bind-code");
+	const child = await shapedBead(t, "live readback through a linked tracker", "- [ ] [a] [live] `sh scripts/t.sh` -> 0 fail");
+	const opened = await brun(["update", child, "--uncheck-acceptance", "1", "--assignee", "Author", "--actor", FIXTURE_AGENT], t.dir, trackerEnv(t));
+	expect(opened.rc, opened.out).toBe(0);
+	const before = await row(t, child);
+	const bound = await liveReadback({ bead: child, repo: dir, trackerRepo: linked, actor: "Peer", dryRun: true, env: { ...trackerEnv(t) } });
+	expect(bound.code, bound.log).not.toBe("TRACKER_UNBOUND");
+	expect(bound.replays.map(replay => [replay.pass, replay.rc])).toEqual([[true, 0]]);
+	expect(await row(t, child)).toEqual(before);
+	// A link whose target holds no readable tracker is still refused before any act.
+	const unrelated = join(base, "bind-unrelated");
+	mkdirSync(join(unrelated, "not-a-tracker"), { recursive: true });
+	symlinkSync(join(unrelated, "not-a-tracker"), join(unrelated, ".beads"));
+	const refused = await liveReadback({ bead: child, repo: dir, trackerRepo: unrelated, actor: "Peer", dryRun: true, env: { ...trackerEnv(t) } });
+	expect(refused.code).toBe("TRACKER_UNBOUND");
+	expect(refused.replays).toEqual([]);
+	expect(await row(t, child)).toEqual(before);
+	// br also accepts `_beads` as a redirect target. The bulk listing must use the database the bind pinned,
+	// not a path rebuilt from the tracker root, or it lists a file that does not exist.
+	const alt = await tracker(base, "bind-alt");
+	renameSync(join(alt.dir, ".beads"), join(alt.dir, "_beads"));
+	const altLinked = join(base, "bind-alt-linked");
+	mkdirSync(altLinked, { recursive: true });
+	symlinkSync(join(alt.dir, "_beads"), join(altLinked, ".beads"));
+	const all = await liveReadbackAll({ repo: dir, trackerRepo: altLinked, actor: "Peer", dryRun: true });
+	expect(all.log).not.toContain("unmet prerequisite");
+	expect(all.ok, all.log).toBe(true);
+	expect(all.visited).toEqual([]);
+}, fixtureDeadlineS(90) * 1000);
