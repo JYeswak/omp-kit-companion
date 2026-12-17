@@ -4,7 +4,7 @@ git	core	cli	version control and history	git-commit-craftsman	--version	xcode-se
 gh	core	cli	GitHub PRs, issues and CI	gh-cli	--version	brew install gh
 bun	core,testing	cli	JavaScript runtime and test runner	typescript-best-practices	--version	brew install bun
 uv	core,build	cli	Python packages and tools	python-best-practices	--version	brew install uv
-cargo	build,testing	cli	Rust build and test	rust-best-practices	--version	see skill rust-best-practices
+cargo	build,testing	cli	Rust build and test	rust-best-practices	none	see skill rust-best-practices
 rustc	build,testing	cli	Rust compiler	rust-best-practices	--version	see skill rust-best-practices
 tmux	conveyor,process	cli	terminal sessions and panes	ntm	-V	brew install tmux
 fzf	core	cli	fuzzy select	-	--version	brew install fzf
@@ -67,7 +67,7 @@ lsof	process	builtin	open files and sockets	process-triage	none	-
 pandoc	reports,docs	cli	convert documents	technical-writing	--version	brew install pandoc
 quarto	reports,docs	cli	reproducible reports	technical-writing	--version	brew install --cask quarto
 typst	reports,docs	cli	typeset reports	technical-writing	--version	brew install typst
-dot	reports	cli	Graphviz diagrams	architecture-diagram	-V	brew install graphviz
+dot	reports	cli	Graphviz diagrams	architecture-diagram	none	brew install graphviz
 gnuplot	reports	cli	plots and charts	data-visualization	--version	brew install gnuplot
 sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	brew install sqlite
 duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
@@ -233,14 +233,14 @@ bats	testing	cli	bash test runner	testing-e2e-shell-harness-skeleton	--version	b
 k6	testing,perf	cli	load testing	performance-review	--version	brew install k6
 playwright	testing,web	cli	browser automation	browser-testing-with-ntm	--version	bun add -d playwright && bunx playwright install
 nmap	security,network	cli	port and service scanning	security-pen-testing	--version	brew install nmap
-nuclei	security	cli	template vulnerability scanner	security-pen-testing	--version	brew install nuclei
-subfinder	security	cli	subdomain discovery	infra-recon	--version	brew install subfinder
+nuclei	security	cli	template vulnerability scanner	security-pen-testing	none	brew install nuclei
+subfinder	security	cli	subdomain discovery	infra-recon	none	brew install subfinder
 httpx	security	cli	HTTP probing	infra-recon	--version	brew install httpx
 trivy	security	cli	vulnerability and SBOM scanner	security-audit	--version	brew install trivy
 grype	security	cli	vulnerability scanner	security-audit	--version	brew install grype
 httpie	core	cli	human-friendly HTTP client	api-design-patterns	--version	brew install httpie
 aria2c	core,media	cli	parallel downloader	giil	--version	brew install aria2
-pdftotext	docs	cli	PDF text extraction	ocr-and-documents	-version	brew install poppler
+pdftotext	docs	cli	PDF text extraction	ocr-and-documents	none	brew install poppler
 qpdf	docs,security	cli	PDF transform and validation	ocr-and-documents	--version	brew install qpdf
 aws	cloud,deploy	cli	AWS control plane	zeststream-deployment-estate-registry	--version	brew install awscli
 gcloud	cloud,deploy	cli	Google Cloud control plane	gcloud	--version	brew install google-cloud-sdk
@@ -256,7 +256,7 @@ tcpdump	core,security	cli	packet capture	security-pen-testing	--version	macOS bu
 mitmproxy	security,testing	cli	interactive HTTP proxy	security-pen-testing	--version	brew install mitmproxy
 bandit	security,testing	cli	Python security linter	security-audit	--version	pipx install bandit
 pip-audit	security,testing	cli	Python dependency audit	dependency-management	--version	pipx install pip-audit
-katana	security	cli	web crawler	infra-recon	-version	brew install katana
+katana	security	cli	web crawler	infra-recon	none	brew install katana
 mas	apple	cli	App Store CLI	installing-xcode-on-new-mac	--version	brew install mas
 defaults	apple	cli	macOS preferences	apple-platform-permission-flows	none	macOS built-in
 spctl	apple,security	cli	Gatekeeper assessment	apple-signing-notarization	none	macOS built-in
