@@ -284,12 +284,27 @@ function trackerRereadApplies(cwd: string, env: Record<string, string | undefine
 	}
 }
 
+/** The user-level contract OMP's `.agents` provider loads in every session
+ * (`<home>/.agents/AGENTS.md`). Detected, never required: a stock install has
+ * no such file and gets the plain reminder. Unreadable discovery is also
+ * "absent", since the reminder is advisory and must never fail a compaction. */
+export function userContractPath(home: string): string | null {
+	const candidate = join(home, ".agents", "AGENTS.md");
+	try {
+		if (!rereadPathExists(candidate)) return null;
+	} catch {
+		return null;
+	}
+	return candidate;
+}
+
 /** One compaction summary, delivered by the `session_compact` handler after it
  * runs its own bounded `br list` reads. Held beads render as id and status
  * (title when the row has one); unreadable trackers render by path with their
  * exit code or timeout. Never fatal: failures are lines, not blocks. */
 function compactionSummaryMessage(summary: {
 	agentsPath: string | null;
+	userContract: string | null;
 	cwd: string;
 	identities: string[];
 	held: ReadonlyMap<string, { status: string; title: string | null }>;
@@ -299,10 +314,15 @@ function compactionSummaryMessage(summary: {
 	const lines = [
 		"<system-reminder>",
 		`kit-flywheel-guard ${COMPACTION_REREAD}: the context was just compacted and the summary does not carry the rules.`,
+	];
+	if (summary.userContract !== null) {
+		lines.push(`User contract: ${summary.userContract} (loaded in every session; re-read it before continuing).`);
+	}
+	lines.push(
 		summary.agentsPath !== null
 			? `AGENTS.md: ${summary.agentsPath} (re-read it before continuing).`
 			: `AGENTS.md: none found above ${summary.cwd}.`,
-	];
+	);
 	if (summary.ownerRulesCommand !== null) {
 		lines.push(`Owner rules, last ${OWNER_RULES_DAYS * 24} h (J-2026-11-17-56): run \`${summary.ownerRulesCommand}\` after AGENTS.md and before your next mutation.`);
 	}
@@ -320,7 +340,11 @@ function compactionSummaryMessage(summary: {
 		lines.push("Unreadable trackers:");
 		for (const failure of summary.failures) lines.push(`- ${failure.path} (${failure.why})`);
 	}
-	lines.push("Before continuing: read the AGENTS.md above and confirm each held bead with `br show <id> --json`.");
+	lines.push(
+		summary.userContract !== null
+			? "Before continuing: read the files above and confirm each held bead with `br show <id> --json`."
+			: "Before continuing: read the AGENTS.md above and confirm each held bead with `br show <id> --json`.",
+	);
 	lines.push("</system-reminder>");
 	return lines.join("\n");
 }
@@ -3100,8 +3124,14 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		} catch {
 			agentsPath = null;
 		}
+		let userContract: string | null;
+		try {
+			userContract = userContractPath(home);
+		} catch {
+			userContract = null;
+		}
 		pi.sendMessage(
-			{ customType: "kit-flywheel-guard", content: compactionSummaryMessage({ agentsPath, cwd: ctx.cwd, identities, held, failures, ownerRulesCommand: ownerRulesDigestCommand(home) }), display: true,
+			{ customType: "kit-flywheel-guard", content: compactionSummaryMessage({ agentsPath, userContract, cwd: ctx.cwd, identities, held, failures, ownerRulesCommand: ownerRulesDigestCommand(home) }), display: true,
 				details: { behavior: COMPACTION_REREAD } },
 			// Idle: append to context now. Streaming (auto-compaction mid-run): inject at the next step boundary.
 			{ deliverAs: ctx.isIdle?.() === false ? "aside" : "nextTurn" },

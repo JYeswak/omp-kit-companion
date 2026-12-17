@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import kitFlywheelGuard, { FINITE_JOB_DEFAULT_TIMEOUT_S, FLYWHEEL_EXEC_TIMEOUT_MS, isMutatingCall, trackerRequests, normalizeRemoteUrl } from "./kit-flywheel-guard";
-import type { FlywheelBeforeSubagentSpawnEvent, FlywheelContext, FlywheelExecResult, FlywheelToolCallResult } from "./kit-flywheel-guard";
+import type { FlywheelBeforeSubagentSpawnEvent, FlywheelContext, FlywheelExecResult, FlywheelGuardApi, FlywheelToolCallResult } from "./kit-flywheel-guard";
 import { createFlywheelHost, toolCall, bashInput } from "../tests/fleet-guard/kit-flywheel-host";
 import type { FakeHost, Responder } from "../tests/fleet-guard/kit-flywheel-host";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
@@ -1108,6 +1108,49 @@ test("COMPACTION_REREAD planted negative: rows come only from the guard's own li
 	expect(content).toContain("none held");
 	expect(content).not.toContain("k-1");
 	expect(h.execs.some(call => call.command === "br" && call.args[0] === "show")).toBe(false);
+});
+
+test("COMPACTION_REREAD: the reminder names the user contract", async () => {
+	// PLANTHELPER1: the module under test comes from the planted parent copy when
+	// scripts/plant-parent.sh runs this test, so the parent guard must fail it.
+	const guard = await import(process.env.KIT_FLYWHEEL_GUARD_UNDER_TEST ?? "./kit-flywheel-guard.ts");
+	async function compactMessage(home: string, cwd: string): Promise<string> {
+		const sent: string[] = [];
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+		await guard.default(
+			{
+				on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => void handlers.set(event, handler),
+				sendMessage: (message: { content: string }) => void sent.push(message.content),
+				exec: async () => ({ stdout: "", stderr: "no server", code: 1 }),
+			} as unknown as FlywheelGuardApi,
+			{ env: { BR_ACTOR: "TestWorker" }, home },
+		);
+		const compact = handlers.get("session_compact");
+		expect(compact).toBeDefined();
+		await compact!({ type: "session_compact" }, { cwd });
+		expect(sent).toHaveLength(1);
+		return sent[0]!;
+	}
+	const home = freshDir(base, "contract-home-");
+	mkdirSync(join(home, ".agents"), { recursive: true });
+	const contract = join(home, ".agents", "AGENTS.md");
+	writeFileSync(contract, "fleet rules\n");
+	const cwd = stockRepo();
+	writeFileSync(join(cwd, "AGENTS.md"), "rules\n");
+	const content = await compactMessage(home, cwd);
+	const userAt = content.indexOf("User contract:");
+	const agentsAt = content.indexOf("AGENTS.md:");
+	expect(userAt).toBeGreaterThan(-1);
+	expect(agentsAt).toBeGreaterThan(-1);
+	expect(userAt).toBeLessThan(agentsAt);
+	expect(content).toContain(`User contract: ${contract} (loaded in every session; re-read it before continuing).`);
+	expect(content).toContain("read the files above");
+	expect(content).not.toContain("read the AGENTS.md above");
+	// Stock install: no contract file, so no line and the stock final line.
+	const bareHome = freshDir(base, "contract-bare-");
+	const bare = await compactMessage(bareHome, cwd);
+	expect(bare).not.toContain("User contract:");
+	expect(bare).toContain("read the AGENTS.md above");
 });
 
 test("REREAD: without compaction nothing is blocked", async () => {
