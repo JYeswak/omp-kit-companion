@@ -423,8 +423,9 @@ test("locked-run cap floors pipeline-serve at six driver deadlines unless overri
   const saved = process.env.OMP_KIT_RUN_CAP_MS;
   try {
     delete process.env.OMP_KIT_RUN_CAP_MS;
-    // The old interval-fraction formula gave 48 s here and killed a pass mid-bead.
-    expect(lockedJobCapMs({ name: "pipeline-serve", intervalSeconds: 60 })).toBe(3600_000);
+    // The old interval-fraction formula gave 48 s here and killed a pass mid-bead. The floor is six driver
+    // deadlines (PIPELINEDEADLINE1 raised DEFAULT_TIMEOUT_S to 2400 s, so six of them is 4 h).
+    expect(lockedJobCapMs({ name: "pipeline-serve", intervalSeconds: 60 })).toBe(14_400_000);
     // Other jobs keep the interval fraction: no behavior change outside pipeline-serve.
     expect(lockedJobCapMs({ name: "close-pass", intervalSeconds: 300 })).toBe(240_000);
     expect(lockedJobCapMs({ name: "loop-close", intervalSeconds: 86400 })).toBe(69_120_000);
