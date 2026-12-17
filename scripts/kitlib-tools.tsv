@@ -194,3 +194,53 @@ claude	conveyor,agents	cli	Claude Code coding agent	claude-code	--version	see sk
 gemini	conveyor,agents	cli	Gemini coding agent	-	--version	see vendor docs
 opencode	conveyor,agents	cli	open coding agent	opencode	--version	see skill opencode
 cua-driver	process,testing	cli	native GUI driver	cua-driver	--version	see skill cua-driver
+atuin	agents,core	cli	shell history search and sync	path-rationalization	--version	brew install atuin
+btop	core,system	cli	interactive system monitor	system-health	--version	brew install btop
+gdu	core,storage	cli	fast disk usage explorer	disk-observer	--version	brew install gdu
+restic	core,storage	cli	encrypted deduplicated backups	storage-health	--version	brew install restic
+age	core,secrets	cli	file encryption	secret-emission-discipline	--version	brew install age
+gpg	core,secrets	cli	signing and encryption	secret-emission-discipline	--version	brew install gnupg
+openssl	core,secrets	cli	cryptography and certificates	dns-ssl-configuration	version	brew install openssl@3
+zstd	core,storage	cli	fast compression	repo-hygiene	--version	brew install zstd
+xz	core,storage	cli	high-ratio compression	repo-hygiene	--version	brew install xz
+lz4	core,storage	cli	low-latency compression	repo-hygiene	--version	brew install lz4
+diskutil	apple,system	cli	disks, APFS and volumes	apfs-snapshot-ops	-h	macOS built-in
+tmutil	apple,system	cli	Time Machine and local snapshots	apfs-snapshot-ops	help	macOS built-in
+rsync	core,storage	cli	incremental file sync	ssh	--version	brew install rsync
+fswatch	core,process	cli	filesystem event stream	storage-health	--version	brew install fswatch
+radare2	reverse,security	cli	reverse-engineering framework	radare2-binary-analysis	-version	brew install radare2
+rabin2	reverse	cli	binary metadata and sections	radare2-binary-analysis	-version	brew install radare2
+z3	reverse,testing	cli	SMT solver for proofs	testing-fuzzing	--version	brew install z3
+dtrace	apple,perf	cli	system and process tracing	profiling-software-performance	-h	macOS built-in
+sample	apple,perf	cli	process sampling profiler	profiling-software-performance	-h	macOS built-in
+vmmap	apple,perf	cli	virtual memory map	profiling-software-performance	-help	macOS built-in
+leaks	apple,perf	cli	leak detection	profiling-software-performance	-help	macOS built-in
+heap	apple,perf	cli	heap inspection	profiling-software-performance	-help	macOS built-in
+malloc_history	apple,perf	cli	allocation history	profiling-software-performance	-help	macOS built-in
+fs_usage	apple,perf	cli	filesystem syscall trace	profiling-software-performance	-help	macOS built-in
+iostat	apple,perf	cli	disk I/O statistics	system-performance-remediation	-h	macOS built-in
+vm_stat	apple,perf	cli	VM page statistics	system-performance-remediation	-h	macOS built-in
+powermetrics	apple,perf	cli	CPU, GPU and power sampling	system-performance-remediation	-h	macOS built-in
+flamegraph	perf,profiling	cli	flame graph renderer	profiling-software-performance	--version	brew install flamegraph
+samply	perf,profiling	cli	sampling profiler	profiling-software-performance	--version	brew install samply
+dtruss	apple,perf	cli	syscall tracer	gdb-for-debugging	-help	macOS built-in
+bats	testing	cli	bash test runner	testing-e2e-shell-harness-skeleton	--version	brew install bats-core
+k6	testing,perf	cli	load testing	performance-review	--version	brew install k6
+playwright	testing,web	cli	browser automation	browser-testing-with-ntm	--version	bun add -d playwright && bunx playwright install
+nmap	security,network	cli	port and service scanning	security-pen-testing	--version	brew install nmap
+nuclei	security	cli	template vulnerability scanner	security-pen-testing	--version	brew install nuclei
+subfinder	security	cli	subdomain discovery	infra-recon	--version	brew install subfinder
+httpx	security	cli	HTTP probing	infra-recon	--version	brew install httpx
+trivy	security	cli	vulnerability and SBOM scanner	security-audit	--version	brew install trivy
+grype	security	cli	vulnerability scanner	security-audit	--version	brew install grype
+httpie	core	cli	human-friendly HTTP client	api-design-patterns	--version	brew install httpie
+aria2c	core,media	cli	parallel downloader	giil	--version	brew install aria2
+pdftotext	docs	cli	PDF text extraction	ocr-and-documents	-version	brew install poppler
+qpdf	docs,security	cli	PDF transform and validation	ocr-and-documents	--version	brew install qpdf
+aws	cloud,deploy	cli	AWS control plane	zeststream-deployment-estate-registry	--version	brew install awscli
+gcloud	cloud,deploy	cli	Google Cloud control plane	gcloud	--version	brew install google-cloud-sdk
+vercel	cloud,deploy	cli	Vercel deployments	vercel	--version	brew install vercel-cli
+ansible	cloud,deploy	cli	configuration management	ssh	--version	brew install ansible
+kubectl	cloud,deploy	cli	Kubernetes control plane	service-mesh	version --client	brew install kubectl
+docker	core,deploy	cli	containers	containerization	--version	brew install docker
+orb	apple,deploy	cli	OrbStack containers	orbstack-ops	version	brew install orbstack
