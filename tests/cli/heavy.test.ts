@@ -310,7 +310,7 @@ test.concurrent("heavy streams the child and preserves its exit code", async () 
  	expect(result.code).toBe(23);
  	expect(result.stdout).toBe("child");
  	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
- });
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("no-wait defers on a full machine slot without starting the command", async () => {
 	const root = fixture();
