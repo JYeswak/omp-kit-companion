@@ -4,3 +4,5 @@ The floor refused every write, including the fixes that free space. The reclaim 
 - ADMITDEADLOCK1: a zero-byte export or a non-capacity refusal keeps the floor refusal; the alternate volume is never consulted.
 - ADMITDEADLOCK1: the alternate export route now requires measured disjoint APFS physical stores; an unequal st_dev alone is refused, and an unresolvable backing pool fails closed.
 - ADMITDEADLOCK1: when the canonical export is refused, the change is an eligible storage reclaim change, and no alternate is named, commit preflight runs the export test list on a worker through `rch exec --job --require-remote` with a clean baseline plus the judged overlay, so no local archive is written; a non-reclaim change, a missing rch or a remote refusal keeps the refusal.
+
+- feat(preflight): when the export is refused and the change is an eligible storage reclaim, the export test list runs on a worker through `rch exec --job --require-remote` with a clean HEAD baseline and the judged overlay, so no local archive is written (ADMITDEADLOCK1 ompkit-dtykh, PR #789).
