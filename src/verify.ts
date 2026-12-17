@@ -1981,21 +1981,27 @@ async function bindLiveTracker(input: Omit<LiveReadbackInput, "bead">): Promise<
 		if ((probe.rc !== 1 && !noGit) || probe.timed_out || probe.killed || probe.truncated || probe.total_truncated)
 			return "An ovnfs or unreadable checkout cannot authorize live tracker acts; pass --tracker PATH naming the original repository.";
 		for (const key of ["BEADS_DB", "BEADS_DIR", "BEADS_JSONL", "BD_DB", "BD_DATABASE"]) delete env[key];
-		const beads = join(cwd, ".beads");
-		const expectedDb = join(beads, "beads.db");
-		if (realpathSync(beads) !== beads || realpathSync(expectedDb) !== expectedDb)
-			return "Live readback requires the selected repository's own physical .beads database.";
+		// LIVEREADBACKBIND1: a repository may link its .beads at the physical tracker it uses (the canonical kit
+		// checkout links the omp-kit tracker), so bind the RESOLVED directory instead of refusing every link. The
+		// hazard is unchanged: the resolved directory must hold this checkout's own readable beads.db, and every
+		// act is then pinned to that file through env.BEADS_DB, so a link cannot point a readback elsewhere.
+		const beadsReal = realpathSync(join(cwd, ".beads"));
+		const expectedDb = join(beadsReal, "beads.db");
+		if (!statSync(beadsReal).isDirectory() || basename(beadsReal) !== ".beads")
+			return "Live readback needs the selected repository's .beads to resolve to a tracker directory; pass --tracker PATH naming the repository that owns it.";
 		const info = await run(["br", "info", "--db", join(cwd, ".beads", "beads.db"), "--json", "--no-auto-import", "--no-auto-flush"], { cwd, env, deadline_s: 10, max_output_bytes: 64 * 1024 });
 		if (info.rc === 0 && !info.timed_out && !info.killed && !info.truncated && !info.total_truncated) {
 			const doc = JSON.parse(text(info.stdout)) as { database_path?: unknown; beads_dir?: unknown; jsonl_path?: unknown } | null;
 			if (typeof doc?.database_path === "string" && isAbsolute(doc.database_path)
-				&& typeof doc.beads_dir === "string" && realpathSync(doc.beads_dir) === beads
+				&& typeof doc.beads_dir === "string" && realpathSync(doc.beads_dir) === beadsReal
 				&& typeof doc.jsonl_path === "string" && isAbsolute(doc.jsonl_path)) {
 				const db = realpathSync(doc.database_path);
 				const jsonl = realOrLexical(doc.jsonl_path);
-				if (db === expectedDb && dirname(jsonl) === beads) {
+				if (db === expectedDb && realpathSync(dirname(jsonl)) === beadsReal) {
 					env.BEADS_DB = db;
-					return { cwd, env };
+					// The tracker's own root, not the linking checkout: a bead records the repository that owns
+					// its tracker as source_repo_path, so binding to the link would refuse every act it exists for.
+					return { cwd: dirname(beadsReal), env };
 				}
 			}
 		}
@@ -2103,6 +2109,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 export async function liveReadbackAll(input: Omit<LiveReadbackInput, "bead">): Promise<{ ok: boolean; visited: string[]; results: VerifyResult[]; log: string }> {
 	const bound = await bindLiveTracker(input);
 	if (typeof bound === "string") return { ok: false, visited: [], results: [], log: `TRACKER_UNBOUND: ${bound}` };
+	// bound.cwd is the tracker's own root, so this is the same physical database the bind pinned.
 	const listed = await run(["br", "list", "--db", join(bound.cwd, ".beads", "beads.db"), "--status", "open", "--label", LIVE_READBACK_LABEL, "--limit", "0", "--json", "--no-auto-import", "--no-auto-flush"], { cwd: bound.cwd, deadline_s: 60, env: bound.env, max_output_bytes: 16 * 1024 * 1024 });
 	if (listed.timed_out || listed.killed || listed.truncated || listed.total_truncated)
 		return { ok: false, visited: [], results: [], log: "Incomplete native tracker listing; no live readback was attempted." };
