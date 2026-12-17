@@ -202,8 +202,14 @@ class DurableWorkerGrant(unittest.TestCase):
     def request(self, nonce: str, actor: str = "rch:one") -> AdmissionReceipt:
         def must_not_reclaim(_deficit: int, _deadline: float) -> None:
             self.fail("small grants must not reclaim in the owned fixture")
+        # LEASE-EVENT ompkit-gjijt: the grant expires at this deadline (suite-worker-lease reserve():
+        # expires = int(deadline * 1e9)), and enter() refuses an expired grant with NO_UPLOAD/rc 2. One
+        # test spawns two receiver children inside this window and expects the second to reach the
+        # blocked-read PAYLOAD_INCOMPLETE path (rc 3); at +2 s a loaded Linux worker expired the grant
+        # between the spawns and the receiver answered NO_UPLOAD (rc 2) - correct behaviour, wrong
+        # expectation. The window is a fixture bound, not the thing under test: widen it.
         return self.ledger._reserve(actor, nonce, worker.TransferNeed(0, 4096, 4096), must_not_reclaim,
-                                    deadline_at=time.monotonic() + 2)
+                                    deadline_at=time.monotonic() + 30)
 
     def test_competing_offers_for_one_authenticated_attempt_issue_one_nonce(self) -> None:
         self.initialize()
