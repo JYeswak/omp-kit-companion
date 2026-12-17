@@ -4981,8 +4981,9 @@ registerCommandHandler("prior-art", async request => {
 		return refusal("PRIOR_ART_ARGUMENT_INVALID", "prior-art --limit and --budget-ms take whole numbers", "Pass --limit N and --budget-ms N; nothing was searched.");
 	const exec: PriorArtExec = async (argv, options) => {
 		try {
-			const out = Bun.spawnSync(argv as [string, ...string[]], { stdout: "pipe", stderr: "pipe", timeout: options.timeout });
-			return { code: out.exitCode ?? 1, stdout: out.stdout.toString(), stderr: out.stderr.toString() };
+			// Every spawn goes through kitlib (check-staged-kitlib refuses a raw Bun.spawnSync here).
+			const out = runBoundedSync(argv, { deadline_s: Math.max(1, Math.ceil((options.timeout ?? 8000) / 1000)), max_output_bytes: 4 << 20 });
+			return { code: out.rc ?? 1, stdout: new TextDecoder().decode(out.stdout), stderr: new TextDecoder().decode(out.stderr) };
 		} catch (error) {
 			return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 		}
