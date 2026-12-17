@@ -117,6 +117,7 @@ import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPin
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
 import { acknowledgeTernPending, proveSend, proveTernCliSend, routeSendTarget, ternSendSeat, ternSteerQueued } from "./send.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
+import { priorArtLookup, renderPriorArt, type PriorArtExec } from "./prior-art.ts";
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { auditReservationAge } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
@@ -4970,6 +4971,26 @@ function shaCommand(request: ParsedCommand): CliResult {
 	return { code: 0, data: { overall: "OK", sha, repos, hits, text }, verification: "UNVERIFIED" };
 }
 registerCommandHandler("sha", shaCommand);
+registerCommandHandler("prior-art", async request => {
+	const query = request.argument ?? "";
+	const limitRaw = request.flags.get("--limit");
+	const budgetRaw = request.flags.get("--budget-ms");
+	const limit = typeof limitRaw === "string" && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+	const budgetMs = typeof budgetRaw === "string" && /^\d+$/.test(budgetRaw) ? Number(budgetRaw) : undefined;
+	if ((limitRaw !== undefined && limit === undefined) || (budgetRaw !== undefined && budgetMs === undefined))
+		return refusal("PRIOR_ART_ARGUMENT_INVALID", "prior-art --limit and --budget-ms take whole numbers", "Pass --limit N and --budget-ms N; nothing was searched.");
+	const exec: PriorArtExec = async (argv, options) => {
+		try {
+			// Every spawn goes through kitlib (check-staged-kitlib refuses a raw Bun.spawnSync here).
+			const out = runBoundedSync(argv, { deadline_s: Math.max(1, Math.ceil((options.timeout ?? 8000) / 1000)), max_output_bytes: 4 << 20 });
+			return { code: out.rc ?? 1, stdout: new TextDecoder().decode(out.stdout), stderr: new TextDecoder().decode(out.stderr) };
+		} catch (error) {
+			return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+		}
+	};
+	const report = await priorArtLookup(query, exec, { ...(limit !== undefined ? { limit } : {}), ...(budgetMs !== undefined ? { budgetMs } : {}) });
+	return { code: report.status === "OK" ? 0 : 1, data: { overall: report.status, ...report, text: renderPriorArt(report) }, verification: report.status === "OK" ? "PERFORMED" : "UNVERIFIED" };
+});
 
 interface FrontierSourceStatus {
 	id: string;
