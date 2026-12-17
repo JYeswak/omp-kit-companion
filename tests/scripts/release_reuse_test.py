@@ -1338,6 +1338,29 @@ class RollingReleaseTest(unittest.TestCase):
             response = release_reuse.subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\n" + json.dumps(native), "")
             files = {"allocation.json": (json.dumps(allocation, sort_keys=True) + "\n").encode(), "release-notes.md": notes}
             args = argparse.Namespace(repository=REPOSITORY, plan=str(root / "plan.json"), allocation_artifact_id="900")
+            reads: list[str] = []
+            def artifact_api(repository, endpoint, **kwargs):
+                if endpoint == "actions/artifacts/900":
+                    reads.append(endpoint)
+                    if len(reads) == 1:
+                        raise release_reuse.ApiNotFound("command failed (1): gh api: Not Found (HTTP 404)")
+                    return artifact
+                return api(repository, endpoint, **kwargs)
+            with patch.object(release_reuse, "_api", side_effect=artifact_api), \
+                 patch.object(release_reuse, "_artifact_files", return_value=files), \
+                 patch.object(release_reuse.time, "sleep"), \
+                 patch.object(release_reuse.subprocess, "run", return_value=response) as invoke, \
+                 patch.dict(os.environ, {"GITHUB_OUTPUT": str(root / "outputs")}):
+                self.assertEqual(release_reuse._dispatch_allocation(args), 0)
+                actual = json.loads((root / "release-qualification/qualification.json").read_text())
+                expected_raw = dict(expected)
+                expected_raw.pop("qualification_head_sha")
+                self.assertEqual(actual, expected_raw)
+                self.assertEqual(len(reads), 2)
+                with self.assertRaisesRegex(ValueError, "second qualification"):
+                    release_reuse._dispatch_allocation(args)
+                self.assertEqual(invoke.call_count, 1)
+            (root / "plan.json").write_text(json.dumps(plan))
             with patch.object(release_reuse, "_api", side_effect=api), \
                  patch.object(release_reuse, "_artifact_files", return_value=files), \
                  patch.object(release_reuse.subprocess, "run", return_value=response) as invoke, \
@@ -1350,6 +1373,81 @@ class RollingReleaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "second qualification"):
                     release_reuse._dispatch_allocation(args)
                 self.assertEqual(invoke.call_count, 1)
+
+    def test_artifact_read_retries_a_fresh_404_and_still_refuses_a_permanent_one(self) -> None:
+        # Measured: train run 50103835151 uploaded release-allocation-1 (artifact 17140376763)
+        # and the next step read that same id as 404, while the identical call returned 200
+        # minutes later with the same token.
+        seen: list[str] = []
+
+        def transient(repository, endpoint, **kwargs):
+            seen.append(endpoint)
+            if len(seen) == 1:
+                raise release_reuse.ApiNotFound("command failed (1): gh api: Not Found (HTTP 404)")
+            return {"id": 900, "name": "release-allocation-1"}
+
+        with patch.object(release_reuse, "_api", side_effect=transient), \
+             patch.object(release_reuse.time, "sleep") as slept, \
+             patch.object(release_reuse.time, "monotonic", side_effect=[0.0, 0.0, 1.0]):
+            self.assertEqual(release_reuse._api_artifact(REPOSITORY, "900")["id"], 900)
+        self.assertEqual(seen, ["actions/artifacts/900", "actions/artifacts/900"])
+        slept.assert_called_once_with(release_reuse.ARTIFACT_READ_POLL_S)
+
+        attempts: list[str] = []
+
+        def permanent(repository, endpoint, **kwargs):
+            attempts.append(endpoint)
+            raise release_reuse.ApiNotFound("command failed (1): gh api: Not Found (HTTP 404)")
+
+        with patch.object(release_reuse, "_api", side_effect=permanent), \
+             patch.object(release_reuse.time, "sleep") as slept, \
+             patch.object(release_reuse.time, "monotonic", side_effect=[0.0, 1.0, 2.0, 3.0, 10_000.0]):
+            with self.assertRaises(release_reuse.ApiNotFound):
+                release_reuse._api_artifact(REPOSITORY, "900")
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual(slept.call_count, 3)
+
+    def test_artifact_read_non_404_api_failure_is_never_retried_as_a_missing_artifact(self) -> None:
+        calls: list[str] = []
+
+        def refused(repository, endpoint, **kwargs):
+            calls.append(endpoint)
+            raise ValueError("command failed (1): gh api: Forbidden (HTTP 403)")
+
+        with patch.object(release_reuse, "_api", side_effect=refused):
+            with self.assertRaises(ValueError) as caught:
+                release_reuse._api_artifact(REPOSITORY, "900")
+        self.assertNotIsInstance(caught.exception, release_reuse.ApiNotFound)
+        self.assertEqual(len(calls), 1)
+
+    def test_artifact_read_stderr_404_is_classified_by_the_real_command_path(self) -> None:
+        # The P0 refused a just-uploaded artifact because gh reports 404 on STDERR while stdout carries
+        # the JSON error body. _api classifies only because _command carries stderr in its refusal;
+        # these drive subprocess.run itself, not a fabricated ValueError, so reverting that carry fails.
+        stdout = '{"message":"Not Found","status":"404"}'
+        stderr = "gh: Not Found (HTTP 404)\n"
+        not_found = release_reuse.subprocess.CompletedProcess(
+            ["gh", "api", "repos/o/r/actions/artifacts/17140376763"], 1, stdout, stderr)
+        with patch.object(release_reuse.subprocess, "run", return_value=not_found):
+            with self.assertRaises(release_reuse.ApiNotFound) as caught:
+                release_reuse._api(REPOSITORY, "actions/artifacts/17140376763")
+        self.assertIn("HTTP 404", str(caught.exception))
+        # The same response shape without the 404 on stderr is an ordinary refusal, never a retryable
+        # missing artifact: a 500-class failure must surface as a plain ValueError.
+        other = release_reuse.subprocess.CompletedProcess(
+            ["gh", "api", "repos/o/r/actions/artifacts/17140376763"], 1, stdout, "gh: Server Error (HTTP 502)\n")
+        with patch.object(release_reuse.subprocess, "run", return_value=other):
+            with self.assertRaises(ValueError) as raised:
+                release_reuse._api(REPOSITORY, "actions/artifacts/17140376763")
+        self.assertNotIsInstance(raised.exception, release_reuse.ApiNotFound)
+        # And the reader that retries uses that classification end to end: one stderr 404 then a 200.
+        ok = release_reuse.subprocess.CompletedProcess(
+            ["gh", "api", "repos/o/r/actions/artifacts/17140376763"], 0, '{"id": 17140376763, "name": "release-allocation-1"}', "")
+        with patch.object(release_reuse.subprocess, "run", side_effect=[not_found, ok]) as run, \
+             patch.object(release_reuse.time, "sleep") as slept:
+            self.assertEqual(release_reuse._api_artifact(REPOSITORY, "17140376763")["id"], 17140376763)
+        self.assertEqual(run.call_count, 2)
+        slept.assert_called_once_with(release_reuse.ARTIFACT_READ_POLL_S)
 
     def test_native_artifact_zip_reader_refuses_unexpected_or_oversized_members(self) -> None:
         for members, accepted in (({"allocation.json": b"{}", "release-notes.md": b"notes"}, True),
