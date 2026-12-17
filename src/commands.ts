@@ -693,13 +693,16 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--path", value: "DIR", description: "Target volume path; default the working directory" },
 	], example: "omp-kit disk-admit --bytes 3221225472 --path . --json", runnable: false },
 
-	{ name: "heavy", description: "Run one load- and disk-admitted command at nice 10; exit 75 when admission is deferred (queue wait max_wait_s), 124 when the admitted child outruns its runtime budget, 69 when no disk observer is available (load.json disk_observer sbh|statfs|auto, optional disk_floor_pct)", usage: "heavy [--label LABEL] [--lane NAME] [--no-wait] [--max-runtime SECONDS] [--disk-observer statfs|sbh|auto] -- COMMAND [ARG ...]", argument: "COMMAND", flags: [
+	{ name: "heavy", description: "Run one load- and disk-admitted command at nice 10; exit 75 when admission is deferred (queue wait max_wait_s), 124 when the admitted child outruns its runtime budget, 69 when no disk observer is available (load.json disk_observer sbh|statfs|auto, optional disk_floor_pct)", usage: "heavy [--priority release] [--label LABEL] [--lane NAME] [--no-wait] [--max-runtime SECONDS] [--disk-observer statfs|sbh|auto] -- COMMAND [ARG ...]", argument: "COMMAND", flags: [
+		{ name: "--priority", value: "release", description: "Prefer a due release over queued ordinary work; wait up to 3600 seconds and admit below load1 120. load.json release_load1_max can lower, not raise, that ceiling. Disk and slot checks still apply." },
 		{ name: "--label", value: "LABEL", description: "Name the job in load census records" },
 		{ name: "--lane", value: "NAME", description: "Acquire a named lane in the shared heavy queue; load.json lane_slots.<name> sets capacity (default 1), in addition to global slots. Queued runs name holders and held time; dead child incarnations release the lease. The foreground command must wait for descendants; detached work is not covered" },
 		{ name: "--no-wait", description: "Return exit 75 instead of waiting when admission is unavailable" },
 		{ name: "--max-runtime", value: "SECONDS", description: "Runtime budget separate from admission: flag > label table load.json runtime_budget_s.<label> > config/heavy-labels.json > none for undeclared labels. Expiry names the bound and source (flag | label table); SIGTERM, SIGKILL 10 s later, exit 124 RUNTIME_BUDGET_EXCEEDED" },
 		{ name: "--disk-observer", value: "statfs|sbh|auto", description: "Disk observer for this call, overriding load.json; statfs admits on physical bytes (10 GiB) and never consults sbh" },
-	], example: "omp-kit heavy --label cli-tests -- bun test tests/cli", runnable: true, exit_contract: {
+	], example: "omp-kit heavy --label cli-tests -- bun test tests/cli", runnable: true, subcommandOptional: true, subcommands: [
+		{ name: "check-lease", description: "Verify that this process descends from a live heavy slot with LABEL; take no slot and run no child. Exit 4 when unproved", usage: "heavy check-lease LABEL", argument: "LABEL", flags: [], example: "omp-kit heavy check-lease local-release --json", runnable: false },
+	], exit_contract: {
 		10: { meaning: "Disk stage refuses heavy work", retryable: false, remediation: "Restore disk capacity before retrying." },
 		69: { meaning: "Disk observer prerequisite unavailable", retryable: false, remediation: "Configure an available disk observer." },
 		75: { meaning: "Admission deferred or queue wait exhausted", retryable: true },
