@@ -18,6 +18,7 @@ import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
+import { siteCheckCommand, siteCommand, siteMetricsCommand, siteRenderCommand, siteSelftestCommand } from "./site.ts";
 import { integrationsWorkRoot, ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { run as runBounded, runSync as runBoundedSync, type RunResult } from "./kitlib/run.ts";
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
@@ -193,9 +194,9 @@ const kitLoadCommand: Command = {
 		loaded: { type: ["object", "null"] },
 	} },
 };
-const COMMANDS = BASE_COMMANDS.map(command => command.name === "fleet"
+const COMMANDS: readonly Command[] = [...BASE_COMMANDS.map(command => command.name === "fleet"
 	? { ...command, usage: "fleet liveset|tern-window|kit-load|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand, kitLoadCommand] }
-	: command);
+	: command), siteCommand];
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
 export type CliResult = PresentationResult;
@@ -229,6 +230,10 @@ registerCommandHandler("skills index", skillsIndexCommand);
 registerCommandHandler("skills manual", skillsManualCommand);
 registerCommandHandler("skills canary-report", skillsCanaryCommand);
 registerCommandHandler("frontend check", frontendCheckCommand);
+registerCommandHandler("site render", siteRenderCommand);
+registerCommandHandler("site check", siteCheckCommand);
+registerCommandHandler("site selftest", siteSelftestCommand);
+registerCommandHandler("site metrics", siteMetricsCommand);
 registerCommandHandler("backend init", request => runBackendCommand("init", request));
 registerCommandHandler("backend check", request => runBackendCommand("check", request));
 registerCommandHandler("browser ensure", agentChromeCommand);
