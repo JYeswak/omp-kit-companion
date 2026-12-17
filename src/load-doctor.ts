@@ -20,7 +20,7 @@ export interface LoadConsumer { session: string; pane: string; agent: string; re
 export interface LoadSystemGroup { group: string; cpu_pct: number; rss_bytes: number; pids: number[] }
 export interface LoadProcessFinding extends LoadProcess { owner: string; elapsed_s: number | null; cause_class: "active" | "over-budget" | "suspended-work" | "orphaned-work" | "aged-session-mcp" | "zombie" | "unreaped-children"; zombie_children: number; job_id?: string }
 export interface LoadCensus { schema_version: 1; sampled_at: string; verdict: LoadVerdict; reason: string; machine: LoadMachine; consumers: LoadConsumer[]; system_groups: LoadSystemGroup[]; processes: LoadProcessFinding[]; cause_classes: string[]; lsp_counts: { total: number; by_session: Record<string, number> }; heavy_jobs: LoadJob[]; stale_jobs_reaped: string[]; contention_streak: number; sample_cost_ms: number; text: string }
-export interface LoadDoctorInput { processes?: readonly LoadProcess[]; panes?: readonly LoadPane[]; jobs?: readonly LoadJob[]; stateRoot?: string; machine?: Partial<LoadMachine>; now?: Date; ternProbe?: TernLoadProbe }
+export interface LoadDoctorInput { processes?: readonly LoadProcess[]; panes?: readonly LoadPane[]; jobs?: readonly LoadJob[]; stateRoot?: string; machine?: Partial<LoadMachine>; now?: Date; ternProbe?: TernLoadProbe; ternEnv?: Readonly<Record<string, string | undefined>> }
 type TernLoadProbe = (argv: readonly string[], deadlineS: number) => string;
 
 function runText(args: readonly string[], deadlineS = 10): string {
@@ -74,7 +74,7 @@ export function parseTmuxSnapshot(output: string): LoadPane[] {
 	return panes;
 }
 
-function collectTernPanes(processes: readonly LoadProcess[], probe: TernLoadProbe): LoadPane[] {
+function collectTernPanes(processes: readonly LoadProcess[], probe: TernLoadProbe, env?: Readonly<Record<string, string | undefined>>): LoadPane[] {
 	const deadline = performance.now() + 2_000;
 	const query = (argv: readonly string[]): string => {
 		const remainingS = (deadline - performance.now()) / 1_000;
@@ -83,7 +83,7 @@ function collectTernPanes(processes: readonly LoadProcess[], probe: TernLoadProb
 	const inspected = inspectTernWindow(argv => {
 		const out = query(argv);
 		return { code: out ? 0 : 1, out };
-	});
+	}, env ?? process.env);
 	if (!inspected.ok || inspected.snapshot.code !== 0) return [];
 	const rows = listPaneSessionRows(inspected.snapshot.out);
 	const startedByPid = new Map(processes.map(item => [item.pid, item.start_time]));
@@ -281,7 +281,7 @@ export function censusLoad(input: LoadDoctorInput = {}): LoadCensus {
 	const processes = [...(input.processes ?? parsePsSnapshot(runText(["ps", "-axo", "pid=,ppid=,%cpu=,rss=,lstart=,stat=,command="]), true))];
 	const panes = input.panes ?? [
 		...parseTmuxSnapshot(runText(["tmux", "list-panes", "-a", "-F", "#{session_name}|#{window_index}.#{pane_index}|#{pane_pid}|#{pane_current_path}"])),
-		...collectTernPanes(processes, input.ternProbe ?? runText),
+		...collectTernPanes(processes, input.ternProbe ?? runText, input.ternEnv),
 	];
 	const ledger = input.jobs ? { jobs: [...input.jobs], stale: [] as string[] } : readJobs(input.stateRoot ?? defaultStateRoot(), processes);
 	const parent = new Map(processes.map(item => [item.pid, item.ppid]));
