@@ -390,6 +390,33 @@ test("PLANPORT1 plan config names the plan and review files count its rounds", a
 	expect(stamp.metrics.plan_last_diff).toMatchObject({ value: 0.01, status: "PASS", evidence: { source: "review_files" } });
 });
 
+// PLANSCORETRACKER1 (ompkit-60ts4): a fleet row whose tracker is the beads database path the
+// fleet-lessons overlay writes (`<repo>/.beads/beads.db`) or the `.beads` directory must score the
+// repository that holds it, not run `git log` on the database file and report UNKNOWN
+// "Repository or tracker history is unreadable".
+test("plan-score-tracker-database-path: a fleet row whose tracker is a beads database path scores real metrics", async () => {
+	for (const [label, trackerSuffix] of [["db", ".beads/beads.db"], ["dir", ".beads"]] as const) {
+		const { repo, home } = planConfigRepo("tracker-" + label, { reviewFiles: false, config: stampConfig });
+		writeFileSync(join(repo, ".beads", "beads.db"), "");
+		const overlayDir = join(home, ".config", "omp-kit");
+		mkdirSync(overlayDir, { recursive: true });
+		writeFileSync(join(overlayDir, "fleet.toml"),
+			"[fleet]\nrepos = [\n  { name = \"fixture\", path = " + JSON.stringify(repo) + ", tracker = " + JSON.stringify(join(repo, trackerSuffix)) + " },\n]\n");
+		const previous = process.env.XDG_CONFIG_HOME;
+		process.env.XDG_CONFIG_HOME = join(home, ".config");
+		let rows: Record<string, unknown>[] = [];
+		try { rows = await scoreRows(repo, home); }
+		finally {
+			if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = previous;
+		}
+		const stamp = rows.find((row) => row.mission === "stamp");
+		if (!stamp || !record(stamp.metrics)) throw new Error("tracker " + label + " left no scored mission: " + JSON.stringify(rows));
+		expect(JSON.stringify(stamp.metrics)).not.toContain("Repository or tracker history is unreadable");
+		expect(stamp.metrics.plan_present).toMatchObject({ value: true, status: "PASS" });
+	}
+});
+
 // PLANSCOREFIX1 (ompkit-k76ww): the scorer reads the `round_N_*` layout the skill teaches.
 test("PLANSCOREFIX1 round_N_*, round-N and roundN- review files each read as round N; rounds.md and round_x_review.md match nothing", async () => {
 	const { repo, home } = planConfigRepo("roundfiles", { reviewFiles: false, config: stampConfig });
