@@ -783,6 +783,55 @@ if [ -n "${base_ref:-}" ] && [ "$base_gate_changed" = 1 ]; then
 		printf 'focused: candidate judge %s equals the base pass judge; its GREEN files are reused\n' "$candidate_judge"
 	fi
 fi
+# GATEREUSE1 (2026-12-17): omp-kit land runs this same gate on the exact candidate before it pushes,
+# and the pre-push adapter then ran it a second time on the same commit - measured at 4-11 minutes per
+# land, halving the fleet's landing throughput. A land that judged GREEN writes a verdict record (candidate,
+# tree, base, judge, selection, runtime, host class) into <git-dir>/omp-kit/gate-verdicts. When a PASS
+# record names this exact pushed commit and is under 15 minutes old, the duplicate run is skipped. No
+# record, an unreadable store, a stale or foreign record, or any doubt at all falls through to the gate
+# exactly as before: this can only remove a duplicate of a judgment that already happened.
+reuse_store="$ledger_git/omp-kit/gate-verdicts"
+if [ -d "$reuse_store" ]; then
+	reuse_file=$(python3 - "$reuse_store" "$local_sha" <<'PYREUSE' 2>/dev/null || true
+import json, os, sys, time
+store, sha = sys.argv[1], sys.argv[2]
+now = int(time.time() * 1000)
+window = 15 * 60 * 1000
+best = None
+try:
+    names = sorted(os.listdir(store))
+except OSError:
+    names = []
+for name in names:
+    if not name.endswith(".json"):
+        continue
+    path = os.path.join(store, name)
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > 65536:
+            continue
+        with open(path, "rb") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        continue
+    if not isinstance(record, dict) or record.get("version") != 1 or record.get("verdict") != "PASS":
+        continue
+    key = record.get("key")
+    if not isinstance(key, dict) or key.get("candidate") != sha:
+        continue
+    created = record.get("createdMs")
+    # Only a fresh record: a pass older than the window is re-judged, and a future stamp is not a pass.
+    if not isinstance(created, int) or created > now + 60000 or now - created > window:
+        continue
+    best = path
+if best:
+    print(best)
+PYREUSE
+)
+	if [ -n "${reuse_file:-}" ]; then
+		printf 'FRESH-GATE: reuse land verdict %s for %s (the same gate judged this exact commit; duplicate run skipped)\n' "$reuse_file" "$local_sha"
+		exit 0
+	fi
+fi
 gate_scripts="$archive"
 FRESH_GATE_TEST_BUDGET_SECS="${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}" \
 FRESH_GATE_REPO="$ROOT" FRESH_GATE_LEDGER="$ledger_git/omp-kit/fresh-gate-runs.jsonl" FRESH_GATE_PASSED_OUT="$focused_passed" FRESH_GATE_PASSED_IN="$archive_root/contracts-passed.txt" \

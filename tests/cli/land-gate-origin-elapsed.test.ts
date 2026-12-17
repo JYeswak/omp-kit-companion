@@ -85,6 +85,26 @@ test("a green land gate records its elapsed run and names itself in the gate env
 	expect(record.elapsedMs).toBeGreaterThan(0);
 }, fixtureDeadlineS(120) * 1000);
 
+test("a green land records its verdict without the opt-in env, so the pre-push adapter can reuse it", async () => {
+	const fixture = gateFixture();
+	process.env.OMP_KIT_TEST_GATE_ORIGIN_DUMP = fixture.dump;
+	try {
+		// GATEREUSE1: the READ stays opt-in, but the WRITE must not: a land that judged GREEN leaves the
+		// record the adapter reads to skip its duplicate gate run.
+		delete process.env.OMP_KIT_LAND_GATE_VERDICT;
+		expect(await exactParentCandidateGate(fixture.work, fixture.candidate, fixture.base)).toBeNull();
+	} finally {
+		delete process.env.OMP_KIT_TEST_GATE_ORIGIN_DUMP;
+	}
+	const store = gateVerdictDir(join(fixture.work, ".git"));
+	expect(store).not.toBeNull();
+	const records = readdirSync(store!).filter((name) => name.endsWith(".json"));
+	expect(records).toHaveLength(1);
+	const record = JSON.parse(readFileSync(join(store!, records[0]!), "utf8")) as { verdict: string; key: { candidate: string } };
+	expect(record.verdict).toBe("PASS");
+	expect(record.key.candidate).toBe(fixture.candidate);
+}, fixtureDeadlineS(120) * 1000);
+
 test("the ledger records the producer origin additively", () => {
 	const work = ownedTmp("gate-ledger-origin").path;
 	const judge = join(work, "judge.sh");
