@@ -297,6 +297,11 @@ gofmt	build	cli	Go formatter	cross-platform-builds	none	brew install go
 golangci-lint	build,testing	cli	Go linter	code-review	--version	brew install golangci-lint
 llama-cli	learning,agents	cli	local LLM inference	llama-cpp	none	brew install llama.cpp
 llama-server	learning,agents	cli	local LLM inference server	llama-cpp	none	brew install llama.cpp
+llama-bench	learning,agents	cli	llama.cpp throughput benchmark	llama-cpp	none	brew install llama.cpp
+llama-quantize	learning,agents	cli	llama.cpp model quantization	llama-cpp	none	brew install llama.cpp
+llama-perplexity	learning,agents	cli	llama.cpp perplexity evaluation	llama-cpp	none	brew install llama.cpp
+llama-embedding	learning,agents	cli	llama.cpp embeddings	llama-cpp	none	brew install llama.cpp
+llama-gguf	learning,agents	cli	GGUF inspection	llama-cpp	none	brew install llama.cpp
 pipx	core,build	cli	isolated Python apps	python-best-practices	--version	brew install pipx
 pnpm	build,testing	cli	Node package manager	typescript-best-practices	--version	brew install pnpm
 rustfmt	build,testing	cli	Rust formatter	rust-best-practices	--version	rustup component add rustfmt
