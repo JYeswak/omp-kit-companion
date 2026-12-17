@@ -70,5 +70,12 @@ const verdict = unmeasured.length === 0 && Object.entries(targets).every(([k, t]
   const v = metrics[k];
   return k === 'first_pass_yield' ? v >= t : k === 'time_to_first_green_minutes' ? v <= t : v === t;
 });
-console.log(JSON.stringify({ ok: verdict, metrics, targets, unmeasured, rows }, null, 1));
+const summaryPath = process.argv.indexOf('--summary') >= 0 ? process.argv[process.argv.indexOf('--summary') + 1] : null;
+const report = { ok: verdict, metrics, targets, unmeasured };
+if (summaryPath) {
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(summaryPath, JSON.stringify({ ...report, ts: new Date().toISOString() }, null, 1));
+  report.summary = summaryPath;
+}
+console.log(JSON.stringify({ ...report, rows }, null, 1));
 process.exit(verdict ? 0 : 1);
