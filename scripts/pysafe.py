@@ -77,6 +77,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import select
 import selectors
 import signal
 import socket
@@ -305,6 +306,41 @@ _reaper_registered: set = set()
 # Standalone consumers bind their verified canonical bytes as source text when
 # __file__ is metadata only, so the reaper still executes this exact module.
 _reaper_source: Optional[str] = None
+# REAPERRESET1 (ompkit-ryzi3): a reaper whose caller's pipe never closes (a leaked
+# fork child) still stops and sweeps on its own bound. Overridable by the
+# REAPER_MAX_S environment variable (seconds) for tests and callers.
+REAPER_MAX_S = 21600
+
+
+def _reaper_bound() -> float:
+    """The reaper's own wall-clock bound in seconds: REAPER_MAX_S env, else REAPER_MAX_S."""
+    raw = os.environ.get("REAPER_MAX_S", "").strip()
+    if raw:
+        try:
+            seconds = float(raw)
+        except ValueError:
+            seconds = 0.0
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    return float(REAPER_MAX_S)
+
+
+def reaper_child_reset() -> None:
+    """A bare ``os.fork`` child drops the parent's reaper registry pipe and state.
+
+    Without this call a fork-without-exec child keeps the write end of the
+    caller's reaper pipe open after the caller dies, so the reaper never reads
+    EOF and never sweeps; it is stranded until REAPER_MAX_S. The child's own
+    later run_bounded calls start their own reaper. No lock is taken: a forked
+    child can inherit the lock held by another thread."""
+    fd = _reaper_state.get("fd")
+    _reaper_registered.clear()
+    _reaper_state.update(owner=None, fd=None, proc=None)
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def _reaper_start() -> None:
@@ -332,12 +368,7 @@ def _reaper_ensure() -> None:
     with _reaper_lock:
         if _reaper_state["owner"] not in (None, os.getpid()):
             # A forked child drops the parent's reaper and registry, exactly as _reaper_send does.
-            try:
-                os.close(_reaper_state["fd"])
-            except OSError:
-                pass
-            _reaper_registered.clear()
-            _reaper_state.update(owner=None, fd=None, proc=None)
+            reaper_child_reset()
         if _reaper_state["owner"] is not None:
             return
         if _reaper_state["fd"] is not None:
@@ -358,12 +389,7 @@ def _reaper_send(op: str, pid: int) -> None:
     Raises OSError when no reaper can be reached."""
     with _reaper_lock:
         if _reaper_state["owner"] not in (None, os.getpid()):
-            try:
-                os.close(_reaper_state["fd"])
-            except OSError:
-                pass
-            _reaper_registered.clear()
-            _reaper_state.update(owner=None, fd=None, proc=None)
+            reaper_child_reset()
         if op == "add":
             _reaper_registered.add(pid)
         else:
@@ -391,33 +417,50 @@ def _reaper_send(op: str, pid: int) -> None:
                 _reaper_state["owner"] = None  # the reaper died: restart it and replay the registry
 
 
-class _ReaperStop(BaseException):
-    pass
+def _reaper_line(registry: dict, raw: bytes) -> None:
+    """Apply one ``add PID`` / ``del PID`` registry line."""
+    fields = raw.split()
+    if len(fields) != 2 or not fields[1].isdigit():
+        return
+    pid = int(fields[1])
+    if fields[0] == b"add":
+        registry[pid] = _start_time(pid)
+    elif fields[0] == b"del":
+        registry.pop(pid, None)
 
 
 def _reaper_main() -> int:
-    """``pysafe.py reaper``: hold the registry until stdin reaches EOF or a stop signal, then sweep."""
+    """``pysafe.py reaper``: hold the registry until stdin reaches EOF, a stop signal, or REAPER_MAX_S, then sweep."""
     registry: dict = {}
+    stopped = False
 
     def stop(_signum, _frame):
-        raise _ReaperStop()
+        nonlocal stopped
+        stopped = True
 
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
         signal.signal(signum, stop)
+    deadline = time.monotonic() + _reaper_bound()
+    fd = sys.stdin.fileno()
+    pending = b""
     try:
-        for raw in sys.stdin.buffer:  # pysafe: stdin is the caller's registry pipe by construction; its EOF is the parent-death signal
-            fields = raw.split()
-            if len(fields) != 2 or not fields[1].isdigit():
+        while not stopped:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if not select.select([fd], [], [], min(0.25, remaining))[0]:
                 continue
-            pid = int(fields[1])
-            if fields[0] == b"add":
-                registry[pid] = _start_time(pid)
-            elif fields[0] == b"del":
-                registry.pop(pid, None)
-    except _ReaperStop:
-        pass
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                if pending:
+                    _reaper_line(registry, pending)
+                break
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            for line in lines:
+                _reaper_line(registry, line)
     finally:
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
             signal.signal(signum, signal.SIG_IGN)
         for sid, recorded in registry.items():
             _sweep_session(sid, leader_alive=None, recorded_start=recorded)
