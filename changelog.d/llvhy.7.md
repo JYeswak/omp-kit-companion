@@ -2,3 +2,4 @@
 - `omp-kit site visual render <id> --data <file> [--out <file>]` renders one catalogue item standalone; a diagram under the joint density floor (>=15 primitives and >=4 live labels) is refused rather than shipped thin.
 - `hero_flow` and `figure_flow` render as exhibit items: a static final-frame SVG at full label density is the rest state, and the opt-in script steps frames only while visible, only when reduced motion is off, and only inside `js_budget_bytes` (65,536 / 32,768); motion without a declared consequence is refused (R38), as is a script over budget (R46).
 - `plate_section` (informative: label list plus callouts as the equivalent) and `plate_close` (decorative: `aria-hidden`, no equivalent and no caption) render from label coordinates; an unknown item id is refused against the catalogue (R34).
+- `site visual render` is registered on the CLI, so the item renderer is a verb rather than a script path.
