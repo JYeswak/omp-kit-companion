@@ -4,7 +4,7 @@ Mission: `visuals`. Status: draft (plan space). Owner: one integrator.
 
 ## 1. Mission anchor
 
-Every visual on a ZestStream page — a diagram, a chart, a plate, a live canvas exhibit, an image card — is a **versioned library item** from one catalog. The generator renders it from data with a contract: a rest state that draws without JS, motion that is opt-in and respects reduced motion, an accessible table or list equivalent, a caption that carries the caveat, a planted negative, and a refusal code when a page tries to use art that is not in the library. The visitor should be able to see and do what the feature demonstrates on every site we ship, without a review wave deciding it after the fact.
+Every visual on a ZestStream page — a diagram, a chart, a plate, a live canvas exhibit, an image card — is a **versioned library item** from one catalog. Content pins it as `{id, version}` (e.g. `compare_bars@2`); the catalog resolves that exact version, and a version is immutable once referenced by shipped content (a change is a new version; retire is `deprecated` for pinned readers, `removed` only after no pinned page references it, with `replaced_by`). The generator renders it from data with a contract: a rest state that draws without JS, motion that is opt-in and respects reduced motion, an accessible table or list equivalent generated from the same data, a caption that carries the caveat, a declared `what_it_shows` (for charts: the comparison the shape carries), a planted negative, and a refusal code when a page tries to use art that is not in the library. The visitor should be able to see and do what the feature demonstrates on every site we ship, without a review wave deciding it after the fact.
 
 Consumers: any agent building a site through `omp-kit site`; the fleet's own pages (Beyond the Prompt and the companion pages for omp-kit, conveyor, skillgrowth, kitlib, cfs).
 
@@ -70,7 +70,8 @@ Four facts this changes the plan:
 | piece | today | gap |
 |---|---|---|
 | instruments | 8 contracts in spec v1 (`state_machine`, `timeline_rail`, `ledger`, `compare_bars`, `meter`, `xy_plot`, `console`, `diff`), inline SVG, rest state, a11y equivalent | all data instruments; no live canvas exhibit, no diagram set, no plate, no image card |
-| figures | `render.mjs:149` emits `f.svg` raw from `content.json`, caption only | **no contract, no id, no catalog, no data schema, no a11y equivalent, no refusal** — an ad-hoc SVG bypasses every check |
+| figures | `render.mjs:149` emits `f.svg` raw from `content.json`, caption only; `check.mjs` inspects only `<figure data-instrument>`; no canvas/visual provenance exists | **no contract, no id, no catalog, no data schema, no a11y equivalent, no refusal** — an ad-hoc SVG outside an instrument figure bypasses every check; the raw `svg` slot must be removed and the content schema closed |
+| motion / reduced motion | `render.mjs:241` emits a blanket `animation-duration:.001ms!important` rule; it cannot stop a canvas rAF loop and does not satisfy tier-B R17's `animation-name:none` probe (`tierb.mjs:62-67`) | a canvas item can ship with unguarded rAF and no rest-frame equality check; R17 must be re-based on render-state equality under `emulateMedia({reducedMotion:"reduce"})` and JS disabled |
 | archetypes | 8 in `grammar.json` (`hero`, `opener`, `claim`, `instrument_section`, `compare`, `ledger`, `gallery`, `close`) | no `site new <archetype>` scaffold verb; no mapping from archetype to required visual class |
 | ranking | `extract.mjs` records aggregate counts (svg count, total paths, viewboxes, images) | no per-visual record (dimensions, primitives, text labels, role/aria, figure/caption, motion), so "as high as Jeffrey" cannot be measured |
 | a shipped page | BTP `index.html`: 7 svg, 0 canvas, 3 img (1280×720 share cards with baked text — anti-pattern F6-01, critical), 8 figure | rasters of text; no live exhibit |
@@ -107,27 +108,27 @@ separate decision, never a silent deletion.
 
 - `omp-kit site catalog --json` lists the tiered set (≥14 advertised items over 5 classes) with id, class, tier, data schema, rest state, motion contract, a11y equivalent, caption contract, density floor, refusal codes and planted negative; `site visual show <id>` prints one; `validate.mjs` refuses an incomplete item and a tier without its density floor.
 - `omp-kit site new <archetype>` writes a passing `content.json` for every one of the 8 archetypes, **including its declared fallback** for an absent visual.
-- `omp-kit site check` refuses a page whose figure is not a catalog id (`R34_VISUAL_NOT_IN_CATALOG`), a section that declares no visual without a reason (`R35_SECTION_VISUAL_UNDECLARED`), and filler art added to satisfy a section (`R36_FILLER_VISUAL`); `site selftest` proves each with a planted negative.
-- `omp-kit site score` compares one built page with ≥ 6 reference extracts and prints one row per axis in two families:
+- `omp-kit site check --content <content.json> [--browser] <page.html>`: (a) re-renders content and refuses byte drift (`R36_OUTPUT_DRIFTED`); (b) walks every `<svg>/<canvas>/<img>` in output and refuses any not inside a renderer-emitted `data-visual="id@version"` root (`R34_VISUAL_NOT_IN_CATALOG`, `R34b_VISUAL_VERSION_UNKNOWN`); (c) re-renders each visual root from its data and refuses subtree mismatch (`R36b_VISUAL_SUBTREE_DRIFTED`); (d) refuses raw `svg`/`html` keys in content (`R35_RAW_MARKUP_IN_CONTENT`); (e) proves fallback equivalence by data — row/point/state count matches the visual's data — not tag presence (`R40_EQUIVALENT_MISMATCH`), and the fallback is not hidden from AT; (f) refuses informative items that are `aria-hidden` and decorative items that are exposed without a name (`R41_ROLE_ARIA_MISMATCH`); (g) refuses a section declaring no visual without a reason (`R35_SECTION_VISUAL_UNDECLARED`) and filler art in a declared-none section (`R36_FILLER_VISUAL`); (h) refuses duplicate data sources on one page (`R42_DUPLICATE_VISUAL_DATA`); (i) runs the tier-B no-JS rest-state and reduced-motion render-equality checks. Without `--content`, provenance is `UNVERIFIED` and the gate exits nonzero. `site selftest` proves every code with a planted negative.
+- `omp-kit site score --reference-set <registered-id> <page>` extracts the page with the same pinned extractor and the same viewport set used to capture the pinned references (each reference extract carries `url`, `fetched_at`, extractor version, viewport, `sha256`, coverage checks true; unregistered extracts require `--unpinned`, print `UNVERIFIED` and exit nonzero). It prints one JSON row per axis `{axis, family, direction, page_value, reference_median, threshold, verdict}` and exits nonzero on any below-threshold axis. Two axis families:
   - **floors (absolute, never median-relative):** rest state, data contract, a11y equivalent, caption/caveat present, coverage assertion;
   - **composition (measured against the reference set's median):** hero dominance (largest visual's share of visual ink), diagram primitive density, live-label density, per-page visual count **band** 2–10 (references: 2), byte weight, motion-with-consequence.
-- A reference page built through the pipeline clears every floor and scores **≥ the reference median on every composition axis**, confirmed by 3 non-author passes on the same bytes.
-- Shipped in a cut and exercised from the installed binary (`site catalog`, `visual show`, `site new`, `site check`, `site score`, `site selftest`).
+- A page built through the pipeline (starting with BTP; references are measurement inputs, not built pages) clears every contract floor and scores **≥ the pinned reference median (or ≤ for lower-is-better) on every reference-comparable axis**, with the score JSON, page digest, content digest and reference-set sha printed; three non-author review receipts, each bound to the same page digest via `site review record`, are present and verified (`R43_REVIEW_RECEIPT_MISSING_OR_STALE`).
+- Shipped in a cut and exercised from the installed binary (`site catalog`, `visual show`, `site new`, `site check`, `site score`, `site selftest`, `site review`).
 
 ### Level 2 — process (steady state, over the next ten sites built by ten different agents)
 
 | metric | target | why this number |
 |---|---|---|
 | `decisions_open` | 0 | the renderer never had to guess |
-| `hand_fixes_per_site` | 0 | nobody edited output; the generator was correct |
+| `hand_fixes_per_site` | 0 | nobody edited output; the generator was correct — measured as `R36` drift refusals plus edits to rendered HTML between render and check, events emitted by `site render`/`site check` |
 | `decision_findings_per_site` | 0 | review found content problems only |
-| `first_pass_yield` | ≥ 90 % | green on the first build |
-| `time_to_first_green` | < 10 min (harness clock) | cheap enough that agents actually use it |
+| `first_pass_yield` | ≥ 90 % | green on the first build — each `site check --content` run emits `{site, attempt, verdict, failed_codes, elapsed_s}` to the harness ledger |
+| `time_to_first_green` | < 10 min (harness clock) | measured from `site new` to first green `check` event in the same ledger |
 | `catalog_coverage` | 100 % of visuals on the page are catalog ids | no ad-hoc art |
 | `score_vs_reference` | ≥ 1.0 median on every **composition** axis; every **floor** absolute | parity or better on composition, absolute on accessibility — the reference median for a11y equivalents is 0.00 |
 | `visual_count_band` | 2–10 large visuals per page | the reference median is 5.5 and three of eight pages carry none; a floor invites filler |
 | `hero_dominance` | largest visual ≥ 25 % of visual ink | quality lives in one dense object |
-| `unreviewed_visuals` | 0 | every visual in a created page had a non-author verdict |
+| `unreviewed_visuals` | 0 | every visual in a created page had a non-author verdict; `site review show --digest` joins against `check` visual roots and counts unmatched ones |
 
 **Vanity metrics explicitly forbidden in gates:** commit count, catalog size as a success proxy, animation count, "looks good" self-report, an unreviewed cohort, a visual count used as a *floor*.
 
@@ -135,38 +136,79 @@ separate decision, never a silent deletion.
 
 | # | negative pattern | why it fails | refusal / gate |
 |---|---|---|---|
-| NP-1 | Image of text; labels baked into a raster (F6-01) | unreadable at display scale, cannot reflow or translate, fails WCAG 1.4.5 | refuse an `<img>`/raster whose pixels contain readable text; text must be live |
-| NP-2 | Ad-hoc pasted SVG in content | bypasses contract, a11y, planted negative; cannot be ranked | `R34_VISUAL_NOT_IN_CATALOG` |
-| NP-3 | Figure with no data contract or rest state | the object cannot render without JS; no defined failure | `R16`-class refusal |
-| NP-4 | Graphic with no accessible equivalent | screen-reader user gets a run-on sentence or nothing (F7-02) | require a table/list equivalent with the figure |
-| NP-5 | Decorative graphic exposed to assistive tech | unnamed graphic (F6-02) | `aria-hidden`/role check |
-| NP-6 | Chart that adds nothing over the numbers (linear 13× bar pair) | the shape says "one big bar, one invisible bar" (F7-04) | refuse trivial encoding; require log/ratio/delta encoding |
-| NP-7 | Motion that hides the rest state, or ignores reduced motion | no-JS and reduced-motion readers land on a broken frame | rest-state + `prefers-reduced-motion` check |
-| NP-8 | The same data drawn twice on one page | redundancy that costs bytes and attention (F9-01) | duplicate-representation refusal |
-| NP-9 | Motion as atmosphere — a loop with no consequence | "more motion = liveness" was the failure that produced the previous waves of review | each item's motion contract names the state change or question it reveals and its rest frame; a pure loop is refused |
-| NP-10 | Self-reported score / comparison without a reference extract | the 10-minute bar passed on an agent's own word | score reads a harness measurement and a stored extract only |
-| NP-11 | Hand-edited output | the generator was wrong and nobody fixed it | the rendered file is never edited by hand; a hand edit is a generator bug and files a bead |
-| NP-12 | Unreviewed candidate cohort | a page without a non-author pass cannot close | review receipt bound to the exact digest |
+| NP-1 | Image of text; labels baked into a raster (F6-01) | unreadable at display scale, cannot reflow or translate, fails WCAG 1.4.5 | rasters enter only through an admitted image-card item whose catalog entry records `contains_text:false` with the attestation tool and version; `check` refuses any `<img>` or SVG `<image>` not emitted by that item (`R39_RASTER_NOT_ADMITTED`) |
+| NP-2 | Ad-hoc pasted SVG/canvas/img in content or output | bypasses contract, a11y, planted negative; cannot be ranked | content schema closed (`R35_RAW_MARKUP_IN_CONTENT`); the output check walks every visual root (`R34_VISUAL_NOT_IN_CATALOG`), verifies id@version (`R34b_VISUAL_VERSION_UNKNOWN`), re-renders each item and compares the subtree (`R36b_VISUAL_SUBTREE_DRIFTED`) — a `data-visual` attribute on hand-written markup is not proof |
+| NP-3 | Figure with no data contract or rest state | the object cannot render without JS; no defined failure | schema + tier-B no-JS check: visual root box non-empty, primitives ≥ item minimum, rest frame equals the declared rest state (`R16_INSTRUMENT_NO_REST_STATE`) |
+| NP-4 | Graphic with no accessible equivalent | screen-reader user gets a run-on sentence or nothing (F7-02) | fallback generated by the item renderer from the same data; check proves row/point/state count matches the data (`R40_EQUIVALENT_MISMATCH`) and the fallback is not hidden from AT — an empty `<pre>` or an unrelated table no longer passes |
+| NP-5 | Decorative graphic exposed to AT, or informative graphic hidden from AT | unnamed graphic (F6-02) or the AT user loses data | item declares `role: decorative|informative`; decorative ⇒ `aria-hidden="true"`; informative ⇒ accessible name + equivalent required and `aria-hidden` refused (`R41_ROLE_ARIA_MISMATCH`) |
+| NP-6 | Chart that adds nothing over the numbers (linear 13× bar pair) | the shape says "one big bar, one invisible bar" (F7-04) | item declares `what_it_shows`; linear-scale contract refuses when `max/min < 2` or the spread is inside the declared noise band unless the encoding is declared `ratio|delta|log` (`R37_TRIVIAL_ENCODING`); planted negative: series 100 vs 104 |
+| NP-7 | Motion that hides the rest state, or ignores reduced motion | no-JS and reduced-motion readers land on a broken frame | per-item motion contract; tier-B renders with JS disabled and with `reducedMotion:"reduce"` and asserts the same state as the rest frame; a canvas item must branch on `matchMedia` and pause offscreen and on hidden tab — a blanket CSS rule is not proof (`R17_NO_REDUCED_MOTION`, re-based) |
+| NP-8 | The same data drawn twice on one page | redundancy that costs bytes and attention (F9-01) | each visual root carries `data-source` (content JSON pointer + digest); check refuses two roots with the same source digest unless one is declared `inset|legend` of the other (`R42_DUPLICATE_VISUAL_DATA`) |
+| NP-9 | Motion as atmosphere — a loop with no consequence | "more motion = liveness" was the failure that produced the previous waves of review | infinite CSS/JS loops refused unless the item contract declares the consequence event and tier-B observes the state delta at the declared interval (`R38_PURE_LOOP`); the motion axis measures the contract, not the animation count — frankentui ships infinite `ping`/`pulse` animations and must not score higher for them |
+| NP-10 | Self-reported score / comparison without a pinned reference extract | the 10-minute bar passed on an agent's own word | `score` accepts only registered reference sets (url, fetched_at, extractor version, viewport, sha256, coverage true), extracts the page itself, prints its inputs and digests, and carries a planted negative per axis; an unregistered input is `UNVERIFIED` and exits nonzero |
+| NP-11 | Hand-edited output | the generator was wrong and nobody fixed it | `render` embeds a content digest and renderer version; `check --content` re-renders and refuses byte drift (`R36_OUTPUT_DRIFTED`); without `--content` provenance is `UNVERIFIED`; a drift files a bead |
+| NP-12 | Unreviewed candidate cohort | a page without a non-author pass cannot close | `site review record` writes a receipt `{page_sha256, content_sha256, reviewer, author, verdict, cues, viewports, date}`; `reviewer != author`; `site review show --digest` verifies the count (≥1 per page, 3 for Level 1) on exact bytes (`R43_REVIEW_RECEIPT_MISSING_OR_STALE`) |
 | NP-13 | Filler art added so a section has "an artifact" | R22 + NP-8 jointly forced a visual into every section; the references do not do this (classic-patents ships none above the fold) | a section may declare `visual: none` **with a reason**, checked; art added to a declared-none section is refused (`R36_FILLER_VISUAL`) |
 | NP-14 | A count used as a quality proxy | 24 thin items pass a floor; the references carry 5.5 large visuals with one dense hero | per-page visual count is a **band** 2–10, catalogue size is never a gate |
 | NP-15 | Accessibility compared to the reference median | the reference median for an accessible equivalent is 0.00 | accessibility axes are absolute floors; only composition axes are median-relative |
+
+## 6.1 Class contracts — specified enough to build
+
+Round 2 (DeepSeek) objected that the four new classes were *named, not specified*: no data schema,
+rest state, motion contract, equivalent, caption, or planted negative, so "build the four classes"
+would reopen plan space. Each class now arrives with those fields; the per-item JSON lives in spec v2
+and `validate.mjs` refuses an item missing any of them.
+
+| class | item(s) to start | data schema (shape) | rest state | motion / JS | a11y equivalent | caption | planted negative |
+|---|---|---|---|---|---|---|---|
+| `live_canvas_exhibit` | 1 hero + 1 figure exhibit | `{frames:[{state,label,values…}], question, controls:[{id,label}]}` | static inline SVG final frame; `<canvas>` absent or hidden until motion opt-in | rAF only while visible and not reduced-motion; keyboard step/pause; pause on `visibilitychange`; JS budget ≤ item ceiling | ordered list of states with the values each shows, same data source as the canvas | required, states caveat / model limits | canvas replaces rest SVG; rAF ignores reduced motion; no keyboard path |
+| `diagram_set` | 1 section of linked diagrams | `{kind, nodes:[{id,label,state}], edges:[{from,to,label}], flow:[ids]}` | deterministic static SVG layout (no force layout at build time) | opt-in edge reveal once; reduced motion shows all | nested list of nodes and labelled edges | required | unlabelled edge; empty nodes; a one-node diagram; under the 15-primitive density floor |
+| `plate` | 1 labelled artwork plate | `{labels:[{id,text,x,y}], subject, callouts:[{ids,text}]}` | static inline SVG; tokens-only colours; no raster `<image>` | none, or one-time callout reveal | list of labels and callout meanings | required caveat | baked text in raster; overlapping labels; empty callouts |
+| `image_card` | 1 card (gallery/section) | `{asset_id, alt, caption, credit, aspect, contains_text:false}`; the asset is admitted in the catalogue with sha + licence | local committed asset; fixed aspect box; no remote src (`R09`) | none | alt text mandatory + caption | required with credit | raster with baked text; missing alt; remote src; asset not in catalogue |
+
+Two boundaries this table settles:
+
+- **`plate` vs `diagram_set`**: a diagram states a structure (nodes, edges, flow); a plate is labelled
+  artwork whose labels annotate one subject. A plate may be `aria-hidden` when it is decorative; a
+  diagram is informative and may not be.
+- **Image-card admission (NP-1) cannot be an HTML check.** The checker reads markup, not pixels, and
+  the plan adds no vision dependency. A raster enters the catalogue once, with an attested
+  `contains_text:false` and the attestation tool + version recorded in the item; `check` refuses any
+  `<img>` or SVG `<image>` not emitted by an admitted image-card item (`R39_RASTER_NOT_ADMITTED`).
+  Until an in-toolchain attestation exists, the image-card class ships with **no admitted raster**
+  and the class is blocked rather than hand-waved.
 
 ## 7. Verbs (step 2b sweep)
 
 | verb | noun | actor | sweep |
 |---|---|---|---|
-| `omp-kit site catalog [--json]` | visual item (list) | worker, director | nouns × lifecycle |
-| `omp-kit site visual show <id>` | visual item (get) | worker | nouns × lifecycle |
-| `omp-kit site visual retire <id>` | visual item (retire) | director | nouns × lifecycle |
-| `omp-kit site extract <url> --out <json>` | reference extract (create) | worker | actor walk |
-| `omp-kit site new <archetype> --out <dir>` | content (create) | worker | actor walk |
-| `omp-kit site render <content.json> <out.html>` | page (create) | worker | actor walk |
-| `omp-kit site check [--browser] <page>` | verdict (check) | worker, verifier | failure modes |
-| `omp-kit site score --reference <json…> <page>` | score (measure) | verifier | actor walk |
-| `omp-kit site selftest` | planted negatives (explain) | verifier, CI | failure modes |
-| `omp-kit site doctor` | spec + catalog integrity (health) | CI, worker | day-2 ladder |
+| `omp-kit site catalog [--json] [--class <c>]` | visual item (list/filter) | worker, director | nouns × lifecycle |
+| `omp-kit site visual show <id[@version]>` | visual item (get) | worker | nouns × lifecycle |
+| `omp-kit site visual add <item.json>` | visual item (create/version) | worker | nouns × lifecycle |
+| `omp-kit site visual update <id> --bump <major\|minor>` | visual item (new version) | worker | nouns × lifecycle |
+| `omp-kit site visual verify <id[@version]> [--data <json>]` | item contract + executable negative (prove) | worker, verifier, CI | actor walk |
+| `omp-kit site visual render <id[@version]> --data <json> [--out <html>]` | standalone item render (preview) | worker | actor walk |
+| `omp-kit site visual deprecate <id[@version]> [--replaced-by <id>]` | visual item (deprecate) | director | nouns × lifecycle |
+| `omp-kit site visual retire <id[@version]>` | visual item (remove; refuses while pinned) | director | nouns × lifecycle |
+| `omp-kit site spec show [--json]` / `site spec validate` | spec (read/validate) | worker, CI | day-2 ladder |
+| `omp-kit site extract <url\|file> --out <json>` | reference extract (create, with provenance + digest) | worker | actor walk |
+| `omp-kit site reference list` / `show <id>` / `refresh <id>` / `prune <id>` | reference extract store (list/get/update/remove) | worker, director | nouns × lifecycle |
+| `omp-kit site new <archetype> --out <dir>` | content (create, naming id@version) | worker | actor walk |
+| `omp-kit site migrate <site-dir> --to <spec/version>` | content (upgrade) | site maintainer, worker | day-2 ladder |
+| `omp-kit site render <content.json> <out.html>` | page (create; embeds digests) | worker | actor walk |
+| `omp-kit site check --content <content.json> [--browser] <page>` | verdict (check incl. re-render equality) | worker, verifier | failure modes |
+| `omp-kit site score --reference-set <id> <page>` | score (measure + inputs/digests) | verifier | actor walk |
+| `omp-kit site review record <page> --verdict … --reviewer …` / `review show --digest <sha>` | review receipt (create/get/verify) | reviewer (non-author), verifier | actor walk |
+| `omp-kit site report --cohort <id>` | cohort metrics (read from ledger) | director, chief tick | day-2 ladder |
+| `omp-kit site selftest [--item <id>]` | planted negatives (verify code and item coverage) | verifier, CI | failure modes |
+| `omp-kit site doctor [--fix]` | spec + catalogue + reference-store integrity (health) | CI, worker | day-2 ladder |
+| `omp-kit site diff <before.html> <after.html>` | page (compare regression) | verifier | day-2 ladder |
 
-Gaps to build: `catalog`, `visual show/retire`, `extract` as a verb (today it is a scripts/site driver), `new`, `score`, `doctor`.
+Actors: worker, director, verifier, reviewer (non-author, never the page author), site maintainer, CI.
+Gaps to build: `catalog`, `visual add/show/update/deprecate/retire/verify/render`, `spec show/validate`,
+`extract` as a verb (wrapping the same `scripts/site/extract.mjs` implementation, not a fork),
+reference-store verbs, `new`, `migrate`, render digest, `check --content`, `score` with pinned
+reference set, `review record/show`, `report`, `selftest --item`, `doctor`, `diff`.
 
 Caption and caveat contract (row 3 of the loop, `caption` field of every item): the caption states
 the measured claim and its source; the caveat lives in the caption or its immediately-following
@@ -176,18 +218,23 @@ over the ceiling or one naming a comparison with no reference extract.
 
 ## 8. Ordered work (beads outline)
 
-1. **Extractor per-visual record + coverage assertion** — extend `extract.mjs` to emit one record per content visual (class, box, primitives, text labels, role/aria, figure/caption, motion) and prove coverage against the DOM count. Ship as `site extract`.
-2. **Reference inventory** — run the extractor on ≥ 6 reference sites, store the extracts with provenance, classify visuals into classes, and **publish the median table** that every score axis is measured against (this is the artifact "as high as Jeffrey" is checked with; without it the claim is unfalsifiable).
-3. **Gap matrix** — our current pages (BTP and companions) vs the classes; each gap names the class and the page that needs it.
-4. **Spec v2 schema** — a visual item contract: id, class, tier, data schema, rest state, motion contract (naming the consequence it reveals), a11y equivalent, caption contract, density floor, refusals, planted negative. `validate.mjs` refuses an incomplete item and a tier whose items sit under the density floor.
-5. **Build the five missing classes** — live canvas exhibit, diagram set, plate, image card, and the promoted evidence set — to the tiered catalogue, each with a planted negative. Diagram items must first clear the density floor: a diagram under 15 primitives is refused as a thin item, not shipped as a category placeholder.
-6. **Template process** — `site new <archetype>` scaffolds content naming catalog ids; each archetype declares required visual classes **and its absent-visual fallback**; `site check` enforces both, and a section may declare `visual: none` with a reason (NP-13).
-7. **Ranking instrument** — `site score` with the two axis families above (absolute floors, composition against the published median table); a planted negative proves it reports an ad-hoc figure as `not_in_catalog`, a missing equivalent as `no_equivalent`, a filler visual as `filler_visual`, and a thin diagram as `under_density`.
-8. **Rebuild BTP through the library** — no ad-hoc SVG; replace the three raster share cards; `site score` ≥ median on every axis; 3 non-author passes on the exact bytes.
-9. **Ten cold-start sites by ten agents** — harness clock; the chief tick reports the eight metrics; a finding reopens the spec.
+1. **Extractor record schema v2 + visual-root contract** — define the versioned extract schema: one record per visual (visual root selector/definition, box, primitives, live-text labels, role/aria, figure/caption, motion, source digest) and the provenance fields (`url`, `fetched_at`, `extractor_version`, viewports, `sha256`); assert visual coverage (`visual_roots_recorded === visual_roots_total`), not only element coverage. The scoring viewport set must match tier-B's. **Schema frozen before any reference is stored.** Ship `site extract`.
+2. **Class taxonomy + reference inventory** — classify into classes using criteria in the spec; run the pinned extractor on the frozen reference set (homepages only, each with ≥1 content visual — the spec-evolution-lab page and zero-visual pages are excluded and the exclusions documented); store extracts with provenance and sha; **publish the median table** every score axis is measured against; derive the **archetype → required visual class** incidence from the extracts and record it in the spec (`measured_basis` style, as `grammar.json` already does).
+3. **Gap matrix** — our current pages (BTP and companions) and the archetype→class map vs the catalogue; each gap names the class, the page, and the item count the class needs. The tier table in §5 is the starting derivation; the gap matrix revises it, and the catalogue count comes from it rather than from an arbitrary number.
+4. **Spec v2 item contract + v1 instrument admission** — `{id, version, class, tier, role, data schema, rest state, motion (incl. consequence), a11y equivalent contract, caption contract, what_it_shows, refusals, executable planted negative, density floor, min size}`; `site spec validate` refuses an incomplete item; **re-admit the 8 v1 instruments as v2 items** with unchanged render contracts plus caption/refusal/negative fields; `site catalog`, `site visual show/verify/render`, `site selftest --item`.
+5. **Renderer and gate changes — the NP gates** — remove the raw `svg` slot and close the content schema; emit `data-visual="id@version"`, `data-source`, content digest, renderer version; implement R34–R43 and the DOM-level visual walk with re-render subtree equality; re-base R17 on no-JS / reduced-motion render-state equality and drop the blanket CSS as proof; per-item executable negatives; `check --content`.
+6. **Build the missing classes** (parallelizable among classes once step 5's contract exists) — live canvas exhibit (hero + figure), diagram set, plate, image card — each per §6.1 with executable planted negatives. Diagrams must clear the density floor: an item under 15 primitives is refused as thin, not shipped as a placeholder.
+7. **Template process** — `site new <archetype>` scaffolds content naming `id@version`; archetype declarations come from step 2; each archetype declares its absent-visual fallback; `site check` enforces both, and a section may declare `visual: none` with a reason (NP-13).
+8. **Ranking instrument** — `site score` with the pinned reference set, the scoring viewport set, the two axis families, per-axis planted negatives, JSON rows with value/median/threshold, and exit codes; register the reference-set digests.
+9. **Review protocol + receipts** — `site review record/show`; the receipt schema bound to page + content digest, non-author reviewer, cues, viewports; `R43` check and verification command.
+10. **Rebuild BTP through the library** — no ad-hoc SVG, no raw `svg` slot; `check --content` green, `score` pass on all axes, three verified non-author receipts on the exact bytes. (The three raster share cards are OG social images, a separate spec surface — replacing them is tracked there, not hidden in this step.)
+11. **One integrator cold-start site + metrics emission** — `site report` ledger from render/check/score/review events; harness clock; fix harness defects **before** the cohort, so a systemic defect is not multiplied tenfold.
+12. **Ten cold-start sites by ten agents** — cohort run; the chief tick reports the eight metrics from `site report`; a finding reopens the spec.
 
 ## 9. Out of scope
 
 - No stored golden PNGs: the browser tier measures five live viewports in a real browser; there is no committed screenshot artifact class today (J-2026-12-17-03 has nothing to register). If goldens are added later they get an owner, byte ceiling, retention and census coverage first.
-- No new dependency for image generation; the visuals are SVG/Canvas produced by the generator.
-- No change to the release path or the spec-v1 instruments' contracts (additions only; v2 is additive).
+- No new dependency for image generation; diagrams, exhibits and plates are SVG/Canvas produced by the generator. Image cards use committed local assets admitted through the catalogue with recorded provenance/licence and a `contains_text:false` attestation; the attestation tool must already be in the toolchain or the class ships with no admitted raster (§6.1).
+- No change to the release path or the spec-v1 instruments' rendering contracts; v2 is additive at the item layer (re-admission, versioning, caption/refusal/planted-negative metadata, and the gate checks around them), and v1 content migrates via `site migrate`, not by re-interpretation.
+- No byte-weight comparison against the reference set: reference transfer bytes include framework bundles our single generated HTML does not carry, so the axis is an absolute ceiling (≤ 500 KB uncompressed for the page document plus inlined assets), not a median.
+- The reference median over a frozen set of ~8 homepages is a descriptive parity target, not a statistical claim.
