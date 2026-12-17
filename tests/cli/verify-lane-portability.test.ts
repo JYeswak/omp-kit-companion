@@ -57,7 +57,7 @@ test("VERIFYLANEPORT1: a foreign parentless bead retains related readback debt a
 	expect(child.dependencies).toContainEqual(expect.objectContaining({ id, dependency_type: "related" }));
 	const readback = await run([
 		"bun", "run", "--silent", cliPath, "verify", verified.child!, "--live-readback",
-		"--project", code.dir, "--tracker", t.dir, "--actor", "Peer", "--lesson", "parentless live readback", "--json",
+		"--project", code.dir, "--tracker", t.dir, "--actor", "Peer", "--lesson", "parentless live readback", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json",
 	], { cwd: code.dir, deadline_s: fixtureDeadlineS(30), env });
 	const result = JSON.parse(new TextDecoder().decode(readback.stdout));
 	expect(readback.rc, new TextDecoder().decode(readback.stderr)).toBe(0);
@@ -303,7 +303,7 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	]);
 	const invoke = () => run([
 		"bun", "run", "--silent", cliPath, "verify", id, "--export", code.sha,
-		"--project", code.dir, "--actor", "Peer", "--lesson", "native handled rollback", "--json",
+		"--project", code.dir, "--actor", "Peer", "--lesson", "native handled rollback", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json",
 	], { cwd: code.dir, env, deadline_s: fixtureDeadlineS(45) });
 	const failed = await invoke();
 	const first = JSON.parse(new TextDecoder().decode(failed.stdout)).data;
