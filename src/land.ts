@@ -624,19 +624,25 @@ async function runPushCheck(repo: string, base: string, candidate: string, exact
 			if (left() < 1) return unavailable("admission_budget_exhausted");
 			if (listed.rc !== 0 || listed.timed_out || listed.killed || listed.truncated || listed.total_truncated)
 				return unavailable("candidate_source_incomplete");
-			// Budget the materialized blobs and reject unavailable submodule contents.
+			// Budget the materialized blobs. Gitlinks (type commit) carry no
+			// materialized bytes and git archive exports no submodule contents
+			// for them, so they are skipped here and in the comparison below
+			// instead of refusing the candidate.
 			const entries = new TextDecoder("utf-8", { fatal: true }).decode(listed.stdout).split("\0");
 			if (entries.pop() !== "") return unavailable("candidate_source_incomplete");
 			let bytes = 0;
 			let objectFormat: "sha1" | "sha256" = "sha1";
+			const blobNames: string[] = [];
 			for (const entry of entries) {
 				const tab = entry.indexOf("\t");
 				const fields = entry.slice(0, tab).trim().split(/\s+/);
 				if (fields[2]?.length === 64) objectFormat = "sha256";
+				if (tab >= 0 && fields[1] === "commit") continue;
 				const size = Number(fields[3]);
 				if (tab < 0 || fields[1] !== "blob" || !Number.isSafeInteger(size) || size < 0 ||
 					!Number.isSafeInteger(bytes + size)) return unavailable("candidate_source_incomplete");
 				bytes += size;
+				blobNames.push(entry.slice(tab + 1));
 			}
 			const objects = git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], undefined, left() * 1000, env);
 			const objectDir = objects.out.trimEnd();
@@ -670,8 +676,8 @@ async function runPushCheck(repo: string, base: string, candidate: string, exact
 			// destination two Git paths may otherwise appear to exist as one file.
 			const paths = new Set(readdirSync(cwd, { recursive: true, withFileTypes: true })
 				.filter((entry) => !entry.isDirectory()).map((entry) => relative(cwd, join(entry.parentPath, entry.name))));
-			if (paths.size !== entries.length ||
-				entries.some((entry) => !paths.has(entry.slice(entry.indexOf("\t") + 1))))
+			if (paths.size !== blobNames.length ||
+				blobNames.some((name) => !paths.has(name)))
 				return unavailable("candidate_source_incomplete");
 		}
 		// The executor uses a whole-second floor; do not start with less than one second left.
@@ -863,7 +869,10 @@ function treeBlob(repo: string, revision: string, path: string): WorktreeBlob | 
 	const tab = line.indexOf("\t");
 	if (tab < 0) return null;
 	const fields = line.slice(0, tab).split(" ");
-	if (fields.length !== 3 || fields[1] !== "blob" || !fields[2]) return null;
+	// Gitlinks (type commit) pin a submodule commit by sha: a readable entry
+	// whose oid compares like a blob's, so exact-parent candidates that track
+	// sanctioned gitlinks qualify instead of refusing LAND_CANDIDATE_UNREADABLE.
+	if (fields.length !== 3 || (fields[1] !== "blob" && fields[1] !== "commit") || !fields[2]) return null;
 	return { present: true, oid: fields[2] ?? null };
 }
 
