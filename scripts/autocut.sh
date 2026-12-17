@@ -14,6 +14,9 @@
 #         newer than the latest published release and points at an origin/main commit is resumed with
 #         release-local.sh --resume-from-draft --version X.Y.Z, then installed and advanced like a fresh cut. One
 #         resume per draft per hour, read from the decision log's last RESUMING row; --dry-run never resumes.
+#         A published release newer than the installed kit with no newer candidate is installed next
+#         (AUTOCUTPUBLISHED1, ompkit-2hvrj): a cut that published and then failed its post-publish verify
+#         (the v0.2.215 curl 56) still gets installed on the next tick instead of staying Latest-uninstalled.
 # The cut names an exact sha, so pushes landing during a cut never change what is released: nothing is frozen.
 # Decisions are JSON lines in <git-dir>/omp-kit/autocut.log; the advance outcome is also printed on stderr.
 #
@@ -86,6 +89,72 @@ advance_land_pr() { # URL VERSION SOURCE -- 0 landed, 3 wait (reason on stderr)
 	}
 	printf 'landed advance PR %s as %s for v%s (%s)\n' "$url" "$candidate" "$version" "$source" >&2
 	return 0
+}
+
+# AUTOCUTPUBLISHED1 (ompkit-2hvrj): one install implementation for a freshly cut release and for a
+# published-but-uninstalled release (a cut that published and then failed its post-publish verify).
+# Sets the globals version/source_sha/installed; a refusal decides FAILED and exits 4.
+install_release() { # VERSION SOURCE
+	version=$1
+	source_sha=$2
+	install_cmd=${AUTOCUT_INSTALL:-}
+	if [ -z "$install_cmd" ]; then
+		assets="$HOME/.local/opt/omp-kit/update-assets/$version"
+		mkdir -p "$assets" || die "cannot create $assets"
+		gh release download "v$version" --repo "$REPO_SLUG" --dir "$assets" --clobber \
+			--pattern release-index.json --pattern SHA256SUMS --pattern "omp-kit-v$version-darwin-arm64-none.tar.gz" >&2 || die "downloading v$version assets failed"
+		(cd "$assets" && shasum -a 256 -c SHA256SUMS --ignore-missing >&2) || die "v$version assets do not match SHA256SUMS"
+		# AUTOCUTINSTALL1 (ompkit-2uubn): the envelope is captured, not sent to stderr. omp-kit update exits 1 with ok:false when its
+		# manifest section has findings (a service that needs operator config, a RULE_COLLISION on an edited managed rule, hooks of
+		# one repo) even though the release is installed and every judge passed: the 0.2.146 install did exactly that. That is an
+		# installed release with findings, never a refused install, so the run does not die on the exit code alone.
+		update_json="$WORK/update.json"
+		update_rc=0
+		omp-kit update --apply --yes --version "$version" --index "$assets/release-index.json" \
+			--archive "$assets/omp-kit-v$version-darwin-arm64-none.tar.gz" --json >"$update_json" 2>"$WORK/update.err" || update_rc=$?
+		cat "$WORK/update.err" >&2
+		# AUTOCUTEVIDENCE1 (ompkit-2uubn): the 0.2.148 install ended exit 1 with an envelope neither accepted branch below recognized, the run died, and the
+		# envelope went with its scratch, so the cause of the refusal could not be read afterwards. Keep both beside the decision log.
+		cp "$update_json" "$git_dir/omp-kit/autocut-update-$version.json" || printf 'autocut: could not keep the update envelope\n' >&2
+		cp "$WORK/update.err" "$git_dir/omp-kit/autocut-update-$version.err" || printf 'autocut: could not keep the update stderr\n' >&2
+		installed=$(omp-kit --version | awk '{print $2}')
+		if [ "$update_rc" != 0 ]; then
+			if [ "$installed" = "$version" ] && jq -e --arg v "$version" \
+				'.data.action == "UPDATED" and .data.active_version == $v and .data.matcher == "PASS" and .data.live == "PASS" and .data.postcheck == "PASS"' "$update_json" >/dev/null 2>&1; then
+				findings=$(jq -r '[.errors[]? | (.code + " " + (.message | .[0:90]))] | .[0:6] | join("; ")' "$update_json" 2>/dev/null) || findings=
+				decide INSTALLED_WITH_FINDINGS "omp-kit update exited $update_rc with v$version active and matcher, live and postcheck PASS; manifest findings: ${findings:-unreadable}" "$source_sha" "$version"
+			elif [ "$installed" = "$version" ] && jq -e --arg v "$version" '
+				.data.action == "PARTIAL" and .data.active_version == $v and .data.matcher == "PASS" and .data.live == "PASS"
+				and ((.data.receipt_id // "") | test("^[0-9a-f-]{36}$"))
+				and ((.data.postcheck_detail.failed_stages // []) | length) == 0
+				and ((.data.postcheck_detail.failures // []) | length) > 0
+				and all(.data.postcheck_detail.failures[]; (type == "string") and startswith("Operator file changed during isolated test: ~/.local/state/omp-kit/"))' "$update_json" >/dev/null 2>&1; then
+				# AUTOCUTRECONCILE1 (ompkit-2uubn, ompkit-3isy): the 0.2.147 install ended PARTIAL with matcher and live PASS, no failed stage,
+				# and three failures that were all fleet processes writing their own state under the kit state root during the 217 s
+				# postcheck. The files installed are the release's; reconcile verifies the postimages, links the plugin and marks the
+				# receipt RECONCILED. Any other failure (a failed stage, a path outside the state root, a missing receipt) still dies.
+				receipt=$(jq -r '.data.receipt_id' "$update_json")
+				decide RECONCILING "omp-kit update left receipt $receipt PARTIAL: every postcheck failure is a fleet write under the kit state root; reconciling it" "$source_sha" "$version" >/dev/null
+				reconcile_rc=0
+				omp-kit update --reconcile "$receipt" --yes --json >"$WORK/reconcile.json" 2>"$WORK/reconcile.err" || reconcile_rc=$?
+				cat "$WORK/reconcile.err" >&2
+				[ "$reconcile_rc" = 0 ] || die "omp-kit update --reconcile $receipt refused (exit $reconcile_rc)"
+				installed=$(omp-kit --version | awk '{print $2}')
+				decide INSTALLED_RECONCILED "v$version installed; receipt $receipt reconciled after fleet-write postcheck findings" "$source_sha" "$version"
+			else
+				refused=$(jq -r '"action=\(.data.action // "?") overall=\(.data.overall // "?") postcheck=\(.data.postcheck // "?") failures=\((.data.postcheck_detail.failures // []) | .[0:3] | join(" | ")) errors=\([.errors[]?.code] | join(","))"' "$update_json" 2>/dev/null) || refused="envelope unreadable"
+				decide FAILED "omp-kit update --apply refused v$version (exit $update_rc; installed reads '$installed'; $refused); envelope kept in autocut-update-$version.json" "$source_sha" "$version" >/dev/null
+				die "omp-kit update --apply refused v$version (exit $update_rc; installed reads '$installed'; $refused)"
+			fi
+		fi
+	else
+		# shellcheck disable=SC2086
+		installed=$($install_cmd "$version") || die "install command failed for v$version"
+	fi
+	if [ "$installed" != "$version" ]; then
+		decide FAILED "installed version reads '$installed', not $version" "$source_sha" "$version"
+		exit 4
+	fi
 }
 
 decide() { # ACTION REASON [SOURCE VERSION]: one JSON line to stdout and the log
@@ -204,6 +273,23 @@ for sha in $candidates; do
 done
 
 if [ -z "$source_sha" ]; then
+	# AUTOCUTPUBLISHED1 (ompkit-2hvrj): a cut that publishes and then fails its post-publish verify
+	# (v0.2.215: public download curl 56 after publish) leaves the release Latest but NOT installed;
+	# the next tick sees that tag as its base and looks only for newer candidates. When the newest
+	# published tag is newer than the installed kit and nothing newer is ready to cut, install the
+	# published release here so the install lag is one tick instead of forever.
+	if [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+		# The installed version is read from the launcher symlink, not by running omp-kit: the no-candidate
+		# path stays free of extra omp-kit invocations (autocut-advance-autoland counts them), and the
+		# symlink is exactly what the updater moves when it installs a release.
+		published_installed=$(readlink "$HOME/.local/opt/omp-kit/bin/omp-kit" 2>/dev/null | sed -n 's#.*/releases/\([0-9][0-9.]*\)/.*#\1#p')
+		case "$published_installed" in ''|*[!0-9.]*|.*|*.) published_installed='' ;; esac
+		if [ -n "$published_installed" ] && newer "${base_tag#v}" "$published_installed"; then
+			install_release "${base_tag#v}" "${base_sha:-$main}"
+			decide INSTALLED_PUBLISHED "published $base_tag is newer than the installed $published_installed and no newer candidate exists; installed the published release" "${base_sha:-$main}" "${base_tag#v}"
+			exit 0
+		fi
+	fi
 	# ADVANCEHEAL1 (ompkit-67w0m): a release published outside autocut never ran its
 	# post-publish advance, so main still states the published version and every tick
 	# logs WAIT like a quiet hour. Heal it here: when main's package version equals
@@ -368,62 +454,7 @@ finish_advance() {
 }
 kitlib_tmp_atexit finish_advance
 
-install_cmd=${AUTOCUT_INSTALL:-}
-if [ -z "$install_cmd" ]; then
-	assets="$HOME/.local/opt/omp-kit/update-assets/$version"
-	mkdir -p "$assets" || die "cannot create $assets"
-	gh release download "v$version" --repo "$REPO_SLUG" --dir "$assets" --clobber \
-		--pattern release-index.json --pattern SHA256SUMS --pattern "omp-kit-v$version-darwin-arm64-none.tar.gz" >&2 || die "downloading v$version assets failed"
-	(cd "$assets" && shasum -a 256 -c SHA256SUMS --ignore-missing >&2) || die "v$version assets do not match SHA256SUMS"
-	# AUTOCUTINSTALL1 (ompkit-2uubn): the envelope is captured, not sent to stderr. omp-kit update exits 1 with ok:false when its
-	# manifest section has findings (a service that needs operator config, a RULE_COLLISION on an edited managed rule, hooks of
-	# one repo) even though the release is installed and every judge passed: the 0.2.146 install did exactly that. That is an
-	# installed release with findings, never a refused install, so the run does not die on the exit code alone.
-	update_json="$WORK/update.json"
-	update_rc=0
-	omp-kit update --apply --yes --version "$version" --index "$assets/release-index.json" \
-		--archive "$assets/omp-kit-v$version-darwin-arm64-none.tar.gz" --json >"$update_json" 2>"$WORK/update.err" || update_rc=$?
-	cat "$WORK/update.err" >&2
-	# AUTOCUTEVIDENCE1 (ompkit-2uubn): the 0.2.148 install ended exit 1 with an envelope neither accepted branch below recognized, the run died, and the
-	# envelope went with its scratch, so the cause of the refusal could not be read afterwards. Keep both beside the decision log.
-	cp "$update_json" "$git_dir/omp-kit/autocut-update-$version.json" || printf 'autocut: could not keep the update envelope\n' >&2
-	cp "$WORK/update.err" "$git_dir/omp-kit/autocut-update-$version.err" || printf 'autocut: could not keep the update stderr\n' >&2
-	installed=$(omp-kit --version | awk '{print $2}')
-	if [ "$update_rc" != 0 ]; then
-		if [ "$installed" = "$version" ] && jq -e --arg v "$version" \
-			'.data.action == "UPDATED" and .data.active_version == $v and .data.matcher == "PASS" and .data.live == "PASS" and .data.postcheck == "PASS"' "$update_json" >/dev/null 2>&1; then
-			findings=$(jq -r '[.errors[]? | (.code + " " + (.message | .[0:90]))] | .[0:6] | join("; ")' "$update_json" 2>/dev/null) || findings=
-			decide INSTALLED_WITH_FINDINGS "omp-kit update exited $update_rc with v$version active and matcher, live and postcheck PASS; manifest findings: ${findings:-unreadable}" "$source_sha" "$version"
-		elif [ "$installed" = "$version" ] && jq -e --arg v "$version" '
-			.data.action == "PARTIAL" and .data.active_version == $v and .data.matcher == "PASS" and .data.live == "PASS"
-			and ((.data.receipt_id // "") | test("^[0-9a-f-]{36}$"))
-			and ((.data.postcheck_detail.failed_stages // []) | length) == 0
-			and ((.data.postcheck_detail.failures // []) | length) > 0
-			and all(.data.postcheck_detail.failures[]; (type == "string") and startswith("Operator file changed during isolated test: ~/.local/state/omp-kit/"))' "$update_json" >/dev/null 2>&1; then
-			# AUTOCUTRECONCILE1 (ompkit-2uubn, ompkit-3isy): the 0.2.147 install ended PARTIAL with matcher and live PASS, no failed stage,
-			# and three failures that were all fleet processes writing their own state under the kit state root during the 217 s
-			# postcheck. The files installed are the release's; reconcile verifies the postimages, links the plugin and marks the
-			# receipt RECONCILED. Any other failure (a failed stage, a path outside the state root, a missing receipt) still dies.
-			receipt=$(jq -r '.data.receipt_id' "$update_json")
-			decide RECONCILING "omp-kit update left receipt $receipt PARTIAL: every postcheck failure is a fleet write under the kit state root; reconciling it" "$source_sha" "$version" >/dev/null
-			reconcile_rc=0
-			omp-kit update --reconcile "$receipt" --yes --json >"$WORK/reconcile.json" 2>"$WORK/reconcile.err" || reconcile_rc=$?
-			cat "$WORK/reconcile.err" >&2
-			[ "$reconcile_rc" = 0 ] || die "omp-kit update --reconcile $receipt refused (exit $reconcile_rc)"
-			installed=$(omp-kit --version | awk '{print $2}')
-			decide INSTALLED_RECONCILED "v$version installed; receipt $receipt reconciled after fleet-write postcheck findings" "$source_sha" "$version"
-		else
-			refused=$(jq -r '"action=\(.data.action // "?") overall=\(.data.overall // "?") postcheck=\(.data.postcheck // "?") failures=\((.data.postcheck_detail.failures // []) | .[0:3] | join(" | ")) errors=\([.errors[]?.code] | join(","))"' "$update_json" 2>/dev/null) || refused="envelope unreadable"
-			decide FAILED "omp-kit update --apply refused v$version (exit $update_rc; installed reads '$installed'; $refused); envelope kept in autocut-update-$version.json" "$source_sha" "$version" >/dev/null
-			die "omp-kit update --apply refused v$version (exit $update_rc; installed reads '$installed'; $refused)"
-		fi
-	fi
-else
-	# shellcheck disable=SC2086
-	installed=$($install_cmd "$version") || die "install command failed for v$version"
-fi
-if [ "$installed" != "$version" ]; then
-	decide FAILED "installed version reads '$installed', not $version" "$source_sha" "$version"
+if ! install_release "$version" "$source_sha"; then
 	exit 4
 fi
 decide CUT "released and installed v$version from $source_sha" "$source_sha" "$version"
