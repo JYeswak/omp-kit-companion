@@ -73,7 +73,7 @@ sqlite3	data,reports	cli	query SQLite stores	data-quality-validation	--version	b
 duckdb	data,reports	cli	analytics over files	data-quality-validation	--version	brew install duckdb
 mlr	data,reports	cli	CSV and TSV processing	csv-export-import	--version	brew install miller
 xsv	data	cli	fast CSV indexing	csv-export-import	--version	cargo install xsv
-csvkit	data	cli	CSV inspection and conversion	csv-export-import	--version	uv tool install csvkit
+csvcut	data	cli	CSV inspection and conversion	csv-export-import	--version	pipx install csvkit
 visidata	data	cli	interactive data browser	data-quality-validation	--version	uv tool install visidata
 br	conveyor	cli	tracker of record	beads-br	--version	see skill beads-br
 vb	conveyor	cli	Board tasks and messages	fleet-board	--version	see skill fleet-board
