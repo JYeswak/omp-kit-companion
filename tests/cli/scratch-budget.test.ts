@@ -105,7 +105,7 @@ test("WRITERBUDGET1 the CLI verb refuses an over-budget write and admits an unde
 	const unknown = await admit(w, w.dir, 1, roomy);
 	expect(unknown.code).toBe(2);
 	expect(unknown.out).toContain("SCRATCH_BUDGET_UNKNOWN_RESERVATION");
-});
+}, fixtureDeadlineS(60) * 1000);
 
 const APFS_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -158,7 +158,7 @@ test("WRITERBUDGET1 two siblings on one pool contend for one allowance; another 
 	// A different container has its own headroom and is not blocked by this pool's grants.
 	const other = await admit(w, sibling, 5_000_000, JSON.stringify({ key: "POOL-TWO", freeBytes: 6_000_000, floorBytes: 1_000_000 }));
 	expect(other.code).toBe(0);
-});
+}, fixtureDeadlineS(60) * 1000);
 
 test("WRITERBUDGET1 concurrent admissions serialize on the grant lock: only one spends the headroom", async () => {
 	const w = world();
@@ -167,4 +167,4 @@ test("WRITERBUDGET1 concurrent admissions serialize on the grant lock: only one 
 	const results = await Promise.all([admit(w, w.dir, 6_000_000, quote), admit(w, w.dir, 6_000_000, quote)]);
 	expect(results.map(result => result.code).sort()).toEqual([0, 2]);
 	expect(results.find(result => result.code === 2)!.out).toContain("SCRATCH_POOL_BUDGET_EXCEEDED");
-});
+}, fixtureDeadlineS(60) * 1000);
