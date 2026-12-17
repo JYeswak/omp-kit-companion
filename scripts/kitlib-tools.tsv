@@ -244,3 +244,40 @@ ansible	cloud,deploy	cli	configuration management	ssh	--version	brew install ans
 kubectl	cloud,deploy	cli	Kubernetes control plane	service-mesh	version --client	brew install kubectl
 docker	core,deploy	cli	containers	containerization	--version	brew install docker
 orb	apple,deploy	cli	OrbStack containers	orbstack-ops	version	brew install orbstack
+pre-commit	core,testing	cli	git hook runner	setup-pre-commit	--version	brew install pre-commit
+ctags	core,search	cli	symbol index	search-tool-routing-doctrine	--version	brew install universal-ctags
+autossh	core,process	cli	resilient SSH tunnels	ssh	-V	brew install autossh
+tcpdump	core,security	cli	packet capture	security-pen-testing	--version	macOS built-in
+mitmproxy	security,testing	cli	interactive HTTP proxy	security-pen-testing	--version	brew install mitmproxy
+bandit	security,testing	cli	Python security linter	security-audit	--version	pipx install bandit
+pip-audit	security,testing	cli	Python dependency audit	dependency-management	--version	pipx install pip-audit
+katana	security	cli	web crawler	infra-recon	-version	brew install katana
+mas	apple	cli	App Store CLI	installing-xcode-on-new-mac	--version	brew install mas
+defaults	apple	cli	macOS preferences	apple-platform-permission-flows	help	macOS built-in
+spctl	apple,security	cli	Gatekeeper assessment	apple-signing-notarization	-h	macOS built-in
+xattr	apple	cli	extended attributes	apple-signing-notarization	-h	macOS built-in
+launchctl	apple,process	cli	launchd services	canonical-owner-runtime-state	help	macOS built-in
+log	apple,process	cli	unified log	diagnosing-bugs	help	macOS built-in
+pmset	apple,system	cli	power management	system-performance-remediation	-h	macOS built-in
+caffeinate	apple,process	cli	prevent sleep	system-performance-remediation	-h	macOS built-in
+osascript	apple	cli	AppleScript	apple-shortcuts-engineering	-h	macOS built-in
+shortcuts	apple	cli	Shortcuts automation	apple-shortcuts-engineering	--help	macOS built-in
+mdfind	apple,search	cli	Spotlight query	search-tool-routing-doctrine	-h	macOS built-in
+qlmanage	apple,media	cli	Quick Look thumbnails	web-visual-qa	-h	macOS built-in
+sips	apple,media	cli	image processing	image-editor	-h	macOS built-in
+textutil	apple,docs	cli	text conversion	document-processing	-h	macOS built-in
+hdiutil	apple,storage	cli	disk images	storage-health	help	macOS built-in
+system_profiler	apple,system	cli	hardware and software inventory	system-health	-help	macOS built-in
+ioreg	apple,system	cli	I/O registry	system-health	-h	macOS built-in
+pkgutil	apple,deploy	cli	package receipts	installer-workmanship	--help	macOS built-in
+softwareupdate	apple,system	cli	OS updates	system-health	--help	macOS built-in
+ffprobe	media	cli	media metadata	ffmpeg-analyse-video	-version	brew install ffmpeg
+sox	media	cli	audio processing	ffmpeg-audio-processing	--version	brew install sox
+cwebp	media	cli	WebP encoder	image-editor	-version	brew install webp
+avifenc	media	cli	AVIF encoder	image-editor	--version	brew install libavif
+gs	docs,media	cli	Ghostscript PDF and PostScript	ocr-and-documents	--version	brew install ghostscript
+ollama	agents,learning	cli	local LLM runtime	ollama-ops	--version	brew install ollama
+whisper	media,learning	cli	speech transcription	transcribing-audio-from-calls-and-meetings	--help	pipx install openai-whisper
+say	apple,media	cli	speech synthesis	natural-sounding-narration-with-frankentts	-h	macOS built-in
+cmake	build	cli	build generator	cross-platform-builds	--version	brew install cmake
+ninja	build	cli	fast build runner	cross-platform-builds	--version	brew install ninja
