@@ -11,6 +11,10 @@ const ROOT = resolve(import.meta.dir, "../..");
 const STAMP = "2026-12-17T00:00:00Z";
 const CLEAN_ACCEPTANCE = "- [x] [a] [build] replay `true` -> rc 0; planted: the parent leaves the x missing. `true` -> rc 0";
 const CLEAN_EVIDENCE = "planted parent replay:\n(fail) it runs\n 1 pass\n 1 fail\nRan 2 tests across 1 file.";
+// Verbatim shapes of real omp-kit verify closes (ompkit-6hw4f, ompkit-2f67o, ompkit-2hvrj, 2026-12-17): the
+// recorded close_reason carries per-box outcomes, not the runner's raw transcript.
+const VERIFY_ACCEPTANCE_6HW = "- [x] [a] [build] control: a behind WIP candidate is judged on merge-base..candidate: `bun test tests/cli/portable-paths.test.ts -t PUSHBEHIND1` -> 1 pass 0 fail\n- [x] [c] [build] planted: with the parent pre-push-gate.sh substituted, the PUSHBEHIND1 test fails and the helper returns its nonzero status: `sh scripts/plant-parent.sh scripts/pre-push-gate.sh PORTABLE_PATHS_PREPUSH_SCRIPT -- bun test tests/cli/portable-paths.test.ts -t PUSHBEHIND1` -> rc 1";
+const VERIFY_REASON_6HW = "verified by GapGrill-verifier-ompkit-6hw4f (family: unknown (set --family)) on export db7c369b034406745513e5d894f69dba068a30b8 (attempt 2b507c59-b514-4e6b-be80-9a74522a6661, acceptance 33248f24cf3166cac1c430869493ffdc6bf24c7f2b0824dff9a448f0c6b11c85): [a] bun test tests/cli/portable-paths.test.ts -t PUSHBEHIND1 -> summary 1 pass 0 fail: found; [b] bun test tests/cli/portable-paths.test.ts -t PRBRANCHBASE1 -> summary 1 pass 0 fail: found; [c] sh scripts/plant-parent.sh scripts/pre-push-gate.sh PORTABLE_PATHS_PREPUSH_SCRIPT -- bun test tests/cli/portable-paths.test.ts -t PUSHBEHIND1 -> rc 1, expected 1";
 
 // The module is runtime-selected (CLEAN_CLOSES_MODULE, see scripts/plant-parent.sh): a planted box points at the
 // parent's copy, so the whole suite is bound to that module and the classic "this change does not exist yet" case
@@ -25,7 +29,7 @@ interface CleanClosesModule {
 	parseSince: (value: string) => { ms: number; iso: string } | null;
 }
 
-async function fixture() {
+async function fixture(options: { verified?: boolean; commentPlanted?: boolean } = {}) {
 	const root = ownedTmp("clean-closes-test").path;
 	const project = join(root, "project"), bin = join(root, "bin");
 	mkdirSync(project); mkdirSync(bin);
@@ -69,16 +73,21 @@ async function fixture() {
 		created_at: STAMP, updated_at: STAMP, created_by: "FixtureAuthor", labels: ["fixture"],
 		dependencies: [], comments: [],
 	});
+	const ids = ["clean", "noverify", "unpinned", "vacuous", "reopened", ...(options.verified ? ["verified"] : []), ...(options.commentPlanted ? ["commentplanted"] : [])];
 	const original = [
 		record("clean", CLEAN_ACCEPTANCE),
 		record("noverify", CLEAN_ACCEPTANCE),
 		record("unpinned", "- [x] [a] [build] replay `true` -> rc 0"),
 		record("vacuous", CLEAN_ACCEPTANCE),
 		record("reopened", CLEAN_ACCEPTANCE),
+		...(options.verified ? [record("verified", VERIFY_ACCEPTANCE_6HW)] : []),
+		// No planted marker in the acceptance: the planted declaration lives in a comment and the failure
+		// transcript in the close reason, so skipping the comments read here would flip this close to unpinned.
+		...(options.commentPlanted ? [record("commentplanted", "- [x] [a] [build] replay `true` -> rc 0")] : []),
 	];
 	writeFileSync(join(project, ".beads/issues.jsonl"), original.map((value) => JSON.stringify(value)).join("\n") + "\n");
 	await br(["sync", "--import-only", "--actor", "FixtureAuthor"]);
-	for (const id of ["clean", "noverify", "unpinned", "vacuous", "reopened"]) {
+	for (const id of ids) {
 		await br(["update", `cc-${id}`, "--assignee", "FixtureAuthor", "--actor", "FixtureAuthor", "--json"]);
 	}
 	const close = (id: string, reason: string) => br(["close", `cc-${id}`, "--reason", reason, "--actor", "FixtureAuthor", "--json"]);
@@ -99,6 +108,16 @@ async function fixture() {
 	await comment("reopened", CLEAN_EVIDENCE);
 	await close("reopened", reason);
 	await br(["update", "cc-reopened", "--status", "open", "--actor", "FixtureAuthor", "--json"]);
+	if (options.verified) {
+		// A real omp-kit verify close: gate pass by a foreign verifier and the recorded per-box close_reason.
+		await gate("verified");
+		await close("verified", VERIFY_REASON_6HW);
+	}
+	if (options.commentPlanted) {
+		await gate("commentplanted");
+		await comment("commentplanted", "planted: the parent leaves the x missing");
+		await close("commentplanted", "export 0123456789abcdef0123456789abcdef01234567; replay\n(fail) it runs\n 1 pass\n 1 fail");
+	}
 	const cli = (since: string) => run([process.execPath, join(ROOT, "src/cli.ts"), "beads", "clean-closes", "--project", project, "--since", since, "--json"], {
 		cwd: ROOT, env, deadline_s: fixtureDeadlineS(90), max_output_bytes: 8 << 20,
 	});
@@ -135,6 +154,37 @@ test("CLEANCLOSE1 vacuous: a planted filter that matched no test is VACUOUS, nev
 	expect(mod.parseSince("2026-12-17")).toEqual({ ms: Date.parse("2026-12-17T00:00:00Z"), iso: "2026-12-17T00:00:00.000Z" });
 	expect(mod.parseSince("not a date")).toBeNull();
 }, fixtureDeadlineS(60) * 1000);
+
+test("CLEANCLOSE1 verify close: recorded omp-kit verify outcomes and non-bun failure transcripts count as pinned; zero-match stays vacuous", async () => {
+	const f = await fixture({ verified: true, commentPlanted: true });
+	const out = await f.cli("2026-12-17");
+	expect(out.rc, new TextDecoder().decode(out.stdout) + new TextDecoder().decode(out.stderr)).toBe(0);
+	const data = JSON.parse(new TextDecoder().decode(out.stdout)).data;
+	expect([...data.clean_beads].sort()).toEqual(["cc-clean", "cc-commentplanted", "cc-verified"]);
+	expect(data.buckets["vacuous"]).toEqual(["cc-vacuous"]);
+	const gates = [{ gate: "min_reviewers", provider: "reviewer:VerifyX", passed: true, recorded_by: "VerifyX" }];
+	// Real verify close shapes: 6hw4f (rc 1, expected 1), 2f67o (rc 0, expected 0), 2hvrj (summary 0 fail: found).
+	const bead6 = { id: "6hw4f", status: "closed", assignee: "Author", acceptance_criteria: VERIFY_ACCEPTANCE_6HW, close_reason: VERIFY_REASON_6HW };
+	expect(mod.classifyClose(bead6, gates, [])).toEqual({ clean: true, clause: null });
+	const acc2f = "- [x] [b] [build] planted: a receipt naming a dead pid is refused: `python3 tests/scripts/writewatch_test.py -k identity` -> rc 0";
+	const reason2f = "verified by GapGrill (family: unknown (set --family)) on export 0e7ce44e32a5379bb755926d61926be585054745 (attempt 41155b5e-f32f-4450-bb1f-d8a1d2629e4a, acceptance 21d9287127e46fe491ce68a94f1f97463fa78c28ac14967e6232fb74acd06854): [a] python3 tests/scripts/writewatch_test.py -> rc 0, expected 0; [b] python3 tests/scripts/writewatch_test.py -k identity -> rc 0, expected 0";
+	expect(mod.classifyClose({ ...bead6, id: "2f67o", acceptance_criteria: acc2f, close_reason: reason2f }, gates, [])).toEqual({ clean: true, clause: null });
+	const acc2h = "- [x] [a] [build] control: a published tag newer than the installed kit triggers the update; planted negative: the parent build leaves the installed version unchanged. `bun test tests/cli/autocut.test.ts -t published-uninstalled-install` -> 0 fail";
+	const reason2h = "verified by FoggyTower (family: deepseek (cheaper-inference/deepseek-v4.1-flash)) on export a1f03b1a0d5815a485d9c3f9adfc1b617beb5448 (attempt af5eadcd-33ed-45c8-a1bf-99f338fc515b, acceptance 5de120fbf6638d90f721146a210c719a5218f6125a5375f06bd70cd465b00ac3): [a] bun test tests/cli/autocut.test.ts -t published-uninstalled-install -> summary 0 fail: found";
+	expect(mod.classifyClose({ ...bead6, id: "2hvrj", acceptance_criteria: acc2h, close_reason: reason2h }, gates, [])).toEqual({ clean: true, clause: null });
+	// A recorded outcome that does not match the planted box's declared expectation stays vacuous.
+	const mismatch = { ...bead6, close_reason: VERIFY_REASON_6HW.replace("rc 1, expected 1", "rc 0, expected 0") };
+	expect(mod.classifyClose(mismatch, gates, [])).toEqual({ clean: false, clause: "vacuous" });
+	// Non-bun matched-failure transcripts are recognized; a zero-match filter never is.
+	expect(mod.showsPlantedFailure("FAILED tests/test_x.py::test_a - AssertionError\n=== 1 failed, 2 passed in 0.02s ===")).toBe(true);
+	expect(mod.showsPlantedFailure("FAIL: test_a (t.Case.test_a)\n----------------------------------------------------------------------\nRan 2 tests in 0.010s\n\nFAILED (failures=1)")).toBe(true);
+	expect(mod.showsPlantedFailure("ok 1 - a\nnot ok 2 - b\n1..2\n3 pass\n1 fail")).toBe(true);
+	expect(mod.showsPlantedFailure("bun test -t nope -> rc 1 (the filter matched no test)")).toBe(false);
+	expect(mod.showsPlantedFailure("(fail) it runs\n 0 pass\n 0 fail")).toBe(false);
+	// Free prose with a number and "failed" is not a test summary.
+	expect(mod.showsPlantedFailure("2 failed attempts earlier, final run passed")).toBe(false);
+	expect(mod.showsPlantedFailure("CLOSED after 1 failed retry, then verified")).toBe(false);
+}, fixtureDeadlineS(120) * 1000);
 
 test("CLEANCLOSE1 reads the export: a stale issues.jsonl cannot inflate the count", async () => {
 	const f = await fixture();
