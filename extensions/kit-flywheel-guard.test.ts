@@ -1705,13 +1705,17 @@ describe("BRIEFREPOWORD1 pasted brief text never names a target", () => {
 		expect(briefTargets(input.context, cfs).sort()).toEqual([cfs, companion].sort());
 	});
 
-	// This operator-checkout integration requires a source checkout, not a git archive export.
-	test.skipIf(!existsSync(join(import.meta.dir, "..", ".git")))("BRIEFREPOWORD1 planted: the live CFS and companion briefs are admitted when those checkouts exist", async () => {
-		const live = ["/Users/josh/Developer/clutterfreespaces.ios", "/Users/josh/Developer/omp-kit-companion"].filter(path => existsSync(join(path, ".git")));
+	// AVE01: this operator-checkout integration runs only when OMP_KIT_LIVE_BRIEF_CHECKOUTS names
+	// the live checkouts (colon-separated paths); otherwise it passes without touching sibling
+	// repos, so the guard file's result never depends on which checkouts exist on the host or how
+	// loaded it is. A source checkout is still required, not a git archive export.
+	const liveBriefOptIn = (process.env.OMP_KIT_LIVE_BRIEF_CHECKOUTS ?? "").split(":").map(entry => entry.trim()).filter(Boolean);
+	test.skipIf(!existsSync(join(import.meta.dir, "..", ".git")) || liveBriefOptIn.length < 2)("BRIEFREPOWORD1 planted: the live CFS and companion briefs are admitted when those checkouts exist", async () => {
+		const live = liveBriefOptIn.filter(path => existsSync(join(path, ".git")));
 		if (live.length < 2) return;
 		const briefs = await Promise.all(live.map(async path => renderBrief(await briefContract(path))));
 		expect(await checkTaskBrief({ context: `Repo: ${live[0]}\n${briefs.join("\n")}`, tasks: build }, live[0]!)).toBeUndefined();
-	});
+	}, 60_000);
 
 	test("BRIEFREPOWORD1 words '-', 'any', 'its', 'the' and trailing commas are not targets; no lookup crashes the guard", async () => {
 		const cwd = await repo("words-");
