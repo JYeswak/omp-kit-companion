@@ -1,0 +1,132 @@
+#!/usr/bin/env bun
+// The v2 diagram items: deterministic layout, live text for every label, no raster, no script.
+// One idea per diagram; the layout is computed from the data, never hand-placed, and the same
+// data renders byte-identical SVG across runs (the density floor is met by the labels, not by
+// decorative ink).
+const ESC = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const T = { pad: 16, node_w: 168, node_h: 44, gap_x: 56, gap_y: 34, font: 13, label_ceiling: 24 };
+
+/** Layer nodes by longest path from the sources; ties keep input order, so layout is stable. */
+function layers(nodes, edges) {
+	const ids = nodes.map((n) => n.id);
+	const incoming = new Map(ids.map((id) => [id, 0]));
+	for (const e of edges) if (incoming.has(e.to)) incoming.set(e.to, incoming.get(e.to) + 1);
+	const depth = new Map(ids.map((id) => [id, 0]));
+	for (let pass = 0; pass <= ids.length; pass++) {
+		let moved = false;
+		for (const e of edges) {
+			if (!depth.has(e.from) || !depth.has(e.to)) continue;
+			const want = depth.get(e.from) + 1;
+			if (depth.get(e.to) < want) { depth.set(e.to, want); moved = true; }
+		}
+		if (!moved) break;
+	}
+	const cols = new Map();
+	for (const n of nodes) {
+		const d = depth.get(n.id) ?? 0;
+		if (!cols.has(d)) cols.set(d, []);
+		cols.get(d).push(n);
+	}
+	return cols;
+}
+
+/** Nodes into columns/rows with a deterministic origin. */
+function place(nodes, edges, direction) {
+	const cols = layers(nodes, edges);
+	const positions = new Map();
+	let maxRows = 0;
+	for (const [d, list] of [...cols.entries()].sort((a, b) => a[0] - b[0])) {
+		maxRows = Math.max(maxRows, list.length);
+		list.forEach((n, row) => positions.set(n.id, { x: d, y: row, node: n }));
+	}
+	const wide = direction === 'row';
+	const w = (wide ? cols.size : maxRows) * (T.node_w + T.gap_x) - T.gap_x + T.pad * 2;
+	const h = (wide ? maxRows : cols.size) * (T.node_h + T.gap_y) - T.gap_y + T.pad * 2 + (wide ? 28 : 0);
+	const at = (p) => (wide
+		? { x: T.pad + p.x * (T.node_w + T.gap_x), y: T.pad + 28 + p.y * (T.node_h + T.gap_y) }
+		: { x: T.pad + p.x * (T.node_w + T.gap_x), y: T.pad + p.y * (T.node_h + T.gap_y) });
+	return { positions, at, w, h };
+}
+
+const labelAt = (x, y, text, opts = {}) =>
+	`<text x="${x}" y="${y}" font-size="${T.font}"${opts.anchor ? ` text-anchor="${opts.anchor}"` : ''}${opts.cls ? ` class="${opts.cls}"` : ''}${opts.role ? ` role="${opts.role}"` : ''}>${ESC(text)}</text>`;
+
+function drawNodes(positions, at, out) {
+	for (const [, p] of positions) {
+		const { x, y } = at(p);
+		out.push(`<rect x="${x}" y="${y}" width="${T.node_w}" height="${T.node_h}" rx="6"${p.node.state ? ` class="state-${ESC(p.node.state)}" data-state="${ESC(p.node.state)}"` : ''}/>`);
+		out.push(labelAt(x + 12, y + 27, p.node.label, { cls: 'node-label' }));
+	}
+}
+
+function drawEdges(edges, positions, at, out, counter) {
+	for (const e of edges) {
+		const a = positions.get(e.from), b = positions.get(e.to);
+		if (!a || !b) continue;
+		const pa = at(a), pb = at(b);
+		const ax = pa.x + (pb.x > pa.x ? T.node_w : pb.x < pa.x ? 0 : T.node_w / 2);
+		const bx = pb.x + (pb.x < pa.x ? T.node_w : pb.x > pa.x ? 0 : T.node_w / 2);
+		const ay = pa.y + T.node_h / 2, by = pb.y + T.node_h / 2;
+		out.push(`<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" class="edge"/>`);
+		if (e.label) out.push(labelAt((ax + bx) / 2, (ay + by) / 2 - 6, `${counter ? `${counter(e)}. ` : ''}${e.label}`, { anchor: 'middle', cls: 'edge-label' }));
+	}
+}
+
+/** Build one diagram item: svg string, the accessible equivalent, and the counts the checks use. */
+export function renderVisual(id, data) {
+	const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+	const edges = Array.isArray(data.edges) ? data.edges : [];
+	if (!nodes.length) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'no nodes' };
+	const direction = id === 'sequence_rail' ? 'row' : id === 'state_ladder' ? 'col' : 'col';
+	const { positions, at, w, h } = place(nodes, edges, direction === 'row' ? 'row' : 'col');
+	const out = [];
+	// An information-free context needs at least two nodes and one edge; a one-node box is a label.
+	if (nodes.length < 2 || edges.length < 1) return { ok: false, code: 'R36_FILLER_VISUAL', detail: 'a diagram needs at least two nodes and one edge' };
+	out.push(`<g role="presentation">`);
+	drawNodes(positions, at, out);
+	let n = 0;
+	drawEdges(edges, positions, at, out, () => ++n);
+	if (id === 'contrast_pair' && data.delta) {
+		const colX = T.pad + (T.node_w + T.gap_x) / 2;
+		out.push(`<line x1="${colX}" y1="${T.pad}" x2="${colX}" y2="${h - T.pad}" class="delta-axis"/>`);
+		out.push(labelAt(colX, h - T.pad + 18, `Δ ${data.delta.label ?? ''} ${data.delta.value ?? ''}${data.delta.unit ? ` ${data.delta.unit}` : ''}`, { anchor: 'middle', cls: 'delta-label' }));
+	}
+	out.push(`</g>`);
+	// The equivalent is generated from the same data; its row count is the R40 count.
+	const eq = [
+		...nodes.map((x) => `${x.label ?? x.id}${x.state ? ` (${x.state})` : ''}`),
+		...edges.map((e, i) => `step ${i + 1}: ${e.from} → ${e.to}${e.label ? ` — ${e.label}` : ''}`),
+	];
+	const labels = nodes.map((x) => String(x.label ?? '')).filter(Boolean);
+	const primitives = out.join('').split('<').length - 1;
+	// The joint density floor from the spec: primitives alone do not pass, so a diagram that carries
+	// text must also carry live labels, and a sparse diagram is refused rather than shipped thin.
+	if (primitives < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `primitives ${primitives} < 15` };
+	if (labels.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `live labels ${labels.length} < 4` };
+	return {
+		ok: true, id, width: w, height: h,
+		svg: `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`,
+		equivalent: { kind: 'list', rows: eq, count: eq.length },
+		labels: labels.length,
+		primitives,
+		title: data.title ?? id,
+	};
+}
+
+if (import.meta.main) {
+	const [cmd, id, ...rest] = process.argv.slice(2);
+	const dataFlag = rest.indexOf('--data');
+	const outFlag = rest.indexOf('--out');
+	if (cmd !== 'render' || !id || dataFlag < 0) {
+		console.error(JSON.stringify({ ok: false, code: 'SITE_ARGS', detail: 'usage: visuals.mjs render <id> --data <file> [--out <file>]' }));
+		process.exit(2);
+	}
+	const { readFileSync, writeFileSync } = await import('node:fs');
+	const data = JSON.parse(readFileSync(rest[dataFlag + 1], 'utf8'));
+	const r = renderVisual(id, data);
+	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
+	const html = `<!doctype html><meta charset="utf-8"><title>${id}</title><figure data-visual="${id}@1"><div class="fig-body">${r.svg}</div><figcaption>${r.title}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${x}</li>`).join('')}</ul></figure>\n`;
+	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
+	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
+}

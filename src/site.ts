@@ -144,6 +144,21 @@ export async function siteCatalogCommand(request: ParsedCommand): Promise<CliRes
 	return { code: 0, data: { overall: "OK", text: lines.length ? lines.join("\n") : `no items match (${wantClass ?? "any class"}, ${wantStatus})`, items: rows, counts, spec: catalog.spec_version ?? null }, verification: "PERFORMED" };
 }
 
+export async function siteVisualCommand(request: ParsedCommand): Promise<CliResult> {
+	const [sub, id] = positionals(request);
+	if (sub !== "render" || !id) return refusal("SITE_ARGS", "site visual render <id> --data <file> [--out <file>]", "omp-kit site visual render arch_map --data map.json --out map.html");
+	const data = request.flags.get("--data");
+	if (typeof data !== "string") return refusal("SITE_ARGS", "site visual render needs --data <file>", "omp-kit site visual render arch_map --data map.json");
+	const out = typeof request.flags.get("--out") === "string" ? ["--out", String(request.flags.get("--out"))] : [];
+	const res = await bun([join(siteDir(), "visuals.mjs"), "render", id, "--data", data, ...out]);
+	const parsed = asRecord(res.stdout.trim().split("\n").pop() ?? "{}");
+	if (res.code === 0 && parsed.ok === true) {
+		return { code: 0, data: { ...parsed, overall: "OK", text: `rendered ${id} (${String(parsed.primitives)} primitives, ${String(parsed.labels)} live labels, equivalent ${String(parsed.equivalent_count)} rows, ${String(parsed.height)} px tall)` }, verification: "PERFORMED" };
+	}
+	if (res.code === 3) return { code: 3, data: { overall: "REFUSED", code: String(parsed.code ?? "VISUAL_REFUSED"), text: String(parsed.detail ?? res.stderr) }, verification: "PERFORMED" };
+	return { code: 2, data: { overall: "ERROR", code: "SITE_VISUAL_FAILED", text: res.stderr.trim() || `visual exited ${String(res.code)}` }, verification: "NOT_RUN" };
+}
+
 export async function siteScoreCommand(request: ParsedCommand): Promise<CliResult> {
 	const args = positionals(request);
 	if (args.length < 2) return refusal("SITE_ARGS", "site score needs <page-extract.json> <reference-extract.json...>", "omp-kit site score page.json ref-a.json ref-b.json");
@@ -197,6 +212,10 @@ export const siteCommand: Command = {
 		{ name: "new", description: "Scaffold one archetype's content.json: every required slot, the catalogue ids, one focal visual and the absent-visual fallback", usage: "site new <archetype> [--out <file>]", argument: "ARCHETYPE", maxArguments: 1, flags: [
 			{ name: "--out", value: "FILE", description: "Where to write the scaffold, default <archetype>.content.json" },
 		], example: "omp-kit site new hero --out hero.content.json", runnable: false, dataSchema: baseSchema },
+		{ name: "visual", description: "Render one catalogue item standalone from its data: the rest state, its labels and its accessible equivalent", usage: "site visual render <id> --data <file> [--out <file>]", argument: "render ID", maxArguments: 2, flags: [
+			{ name: "--data", value: "FILE", description: "The item's data JSON" },
+			{ name: "--out", value: "FILE", description: "Write the standalone HTML instead of the summary line" },
+		], example: "omp-kit site visual render arch_map --data map.json --out map.html", runnable: false, dataSchema: baseSchema },
 		{ name: "score", description: "Score one page extract against the reference extracts: absolute floors and composition medians, one row per axis", usage: "site score <page-extract.json> <reference-extract.json...>", argument: "PAGE REF...", maxArguments: 64, flags: [], example: "omp-kit site score page.json ref-a.json ref-b.json", runnable: false, dataSchema: baseSchema },
 		{ name: "catalog", description: "List the spec-v2 visual catalogue: id@version, class, tier, status and what the item shows", usage: "site catalog [--json] [--class <c>] [--status <s>]", flags: [
 			{ name: "--json", description: "Print the item contracts as JSON" },
