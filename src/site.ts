@@ -1,0 +1,126 @@
+/**
+ * `omp-kit site`: the spec-v1 site pipeline as installed verbs.
+ *
+ * One implementation, three drivers: this handler, the browser-driven measurement, and the
+ * scripts themselves. `render` refuses a slot it cannot fill (named code); `check` re-proves
+ * the same rules on the bytes and returns the failing codes; `selftest` runs the planted
+ * negatives, which must all fire. The scripts under `scripts/site/` hold the logic so a worker
+ * without the CLI can still run the pipeline and get the same answer.
+ */
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Command, DataSchema } from "./commands.ts";
+import type { CliResult, ParsedCommand } from "./cli.ts";
+import { run } from "./kitlib/run.ts";
+
+// Resolved from this module so the verbs work from the checkout and from an installed release
+// that ships scripts/, identically.
+const SITE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "site");
+const RUN_DEADLINE_S = 120;
+const decoder = new TextDecoder();
+
+const refusal = (code: string, message: string, hint?: string): CliResult =>
+	({ code: 2, data: { overall: "REFUSED", code, text: message, hint: hint ?? null }, verification: "NOT_RUN" });
+
+const baseSchema: DataSchema = { type: "object", required: ["overall", "text"], properties: {
+	overall: { enum: ["OK", "REFUSED", "FINDINGS", "SELFTEST_PASS", "ERROR"] },
+	text: { type: "string" },
+	code: { type: ["string", "null"] },
+	failed: { type: "array", items: { type: "object" } },
+	passed: { type: ["number", "null"] },
+	total: { type: ["number", "null"] },
+} };
+
+async function bun(args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+	const res = await run(["bun", ...args], { deadline_s: RUN_DEADLINE_S, max_output_bytes: 4 * 1024 * 1024 });
+	return { code: res.rc, stdout: decoder.decode(res.stdout), stderr: decoder.decode(res.stderr) };
+}
+
+// JSON.parse returns `any`; naming the boundary shape here is the one unchecked cast in the file.
+const asRecord = (raw: string): Record<string, unknown> => {
+	try { const parsed: unknown = JSON.parse(raw); return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {}; }
+	catch { return {}; }
+};
+function failedCodes(failed: unknown): string[] {
+	if (!Array.isArray(failed)) return [];
+	return failed.map((f) => {
+		if (f && typeof f === "object" && "code" in f && typeof f.code === "string") return f.code;
+		return "UNKNOWN";
+	});
+}
+
+/** The parser joins positionals into one space-separated string. */
+const positionals = (request: ParsedCommand): string[] => (request.argument ?? "").trim().split(/\s+/).filter(Boolean);
+
+export async function siteRenderCommand(request: ParsedCommand): Promise<CliResult> {
+	const [content, out] = positionals(request);
+	if (!content || !out) return refusal("SITE_ARGS", "site render needs <content.json> <out.html>", "omp-kit site render content.json out.html");
+	const res = await bun([join(SITE_DIR, "render.mjs"), content, out]);
+	const parsed = asRecord(res.stdout.trim().split("\n").pop() ?? "{}");
+	if (res.code === 0 && parsed.ok === true) {
+		return { code: 0, data: { ...parsed, overall: "OK", text: `rendered ${out} (${String(parsed.bytes)} bytes, spec ${String(parsed.spec)})` }, verification: "PERFORMED" };
+	}
+	if (res.code === 3) {
+		return { code: 3, data: { overall: "REFUSED", code: String(parsed.refused ?? "RENDER_REFUSED"), text: String(parsed.detail ?? res.stderr), hint: "Fix the content; never hand-edit the rendered file." }, verification: "PERFORMED" };
+	}
+	return { code: 2, data: { overall: "ERROR", code: "SITE_RENDER_FAILED", text: res.stderr.trim() || `render exited ${String(res.code)}` }, verification: "NOT_RUN" };
+}
+
+export async function siteCheckCommand(request: ParsedCommand): Promise<CliResult> {
+	const [page] = positionals(request);
+	if (!page) return refusal("SITE_ARGS", "site check needs <page.html>", "omp-kit site check out.html");
+	const res = await bun([join(SITE_DIR, "check.mjs"), page, ...(request.flags.has("--browser") ? ["--browser"] : [])]);
+	const parsed = asRecord(res.stdout);
+	if (typeof parsed.ok !== "boolean") {
+		return { code: 2, data: { overall: "ERROR", code: "SITE_CHECK_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
+	}
+	const ok = parsed.ok === true;
+	const failed = Array.isArray(parsed.failed) ? parsed.failed : [];
+	return {
+		code: ok ? 0 : 1,
+		data: { overall: ok ? "OK" : "FINDINGS",
+			text: ok ? `${String(parsed.passed)}/${String(parsed.total)} rules pass on ${page}` : `${failed.length} rules fail: ${failedCodes(failed).join(", ")}`,
+			failed, passed: typeof parsed.passed === "number" ? parsed.passed : null, total: typeof parsed.total === "number" ? parsed.total : null,
+			code: ok ? null : "SITE_CHECK_FINDINGS" },
+		verification: "PERFORMED",
+	};
+}
+
+export async function siteMetricsCommand(request: ParsedCommand): Promise<CliResult> {
+	const dir = typeof request.flags.get("--dir") === "string" ? String(request.flags.get("--dir")) : undefined;
+	const res = await bun([join(SITE_DIR, "metrics.mjs"), ...(dir ? [dir] : [])]);
+	const parsed = asRecord(res.stdout);
+	const m = parsed.metrics && typeof parsed.metrics === "object" ? parsed.metrics as Record<string, unknown> : null;
+	if (!m) return { code: 2, data: { overall: "ERROR", code: "SITE_METRICS_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
+	const ok = parsed.ok === true;
+	return { code: ok ? 0 : 1, data: { overall: ok ? "OK" : "FINDINGS",
+		text: `${String(m.sites)} sites · decisions_open ${String(m.decisions_open)} · hand_fixes/site ${String(m.hand_fixes_per_site)} · first_pass ${String(m.first_pass_yield)} · slowest ${String(m.time_to_first_green_minutes)} min · decision_findings/site ${String(m.decision_findings_per_site)}`,
+		metrics: m, unmeasured: parsed.unmeasured ?? [], code: ok ? null : "SITE_METRICS_FINDINGS" }, verification: "PERFORMED" };
+}
+
+export async function siteSelftestCommand(): Promise<CliResult> {
+	const res = await bun([join(SITE_DIR, "check-negatives.mjs")]);
+	const ok = res.code === 0;
+	return { code: ok ? 0 : 1, data: { overall: ok ? "SELFTEST_PASS" : "FINDINGS",
+		text: ok ? "every planted negative fired and the control page passed" : res.stdout.trim().split("\n").filter((l) => l.startsWith("FAIL")).join("; ") || "selftest failed",
+		code: ok ? null : "SITE_SELFTEST_FINDINGS" }, verification: "PERFORMED" };
+}
+
+export const siteCommand: Command = {
+	name: "site",
+	description: "Render and verify a spec-v1 page: the renderer refuses undecided slots, the checker re-proves them on the bytes",
+	usage: "site render <content.json> <out.html> | site check <page.html> | site selftest",
+	flags: [],
+	example: "omp-kit site check out.html",
+	runnable: false,
+	subcommands: [
+		{ name: "render", description: "Fill the spec-v1 grammar from content; refuse a slot the content cannot fill", usage: "site render <content.json> <out.html>", argument: "CONTENT OUT", maxArguments: 2, flags: [], example: "omp-kit site render content.json out.html", runnable: false, dataSchema: baseSchema },
+		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page", usage: "site check <page.html> [--browser]", argument: "PAGE", maxArguments: 1, flags: [
+			{ name: "--browser", description: "Also measure the four rules that need a browser (overflow at 200%, faces, fold, reduced motion); reports UNVERIFIED without Playwright" },
+		], example: "omp-kit site check --browser out.html", runnable: false, dataSchema: baseSchema },
+		{ name: "selftest", description: "Run the planted-negative suite: every rule must fire on its mutation", usage: "site selftest", flags: [], example: "omp-kit site selftest", runnable: false, dataSchema: baseSchema },
+		{ name: "metrics", description: "Report the five numbers the tick measures: decisions_open, hand_fixes/site, first_pass_yield, time to green, decision findings/site", usage: "site metrics [--dir PATH]", flags: [
+			{ name: "--dir", value: "PATH", description: "Directory of site records, default the cold-start cohort" },
+		], example: "omp-kit site metrics --dir var/agent-tmp/coldstart", runnable: false, dataSchema: baseSchema },
+	],
+};

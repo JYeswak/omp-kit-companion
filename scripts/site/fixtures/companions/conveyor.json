@@ -1,0 +1,45 @@
+{
+  "site": { "title": "The review passed. The next check kept the change out.", "description": "One approval that a later gate refused.", "spec": "v1", "lang": "en", "mast": "Beyond the Prompt · Companion exhibit · Conveyor" },
+  "sections": [
+    { "id": "top", "archetype": "hero",
+      "kicker": "Companion exhibit · Conveyor",
+      "headline": { "text": "The review passed. The next check kept the change out.", "accent": "The next check kept the change out" },
+      "caption": "Follow one repair from its first approval to the record that closed it. Approved, then held: the land gate runs its own check before a change can merge.",
+      "ctas": [ { "label": "See the refusal", "href": "#stages", "primary": true }, { "label": "See what closed it", "href": "#close" } ],
+      "instrument": { "id": "state_machine", "data": {
+        "aria": "Six stations of one bead",
+        "caption": "One bead, six distinct handoffs",
+        "states": [
+          { "label": "Admit", "state": "verified" },
+          { "label": "Build", "state": "verified" },
+          { "label": "Review", "state": "verified" },
+          { "label": "Land", "state": "refused", "verdict": "refused" },
+          { "label": "Verify", "state": "measured" },
+          { "label": "Close", "state": "verified" }
+        ],
+        "events": [
+          { "from": "review", "to": "land", "label": "two APPROVE decisions, neither ran the land gate", "verdict": "verified" },
+          { "from": "land", "to": "verify", "label": "fresh gate refused; reservation recovery still failed", "verdict": "refused" }
+        ] } } },
+    { "id": "stages", "archetype": "instrument_section", "h2": "One bead, six distinct handoffs",
+      "caption": "Each station answers a different question. Approval answers readiness; it cannot stand in for the fresh reservation check.",
+      "instrument": { "id": "ledger", "data": { "caption": "The six handoffs", "rows": [
+        { "id": "Admit", "claim": "The outcome and literal checks decide what may enter", "evidence": "work boundary recorded", "verdict": "verified" },
+        { "id": "Build", "claim": "Two builder runs returned DONE", "evidence": "candidates for review, not a landed revision", "verdict": "verified" },
+        { "id": "Review", "claim": "The record shows two reviewer approvals", "evidence": "neither ran the land gate", "verdict": "verified" },
+        { "id": "Land", "claim": "The fresh land gate refused", "evidence": "reservation recovery still failing", "verdict": "refused" },
+        { "id": "Verify", "claim": "The independent verifier passed the landed candidate", "evidence": "a:0 ev-18, b:1 ev-19, c:0 ev-20", "verdict": "measured" },
+        { "id": "Close", "claim": "The driver replayed and closed the bead", "evidence": "raw sealed case ended", "verdict": "verified" }
+      ], "totals": { "passed": 4, "failed": 1, "unresolved": 1 } } },
+      "receipt": { "href": "#close", "label": "The record that closed it" } },
+    { "id": "close", "archetype": "claim", "kicker": "The close", "h3": "Refused after approval",
+      "body": "Approval was real. It could not overrule the independent land check, so the change was held. The final replay separates a working check from a deliberate failure that proves the guard fires.",
+      "receipt": { "href": "#stages", "label": "The retained ledger" } },
+    { "id": "hands", "archetype": "claim", "kicker": "What changes hands", "h3": "A lease gives one writer custody",
+      "body": "The build produces a candidate and evidence. After close, the release exercise hands off to SkillGrowth and Kitlib. The close proves this case reached its recorded end; it does not show the next case repeats it or runs faster.",
+      "receipt": { "href": "#top", "label": "Back to the rail" } },
+    { "id": "door", "archetype": "close", "h2": "What the refusal proves",
+      "ask": "A reviewer approved a change that a separate gate then refused. The gate is the product: it ran its own check, on its own evidence, after everyone else had said yes.",
+      "exit_links": [ { "label": "The OMP Kit exhibit", "href": "#top" }, { "label": "Back to the top", "href": "#top" } ] }
+  ]
+}

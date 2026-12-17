@@ -1,0 +1,152 @@
+{
+  "spec_version": "v1",
+  "principle": "An instrument is the same object whether it is running or at rest. If it needs JavaScript to exist at all, it is a video, not an instrument.",
+  "shared_contract": {
+    "markup": "inline <svg> shell rendered by the generator; a <canvas> layer only when the object animates",
+    "rest_state": "the final frame, drawn without JS",
+    "motion": "opt-in; prefers-reduced-motion and no-JS both land on the rest state",
+    "a11y": "an accessible table or list equivalent, always present, visually hidden when the graphic renders",
+    "data_source": "a section of content.json; no values are typed into markup",
+    "measured_on": "frankenchemistry 1 canvas + 148 svg, 0 raster; frankentui uses svg for every diagram"
+  },
+  "instruments": [
+    {
+      "id": "state_machine",
+      "purpose": "A recorded change moving through named states with verdicts.",
+      "data": {
+        "states": [
+          "{id,label,state}"
+        ],
+        "events": [
+          "{from,to,label,verdict,evidence}"
+        ],
+        "initial": "state id",
+        "final": "state id"
+      },
+      "rest": "final state, all transitions drawn as a path",
+      "motion": "advance one event per 1200ms; click a state to stop and show its evidence",
+      "a11y": "ordered list of events with verdict text",
+      "size": {
+        "min_h": 140
+      }
+    },
+    {
+      "id": "timeline_rail",
+      "purpose": "Ordered events with dates and outcomes.",
+      "data": {
+        "events": [
+          "{date,label,outcome,state}"
+        ],
+        "scale": "linear|ordinal"
+      },
+      "rest": "all events drawn",
+      "motion": "reveal by scroll position only",
+      "a11y": "definition list",
+      "size": {
+        "min_h": 220
+      }
+    },
+    {
+      "id": "ledger",
+      "purpose": "Claims with their evidence and verdicts.",
+      "data": {
+        "rows": [
+          "{id,claim,evidence,verdict}"
+        ],
+        "totals": "{passed,failed,unresolved}"
+      },
+      "rest": "fully rendered table",
+      "motion": "row highlight on hover only",
+      "a11y": "the table itself, with th scope",
+      "size": {
+        "min_h": 240
+      }
+    },
+    {
+      "id": "compare_bars",
+      "purpose": "Two or more series against one scale.",
+      "data": {
+        "series": [
+          "{label,value,state}"
+        ],
+        "unit": "string",
+        "max": "number"
+      },
+      "rest": "bars at final values",
+      "motion": "bars grow once on enter",
+      "a11y": "table of label/value/unit",
+      "size": {
+        "min_h": 160
+      }
+    },
+    {
+      "id": "meter",
+      "purpose": "One value against a target.",
+      "data": {
+        "value": "number",
+        "target": "number",
+        "unit": "string",
+        "label": "string"
+      },
+      "rest": "needle at value",
+      "motion": "needle settles once",
+      "a11y": "meter role with aria-valuenow/min/max",
+      "size": {
+        "min_h": 200
+      }
+    },
+    {
+      "id": "xy_plot",
+      "purpose": "Points in two dimensions with an optional fit line.",
+      "data": {
+        "points": [
+          "{x,y,label,state}"
+        ],
+        "fit": "null|linear",
+        "axes": "{x,y,units}"
+      },
+      "rest": "points and fit line",
+      "motion": "points fade in by index",
+      "a11y": "table of points",
+      "size": {
+        "min_h": 220
+      }
+    },
+    {
+      "id": "console",
+      "purpose": "A real transcript with prompts, output and exit codes.",
+      "data": {
+        "lines": [
+          "{kind:'in'|'out'|'err'|'note', text, exit?}"
+        ]
+      },
+      "rest": "the complete transcript",
+      "motion": "type-on once, skip on click, reduced-motion shows all",
+      "a11y": "pre with the full transcript",
+      "size": {
+        "min_h": 160
+      }
+    },
+    {
+      "id": "diff",
+      "purpose": "What changed, line by line.",
+      "data": {
+        "before": [
+          "string"
+        ],
+        "after": [
+          "string"
+        ],
+        "hunks": [
+          "{at,added,removed}"
+        ]
+      },
+      "rest": "both columns rendered",
+      "motion": "hunk highlight only",
+      "a11y": "two labelled lists",
+      "size": {
+        "min_h": 160
+      }
+    }
+  ]
+}

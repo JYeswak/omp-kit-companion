@@ -1,0 +1,72 @@
+{
+  "site": { "title": "The 2026 record · Under the hood", "description": "Evidence, limits and one recorded December repair.", "spec": "v1", "lang": "en", "mast": "The 2026 record · An engineering walkthrough" },
+  "sections": [
+    { "id": "top", "archetype": "hero",
+      "kicker": "The 2026 record · Reviewed edition, sealed 13 December",
+      "headline": { "text": "I kept the 2026 record, including what it cannot prove.", "accent": "including what it cannot prove" },
+      "caption": "My reading of the first year: evidence, limits and one recorded December repair. Every figure carries its command, its population and its limit.",
+      "ctas": [ { "label": "Start with the evidence", "href": "#evidence", "primary": true }, { "label": "The companion exhibits", "href": "#companions" } ],
+      "instrument": { "id": "ledger", "data": { "caption": "The sealed edition", "rows": [
+        { "id": "edition", "claim": "Reviewed edition, sealed 13 December", "evidence": "public-safe summary 418abac66f9838", "verdict": "verified" },
+        { "id": "record", "claim": "One recorded December repair", "evidence": "six stations, replay a:0 b:1 c:0", "verdict": "verified" },
+        { "id": "limits", "claim": "Each figure carries its limit", "evidence": "stated beside the number, not after it", "verdict": "measured" }
+      ], "totals": { "passed": 2, "failed": 0, "unresolved": 1 } } } },
+    { "id": "lessons", "archetype": "opener", "eyebrow": "Act II · The lessons", "h2": "Seven lessons, each with its record and its limit",
+      "lede": "Our own record first, then what the field found in 2026. The field citations are chosen examples, not a systematic review; their populations and units differ from ours, so they are never averaged with our numbers.",
+      "receipt": { "href": "#evidence", "label": "The evidence" } },
+    { "id": "evidence", "archetype": "instrument_section", "h2": "What each number can prove",
+      "caption": "Read the baseline and the limitation before comparing the result. Compare the same work, in the same units: a timer is meaningful only when its start, end and coverage match.",
+      "instrument": { "id": "ledger", "data": { "caption": "Figures with their limits", "rows": [
+        { "id": "CI pair", "claim": "480 seconds, then 37 seconds", "evidence": "coverage never matched; no speedup claim", "verdict": "refused" },
+        { "id": "retrieval", "claim": "Counted characters, not tokens", "evidence": "reported in characters", "verdict": "measured" },
+        { "id": "December replay", "claim": "a:0, b:1, c:0", "evidence": "b is the intentional negative", "verdict": "verified" }
+      ], "totals": { "passed": 1, "failed": 1, "unresolved": 1 } } },
+      "receipt": { "href": "#correction", "label": "The correction that set the rule" } },
+    { "id": "correction", "archetype": "claim", "kicker": "The correction", "h3": "The correction that set the rule",
+      "body": "The CI pair, 480 and 37 seconds, was reported as a win without matched coverage. The runs were never matched for scope or environment, so they do not measure a speedup.",
+      "receipt": { "href": "#evidence", "label": "The unmatched pair" } },
+    { "id": "repair", "archetype": "instrument_section", "h2": "The review passed. The next test stopped the change",
+      "caption": "The reviewer approved the change. A separate test kept it out of main. This is what changed.",
+      "instrument": { "id": "diff", "data": {
+        "before": ["- The task proceeds when the tracker is unsure."],
+        "after": ["+ The task waits if the tracker is unsure.", "+ It stops if someone else has the file."] } },
+      "receipt": { "href": "#release", "label": "The release path" } },
+    { "id": "release", "archetype": "instrument_section", "h2": "The release path, stop by stop",
+      "caption": "Who can move the work at each stop, and what can send it back. Approval belongs to one candidate: record the revision and the acceptance check before review.",
+      "instrument": { "id": "state_machine", "data": {
+        "aria": "The release path, six stops",
+        "caption": "Six stops, one candidate",
+        "states": [
+          { "label": "Admit", "state": "verified" },
+          { "label": "Build", "state": "verified" },
+          { "label": "Review", "state": "verified" },
+          { "label": "Land", "state": "refused", "verdict": "refused" },
+          { "label": "Verify", "state": "measured" },
+          { "label": "Close", "state": "verified" }
+        ],
+        "events": [
+          { "from": "review", "to": "land", "label": "a material change goes back through the check", "verdict": "refused" },
+          { "from": "land", "to": "verify", "label": "compare what shipped with what was approved", "verdict": "verified" }
+        ] } },
+      "receipt": { "href": "#failure", "label": "The failure case" } },
+    { "id": "failure", "archetype": "claim", "kicker": "Act V · The failure case", "h3": "A passing test can miss the broken thing",
+      "body": "Our mode switch passed every unit test and did nothing on a real tablet. The acceptance test checks the result a reader can see: open The Journey, switch on the receiving device, and confirm the URL, heading and chapter all change.",
+      "receipt": { "href": "#standard", "label": "The acceptance test" } },
+    { "id": "standard", "archetype": "claim", "kicker": "Act VI · The standard", "h3": "The 2027 operating standard",
+      "body": "Each rule answers a weakness the year's records exposed. Setting a rule is not proof that every project uses it: prove value before expanding access, and name the acceptance test and the spend limit before a pilot starts.",
+      "receipt": { "href": "#companions", "label": "The records behind the rules" } },
+    { "id": "companions", "archetype": "instrument_section", "h2": "Companion exhibits",
+      "caption": "Five exhibits, each carrying one recorded case and its own limit.",
+      "instrument": { "id": "timeline_rail", "data": { "events": [
+        { "date": "OMP Kit", "label": "One pinned repair from candidate to install", "state": "verified" },
+        { "date": "Conveyor", "label": "One approval that a later gate refused", "state": "refused" },
+        { "date": "SkillGrowth", "label": "One measurement that changed the count", "state": "measured" },
+        { "date": "Kitlib", "label": "One helper and the callers that earn it", "state": "verified" },
+        { "date": "Clutter Free Spaces", "label": "Who can record or approve time", "state": "verified" }
+      ] } },
+      "receipt": { "href": "#top", "label": "Back to the record" } },
+    { "id": "door", "archetype": "close", "h2": "Want the same record for your team?",
+      "ask": "I measure your team's work, set up one loop where every result gets checked, and wire in the kit's checks. You keep everything I set up.",
+      "exit_links": [ { "label": "The Journey", "href": "#top" }, { "label": "Back to the top", "href": "#top" } ] }
+  ]
+}
