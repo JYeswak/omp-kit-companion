@@ -10,7 +10,11 @@ xai = ["xai/*", "xai-oauth/*"]
 
 # Explicit flags and PIPELINE_*_MODEL override these lists. A provider's actual
 # unavailability takes the existing ordered fallback, with the lab rule intact.
+# The deepseek entries are the credited distinct-lab fallback: with a muse
+# builder the lab rule skips the muse reviewer, and the openai-codex luna
+# entry carries no credit, so without deepseek the run parks at
+# PARKED:provider-refusal (ompkit-j4wqe).
 [roles]
 builder = "openai-codex/gpt-6.2-sol:high,muse-code/muse-spark-1.3-contributor:xhigh"
-reviewer = "muse-code/muse-spark-1.3-contributor:xhigh,openai-codex/gpt-6-luna:high"
-verifier = "openai-codex/gpt-6-luna:high,muse-code/muse-spark-1.3-contributor:xhigh"
+reviewer = "muse-code/muse-spark-1.3-contributor:xhigh,cheaper-inference/deepseek-v4.1-flash,openai-codex/gpt-6-luna:high"
+verifier = "cheaper-inference/deepseek-v4.1-flash,muse-code/muse-spark-1.3-contributor:xhigh,openai-codex/gpt-6-luna:high"
