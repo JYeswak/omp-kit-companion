@@ -144,6 +144,33 @@ export async function siteCatalogCommand(request: ParsedCommand): Promise<CliRes
 	return { code: 0, data: { overall: "OK", text: lines.length ? lines.join("\n") : `no items match (${wantClass ?? "any class"}, ${wantStatus})`, items: rows, counts, spec: catalog.spec_version ?? null }, verification: "PERFORMED" };
 }
 
+export async function siteReviewCommand(request: ParsedCommand): Promise<CliResult> {
+	const parts = positionals(request);
+	const sub = parts[0];
+	if (sub !== "record" && sub !== "show") return refusal("SITE_ARGS", "site review record <page.html> --verdict pass|fail --cue <text> | site review show --page <page.html> [--level 1]", "omp-kit site review show --page out.html --level 1");
+	const args: string[] = [];
+	if (sub === "record") {
+		const page = parts[1];
+		if (!page) return refusal("SITE_ARGS", "site review record needs <page.html>", "omp-kit site review record out.html --verdict pass --cue 'reads correctly'");
+		args.push("record", page);
+		for (const f of ["--verdict", "--dir"]) if (typeof request.flags.get(f) === "string") args.push(f, String(request.flags.get(f)));
+		const cue = request.flags.get("--cue");
+		if (typeof cue === "string") for (const c of cue.split(";").map((s) => s.trim()).filter(Boolean)) args.push("--cue", c);
+	} else {
+		const page = typeof request.flags.get("--page") === "string" ? String(request.flags.get("--page")) : parts[1];
+		if (!page) return refusal("SITE_ARGS", "site review show needs --page <page.html>", "omp-kit site review show --page out.html --level 1");
+		args.push("show", "--page", page);
+		for (const f of ["--level", "--dir"]) if (typeof request.flags.get(f) === "string") args.push(f, String(request.flags.get(f)));
+	}
+	const res = await bun([join(siteDir(), "review.mjs"), ...args]);
+	const parsed = asRecord(res.stdout.trim().split("\n").pop() ?? "{}");
+	const ok = res.code === 0 && parsed.ok === true;
+	return { code: ok ? 0 : 1, data: { ...parsed, overall: ok ? "OK" : "FINDINGS",
+		text: ok ? (sub === "record" ? `receipt recorded for ${String(parsed.receipt?.reviewer_id ?? "")}` : `digest ${String(parsed.digest ?? "").slice(0, 12)}: ${String(parsed.distinct_seats?.length ?? 0)} of ${String(parsed.need ?? 1)} distinct seats`)
+			: String(parsed.detail ?? parsed.code ?? "review refused"),
+		code: ok ? null : String(parsed.code ?? "SITE_REVIEW_FINDINGS") }, verification: "PERFORMED" };
+}
+
 export async function siteVisualCommand(request: ParsedCommand): Promise<CliResult> {
 	const [sub, id] = positionals(request);
 	if (sub !== "render" || !id) return refusal("SITE_ARGS", "site visual render <id> --data <file> [--out <file>]", "omp-kit site visual render arch_map --data map.json --out map.html");
@@ -212,6 +239,13 @@ export const siteCommand: Command = {
 		{ name: "new", description: "Scaffold one archetype's content.json: every required slot, the catalogue ids, one focal visual and the absent-visual fallback", usage: "site new <archetype> [--out <file>]", argument: "ARCHETYPE", maxArguments: 1, flags: [
 			{ name: "--out", value: "FILE", description: "Where to write the scaffold, default <archetype>.content.json" },
 		], example: "omp-kit site new hero --out hero.content.json", runnable: false, dataSchema: baseSchema },
+		{ name: "review", description: "Record or verify a review receipt: a non-author verdict bound to the exact page digest", usage: "site review record <page> --verdict pass|fail --cue <text> | site review show --page <page> [--level 1]", argument: "record|show ARGS", maxArguments: 3, flags: [
+			{ name: "--verdict", value: "PASS|FAIL", description: "record: the verdict" },
+			{ name: "--cue", value: "TEXT", description: "record: the discriminating cue(s) the reviewer saw, separated by ;" },
+			{ name: "--page", value: "FILE", description: "show: the page whose receipts to count" },
+			{ name: "--level", value: "N", description: "show: 1 requires three distinct seats, 0 requires one" },
+			{ name: "--dir", value: "DIR", description: "Receipt store directory, default .omp-kit/site-reviews" },
+		], example: "omp-kit site review show --page out.html --level 1", runnable: false, dataSchema: baseSchema },
 		{ name: "visual", description: "Render one catalogue item standalone from its data: the rest state, its labels and its accessible equivalent", usage: "site visual render <id> --data <file> [--out <file>]", argument: "render ID", maxArguments: 2, flags: [
 			{ name: "--data", value: "FILE", description: "The item's data JSON" },
 			{ name: "--out", value: "FILE", description: "Write the standalone HTML instead of the summary line" },
