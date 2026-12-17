@@ -557,5 +557,67 @@ class Http(Scratch):
         self.assertEqual(result.outcome, pysafe.ERROR)
 
 
+class ReaperResetTest(Scratch):
+    """REAPERRESET1 (ompkit-ryzi3): the reaper has its own bound, and a bare fork child drops the inherited pipe.
+
+    Both controls spawn through pysafe.run_bounded (the primitive under test); an
+    open FIFO end plays the caller's live registry pipe."""
+
+    def test_reaper_exits_and_sweeps_at_reaper_max_s_with_stdin_held_open(self) -> None:
+        factor = _store.load_factor()[1]
+        fifo = self.tmp / "registry.fifo"
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        pidfile = self.tmp / "sleeper.pid"
+        worker = threading.Thread(target=pysafe.run_bounded, args=(
+            ["sh", "-c", 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1" || exit 125; exec sleep 300', "sh", str(pidfile)], 300), daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 15.0)
+        sleeper_pid = read_pid(pidfile, 10.0)
+        self.pids.append(sleeper_pid)
+        os.write(fd, ("add %d\n" % sleeper_pid).encode("ascii"))
+        reaper_budget = 2.0 + 8.0 * factor
+        env = {**os.environ, "REAPER_MAX_S": "2"}
+        result = pysafe.run_bounded(
+            ["sh", "-c", 'exec 0<&%d; exec "$@"' % fd, "sh", sys.executable, str(HELPER), "reaper"],
+            reaper_budget, env=env, pass_fds=(fd,))
+        self.assertEqual(result.returncode, 0, "reaper did not exit cleanly at REAPER_MAX_S=2 with stdin held open: %s" % result.text("stderr"))
+        join_budget = 3.0 * factor
+        worker.join(timeout=join_budget)
+        self.assertFalse(worker.is_alive(), "reaper exit at its bound did not sweep the registered session")
+
+    def test_fork_child_reset_lets_the_callers_reaper_exit_promptly(self) -> None:
+        reaper_pid_file, child_pid_file = self.tmp / "reaper.pid", self.tmp / "child.pid"
+        code = (
+            "import importlib.util, os, sys, time\n"
+            "devnull = os.open(os.devnull, os.O_RDWR); os.dup2(devnull, 1); os.dup2(devnull, 2)\n"
+            "sys.path.insert(0, %r)\n"
+            "import pysafe\n"
+            "pysafe._reaper_ensure()\n"
+            "open(%r, 'w').write(str(pysafe._reaper_state['proc'].pid))\n"
+            "spec = importlib.util.spec_from_file_location('rvs', %r)\n"
+            "rvs = importlib.util.module_from_spec(spec); sys.modules['rvs'] = rvs; spec.loader.exec_module(rvs)\n"
+            "def hold(_root):\n"
+            "    open(%r, 'w').write(str(os.getpid()))\n"
+            "    time.sleep(60)\n"
+            "    raise SystemExit(0)\n"
+            "rvs.state_dir = hold\n"
+            "rvs.main(['release-verdict-start.py', '.', 'a' * 40])\n"
+        ) % (str(HELPER.parent), str(reaper_pid_file), str(ROOT / "scripts" / "release-verdict-start.py"), str(child_pid_file))
+        env = {**os.environ, "REAPER_MAX_S": "600", "OMP_KIT_RELEASE_VERDICT_PREVIOUS_MAIN": ""}
+        factor = _store.load_factor()[1]
+        helper_budget = 10.0 + 10.0 * factor
+        result = pysafe.run_bounded([sys.executable, "-c", code], helper_budget, env=env)
+        self.assertEqual(result.returncode, 0, "the starter helper failed: %s" % result.text("stderr"))
+        reaper_pid = read_pid(reaper_pid_file, 10.0)
+        self.pids.append(reaper_pid)
+        child_pid = read_pid(child_pid_file, 10.0)
+        self.pids.append(child_pid)
+        self.assertTrue(wait_dead(reaper_pid, 3.0),
+                        "the caller's reaper stayed alive past its caller: the fork child kept the registry pipe open")
+        self.assertTrue(alive(child_pid), "the detached child should still be running")
+
+
 if __name__ == "__main__":
     unittest.main()
