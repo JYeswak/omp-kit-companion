@@ -531,6 +531,24 @@ test("PROJECTSTATUS108 out-of-project panes remain unknown despite matching ids"
 	}
 }, fixtureDeadlineS(60) * 1000);
 
+test("PROJECTSTATUS109 the retired Agent Mail source is absent, not a per-seat failure", async () => {
+	// NAMERETIRED1: Agent Mail is retired (J-2026-11-24-09); its binary answers exit 69 with AGENT_MAIL_RETIRED.
+	// That must read as "no name source", so a live fleet is not covered in NAME_UNAVAILABLE it cannot clear.
+	const retired = { code: 69, out: "", err: "AGENT_MAIL_RETIRED: Agent Mail is retired; use the Board" };
+	const h = statusHarness({ blocks: [5, 6],
+		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],
+		am: () => retired, br: statusCounts });
+	try {
+		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
+		if (!reported.ok) throw new Error(reported.detail);
+		expect(reported.status.seats.map((seat) => seat.named)).toEqual([false, false]);
+		expect(reported.status.seats.map((seat) => seat.nameError)).toEqual([null, null]);
+		expect(reported.status.coverage.reasons.filter((reason) => reason.startsWith("NAME_UNAVAILABLE"))).toEqual([]);
+	} finally {
+		h.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
 test("PROJECTSTATUS108 resolve-pane failure reports nameError instead of bare false", async () => {
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],

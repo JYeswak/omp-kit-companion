@@ -1874,6 +1874,10 @@ async function statusSeatName(entry: StatusEntry, frame: StatusFrame, id: string
 	const argv = [frame.env.AM_BIN?.trim() || "am", "agents", "resolve-pane", "--project", entry.repo, "--pane", `tern:${id}`, "--json"];
 	try {
 		const result = await frame.exec.run(argv, { deadlineMs: 30_000 });
+		// NAMERETIRED1: Agent Mail is retired (J-2026-11-24-09), so its binary answers exit 69 with
+		// AGENT_MAIL_RETIRED. That is a missing name source, not a per-seat failure: report no name and no
+		// error, so a live fleet is not covered in NAME_UNAVAILABLE noise it cannot clear.
+		if (result.code === 69 && `${result.err || ""}${result.out || ""}`.includes("AGENT_MAIL_RETIRED")) return { name: null, error: null };
 		if (result.code !== 0) return { name: null, error: `am agents resolve-pane exited ${result.code}: ${(result.err || result.out).split("\n")[0]?.slice(0, 200) ?? ""}` };
 		const parsed = tryParseJson(result.out);
 		const name = agentNameOf(Array.isArray(parsed) ? parsed[0] : parsed);
@@ -1975,7 +1979,9 @@ async function statusForEntry(entry: StatusEntry, frame: StatusFrame): Promise<{
 		seat.wake = wakes.get(seat.name ?? "") ?? seat.wake;
 		seats.push(seat);
 		if (seat.alive === null) reasons.push(`NATIVE_PANE_UNAVAILABLE:${seat.pane}`);
-		if (!seat.named) reasons.push(`NAME_UNAVAILABLE:${seat.pane}`);
+		// NAMERETIRED1: nameError null with no name means no name source exists (retired Agent Mail), which is
+		// not a coverage failure; a real resolution error still names the pane.
+		if (!seat.named && seat.nameError !== null) reasons.push(`NAME_UNAVAILABLE:${seat.pane}`);
 		if (seat.goalPaused === null) reasons.push(`SESSION_STATE_UNAVAILABLE:${seat.pane}`);
 	}
 	const ready = await statusTrackerCount(entry, frame, ["ready"], sources);
