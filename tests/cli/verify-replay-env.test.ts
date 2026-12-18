@@ -34,3 +34,20 @@ test("host hook env: PYTHONPATH, PYTHONSTARTUP, BUN_OPTIONS and PI_TOUCH_* set o
 	const removed = res.log.split("\n").find(line => line.startsWith("replay env: removed host hook variables")) ?? "";
 	for (const key of ["BUN_OPTIONS", "PI_TOUCH_ID", "PI_TOUCH_SOCK", "PYTHONPATH", "PYTHONSTARTUP"]) expect(removed).toContain(key);
 });
+
+// VERIFYPLANTENV1 (ompkit-fp72.146): the verifier seat's own PLANT_PARENT (the shared-mode driver's parent sha) rode into
+// every replayed box, and plant-parent.sh prefers it over the export's HEAD~1, so a planted box replayed the caller's tree
+// and the box judged the wrong commit (a real planted negative returned rc 1 and forced REWORK). The box prints what it sees.
+const PLANT_PROBE = "#!/bin/sh\necho \"PLANT:${PLANT_PARENT:-unset}\"\n";
+const PLANT_BOX = "- [ ] [a] [build] `sh scripts/plant-probe.sh` -> PLANT:unset";
+
+test("VERIFYPLANTENV1: PLANT_PARENT set on verify never reaches a replayed box", async () => {
+	const { dir, sha } = await repo("plant-parent-env", { "plant-probe.sh": PLANT_PROBE });
+	const br = fakeBr(inReview(PLANT_BOX));
+	const env = { ...br.env, PLANT_PARENT: "2ce2970acb9712d5b2c0261c89dbb8df6d10df42" };
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env, trackerRepo: br.trackerRepo, dryRun: true });
+	expect(res.code, res.log).toBe("DRY_RUN");
+	expect(res.replays.map(r => [r.letter, r.pass]), res.log).toEqual([["a", true]]);
+	const removed = res.log.split("\n").find(line => line.startsWith("replay env: removed host hook variables")) ?? "";
+	expect(removed).toContain("PLANT_PARENT");
+});
