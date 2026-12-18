@@ -16,6 +16,18 @@ resolves inside the skill.
 
 ## The workflow, in order
 
+0. **Story before pixels (Joshua, 2026-12-18, J-2026-12-18-27).** Before any
+   foundation, token or render, write the page's story in
+   `frontend.foundations.json` under `story`: one `thesis` (the sentence the
+   reader should believe after ten seconds), 3–7 `beats` in order, each with
+   `finding` (what changed), `evidence` (source file and field, or ledger id,
+   and the value), `turningPoint` (the decision that caused it, in the
+   owner's own words where they exist), `cost` (what it cost or saved), and
+   `visual` (what the reader sees operating, never a count on its own). A
+   number earns a place on the page only by proving a beat; volume counts
+   (commits, tasks, releases) are activity, not change, and never lead. The
+   hero is the first beat shown working. A page that passes the checklist
+   without a story is not done.
 1. **Decide all foundations first.** Run
    `node <skill>/scripts/init.mjs [--out frontend.foundations.json] [--build-dir dist]`
    in the project. It writes `frontend.foundations.json`: every foundation
@@ -93,6 +105,24 @@ resolves inside the skill.
 8. **Show the owner the rendered page, never words.** Screenshots or the
    live page beside the picked direction and the reference picture.
    Reviews judge pixels.
+
+**Passing the checks is a floor, never approval (Joshua, 2026-12-18,
+J-2026-12-18-36).** `site check` and `site score` measure structure, counts and
+sizes; a page that passes all of them can still be a bad page (the rebuilt BTP
+page passed 29/29 and 6/6 and Joshua rejected it). No page is deployed,
+previewed or handed to the owner as a deliverable until the owner has approved
+its story (step 0) and picked one of 2-4 rendered directions (step 3), and
+every review of the exact page digest (truth, composition, accessibility) is
+pass: a HOLD from any review stops the deploy. Deploy only through `omp-kit
+site publish` (SITEPUBLISH1 ompkit-1qm5qw) once it ships.
+
+**The kit proves itself on the best before it builds ours (Joshua, 2026-12-18,
+J-2026-12-18-37).** The frontend pipeline must reproduce 10-20 reference sites
+(Jeffrey's best) and 5-10 best-in-class apps from content and scripted steps
+alone, scored at 390, 1024 and 1440 wide against each original's own run-to-run
+noise (apps by scripted journeys), before any of our pages is built through
+it. Generated files are hash-bound to the generator: a hand-edited page fails.
+When the CLI cannot build a page, fix the CLI, never the page (REPRO1).
 
 To preview the foundations as a page:
 `node <skill>/scripts/build-reference.mjs [--overlay <file>] [--out <file>]`.
