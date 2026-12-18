@@ -92,3 +92,41 @@ test("F04: malformed dotted named-field clauses cannot pass as literal prefixes"
 	const valid = judge(trailingDotName!, 0, "jobs.=7");
 	expect(valid.pass, valid.detail).toBe(true);
 });
+
+test("ZEROFAILSILENT1 silent zero fail: a silent rc-0 run satisfies a zero-fail expectation; one failure does not", () => {
+	// A pass/fail linter whose success output is silence plus rc 0 (ompkit-0ckbe.16 box [a]).
+	expect(judge("0 fail", 0, "").pass).toBe(true);
+	expect(judge("0 fail", 0, "\n").pass).toBe(true);
+	expect(judge("prints 0 fail", 0, "").pass).toBe(true);
+	expect(judge("prints failures=0", 0, "  ").pass).toBe(true);
+	expect(judge("0 fail: proves the plan register linter", 0, "").pass).toBe(true);
+	// A non-zero expectation still needs the literal summary.
+	expect(judge("1 fail", 0, "").pass).toBe(false);
+	expect(judge("prints 1 fail", 0, "").pass).toBe(false);
+	// Planted negative: an output that prints one failure is refused.
+	expect(judge("0 fail", 0, " 1 pass\n 1 fail").pass).toBe(false);
+	expect(judge("prints 0 fail", 0, "check-plan-register: 1 fail").pass).toBe(false);
+	// Output that names an error is not silence either.
+	expect(judge("0 fail", 0, "error: cannot read register").pass).toBe(false);
+	// A failed exit with silence still fails.
+	expect(judge("0 fail", 1, "").pass).toBe(false);
+	// A literal summary keeps the existing found detail.
+	expect(judge("0 fail", 0, " 3 pass\n 0 fail\n").detail).toBe("summary 0 fail: found");
+});
+
+test("ZEROFAILSILENT1 silent zero detail: the detail names a silent rc-0 satisfaction separately from a found summary", () => {
+	const silent = judge("0 fail", 0, "");
+	const silentPrints = judge("prints 0 fail", 0, "");
+	const found = judge("0 fail", 0, " 0 fail");
+	const refused = judge("0 fail", 0, " 1 fail");
+	expect(silent.pass, silent.detail).toBe(true);
+	expect(silentPrints.pass, silentPrints.detail).toBe(true);
+	expect(found.pass, found.detail).toBe(true);
+	expect(silent.detail).toContain("silent rc 0");
+	expect(silentPrints.detail).toContain("silent rc 0");
+	expect(found.detail).toBe("summary 0 fail: found");
+	expect(silent.detail).not.toBe(found.detail);
+	// Planted negative: an output containing 1 fail is refused and its detail says not found.
+	expect(refused.pass).toBe(false);
+	expect(refused.detail).toBe("summary 0 fail: not found");
+});

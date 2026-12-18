@@ -448,6 +448,11 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 	// " 2 pass\n 3 filtered out" both satisfied `3 pass`.
 	const counts = (kind: "pass" | "fail", count: string) =>
 		new RegExp(`(?<![\\w.])(?:${count}[ \\t]+${kind === "fail" ? "fail(?:ures?)?" : "pass"}|${kind === "fail" ? "fail(?:ures?)?" : "pass"}(?:[ \\t]+|[ \\t]*=[ \\t]*)${count})(?![\\w]|\\.\\d)`, "i").test(out);
+	// ZEROFAILSILENT1 (ompkit-rwx50): a checker whose success output is silence plus rc 0 (a pass/fail linter)
+	// cannot print the literal `0 fail`, so a zero-fail expectation is also satisfied by a successful run that
+	// printed nothing. Non-empty output (a summary, prose, an error) must still match the literal expectation,
+	// and a non-zero count still requires its literal summary.
+	const silentZero = out.trim() === "";
 	// Test titles may mention failed-case counts. Only summary lines or named metric assignments conflict.
 	const nonzeroFailures = out.split(/\r?\n/).some(line => {
 		const summary = /^(?:[#ℹ]\s*)?(?:(?:\d+\s+pass|pass\s+\d+)\s+)?(?:(\d+)\s+fail(?:ures?)?|fail(?:ures?)?(?:\s+|\s*=\s*)(\d+))$/i.exec(line.trim());
@@ -484,6 +489,7 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 	}
 	if ((m = /^(\d+)\s+fail(?:ures?)?$/i.exec(exp)) || (m = /^fail(?:ures?)?\s*=\s*(\d+)$/i.exec(exp))) {
 		const n = Number(m[1]);
+		if (n === 0 && rc === 0 && silentZero) return { pass: true, detail: "silent rc 0: empty output satisfies 0 fail" };
 		const pass = counts("fail", m[1]!) && (n === 0 ? rc === 0 && !nonzeroFailures : rc > 0);
 		return { pass, detail: `summary ${m[1]} fail: ${pass ? "found" : "not found"}` };
 	}
@@ -536,6 +542,7 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 		const failureCount = /^(?:(\d+)\s+fail(?:ures?)?|fail(?:ures?)?\s*=\s*(\d+))$/i.exec(needle);
 		if (failureCount !== null) {
 			const count = failureCount[1] ?? failureCount[2]!;
+			if (Number(count) === 0 && silentZero) return { pass: true, detail: "silent rc 0: empty output satisfies 0 fail" };
 			const pass = counts("fail", count) && (Number(count) !== 0 || !nonzeroFailures);
 			return { pass, detail: `summary ${count} fail: ${pass ? "found" : "not found"}` };
 		}
