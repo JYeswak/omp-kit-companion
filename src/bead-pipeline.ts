@@ -30,6 +30,9 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError } from "./bead-packet.ts";
 import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
+import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage, writeRoleSchemaFile, type RoleSpawnSpec } from "./role-output-schema.ts";
+export { buildRoleSpawnArgv };
+export type { RoleSpawnSpec };
 import type { BeadPacketInput, PacketContext, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
@@ -1951,25 +1954,6 @@ export function applyRoleTtsrMode(ledger: { roles: Record<PacketRole, Pick<RoleR
 	return roleOverlayYaml(mode);
 }
 
-export interface RoleSpawnSpec {
-	ompBin: string;
-	promptFile: string;
-	overlayFile: string;
-	cwd: string;
-	model: string;
-	label: string;
-	timeoutS: number;
-	maxCost?: string;
-}
-
-export function buildRoleSpawnArgv(spec: RoleSpawnSpec): string[] {
-	const argv = [spec.ompBin, "-p", "--mode", "json", "--no-title", "--yolo", "--max-time", String(spec.timeoutS),
-		"--cwd", spec.cwd, "--config", spec.overlayFile, "--model", spec.model, "--agent-name", spec.label];
-	if (spec.maxCost !== undefined && spec.maxCost !== "") argv.push("--max-cost", spec.maxCost);
-	argv.push(`@${spec.promptFile}`);
-	return argv;
-}
-
 export interface RoleUsage {
 	calls: number | null;
 	tokens: number | null;
@@ -2281,7 +2265,8 @@ async function spawnRole(
 			if (opts?.promptSuffix !== undefined) prompt += opts.promptSuffix;
 			promptBytes = new TextEncoder().encode(prompt).length;
 			writeFileSync(promptFile, prompt, "utf8");
-			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, ...(maxCost === undefined ? {} : { maxCost }) });
+			const schemaFile = writeRoleSchemaFile(owned.path, role);
+			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, schemaFile, ...(maxCost === undefined ? {} : { maxCost }) });
 			ledger.roles[role].argv = [...argv];
 			// A result file left by an earlier attempt must never pass for this one.
 			if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
@@ -2351,6 +2336,9 @@ async function spawnRole(
 				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label} on ${model}) did not exit within ${timeoutS}s; ${roleRetryHint(role, model, ledger.boardChannel)}${committedNote}`);
 			}
 			if (runResult.rc !== 0) {
+				if (isRoleSchemaRefusal(runResult.rc, validRoleResult(input.output.resultFile, ledger.bead, role, label))) {
+					throw new PipelineRefusal(ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage(role, label, model, input.output.resultFile, ledger.boardChannel));
+				}
 				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label} on ${model}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 			}
 		}
@@ -6612,8 +6600,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			const outcome = packetErrorOutcome(error);
 			return finish(outcome.state, outcome.detail);
 		}
-		if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL" || error.code === "BUDGET_EXHAUSTED")) {
-			return finish(error.code === "PROVIDER_REFUSAL" ? "PARKED:provider-refusal" : "PARKED:budget-exhausted", error.message);
+		if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL" || error.code === "BUDGET_EXHAUSTED" || error.code === ROLE_SCHEMA_REFUSAL_CODE)) {
+			return finish(error.code === "PROVIDER_REFUSAL" ? "PARKED:provider-refusal" : error.code === "BUDGET_EXHAUSTED" ? "PARKED:budget-exhausted" : ROLE_SCHEMA_PARK_STATE, error.message);
 		}
 		if (error instanceof PipelineRefusal && error.code.startsWith("BLOCKED:")) {
 			return finish(error.code as PipelineState, error.message);
