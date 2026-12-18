@@ -626,8 +626,14 @@ export function fullTestVerdict(input: { passed: boolean; blocked: boolean; caus
  * deny rule for that namespace (liveProducerPaths). With no fence (not darwin, no sandbox-exec) or the plain
  * operatorWriteFence, nothing is skipped and every change fails. Accepted residual, as for POSTFENCE: the fence covers
  * the test's own processes, not IPC or an existing hard link into the namespace.
+ * UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21): the 0.2.217 install (kit-update-job-02aa6ee4, receipt f29f21f0)
+ * ended ABORTED_AFTER_COMPENSATION / KIT_POSTCHECK_FAILED with 20 isolated-test failures, every one under
+ * ~/.local/state/omp-kit/gate-work/pre-push-gate-base.57131.DeU5Pa/tree/..., while live PASS and no stage failed.
+ * scripts/pre-push-gate.sh stages pre-push-gate-base.<pid>.* under <stateRoot>/gate-work when a fleet push runs from
+ * an ovnfs checkout (.git is a file), so gate-work joins the fenced producer namespaces: an isolated test cannot
+ * write it and external changes are attributed only under the fence for the same state root.
  */
-const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots"] as const;
+const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots", "gate-work"] as const;
 /**
  * SKILLPICKISOLATION1 (ompkit-e7xq3.2): the 0.2.180 install postcheck ended FAIL because the live
  * skillpick-v2 service rewrote its corpus state under <stateRoot>/skillpick-v2/ during the isolated
