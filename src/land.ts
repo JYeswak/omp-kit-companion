@@ -31,6 +31,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { assessFrontendLand, frontendBreakGlassId, frontendBreakGlassIdsInRecord, snapshotFrontend, type FrontendTree } from "./frontend-gate.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
@@ -3910,6 +3911,68 @@ type PreparedExactParent = {
 	checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
 };
 
+/**
+ * FRONTENDGATE1 (ompkit-ljtuu6): the candidate's tree, byte-exact. Build digests cover raw bytes, so blobs
+ * are read through `git cat-file` rather than a decoded string; a symlink or tree inside the build dir
+ * fails the listing (null) exactly as the checker fails closed.
+ */
+function landFrontendTree(repo: string, rev: string): FrontendTree {
+	return {
+		read: async (path) => {
+			const shown = gitBytes(repo, ["show", `${rev}:${path}`]);
+			return shown.code === 0 && !shown.interrupted ? shown.out : null;
+		},
+		list: async (prefix) => {
+			const listed = git(repo, ["ls-tree", "-r", "-l", "-z", `${rev}^{tree}`, "--", `:(literal)${prefix}/`]);
+			if (listed.code !== 0 || listed.interrupted) return null;
+			const files: { path: string; bytes: Buffer }[] = [];
+			for (const row of listed.out.split("\0")) {
+				if (row.length === 0) continue;
+				const tab = row.indexOf("\t");
+				const fields = row.slice(0, tab).split(/\s+/);
+				if (fields[1] !== "blob") return null;
+				const blob = gitBytes(repo, ["cat-file", "blob", fields[2] as string]);
+				if (blob.code !== 0 || blob.interrupted) return null;
+				files.push({ path: row.slice(tab + 1).slice(prefix.length + 1), bytes: blob.out });
+			}
+			return files;
+		},
+	};
+}
+
+/** The candidate's claimed break-glass id, honored only when one of its Bead trailers' records carries it. */
+function landBeadBreakGlass(repo: string, candidate: string, claimed: string): string | null {
+	for (const bead of landedBeads(repo, candidate)) {
+		const shown = trackerRun(repo, ["show", bead, "--json"]);
+		if (shown.rc !== 0 || shown.out.trim() === "") continue;
+		try {
+			if (frontendBreakGlassIdsInRecord(JSON.parse(shown.out) as unknown).includes(claimed)) return claimed;
+		} catch { /* an unreadable bead record does not record the decision */ }
+	}
+	return null;
+}
+
+/**
+ * FRONTENDGATE1: land refuses a front-end candidate whose sealed evidence does not bind this exact
+ * build and criteria digest, and a public or client surface lands only with the owner's approval of
+ * those digests. Break-glass is honored only for a Joshua decision id in the commit's
+ * `Frontend-Gate-Break-Glass:` trailer, which the bead must record first.
+ */
+async function frontendLandRefusal(repo: string, candidate: string, paths: readonly string[], message: string): Promise<CliResult | null> {
+	const claimed = frontendBreakGlassId(message);
+	const breakGlass = claimed === null ? null : landBeadBreakGlass(repo, candidate, claimed);
+	const snapshot = await snapshotFrontend(landFrontendTree(repo, candidate));
+	const verdict = await assessFrontendLand(snapshot, paths, {
+		where: `the candidate ${candidate.slice(0, 12)}`,
+		breakGlassDecision: breakGlass,
+	});
+	if (verdict.ok) return null;
+	const unrecorded = claimed !== null && breakGlass === null
+		? `; break-glass ${claimed} in the commit message is not recorded on the bead and is not honored`
+		: "";
+	return refused(verdict.code, `${verdict.detail}${unrecorded}`, verdict.remediation);
+}
+
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
 	service?: ExactLandServiceContext,
@@ -3974,6 +4037,9 @@ async function prepareExactParentAttempt(
 	if ("error" in owner) return owner.error;
 	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
 	if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
+	// FRONTENDGATE1: judged before any checkout or gate spend, on the candidate's own bytes.
+	const frontend = await frontendLandRefusal(repo, candidate, paths, body.out);
+	if (frontend !== null) return frontend;
 	const qualifiedBlobs: Record<string, WorktreeBlob> = {};
 	for (const path of paths) {
 		const entry = treeBlob(repo, candidate, path);
