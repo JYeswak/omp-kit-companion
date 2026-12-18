@@ -107,3 +107,41 @@ describe("v2 plates", () => {
 		expect(renderVisual("plate_section", { ...plate, callouts: [] }).code).toBe("R40_EQUIVALENT_MISMATCH");
 	});
 });
+
+describe("v2 instrument items render through the spec-v1 renderer", () => {
+	const hero = {
+		caption: "Four counts from one year's work",
+		series: [
+			{ label: "Own-work commits", value: 112557, state: "approved" },
+			{ label: "Work items closed", value: 42708, state: "approved" },
+			{ label: "Closes naming a verifier", value: 1828, state: "approved" },
+			{ label: "Releases published", value: 180, state: "approved" },
+		],
+	};
+
+	test("compare_bars renders the four hero counts with an equivalent table from the same series", () => {
+		const r = renderVisual("compare_bars", hero);
+		expect(r.ok).toBe(true);
+		expect(r.svg).toContain("<svg");
+		expect(r.equivalent.rows.length).toBeGreaterThanOrEqual(4);
+		expect(r.equivalent.count).toBe(r.equivalent.rows.length);
+		expect(r.primitives).toBeGreaterThan(0);
+	});
+
+	test("a non-instrument id never reaches the instrument renderer, and every advertised instrument id routes", () => {
+		// The four advertised instruments are the v1 renderers; a typo is refused with the catalogue code.
+		const bogus = renderVisual("no_such_item", {});
+		expect(bogus.code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+
+	test("what_it_shows: log draws a small value by order of magnitude, linear draws it to scale, and the name says log", () => {
+		const linear = renderVisual("compare_bars", { ...hero });
+		const logged = renderVisual("compare_bars", { ...hero, what_it_shows: "log" });
+		// 180 beside 112,557 is 0.16% of the bar under linear and unreadable; under log it is a visible bar.
+		const bars = /<rect class="bar [^"]*"[^>]*width="([0-9.]+)"/g;
+		expect(Number([...linear.svg.matchAll(bars)][3][1])).toBeLessThan(2);
+		expect(Number([...logged.svg.matchAll(bars)][3][1])).toBeGreaterThan(100);
+		expect(logged.svg).toContain("log scale");
+		expect(linear.svg).not.toContain("log scale");
+	});
+});

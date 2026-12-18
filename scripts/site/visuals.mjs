@@ -3,6 +3,8 @@
 // One idea per diagram; the layout is computed from the data, never hand-placed, and the same
 // data renders byte-identical SVG across runs (the density floor is met by the labels, not by
 // decorative ink).
+import { renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+
 const ESC = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const T = { pad: 16, node_w: 168, node_h: 44, gap_x: 56, gap_y: 34, font: 13, label_ceiling: 24 };
@@ -204,11 +206,42 @@ const DIAGRAMS = new Set(['arch_map', 'sequence_rail', 'state_ladder', 'contrast
 const EXHIBITS = new Set(['hero_flow', 'figure_flow']);
 const PLATES = new Set(['plate_section', 'plate_close']);
 
+const INSTRUMENTS = new Set(['compare_bars', 'ledger', 'xy_plot', 'console']);
+
+/**
+ * The four advertised instrument items render through spec v1's own renderer: the v2 item's contract is the
+ * v1 renderer's data contract, so the standalone verb and a page's instrument slot cannot drift. Returns the
+ * same shape as the other classes so the CLI and the page treat every item alike.
+ */
+function renderInstrumentItem(id, data) {
+	let html;
+	try {
+		html = renderInstrument({ id, data });
+	} catch (error) {
+		return { ok: false, code: 'R34_VISUAL_NOT_IN_CATALOG', detail: `${id}: ${String(error?.message ?? error)}` };
+	}
+	const svg = html.match(/<svg[\s\S]*?<\/svg>/)?.[0] ?? '';
+	const equivalent = [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+		.map((match) => match[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim())
+		.filter((row) => row.length > 0);
+	return {
+		ok: true,
+		role: 'informative',
+		svg,
+		title: data.title ?? data.caption ?? id,
+		labels: (data.series ?? data.events ?? data.points ?? data.lines ?? []).length,
+		primitives: (svg.match(/<(?:rect|line|circle|path|text|polyline|polygon)\b/g) ?? []).length,
+		height: 160,
+		equivalent: { kind: 'table', rows: equivalent, count: equivalent.length },
+	};
+}
+
 /** The catalogue's single entry point: an item id plus its data, one of the five classes. */
 export function renderVisual(id, data) {
 	if (EXHIBITS.has(id)) return renderExhibit(id, data);
 	if (PLATES.has(id)) return renderPlate(id, data);
 	if (DIAGRAMS.has(id)) return renderDiagram(id, data);
+	if (INSTRUMENTS.has(id)) return renderInstrumentItem(id, data);
 	return { ok: false, code: 'R34_VISUAL_NOT_IN_CATALOG', detail: `no item '${id}' in the catalogue` };
 }
 
@@ -221,11 +254,20 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	const { readFileSync, writeFileSync } = await import('node:fs');
+	const { join, dirname } = await import('node:path');
+	const { fileURLToPath } = await import('node:url');
+	// The identity a figure carries is the catalogue's own version, never a placeholder: an instrument item is
+	// version 2 while the diagram, exhibit and plate items are version 1.
+	const here = dirname(fileURLToPath(import.meta.url));
+	const catalog = JSON.parse(readFileSync(join(here, '..', '..', 'skills', 'frontend-foundations', 'reference', 'spec', 'v2', 'catalog.json'), 'utf8'));
+	const item = (catalog.items ?? []).find((candidate) => candidate.id === id);
+	if (!item) { console.error(JSON.stringify({ ok: false, code: 'R34_VISUAL_NOT_IN_CATALOG', detail: `no item '${id}' in the catalogue` })); process.exit(3); }
+	const version = Number(item.version ?? 1);
 	const data = JSON.parse(readFileSync(rest[dataFlag + 1], 'utf8'));
 	const r = renderVisual(id, data);
 	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
 	// Every interpolation goes through ESC: labels, titles and ids reach the page from data.
-	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@1"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
+	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@${version}"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
 	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
 	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
 }

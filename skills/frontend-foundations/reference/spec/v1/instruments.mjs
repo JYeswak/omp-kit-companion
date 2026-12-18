@@ -129,17 +129,23 @@ function compareBars(d) {
   const series = d.series || [];
   const max = d.max || Math.max(...series.map((s) => s.value), 1);
   const rowH = 56, w = 720, barX = 0, barMax = w - 110;
+  // The v2 catalogue declares what the shape carries: ratio|delta|log. A log declaration is honored here, or a
+  // 180 beside a 112,557 draws as a 0.16% sliver the eye cannot read and the printed number disagrees with the
+  // picture. Log bars are log(v+1) over log(max+1); zero stays empty. The printed value is exact in both.
+  const log = d.what_it_shows === 'log';
+  const share = (v) => (log ? (v > 0 ? Math.log(v + 1) / Math.log(max + 1) : 0) : pct(v, max) / 100);
   const bars = series.map((s, i) => {
     const y = i * rowH;
-    const width = (pct(s.value, max) / 100) * barMax;
+    const width = share(s.value) * barMax;
     const cls = STATE_CLASS[s.state] || 'is-none';
     return `<text x="0" y="${y + 12}" class="t-label">${esc(s.label)}</text>
       <text x="${w}" y="${y + 12}" text-anchor="end" class="t-val">${esc(s.value)}${esc(d.unit || '')}</text>
       <rect class="bar ${cls} anim-grow" x="${barX}" y="${y + 22}" width="${width}" height="12" rx="3" style="animation-delay:${i * 90}ms"/>`;
   }).join('');
   const rows = series.map((s) => `<tr><td>${esc(s.label)}</td><td>${esc(s.value)}${esc(d.unit || '')}</td><td>${chip(s.state)}</td></tr>`).join('');
+  const aria = `${d.aria || 'Comparison'}${log ? ' — log scale: bar length follows order of magnitude, the printed value is exact' : ''}`;
   return `<figure class="inst" data-instrument="compare_bars" style="--min-h:160px">
-    <svg class="inst-svg inst-graphic" viewBox="0 0 ${w} ${series.length * rowH}" role="img" aria-label="${esc(d.aria || 'Comparison')}">${bars}</svg>
+    <svg class="inst-svg inst-graphic" viewBox="0 0 ${w} ${series.length * rowH}" role="img" aria-label="${esc(aria)}">${bars}</svg>
     <div class="inst-fallback"><table><caption>${esc(d.caption || 'Values')}</caption><thead><tr><th scope="col">Series</th><th scope="col">Value</th><th scope="col">State</th></tr></thead><tbody>${rows}</tbody></table></div></figure>`;
 }
 
