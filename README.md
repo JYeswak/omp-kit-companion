@@ -513,7 +513,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit skills` | `skills find Q... [--bm25] [--sections] \| skills index \| skills manual [--profile NAME] \| skills canary-report` | Find skills, return exact sections, build their corpus, apply or undo a smaller catalog, report canary searches; stale fallback marked. | `omp-kit skills find isolated checkout --sections --json` |
 | `omp-kit lsp` | `lsp setup --plan [--project PATH] [--file PATH]` | Readiness only; full needs source-backed OMP | `omp-kit lsp setup --plan --json` |
 | `omp-kit memory` | `memory audit --store-root PATH --yes` | Consented audit of a Mnemopi store | `omp-kit memory audit --store-root /private/isolated/mnemopi --yes --json` |
-| `omp-kit planning` | `planning score\|convert\|kickoff\|prompt\|reviews` | Planning diagnostics, conversion, kickoff check, plan-review check, or a pinned prompt. | `omp-kit planning score --fleet --json` |
+| `omp-kit planning` | `planning score\|convert\|round\|kickoff\|prompt\|reviews` | Planning diagnostics, rounds, and prompts. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml` fields and hashes; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
 | `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work needs its author's `in_review` handoff before replay; open-bead verification stays supported | `omp-kit verify x` |
@@ -594,6 +594,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `planning prompt` | Print one pinned prompt (blend, refine, polish) after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |
 | `planning kickoff check` | Check a kickoff document (template: `skills/jeff-planning-enhanced/references/KICKOFF_template.md`) has content under What it is, Who uses it, End state and Constraints. Presence only; exits 1 on gaps. | `omp-kit planning kickoff check --file KICKOFF.md --json` |
 | `planning reviews` | Check every finding has a disposition with evidence, criticals are verified by another lab, and the generated reviews-table block matches the files; `--table` prints it. | `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json` |
+| `planning round` | Fresh round. | `omp-kit planning round --plan P --mission M --reviewer-model R --out D` |
 | `review reduce` | Minimize a public-synthetic false fire without weakening its benign context | `omp-kit review reduce --rules /abs/rules --fixture /abs/fixture.json --json` |
 
 ### Doctor scopes
