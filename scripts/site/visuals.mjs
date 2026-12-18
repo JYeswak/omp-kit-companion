@@ -188,9 +188,14 @@ export function renderDiagram(id, data) {
 	}
 	out.push(`</g>`);
 	// The equivalent is generated from the same data; its row count is the R40 count.
+	// The equivalent is read aloud and, under 40rem, shown as the figure's text: it names the node
+	// labels, not their ids, and leaves out the state keyword (the reader is told what the step is,
+	// not that a rectangle has a CSS class; the 2026-12-18 composition pass found raw "n1 → n2" and
+	// "(pending)" reaching readers).
+	const nodeName = new Map(nodes.map((x) => [String(x.id), String(x.label ?? x.id)]));
 	const eq = [
-		...nodes.map((x) => `${x.label ?? x.id}${x.state ? ` (${x.state})` : ''}`),
-		...edges.map((e, i) => `step ${i + 1}: ${e.from} → ${e.to}${e.label ? ` — ${e.label}` : ''}`),
+		...nodes.map((x) => String(x.label ?? x.id)),
+		...edges.map((e, i) => `step ${i + 1}: ${nodeName.get(String(e.from)) ?? e.from} → ${nodeName.get(String(e.to)) ?? e.to}${e.label ? ` — ${e.label}` : ''}`),
 	];
 	const labels = nodes.map((x) => String(x.label ?? '')).filter(Boolean);
 	// Geometric primitives only - the same set the extractor counts (path, line, polyline, circle,

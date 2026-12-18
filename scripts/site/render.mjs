@@ -36,8 +36,12 @@ function catalogueFigure(f) {
   // The canvas takes the item's own drawing size: a canvas_scene draws 640x360, so the old 560x220
   // placeholder cropped the live drawing to its top half (found 2026-12-18 on the gallery scenes).
   const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
+  // Diagrams are fixed-width drawings (a six-node rail is 1320 units wide): under 40rem the SVG
+  // shrinks to a strip whose labels print around 3.5 px, so the small-screen rule hides the strip
+  // and the inst-fallback list (shown at that width) carries the content instead.
+  const bodyClass = item.class === 'diagram_set' ? 'fig-body fig-diagram' : 'fig-body';
   return `<figure data-visual="${esc(named)}" data-source="${source}">
-  <div class="fig-body">${r.svg}</div>
+  <div class="${bodyClass}">${r.svg}</div>
   ${caption}${equivalent}${motionLayer}
 </figure>`;
 }
@@ -300,6 +304,7 @@ ${INSTRUMENT_CSS}
 .fig-body .plate-dot{fill:var(--accent)}
 .fig-body .plate-subject{fill:var(--panel)}
 .fig-body .delta-label{fill:var(--accent)}
+@media (max-width:40rem){.fig-diagram{display:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 </style>
 </head>
