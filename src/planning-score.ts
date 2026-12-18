@@ -231,6 +231,9 @@ function isParked(bead: PlanningBead): boolean {
 	return status === "parked" || status === "deferred" || hasIssueLabel(bead, "parked") || hasIssueLabel(bead, "deferred");
 }
 
+/** A git revision or range designator rather than a directory: HEAD, HEAD~2, HEAD^, a hex sha, @, @{upstream}. */
+const REVISION_QUALIFIER = /^(?:[0-9a-f]{4,40}|HEAD(?:[~^]\d*)*|@(?:\{[^}]*\})?)$/i;
+
 function normalizedBreadthPath(raw: string): string | null {
 	const leading = "`'\"([{<";
 	const trailing = "`'\".,;:!?)]}>";
@@ -239,6 +242,15 @@ function normalizedBreadthPath(raw: string): string | null {
 	while (start < end && leading.includes(raw[start]!)) start++;
 	while (end > start && trailing.includes(raw[end - 1]!)) end--;
 	let path = raw.slice(start, end);
+	// PLANSCOREBREADTH1: a revision-qualified reference (`git show HEAD~1:scripts/measure.py`,
+	// `<rev>:path`) names the same file at another revision. Left whole it becomes a second
+	// component for one file, so a bead reads as oversized when its real footprint is at the limit.
+	const revColon = path.indexOf(":");
+	if (revColon > 0) {
+		const qualifier = path.slice(0, revColon);
+		const target = path.slice(revColon + 1);
+		if (!qualifier.includes("/") && REVISION_QUALIFIER.test(qualifier)) path = target;
+	}
 	const colon = path.lastIndexOf(":");
 	if (colon > path.lastIndexOf("/")) {
 		const suffix = path.slice(colon + 1).split("-");
