@@ -5,7 +5,8 @@ import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 
 afterAll(cleanupAllOwnedTmp);
-const script = resolve(import.meta.dir, "../../scripts/test-budget.ts");
+// TEST_BUDGET_SCRIPT lets the planted-parent box run this file against the parent's script (scripts/plant-parent.sh).
+const script = process.env.TEST_BUDGET_SCRIPT ?? resolve(import.meta.dir, "../../scripts/test-budget.ts");
 const verdictStore = resolve(import.meta.dir, "../../scripts/full-suite-verdict-store.py");
 function fixture() {
 	const root = ownedTmp("test-budget").path;
@@ -318,6 +319,37 @@ test("FILEBUDGET1 v2 CPU-equivalent overage is RED inside the envelope and UNQUA
 	expect(busy.rc).toBe(75); // Equivalent 88 s does not turn an unqualified wall observation into PASS.
 	// A qualified run within the ceiling passes.
 	expect((await measured(root, "same.test.ts", 1000, "same.test.ts", { cpu_user_ms: 44000, cpu_system_ms: 0, load_1m: 5, load_1m_end: 5 })).rc).toBe(0);
+});
+
+test("GATEBUDGET1 (ompkit-w9w4i): a wall overage on a busy host is QUEUED 76, while quiet and work-dominated rows still refuse", async () => {
+	const root = fixture();
+	// The measured row that refused a green push (2026-12-18): 159.5 s wall / 42.5 s cpu under a 90 s ceiling at
+	// load1 77 on 32 cores with 45 affected tests green. Waiting, not work: neither RED nor PASS.
+	const busy = await measured(root, "same.test.ts", 159477, "same.test.ts", { cpu_user_ms: 42532, cpu_system_ms: 0, load_1m: 77.474, load_1m_end: 76.208 });
+	expect(busy.rc, busy.stdout).toBe(76);
+	const queuedData = JSON.parse(busy.stdout);
+	expect(queuedData.status).toBe("QUEUED");
+	expect(queuedData.file_budget.violations).toEqual([]);
+	expect(queuedData.file_budget.queued[0]).toMatchObject({ path: "same.test.ts", clock: "busy-wall", cap_s: 90, quiet_limit: 32 });
+	expect(busy.stderr).toContain("QUEUED same.test.ts");
+	expect(busy.stderr).toContain("waiting, not work: neither RED nor PASS");
+	// Quiet host: the same overage is the file's own wall and still refuses, exactly as before.
+	const quiet = await measured(root, "same.test.ts", 159477, "same.test.ts", { cpu_user_ms: 42532, cpu_system_ms: 0, load_1m: 5, load_1m_end: 5 });
+	expect(quiet.rc).toBe(1);
+	expect(JSON.parse(quiet.stdout).file_budget.violations[0].clock).toBe("qualified-wall");
+	// Work-dominated row: a CPU-equivalent overage refuses at any load, busy host included.
+	// The elapsed time must exceed the cap, or this row cannot reach the queued predicate at all:
+	// with elapsed below the ceiling `queued` is false whatever the CPU guard says, and dropping
+	// `!cpuOver` from the predicate would survive. This is the row that keeps that guard honest.
+	const policyPath = join(root, ".github/test-budget.json");
+	const policy = JSON.parse(await Bun.file(policyPath).text());
+	policy.changed_file_budget.references["same.test.ts"] = reference();
+	writeFileSync(policyPath, JSON.stringify(policy));
+	const work = await measured(root, "same.test.ts", 159477, "same.test.ts", { cpu_user_ms: 46000, cpu_system_ms: 0, load_1m: 77.474, load_1m_end: 77.474 });
+	expect(work.rc, work.stdout).toBe(1);
+	const workData = JSON.parse(work.stdout);
+	expect(workData.file_budget.violations[0]).toMatchObject({ clock: "cpu-equivalent", equivalent_wall_s: 92, cap_s: 90 });
+	expect(workData.file_budget.queued).toEqual([]);
 });
 
 test("FILEBUDGET1 v2 original grandfather references preserve their exact evidence-bound CPU ceilings", async () => {
