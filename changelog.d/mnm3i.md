@@ -1,0 +1,4 @@
+### Fixed
+
+- `omp-kit site new` now emits the content shape the renderer reads for every archetype: a hero carries a `headline` object (`text` + `accent`) and a `ctas` array, a receipt is a `{label, href}` object, a compare carries `columns` + `rows`, a ledger `entries`, a gallery a `figures` list, a close `exit_links`, and each scaffold carries a section `id` plus a `#top` anchor. Before, `site new` wrote the grammar's slot names verbatim (`h1`, `accent_phrase`, `cta_primary`, a string receipt), so every scaffold was refused at render with `R22_SECTION_NO_ARTIFACT`. Found by exercising the installed site verbs on 2026-12-17.
+- `site render` and the `site check` R23 rule now refuse an unfilled `__slot__` value by its own pattern. Before, a scaffold stayed refused only because its note happened to contain the word `placeholder`; rewording the note would have let an unfilled scaffold render.
