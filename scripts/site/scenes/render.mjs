@@ -134,7 +134,9 @@ export function renderScene(id, data) {
           `${spec.what}, shown at rest: ${prims} marks from the same 420-point field.`,
           `Live view: ${data.caption ?? title}`,
         ];
-  const script = `${CLIENT}\nwindow.__ompSceneMount(document.getElementById(${JSON.stringify(`${id}-canvas`)}), ${JSON.stringify(id)}, ${w}, ${h}, ${u}, ${JSON.stringify(col)});`;
+  // Find this figure's own canvas from the running script tag, falling back to the standalone id: a page
+  // can hold two of the same scene, and the page layer names each canvas with its own instance id.
+  const script = `${CLIENT}\n;(function(){var sc=document.currentScript,host=sc&&sc.closest?sc.closest('figure'):null,c=(host&&host.querySelector('canvas'))||document.getElementById(${JSON.stringify(`${id}-canvas`)});window.__ompSceneMount(c, ${JSON.stringify(id)}, ${w}, ${h}, ${u}, ${JSON.stringify(col)});})();`;
   if (script.length > 65536) return { ok: false, code: 'R46_JS_BUDGET_EXCEEDED', detail: `scene script ${script.length} > 65536` };
   return {
     ok: true,

@@ -7,9 +7,15 @@ import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
 import { renderVisual } from './visuals.mjs';
 
+/** Each figure gets its own instance id (hero_flow-1, hero_flow-2, ...) so a page can carry two of the
+ *  same catalogue item without sharing a canvas id or a control set. Reset at the start of renderSite so
+ *  the same content renders byte-identical every time. */
+let figureSerial = 0;
+
 /** One catalogue item's figure markup: its identity, the data digest, the rest state, an optional
  *  caption, the accessible equivalent list and the opt-in canvas/script layer. */
 function visualFigure({ named, id, r, data, caption, instrument }) {
+  const instance = `${id}-${++figureSerial}`;
   const source = createHash('sha256').update(JSON.stringify(data || {})).digest('hex').slice(0, 16);
   const equivalent = r.equivalent.rows.length
     ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
@@ -17,8 +23,12 @@ function visualFigure({ named, id, r, data, caption, instrument }) {
   // A decorative item is charged no caption: the section's own caption already covers it.
   const cap = r.role === 'decorative' || !caption ? '' : `<figcaption>${esc(caption)}</figcaption>`;
   // An exhibit carries its opt-in script: catalogue-validated id and numeric values only. The canvas
-  // is named, not hidden: R41 reads any aria-hidden in an informative figure as a hidden exhibit.
-  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}"></canvas><script>${r.script}</script>` : '';
+  // is named, not aria-hidden (R41 reads any aria-hidden in an informative figure as a hidden
+  // exhibit) and starts hidden: the rest state is the final-frame SVG until the script mounts.
+  const controls = Array.isArray(r.controls) && r.controls.length
+    ? `<div class="exhibit-controls" role="group" aria-label="${esc(r.title || named)} controls">${r.controls.map((c) => `<button type="button" data-exhibit="${esc(instance)}" data-exhibit-control="${esc(c.id)}">${esc(c.label)}</button>`).join('')}</div>`
+    : '';
+  const motionLayer = r.script ? `${controls}<canvas id="${esc(instance)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}" hidden></canvas><script>${r.script}</script>` : '';
   const instrumentAttr = instrument ? ` data-instrument="${esc(instrument)}"` : '';
   return `<figure data-visual="${esc(named)}"${instrumentAttr} data-source="${source}">
   <div class="fig-body">${r.svg}</div>
@@ -220,6 +230,7 @@ const SECTION = {
 
 // ---------- page ----------
 function renderSite(content) {
+  figureSerial = 0;
   if (!content.site || !content.site.title) refuse('R22_SECTION_NO_ARTIFACT', 'content.site.title is required');
   if (content.site.spec && content.site.spec !== grammar.spec_version) refuse('R27_VERSION_MISMATCH', `content targets spec ${content.site.spec}, renderer is ${grammar.spec_version}`);
   const scan = JSON.stringify(content).toLowerCase();
@@ -303,7 +314,10 @@ figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
 .fig-body{max-width:100%;overflow-x:auto}
-.fig-body svg{max-width:100%;height:auto;display:block}
+.fig-body svg,.fig-body canvas{max-width:100%;height:auto;display:block}
+.exhibit-controls{display:flex;gap:.5rem;margin:0 0 .75rem}
+.exhibit-controls button{font-family:var(--mono);font-size:.72rem;padding:.35em .7em;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:var(--radius);cursor:pointer}
+.exhibit-controls button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
 .fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
 .fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
