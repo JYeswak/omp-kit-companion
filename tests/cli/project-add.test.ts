@@ -4,6 +4,7 @@ import { readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deliverFirstSeatGoal } from "../../src/send.ts";
 import { applyProjectAdd, planProjectAdd } from "../../src/project-add.ts";
+import { expectedStartupSeats, validatePlanStartup } from "../../src/plan-start.ts";
 import { projectStatus, resolveTurnOnPath, resolveRosterPath } from "../../src/project-add.ts";
 import { runPlanningScore } from "../../src/planning-score.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -734,6 +735,94 @@ test("REPOMANAGED1 registry row without verifiable repo aborts unverified", asyn
 		task.cleanup();
 	}
 }, fixtureDeadlineS(60) * 1000);
+
+test("PLANSTART1 startup", async () => {
+	const workers = 1, profile = "codex";
+	// The expected started seats derive from the approved configuration —
+	// never from observed roster counts or a hardcoded census.
+	const expected = expectedStartupSeats({ workers, profile });
+	expect(expected).toEqual([
+		{ role: "director", program: "omp", model: "omp-profile:codex" },
+		{ role: "worker", program: "omp", model: "omp-profile:codex" },
+	]);
+	expect(expectedStartupSeats({ workers: 2, profile, model: "model-x" })).toEqual([
+		{ role: "director", program: "omp", model: "model-x" },
+		{ role: "worker", program: "omp", model: "model-x" },
+		{ role: "worker", program: "omp", model: "model-x" },
+	]);
+	const live = `${expected.length}/${expected.length}`;
+	const f = await fixture();
+	try {
+		// Server-contract mutants: a missing required field fails, nothing is minted.
+		const probe = (args: Record<string, unknown>) => fetch(`http://127.0.0.1:${f.mail.port}/api`, {
+			method: "POST",
+			body: JSON.stringify({ params: { name: "create_agent_identity", arguments: { project_key: f.repo, ...args } } }),
+		});
+		for (const args of [{ model: "omp-profile:codex" }, { program: "omp" }]) {
+			const res = await probe(args);
+			expect(res.ok).toBe(false);
+			expect(res.status).toBe(400);
+		}
+		const probed = f.mail.calls.length;
+		// Actual startup through the real CLI.
+		const applied = await cli(f, ["project", "add", f.repo, "--session", "skillgrowth", "--workers", String(workers), "--profile", profile, "--apply", "--yes", "--json"]);
+		expect(applied.code, applied.out + applied.err).toBe(0);
+		expect(JSON.parse(applied.out).data.census).toEqual({ named: live });
+		// Every minted identity carries the config-derived program/model identity.
+		const mints = f.mail.calls.slice(probed).filter((call) => call.tool === "create_agent_identity");
+		expect(mints).toHaveLength(expected.length);
+		mints.forEach((call, index) => {
+			expect(call.args).toEqual({ project_key: f.repo, program: expected[index]!.program, model: expected[index]!.model });
+		});
+		// The real evidence validates against the config-derived expectation.
+		const observed = mints.map((call, index) => ({ name: f.mail.minted[index]!, program: call.args.program as string, model: call.args.model as string }));
+		expect(validatePlanStartup({ observed, expected }).ok).toBe(true);
+		expect(validatePlanStartup({ observed, expected, allowedNames: f.mail.minted }).ok).toBe(true);
+		// Mutants stay non-admitted: a hidden seat, a missing required field,
+		// a wrong model, and an empty observation for the expected live set.
+		const extra = validatePlanStartup({ observed: [...observed, { name: "Ghost", program: "omp", model: "omp-profile:codex" }], expected });
+		expect(extra.ok).toBe(false);
+		if (extra.ok) throw new Error("an extra seat validated");
+		expect(extra.code).toBe("PLAN_STARTUP_MISMATCH");
+		const hidden = validatePlanStartup({ observed: [{ ...observed[0]!, name: "Ghost" }, observed[1]!], expected, allowedNames: f.mail.minted });
+		expect(hidden.ok).toBe(false);
+		if (hidden.ok) throw new Error("a hidden seat validated");
+		expect(hidden.code).toBe("PLAN_STARTUP_MISMATCH");
+		expect(hidden.detail).toContain("Ghost");
+		const noProgram = validatePlanStartup({ observed: [{ ...observed[0]!, program: "" }, observed[1]!], expected });
+		expect(noProgram.ok).toBe(false);
+		if (noProgram.ok) throw new Error("a missing program validated");
+		expect(noProgram.code).toBe("PLAN_STARTUP_UNKNOWN");
+		expect(noProgram.detail).toContain("program");
+		const wrongModel = validatePlanStartup({ observed: [{ ...observed[0]!, model: "model-y" }, observed[1]!], expected });
+		expect(wrongModel.ok).toBe(false);
+		if (wrongModel.ok) throw new Error("a wrong model validated");
+		expect(wrongModel.code).toBe("PLAN_STARTUP_MISMATCH");
+		const empty = validatePlanStartup({ observed: [], expected });
+		expect(empty.ok).toBe(false);
+		if (empty.ok) throw new Error("an empty startup validated");
+		expect(empty.code).toBe("PLAN_STARTUP_UNKNOWN");
+		// Status reads exactly the minted live set: every seat named and alive, none hidden.
+		const status = await cli(f, ["project", "status", "skillgrowth", "--json"]);
+		expect(status.code, status.out + status.err).toBe(0);
+		const reported = JSON.parse(status.out).data;
+		expect(reported.census).toEqual({ named: live });
+		expect(reported.seats.map((seat: { name: string }) => seat.name).sort()).toEqual([...f.mail.minted].sort());
+		for (const seat of reported.seats) {
+			expect(seat.named).toBe(true);
+			expect(seat.alive).toBe(true);
+		}
+		// Default settings are unchanged: no model pin in the roster, the
+		// director carries its goal with no pause record.
+		expect(JSON.parse(readFileSync(f.rosterPath, "utf8")).sessions.skillgrowth).toEqual({ director: "TurquoisePuma", workers: ["FoggyValley"] });
+		const journal = readFileSync(f.sessionFile(f.directorBlock), "utf8");
+		expect(journal).not.toContain("goal_paused");
+		expect(journal).toContain('"status":"active"');
+	} finally {
+		f.killDecoys();
+		f.mail.server.stop(true);
+	}
+}, fixtureDeadlineS(300) * 1000);
 
 test("PLANGATE1 a declared failing plan refuses with PLAN_GATE_RED; a passing plan admits the seats", async () => {
 	const f = await fixture();

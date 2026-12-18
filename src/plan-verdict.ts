@@ -20,6 +20,9 @@ import type { MissionScore, PlanningScoreTuning, PlanningStatus } from "./planni
 /** Bumped when the binding computation changes; part of the scorer identity. */
 export const PLAN_VERDICT_READER_VERSION = 1;
 
+/** Bumped when the start-gate computation changes; not part of the scorer identity. */
+export const PLAN_START_GATE_VERSION = 1;
+
 export type PlanVerdictExpectation = {
 	mission: string;
 	/** sha256 of the approved plan file bytes. */
@@ -61,8 +64,45 @@ export type PlanVerdictAdmission = {
 	admission: "build" | "planning-only";
 	observed: { mission: string; planRev: string | null; graphRev: string | null; scorerId: string };
 	expected: PlanVerdictExpectation;
+	/** Sorted names of FAIL-status metrics in the recorded score; empty when none failed. */
+	failing: string[];
 	reasons: string[];
 };
+
+/** Sorted FAIL-status metric names in the recorded score; [] when the shape is absent. */
+function failingMetrics(score: MissionScore): string[] {
+	if (score === null || typeof score !== "object" || !("metrics" in score)) return [];
+	const metrics: unknown = score.metrics;
+	if (metrics === null || typeof metrics !== "object" || Array.isArray(metrics)) return [];
+	const names: string[] = [];
+	for (const [name, metric] of Object.entries(metrics)) {
+		if (metric !== null && typeof metric === "object" && "status" in metric && metric.status === "FAIL") names.push(name);
+	}
+	return names.sort();
+}
+
+export type PlanStartGate = { ok: true } | { ok: false; code: "PLAN_GATE_RED"; detail: string; remediation: string };
+
+/**
+ * PLANSTART1 (ompkit-1ra0d.252.2): project-add and goal-delivery side effects
+ * consume the shared bound PLANVERDICT1 admission. Only a build admission
+ * admits the intended scoped operation; anything else refuses PLAN_GATE_RED
+ * naming every failing metric, or every blocking reason when no metric failed.
+ * Pure predicate: nothing is registered, written, started, or sent.
+ */
+export function planStartGate(verdict: PlanVerdictAdmission): PlanStartGate {
+	if (verdict.admission === "build") return { ok: true };
+	const failing = [...verdict.failing].sort();
+	const detail = failing.length > 0
+		? `planning admission is ${verdict.status} (failing: ${failing.join(", ")})`
+		: `planning admission is ${verdict.status} (${verdict.reasons.length > 0 ? verdict.reasons.join(", ") : "no build admission"})`;
+	return {
+		ok: false,
+		code: "PLAN_GATE_RED",
+		detail,
+		remediation: "Fix the failing metric(s) or re-approve the plan, then retry; nothing was registered or sent.",
+	};
+}
 
 function confine(repoRoot: string, raw: string): string | null {
 	const root = resolve(repoRoot);
@@ -93,7 +133,7 @@ export function readPlanVerdict(input: PlanVerdictInput): PlanVerdictAdmission {
 	// different mission, so there is no configured-mission verdict to bind.
 	if (input.score.mission !== input.mission || input.expected.mission !== input.mission) {
 		reasons.push("PHANTOM_MISSION");
-		return { status: "UNKNOWN", admission: "planning-only", observed, expected: input.expected, reasons };
+		return { status: "UNKNOWN", admission: "planning-only", observed, expected: input.expected, failing: [], reasons };
 	}
 
 	const planResolved = confine(input.repoRoot, input.planPath);
@@ -122,5 +162,5 @@ export function readPlanVerdict(input: PlanVerdictInput): PlanVerdictAdmission {
 
 	const admission: "build" | "planning-only" =
 		!input.paused && status === "PASS" && reasons.length === 0 ? "build" : "planning-only";
-	return { status, admission, observed, expected: input.expected, reasons };
+	return { status, admission, observed, expected: input.expected, failing: failingMetrics(input.score), reasons };
 }
