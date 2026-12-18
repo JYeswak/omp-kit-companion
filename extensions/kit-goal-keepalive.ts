@@ -34,8 +34,10 @@ export function heartbeatMessage(seat: string): string {
  * Zero-tool and pending-input are read off the agent_end messages seam (the AgentEndEvent.messages shape
  * kit-callback already relies on): without a non-empty transcript the idle turn is unproven and the
  * extension fails closed. Exactly-once across consecutive idle turns comes from the `continued` latch,
- * which survives turn boundaries and re-arms only on observed tool use, a fresh goal id, user input consumed
- * by a started turn, or a session reset. No new host API is required. */
+ * which survives turn boundaries and re-arms only on an observed tracker/git/Board-task effect, a fresh
+ * goal id, user input consumed by a started turn, or a session reset. A turn whose tool calls changed no
+ * tracker, git or Board-task state (reads, varying cursors/logs, successful reads, arbitrary output,
+ * pending-only todos) stays quiet and leaves the latch untouched. No new host API is required. */
 export const GOAL_CONTINUE = "kit-goal-continue";
 export function continueMessage(seat: string): string {
 	return `[kit-goal-continue] ${seat}: goal still active but the turn ended with no tool call (single continuation). `
@@ -61,11 +63,148 @@ function hasToolCall(messages: readonly EndMessage[]): boolean {
 	}
 	return false;
 }
+/** Tools whose successful result alone proves a tracker/git-visible mutation. Reads, todos and
+ * unknown tools never count: a command name, a changing cursor/log, a successful read or arbitrary
+ * output is no progress. Bash mutations (br close/update/create, git commit/push/merge) are judged
+ * from the matched tool call's command text plus its successful result, never the name alone. */
+const MUTATING_TOOL_NAMES: Record<string, true> = { write: true, edit: true, apply_patch: true, commit: true };
+const TRACKER_MUTATING_VERBS: Record<string, true> = { close: true, update: true, create: true };
+const GIT_MUTATING_VERBS: Record<string, true> = { commit: true, push: true, merge: true };
+function toolCallCommand(call: Record<string, unknown>): string | null {
+	const args = call["arguments"];
+	const input = call["input"];
+	const raw = (args && typeof args === "object" && typeof (args as Record<string, unknown>)["command"] === "string")
+		? (args as Record<string, unknown>)["command"] as string
+		: (input && typeof input === "object" && typeof (input as Record<string, unknown>)["command"] === "string")
+			? (input as Record<string, unknown>)["command"] as string
+			: typeof args === "string" ? args : null;
+	if (typeof raw !== "string" || raw.trim() === "") {
+		const fnArgs = (call["function"] && typeof call["function"] === "object")
+			? (call["function"] as Record<string, unknown>)["arguments"]
+			: undefined;
+		if (typeof fnArgs === "string") {
+			try {
+				const parsed = JSON.parse(fnArgs) as Record<string, unknown>;
+				if (typeof parsed["command"] === "string" && (parsed["command"] as string).trim() !== "") return parsed["command"] as string;
+			} catch { /* not JSON: not a bash command */ }
+		}
+		return null;
+	}
+	return raw;
+}
+function bashSegmentIsMutating(segment: string): boolean {
+	let s = segment.trim().replace(/^\(+/, "").trim();
+	for (let guard = 0; guard < 8 && /^sudo\s+/i.test(s); guard += 1) s = s.replace(/^sudo\s+/i, "").trim();
+	for (let guard = 0; guard < 8 && /^[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s+/.test(s); guard += 1) s = s.replace(/^[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s+/, "").trim();
+	if (/^br\b/i.test(s)) {
+		const tokens = s.split(/\s+/).slice(1);
+		for (const token of tokens) {
+			if (token === "" || token.startsWith("-")) continue;
+			if (token.startsWith("-")) continue;
+			return TRACKER_MUTATING_VERBS[token.toLowerCase()] === true;
+		}
+		return false;
+	}
+	if (/^git\b/i.test(s)) {
+		const tokens = s.split(/\s+/).slice(1);
+		let at = 0;
+		while (at < tokens.length) {
+			const token = tokens[at]!;
+			if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree" || token === "--namespace") { at += 2; continue; }
+			if (token.startsWith("-")) { at += 1; continue; }
+			return GIT_MUTATING_VERBS[token.toLowerCase()] === true;
+		}
+		return false;
+	}
+	return false;
+}
+function bashCommandIsMutating(command: string): boolean {
+	for (const segment of command.split(/&&|\|\||;|\n|\|/)) {
+		if (segment.trim() !== "" && bashSegmentIsMutating(segment)) return true;
+	}
+	return false;
+}
+function resultIsSuccess(result: Record<string, unknown>): boolean {
+	if (result["isError"] === true) return false;
+	const details = result["details"];
+	if (details && typeof details === "object") {
+		const exitCode = (details as Record<string, unknown>)["exitCode"];
+		if (typeof exitCode === "number" && exitCode !== 0) return false;
+	}
+	const content = result["content"];
+	if (typeof content === "string" && /refus|denied|\bfailed\b|\berror\b/i.test(content)) return false;
+	return true;
+}
+/** KEEPALIVEREAD1: true only on a successful tracker/git/Board-task effect. A bare tool call, a
+ * successful read, a changing cursor/log, arbitrary output or pending-only todos all return false. */
+function hasWorkEvidence(messages: readonly EndMessage[]): boolean {
+	const callsById = new Map<string, Record<string, unknown>>();
+	const callsWithoutId: Record<string, unknown>[] = [];
+	const rememberCall = (call: Record<string, unknown>) => {
+		const id = call["id"] ?? call["toolCallId"] ?? call["tool_call_id"];
+		if (typeof id === "string" && id !== "") callsById.set(id, call);
+		else callsWithoutId.push(call);
+	};
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const record = message as Record<string, unknown>;
+		if (Array.isArray(record["tool_calls"])) {
+			for (const entry of record["tool_calls"] as unknown[]) {
+				if (!entry || typeof entry !== "object") continue;
+				const call = entry as Record<string, unknown>;
+				const fn = call["function"];
+				if (fn && typeof fn === "object") {
+					const fnRecord = fn as Record<string, unknown>;
+					rememberCall({ id: call["id"], name: fnRecord["name"], arguments: fnRecord["arguments"] });
+				} else rememberCall(call);
+			}
+		}
+		if (Array.isArray(record["content"])) {
+			for (const block of record["content"] as unknown[]) {
+				if (!block || typeof block !== "object") continue;
+				const typed = block as Record<string, unknown>;
+				if (typed["type"] === "toolCall" || typed["type"] === "tool_call") rememberCall(typed);
+			}
+		}
+	}
+	const resultRecords: Record<string, unknown>[] = [];
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const record = message as Record<string, unknown>;
+		if (record["role"] === "toolResult" || record["role"] === "tool") resultRecords.push(record);
+		if (Array.isArray(record["content"])) {
+			for (const block of record["content"] as unknown[]) {
+				if (!block || typeof block !== "object") continue;
+				const typed = block as Record<string, unknown>;
+				if (typed["type"] === "toolResult" || typed["type"] === "tool_result") resultRecords.push(typed);
+			}
+		}
+	}
+	for (const result of resultRecords) {
+		if (!resultIsSuccess(result)) continue;
+		const resultId = result["toolCallId"] ?? result["tool_call_id"] ?? result["id"];
+		const directName = result["toolName"] ?? result["name"];
+		const matched = typeof resultId === "string" && resultId !== "" ? callsById.get(resultId) : undefined;
+		const name = (typeof directName === "string" && directName !== "" ? directName : undefined)
+			?? (matched !== undefined ? (matched["name"] ?? matched["toolName"]) : undefined);
+		const toolName = typeof name === "string" ? name : "";
+		if (MUTATING_TOOL_NAMES[toolName] === true) return true;
+		if (toolName === "bash" || toolName === "") {
+			const call = matched ?? (callsWithoutId.length === 1 ? callsWithoutId[0] : undefined);
+			const command = call !== undefined ? toolCallCommand(call) : null;
+			if (command !== null && bashCommandIsMutating(command)) return true;
+			if (toolName === "" && typeof directName !== "string") continue;
+			if (toolName === "bash" && command === null) continue;
+		}
+	}
+	return false;
+}
 /** "send": request the one continuation; "rearm": the turn did work, clear the latch; "none": stay quiet. */
 function continuationVerdict(event: GoalContinueEvent | undefined, inputPending: boolean, alreadyContinued: boolean): "send" | "rearm" | "none" {
 	const messages = event?.messages;
 	if (!Array.isArray(messages) || messages.length === 0) return "none";
-	if (hasToolCall(messages)) return "rearm";
+	if (hasWorkEvidence(messages)) return "rearm";
+	if (hasToolCall(messages)) return "none";
 	if (inputPending || messages[messages.length - 1]?.role === "user") return "none";
 	if (alreadyContinued) return "none";
 	return "send";

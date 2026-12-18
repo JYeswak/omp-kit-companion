@@ -66,6 +66,85 @@ test("IDLEWAKE1 planted: an observer that never arms the heartbeat leaves the id
 	expect((await drive(loaded.default, [ACTIVE, END])).sent).toEqual([]);
 });
 
+// KEEPALIVEREAD1 (ompkit-t859v.1): the module under test is runtime-selected so
+// scripts/plant-parent.sh can point KEEPALIVE_MODULE at the parent commit's copy for the
+// planted box; the default run uses this checkout's fixed module.
+import type * as KeepaliveModuleT from "./kit-goal-keepalive.ts";
+const keepaliveModule = (await import(process.env.KEEPALIVE_MODULE ?? "./kit-goal-keepalive.ts")) as typeof KeepaliveModuleT;
+const GOAL_CONTINUE_TYPE = "kit-goal-continue";
+type ContinueSent = { customType: string; content: string };
+async function driveContinue(events: [string, unknown][], opts: { env?: Record<string, string> } = {}) {
+	const handlers = new Map<string, ((event: never, ctx: GoalKeepaliveContext) => unknown)[]>();
+	const sent: ContinueSent[] = [];
+	const ctx: GoalKeepaliveContext = {
+		isIdle: () => true,
+		setTimeout(fn) { return { fn }; },
+		clearTimer() {},
+	};
+	await keepaliveModule.default(
+		{ on(name, handler) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); }, sendMessage(m) { sent.push(m as ContinueSent); } },
+		{ env: opts.env ?? { AGENT_NAME: "KeepSeat" } },
+	);
+	for (const [name, event] of events) for (const handler of handlers.get(name) ?? []) await handler(event as never, ctx);
+	return sent.filter((s) => s.customType === GOAL_CONTINUE_TYPE);
+}
+const KEEP_ACTIVE: [string, unknown] = ["goal_updated", { goal: { id: "goal-1", status: "active" }, state: { enabled: true } }];
+const KEEP_PAUSED: [string, unknown] = ["goal_updated", { goal: { id: "goal-1", status: "active" }, state: { enabled: false } }];
+const KEEP_IDLE_MESSAGES = [{ role: "assistant", content: [{ type: "text", text: "nothing arrived; ending turn" }] }];
+const KEEP_IDLE_END: [string, unknown] = ["agent_end", { messages: KEEP_IDLE_MESSAGES }];
+const READ_ONLY_UNCHANGED: [string, unknown] = ["agent_end", { messages: [
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-br-show", name: "bash", arguments: { command: "br show ompkit-x --json" } }] },
+	{ role: "toolResult", toolCallId: "call-br-show", toolName: "bash", isError: false, content: [{ type: "text", text: '{"cursor":"75665","rows":153,"ready":[]}' }] },
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-git-status", name: "bash", arguments: { command: "git status --porcelain" } }] },
+	{ role: "toolResult", toolCallId: "call-git-status", toolName: "bash", isError: false, content: [{ type: "text", text: "" }] },
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-todos", name: "todo", arguments: { todos: [{ content: "draft-only", status: "pending" }] } }] },
+	{ role: "toolResult", toolCallId: "call-todos", toolName: "todo", isError: false, content: [{ type: "text", text: "todos updated" }] },
+] }];
+const READ_ONLY_CHANGED: [string, unknown] = ["agent_end", { messages: [
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-br-list", name: "bash", arguments: { command: "br list --json" } }] },
+	{ role: "toolResult", toolCallId: "call-br-list", toolName: "bash", isError: false, content: [{ type: "text", text: '{"cursor":"75666","rows":154,"ready":[]}' }] },
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-git-log", name: "bash", arguments: { command: "git log --oneline -5" } }] },
+	{ role: "toolResult", toolCallId: "call-git-log", toolName: "bash", isError: false, content: [{ type: "text", text: "abc1234 prior work\ndef5678 earlier" }] },
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-read", name: "read", arguments: { path: "README.md" } }] },
+	{ role: "toolResult", toolCallId: "call-read", toolName: "read", isError: false, content: [{ type: "text", text: "# readme" }] },
+] }];
+const WORK_END: [string, unknown] = ["agent_end", { messages: [
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-edit", name: "edit", arguments: { path: "src/a.ts" } }] },
+	{ role: "toolResult", toolCallId: "call-edit", toolName: "edit", isError: false, content: [{ type: "text", text: "edited" }] },
+] }];
+const BASH_WORK_END: [string, unknown] = ["agent_end", { messages: [
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-br-close", name: "bash", arguments: { command: "br close ompkit-x --status done" } }] },
+	{ role: "toolResult", toolCallId: "call-br-close", toolName: "bash", isError: false, content: [{ type: "text", text: "closed ompkit-x" }] },
+] }];
+
+test("KEEPALIVEREAD1: a read-only turn with no tracker git or Board task state change does not rearm", async () => {
+	expect(await driveContinue([KEEP_ACTIVE, READ_ONLY_UNCHANGED])).toEqual([]);
+	expect(await driveContinue([KEEP_ACTIVE, READ_ONLY_CHANGED])).toEqual([]);
+	const total = await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END, READ_ONLY_UNCHANGED, READ_ONLY_CHANGED, KEEP_IDLE_END]);
+	expect(total).toHaveLength(1);
+});
+
+test("KEEPALIVEREAD1: a real completion still rearms the latch", async () => {
+	expect(await driveContinue([KEEP_ACTIVE, WORK_END])).toEqual([]);
+	const total = await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END, WORK_END, KEEP_IDLE_END]);
+	expect(total).toHaveLength(2);
+	const bashTotal = await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END, BASH_WORK_END, KEEP_IDLE_END]);
+	expect(bashTotal).toHaveLength(2);
+});
+
+test("KEEPALIVEREAD1: a Board wake still resumes through input", async () => {
+	const total = await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END, ["input", {}], ["agent_end", { messages: KEEP_IDLE_MESSAGES }], KEEP_IDLE_END]);
+	expect(total).toHaveLength(2);
+});
+
+test("KEEPALIVEREAD1: original one-continuation and interrupted controls still hold", async () => {
+	expect(await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END])).toHaveLength(1);
+	expect(await driveContinue([KEEP_ACTIVE, KEEP_IDLE_END, KEEP_IDLE_END])).toHaveLength(1);
+	expect(await driveContinue([KEEP_PAUSED, KEEP_IDLE_END])).toEqual([]);
+	expect(await driveContinue([KEEP_ACTIVE, ["agent_end", { willContinue: true, messages: KEEP_IDLE_MESSAGES }]])).toEqual([]);
+	expect(await driveContinue([KEEP_ACTIVE, ["agent_end", { messages: [...KEEP_IDLE_MESSAGES, { role: "user", content: "hold on, do this first" }] }]])).toEqual([]);
+});
+
 type RestoreIntent = { id: string; active: boolean };
 function snapshotIntent(goal: { id: string; status: string }, enabled: boolean | undefined): RestoreIntent {
 	return { id: goal.id, active: enabled === true && goal.status === "active" };

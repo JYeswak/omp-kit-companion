@@ -28,7 +28,12 @@ const ACTIVE: [string, unknown] = ["goal_updated", { goal: { id: "goal-1", statu
 const PAUSED: [string, unknown] = ["goal_updated", { goal: { id: "goal-1", status: "active" }, state: { enabled: false } }];
 const idleMessages = [{ role: "assistant", content: [{ type: "text", text: "nothing arrived; ending turn" }] }];
 const IDLE_END: [string, unknown] = ["agent_end", { messages: idleMessages }];
-const TOOL_END: [string, unknown] = ["agent_end", { messages: [{ role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash" }] }] }];
+// KEEPALIVEREAD1 (ompkit-t859v.1): the work fixture carries a successful edit result, so it is
+// genuine tracker/git-visible work under the fixed rearm rule, not a bare tool call.
+const TOOL_END: [string, unknown] = ["agent_end", { messages: [
+	{ role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "edit", arguments: { path: "src/a.ts" } }] },
+	{ role: "toolResult", toolCallId: "call-1", toolName: "edit", isError: false, content: [{ type: "text", text: "edited" }] },
+] }];
 const USER_END: [string, unknown] = ["agent_end", { messages: [...idleMessages, { role: "user", content: "hold on, do this first" }] }];
 
 test("GOALPARK1: active goal plus a turn with zero tool calls requests exactly one continuation", async () => {
