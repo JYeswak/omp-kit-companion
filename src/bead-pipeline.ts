@@ -1549,6 +1549,13 @@ async function removeCheckout(
 			? await listedSnapshot(env, ovnfs, checkout.name, repo, snapshot.id, timeoutS, { ...snapshot, dependent: recovery })
 			: { ok: false, detail: `reopen failed (rc ${String(opened.rc)}): ${opened.stderr.slice(0, 120)}` } as const;
 		const instance = checked.ok ? await checkoutInstance(env, repo, recovery, timeoutS) : null;
+		// CHECKOUTHOOKS1: the retained recovery checkout is created by the conveyor too, so a hand push from it is gated like any other.
+		if (ledger !== null && instance !== null) {
+			await awaitCheckoutVisible(ledger, env, instance.path);
+			if (await wireCheckoutHooks(instance.path, repo, env, timeoutS) === "failed") {
+				event(ledger, `recovery checkout ${recovery} could not be wired to the source pre-push gate; a hand push from it would run no gate`);
+			}
+		}
 		if (ledger === null || instance === null) {
 			const detail = `${label} kept: recovery checkout ${recovery} not confirmed: ${checked.ok ? "no bound ledger or checkout instance" : checked.detail}`;
 			if (ledger !== null) event(ledger, detail);
@@ -1634,6 +1641,28 @@ function commentBlock(ledger: PipelineLedger): string {
 export const CHECKOUT_NAME_MAX = 32;
 
 /**
+ * CHECKOUTHOOKS1 (ompkit-9vgbt): an ovnfs checkout gets its own git dir and no hooks, so a `git push` from
+ * it runs no gate at all - not the fresh gate, not the raw-main-push refusal. Point the checkout's
+ * core.hooksPath at the source repository's installed hooks so every push from a checkout is judged
+ * exactly as one from the canonical repo. A source with no hooks directory is left alone: there is
+ * nothing to inherit, and inventing a path would be a gate that never runs.
+ */
+export type CheckoutHooksWire = "wired" | "source-has-no-hooks" | "failed";
+
+export async function wireCheckoutHooks(checkout: string, repo: string, env: Env, timeoutS: number): Promise<CheckoutHooksWire> {
+	const git = bin(env, "PIPELINE_GIT", "git");
+	const source = await sh([git, "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"], { env, timeoutS });
+	const hooks = source.rc === 0 ? source.stdout.trim() : "";
+	if (hooks === "" || !isAbsolute(hooks)) return "failed";
+	// Git only runs a hook that is executable; a present but non-executable pre-push is a gate that never runs.
+	let runnable = false;
+	try { runnable = (statSync(join(hooks, "pre-push")).mode & 0o111) !== 0; } catch { runnable = false; }
+	if (!runnable) return "source-has-no-hooks";
+	const wired = await sh([git, "-C", checkout, "config", "core.hooksPath", hooks], { env, timeoutS });
+	return wired.rc === 0 ? "wired" : "failed";
+}
+
+/**
  * Deterministic ovnfs checkout name, always within CHECKOUT_NAME_MAX chars:
  * long bead ids keep a head slice plus a hash suffix, so build/replay/verify
  * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
@@ -1709,6 +1738,9 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	ledger.checkouts.push({ name, path: checkoutPath, role: "builder" });
 	event(ledger, `builder checkout ${name} at ${checkoutPath}`);
 	await awaitCheckoutVisible(ledger, env, checkoutPath);
+	if (await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS) === "failed") {
+		return { ok: false, code: "admit:checkout", detail: `builder checkout ${checkoutPath} could not be wired to the source pre-push gate; a push from it would run no gate` };
+	}
 	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
 }
 
@@ -2590,6 +2622,9 @@ async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS:
 		at = { name, path, role: "parent" };
 		ledger.checkouts.push(at);
 		await awaitCheckoutVisible(ledger, env, path);
+		if (await wireCheckoutHooks(path, ledger.repo, env, timeoutS) === "failed") {
+			throw new PipelineRefusal("BLOCKED:parent-checkout", `parent checkout ${path} could not be wired to the source pre-push gate; a push from it would run no gate`);
+		}
 	}
 	// The new tip after a re-parent is not in a checkout that predates it.
 	const haveParent = await runGit(env, at.path, ["cat-file", "-e", `${ledger.parent}^{commit}`], timeoutS);
@@ -3872,6 +3907,9 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	}
 	ledger.checkouts.push({ name, path: replayPath, role: "replay" });
 	await awaitCheckoutVisible(ledger, env, replayPath);
+	if (await wireCheckoutHooks(replayPath, ledger.repo, env, opts.timeoutS) === "failed") {
+		throw new PipelineRefusal("BLOCKED:replay-checkout", `replay checkout ${replayPath} could not be wired to the source pre-push gate; a push from it would run no gate`);
+	}
 	const onMiss: ReplayMissHook | undefined = opts.parentCheck === true
 		? (box, run) => parentMissCheck(ledger, env, { box, run, candidate, acceptance: opts.acceptance, timeoutS: opts.timeoutS })
 		: undefined;
@@ -4396,6 +4434,9 @@ async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: numbe
 		persist();
 	}
 	await awaitCheckoutVisible(ledger, env, checkout.path);
+	if (await wireCheckoutHooks(checkout.path, ledger.repo, env, timeoutS) === "failed") {
+		throw refuse(`publication checkout ${checkout.path} could not be wired to the source pre-push gate`);
+	}
 	try {
 		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
 		if (head.rc !== 0 || head.stdout.trim() !== candidate) throw refuse("the publication checkout does not have the exact reviewed HEAD");
@@ -5086,6 +5127,9 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	}
 	ledger.checkouts.push({ name: verifyName, path: checkoutPath, role: "verifier" });
 	await awaitCheckoutVisible(ledger, env, checkoutPath);
+	if (await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS) === "failed") {
+		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout ${checkoutPath} could not be wired to the source pre-push gate; a push from it would run no gate`);
+	}
 	const spawn = await spawnRole(
 		ledger,
 		"verifier",
