@@ -1162,6 +1162,25 @@ test("SCOPEOWN1 rejects incomplete or contradictory product ownership", () => {
 	}
 });
 
+test("PLANSCOREBREADTH1 a revision-qualified reference is one file, not two components", () => {
+	// The bead names scripts/measure.py twice: as the rev-qualified HEAD~1: token and as the plain
+	// path. Counting the qualifier as its own path made this bead 4 components and oversized while
+	// its real footprint is 3 (scripts/measure, scripts/measure.plant-parent, src/a).
+	const item = bead("rev-qualified", {
+		acceptance_criteria: "- [ ] [a] [build] control: `sh -c 'git show HEAD~1:scripts/measure.py > scripts/measure.plant-parent.py'` and `python3 scripts/measure.py` and `src/a/one.py` -> rc 0",
+	});
+	expect(breadthMetricFor([item]).status).toBe("PASS");
+});
+
+test("PLANSCOREBREADTH1-NEG a directory that merely spells a revision word is not stripped", () => {
+	// No colon, so nothing is a qualifier: four real directories stay four components and the bead
+	// must still read oversized. Proof the strip is not a blanket colon or word strip.
+	const item = bead("dir-named-head", {
+		acceptance_criteria: "- [ ] [a] [build] control: `src/HEAD/file.py` and `src/a/one.py` and `src/b/two.py` and `src/c/three.py` -> rc 0",
+	});
+	expect(breadthMetricFor([item]).status).toBe("FAIL");
+});
+
 test("SCOPEOWN1 invalid ownership cannot downgrade six declared writes to UNKNOWN", () => {
 	const files = Array.from({ length: 6 }, (_, index) => `src/large/write${index}.ts`);
 	expect(breadthMetricFor([bead("six-invalid", { acceptance_criteria: "- [ ] Original outcome.",
