@@ -11,6 +11,11 @@ import { check as checkDurability } from "../src/fleet-guard/durability.ts";
 import { fixtureDeadlineS, runFixture } from "../tests/cli/fixture-process.ts";
 import { boardLog, boardScenario, startBoard, type BoardRow } from "../tests/fleet-guard/board-fixture.ts";
 
+// plant-parent.sh points FLEET_GUARD_CANONICAL at the parent commit's fleet-guard extension for the planted box;
+// the default run uses the static import above, while that seam selects the alternate module at runtime.
+const canonicalGuard = process.env.FLEET_GUARD_CANONICAL === undefined ? undefined : await import(process.env.FLEET_GUARD_CANONICAL);
+const canonicalHandleToolCall = canonicalGuard?.handleToolCall ?? handleToolCall;
+
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
 function freshDir(parent: string, prefix: string): string {
@@ -609,4 +614,38 @@ test.each([
 test("INSTALLAMP1 planted negative: the current guard chain passes the identical-lockfile install through", async () => {
 	const { checkout } = installPair("pnpm-lock.yaml", "lock-A\n", "lock-A\n");
 	expect(await handleToolCall({ toolName: "bash", input: { command: "pnpm install" } }, { cwd: checkout })).toBeUndefined();
+});
+
+test("CANONWRITE1: tracked file writes in a canonical checkout are refused naming ovnfs new; private checkouts and var/agent-tmp pass", async () => {
+	const { cwd, pid } = fixture();
+	const tracked = join(cwd, "tracked.txt");
+	writeFileSync(tracked, "base\n");
+	const staged = runFixture(["git", "-C", cwd, "add", "tracked.txt"], { cwd });
+	expect(staged.rc).toBe(0);
+	const context = { cwd, agentName: "tester", isTrackedPath: (path: string) => path === tracked, lookupReservations: async () => ({ covered: true, conflicts: [] as readonly unknown[] }), warn: () => {} };
+	const refused = await canonicalHandleToolCall({ toolName: "write", input: { path: tracked, content: "changed\n" } }, context);
+	expect(refused?.block).toBe(true);
+	expect(refused?.reason).toContain("CANONWRITE1");
+	expect(refused?.reason).toContain("ovnfs new");
+	expect(refused?.reason).toContain("tracked.txt");
+	expect(readFileSync(tracked, "utf8")).toBe("base\n");
+
+	// ovnfs-style private checkout: .git pointer to a git dir with alternates and no commondir.
+	const checkout = freshDir(fleetBase, "fleet-canon-ovnfs-");
+	roots.push(checkout);
+	const gitDir = freshDir(fleetBase, "fleet-canon-gitdir-");
+	roots.push(gitDir);
+	mkdirSync(join(gitDir, "objects", "info"), { recursive: true });
+	writeFileSync(join(gitDir, "objects", "info", "alternates"), `${join(cwd, ".git", "objects")}\n`);
+	writeFileSync(join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+	const checkoutTracked = join(checkout, "tracked.txt");
+	writeFileSync(checkoutTracked, "base\n");
+	const checkoutWrite = await canonicalHandleToolCall({ toolName: "write", input: { path: checkoutTracked, content: "changed\n" } }, { ...context, cwd: checkout });
+	expect(checkoutWrite).toBeUndefined();
+
+	const pi = fakePi();
+	await seated(pi, { cwd, pid });
+	const scratchTarget = join(cwd, "var", "agent-tmp", `omp.${pid}`, "canonwrite-scratch.txt");
+	const scratchWrite = await canonicalHandleToolCall({ toolName: "write", input: { path: scratchTarget, content: "probe\n" } }, context);
+	expect(scratchWrite).toBeUndefined();
 });

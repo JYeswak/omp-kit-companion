@@ -12,6 +12,8 @@ import { resolveFilesystemWriteTarget, writeScratchOwner } from "../../src/fleet
 // WRITEOWN1 (ompkit-vf33j) + WRITEOWNCHILD1 (ompkit-1ra0d.126): in an opted-in canonical checkout every write outside
 // var/agent-tmp needs the caller's live exclusive Board reservation, read from the Board through the same reservation read
 // lookup `git commit --only` uses — or the guard auto-reserves the free path for the seat itself and admits the write.
+// Fixture files here stay untracked: a write/edit to a tracked canonical file is refused earlier by CANONWRITE1
+// (ompkit-k6vl2), covered in extensions/fleet-guard.test.ts.
 const scratchRoot = join(import.meta.dir, "../../var/agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = realpathSync(ownedTmp("fleet-guard-writeown", { root: scratchRoot }).path);
@@ -27,7 +29,7 @@ function fleetRepo(name: string, enabled: boolean): string {
 	writeFileSync(join(root, "README.md"), "readme\n");
 	const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { env: gitEnv, encoding: "utf8" });
 	git("init", "-q", "-b", "main");
-	git("add", ".omp/fleet.json", "scripts/x.py", "README.md");
+	git("add", ".omp/fleet.json");
 	git("-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
 	return root;
 }
@@ -86,12 +88,12 @@ const edit = (path: string, cwd = repo) =>
 	handleToolCall({ toolName: "edit", input: { input: `[${path}#1A2B]\nPUT >$:\n+planted\n` }, cwd }, { cwd, lookupReservations: neutral });
 
 describe("WRITEOWNCHILD1: a first write auto-reserves for the seat and is admitted; unscoped staging still refuses", () => {
-	test("write and edit tools to a tracked path with no reservation are admitted with a seat reserve", async () => {
+	test("write and edit tools to an untracked path with no reservation are admitted with a seat reserve", async () => {
 		await withAm(holds("Intruder"), "ok", "Intruder", async () => {
 			for (const result of [await write("scripts/x.py"), await edit("scripts/x.py"), await write(join(repo, "scripts", "x.py"))]) {
 				expect(result).toBeUndefined();
 			}
-			// Untracked paths are dirt too: the first write reserves them as well.
+			// New untracked paths are dirt too: the first write reserves them as well.
 			expect(await write("scripts/new.py")).toBeUndefined();
 			for (const path of ["scripts/x.py", "scripts/new.py"]) {
 				expect(lookups().some((line) => line.startsWith(`file_reservations reserve ${repo} Intruder ${path} --exclusive --ttl 3600 --reason `)), path).toBe(true);

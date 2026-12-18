@@ -9,6 +9,7 @@ import { ownedTmp } from "../kitlib/tmp.ts";
 // WRITEOWNCHILD1 (ompkit-1ra0d.126): a native task child writes under its parent seat's custody. The seat is
 // AGENT_NAME (never the child's spawn-minted name); a free path auto-reserves for the seat and admits; only a
 // foreign-held path refuses, naming the holder. A Board that cannot answer is an outage, never zero holds.
+// Fixture files stay untracked because CANONWRITE1 (ompkit-k6vl2) refuses tracked canonical edits before write-own.
 const scratchRoot = join(import.meta.dir, "../../var/agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = realpathSync(ownedTmp("fleet-guard-writeownchild", { root: scratchRoot }).path);
@@ -28,7 +29,7 @@ async function fleetRepo(name: string): Promise<string> {
 		if (result.rc !== 0) throw new Error(`git ${args.join(" ")} failed: ${new TextDecoder().decode(result.stderr)}`);
 	};
 	await git("init", "-q", "-b", "main");
-	await git("add", ".omp/fleet.json", "scripts/x.py", "scripts/y.py", "scripts/free.py");
+	await git("add", ".omp/fleet.json");
 	await git("-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
 	return root;
 }
