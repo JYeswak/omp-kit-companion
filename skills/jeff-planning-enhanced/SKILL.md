@@ -15,7 +15,7 @@ One protocol for every repo in the fleet. It is Jeffrey Emanuel's method as he p
 
 ## Every agent: during planning and before beads (Joshua, 2026-12-18, J-2026-12-18-16)
 
-This checklist is the interim rule until Joshua stamps the planning bar (BAR.md, J-2026-12-18-10); the stamped bar sets the quality line and revises it. Sources: this protocol, Jeff's `planning-workflow` and `beads-workflow`, and the failures of 2026-12-18 cited inline. The planning tools existed but went unused in 16 of 17 missions (RoseSquirrel #183682): using them is the rule, not their existence.
+This checklist is the stamped planning bar (BAR.md, 2026-12-18): 9 consensus rows + Joshua rows J2-J6 (J1 merged into row 8). It sets the quality line; a plan is ready only when every row passes. Sources: this protocol, Jeff's `planning-workflow` and `beads-workflow`, and the failures of 2026-12-18 cited inline. The planning tools existed but went unused in 16 of 17 missions (RoseSquirrel #183682): using them is the rule, not their existence. The full row table lives under "Stamped planning bar" below; the checklist here is its operational form.
 
 **During planning**
 1. **Start from what exists.** Read the code, the open beads, older plans and past sessions (`cass_search`). An adopted plan whose beads already exist is a starting state, not an unknown one (CrimsonHorizon's SELFDRIVE1 challenge: CFS would have been sent nothing).
@@ -32,6 +32,41 @@ This checklist is the interim rule until Joshua stamps the planning bar (BAR.md,
 10. **Independent sign-off.** A seat that neither wrote nor admitted the plan records a pass bound to the exact plan revision (PLANSTATION1 `ompkit-23a46` enforces it once it lands).
 11. **Then convert once** (`--apply`, step 4), check coverage of every plan item and verb (step 5), polish in place 6 to 9 rounds with another lab doing the last one (step 6), confirm `br dep cycles` is empty, then `--admit`.
 12. **Never:** ask Joshua which bead to start; build from an approved mockup with no plan; review or admit your own plan; regenerate the bead graph.
+
+## Planning commands
+
+The kit ships six planning verbs, and this skill names every one of them. A plan that needs any other planning verb files a bead for it; no new planning verb is added here.
+
+- `omp-kit planning score [--repo PATH] [--fleet] [--record] [--json]` — diagnostic metrics for one repo or the fleet; `--record` saves the bound verdict the conveyor plan gate reads. Example: `omp-kit planning score --fleet --json`.
+- `omp-kit planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR | --admit --tracker-root DIR) [--json]` — convert once or assess the landed graph; `--dry-run` must be CLEAN before beads, `--admit` binds the native admission receipt. Example: `omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run --json`.
+- `omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR [--json]` — run one fresh review round in a scratch holding only the plan copy and the README copy, then append the round row. Example: `omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json`.
+- `omp-kit planning kickoff check --file PATH [--json]` — check that a kickoff document states what it is, who uses it, the end state and the constraints. Example: `omp-kit planning kickoff check --file KICKOFF.md --json`.
+- `omp-kit planning prompt blend|refine|polish [--plan PATH] [--competing FILE ...] [--fleet] [--out FILE] [--json]` — print one pinned prompt after its sha256 check; `--fleet` appends the fleet addendum outside the pinned text. Examples: `omp-kit planning prompt refine --plan PLAN.md --json`, `omp-kit planning prompt blend --competing A.md --competing B.md`, `omp-kit planning prompt polish --fleet`.
+- `omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH [--table] [--json]` — check that every plan-review finding has a disposition with evidence, that criticals are verified by another lab, and that the generated reviews table matches the files. Example: `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json`.
+
+## Stamped planning bar (BAR.md, 2026-12-18)
+
+BAR.md (2026-12-18) stamps 9 consensus rows plus Joshua rows J2-J6. J1 merged into row 8: the original J1 bead-hygiene requirement now lives in row 8 instead of as a separate Joshua row. A plan passes only when every consensus row and every Joshua row passes, each by its named command.
+
+| # | Consensus row | Pass test |
+|---|---|---|
+| 1 | Kickoff states what it is, who uses it, the end state and the constraints | `omp-kit planning kickoff check --file <plan dir>/KICKOFF.md` is PASS |
+| 2 | Verb inventory is complete: nouns x lifecycle, actor walk, day-2 ladder and failure modes all name a verb | every `## Verbs` row marked missing has a bead (step 5) |
+| 3 | Big plans start from blind drafts in two or three labs, then blend | round log names the labs and models, or records why single-lab was justified |
+| 4 | Every review round runs in a fresh conversation with a model from a different lab than the author, on Jeff's pinned prompt | `omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR` findings are filed; `omp-kit planning prompt refine --plan PATH --json` sha256 matches |
+| 5 | Every load-bearing claim is checked against current docs, the code or a measured number; the planted defect stays sealed until findings are filed | `omp-kit planning reviews --plan PATH --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl` is PASS with evidence per disposition |
+| 6 | A consumer seat runs the plan against its real repo and answers "would this have worked last night?" | challenge record says YES with the repo and the run cited |
+| 7 | Conversion is run once and is CLEAN, coverage holds, and the graph has no cycles | `omp-kit planning convert --plan PATH --mission M --dry-run --db DIR` is CLEAN, coverage check passed, `br dep cycles` is empty |
+| 8 | Bead hygiene: each bead is self-contained with acceptance only in its field, names its plan section and dependencies, and fits one conveyor run of about 30 minutes (J1 merged into this row) | `omp-kit planning score` bead_self_contained is PASS and the polish tail is steady |
+| 9 | An independent seat signs off on the exact plan revision, bound to its hash, before convert --apply or --admit | sign-off record names the reviewer, the plan sha256 and the marginal value; a later edit starts a new round |
+
+Joshua rows:
+
+- J2 (J-2026-12-18-07, J-2026-12-18-08): spend frontier models on planning. Blind drafts and examiner rounds use Claude Fable and GPT Astra when `omp usage --json` shows their limits with most of the window left; live building stays on cheap models. The round log says which models ran and which were skipped as exhausted.
+- J3 (J-2026-12-18-13): the plan ends in a self-running loop. It names what the substrate does when its beads run out and the per-stage next action an idle seat is sent. A plan whose owner action is "post a task to a busy seat" has no delivery mechanism and is not complete.
+- J4 (J-2026-12-18-16): this skill stays the fleet's one planning protocol. Fleet rules for planning go here, never into Jeff's JSM supplier skills (`planning-workflow`, `beads-workflow`); the tools above are run and recorded, never merely existent.
+- J5 (J-2026-12-18-10): stamp the bar before grading. Reviewers grade against this stamped bar only; grading against an unstamped ad-hoc rubric is refused.
+- J6 (J-2026-12-18-25): one product file per bead. Every executable (non-epic) plan item names at most one product file across its WHAT, WHY, NO-CLAIM and ACCEPTANCE text. `omp-kit planning convert --dry-run` reports `beads_over_one_product_file` (one `{slug, line, product_files}` entry per wide item) and prints the `Beads over one product file:` section so the plan splits before conversion. Tests and `changelog.d`/`ROADMAP.md` bookkeeping never count; overall and exit code are unchanged.
 
 ## The rule that matters most
 
