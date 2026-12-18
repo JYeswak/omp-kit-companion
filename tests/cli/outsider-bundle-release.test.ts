@@ -387,3 +387,138 @@ else:
 		expect(legacy.stderr.toString()).toContain("--source-digest is only accepted with --verify-draft-spdx");
 	} finally { scratch.cleanup(); }
 }, fixtureDeadlineS(25) * 1000);
+
+test("SBOMFALLBACK1: published-release SPDX backfill is exact, idempotent and refuses wrong subjects without writes", async () => {
+	const scratch = ownedTmp("sbomfallback-backfill");
+	try {
+		const work = scratch.path, home = join(work, "home"), publicDir = join(work, "public");
+		const sbomDir = join(work, "sbom"), bin = join(work, "bin");
+		for (const dir of [home, publicDir, sbomDir, bin]) mkdirSync(dir, { recursive: true });
+		const tag = `v${version}`, sbomNames = ship.map(platform => `sbom-${platform}.spdx.json`);
+		const archiveDigest: Record<string, string> = {}, sbomDigest: Record<string, string> = {};
+		const indexAssets: Record<string, { filename: string; sha256: string }> = {};
+		for (const [i, platform] of ship.entries()) {
+			const archive = archives[i]!, digest = `sha256:${sha(Buffer.from(`archive bytes ${platform}\n`))}`;
+			writeFileSync(join(publicDir, archive), `archive bytes ${platform}\n`);
+			archiveDigest[archive] = digest;
+			indexAssets[platform] = { filename: archive, sha256: digest.slice(7) };
+			const doc = { spdxVersion: "SPDX-2.3", SPDXID: "SPDXRef-DOCUMENT", name: sbomNames[i],
+				creationInfo: { created: "2000-01-01T00:00:00Z" } };
+			const raw = Buffer.from(`${JSON.stringify(doc)}\n`);
+			writeFileSync(join(sbomDir, sbomNames[i]!), raw);
+			sbomDigest[sbomNames[i]!] = `sha256:${sha(raw)}`;
+		}
+		writeFileSync(join(publicDir, "release-index.json"), JSON.stringify({ schema_version: 1, version,
+			source_tag: tag, assets: indexAssets }));
+		writeFileSync(join(publicDir, "SHA256SUMS"), `${ship.map((platform, i) => `${archiveDigest[archives[i]!]!.slice(7)}  ${archives[i]}`).join("\n")}\n`);
+		const gh = join(bin, "gh"), log = join(work, "writes.log");
+		writeFileSync(gh, `#!${Bun.which("python3")}
+import hashlib, json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+log = Path(os.environ["FIXTURE_LOG"])
+if args[:2] in (["release", "upload"], ["release", "edit"]) or args[:2] == ["api", "--method"]:
+    with log.open("a") as stream: stream.write("WRITE " + " ".join(args) + "\\n")
+    raise SystemExit(99)
+platforms = ${JSON.stringify(ship)}
+archives = ${JSON.stringify(archives)}
+sboms = ${JSON.stringify(sbomNames)}
+digests = ${JSON.stringify({ ...archiveDigest, ...sbomDigest })}
+if args[:2] == ["release", "view"]:
+    visible = {name: digest for name, digest in digests.items()
+        if not (os.environ.get("MISSING_SBOM") == "1" and name.endswith(".spdx.json"))}
+    print(json.dumps({"tagName":"${tag}","isDraft":False,"isImmutable":True,
+        "databaseId": 42 if os.environ.get("WRONG_ID") != "1" else 43,
+        "assets":[{"name":name,"digest":digest} for name,digest in visible.items()]}))
+elif args[:1] == ["api"] and args[1].endswith("/commits/${tag}"):
+    print(json.dumps({"sha": "${source}"}))
+elif args[:2] == ["attestation", "verify"]:
+    if os.environ.get("NO_ATTEST") == "1":
+        raise SystemExit(1)
+    target = Path(args[2])
+    name = target.name
+    index = archives.index(name)
+    sbom = sboms[index]
+    doc = json.loads((Path(os.environ["FIXTURE_SBOM_DIR"]) / sbom).read_text())
+    if os.environ.get("WRONG_PREDICATE") == "1":
+        doc["name"] = "wrong predicate document"
+    archive_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+    statement = {"predicateType":"https://spdx.dev/Document/v2.3", "predicate":doc,
+        "subject":[{"name":name,"digest":{"sha256":archive_sha}}]}
+    print(json.dumps([statement]))
+else:
+    raise SystemExit(97)
+`, { mode: 0o700 });
+		const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: home,
+			TMPDIR: work, FIXTURE_LOG: log, FIXTURE_SBOM_DIR: sbomDir };
+		const python = Bun.which("python3");
+		if (!python) throw new Error("SBOM backfill fixture requires python3");
+		const product = join(root, "scripts/release_reuse.py");
+		const obligationPath = join(work, "obligation.json"), matrixPath = join(work, "matrix.json");
+		const subjects = ship.map((platform, i) =>
+			`${platform}|${archives[i]}|${archiveDigest[archives[i]!]}|${sbomNames[i]}|${sbomDigest[sbomNames[i]!]}|attest-spdx provider failed`);
+		const obligationArgs = [python, "-B", product, "spdx-obligation", "--repository", repo, "--version", version,
+			"--source-sha", source, "--release-id", "42", "--failure", "attest-spdx provider failed",
+			"--output", obligationPath];
+		for (const subject of subjects) obligationArgs.push("--subject", subject);
+		const obligation = await runFixtureAsync(obligationArgs, { cwd: work, env, floor_s: 20 });
+		expect(obligation.rc, obligation.stderr.toString()).toBe(0);
+		expect(obligation.stdout.toString()).toContain("SPDX_BACKFILL_REQUIRED ");
+		const plan = await runFixtureAsync([python, "-B", product, "spdx-backfill-plan", "--repository", repo,
+			"--version", version, "--source-sha", source, "--obligation", join(work, "plan.json"),
+			"--matrix-output", matrixPath], { cwd: work, env, floor_s: 20 });
+		expect(plan.rc, plan.stderr.toString()).toBe(0);
+		expect(JSON.parse(readFileSync(matrixPath, "utf8"))).toHaveLength(3);
+		const backfillArgs = [python, "-B", product, "spdx-backfill", "--repository", repo, "--version", version,
+			"--source-sha", source, "--release-id", "42", "--obligation", obligationPath,
+			"--public", publicDir, "--sboms", sbomDir];
+		const receipt = join(work, "receipt.json");
+		const noAttest = await runFixtureAsync([...backfillArgs, "--receipt", receipt], {
+			cwd: work, env: { ...env, NO_ATTEST: "1" }, floor_s: 20,
+		});
+		expect(noAttest.rc).toBe(3);
+		expect(noAttest.stderr.toString()).toContain("SPDX_BACKFILL_REQUIRED");
+		expect(existsSync(receipt)).toBe(false);
+		expect(existsSync(log)).toBe(false);
+		const verified = await runFixtureAsync([...backfillArgs, "--receipt", receipt], { cwd: work, env, floor_s: 20 });
+		expect(verified.rc, verified.stderr.toString()).toBe(0);
+		expect(verified.stdout.toString()).toContain("SPDX_BACKFILL_VERIFIED ");
+		const firstReceipt = readFileSync(receipt, "utf8");
+		const parsed = JSON.parse(firstReceipt);
+		expect(parsed).toMatchObject({ schema_version: 1, kind: "spdx-backfill-receipt", repository: repo,
+			version, source_sha: source, release_id: 42, verified: true });
+		expect(parsed.subjects.map((row: { archive: string }) => row.archive)).toEqual(archives);
+		for (const row of parsed.subjects) expect(row.archive_digest).toBe(archiveDigest[row.archive]);
+		expect(existsSync(log)).toBe(false);
+		const rerun = await runFixtureAsync([...backfillArgs, "--receipt", receipt], { cwd: work, env, floor_s: 20 });
+		expect(rerun.rc, rerun.stderr.toString()).toBe(0);
+		expect(rerun.stdout.toString()).toContain("SPDX_BACKFILL=already-verified");
+		expect(readFileSync(receipt, "utf8")).toBe(firstReceipt);
+		expect(existsSync(log)).toBe(false);
+		const wrong = JSON.parse(readFileSync(obligationPath, "utf8"));
+		wrong.subjects[0].archive_digest = `sha256:${"f".repeat(64)}`;
+		const wrongObligation = join(work, "wrong-obligation.json");
+		writeFileSync(wrongObligation, JSON.stringify(wrong));
+		const wrongReceipt = join(work, "wrong-receipt.json");
+		const refused = await runFixtureAsync([...backfillArgs.slice(0, 12), "--obligation", wrongObligation,
+			"--public", publicDir, "--sboms", sbomDir, "--receipt", wrongReceipt], { cwd: work, env, floor_s: 20 });
+		expect(refused.rc).toBe(4);
+		expect(existsSync(wrongReceipt)).toBe(false);
+		expect(existsSync(log)).toBe(false);
+		const missingReceipt = join(work, "missing-receipt.json");
+		const missing = await runFixtureAsync([...backfillArgs, "--receipt", missingReceipt], {
+			cwd: work, env: { ...env, MISSING_SBOM: "1" }, floor_s: 20,
+		});
+		expect(missing.rc).toBe(4);
+		expect(missing.stderr.toString()).toContain("published release lacks the SPDX asset");
+		expect(existsSync(missingReceipt)).toBe(false);
+		const wrongPredicateReceipt = join(work, "wrong-predicate-receipt.json");
+		const wrongPredicate = await runFixtureAsync([...backfillArgs, "--receipt", wrongPredicateReceipt], {
+			cwd: work, env: { ...env, WRONG_PREDICATE: "1" }, floor_s: 20,
+		});
+		expect(wrongPredicate.rc).toBe(4);
+		expect(wrongPredicate.stderr.toString()).toContain("no exact signed SPDX predicate");
+		expect(existsSync(wrongPredicateReceipt)).toBe(false);
+		expect(existsSync(log)).toBe(false);
+	} finally { scratch.cleanup(); }
+}, fixtureDeadlineS(60) * 1000);

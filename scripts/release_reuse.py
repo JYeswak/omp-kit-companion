@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -21,6 +22,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
+import kitlib_run  # noqa: E402  (bounded subprocess runner; one implementation)
 
 SHIPPING_PLATFORMS = (
     "darwin-arm64-none",
@@ -43,6 +45,10 @@ DARWIN_SIGNING_MODES = ("adhoc", "developer-id")
 
 class UnboundQualification(ValueError):
     """No immutable native owner binding exists; this is never signing authority."""
+
+
+class SpdxBackfillRequired(ValueError):
+    """No verified SPDX predicate exists yet; this is an obligation, never a refusal of the release."""
 
 
 def _git_sha(value: Any) -> bool:
@@ -1553,6 +1559,291 @@ def _latest_flag(args: argparse.Namespace) -> int:
 
 
 
+SPDX_PREDICATE = "https://spdx.dev/Document/v2.3"
+SPDX_BACKFILL_SCHEMA = 1
+SPDX_BACKFILL_KIND = "spdx-backfill-required"
+SPDX_RECEIPT_KIND = "spdx-backfill-receipt"
+_SPDX_MODULE: Any = None
+
+
+def _spdx_module() -> Any:
+    """The canonical SPDX predicate helpers live in release-public-verify.py; import, never fork them."""
+    global _SPDX_MODULE
+    if _SPDX_MODULE is None:
+        spec = importlib.util.spec_from_file_location("release_public_verify_spdx",
+                                                      Path(__file__).with_name("release-public-verify.py"))
+        if spec is None or spec.loader is None:
+            raise ValueError("cannot load the SPDX verification helpers")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SPDX_MODULE = module
+    return _SPDX_MODULE
+
+
+def _release_identity(repository: str, version: str) -> dict[str, Any]:
+    raw = _command(["gh", "release", "view", f"v{version}", "--repo", repository,
+                    "--json", "tagName,isDraft,isImmutable,databaseId,assets"])
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError("release view did not return one object")
+    return document
+
+
+def _spdx_subject(version: str, platform: str, archive: str, archive_digest: str, sbom: str,
+                  sbom_digest: str | None, failure: str) -> dict[str, Any]:
+    if platform not in SHIPPING_PLATFORMS:
+        raise ValueError(f"unknown ship platform: {platform}")
+    expected_archive = f"omp-kit-v{version}-{platform}.tar.gz"
+    if Path(archive).name != expected_archive:
+        raise ValueError(f"subject archive name differs: {archive}")
+    archive = expected_archive
+    if sbom != f"sbom-{platform}.spdx.json":
+        raise ValueError(f"subject SPDX name differs: {sbom}")
+    if not archive_digest.startswith("sha256:") or not _sha256(archive_digest[7:]):
+        raise ValueError(f"subject archive digest is not sha256: {archive_digest}")
+    if sbom_digest is not None and (not sbom_digest.startswith("sha256:") or not _sha256(sbom_digest[7:])):
+        raise ValueError(f"subject SPDX digest is not sha256: {sbom_digest}")
+    if not failure.strip():
+        raise ValueError("subject failure must be nonempty")
+    return {"platform": platform, "archive": archive, "archive_digest": archive_digest,
+            "sbom": sbom, "sbom_digest": sbom_digest, "failure": failure.strip()}
+
+
+def _spdx_obligation(args: argparse.Namespace) -> int:
+    if not stable_version(args.version) or not _git_sha(args.source_sha) or args.release_id < 1:
+        raise ValueError("SPDX obligation needs an exact version, source SHA and positive release ID")
+    if "/" not in args.repository or args.repository.startswith("/"):
+        raise ValueError("SPDX obligation needs an owner/repository slug")
+    subjects: list[dict[str, Any]] = []
+    if args.missing:
+        seen: set[str] = set()
+        for line in Path(args.missing).read_text(encoding="utf-8").splitlines():
+            fields = line.split("\t")
+            if len(fields) != 5:
+                raise ValueError("missing SPDX evidence must have five tab-separated fields")
+            platform, archive, archive_digest, sbom, failure = fields
+            if platform in seen:
+                raise ValueError(f"duplicate missing SPDX subject: {platform}")
+            seen.add(platform)
+            subjects.append(_spdx_subject(args.version, platform, archive, archive_digest, sbom, None, failure))
+    for value in args.subject:
+        fields = value.split("|")
+        if len(fields) != 6:
+            raise ValueError("--subject needs platform|archive|archive_digest|sbom|sbom_digest|failure")
+        platform, archive, archive_digest, sbom, sbom_digest, failure = fields
+        subjects.append(_spdx_subject(args.version, platform, archive, archive_digest, sbom,
+                                      sbom_digest or None, failure))
+    if not subjects:
+        raise ValueError("SPDX obligation needs at least one missing or failed subject")
+    order = {platform: index for index, platform in enumerate(SHIPPING_PLATFORMS)}
+    subjects.sort(key=lambda subject: order[subject["platform"]])
+    obligation = {
+        "schema_version": SPDX_BACKFILL_SCHEMA,
+        "kind": SPDX_BACKFILL_KIND,
+        "repository": args.repository,
+        "version": args.version,
+        "source_sha": args.source_sha,
+        "release_id": args.release_id,
+        "failure": args.failure.strip() or "optional SPDX unavailable",
+        "subjects": subjects,
+    }
+    payload = json.dumps(obligation, sort_keys=True, separators=(",", ":")) + "\n"
+    kitlib_io.atomic_replace_bytes(os.path.abspath(args.output), payload.encode("utf-8"),
+                                   mode=0o644, durability="none")
+    print("SPDX_BACKFILL_REQUIRED " + payload.strip())
+    return 0
+
+
+def _spdx_backfill_plan(args: argparse.Namespace) -> int:
+    if not stable_version(args.version) or not _git_sha(args.source_sha):
+        raise ValueError("SPDX backfill plan needs an exact version and source SHA")
+    if "/" not in args.repository or args.repository.startswith("/"):
+        raise ValueError("SPDX backfill plan needs an owner/repository slug")
+    release = _release_identity(args.repository, args.version)
+    release_id = release.get("databaseId")
+    if (release.get("tagName") != f"v{args.version}" or release.get("isDraft") is not False
+            or release.get("isImmutable") is not True or type(release_id) is not int or release_id < 1):
+        raise ValueError("SPDX backfill plan requires the exact published immutable release")
+    tag = _api(args.repository, f"commits/v{args.version}")
+    if not isinstance(tag, dict) or tag.get("sha") != args.source_sha:
+        raise ValueError("published tag does not name the requested source commit")
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise ValueError("release view has no asset list")
+    hosted: dict[str, str] = {}
+    for asset in assets:
+        if (not isinstance(asset, dict) or not isinstance(asset.get("name"), str)
+                or not isinstance(asset.get("digest"), str)):
+            raise ValueError("release asset row is malformed")
+        hosted[asset["name"]] = asset["digest"]
+    subjects: list[dict[str, Any]] = []
+    for platform in SHIPPING_PLATFORMS:
+        archive = f"omp-kit-v{args.version}-{platform}.tar.gz"
+        sbom = f"sbom-{platform}.spdx.json"
+        archive_digest = hosted.get(archive)
+        sbom_digest = hosted.get(sbom)
+        if (archive_digest is None or sbom_digest is None
+                or not archive_digest.startswith("sha256:") or not _sha256(archive_digest[7:])
+                or not sbom_digest.startswith("sha256:") or not _sha256(sbom_digest[7:])):
+            raise ValueError(f"published release lacks exact archive or SPDX asset: {platform}")
+        subjects.append(_spdx_subject(args.version, platform, archive, archive_digest, sbom,
+                                      sbom_digest, args.failure))
+    obligation = {
+        "schema_version": SPDX_BACKFILL_SCHEMA,
+        "kind": SPDX_BACKFILL_KIND,
+        "repository": args.repository,
+        "version": args.version,
+        "source_sha": args.source_sha,
+        "release_id": release_id,
+        "failure": args.failure,
+        "subjects": subjects,
+    }
+    payload = json.dumps(obligation, sort_keys=True, separators=(",", ":")) + "\n"
+    kitlib_io.atomic_replace_bytes(os.path.abspath(args.obligation), payload.encode("utf-8"),
+                                   mode=0o644, durability="none")
+    matrix = [{key: subject[key] for key in ("platform", "archive", "archive_digest", "sbom", "sbom_digest")}
+              for subject in subjects]
+    matrix_payload = json.dumps(matrix, sort_keys=True, separators=(",", ":")) + "\n"
+    kitlib_io.atomic_replace_bytes(os.path.abspath(args.matrix_output), matrix_payload.encode("utf-8"),
+                                   mode=0o644, durability="none")
+    print(f"SPDX_BACKFILL_PLAN release_id={release_id} subjects={len(subjects)}")
+    return 0
+
+
+def _spdx_backfill(args: argparse.Namespace) -> int:
+    if not stable_version(args.version) or not _git_sha(args.source_sha) or args.release_id < 1:
+        raise ValueError("SPDX backfill needs an exact version, source SHA and positive release ID")
+    obligation = _read_json(args.obligation)
+    if (not isinstance(obligation, dict) or obligation.get("schema_version") != SPDX_BACKFILL_SCHEMA
+            or obligation.get("kind") != SPDX_BACKFILL_KIND
+            or obligation.get("repository") != args.repository or obligation.get("version") != args.version
+            or obligation.get("source_sha") != args.source_sha or obligation.get("release_id") != args.release_id):
+        raise ValueError("SPDX obligation identity differs from the requested release")
+    raw_subjects = obligation.get("subjects")
+    if not isinstance(raw_subjects, list) or not raw_subjects:
+        raise ValueError("SPDX obligation has no subjects")
+    subjects: list[dict[str, Any]] = []
+    for row in raw_subjects:
+        if not isinstance(row, dict):
+            raise ValueError("SPDX obligation subject is not an object")
+        platform = row.get("platform")
+        archive = row.get("archive")
+        archive_digest = row.get("archive_digest")
+        sbom = row.get("sbom")
+        sbom_digest = row.get("sbom_digest")
+        failure = row.get("failure")
+        if not isinstance(platform, str) or not isinstance(archive, str) or not isinstance(archive_digest, str):
+            raise ValueError("SPDX obligation subject identity fields must be text")
+        if not isinstance(sbom, str) or not isinstance(failure, str):
+            raise ValueError("SPDX obligation subject fields must be text")
+        if sbom_digest is not None and not isinstance(sbom_digest, str):
+            raise ValueError("SPDX obligation sbom digest must be text or null")
+        subjects.append(_spdx_subject(args.version, platform, archive, archive_digest, sbom,
+                                      sbom_digest, failure))
+    if len({row["platform"] for row in subjects}) != len(subjects):
+        raise ValueError("SPDX obligation repeats a platform")
+    release = _release_identity(args.repository, args.version)
+    if (release.get("tagName") != f"v{args.version}" or release.get("isDraft") is not False
+            or release.get("isImmutable") is not True or release.get("databaseId") != args.release_id):
+        raise ValueError("SPDX backfill requires the exact published immutable release")
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        raise ValueError("release view has no asset list")
+    hosted: dict[str, str] = {}
+    for asset in assets:
+        if (not isinstance(asset, dict) or not isinstance(asset.get("name"), str)
+                or not isinstance(asset.get("digest"), str)):
+            raise ValueError("release asset row is malformed")
+        hosted[asset["name"]] = asset["digest"]
+    tag = _api(args.repository, f"commits/v{args.version}")
+    if not isinstance(tag, dict) or tag.get("sha") != args.source_sha:
+        raise ValueError("published tag does not name the requested source commit")
+    public = Path(args.public)
+    sboms = Path(args.sboms)
+    index = _read_json(str(public / "release-index.json"))
+    if (not isinstance(index, dict) or index.get("version") != args.version
+            or index.get("source_tag") != f"v{args.version}"
+            or set((index.get("assets") or {}).keys()) != set(SHIPPING_PLATFORMS)):
+        raise ValueError("local release index does not bind the exact ship set")
+    helpers = _spdx_module()
+    verified_subjects: list[dict[str, Any]] = []
+    for subject in subjects:
+        platform = subject["platform"]
+        archive = subject["archive"]
+        if not archive_matches_index(index, platform, public):
+            raise ValueError(f"local archive does not match the release index: {archive}")
+        index_digest = "sha256:" + index["assets"][platform]["sha256"]
+        if subject["archive_digest"] != index_digest or hosted.get(archive) != index_digest:
+            raise ValueError(f"archive digest differs from the certified release: {archive}")
+        archive_path = public / archive
+        raw = helpers.read_spdx(sboms / subject["sbom"])
+        helpers.spdx_document(raw)
+        sbom_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if subject["sbom_digest"] is not None and subject["sbom_digest"] != sbom_digest:
+            raise ValueError(f"local SPDX digest differs from the recorded digest: {subject['sbom']}")
+        hosted_sbom = hosted.get(subject["sbom"])
+        if hosted_sbom is None:
+            raise ValueError(f"published release lacks the SPDX asset: {subject['sbom']}")
+        if hosted_sbom != sbom_digest:
+            raise ValueError(f"hosted SPDX digest differs from the verified bytes: {subject['sbom']}")
+        result = kitlib_run.run(
+            ["gh", "attestation", "verify", str(archive_path), "--repo", args.repository,
+             "--hostname", "github.com", "--source-digest", args.source_sha,
+             "--source-ref", f"refs/tags/v{args.version}", "--signer-workflow",
+             f"{args.repository}/.github/workflows/release.yml",
+             "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
+             "--predicate-type", SPDX_PREDICATE, "--format", "json",
+             "--jq", "map(.verificationResult.statement)"],
+            deadline_s=30, max_output_bytes=16 * 1024 * 1024,
+        )
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
+        if result.rc != 0 or result.timed_out or result.truncated or result.total_truncated or not result.stdout.strip():
+            raise SpdxBackfillRequired(
+                f"no verified SPDX response for {platform}; rerun after the provider backfill")
+        try:
+            statements = json.loads(result.stdout)
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"invalid verified SPDX statement list: {platform}") from error
+        expected = helpers.canonical_document(helpers.spdx_document(raw))
+        matched = False
+        for statement in statements if isinstance(statements, list) else []:
+            if (isinstance(statement, dict) and statement.get("predicateType") == SPDX_PREDICATE
+                    and any(subject_row.get("name") == archive
+                            and isinstance(subject_row.get("digest"), dict)
+                            and subject_row["digest"].get("sha256") == index["assets"][platform]["sha256"]
+                            for subject_row in statement.get("subject", [])
+                            if isinstance(subject_row, dict))
+                    and helpers.canonical_document(statement.get("predicate")) == expected):
+                matched = True
+                break
+        if not matched:
+            raise ValueError(f"no exact signed SPDX predicate for {archive}")
+        verified_subjects.append({**subject, "sbom_digest": sbom_digest})
+    receipt = {
+        "schema_version": SPDX_BACKFILL_SCHEMA,
+        "kind": SPDX_RECEIPT_KIND,
+        "repository": args.repository,
+        "version": args.version,
+        "source_sha": args.source_sha,
+        "release_id": args.release_id,
+        "verified": True,
+        "subjects": verified_subjects,
+    }
+    payload = json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n"
+    receipt_path = Path(args.receipt)
+    if receipt_path.exists():
+        existing = receipt_path.read_text(encoding="utf-8")
+        if json.loads(existing) == receipt:
+            print(f"SPDX_BACKFILL=already-verified version={args.version}")
+            return 0
+        raise ValueError("existing SPDX backfill receipt differs from the verified subjects")
+    kitlib_io.atomic_replace_bytes(os.path.abspath(receipt_path), payload.encode("utf-8"),
+                                   mode=0o644, durability="none")
+    print("SPDX_BACKFILL_VERIFIED " + payload.strip())
+    return 0
+
+
 def _release_asset_rows(repository: str, release_id: int) -> list[dict[str, Any]]:
     pages = _api(repository, f"releases/{release_id}/assets?per_page=100", paginate=True)
     return [row for page in pages for row in page]
@@ -2061,6 +2352,37 @@ def main(argv: list[str] | None = None) -> int:
     notes_floor.add_argument("--source-sha", required=True)
     notes_floor.set_defaults(func=_notes_floor)
 
+    obligation = commands.add_parser("spdx-obligation")
+    obligation.add_argument("--repository", required=True)
+    obligation.add_argument("--version", required=True)
+    obligation.add_argument("--source-sha", required=True)
+    obligation.add_argument("--release-id", type=int, required=True)
+    obligation.add_argument("--failure", default="optional SPDX unavailable")
+    obligation.add_argument("--missing")
+    obligation.add_argument("--subject", action="append", default=[])
+    obligation.add_argument("--output", required=True)
+    obligation.set_defaults(func=_spdx_obligation)
+
+    plan = commands.add_parser("spdx-backfill-plan")
+    plan.add_argument("--repository", required=True)
+    plan.add_argument("--version", required=True)
+    plan.add_argument("--source-sha", required=True)
+    plan.add_argument("--obligation", required=True)
+    plan.add_argument("--matrix-output", required=True)
+    plan.add_argument("--failure", default="spdx attestation backfill")
+    plan.set_defaults(func=_spdx_backfill_plan)
+
+    backfill = commands.add_parser("spdx-backfill")
+    backfill.add_argument("--repository", required=True)
+    backfill.add_argument("--version", required=True)
+    backfill.add_argument("--source-sha", required=True)
+    backfill.add_argument("--release-id", type=int, required=True)
+    backfill.add_argument("--obligation", required=True)
+    backfill.add_argument("--public", required=True)
+    backfill.add_argument("--sboms", required=True)
+    backfill.add_argument("--receipt", required=True)
+    backfill.set_defaults(func=_spdx_backfill)
+
     drive = commands.add_parser("drive")
     drive.add_argument("--repository", required=True)
     drive.add_argument("--train-id", required=True)
@@ -2081,6 +2403,9 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except SpdxBackfillRequired as error:
+        print(f"release_reuse: SPDX_BACKFILL_REQUIRED: {error}", file=sys.stderr)
+        raise SystemExit(3) from error
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"release_reuse: REFUSED: {error}", file=sys.stderr)
         raise SystemExit(4) from error

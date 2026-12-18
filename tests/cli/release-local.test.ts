@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
@@ -34,6 +34,8 @@ test("every pipeline job requires the explicit ci-pipeline mode; attest-local re
 			// SPDX attestation signs what attest-local verified, so it is local-attest gated and cannot run ungated.
 			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
 			expect(job.needs).toBe("attest-local");
+		} else if (name === "plan-spdx-backfill" || name === "attest-spdx-backfill") {
+			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && inputs.spdx_backfill != ''");
 		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
 	}
 	// The negative control: a job without the gate fails the same check.
@@ -52,6 +54,118 @@ test("attest-local verifies the draft and the consumer policy before it publishe
 	expect(order.indexOf("actions/attest-build-provenance")).toBeLessThan(order.indexOf("consumer-verify"));
 	expect(order.indexOf("consumer-verify")).toBeLessThan(order.indexOf("publish"));
 });
+
+test("SBOMFALLBACK1: optional SPDX outage still publishes once and records a typed backfill obligation", async () => {
+	const scratch = ownedTmp("sbomfallback-publisher");
+	try {
+		const work = realpathSync(scratch.path);
+		const bin = join(work, "bin"), dist = join(work, "dist"), sbom = join(work, "sbom");
+		const version = "1.2.3", repo = "JYeswak/omp-kit-companion", source = "a".repeat(40);
+		const platforms = ["darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu"];
+		const archiveNames = platforms.map(platform => `omp-kit-v${version}-${platform}.tar.gz`);
+		const siblingNames = archiveNames.map(name => `${name}.sigstore.json`);
+		for (const dir of [bin, dist, sbom]) mkdirSync(dir, { recursive: true });
+		symlinkSync(join(ROOT, "scripts"), join(work, "scripts"));
+		for (const name of archiveNames) writeFileSync(join(dist, name), `archive bytes ${name}\n`);
+		writeFileSync(join(dist, "SHA256SUMS"), "fixture checksums\n");
+		writeFileSync(join(dist, "release-index.json"), JSON.stringify({ version, source_tag: `v${version}`, assets: {} }));
+		for (const name of siblingNames) writeFileSync(join(dist, name), `bundle bytes ${name}\n`);
+		const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+		const baseAssets: Record<string, string> = {};
+		for (const name of ["SHA256SUMS", "release-index.json", ...archiveNames]) baseAssets[name] = `sha256:${sha(readFileSync(join(dist, name)))}`;
+		const siblingAssets: Record<string, string> = {};
+		for (const name of siblingNames) siblingAssets[name] = `sha256:${sha(readFileSync(join(dist, name)))}`;
+		const state = join(work, "assets.json"), log = join(work, "gh.log"), summary = join(work, "summary.md");
+		writeFileSync(state, JSON.stringify(baseAssets));
+		writeFileSync(join(bin, "bun"), `#!/bin/sh
+archive="$3"; output="$5"
+case "$archive" in
+  *"$FAIL_PLATFORM"*) echo "SPDX generator refused $archive" >&2; exit 7;;
+esac
+printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":"fixture","creationInfo":{"created":"2000-01-01T00:00:00Z"}}\\n' > "$output"
+`, { mode: 0o755 });
+		writeFileSync(join(bin, "gh"), `#!${Bun.which("python3")}
+import hashlib, json, os, sys
+from pathlib import Path
+work = Path(os.environ["FIXTURE_WORK"]); state = Path(os.environ["FIXTURE_STATE"]); log = Path(os.environ["FIXTURE_LOG"])
+args = sys.argv[1:]
+with log.open("a") as stream: stream.write(" ".join(args) + "\\n")
+assets = json.loads(state.read_text())
+if args[:2] == ["release", "view"]:
+    published = (work / "published").exists()
+    print(json.dumps({"tagName":"v${version}","isDraft":not published,"databaseId":77,"isImmutable":published,
+        "assets":[{"name":name,"digest":digest} for name,digest in assets.items()]}))
+elif args[:2] == ["release", "upload"]:
+    for path in args[5:]:
+        raw = Path(path).read_bytes(); assets[Path(path).name] = "sha256:" + hashlib.sha256(raw).hexdigest()
+    state.write_text(json.dumps(assets))
+elif args[:2] == ["release", "edit"]:
+    assert "--draft=false" in args and not (work / "published").exists()
+    (work / "published").write_text("published\\n")
+else:
+    raise SystemExit(97)
+`, { mode: 0o755 });
+		const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: work, TMPDIR: work,
+			FIXTURE_WORK: work, FIXTURE_STATE: state, FIXTURE_LOG: log, VERSION: version, GITHUB_REPOSITORY: repo,
+			GITHUB_SHA: source, GITHUB_OUTPUT: join(work, "output"), FAIL_PLATFORM: platforms[0]! };
+		const steps = release.jobs["attest-local"]!.steps!;
+		const generate = steps.find(step => step.id === "sboms")!.run!;
+		const generated = await runFixtureAsync(["/bin/bash", "-c", generate], { cwd: work, env, floor_s: 30 });
+		expect(generated.rc, new TextDecoder().decode(generated.stderr)).toBe(0);
+		expect(readFileSync(join(work, "output"), "utf8")).toContain("ready=false");
+		const missing = readFileSync(join(sbom, "backfill-required.tsv"), "utf8").trim().split("\n");
+		expect(missing).toHaveLength(3);
+		expect(missing.find(line => line.startsWith(platforms[0]!))).toContain("SPDX generator refused");
+		expect(missing.filter(line => line.includes("not-attached: optional SPDX set incomplete"))).toHaveLength(2);
+		const publish = steps.find(step => step.id === "publication")!.run!;
+		const gate = publish.match(/^set -euo pipefail$/m)![0];
+		const attaches = [...publish.matchAll(/python3 scripts\/release-public-verify\.py --public dist[^\n]*\\\n[^\n]*--attach-draft-siblings[^\n]*\\\n[^\n]+/g)].map(match => match[0]);
+		const intent = publish.match(/^gh release edit .*--draft=false.*$/m)![0];
+		expect(attaches).toHaveLength(2);
+		expect(attaches[0]).toContain("--retain-spdx sbom");
+		expect(attaches[1]).not.toContain("--retain-spdx");
+		const receipt = join(dist, ".verified-release-siblings.json");
+		writeFileSync(receipt, JSON.stringify({ repo, version, assets: { ...baseAssets, ...siblingAssets } }));
+		const published = await runFixtureAsync(["/bin/bash", "-c", `${gate}\nlatest_flag="--latest=false"\n${attaches[1]}\n${intent}`], { cwd: work, env, floor_s: 30 });
+		const publishedOut = new TextDecoder().decode(published.stdout), publishedErr = new TextDecoder().decode(published.stderr);
+		expect(published.rc, publishedOut + publishedErr).toBe(0);
+		expect(publishedOut).toContain("RELEASE_SIBLINGS_VERIFIED");
+		expect(publishedOut).not.toContain("DRAFT_SPDX_RETAINED");
+		expect(existsSync(join(work, "published"))).toBe(true);
+		expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ ...baseAssets, ...siblingAssets });
+		const calls = readFileSync(log, "utf8").trim().split("\n");
+		expect(calls.filter(line => line.startsWith("release edit ")).length).toBe(1);
+		expect(calls.filter(line => line.startsWith("release upload ")).length).toBe(1);
+		expect(calls.some(line => line.includes(".spdx.json"))).toBe(false);
+		const obligationStep = steps.find(step => step.name === "Record typed SPDX backfill obligation when optional SPDX is absent")!.run!;
+		const obligation = await runFixtureAsync(["/bin/bash", "-c", obligationStep], {
+			cwd: work, env: { ...env, RELEASE_ID: "77", GITHUB_STEP_SUMMARY: summary }, floor_s: 30,
+		});
+		expect(obligation.rc, new TextDecoder().decode(obligation.stderr)).toBe(0);
+		const obligationOut = new TextDecoder().decode(obligation.stdout);
+		expect(obligationOut).toContain("SPDX_BACKFILL_REQUIRED ");
+		const record = JSON.parse(readFileSync(join(work, "spdx-backfill.json"), "utf8"));
+		expect(record).toMatchObject({ schema_version: 1, kind: "spdx-backfill-required", repository: repo,
+			version, source_sha: source, release_id: 77 });
+		expect(record.subjects.map((row: { platform: string }) => row.platform)).toEqual(platforms);
+		for (const row of record.subjects) expect(row.archive_digest).toBe(baseAssets[row.archive]);
+		expect(readFileSync(summary, "utf8")).toContain("SPDX_BACKFILL_REQUIRED ");
+		// Required provenance failure: the old publisher refuses before publication, leaving the draft.
+		rmSync(join(work, "published"), { force: true }); writeFileSync(state, JSON.stringify(baseAssets)); rmSync(log, { force: true });
+		writeFileSync(receipt, JSON.stringify({ repo, version, assets: { ...baseAssets, ...siblingAssets, SHA256SUMS: "sha256:" + "0".repeat(64) } }));
+		const provenance = await runFixtureAsync(["/bin/bash", "-c", `${gate}\nlatest_flag="--latest=false"\n${attaches[1]}\n${intent}`], { cwd: work, env, floor_s: 30 });
+		expect(provenance.rc).not.toBe(0);
+		expect(existsSync(join(work, "published"))).toBe(false);
+		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("release edit ");
+		// Old publisher path with missing optional SPDX must fail before publication too.
+		writeFileSync(receipt, JSON.stringify({ repo, version, assets: { ...baseAssets, ...siblingAssets } }));
+		const legacy = await runFixtureAsync(["/bin/bash", "-c", `${gate}\nlatest_flag="--latest=false"\n${attaches[0]}\n${intent}`], { cwd: work, env, floor_s: 30 });
+		expect(legacy.rc).toBe(4);
+		expect(existsSync(join(work, "published"))).toBe(false);
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
 
 test("the train's release.yml dispatches pass mode=ci-pipeline", () => {
 	const reuse = readFileSync(join(ROOT, "scripts/release_reuse.py"), "utf8");
