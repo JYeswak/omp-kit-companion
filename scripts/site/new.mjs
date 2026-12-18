@@ -41,10 +41,20 @@ for (const key of a.required) slots[key] = SLOT[key] ?? `__${key}__`;
 // Instruments and figures: name catalogue ids rather than describing them, and declare the fallback
 // the archetype renders when the visual is absent (plan M6).
 const requiredClass = { hero: 'live_canvas_exhibit', instrument_section: 'instrument', gallery: 'image_card', compare: 'instrument' }[a.id];
-// The hero and instrument_section slots take a v1 instrument object (id + data), not a v2
-// catalogue string: the renderer's checkInstrument reads .id and .data. A catalogue exhibit goes in
-// a claim/instrument figure slot, not the instrument slot.
+// The renderer reads the content's own shapes, not the grammar's slot names: a hero carries a
+// `headline` object (text + accent) and a `ctas` array; a receipt is a {label, href} object; a
+// compare carries `columns` + `rows`; a ledger `entries`; a close `exit_links`; a gallery `figures`.
+// The scaffold used to emit the grammar's slot names verbatim, so every scaffold was refused at
+// render (section 'hero' missing h1, accent_phrase, cta_primary) - found by exercising the
+// installed site verbs on 2026-12-17.
 if (a.id === 'hero') {
+	delete slots.h1; delete slots.accent_phrase; delete slots.cta_primary;
+	slots.headline = { text: '__headline__ __one accent phrase__', accent: '__one accent phrase__' };
+	slots.id = 'top';
+	slots.ctas = [
+		{ label: '__primary call to action__', href: '#top', primary: true },
+		{ label: '__secondary link__', href: '#top' },
+	];
 	slots.instrument = { id: 'state_machine', data: { aria: '__what the exhibit shows__', caption: '__the caption__', states: [{ label: '__state one__', state: 'pending' }, { label: '__state two__', state: 'pending' }], events: [{ from: '__state one__', to: '__state two__', label: '__the recorded event__', verdict: 'pass', evidence: '__record__' }], initial: '__state one__', final: '__state two__' } };
 	slots.focal = 'state_machine@2';
 }
@@ -52,8 +62,38 @@ if (a.id === 'instrument_section') {
 	slots.instrument = { id: 'console', data: { aria: '__what the transcript shows__', lines: [{ kind: 'in', text: '__the command__' }, { kind: 'out', text: '__the recorded output__', exit: 0 }] } };
 	slots.focal = 'console@2';
 }
-if (a.id === 'gallery') slots.figures = byClass('image_card').length ? byClass('image_card') : [];
-if (a.id === 'compare') slots.table = '__table rows__';
+if (a.id === 'claim' || a.id === 'instrument_section' || a.id === 'ledger') {
+	slots.receipt = { label: '__how we know__', href: '#top' };
+}
+if (a.id !== 'hero') slots.id = a.id;
+if (a.id === 'compare') {
+	delete slots.table;
+	slots.columns = ['__row heading__', '__first column__', '__second column__'];
+	slots.rows = [['__row one__', '__cell__', '__cell__'], ['__row two__', '__cell__', '__cell__']];
+}
+if (a.id === 'ledger') {
+	slots.entries = [
+		{ id: '__id__', what: '__what happened__', verdict: '__verdict__' },
+		{ id: '__id__', what: '__what happened__', verdict: '__verdict__' },
+	];
+}
+if (a.id === 'gallery') {
+	// image_card items are blocked (no admitted card yet), so a gallery scaffold shows an admitted
+	// diagram: six nodes and five edges clear the joint density floor (15 primitives, 4 live labels).
+	slots.figures = [{
+		visual: 'sequence_rail@1',
+		caption: '__the caption__',
+		data: {
+			title: '__what the diagram shows__',
+			kind: 'sequence_rail',
+			nodes: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `n${n}`, label: `__step ${n}__`, state: 'measured' })),
+			edges: [1, 2, 3, 4, 5].map((n) => ({ from: `n${n}`, to: `n${n + 1}`, label: '__the recorded event__' })),
+		},
+	}];
+}
+if (a.id === 'close') {
+	slots.exit_links = [{ label: '__where next__', href: '#top' }];
+}
 
 const content = {
 	site: {
@@ -66,7 +106,7 @@ const content = {
 	scaffold: {
 		archetype: a.id,
 		status: 'unfilled',
-		note: 'Replace every __placeholder__ before render; R23 refuses unresolved placeholders by design.',
+		note: 'Replace every __slot__ value before render; R23 refuses unresolved slot values by design.',
 		focal: slots.focal ?? null,
 		fallback: { on: 'absent', claim: '__one sentence the section states when the visual is absent__', data: 'none' },
 		class: requiredClass ?? null,

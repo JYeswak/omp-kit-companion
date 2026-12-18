@@ -197,6 +197,11 @@ function renderSite(content) {
   for (const bad of ['lorem', 'placeholder', 'example.com']) {
     if (scan.includes(bad)) refuse('R23_LOREM_OR_PLACEHOLDER', `content contains '${bad}'`);
   }
+  // A scaffold carries __slot__ values until the author replaces them. The refusal must be about the
+  // unfilled value itself, not a word in the scaffold's note: `site new` emits the note, and the
+  // word 'placeholder' was the only thing catching an unfilled scaffold (2026-12-17).
+  const unfilled = JSON.stringify(content).match(/__[a-z][a-z0-9 ]*__/i);
+  if (unfilled) refuse('R23_LOREM_OR_PLACEHOLDER', `content still carries an unfilled slot '${unfilled[0]}'`);
   const body = (content.sections || []).map((s) => {
     const fn = SECTION[s.archetype];
     if (!fn) refuse('R18_UNKNOWN_TOKEN', `unknown archetype '${s.archetype}'`);

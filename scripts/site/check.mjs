@@ -234,6 +234,8 @@ add('R29_CLASS_WITHOUT_RULE', (html) => {
 add('R23_LOREM_OR_PLACEHOLDER', (html) => {
   const t = html.toLowerCase();
   const bad = ['lorem', 'ipsum', 'placeholder', 'example.com'].filter((w) => t.includes(w));
+  const unfilled = html.match(/__[a-z][a-z0-9 ]*__/i);
+  if (unfilled) bad.push(`unfilled slot ${unfilled[0]}`);
   return { ok: bad.length === 0, detail: bad };
 });
 add('R27_VERSION_MISMATCH', (html) => {
