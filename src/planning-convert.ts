@@ -104,6 +104,8 @@ type PlanningAdmission = { verdict: "PASS"; diagnostics: []; binding: PlanningAd
 type PlanningAdmissionOptions = {
 	planPath: string; mission: string; trackerRoot: string; allowedRoot?: string;
 	env?: NodeJS.ProcessEnv; deadlineMs?: number;
+	/** DS-2: the admitting actor; a Planning-Review whose reviewer equals it is refused (REVIEW_SELF_ADMIT). */
+	actor?: string;
 };
 type ConvertReport = {
 	kind: "planning-convert";
@@ -377,6 +379,25 @@ function parsePlan(source: string): ParsedPlan {
 		lineIndex = closing < lines.length ? closing + 1 : lines.length;
 	}
 	return { items, unparseable, candidateSlugs, candidateBlocks, reviewLines };
+}
+
+/**
+ * PLANSTATION1 (ompkit-23a46): stable slice digests, keyed by slug, from this parser itself.
+ * The digest covers every parsed PlanItem field except its source `line`, so an unrelated edit
+ * above the block never stales a review while any change to the slice's text does.
+ */
+export function planSliceDigests(source: string): Record<string, string> {
+	const digests: Record<string, string> = {};
+	for (const item of parsePlan(source).items) {
+		digests[item.slug] = sha256Hex(JSON.stringify({
+			slug: item.slug, title: item.title, type: item.type, priority: item.priority, labels: item.labels,
+			dependsOn: item.dependsOn, existing: item.existing, parent: item.parent, discoveredFrom: item.discoveredFrom,
+			what: item.what, why: item.why, acceptance: item.acceptance, noClaim: item.noClaim,
+			templateHeading: item.templateHeading, templateBody: item.templateBody, relates: item.relates,
+			removeDependsOn: item.removeDependsOn, outputs: item.outputs, inputs: item.inputs, oracles: item.oracles,
+		}));
+	}
+	return digests;
 }
 
 function whatLetters(value: string): string[] {
@@ -1765,18 +1786,45 @@ function parseDeliveryDeclaration(value: unknown): DeliveryDeclaration | null {
 	return { kind: "release", integration, release, optional };
 }
 
-function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration } | AdmissionDiagnostic {
+/**
+ * DS-2 / DEF-2: normalized base identity of a seat name. `RoseSquirrel-w1`,
+ * `RoseSquirrel-builder-ompkit-54pd` and Board actor ids
+ * `local:user:josh+peachleopard-builder-ompkit-54pd` all resolve to their base
+ * seat, so an aliased seat cannot review its own plan or admit its own review
+ * under a pod, pane, lab or wave suffix.
+ */
+export function seatIdentityBase(raw: string): string {
+	let name = raw.trim();
+	if (name === "") return "";
+	if (name.includes("+")) name = name.slice(name.lastIndexOf("+") + 1);
+	let previous: string;
+	do {
+		previous = name;
+		name = name.replace(/-(?:w\d+|builder(?:[-_][A-Za-z0-9._-]+)?|reviewer(?:[-_][A-Za-z0-9._-]+)?|verifier(?:[-_][A-Za-z0-9._-]+)?|pane\d*|pane[-_][A-Za-z0-9._-]+|lab\d*|lab[-_][A-Za-z0-9._-]+|wave\d+|wave[-_][A-Za-z0-9._-]+)$/i, "");
+	} while (name !== previous && name !== "");
+	return (name === "" ? raw.trim() : name).toLowerCase();
+}
+
+/** Whether two seat strings name the same base seat after alias normalization. */
+export function sameSeatIdentity(left: string, right: string): boolean {
+	const base = seatIdentityBase(left);
+	return base !== "" && base === seatIdentityBase(right);
+}
+
+function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration; reviewer: string; author: string | null } | AdmissionDiagnostic {
 	const invalid = { code: "REVIEW_INVALID", message: "Provide one Planning-Review record with reviewer, evidence, elapsed_minutes, budget_minutes, open_objections, marginal_value and delivery" };
 	if (lines.length !== 1) return invalid;
 	let value: unknown;
 	try { value = JSON.parse(lines[0]!); } catch { return invalid; }
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid;
-	const { reviewer, evidence, elapsed_minutes: elapsed, budget_minutes: budget, open_objections: objections, marginal_value: marginal } = value as Record<string, unknown>;
+	const { reviewer, evidence, elapsed_minutes: elapsed, budget_minutes: budget, open_objections: objections, marginal_value: marginal, author } = value as Record<string, unknown>;
 	if (typeof reviewer !== "string" || !reviewer.trim() || typeof evidence !== "string" || !evidence.trim()
 		|| typeof marginal !== "string" || !marginal.trim()
 		|| typeof elapsed !== "number" || !Number.isFinite(elapsed) || elapsed < 0
 		|| typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0
 		|| !Array.isArray(objections) || objections.some(objection => typeof objection !== "string" || !objection.trim())) return invalid;
+	// DS-2: author is optional (the recorded plan author; a review by that name is self-review).
+	if (author !== undefined && (typeof author !== "string" || !author.trim())) return invalid;
 	if (elapsed > budget || (elapsed === budget && objections.length > 0))
 		return { code: "REVIEW_BUDGET_EXCEEDED", message: "Review exceeded or exhausted the recorded budget with work left" };
 	if (objections.length > 0)
@@ -1784,7 +1832,7 @@ function parseAdmissionReview(lines: string[]): { evidence: string; delivery: De
 	const delivery = parseDeliveryDeclaration((value as Record<string, unknown>).delivery);
 	if (delivery === null)
 		return { code: "DELIVERY_INVALID", message: "Declare delivery kind independent or release with distinct integration, release and optional slugs" };
-	return { evidence, delivery };
+	return { evidence, delivery, reviewer: reviewer.trim(), author: typeof author === "string" ? author.trim() : null };
 }
 
 /** Detect duplicate replay observations despite changes to the checklist label or prose. */
@@ -2070,6 +2118,14 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
 	const review = parseAdmissionReview(parsed.reviewLines);
 	if ("code" in review) return { verdict: "FAIL", diagnostics: [...diagnostics, review] };
+	// DS-2 / DEF-2 (Board #182356, verdict #182730): the reviewer is neither the admitting actor nor
+	// the recorded plan author, compared as normalized base seats so aliases (RoseSquirrel-w1,
+	// RoseSquirrel-builder-<slug>, Board actor ids) cannot launder a self-admit or self-review.
+	const admittingActor = options.actor?.trim() ?? "";
+	if (admittingActor !== "" && sameSeatIdentity(review.reviewer, admittingActor))
+		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_ADMIT", message: `the reviewer ${review.reviewer} is the admitting actor ${admittingActor} (base seat ${seatIdentityBase(review.reviewer)})` }] };
+	if (review.author !== null && sameSeatIdentity(review.reviewer, review.author))
+		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_REVIEW", message: `the reviewer ${review.reviewer} is the recorded plan author ${review.author} (base seat ${seatIdentityBase(review.reviewer)})` }] };
 	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
 	let reviewDigest: string;
 	try { reviewDigest = readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256; }
@@ -2118,6 +2174,7 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 export function runPlanningAdmission(options: PlanningAdmissionOptions): PresentationResult {
 	const report = baseReport(resolve(options.planPath), options.mission, resolve(options.trackerRoot));
 	report.tracker_root = resolve(options.trackerRoot);
+	if (options.actor !== undefined) report.actor = options.actor;
 	const admitted = readPlanningAdmission(options);
 	report.admission = admitted;
 	if (admitted.verdict === "PASS") report.candidate_blocks = report.items_parsed = admitted.binding.projection.length;
