@@ -105,6 +105,7 @@ import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
+import { runPlanningReviews } from "./planning-reviews.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
@@ -5989,6 +5990,19 @@ function planningKickoffCommand(request: ParsedCommand): CliResult {
 	return runPlanningKickoff({ file: fileFlag, cwd: process.cwd() });
 }
 registerCommandHandler("planning kickoff", planningKickoffCommand);
+function planningReviewsCommand(request: ParsedCommand): CliResult {
+	const plan = request.flags.get("--plan");
+	const findings = request.flags.get("--findings");
+	const dispositions = request.flags.get("--dispositions");
+	if (typeof plan !== "string" || !plan.trim())
+		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
+	if (typeof findings !== "string" || !findings.trim())
+		return refusal("INVALID_FLAG", "--findings requires a non-empty JSONL path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
+	if (typeof dispositions !== "string" || !dispositions.trim())
+		return refusal("INVALID_FLAG", "--dispositions requires a non-empty JSONL path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
+	return runPlanningReviews({ plan, findings, dispositions, table: request.flags.has("--table"), cwd: process.cwd() });
+}
+registerCommandHandler("planning reviews", planningReviewsCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {
 	const projectFlag = request.flags.get("--project");
 	if (projectFlag !== undefined && (typeof projectFlag !== "string" || !projectFlag.trim()))
