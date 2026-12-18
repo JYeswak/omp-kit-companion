@@ -19,6 +19,8 @@ import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
 import { runPlanningScore } from "./planning-score.ts";
+import { planStartGate, type PlanVerdictAdmission } from "./plan-verdict.ts";
+import { expectedStartupSeats, validatePlanStartup } from "./plan-start.ts";
 import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
@@ -104,6 +106,8 @@ export interface ProjectAddInput {
 	deps?: ProjectAddDeps;
 	pollMs?: number;
 	deadlineMs?: number;
+	/** PLANSTART1 (ompkit-1ra0d.252.2): shared bound PLANVERDICT1 admission consumed before any side effect. */
+	planStart?: { verdict: PlanVerdictAdmission };
 }
 
 export interface ProjectAddPlan {
@@ -329,6 +333,15 @@ export function planProjectAdd(input: ProjectAddInput): { ok: true; plan: Projec
 	// receipt read or write, so the dry run and the apply both refuse on a declared FAIL.
 	const gated = planGate(input, checked.repo, home);
 	if (!gated.ok) return gated;
+	// PLANSTART1 (ompkit-1ra0d.252.2): project add consumes the shared bound
+	// PLANVERDICT1 admission before any turn-on, roster, fleet-watch, delivery
+	// or receipt read or write, so the dry run and the apply both refuse
+	// together; a red, missing, stale, or mismatched admission reports
+	// PLAN_GATE_RED naming every failing metric, with zero side effects.
+	if (input.planStart !== undefined) {
+		const start = planStartGate(input.planStart.verdict);
+		if (!start.ok) return start;
+	}
 	const fleetWatchPath = fleetWatchConfigPath(home);
 	const turnOn = resolveTurnOnPath(input.env, fleetWatchPath);
 	if (!turnOn.ok) return turnOn;
@@ -387,7 +400,7 @@ export function resolveRosterPath(env: NodeJS.ProcessEnv, turnOnBin: string): st
  * they are never parsed as numbers). coordinatorPane is the director row's
  * block; workerPanes are the worker rows' blocks in order.
  */
-function parseTurnOn(stdout: string, workers: number): { coordinatorPane: string; workerPanes: string[]; tab: string | null } | { error: string } | null {
+function parseTurnOn(stdout: string, workers: number): { coordinatorPane: string; workerPanes: string[]; tab: string | null; names: string[] } | { error: string } | null {
 	let value: unknown;
 	try {
 		value = JSON.parse(stdout);
@@ -417,7 +430,17 @@ function parseTurnOn(stdout: string, workers: number): { coordinatorPane: string
 	}
 	if (coordinatorPane === null || panes.length !== workers) return null;
 	const tab = record.tab === undefined || record.tab === null ? null : typeof record.tab === "string" && record.tab.trim() !== "" ? record.tab.trim() : null;
-	return { coordinatorPane, workerPanes: panes, tab };
+	// PLANSTART1: row names prove the started seats are the minted ones. Rows
+	// without names carry no substitution evidence, so names stay [] then.
+	const names = director === undefined ? [] : (() => {
+		const seen: string[] = [];
+		for (const row of [director, ...rows.filter((row) => row.role === "worker")]) {
+			if (typeof row.name !== "string" || row.name.trim() === "") return [];
+			seen.push(row.name);
+		}
+		return seen;
+	})();
+	return { coordinatorPane, workerPanes: panes, tab, names };
 }
 /**
  * REPOMANAGED1 (ompkit-1ra0d.247.11.1): refuse a second coordinator for the
@@ -704,6 +727,18 @@ if (rosterNames !== null) {
 		}
 	}
 	const [director, ...workers] = agents as [string, ...string[]];
+	// PLANSTART1 (ompkit-1ra0d.252.2): the minted seats must be exactly the
+	// approved configuration's seats — count, uniqueness, and per-seat
+	// program/model identity — before any file store is written.
+	{
+		const profile = input.profile.trim();
+		const seatModel = requestedModel ?? `omp-profile:${profile}`;
+		const startup = validatePlanStartup({
+			observed: agents.map((name) => ({ name, program: "omp", model: seatModel })),
+			expected: expectedStartupSeats({ workers: input.workers, profile, model: requestedModel ?? undefined }),
+		});
+		if (!startup.ok) return failed(startup.code, startup.detail, startup.remediation);
+	}
 	const heldAtWrite = checkWake(agents, true);
 	if (heldAtWrite) return heldAtWrite;
 
@@ -790,6 +825,20 @@ if (rosterNames !== null) {
 	}
 	if ("error" in turnOnPanes) {
 		return failed("PROJECT_TURN_ON_FAILED", turnOnPanes.error, "Inspect the seat host and roster entry, then retry; the pane-less session entry resumes.", receiptId);
+	}
+	// PLANSTART1: when the turn-on names its started seats, they must be
+	// exactly the minted ones — a substituted or hidden seat refuses here,
+	// before any pane id is recorded.
+	if (turnOnPanes.names.length > 0) {
+		const minted = new Set(agents);
+		const started = new Set(turnOnPanes.names);
+		const extra = turnOnPanes.names.filter((name) => !minted.has(name));
+		const missing = agents.filter((name) => !started.has(name));
+		if (extra.length > 0 || missing.length > 0 || turnOnPanes.names.length !== agents.length) {
+			return failed("PROJECT_STARTUP_MISMATCH",
+				`turn-on started [${turnOnPanes.names.join(", ")}] but the minted seats are [${agents.join(", ")}]${extra.length > 0 ? `; hidden: ${extra.join(", ")}` : ""}${missing.length > 0 ? `; missing: ${missing.join(", ")}` : ""}`,
+				"Inspect the seat host and roster entry, then retry; the pane-less session entry resumes.", receiptId);
+		}
 	}
 	panes = turnOnPanes;
 	try {
@@ -946,6 +995,8 @@ export interface ProjectGoalInput {
 	pause?: boolean;
 	drop?: boolean;
 	planAdmission?: { planPath: string; mission: string; trackerRoot: string; receiptSha256: string };
+	/** PLANSTART1 (ompkit-1ra0d.252.2): shared bound PLANVERDICT1 admission consumed before any goal send. */
+	planStart?: { verdict: PlanVerdictAdmission };
 	env: NodeJS.ProcessEnv;
 	deps?: ProjectAddDeps;
 	pollMs?: number;
@@ -1173,6 +1224,13 @@ export async function planProjectGoal(input: ProjectGoalInput): Promise<{ ok: tr
 	if (!mode.ok) return mode;
 	const text = mode.mode === "set" ? resolveGoalText(input) : null;
 	if (text !== null && !text.ok) return text;
+	// PLANSTART1 (ompkit-1ra0d.252.2): a bound goal set consumes the shared
+	// bound PLANVERDICT1 admission before any read of the seat. Explicit pause
+	// and drop legs are owner actions and bypass this gate.
+	if (input.planStart !== undefined && mode.mode === "set") {
+		const start = planStartGate(input.planStart.verdict);
+		if (!start.ok) return start;
+	}
 	const located = locateGoalDirector(input, home);
 	if (!located.ok) return located;
 	const pane = located.entry.coordinatorPane;
@@ -1600,6 +1658,13 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 	if (!mode.ok) return mode;
 	const text = mode.mode === "set" ? resolveGoalText(input) : null;
 	if (text !== null && !text.ok) return text;
+	// PLANSTART1 (ompkit-1ra0d.252.2): a bound goal set consumes the shared
+	// bound PLANVERDICT1 admission before any read of the seat. Explicit pause
+	// and drop legs are owner actions and bypass this gate.
+	if (input.planStart !== undefined && mode.mode === "set") {
+		const start = planStartGate(input.planStart.verdict);
+		if (!start.ok) return start;
+	}
 	const located = locateGoalDirector(input, home);
 	if (!located.ok) return located;
 	const pane = located.entry.coordinatorPane;
@@ -1655,7 +1720,17 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 	const selection = input.planAdmission;
 	let binding: PlanningAdmissionBinding | undefined;
 	let admissionRefusal: GoalRefusal | undefined;
-	const beforeEffect = selection === undefined ? undefined : () => {
+	// PLANSTART1: the shared bound PLANVERDICT1 admission is re-checked at the
+	// send boundary, so a verdict that turned red after planning still sends nothing.
+	const beforeEffect = selection === undefined && input.planStart === undefined ? undefined : () => {
+		if (input.planStart !== undefined) {
+			const start = planStartGate(input.planStart.verdict);
+			if (!start.ok) {
+				admissionRefusal = start;
+				return start;
+			}
+		}
+		if (selection === undefined) return null;
 		const checked = checkGoalAdmission(selection, located.entry.repo, input.env, deadlineMs);
 		if (!checked.ok) {
 			admissionRefusal = checked;
