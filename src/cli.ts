@@ -107,6 +107,7 @@ import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
+import { runPlanningRound } from "./planning-round.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
@@ -6044,6 +6045,22 @@ function planningReviewsCommand(request: ParsedCommand): CliResult {
 	return runPlanningReviews({ plan, findings, dispositions, table: request.flags.has("--table"), cwd: process.cwd() });
 }
 registerCommandHandler("planning reviews", planningReviewsCommand);
+async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> {
+	const plan = request.flags.get("--plan");
+	const mission = request.flags.get("--mission");
+	const reviewerModel = request.flags.get("--reviewer-model");
+	const out = request.flags.get("--out");
+	if (typeof plan !== "string" || !plan.trim())
+		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
+	if (typeof mission !== "string" || !mission.trim())
+		return refusal("INVALID_FLAG", "--mission requires a non-empty slug", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
+	if (typeof reviewerModel !== "string" || !reviewerModel.trim())
+		return refusal("INVALID_FLAG", "--reviewer-model requires a non-empty model", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
+	if (typeof out !== "string" || !out.trim())
+		return refusal("INVALID_FLAG", "--out requires a non-empty directory", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
+	return runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") });
+}
+registerCommandHandler("planning round", planningRoundCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {
 	const projectFlag = request.flags.get("--project");
 	if (projectFlag !== undefined && (typeof projectFlag !== "string" || !projectFlag.trim()))
