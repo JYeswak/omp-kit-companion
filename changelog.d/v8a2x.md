@@ -1,0 +1,3 @@
+- **verify:** an acceptance box whose test-name filter matches no test is now refused as `SELECTOR_MATCHED_NOTHING`, naming the stale selector, instead of being reported as a behavioural REWORK — five beads reached rework on 2026-12-18 for exactly this (SELMATCH1, ompkit-v8a2x).
+
+Rework (#185992): the SELECTOR_MATCHED_NOTHING detail now quotes the command's test file and the file's real test names (bounded list of 8, bun `test("...")` and unittest `def test_...`, read under the replay root passed by both judgeReplay call sites), so the re-spec is copy-paste; a file that cannot be read is named without inventing names.
