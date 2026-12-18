@@ -217,6 +217,10 @@ const planningScoreData: DataSchema = { type: "object", required: ["kind", "stat
 	status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] }, weighted_score: { type: ["number", "null"] },
 	metrics: { type: "object" }, repositories: { type: "array" }, mission_count: { type: "number" },
 	purpose: { enum: ["diagnostics-only"] },
+	record: { type: "object", properties: {
+		path: { type: "string" }, mission: { type: "string" }, status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] },
+		plan_revision: { type: "string" }, graph_revision: { type: "string" }, scorer_id: { type: "string" },
+	} },
 } };
 const planningKickoffData: DataSchema = { type: "object", required: ["kind", "overall", "file", "sections", "text"], properties: {
 	kind: { enum: ["planning-kickoff"] }, overall: { enum: ["PASS", "FAIL"] }, file: { type: "string" }, text: { type: "string" },
@@ -901,19 +905,20 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
 	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, check a kickoff document, or print the pinned planning prompts", usage: "planning score|convert|kickoff|prompt", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
-		{ name: "score", description: "Report diagnostic planning metrics; never grants launch admission", usage: "planning score [--repo PATH] [--fleet] [--json]", flags: [
+		{ name: "score", description: "Report diagnostic planning metrics; --record saves the bound verdict the conveyor plan gate reads and never grants launch admission by itself", usage: "planning score [--repo PATH] [--fleet] [--record] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
+			{ name: "--record", description: "With --repo: write .omp/plan-verdict.json binding the verdict to the plan and tracker graph revisions; refused with --fleet" },
 		], example: "omp-kit planning score --fleet --json", runnable: false, dataSchema: planningScoreData },
 		{ name: "convert", description: "Convert a fenced Markdown plan or assess its landed native graph", usage: "planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]", flags: [
-			{ name: "--admit", description: "Read-only native graph and revision binding; does not execute acceptance or grant authority" },
+			{ name: "--admit", description: "Read-only native graph and revision binding; optional --actor refuses a reviewer equal to the admitting actor or recorded author; does not execute acceptance or grant authority" },
 			{ name: "--plan", value: "PATH", description: "Read the planning document; never modify it" },
 			{ name: "--mission", value: "M", description: "Mission slug to assign and score" },
 			{ name: "--dry-run", description: "Create native beads only in the fresh isolated --db directory" },
 			{ name: "--db", value: "DIR", description: "Fresh isolated database directory; valid only with --dry-run" },
 			{ name: "--apply", description: "Apply to the selected existing native tracker after full preflight; requires confirmation" },
 			{ name: "--tracker-root", value: "DIR", description: "Selected native tracker root; valid with --apply or --admit" },
-			{ name: "--actor", value: "ACTOR", description: "Required with --apply: actual writer for native audit attribution; not verified identity or policy bypass; never exports JSONL" },
+			{ name: "--actor", value: "ACTOR", description: "Required with --apply: actual writer for native audit attribution; optional with --admit: the admitting actor whose self-review is refused; not verified identity or policy bypass; never exports JSONL" },
 			{ name: "--yes", description: "Confirm the apply in noninteractive mode; valid only with --apply" },
 			{ name: "--amend-acceptance", description: "With --apply: append changed acceptance boxes under the native revision gate instead of refusing STALE_ACCEPTANCE; valid only with --apply" },
 		], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run --json", runnable: false, mutation: true, dataSchema: planningConvertData },
