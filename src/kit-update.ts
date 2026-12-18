@@ -11,6 +11,7 @@ import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations,
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
 import { isSha256Hex } from "./regex-guards.ts";
+import { compareSemver } from "./tool-update.ts";
 import installerVerifierPath from "../installer/install.py";
 const hashBuffer = Buffer.allocUnsafe(128 * 1024);
 function shaFile(path: string): string {
@@ -234,9 +235,27 @@ export class KitUpdateHoldError extends Error {
  }
 }
 
+/** HOLDDEGEN1: true only when the file positively records a postimage strictly older than the installed release. */
+function receiptPostimageOlder(path: string, installed: string): boolean {
+ try {
+  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const version = (raw as { after?: { version?: unknown } } | null)?.after?.version;
+  return typeof version === "string" && VERSION.test(version) && compareSemver(version, installed) < 0;
+ } catch { return false; }
+}
+
 /** A historical hold depends on native activation evidence, not retired release bytes or job history. */
 export function* kitRollbackHolds(prefix: string, stateRoot: string): Iterable<{ receiptId: string; version: string }> {
  const resolvedPrefix = canonicalPrefix(prefix);
+ // HOLDDEGEN1: the installed release bounds the horizon a RESTORED receipt can still hold. A receipt whose recorded
+ // postimage version is strictly older than the installed release can never match a reachable target, so it is
+ // skipped before any validation. When the installed version cannot be read, nothing is skipped (fail closed).
+ let installed: string | null = null;
+ try {
+  const target = readInstallation(resolvedPrefix).target;
+  const match = /^\.\.\/releases\/([^/]+)\/bin\/omp-kit$/.exec(target);
+  if (match && VERSION.test(match[1]!)) installed = match[1]!;
+ } catch { installed = null; }
  let names: string[];
  try { names = readdirSync(stateRoot); }
  catch (error) {
@@ -246,6 +265,7 @@ export function* kitRollbackHolds(prefix: string, stateRoot: string): Iterable<{
  for (const name of names) {
   const id = /^kit-activation-([a-f0-9-]+)\.json$/.exec(name)?.[1];
   if (!id) continue;
+  if (installed !== null && receiptPostimageOlder(join(stateRoot, name), installed)) continue;
   let receipt: ActivationReceipt;
   try { receipt = readReceipt(stateRoot, id); }
   catch (error) {
