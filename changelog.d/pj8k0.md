@@ -1,1 +1,0 @@
-- **test:** the usage-aware fallback now has a seam test — an exhausted weekly gauge drives one chain switch (`fallback.trigger` `usage-preflight`), a `Flag.UsageLimit` 429 reaches the same decision, and `PLANT_CLASSIFIER_NOOP=1` turns the exhausted case red so it cannot pass vacuously (ompkit-pj8k0).

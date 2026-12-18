@@ -4,6 +4,69 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.220] - 2026-12-18
+
+### Changed
+
+- **release:** the post-cut next-version advance pins its independent reproduction to the advance's own parent instead of the published source, so a land arriving mid-run no longer fails the advance with `NEXT_VERSION_REPRODUCTION_MISMATCH` — the compare sees one base, and a mid-run land is owned after it by the second re-parent (disjoint paths) or a named `NEXT_VERSION_MAIN_MOVED` refusal (overlap); advance-tool drift between the source and the parent is still refused with the same code before anything is pushed or landed (ompkit-4ym6p).
+- **conveyor:** the reviewer and verifier deadlines now size from the recorded box replay time — at least twice the driver's replay seconds plus a 300 s judgment margin, capped at the run budget — so a slow-test bead no longer ends `BLOCKED:ROLE_TIMEOUT` after a green build; a run with no recorded replay keeps the existing `timeoutS/3` share, and the `PIPELINE_REVIEWER_TIMEOUT_S` / `PIPELINE_VERIFIER_TIMEOUT_S` overrides still win (ompkit-7e8tn).
+- The conveyor now recognises a re-parent whose merged tree equals the tip tree (the reviewed change is already in
+  `origin/main`): `reparentCandidate` records `outcome: "already-published"` with the tip as the effective sha,
+  points the run at `omp-kit verify <bead> --export <tip>`, and ends `BLOCKED:already-published` instead of charging
+  a rework that rebuilt the published change and died on the closed bead (PIPELINEEMPTYREPARENT1, measured on
+  `ompkit-54pd2` attempt 5: two role slots and a terminal `BLOCKED:IN_REVIEW_FAILED`).
+- TESTTIER1: one measured tier table (scripts/test-tiers.json, regenerated from a main-role verdict record) and a gate that respects it: tier0 and every changed file run locally, an untouched tier2 file is named and queued for the release batch instead of slowing every push, and scripts/test-tiers.ts check refuses a declared file with no tier so none can be silently unrun (ompkit-88zln).
+- The README keeps no new paragraph: the file sits at the corpus p75 size budget (54810 of 54872 bytes), so the table's contract lives in the script header and this note instead.
+- Rework (#185981): the tier filter now runs before `files`/`focused_selection` are captured, so a queued tier2 file is never counted as selected or ran and never reaches `FRESH_GATE_PASSED_OUT`; `tests/cli/test-tiers.test.ts` drives the real `run_affected_tests` with a fixture tier table and fails on the pre-fix ordering (FILES=2, heavy in SEL, measured).
+- Timeout fix (#186105): tests/cli/test-tiers.test.ts declares setDefaultTimeout(fixtureDeadlineS(30) * 1000) so the run_affected_tests integration case no longer inherits bun's 5 s default; measured 52.9 s at load 1.76 factor vs ~3.2 s runtime.
+- LESSONSCORE1 (ompkit-dwdd5): fleet-lessons treated any non-zero `omp-kit planning score --fleet` exit as `planning-score-unavailable`, but that command exits 1 by design when the fleet's plan grades FAIL. A report that parses is now data, whatever its verdict: its rows feed score_snapshot and scoreChanges and only a missing, empty or unparseable report - or the scorer's own explicit unavailability error - keeps the blocker. The blocked learning loop resumes.
+- `omp-kit land --exact-parent` now takes the reviewed commit, not its base. Passing fresh `origin/main`
+  itself used to fall through to the rebase path, which rebased the tip onto itself and refused with a
+  range-diff line about the tip. When the given sha is the base, the command now resolves the single commit
+  whose parent is that sha from `HEAD`, and if there is none it names the mistake instead of a range-diff
+  entry.
+  The rebase retry also now uses that resolved child instead of re-reading the raw flag, so a base shorthand
+  cannot make a retry rebase the base itself.
+- **test:** the usage-aware fallback now has a seam test — an exhausted weekly gauge drives one chain switch (`fallback.trigger` `usage-preflight`), a `Flag.UsageLimit` 429 reaches the same decision, and `PLANT_CLASSIFIER_NOOP=1` turns the exhausted case red so it cannot pass vacuously (ompkit-pj8k0).
+- gate: the changed-file wall clock decides only on a quiet host; a wall overage on a busy host (load1 above 1 per CPU) is QUEUED - neither RED nor PASS - so a green set is not refused for time spent queueing (GATEBUDGET1 ompkit-w9w4i).
+
+### Fixed
+
+- **skill-mine coverage reads a rule backlog of any size instead of refusing everything past 8 MiB.**
+  `loadCoverageBacklog` read the whole file under an 8 MiB whole-file cap; the chief's append-only backlog
+  passed that bound (8,390,134 bytes, 7,824 rows, measured 2026-12-17) and every run then refused with
+  `INVALID_BACKLOG: backlog exceeds 8388608 bytes`, so no seat could measure rule coverage and `ompkit-nmke9`'s
+  live readback box could not pass. The reader now streams the log in 1 MiB chunks (a `StringDecoder` keeps
+  multi-byte characters intact across chunk boundaries) and bounds one record rather than the file:
+  `COVERAGE_BACKLOG_LINE_BYTES_CAP` (1 MiB per line, refused with the line number and the path) plus a 1 GiB
+  total sanity ceiling. Every existing refusal is unchanged: absent path, unreadable file, invalid JSON and a
+  non-object row keep their messages, and a missing rule still exits 1 naming it.
+- Bead: ompkit-backlog-stream-0ym68
+- **Quarantine expiry retires entries on the ovnfs NFS mount instead of returning `delete-quarantine-failed` forever.**
+  The ovnfs mount has no `RENAME_EXCL` (`renamex_np RENAME_EXCL` answers ENOTSUP 45), so `renameRetirementExclusive` always
+  returned false there and an expired quarantine entry under a checkout could never be deleted. On a mount that reports the
+  no-replace rename unsupported, the staging rename now fails closed when the destination already exists and otherwise uses
+  the ordinary rename (the staging name is a 128-bit nonce in the same directory).
+- **The scratch suite is green at its own tree:** the failed-expiry bucket case pins `OMP_KIT_SCRATCH_ROOTS` to a fixture root
+  and `SCRATCHMARK1` names a seat in its owner file (FoggyTower's fixture fix for `ompkit-ed9s3`, commit 445bcd1469).
+- **The install postcheck no longer fails on a pre-push gate's `gate-work` tree past 5,000 changed paths or on its tracked symlinks.**
+  `liveProducerPaths` silently stopped attributing at `MAX_LIVE_PRODUCER_PATHS = 5,000` (two staged gate-work trees are ~5,074
+  changed paths, measured 2026-12-18) and the isolated-state observer marked tracked symlinks unsafe, so 0.2.219's install
+  postcheck failed and the service rolled the release back. Producer attribution is uncapped (the bound stays on receipt-archive
+  credits only), and a symlink entry inside a fenced producer namespace is attributed when every ancestor below the state root
+  is safe; hard links and symlinks outside the fenced namespaces still fail.
+- fix(release-notes): a GitHub squash-merged `[ompkit-<slug>]` PR or merged PR that ships more than one bead-named fragment (e.g. `changelog.d/<slug>-notes.md` and `changelog.d/<slug>-extra.md`) is now covered by the unambiguous set of fragments that merge itself touched instead of requiring a single match, and a squash commit is never vouched for by a `<slug>-*.md` fragment another commit added; the hosted PR-title lookup now sends a token when `GH_TOKEN`/`GITHUB_TOKEN` is set or the gh CLI's `~/.config/gh/hosts.yml` `github.com` oauth_token is readable, and refuses `RELEASE_NOTES_PR_UNAVAILABLE` on a non-OK response instead of blaming a missing fragment; a repository with no `origin` remote (a verify export) names the GitHub repository in `OMP_KIT_RELEASE_NOTES_REPO` so the lookup still runs there (NOTESQUASHTITLE1 rework, ompkit-anbcu).
+- `fleet-guard` now refuses `write`/`edit` tool calls targeting tracked files in a canonical checkout, naming `ovnfs new --name <n>` as the isolated-checkout fix before write ownership can auto-reserve the path; private ovnfs-style checkouts and `var/agent-tmp/` owned scratch remain allowed. The control test replays an actual write tool call against a tracked canonical file and both allowed paths.
+- The release package now ships `scripts/site/scenes/` (the five scene modules, `render.mjs` and `client.iife.js`): 0.2.218 included `visuals.mjs` without them, so `site visual render scene_*` and `site selftest` failed from the installed binary with `Cannot find module './scenes/render.mjs'`. The packaging test now walks `visuals.mjs` into the scenes directory and the client bundle it reads.
+- The visual extractor reads a canvas's rest state from its fallback text (via `textContent`; a canvas's children are never laid out, so `innerText` was always empty) or from a static `<svg>` in the same figure (the scene renderer emits its rest drawing beside the canvas). Every canvas scene scored `rest_state` false before this.
+- A rolled-back Kit release stays on hold instead of reinstalling itself. `omp-kit update status` shows the held version and any pending recovery. A newer release can install normally, or an operator can retry the held version with `--retry-held` and its certified release files.
+- Rollback holds also match a symlinked install prefix, so `update status`, scheduled polling and apply cannot bypass them.
+- **The upgrade notice's own comment states the profile-link gate it implements, and its tests cover the `--restore` launch form real seats use.**
+  The comment beside the seat-profile gate claimed the shared default link was the only one that gates, while the code also withholds on a
+  stale own-profile link; `extensions/kit-upgrade-notice.test.ts` gains a `--restore .../.omp/profiles/<name>/...` case (stale link
+  suppresses, current link notifies, even when the default link differs) and a source check that the false sentence stays out.
+- `omp-kit land` now releases the caller's Board reservations for the exact paths it published once publication succeeds, prints `released N path(s) published under <sha>`, names any unrelated reservations still held, and leaves every hold in place when a land is refused.
+
 ## [0.2.219] - 2026-12-18
 
 ### Added
