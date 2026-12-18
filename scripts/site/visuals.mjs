@@ -98,6 +98,8 @@ export function renderExhibit(id, data) {
 	const out = [];
 	out.push(`<g role="presentation">`);
 	out.push(labelAt(T.pad, T.pad + 14, data.question ?? data.title ?? id, { cls: 'exhibit-question' }));
+	// The rest state names the frame the reader is seeing, so the still picture is not anonymous.
+	out.push(labelAt(w - T.pad, T.pad + 14, String(final.label ?? final.state ?? ''), { anchor: 'end', cls: 'exhibit-question' }));
 	items.forEach((it, n) => {
 		const y = T.pad + 40 + n * rowH;
 		const bar = Math.max(2, Math.round(((Number(it.value) || 0) / max) * (w - T.pad * 2 - 220)));
@@ -110,13 +112,45 @@ export function renderExhibit(id, data) {
 	});
 	out.push(`</g>`);
 	const svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`;
-	const script = `(function(){var f=${JSON.stringify(frames.length)},i=${JSON.stringify(frames.length - 1)},on=!document.hidden,r=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;var c=document.getElementById('${id}-canvas');if(!c||r)return;function step(){i=(i+1)%f;c.dataset.frame=String(i);}document.addEventListener('visibilitychange',function(){on=!document.hidden;});setInterval(function(){if(on&&!document.hidden)step();},${JSON.stringify(Math.max(200, Number(data.motion?.interval_ms) || 1200))});})();`;
+	// The controls are declared by the item's contract; the page layer renders them beside the canvas
+	// and this script wires them. The final-frame SVG stays the rest state: the script only unhides
+	// the canvas after it has a 2d context, so a reader without scripting sees the static frame.
+	const controls = Array.isArray(data.controls) && data.controls.length
+		? data.controls.map((c) => ({ id: String(c.id ?? ''), label: String(c.label ?? c.id ?? '') })).filter((c) => ['play', 'pause', 'step'].includes(c.id))
+		: [{ id: 'play', label: 'Play' }, { id: 'pause', label: 'Pause' }, { id: 'step', label: 'Step' }];
+	const payload = JSON.stringify({
+		interval: Math.max(200, Number(data.motion?.interval_ms) || 1200),
+		frames: frames.map((f) => ({ label: String(f.label ?? f.state ?? ''), items: (f.items ?? []).map((x) => ({ label: String(x.label ?? ''), value: Number(x.value) || 0 })) })),
+	});
+	const script = `(function(){
+var D=${payload},i=${frames.length - 1},timer=null,c=document.getElementById('${id}-canvas'),W=${w},H=${h};
+if(!c||!c.getContext)return;var x=c.getContext('2d');c.hidden=false;
+var reduced=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+var cs=getComputedStyle(document.documentElement),ink=cs.getPropertyValue('--accent-soft')||'#5b6472',txt=cs.getPropertyValue('--text')||'#e8ecf4';
+function draw(n){var f=D.frames[n]||D.frames[0],it=f.items||[],m=1,k,j,y,bw,barW=W-16-200-16;
+for(k=0;k<it.length;k++){if(it[k].value>m)m=it[k].value;}
+x.clearRect(0,0,W,H);x.font='13px ui-monospace, Menlo, monospace';x.textAlign='left';x.fillStyle=txt;x.fillText(f.label,16,24);
+for(j=0;j<it.length;j++){y=48+j*34;bw=Math.max(2,Math.round((it[j].value/m)*barW));x.fillStyle=ink;x.fillRect(16,y,bw,18);x.fillStyle=txt;x.fillText(it[j].label,16+barW+8,y+13);x.textAlign='right';x.fillText(String(it[j].value),W-16,y+13);x.textAlign='left';}}
+function tick(){if(document.hidden)return;i=(i+1)%D.frames.length;draw(i);}
+function start(){if(timer!==null||reduced)return;timer=setInterval(tick,D.interval);}
+function stop(){if(timer!==null){clearInterval(timer);timer=null;}}
+function step(){stop();tick();}
+var q=function(t){return document.querySelector('[data-exhibit="${id}"][data-exhibit-control="'+t+'"]');};
+var p=q('play'),u=q('pause'),s=q('step');
+if(p)p.addEventListener('click',start);if(u)u.addEventListener('click',stop);if(s)s.addEventListener('click',step);
+document.addEventListener('visibilitychange',function(){if(document.hidden)stop();});
+draw(i);if(!reduced)start();
+})();`;
 	const js = script.length;
 	// The item's ceiling is fixed by the catalogue; content may ask for less, never more.
 	const ceiling = id === 'hero_flow' ? 65536 : 32768;
 	const asked = Number(data.js_budget_bytes);
 	const budget = Number.isFinite(asked) && asked > 0 ? Math.min(asked, ceiling) : ceiling;
 	if (js > budget) return { ok: false, code: 'R46_JS_BUDGET_EXCEEDED', detail: `item js ${js} > budget ${budget}` };
+	// The catalogue's control contract is enforced, not declared: a play/pause/step path must exist.
+	if (!controls.some((c) => c.id === 'play') || !controls.some((c) => c.id === 'step')) {
+		return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'an exhibit needs play and step controls' };
+	}
 	const prims = (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length;
 	if (prims < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `exhibit primitives ${prims} < 15` };
 	if (!(data.motion && typeof data.motion.consequence === 'string' && data.motion.consequence.length > 3)) {
@@ -126,7 +160,7 @@ export function renderExhibit(id, data) {
 	return {
 		ok: true, id, width: w, height: h, svg,
 		equivalent: { kind: 'list', rows: eq, count: frames.length },
-		labels: items.length, primitives: prims,
+		labels: items.length, primitives: prims, controls,
 		js_bytes: js, js_budget_bytes: budget, title: data.title ?? id, script,
 	};
 }

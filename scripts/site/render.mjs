@@ -17,8 +17,12 @@ function visualFigure({ named, id, r, data, caption, instrument }) {
   // A decorative item is charged no caption: the section's own caption already covers it.
   const cap = r.role === 'decorative' || !caption ? '' : `<figcaption>${esc(caption)}</figcaption>`;
   // An exhibit carries its opt-in script: catalogue-validated id and numeric values only. The canvas
-  // is named, not hidden: R41 reads any aria-hidden in an informative figure as a hidden exhibit.
-  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}"></canvas><script>${r.script}</script>` : '';
+  // is named, not aria-hidden (R41 reads any aria-hidden in an informative figure as a hidden
+  // exhibit) and starts hidden: the rest state is the final-frame SVG until the script mounts.
+  const controls = Array.isArray(r.controls) && r.controls.length
+    ? `<div class="exhibit-controls" role="group" aria-label="${esc(r.title || named)} controls">${r.controls.map((c) => `<button type="button" data-exhibit="${esc(id)}" data-exhibit-control="${esc(c.id)}">${esc(c.label)}</button>`).join('')}</div>`
+    : '';
+  const motionLayer = r.script ? `${controls}<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}" hidden></canvas><script>${r.script}</script>` : '';
   const instrumentAttr = instrument ? ` data-instrument="${esc(instrument)}"` : '';
   return `<figure data-visual="${esc(named)}"${instrumentAttr} data-source="${source}">
   <div class="fig-body">${r.svg}</div>
@@ -303,7 +307,10 @@ figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
 .fig-body{max-width:100%;overflow-x:auto}
-.fig-body svg{max-width:100%;height:auto;display:block}
+.fig-body svg,.fig-body canvas{max-width:100%;height:auto;display:block}
+.exhibit-controls{display:flex;gap:.5rem;margin:0 0 .75rem}
+.exhibit-controls button{font-family:var(--mono);font-size:.72rem;padding:.35em .7em;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:var(--radius);cursor:pointer}
+.exhibit-controls button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
 .fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
 .fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
