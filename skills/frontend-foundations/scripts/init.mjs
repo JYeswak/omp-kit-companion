@@ -79,7 +79,13 @@ const doc = {
   source: "references/foundations.md",
   buildDir,
   note: "omp-kit frontend check runs each verifier.argv itself (argv, bounded time, no shell) and binds results to buildDir + this file. Implement every verifiers/<ID>.mjs as an executable exiting 0/1 with deterministic stdout, or replace its verifier with a judge note. Legacy evidence/status fields are never trusted.",
+  questionsNotAsked: [
+    {
+      question: "What would the owner or the paying user ask that F0-F29 do not? Start from the owner question bank in references/foundations.md and add any the project raises; one entry per question.",
+      answer: "",
+    },
+  ],
   foundations,
 };
 writeFileSync(outPath, JSON.stringify(doc, null, 2) + "\n");
-console.log("wrote " + outPath + " (" + rows.length + " foundations, all default; " + judges + " NEEDS_JUDGE, " + (rows.length - judges) + " verifier commands to implement, buildDir " + buildDir + ")");
+console.log("wrote " + outPath + " (" + rows.length + " foundations, all default; " + judges + " NEEDS_JUDGE, " + (rows.length - judges) + " verifier commands to implement, buildDir " + buildDir + "; answer questionsNotAsked before the check passes)");

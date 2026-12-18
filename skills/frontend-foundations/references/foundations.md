@@ -4,7 +4,8 @@ client names, private repo/tool names). Owner verbatim quotes live only in the
 client overlay (e.g. overlays/zeststream.json), never here. -->
 # Front-end foundations
 
-Every front end we ship must decide these 30 things.
+Every front end we ship must decide these 30 things, and answer the owner questions
+none of the 30 ask (`questionsNotAsked`, below).
 Each foundation is one row: what it decides, the questions it must answer,
 the default (used unless a project overrides it in writing — a client overlay
 may override in writing), how a
@@ -51,6 +52,31 @@ Never invent data. Light, calm, one accent
 | F27 | Storage and retention | Where does the data live, how big is it, how long do we keep it? | Named store + format + measured bytes/day + retention tiers + rollups + backup + per-tenant separation | Storage audit (store map + size/retention check) |
 | F28 | Section identity and depth | Can I tell sections apart, and does each carry depth without a wall of text? | Kicker pill + icon + accent + alternating layout per section; one interactive explainer per section | Rendered section-identity review (critic) |
 | F29 | Drill-in experience | What does a click open, where, how, and how deep does it go? | Rich panel (side sheet or full section) with motion-token animation, six-part scan layout, live example, prev/next, hash URL, Esc, focus restore, reduced-motion static | Playwright drill-in test (open/close/hash/keyboard) |
+
+---
+
+## Questions we are not asking — the pass before and after the 30
+
+The 30 rows are the floor, not the ceiling. Before deciding them, and again before shipping, ask what questions the owner and the paying user would ask that F0–F29 do not. Every project records this pass in `frontend.foundations.json` under `questionsNotAsked`: an array of `{ "question": "...", "answer": "..." }`. An answer is either the decision, or `"not relevant: <reason>"`, or `"open: <what settles it>"` with a named owner. `omp-kit frontend check` refuses a decisions file whose `questionsNotAsked` is missing, empty, or carries a blank answer, so the pass cannot be skipped.
+
+Start from the owner's bank (Joshua, 2026-12-17: "one of the key things we need to always ask is what questions are we not asking — if we want to repeatedly build the best, we need our frontend foundations asking the questions I would and better"):
+
+| # | Question | Default when the project does not override it |
+|---|---|---|
+| Q1 | How many boxes are on this screen, how big is each, and do they share one shape? | One primary action and at most 6 cards visible before scrolling; every tile in a grid is one fixed rectangle (title one line, detail two), same radius, row edges aligned; at most 5 top-level destinations (Apple HIG tab bars: fewer tabs are easier to navigate, aim for a default of five or fewer, avoid overflow). More than about 7 equal-weight choices is a menu, not a screen — group them. |
+| Q2 | What is this screen's one job, and the one action it exists for? | Every screen names one question it answers and one primary action. Two primaries is none. |
+| Q3 | What changes when the context changes: who is looking (role), when (time of day), where (on site, offline), and what stage the job is in? | The screen adapts to role and job stage; it does not show the same page to everyone at every hour. |
+| Q4 | Does it work one-handed, standing, in gloves, in sunlight? | 44 pt is the HIG minimum, not the bar: primary field targets at least 56 pt, high contrast in sunlight, dark mode checked. |
+| Q5 | What does it say when there is no data, the request fails, or it is offline? | Offline writes are saved on the device and say so ("on this phone, will send"); a failed read names the cause and the next step. |
+| Q6 | How does it show progress and "done"? | The next step is always visible, steps done are marked, and a save is confirmed inline (plus haptic) with undo where it is safe. |
+| Q7 | What is the app's unit — job, day, client, or page? | Everything hangs off the job (its day, photos, time, receipts, notes, invoice); the user never hunts across screens. |
+| Q8 | Who can see what on this screen? | Role hides what it should (owner money vs crew time), and client-facing facts are masked when a client can look over the shoulder. |
+| Q9 | What do the first 10 seconds and the first day feel like for a new person? | Sign-in, permissions, empty states and the first screen are designed, not left to defaults. |
+| Q10 | Where does it use the platform's gifts instead of rebuilding them? | Live Activity / Dynamic Island for work in progress, a home-screen widget for today, App Intents / Siri, share sheet, Maps, haptics. |
+| Q11 | What differs between phone and tablet? | The phone carries the quick taps; the tablet carries the walk, the plan and the review; say what each one gets. |
+| Q12 | What is the success bar: which task, how many taps and seconds, measured with the people who will use it? | Named task, tap count and time per key flow, measured on the device with the real crew before ship. |
+
+A question with no answer at design time is written into `questionsNotAsked` as `"open: ..."`, never dropped.
 
 ---
 
@@ -320,7 +346,7 @@ Everything else has both a default and a named verifier. Error reporting rides h
 
 ## How a new project front end uses this
 
-1. **Intake.** Capture F0 (audience + 10-second questions + success metric) and F1 (data sources, freshness, targets) in one brief. No brief, no build.
+1. **Intake.** Capture F0 (audience + 10-second questions + success metric), F1 (data sources, freshness, targets) and the owner-question pass (`questionsNotAsked`) in one brief. No brief, no build.
 2. **Decide each foundation.** Walk F0–F29 top to bottom. The default applies everywhere the project does not override in writing; each override gets an ADR (F25) naming what changed and why.
 3. **Brand overlay.** The client's look lands as one overlay file (F24) — hues, logo, type accent. Structure, semantics and abnormal colours stay shared.
 4. **Build.** L0 tokens → L1 primitives (copy-in) → L2 components/motion/viz → L3 pattern. Copy-in, never a new component dependency; chart library and WebGL only with written reasons.
@@ -331,7 +357,8 @@ Everything else has both a default and a named verifier. Error reporting rides h
 
 ## Evidence, approval, and the shipping gate
 
-`frontend.foundations.json` (version 2) is the criteria: 30 decisions plus
+`frontend.foundations.json` (version 2) is the criteria: 30 decisions, the
+owner-question pass (`questionsNotAsked`, each with an answer) plus
 `buildDir`, the served build directory results bind to. `omp-kit frontend check`
 runs each foundation's `verifier.argv` itself: argv, bounded time, no shell.
 It records the real exit plus a hash of the real output. Nothing recorded

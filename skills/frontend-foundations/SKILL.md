@@ -1,12 +1,13 @@
 ---
 name: frontend-foundations
-description: Use when building, changing or reviewing any web front end — pages, components, styles, motion, dashboards, or design tokens — to decide all 30 foundations first, build from the defaults, and verify before ship.
+description: Use when building, changing or reviewing any web front end — pages, components, styles, motion, dashboards, or design tokens — to decide all 30 foundations and answer what questions are not asked yet, build from the defaults, and verify before ship.
 ---
 
 # Frontend foundations
 
 Decide first, then build. Every web front end must answer the same 30
-questions (F0–F29 in `references/foundations.md`) before it ships.
+questions (F0–F29 in `references/foundations.md`) before it ships, and
+answer the owner questions those 30 do not ask (`questionsNotAsked`).
 
 All script paths below are relative to this skill directory
 (`skills/frontend-foundations/`), never to any client checkout. The only
@@ -23,6 +24,19 @@ resolves inside the skill.
    `judge` note where only human judgment counts (owner accept, UNVERIFIED
    pipeline). Fill in every override before building. The file also names
    `buildDir`: the served build directory the results bind to.
+   **Ask what questions we are not asking.** Before accepting the 30 as the
+   whole set, list what the owner and the paying user would ask that F0–F29
+   do not (Joshua, 2026-12-17: "we need our frontend foundations asking the
+   questions I would and better"). Start from the owner's bank in
+   `references/foundations.md` (Q1–Q12: how many boxes and are they one
+   shape; the screen's one job; what changes by role, time, place and job
+   stage; the field test; empty, error and offline; progress and done; the
+   app's unit; who sees what; first day; platform gifts; phone vs tablet;
+   the measured success bar), add any the project raises, and write each
+   with its answer into `questionsNotAsked` in `frontend.foundations.json`
+   — a decision, `"not relevant: <reason>"`, or `"open: <what settles
+   it>"`. The gate refuses a missing, empty or unanswered list, so this
+   pass cannot be skipped. Re-ask it before ship.
 2. **Pick a reference picture the owner chose.** One rendered exemplar,
    not a description. If there is no owner-picked picture, stop and ask.
 3. **Bake off directions for a new design** (J-2026-12-05-13). Render 2–4
@@ -57,8 +71,9 @@ resolves inside the skill.
    two digests: the build digest (sorted paths + contents of `buildDir`)
    and the criteria digest (bytes of `frontend.foundations.json`). A
    foundation passes only on its own verifier's run — recorded exits,
-   saved-output snippets and legacy `evidence` fields are never trusted.
-   Every run writes `frontend.evidence.json` beside the decisions file
+   saved-output snippets and legacy `evidence` fields are never trusted —
+   and the run also refuses a `questionsNotAsked` pass that is missing or
+   unanswered. Every run writes `frontend.evidence.json` beside the decisions file
    (`--write-evidence <file>` chooses another output). Presenting it
    later with `--evidence <file>` refuses anything whose build or criteria
    digest no longer matches and re-runs all verifiers against its claims.
@@ -145,3 +160,7 @@ Without Playwright the browser rules report UNVERIFIED and the check exits 2, ne
   hashes stdout+stderr and refuses evidence that disagrees with a live run.
 - **Never fork.** A client needing a new pattern contributes it back to the
   shared components instead.
+- **The 30 are a floor, not the ceiling.** A round or a project that settles
+  every foundation but never asks what the owner would ask next is not done;
+  add the question to the bank (in `references/foundations.md`, from the
+  owner's words) and answer it in `questionsNotAsked`.
