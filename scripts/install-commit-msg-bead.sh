@@ -2,52 +2,46 @@
 # Install the 55-aggregator commit-msg hook (bead-id, verification-level,
 # commit-notes and deploy-step findings report under the one aggregator code),
 # the reference-transaction ref guard, the shared-main pre-push member and the
-# pushed-beads pre-push member into a repo's hook chains, plus the
-# staged-imports, staged-fragments, staged-regexploit, staged-pysafe,
-# staged-tempsafe, staged-kitlib and staged-br-init pre-commit members.
+# pushed-beads pre-push member into a repo's hook chains, plus the staged-imports,
+# staged-fragments, staged-regexploit, staged-pysafe, staged-tempsafe, staged-kitlib,
+# staged-br-init, staged-readme, staged-wallclock, staged-embed and staged-module-size pre-commit members.
 # Usage: install-commit-msg-bead.sh [--check] [--no-pushed-beads] [REPO] (default: this kit checkout).
 # The shared-main member (scripts/check-pushed-on-main.sh) is always installed:
 # it judges only where a push moves the remote main, never old messages.
 # The staged-imports member (scripts/check-staged-imports.sh, with
-# check-commit-imports.sh beside it) is always installed: it refuses a commit
-# whose staged files import a path that is neither staged nor committed.
-# The commit-notes and deploy-step checks (scripts/check-commit-notes.sh with
-# release-notes.ts beside it, scripts/check-deploy-step.sh) run folded inside
-# the 55-aggregator member: a shipped-path commit the push notes gate would
-# refuse (no single Bead: trailer with a changelog.d fragment, and no
+# check-commit-imports.sh beside it) refuses a commit whose staged files import
+# a path that is neither staged nor committed. The commit-notes and deploy-step
+# checks (scripts/check-commit-notes.sh with release-notes.ts, check-deploy-step.sh)
+# run folded inside the 55-aggregator code: a shipped-path commit the push notes
+# gate would refuse (no single Bead: trailer with a changelog.d fragment and no
 # [no-changelog] reason), or a deploy-sensitive commit without a runbook or
-# reference change and without an explicit Deploy-Step trailer, is refused
-# under the aggregator code with the check named in the finding.
-# The staged-fragments member (scripts/check-staged-fragments.sh) is always
-# installed: it refuses a commit whose staged changelog.d fragments the repo's
-# own scripts/release-notes.sh cannot fold (passes where the repo has none).
-# The staged-regexploit member (scripts/check-staged-regexploit.sh) is always
-# installed: it refuses a commit whose staged JS/TS/Python files fail the
-# repo's own scripts/regexploit-gate.py (passes where the repo has none).
+# reference change and no Deploy-Step trailer, is refused naming the check.
+# The staged-fragments member (scripts/check-staged-fragments.sh) refuses a
+# commit whose staged changelog.d fragments the repo's own release-notes.sh
+# cannot fold (passes where the repo has none).
+# The staged-regexploit member (scripts/check-staged-regexploit.sh) refuses a
+# commit whose staged JS/TS/Python files fail the repo's own
+# scripts/regexploit-gate.py (passes where the repo has none).
 # The staged-pysafe member (scripts/check-staged-pysafe.sh, with pysafe.py and
-# pysafe_check.py beside it) is always installed: it refuses a commit whose
-# staged .py files add a hang-prone call (no timeout, inherited stdin,
-# unbounded wait, read or loop) that HEAD does not already have.
+# pysafe_check.py beside it) refuses a commit whose staged .py files add a
+# hang-prone call (no timeout, inherited stdin, unbounded wait, read or loop)
+# that HEAD does not already have.
 # The staged-tempsafe member (scripts/check-staged-tempsafe.sh, with
-# tempsafe_check.py, the kitlib_ratchet_core.py engine it is built on and the
-# pysafe.py the engine imports beside it) is
-# always installed: it refuses a commit whose staged files add temp creation
-# outside kitlib (mkdtemp, tmpdir(), tempfile, mktemp, $TMPDIR, /tmp) that
-# HEAD does not already have.
-# The staged-kitlib member (scripts/check-staged-kitlib.sh, with
-# kitlib_ratchet.py beside the same engine and pysafe.py) is always installed:
-# it refuses a commit whose staged files add a hand-rolled copy of a kitlib
-# primitive (raw-spawn: subprocess/os/asyncio spawns, Bun.spawn,
-# child_process, a call-site `timeout N`) that HEAD does not already have.
+# tempsafe_check.py, kitlib_ratchet_core.py and pysafe.py beside it) refuses a
+# commit whose staged files add temp creation outside kitlib (mkdtemp, tmpdir(),
+# tempfile, mktemp, $TMPDIR, /tmp) that HEAD does not already have.
+# The staged-kitlib member (scripts/check-staged-kitlib.sh, with kitlib_ratchet.py
+# and pysafe.py beside the same engine) refuses a commit whose staged files add
+# a hand-rolled copy of a kitlib primitive (raw-spawn: subprocess/os/asyncio
+# spawns, Bun.spawn, child_process, a call-site `timeout N`) HEAD does not have.
 # The staged-br-init member (scripts/check-staged-br-init.sh, with
-# br_init_check.py beside the same kitlib ratchet engine and pysafe.py) is
-# always installed: it refuses a commit whose staged sources add an unpinned
-# br init that could lock an ancestor tracker.
-# The staged-embed member (scripts/check-staged-embed.sh, using the pysafe.py
-# and kitlib-tmp.sh the staged-pysafe and kitlib-tmp groups place beside it)
-# is always installed: when staged paths touch a generated embed's producer,
-# outputs or inputs (installer/embed-bootstrap.py EMBEDS), it refuses a stale
-# output, naming the regenerate command.
+# br_init_check.py beside the same kitlib ratchet engine and pysafe.py) refuses
+# a commit whose staged sources add an unpinned br init that could lock an ancestor tracker.
+# The staged-embed member (scripts/check-staged-embed.sh, using pysafe.py and
+# kitlib-tmp.sh from the staged-pysafe and kitlib-tmp groups) refuses a stale
+# generated embed output when staged paths touch its producer or declared
+# inputs, naming the regenerate command.
+# The staged-module-size member (scripts/check-staged-module-size.sh with module-size-check.ts) refuses staged modules over 800 lines or growing past parent.
 # --no-pushed-beads installs the forward-only set (commit-msg + ref guard +
 # shared-main member): new id-less commits are refused, existing history is not
 # judged. A full install refuses (exit 5) when the unpublished range already
@@ -360,6 +354,8 @@ gate_event commit-msg kitlib_tmp.py scripts/kitlib_tmp.py -x
 staged_readme pre-commit readme-check.ts scripts/readme-check.ts -x
 staged_readme pre-commit 46-omp-kit-staged-readme scripts/check-staged-readme.sh +x
 staged_embed pre-commit 56-omp-kit-staged-embed scripts/check-staged-embed.sh +x
+staged_module_size pre-commit module-size-check.ts scripts/module-size-check.ts -x
+staged_module_size pre-commit 57-omp-kit-staged-module-size scripts/check-staged-module-size.sh +x
 commit_notes commit-msg release-notes.ts scripts/release-notes.ts -x
 commit_notes commit-msg limit-process-tree.sh scripts/limit-process-tree.sh -x
 stale_worktree commit-msg 49-omp-kit-stale-worktree scripts/check-stale-worktree.sh +x
@@ -1449,7 +1445,6 @@ EOF
 	fi
 }
 
-
 # print_tracked_migration: the one documented migration. The owner commits the
 # deletion of the listed tracked copies once and reruns this installer; until
 # then the mirror runs the current rules beside them.
@@ -1555,7 +1550,6 @@ install_staged_wallclock() {
 	printf 'installed staged-wallclock member: %s\n' "$member"
 }
 
-
 # install_kitlib_tmp: all four hook chains source "<own dir>/kitlib-tmp.sh"
 # for owned temp dirs (KITLIB-TMP v1). Each gets a non-executable helper
 # that the chain runner never executes arg-less.
@@ -1609,6 +1603,13 @@ install_staged_embed() {
 	install_manifest_group staged_embed
 	printf 'installed staged-embed member: %s\n' "$member"
 }
+# install_staged_module_size: checker sits beside the member non-executable (MODULESIZE1).
+install_staged_module_size() {
+	dir=$(chain_dir pre-commit)
+	member="$dir/57-omp-kit-staged-module-size"
+	install_manifest_group staged_module_size
+	printf 'installed staged-module-size member: %s\n' "$member"
+}
 
 # install_commit_notes: COMMITMERGE1 folded the 46-notes member into the 55
 # aggregator; this group now installs only the resolver helpers the aggregator
@@ -1622,7 +1623,6 @@ install_commit_notes() {
 install_deploy_step() {
 	printf 'retired deploy-step member into 55-omp-kit-commit-gate\n'
 }
-
 
 # install_stale_worktree: the commit-msg member refuses commits that would
 # revert lines landed in HEAD (STALEWT1, ompkit-fp72.120.10); it runs after
@@ -1653,7 +1653,6 @@ install_commit_gate() {
 	install_manifest_group commit_gate
 	printf 'installed commit-gate member: %s\n' "$member"
 }
-
 
 install_native_preservation() {
 	dir=$(chain_dir pre-commit)
@@ -1731,6 +1730,7 @@ install_staged_portable_paths
 install_staged_wallclock
 install_staged_readme
 install_staged_embed
+install_staged_module_size
 [ "$NATIVE_PRESERVATION" = 0 ] || install_native_preservation
 
 # Verify the whole installed chain (any failure rolls every mutation back):
