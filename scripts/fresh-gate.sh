@@ -508,11 +508,80 @@ gate_cli_boot() {
 # judge_budget ELAPSED TESTS QUEUED: the 180 s budget judges the gate's own machinery. The affected
 # tests' run time (TESTS) scales with the diff, not with the gate, and is reported beside it; heavy
 # queue wait behind another agent's job (QUEUED) is not this gate's work either.
+# LOADDEADLINE1 (ompkit-3nzwu, 2026-12-18): the 180 s ceiling judges gate work, not fleet load. The
+# file budget already judges a qualified-wall+cpu-equivalent clock; this ceiling was still fixed wall,
+# so candidate ac2d116c62 (377 tests GREEN, 531 s wall under load1 63.5-82.2) was refused for queue, not
+# work. Under contention the gate's wall is waiting, so the ceiling is judged in compute-equivalent
+# wall (judged * ncpu / avg_load1) once the measured admission load averages above one per CPU, and the
+# verdict records judged_basis with both load samples. FRESH_GATE_LOAD_START/_END (a getloadavg JSON
+# triple or a bare float) and FRESH_GATE_TEST_NCPU override the live samples for tests.
 judge_budget() {
 	judged=$(($1 - $2 - $3))
-	if [ "$judged" -ge 180 ]; then
-		fail "elapsed=${1}s (affected tests ${2}s, heavy queue wait ${3}s, judged ${judged}s) exceeds 180s"
-		return 1
+	ncpu=${FRESH_GATE_TEST_NCPU:-}
+	if [ -z "$ncpu" ]; then
+		ncpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || ncpu=4
+	fi
+	case "$ncpu" in ''|*[!0-9]*|0) ncpu=4 ;; esac
+	load_start_raw=${FRESH_GATE_LOAD_START:-${gate_load_start:-}}
+	load_end_raw=${FRESH_GATE_LOAD_END:-${gate_load_end:-}}
+	if [ -z "$load_end_raw" ]; then
+		load_end_raw=$(python3 -c 'import os,json; print(json.dumps(os.getloadavg()))' 2>/dev/null) || load_end_raw=
+	fi
+	judged_basis="wall"
+	judged_avg_load="unknown"
+	judged_equivalent="$judged"
+	if [ -n "$load_start_raw" ] && [ -n "$load_end_raw" ]; then
+		judge_calc_file="$WORK/judge-calc.out"
+		LOAD_START_RAW="$load_start_raw" LOAD_END_RAW="$load_end_raw" JUDGED="$judged" NCPU="$ncpu" python3 - <<'PYEOF' >"$judge_calc_file" 2>/dev/null
+import json, os
+def load1(raw):
+    text = (raw or "").strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, (list, tuple)) and parsed:
+            return float(parsed[0])
+        return float(parsed)
+    except Exception:
+        return float(text.split()[0].strip("[],"))
+try:
+    start = load1(os.environ.get("LOAD_START_RAW", ""))
+    end = load1(os.environ.get("LOAD_END_RAW", ""))
+    ncpu = int(os.environ.get("NCPU", "0"))
+    judged = int(os.environ.get("JUDGED", "0"))
+    if ncpu <= 0 or start < 0 or end < 0:
+        raise ValueError("bad sample")
+    avg = (start + end) / 2.0
+    if avg > ncpu and judged >= 180:
+        equivalent = int(judged * ncpu / avg)
+        print("compute-equivalent|%.3f|%d" % (avg, equivalent))
+    else:
+        print("wall|%.3f|%d" % (avg, judged))
+except Exception:
+    print("wall|unknown|%s" % os.environ.get("JUDGED", "0"))
+PYEOF
+		judge_calc=$(cat "$judge_calc_file" 2>/dev/null) || judge_calc=""
+		rm -f "$judge_calc_file"
+		case "$judge_calc" in
+			*\|*\|*)
+				judged_basis=${judge_calc%%|*}
+				judge_rest=${judge_calc#*|}
+				judged_avg_load=${judge_rest%%|*}
+				judged_equivalent=${judge_rest#*|} ;;
+		esac
+		case "$judged_basis" in compute-equivalent|wall) ;; *) judged_basis="wall" ;; esac
+		case "$judged_equivalent" in ''|*[!0-9]*) judged_equivalent="$judged" ;; esac
+	fi
+	load_report="judged_basis=${judged_basis} load_start=${load_start_raw:-unknown} load_end=${load_end_raw:-unknown}"
+	if [ "$judged_basis" = "compute-equivalent" ]; then
+		if [ "$judged_equivalent" -ge 180 ]; then
+			fail "elapsed=${1}s (affected tests ${2}s, heavy queue wait ${3}s, judged ${judged}s equivalent ${judged_equivalent}s avg_load1 ${judged_avg_load} ncpu ${ncpu}) exceeds 180s ${load_report}"
+			return 1
+		fi
+	else
+		if [ "$judged" -ge 180 ]; then
+			fail "elapsed=${1}s (affected tests ${2}s, heavy queue wait ${3}s, judged ${judged}s avg_load1 ${judged_avg_load} ncpu ${ncpu}) exceeds 180s ${load_report}"
+			return 1
+		fi
 	fi
 	# EMBEDDEP1: a deferral while CI is paused (CIREEQUIP1) is never read as tested.
 	# VERDICTCOMPLETE1: the GREEN line alone cannot say whether anything was deferred, so the gate now
@@ -530,7 +599,7 @@ judge_budget() {
 		fi
 	fi
 	echo "FRESH-GATE: COMPLETION $green_completion ci=$ci_state"
-	echo "FRESH-GATE: GREEN commit=$COMMIT elapsed=${1}s tests=${2}s queued=${3}s judged=${judged}s$green_deferred"
+	echo "FRESH-GATE: GREEN commit=$COMMIT elapsed=${1}s tests=${2}s queued=${3}s judged=${judged}s equivalent=${judged_equivalent}s avg_load1=${judged_avg_load} ncpu=${ncpu} ${load_report}$green_deferred"
 }
 
 # FILEBUDGET1: compare immutable predecessor policy even when no test runs.
@@ -2431,6 +2500,7 @@ run_gate() {
 	if [ -f "$WORK/queued.secs" ]; then
 		queued=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 	fi
+	gate_load_end=$(python3 -c 'import os,json; print(json.dumps(os.getloadavg()))')
 	if [ "$gate_rc" -eq 0 ]; then judge_budget "$elapsed" "$tests" "$queued" || gate_rc=$?; fi
 	gate_defer_record=0
 	record_run "$last_record_tests" "$last_record_files" "$gate_rc" || return 1
