@@ -1,0 +1,1 @@
+- docs(planning): land the stamped planning standard BAR v1 (`docs/planning/BAR@v1-64eabaf7.md`, sha256 `64eabaf7…737bd`, 27,388 bytes, byte-identical to the stamped file) with `docs/planning/BAR.md` as the current-version pointer and the PLANVERSION1 change rule (J-2026-12-18-53, `ompkit-20flav`).
