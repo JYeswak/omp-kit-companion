@@ -139,6 +139,8 @@ export interface EvidenceRecord {
 	outcome: EvidenceOutcome;
 	role: string;
 	replayClass: ReplayClass;
+	/** REVIEWDEADLINE1: wall clock of the driver's replay of this box in ms; absent on records written before it was recorded. */
+	durationMs?: number;
 }
 
 /** One run of a replay box, kept whole in the ledger by the `DEFERRED:replay-env` wait: the commit, exit, bun's summary counts when its output has them, and the last 8000 characters of output. */
@@ -1787,18 +1789,45 @@ export function secondReviewerResultFile(resultDir: string, bead: string): strin
 export function secondReviewerPromptSuffix(token: string): string {
 	return `\nYou are the second reviewer for this run. Your review session id is ${token}: write it verbatim in your result file's "session" field. The first reviewer's verdict is not in your packet and you must not look for it; judge the candidate diff independently.`;
 }
+/** Judgment margin added on top of 2N when a role deadline is sized from recorded replays (REVIEWDEADLINE1). */
+export const REPLAY_JUDGMENT_MARGIN_S = 300;
+
+/**
+ * REVIEWDEADLINE1: total seconds of the latest driver replay pass over the
+ * ledger's acceptance boxes. Each box keeps its most recent recorded replay
+ * duration, so a later pass replaces an earlier one instead of adding to it;
+ * records without durationMs (old ledgers, agent-reported evidence) count 0.
+ */
+export function recordedReplaySeconds(ledger: PipelineLedger): number {
+	const latest = new Map<string, number>();
+	for (const record of ledger.evidence) {
+		if (record.replayClass !== "driver-replayed") continue;
+		const duration = record.durationMs;
+		if (duration === undefined || !Number.isFinite(duration) || duration <= 0) continue;
+		latest.set(record.box, duration);
+	}
+	let totalMs = 0;
+	for (const value of latest.values()) totalMs += value;
+	return totalMs / 1000;
+}
+
 /**
  * Bounded role timeouts (res-R4): the builder gets the full budget; the
  * reviewer and verifier only replay the packet's commands and make one
  * judgment, so their max-time is capped below the builder's. Env overrides
  * PIPELINE_REVIEWER_TIMEOUT_S / PIPELINE_VERIFIER_TIMEOUT_S win when set.
+ * REVIEWDEADLINE1: when the driver recorded N seconds of box replays the
+ * replayer gets at least 2N plus the judgment margin (never above timeoutS),
+ * because the reviewer reruns those same slow boxes before it can judge.
  */
-export function roleTimeout(role: PacketRole, timeoutS: number, env: Env): number {
+export function roleTimeout(role: PacketRole, timeoutS: number, env: Env, replaySeconds = 0): number {
 	if (role === "builder") return timeoutS;
 	const key = role === "reviewer" ? "PIPELINE_REVIEWER_TIMEOUT_S" : "PIPELINE_VERIFIER_TIMEOUT_S";
 	const override = Number(env[key] ?? "");
 	if (Number.isFinite(override) && override > 0) return Math.min(override, timeoutS);
-	return Math.max(60, Math.floor(timeoutS / 3));
+	const share = Math.max(60, Math.floor(timeoutS / 3));
+	if (!Number.isFinite(replaySeconds) || replaySeconds <= 0) return share;
+	return Math.min(timeoutS, Math.max(share, Math.ceil(2 * replaySeconds + REPLAY_JUDGMENT_MARGIN_S)));
 }
 
 /**
@@ -3329,7 +3358,7 @@ async function reviewerStation(
 		"reviewer",
 		fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }, changed),
 		env,
-		roleTimeout("reviewer", opts.timeoutS, env),
+		roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)),
 		ledger.repo,
 	);
 	const file = spawn.file;
@@ -3494,7 +3523,7 @@ async function secondReviewerStation(
 	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
 	const packet = fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate: opts.candidate, diffHash: opts.diffHash, checkoutPath: opts.checkoutPath }, opts.changed);
 	packet.output = { resultFile: secondReviewerResultFile(opts.resultDir, ledger.bead), candidateSha: opts.candidate };
-	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env), ledger.repo, {
+	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)), ledger.repo, {
 		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick),
 	});
 	ledger.roles.reviewer.calls = usageBefore.calls;
@@ -3578,7 +3607,7 @@ function setBox(ledger: PipelineLedger, box: string, update: Partial<BoxDisposit
 
 function recordDriverEvidence(
 	ledger: PipelineLedger,
-	input: { box: string; command: string; rc: number | null; output: string; passed: boolean; refusal?: string },
+	input: { box: string; command: string; rc: number | null; output: string; passed: boolean; refusal?: string; durationMs?: number },
 ): EvidenceRecord {
 	const record: EvidenceRecord = {
 		id: `ev-${ledger.evidence.length + 1}`,
@@ -3589,6 +3618,7 @@ function recordDriverEvidence(
 		outcome: input.rc === null ? "indeterminate" : input.passed ? "pass" : "fail",
 		role: "driver",
 		replayClass: "driver-replayed",
+		...(typeof input.durationMs === "number" && Number.isFinite(input.durationMs) && input.durationMs >= 0 ? { durationMs: Math.round(input.durationMs) } : {}),
 	};
 	ledger.evidence.push(record);
 	if (record.outcome === "pass") {
@@ -3712,13 +3742,15 @@ export async function driverReplayAt(
 	mkdirSync(resultDir, { recursive: true });
 	const records: EvidenceRecord[] = [];
 	for (const box of acceptance.boxes) {
+		const replayStarted = Date.now();
 		const run = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver replay of box [${box.label}] in ${cwd}`);
+		const replayMs = Date.now() - replayStarted;
 		const output = `${run.stdout}\n${run.stderr}`;
 		const path = replayLogPath(resultDir, ledger.bead, box.label);
 		const firstTail = replayTail(output);
 		writeFileSync(path, `# box [${box.label}] rc ${run.timedOut ? "timeout" : String(run.rc)}\n${firstTail}\n`);
 		if (run.timedOut) {
-			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false }));
+			records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: null, output, passed: false, durationMs: replayMs }));
 			const rerun = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver rerun of box [${box.label}] in ${cwd}`);
 			const rerunOutput = `${rerun.stdout}\n${rerun.stderr}`;
 			appendFileSync(path, `--- rerun ---\n# box [${box.label}] rerun rc ${rerun.timedOut ? "timeout" : String(rerun.rc)}\n${replayTail(rerunOutput)}\n`);
@@ -3728,7 +3760,7 @@ export async function driverReplayAt(
 		}
 		const verdict = judge(box.expected, run.rc, output);
 		const passed = verdict.pass;
-		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed }));
+		records.push(recordDriverEvidence(ledger, { box: box.label, command: box.cmd, rc: run.rc, output, passed, durationMs: replayMs }));
 		if (!passed) {
 			const rerun = await shSpawn(["/bin/sh", "-c", box.cmd], { cwd, env, timeoutS }, `driver rerun of box [${box.label}] in ${cwd}`);
 			const rerunOutput = `${rerun.stdout}\n${rerun.stderr}`;
@@ -5024,7 +5056,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 		"verifier",
 		verifierPacketInput(ledger, opts.acceptance, opts.resultDir, landed),
 		env,
-		roleTimeout("verifier", opts.timeoutS, env),
+		roleTimeout("verifier", opts.timeoutS, env, recordedReplaySeconds(ledger)),
 		checkoutPath,
 	);
 	const file = spawn.file;
