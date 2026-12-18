@@ -161,7 +161,9 @@ test("SAVEFIRST1 planted (c): the 180 s budget subtracts queue wait but still ju
 		expect(queuedLong.out).toContain("FRESH-GATE: GREEN commit=HEAD elapsed=200s tests=0s queued=30s judged=170s");
 		const slowWork = runProbe(fx, source, "judge_budget 200 0 15");
 		expect(slowWork.code).toBe(1);
-		expect(slowWork.out).toContain("FRESH-GATE: RED: elapsed=200s (affected tests 0s, heavy queue wait 15s, judged 185s) exceeds 180s");
+		expect(slowWork.out).toContain("FRESH-GATE: RED: elapsed=200s (affected tests 0s, heavy queue wait 15s, judged 185s ");
+		expect(slowWork.out).toContain(") exceeds 180s");
+		expect(slowWork.out).toContain("judged_basis=wall");
 		// CIGATE1: the affected tests' own run time is reported beside the machinery budget, not judged by it.
 		const testsLong = runProbe(fx, source, "judge_budget 200 30 0");
 		expect(testsLong.code).toBe(0);
