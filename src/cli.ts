@@ -79,6 +79,7 @@ import { readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTes
 import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts";
 import { inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
 import { runFastTest, type FastTestReport } from "./test-runner.ts";
+import { bundledTestVerdict } from "./test-verdict.ts";
 import { parseRepeatReceipt, repeatScenarioResult, repeatVerdict, type RepeatReceipt } from "./repeat-stats.ts";
 import { runMutants, MutantsInputError } from "./mutants.ts";
 import { runMetamorphicReport } from "./metamorphic.ts";
@@ -3020,8 +3021,13 @@ async function fastTestCommand(request: ParsedCommand): Promise<CliResult> {
 		message: "The selected matcher/live proof could not complete",
 		remediation: "Check the installed release and OMP native matcher; no effective profile was certified.",
 	}], verification: "UNVERIFIED" };
-	return { code: report.exitCode, data: { overall: report.status === "FAIL" ? "FAIL" : "UNVERIFIED",
-		test: report, ...(recorded === undefined ? {} : { recorded }) }, verification: "UNVERIFIED" };
+	const verdict = bundledTestVerdict(report);
+	return { code: report.exitCode, data: {
+		overall: verdict.overall,
+		unprovable: verdict.unprovable,
+		...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}),
+		test: report, ...(recorded === undefined ? {} : { recorded }),
+	}, verification: verdict.overall === "PASS" ? "PERFORMED" : "UNVERIFIED" };
 }
 
 registerCommandHandler("test", fastTestCommand);
