@@ -228,6 +228,11 @@ const planningKickoffData: DataSchema = { type: "object", required: ["kind", "ov
 		name: { type: "string" }, status: { enum: ["PRESENT", "MISSING", "EMPTY"] }, heading: { type: ["string", "null"] }, line: { type: ["number", "null"] },
 	} } },
 } };
+const planningReviewsData: DataSchema = { type: "object", required: ["kind", "overall", "plan", "findings", "dispositions", "errors", "table", "text"], properties: {
+	kind: { enum: ["planning-reviews"] }, overall: { enum: ["PASS", "FINDINGS"] }, plan: { type: "string" },
+	findings: { type: "number" }, dispositions: { type: "number" }, errors: { type: "array", items: { type: "string" } },
+	table: { type: ["string", "null"] }, text: { type: "string" },
+} };
 const planningConvertData: DataSchema = { type: "object", required: ["kind", "overall", "mission", "plan_path", "db_dir", "candidate_blocks", "items_parsed", "beads_created", "total_beads_created", "created_items", "create_failures", "dependency_edges", "dependency_failures", "dependency_cycles", "uncovered_what_letters", "unparseable_blocks", "item_findings", "br_lint_exit_code", "br_lint_finding_count", "br_lint_clean", "br_lint_parse_error", "br_lint_stdout", "br_lint_stderr", "br_cycle_exit_code", "br_cycle_count", "br_cycle_clean", "br_cycle_parse_error", "br_cycle_stdout", "planning_score_bead_metrics", "text"], properties: {
 	kind: { enum: ["planning-convert"] }, overall: { enum: ["CLEAN", "FINDINGS", "REFUSED", "UNAVAILABLE"] },
 	mission: { type: "string" }, plan_path: { type: "string" }, db_dir: { type: "string" }, database_path: { type: "string" }, db_refusal: { type: "string" },
@@ -904,7 +909,7 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, check a kickoff document, or print the pinned planning prompts", usage: "planning score|convert|kickoff|prompt", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|convert|kickoff|prompt|reviews", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; --record saves the bound verdict the conveyor plan gate reads and never grants launch admission by itself", usage: "planning score [--repo PATH] [--fleet] [--record] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
@@ -931,6 +936,12 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "kickoff", description: "Check that a kickoff document states what it is, who uses it, the end state and the constraints; presence only, never sharpness", usage: "planning kickoff check --file PATH [--json]", argument: "check", flags: [
 			{ name: "--file", value: "PATH", description: "Kickoff Markdown to check; never modified" },
 		], example: "omp-kit planning kickoff check --file KICKOFF.md --json", runnable: false, dataSchema: planningKickoffData },
+		{ name: "reviews", description: "Check that every plan-review finding has a disposition with evidence, that criticals are verified by another lab, and that the generated reviews table matches the files", usage: "planning reviews --plan PATH --findings PATH --dispositions PATH [--table] [--json]", flags: [
+			{ name: "--plan", value: "PATH", description: "Reviewed plan Markdown holding the generated reviews-table block; never modified" },
+			{ name: "--findings", value: "PATH", description: "Findings JSONL, one finding object per line" },
+			{ name: "--dispositions", value: "PATH", description: "Dispositions JSONL, one disposition object per line" },
+			{ name: "--table", description: "Print the reviews table rebuilt from the findings and dispositions files" },
+		], example: "omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json", runnable: false, dataSchema: planningReviewsData },
 	], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [
