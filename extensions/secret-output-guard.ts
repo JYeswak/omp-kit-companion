@@ -3,10 +3,12 @@
  * tool-output protection.
  *
  * Covers, with synthetic sentinels only (never real credentials):
- *   (a) gh auth metadata / token-shaped output (ghp_/gho_/github_pat_/hosts.yml
- *       oauth_token) -> SHA-256 fingerprint prefix (first 16 hex), the same
- *       semantics as src/gh-doctor.ts `fingerprint_prefix`. Safe metadata
- *       (usernames, scopes, status, remedy) passes through byte-identical.
+ *   (a) provider token-shaped output (ghp_/gho_/github_pat_/hosts.yml
+ *       oauth_token, Anthropic sk-ant-api/oat, OpenAI sk-proj, AWS AKIA/ASIA,
+ *       Slack xoxb etc., ci_live) -> SHA-256 fingerprint prefix (first 16
+ *       hex), the same semantics as src/gh-doctor.ts `fingerprint_prefix`.
+ *       Safe metadata (usernames, scopes, status, remedy) passes through
+ *       byte-identical.
  *   (a) `security find-generic-password` output through truncating/prefix
  *       consumers: the `password: "..."` value is redacted BEFORE any
  *       truncation, so first-byte prefixes cannot leak.
@@ -57,6 +59,12 @@ export function fingerprintOfSecret(value: string): string {
 
 const GH_CLASSIC = policyPattern("GH_CLASSIC");
 const GH_FINE_GRAINED = policyPattern("GH_FINE_GRAINED");
+const ANTHROPIC_API_KEY = policyPattern("ANTHROPIC_API_KEY");
+const ANTHROPIC_OAUTH_TOKEN = policyPattern("ANTHROPIC_OAUTH_TOKEN");
+const OPENAI_PROJECT_KEY = policyPattern("OPENAI_PROJECT_KEY");
+const AWS_ACCESS_KEY = policyPattern("AWS_ACCESS_KEY");
+const SLACK_TOKEN = policyPattern("SLACK_TOKEN");
+const CI_LIVE_KEY = policyPattern("CI_LIVE_KEY");
 const HOSTS_OAUTH_TOKEN = policyPattern("HOSTS_OAUTH_TOKEN");
 const SECURITY_PASSWORD = policyPattern("SECURITY_PASSWORD");
 
@@ -65,14 +73,20 @@ if (!replayAssignment || typeof replayAssignment.pattern !== "string" || replayA
 /** Existing full-test producer assignment policy, shared verbatim with replay capture. */
 export const REPLAY_GENERIC_ASSIGNMENT = new RegExp(replayAssignment.pattern, replayAssignment.flags);
 
-/** gh token-shaped values -> `fp:<16hex>`; safe metadata untouched. */
+/** Token-shaped values (gh, Anthropic, OpenAI, AWS, Slack, CI live) -> `fp:<16hex>`; safe metadata untouched. */
 export function redactGhTokenShapes(text: string): string {
 	// Hosts lines first: otherwise the classic shape would eat the oauth value
 	// and the hosts pass would fingerprint the fingerprint marker instead.
 	return text
 		.replace(HOSTS_OAUTH_TOKEN, (_match, lead: string, value: string) => `${lead}fp:${fingerprintOfSecret(value)}`)
 		.replace(GH_CLASSIC, (match) => `fp:${fingerprintOfSecret(match)}`)
-		.replace(GH_FINE_GRAINED, (match) => `fp:${fingerprintOfSecret(match)}`);
+		.replace(GH_FINE_GRAINED, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(ANTHROPIC_API_KEY, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(ANTHROPIC_OAUTH_TOKEN, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(OPENAI_PROJECT_KEY, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(AWS_ACCESS_KEY, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(SLACK_TOKEN, (match) => `fp:${fingerprintOfSecret(match)}`)
+		.replace(CI_LIVE_KEY, (match) => `fp:${fingerprintOfSecret(match)}`);
 }
 /** `security` credential-read output: the password value is redacted pre-emission. */
 export function redactSecurityPasswordOutput(text: string): string {
