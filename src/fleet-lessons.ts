@@ -406,6 +406,32 @@ function objectValue(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/**
+ * LESSONSCORE1 (ompkit-dwdd5): the planning score is data when a report parses, whatever its verdict.
+ * `omp-kit planning score --fleet` exits non-zero BY DESIGN when the fleet grades FAIL, so a FAIL report must
+ * flow into score_snapshot like any other. Only a missing, empty or unparseable report - or the scorer's own
+ * explicit unavailability error - is a genuinely unavailable input.
+ */
+function planningScoreRows(result: unknown): readonly Record<string, unknown>[] | null {
+	const envelope = objectValue(result);
+	if (envelope === null) return null;
+	const data = objectValue(envelope.data);
+	const rows = Array.isArray(envelope.jsonl) ? envelope.jsonl : null;
+	if (data === null || typeof data.kind !== "string" || rows === null || rows.length === 0) return null;
+	const parsedRows: Record<string, unknown>[] = [];
+	for (const row of rows) {
+		const parsed = objectValue(row);
+		if (parsed === null || typeof parsed.kind !== "string") return null;
+		parsedRows.push(parsed);
+	}
+	const errors = Array.isArray(envelope.errors) ? envelope.errors : [];
+	for (const error of errors) {
+		const code = objectValue(error)?.code;
+		if (code === "PLANNING_SCORE_UNAVAILABLE" || code === "NOT_CONFIGURED" || code === "INVALID_FLAGS") return null;
+	}
+	return parsedRows;
+}
+
 function unavailableShadow(reason: string): ClefShadowResult {
 	return { status: "UNAVAILABLE", results: {}, reason };
 }
@@ -746,7 +772,7 @@ export function runFleetLessonsOnce(options: { kitRoot: string; home: string; st
 	const previousScores = Array.isArray(previousReport.score_snapshot) ? previousReport.score_snapshot : [];
 	const repos = config.repos.map(repo => readFleetRepoSnapshot(repo.name, repo.path));
 	const scoreResult = (dependencies.planningScore ?? runPlanningScore)({ kitRoot: options.kitRoot, home: options.home, fleet: true });
-	const scoreRows = Array.isArray(scoreResult.jsonl) ? scoreResult.jsonl : [];
+	const scoreRows = planningScoreRows(scoreResult) ?? [];
 	const currentScoreChanges = scoreChanges(previousScores, scoreRows);
 	const surveyTargets = targetStageSurvey(scoreRows);
 	const issueList = runFleetTracker(intakeDatabase, ["list", "--status", "all", "--label", "uphill", "--label", "lesson", "--limit", "0", "--format", "json"], dependencies);
@@ -765,7 +791,7 @@ export function runFleetLessonsOnce(options: { kitRoot: string; home: string; st
 	const blockers: string[] = [];
 	if (!inventoryAvailable) blockers.push(issueList.code === 0 ? "intake-tracker-list-invalid" : "intake-tracker-list-unavailable");
 	for (const repo of repos) if (repo.status !== "OK") blockers.push("repo-log-" + repo.status.toLowerCase() + ":" + repo.name);
-	if (scoreResult.code !== 0) blockers.push("planning-score-unavailable");
+	if (planningScoreRows(scoreResult) === null) blockers.push("planning-score-unavailable");
 	const actor = process.env.AGENT_NAME?.trim() || process.env.OMP_AGENT_NAME?.trim() || "omp-kit-fleet-lessons";
 	const intakeBeads: FleetLessonsSurvey["intake_beads"] = [];
 	for (const item of reportBase.intake_plan) {
