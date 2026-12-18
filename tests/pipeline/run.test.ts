@@ -74,8 +74,9 @@ test("happy path drives all six stations with zero real model calls", async () =
 	expect(ledger.roles.verifier.workspace).not.toBe(ledger.roles.builder.workspace);
 	expect(ledger.roles.verifier.sawBuilderResult).toBe(false);
 	expect(ledger.roles.builder.sawBuilderResult).toBe(false);
-	// Budgets recorded; tokens measured from the event stream.
-	expect(ledger.budgets.builder).toBeGreaterThan(0);
+	// J-2026-12-17-05: roles run with no token cap unless configured, so the default ledger records null budgets;
+	// tokens are still measured from the event stream. Explicit caps are covered in token-budget.test.ts.
+	expect(ledger.budgets).toEqual({ builder: null, reviewer: null, verifier: null });
 	expect(ledger.tokensTotal).toBe(3000);
 	// Every box satisfied by driver-replayed evidence; agent reports never satisfy.
 	for (const box of ledger.boxes) {
