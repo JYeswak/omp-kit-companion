@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
 import { isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 import { run } from "../src/kitlib/run.ts";
-import { WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
+import { STALE_BLOCKED_MS, WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, WAKE_STALE_BLOCKED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
 import { gateFleetWake, livesetProject, loadFleetLiveset } from "../src/fleet-liveset.ts";
 import { ternPaneId } from "../src/plane-tern.ts";
 
@@ -191,7 +191,9 @@ export function boardCursorPath(home: string, agent: string): string {
 	return join(home, ".local", "state", "omp-kit", "inbox-wake", `${agent}.board.json`);
 }
 
-interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; created: string[]; awaiting: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null }
+/** Blocked-task snapshots awaiting the stale horizon, keyed like BoardState.blockedAt. */
+const MAX_BLOCKED_TRACKED = 500;
+interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; created: string[]; awaiting: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null; blockedAt: Record<string, number>; blockedSnap: Record<string, BoardEvent>; staleWoken: string[] }
 
 function readBoardStrings(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === "string") : [];
@@ -200,6 +202,26 @@ function readBoardStrings(value: unknown): string[] {
 function isBoardEvent(value: unknown): value is BoardEvent {
 	return typeof value === "object" && value !== null
 		&& typeof (value as BoardEvent).cursor === "string" && typeof (value as BoardEvent).messageId === "string";
+}
+
+function readBlockedAt(value: unknown): Record<string, number> {
+	if (typeof value !== "object" || value === null) return {};
+	const out: Record<string, number> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		if (k !== "" && k !== "__proto__" && Number.isSafeInteger(v) && (v as number) >= 0) out[k] = v as number;
+		if (Object.keys(out).length >= MAX_BLOCKED_TRACKED) break;
+	}
+	return out;
+}
+
+function readBlockedSnap(value: unknown): Record<string, BoardEvent> {
+	if (typeof value !== "object" || value === null) return {};
+	const out: Record<string, BoardEvent> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		if (k !== "" && k !== "__proto__" && isBoardEvent(v)) out[k] = v;
+		if (Object.keys(out).length >= MAX_BLOCKED_TRACKED) break;
+	}
+	return out;
 }
 
 function readBoardState(path: string): BoardState | null {
@@ -217,6 +239,9 @@ function readBoardState(path: string): BoardState | null {
 			pending: pending.slice(-MAX_PENDING_WAKES),
 			pendingSince: Number.isSafeInteger(r.pendingSince) && (r.pendingSince as number) >= 0
 				? r.pendingSince as number : (pending.length > 0 ? 0 : null),
+			blockedAt: readBlockedAt(r.blockedAt),
+			blockedSnap: readBlockedSnap(r.blockedSnap),
+			staleWoken: readBoardStrings(r.staleWoken).slice(-MAX_BLOCKED_TRACKED),
 		};
 	} catch {
 		return null;
@@ -226,7 +251,7 @@ function readBoardState(path: string): BoardState | null {
 function writeBoardState(path: string, state: BoardState, at: Date): void {
 	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), created: state.created.slice(-MAX_OWNED_TASKS), awaiting: state.awaiting.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), at: at.toISOString() }));
+	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), created: state.created.slice(-MAX_OWNED_TASKS), awaiting: state.awaiting.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), blockedAt: state.blockedAt, blockedSnap: state.blockedSnap, staleWoken: state.staleWoken.slice(-MAX_BLOCKED_TRACKED), at: at.toISOString() }));
 	renameSync(tmp, path);
 }
 /**
@@ -356,7 +381,8 @@ export function boardWakeText(agent: string, events: BoardEvent[]): string {
 	const lines = events.map(e => {
 		if (e.type === "task.blocked" || e.type === "task.failed") {
 			const what = `${e.type}${e.taskKind !== "" ? ` [${e.taskKind}]` : ""}${e.taskReason !== "" ? `: ${e.taskReason}` : ""}`;
-			return `#${e.messageId} ${what} in ${e.channel} from ${e.byHandle || e.by}`;
+			const stale = e.wakeTag === WAKE_STALE_BLOCKED ? " (still blocked after 15 min)" : "";
+			return `#${e.messageId} ${what}${stale} in ${e.channel} from ${e.byHandle || e.by}`;
 		}
 		const tags = (e.wakeTag ?? "").split("+").filter(t => t !== "");
 		if (tags.length === 0 && (e.type === "task.ready" || e.type === "task.unblocked")) tags.push(WAKE_ASSIGNED_READY);
@@ -364,7 +390,8 @@ export function boardWakeText(agent: string, events: BoardEvent[]): string {
 		if (tags.length > 0) {
 			const names = tags.map(t => t === WAKE_ASSIGNED_READY ? "task ready for you"
 				: t === WAKE_AWAITED_ANSWER ? `your blocked task was answered (${e.type})`
-				: t === WAKE_CREATOR_COMPLETED ? "task you created completed" : t);
+				: t === WAKE_CREATOR_COMPLETED ? "task you created completed"
+				: t === WAKE_STALE_BLOCKED ? "still blocked after 15 min" : t);
 			const reason = e.taskReason !== "" ? `: ${e.taskReason}` : "";
 			return `#${e.messageId} ${names.join("; ")} in ${e.channel} from ${e.byHandle || e.by}${reason}`;
 		}
@@ -454,8 +481,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 		await poll();
 	}
 	/**
-	 * One Board cursor covers direct mentions, chief/Joshua decisions posts, owned task blocks/fails,
-	 * assigned ready work, awaited needs_input answers and creator completions, and skipped activity.
+	 * One Board cursor covers direct mentions, chief/Joshua decisions posts, owned and chief-channel
+	 * task blocks/fails, assigned ready work (including bare assignments), awaited needs_input answers,
+	 * creator completions, the chief's stale-blocked horizon, and skipped activity.
 	 * First start takes the current head and seeds owned tasks from the Board's task list once (retried
 	 * until it answers); failed reads leave the cursor unchanged. A lone wake
 	 * waits BOARD_COALESCE_MS for company so a burst goes out as one follow-up, but never longer than
@@ -481,7 +509,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				const seeded = await boardSeedOwned(client, agent!, actor, abort.signal);
 				writeBoardState(boardPath, { agent: agent!, actor, cursor: head, delivered: [],
 				owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), created: [], awaiting: [], seeded: seeded !== null,
-				pending: [], pendingSince: null }, now());
+				pending: [], pendingSince: null, blockedAt: {}, blockedSnap: {}, staleWoken: [] }, now());
 				return true;
 			}
 			let owned = saved.owned;
@@ -500,6 +528,21 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			owned = [...owned, ...got.learned.filter(id => !owned.includes(id))].slice(-MAX_OWNED_TASKS);
 			const created = [...saved.created, ...got.learnedCreated.filter(id => !saved.created.includes(id))].slice(-MAX_OWNED_TASKS);
 			const awaiting = got.awaiting.slice(-MAX_OWNED_TASKS);
+			// TASKWAKE1 stale-blocked chief wake (J-2026-12-02-50): the chief tracks tasks
+			// blocked anywhere that did not wake it at block time. Own transitions are never
+			// tracked: the seat is already engaged with its own acts.
+			const chief = isChiefSeat(agent!, actor);
+			let blockedAt = { ...saved.blockedAt };
+			let blockedSnap = { ...saved.blockedSnap };
+			let staleWoken = [...saved.staleWoken];
+			let staleFired = false;
+			// A key blocked and resolved inside one poll batch is resolved, not blocked: the
+			// deletions below run before the additions, so an addition for a same-batch-resolved
+			// key would re-track a finished task and fire a spurious stale wake 15 min later.
+			const resolvedNow = new Set(got.resolved);
+			if (chief) {
+				for (const key of got.resolved) { delete blockedAt[key]; delete blockedSnap[key]; }
+			}
 			// Mentions dedupe by message id (redelivery stays quiet); task wakes by event
 			// cursor, so a later transition on the same task root still wakes.
 			const boardKey = (e: BoardEvent): string => e.type === "message.posted" ? e.messageId : e.cursor;
@@ -515,6 +558,35 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			});
 			const nowMs = now().getTime();
 			for (const e of fresh) pending.push(e);
+			if (chief) {
+				const wokenCursors = new Set(got.events.map(boardKey));
+				for (const e of got.blocked) {
+					const key = e.taskId !== "" ? e.taskId : e.messageId;
+					if (key === "" || key === "__proto__" || resolvedNow.has(key) || key in blockedAt || staleWoken.includes(key) || wokenCursors.has(e.cursor)) continue;
+					blockedAt[key] = nowMs;
+					blockedSnap[key] = e;
+				}
+				const tracked = Object.keys(blockedAt);
+				if (tracked.length > MAX_BLOCKED_TRACKED) {
+					for (const k of tracked.slice(0, tracked.length - MAX_BLOCKED_TRACKED)) { delete blockedAt[k]; delete blockedSnap[k]; }
+				}
+				// A block still unresolved past the horizon wakes the chief once, through the
+				// normal pending path so coalescing and cursor-identity dedupe still apply.
+				for (const [key, at] of Object.entries(blockedAt)) {
+					if (staleWoken.includes(key) || nowMs - at < STALE_BLOCKED_MS) continue;
+					const orig = blockedSnap[key];
+					if (orig === undefined || !isBoardEvent(orig)) { delete blockedAt[key]; delete blockedSnap[key]; continue; }
+					const stale: BoardEvent = { ...orig, wakeTag: WAKE_STALE_BLOCKED };
+					const sKey = boardKey(stale);
+					if (sKey === "" || delivered.has(sKey) || queued.has(sKey)) continue;
+					queued.add(sKey);
+					pending.push(stale);
+					staleWoken = [...staleWoken, key].slice(-MAX_BLOCKED_TRACKED);
+					delete blockedAt[key];
+					delete blockedSnap[key];
+					staleFired = true;
+				}
+			}
 			if (pending.length > MAX_PENDING_WAKES) pending.splice(0, pending.length - MAX_PENDING_WAKES);
 			if (pending.length > 0 && pendingSince === null) pendingSince = nowMs;
 			// Coalesce: a batch (or a trickle's second arrival) goes out at once; a lone wake waits for a
@@ -550,8 +622,11 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				}
 			}
 			const awaitingChanged = awaiting.length !== saved.awaiting.length || awaiting.some((id, i) => id !== saved.awaiting[i]);
-			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || (due && pending.length === 0) || seeded !== saved.seeded) {
-				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, seeded, pending, pendingSince }, now());
+			const blockedChanged = Object.keys(blockedAt).length !== Object.keys(saved.blockedAt).length
+				|| Object.keys(blockedAt).some(k => saved.blockedAt[k] !== blockedAt[k])
+				|| staleWoken.length !== saved.staleWoken.length;
+			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || blockedChanged || staleFired || (due && pending.length === 0) || seeded !== saved.seeded) {
+				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, seeded, pending, pendingSince, blockedAt, blockedSnap, staleWoken }, now());
 			}
 			return true;
 		} catch {
