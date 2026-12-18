@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import kitInboxWake, { BOARD_COALESCE_MS, BOARD_MAX_HOLD_MS, boardCursorPath, type InboxWakeDeps } from "../../extensions/kit-inbox-wake.ts";
+import type * as WakeModule from "../../extensions/kit-inbox-wake.ts";
 import { isChiefSeat, isDecisionsChannel, isJoshuaPost } from "../../src/board-events.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
@@ -678,5 +679,62 @@ describe("wake-k2 lifecycle dedup and seed miss", () => {
 		expect(second.sent).toHaveLength(1);
 		expect(second.sent[0]!.content).toContain("#160");
 		second.stop();
+	});
+	// TASKWAKE1 planted-box probe (ompkit-t859v.4 box [k]): W1's assigned-ready and
+	// direct-mention delivery loads the wake module through INBOX_WAKE_MODULE, and asserts
+	// the candidate module's tracking state, so the parent module fails this test.
+	test("W1 receives assigned-ready and direct mention", async () => {
+		// Dynamic import: the specifier is runtime-selected (plant-parent.sh sets
+		// INBOX_WAKE_MODULE to the parent module copy), so a static import cannot work.
+		const modPath = process.env.INBOX_WAKE_MODULE ?? "../../extensions/kit-inbox-wake.ts";
+		const mod = (await import(modPath)) as typeof WakeModule;
+		const W1 = "W1";
+		const ACTOR_W1 = "local:user:josh+w1";
+		const { home, board, clock } = setup(W1, []);
+		const handlers = new Map<string, (event: never, ctx: never) => unknown>();
+		const sent: Sent[] = [];
+		const intervals: Array<() => unknown> = [];
+		const pi = {
+			on: (event: string, handler: (event: never, ctx: never) => unknown) => handlers.set(event, handler),
+			sendMessage: (m: { content: string }, o?: { deliverAs?: string; triggerTurn?: boolean }) => {
+				sent.push({ content: m.content, deliverAs: o?.deliverAs, triggerTurn: o?.triggerTurn });
+			},
+		};
+		const ctx = {
+			cwd: "/repo", mode: "rpc",
+			setInterval: (cb: () => unknown) => { intervals.push(cb); return intervals.length; },
+			clearTimer: () => {},
+		};
+		const deps: InboxWakeDeps = {
+			home,
+			env: { AGENT_NAME: W1, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board" },
+			policyOn: async () => true,
+			read: async () => { throw new Error("am read on the board backend"); },
+			now: () => new Date(clock.ms),
+			boardClient: { url: board.url, token: TOKEN },
+			boardLoop: false,
+		};
+		const s: WakeSeat = {
+			sent,
+			advance: (ms: number) => { clock.ms += ms; },
+			stop: () => handlers.get("session_shutdown")?.({} as never, ctx as never),
+			start: async () => { await mod.default(pi, deps); await (handlers.get("session_start") as (e: never, c: never) => Promise<void>)({} as never, ctx as never); },
+			tick: async () => { await intervals[0]!(); },
+		};
+		await s.start();
+		board.push(
+			{ cursor: 1, id: "w1-task", type: "task.assigned", by: OTHER, task: { for: ACTOR_W1 } },
+			{ cursor: 2, id: "w1-note", type: "message.posted", by: OTHER, text: `@[${ACTOR_W1}] look at this`, channel: "omp-kit" },
+		);
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		expect(s.sent[0]!.content).toContain("task ready for you");
+		expect(s.sent[0]!.content).toContain("#w1-note");
+		const saved = cursorOf(home, W1);
+		expect(saved).toMatchObject({ agent: W1, actor: ACTOR_W1 });
+		expect(saved.blockedAt).toBeDefined();
+		expect(saved.staleWoken).toBeDefined();
+		expect(ledgerRows(home)).toHaveLength(2);
+		s.stop();
 	});
 });
