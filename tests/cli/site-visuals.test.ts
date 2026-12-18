@@ -133,4 +133,15 @@ describe("v2 instrument items render through the spec-v1 renderer", () => {
 		const bogus = renderVisual("no_such_item", {});
 		expect(bogus.code).toBe("R34_VISUAL_NOT_IN_CATALOG");
 	});
+
+	test("what_it_shows: log draws a small value by order of magnitude, linear draws it to scale, and the name says log", () => {
+		const linear = renderVisual("compare_bars", { ...hero });
+		const logged = renderVisual("compare_bars", { ...hero, what_it_shows: "log" });
+		// 180 beside 112,557 is 0.16% of the bar under linear and unreadable; under log it is a visible bar.
+		const bars = /<rect class="bar [^"]*"[^>]*width="([0-9.]+)"/g;
+		expect(Number([...linear.svg.matchAll(bars)][3][1])).toBeLessThan(2);
+		expect(Number([...logged.svg.matchAll(bars)][3][1])).toBeGreaterThan(100);
+		expect(logged.svg).toContain("log scale");
+		expect(linear.svg).not.toContain("log scale");
+	});
 });

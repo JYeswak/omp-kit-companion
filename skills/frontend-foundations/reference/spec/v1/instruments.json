@@ -70,7 +70,8 @@
           "{label,value,state}"
         ],
         "unit": "string",
-        "max": "number"
+        "max": "number",
+        "what_it_shows": "ratio|delta|log; log draws bar length by order of magnitude, printed values stay exact"
       },
       "rest": "bars at final values",
       "motion": "bars grow once on enter",
