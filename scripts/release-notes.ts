@@ -330,12 +330,17 @@ function githubToken(): string | undefined {
 }
 
 function githubMergedPulls(git: Git, gitOk: (args: string[]) => boolean): MergedPull | undefined {
-	if (!gitOk(["config", "--get", "remote.origin.url"])) return undefined;
-	const remote = git(["config", "--get", "remote.origin.url"]);
+	const remote = gitOk(["config", "--get", "remote.origin.url"]) ? git(["config", "--get", "remote.origin.url"]) : "";
 	const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find(value => remote.startsWith(value));
 	const path = prefix && remote.slice(prefix.length);
-	const repo = path?.endsWith(".git") ? path.slice(0, -4) : path;
-	if (!repo || !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return undefined;
+	// A verify export has no remote by design, so the hosted PR-title lookup is skipped there
+	// unless the caller names the repository: merged PR #1003 was then refused as missing a
+	// fragment in the export while the same tree passed in a checkout with origin (2026-12-18).
+	const fromRemote = path?.endsWith(".git") ? path.slice(0, -4) : path;
+	const fromEnv = process.env.OMP_KIT_RELEASE_NOTES_REPO?.trim() ?? "";
+	const repo = fromRemote && /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(fromRemote) ? fromRemote
+		: /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(fromEnv) ? fromEnv : undefined;
+	if (!repo) return undefined;
 	const token = githubToken();
 	return async (number, merge) => {
 		const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${number}`, {
