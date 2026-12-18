@@ -181,14 +181,19 @@ export async function boardHead(client: BoardClient, agent: string, actor: strin
 export const WAKE_ASSIGNED_READY = "assigned-ready";
 export const WAKE_AWAITED_ANSWER = "awaited-answer";
 export const WAKE_CREATOR_COMPLETED = "creator-completed";
+/** A task.blocked that stayed blocked past the stale horizon, waking the chief once. */
+export const WAKE_STALE_BLOCKED = "stale-blocked";
+/** Wall clock a blocked task may wait before the chief is woken once (J-2026-12-02-50). */
+export const STALE_BLOCKED_MS = 15 * 60 * 1000;
 
 /** Direct mentions, chief/Joshua decisions posts, owned task block/fail, assigned ready work,
  *  awaited needs_input answers and creator completions, with a checkpoint that also consumes
- *  skipped Board activity. */
+ *  skipped Board activity. Also reports every other observed block (for the chief's stale
+ *  horizon) and every observed resolution key (unblock/ready/completion/failure). */
 export async function boardEventsAfter(
 	client: BoardClient, agent: string, actor: string, after: string, waitS: number, signal?: AbortSignal,
 	opts: { owned?: readonly string[]; created?: readonly string[]; awaiting?: readonly string[]; chief?: boolean } = {},
-): Promise<(BoardRead & { learned: string[]; learnedCreated: string[]; awaiting: string[]; sawEvents: boolean }) | null> {
+): Promise<(BoardRead & { learned: string[]; learnedCreated: string[]; awaiting: string[]; sawEvents: boolean; blocked: BoardEvent[]; resolved: string[] }) | null> {
 	const position = `after=${encodeURIComponent(after)}`;
 	const q = `${position}&wait=${Math.max(0, Math.min(300, Math.floor(waitS)))}`;
 	const read = parseEvents(await getJson(client, `/events?${q}`, agent, waitS + REQUEST_MARGIN_S, signal));
@@ -196,7 +201,7 @@ export async function boardEventsAfter(
 	// A reconnecting feed can re-emit the checkpoint with its prefix. Drop that prefix without ordering opaque cursors.
 	const checkpoint = read.events.findLastIndex(e => e.cursor === after);
 	const fresh = read.events.filter((_e, index) => index > checkpoint);
-	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], learnedCreated: [], awaiting: [...(opts.awaiting ?? [])], sawEvents: false };
+	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], learnedCreated: [], awaiting: [...(opts.awaiting ?? [])], sawEvents: false, blocked: [], resolved: [] };
 
 	// Keep Board's exact direct-mention matcher; only take results in this batch, never advance on a side read.
 	const who = encodeURIComponent(actor);
@@ -204,7 +209,11 @@ export async function boardEventsAfter(
 	if (direct === null) return null;
 	const addressed = new Set(direct.events.map(e => e.cursor));
 
-	const owned = new Set(opts.owned ?? []);
+		const owned = new Set(opts.owned ?? []);
+		// Keys that already produced an assigned-ready wake in this batch: a task that
+		// arrives created-ready (or reopened) and is then assigned in the same batch
+		// wakes once for the arrival, not again for the assignment.
+		const readyWoken = new Set<string>();
 	const created = new Set(opts.created ?? []);
 	const awaiting = new Set(opts.awaiting ?? []);
 	// Keys the seat unblocked itself in this batch: the paired authorless task.ready is its own act.
@@ -214,6 +223,12 @@ export async function boardEventsAfter(
 	const wake: BoardEvent[] = [];
 	const chief = opts.chief ?? false;
 	const remember = (set: Set<string>, list: string[], key: string) => { if (!set.has(key)) { set.add(key); list.push(key); } };
+	// Non-own blocks the chief may need to stale-wake, and every resolution key seen.
+	const blocked: BoardEvent[] = [];
+	// Keys with a resolving transition this batch (ready/unblocked/completed), never a block or
+	// fail: the stale horizon tracks a block only while nothing has resolved it in the same batch.
+	const resolved: string[] = [];
+	const rememberKey = (key: string) => { if (key !== "" && !resolved.includes(key)) resolved.push(key); };
 	for (const e of fresh) {
 		if (e.type === "message.posted") {
 			if (e.by === actor || e.messageId === "") continue;
@@ -234,6 +249,15 @@ export async function boardEventsAfter(
 			if (key !== "" && msgForSeat && (msgReady || e.type === "task.reopened") && e.by !== actor && e.taskBy !== actor) {
 				e.wakeTag = WAKE_ASSIGNED_READY;
 				wake.push(e);
+				readyWoken.add(key);
+			}
+			// class 5b: a bare assignment names its seat with no @mention, so the assignee
+			// wakes once per event cursor. A same-batch arrival already woke above.
+			if (key !== "" && e.type === "task.assigned" && msgForSeat && e.by !== actor && e.taskBy !== actor
+				&& !readyWoken.has(key)) {
+				e.wakeTag = WAKE_ASSIGNED_READY;
+				wake.push(e);
+				readyWoken.add(key);
 			}
 		} else if (e.type === "task.blocked" || e.type === "task.failed") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
@@ -252,10 +276,15 @@ export async function boardEventsAfter(
 				|| e.taskMsgBy === actor || taskAddressesSeat(e.taskMsgFor, agent, actor)) {
 				wake.push(e); // class 3: owned task blocked/failed
 				awaiting.delete(key); // a terminal answer resolves the seat's own wait
+			} else if (chief && (e.channel === "chief" || isDecisionsChannel(e.channel))) {
+				wake.push(e); // class 3b: any block/fail in chief or decisions wakes the chief
+			} else if (e.type === "task.blocked") {
+				blocked.push(e); // observed elsewhere: the chief's stale horizon may claim it
 			}
 		} else if (e.type === "task.ready" || e.type === "task.unblocked") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
 			if (key === "") continue;
+			rememberKey(key);
 			if (e.type === "task.unblocked" && (e.by === actor || e.taskBy === actor)) {
 				ownUnblocked.add(key); // the paired authorless task.ready below is the seat's own act
 				awaiting.delete(key);
@@ -276,6 +305,7 @@ export async function boardEventsAfter(
 		} else if (e.type === "task.completed") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
 			if (key === "") continue;
+			rememberKey(key);
 			if (e.by === actor || e.taskBy === actor) { awaiting.delete(key); continue; } // own acts never wake; they resolve the wait
 			const creator = created.has(key) || e.taskMsgBy === actor;
 			const awaited = awaiting.has(key);
@@ -287,7 +317,7 @@ export async function boardEventsAfter(
 		}
 		// Everything else (edits, deletes, reactions, ...) is consumed silently.
 	}
-	return { events: wake, cursor: read.cursor, learned, learnedCreated, awaiting: [...awaiting], sawEvents: true };
+	return { events: wake, cursor: read.cursor, learned, learnedCreated, awaiting: [...awaiting], sawEvents: true, blocked, resolved };
 }
 
 /** One bounded page of task ids from the Board's task list; null when unreadable. No pagination: a seed, not a sync. */
