@@ -90,6 +90,35 @@ const LIVE_FLEET_SUBDIRS: Record<string, true> = {
 const LIVE_FLEET_SUBDIR_PREFIXES: Record<string, readonly string[]> = { "jobs": ["imessage-bridge."] };
 
 /**
+ * POSTCHECKQUEUE1 (ompkit-3isy.2): the hand-fed lane queues. The chief appends bead ids to feed a lane
+ * (docs/factory-floor-map.md P1) and `lane-queue.sh` pops one per loop iteration (docs/conveyor-stopgaps.md),
+ * so a postcheck taken while the lane layer is live sees these files change. Each EXACT state-root path is
+ * mapped to its declared producers; `triage/` itself, an unregistered sibling under it, a nested path, a
+ * look-alike suffix and any other state-root file stay watched, so this is never a directory or wildcard
+ * exemption. A plain append carries no writer identity the kit can verify, so the mapping is a declaration:
+ * an unregistered path is still a postcheck failure, and a registered path written by something else is
+ * indistinguishable from its producer — the limit is stated in changelog.d/3isy2.md rather than implied.
+ */
+export type LaneQueueProducer = "chief" | "lane-queue.sh";
+export const LANE_QUEUE_PRODUCERS: Record<string, readonly LaneQueueProducer[]> = {
+	"triage/queue-HOT.txt": ["chief", "lane-queue.sh"],
+	"triage/queue-HOT2.txt": ["chief", "lane-queue.sh"],
+	"triage/queue-COLD.txt": ["chief", "lane-queue.sh"],
+	"triage/queue-COLD2.txt": ["chief", "lane-queue.sh"],
+	"triage/queue-REMOTE.txt": ["chief", "lane-queue.sh"],
+};
+
+/**
+ * The declared producers for one exact lane-queue path under `stateRoot`, or null when the path is not one of
+ * the registered files. Matching is exact: no prefix, suffix, nested or normalised form qualifies.
+ */
+export function laneQueueProducers(stateRoot: string, path: string): readonly LaneQueueProducer[] | null {
+	const rel = relative(stateRoot, path);
+	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+	return Object.hasOwn(LANE_QUEUE_PRODUCERS, rel) ? LANE_QUEUE_PRODUCERS[rel]! : null;
+}
+
+/**
  * The live-fleet anchor for a path under the state root, or null when the path stays watched. Top-level
  * live files anchor at themselves; anything under a live subdirectory anchors at that subdirectory; a file
  * directly under a prefixed subdirectory whose name carries the anchored prefix anchors at itself.
@@ -97,6 +126,8 @@ const LIVE_FLEET_SUBDIR_PREFIXES: Record<string, readonly string[]> = { "jobs": 
 function liveFleetAnchor(stateRoot: string, path: string): string | null {
 	const rel = relative(stateRoot, path);
 	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+	// A registered lane queue anchors at its own exact path; `triage/` never becomes live state as a whole.
+	if (Object.hasOwn(LANE_QUEUE_PRODUCERS, rel)) return path;
 	const slash = rel.indexOf("/");
 	if (slash === -1) {
 		if (LIVE_FLEET_TOP_FILES[rel] === true) return path;
