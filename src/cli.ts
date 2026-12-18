@@ -106,6 +106,7 @@ import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
+import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
 import { closeQueue, landingCommits, readDrainStore, resolveProjectDb, staleClaims } from "./drain.ts";
 import { chooseGraderNext, formatGraderSelection, graderUnavailableSources, type GraderCandidate, type QueueObservation } from "./grader-next.ts";
@@ -5950,6 +5951,23 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 	return runPlanningConvert({ planPath: planFlag, mission: missionFlag, dbDir: databaseFlag, cwd: process.cwd() });
 }
 registerCommandHandler("planning convert", planningConvertCommand);
+function planningPromptCommand(request: ParsedCommand): CliResult {
+	const flag = (name: string): string | undefined | CliResult => {
+		const value = request.flags.get(name);
+		if (value === undefined) return undefined;
+		if (typeof value !== "string" || !value.trim()) return refusal("INVALID_FLAG", `${name} requires a non-empty value`, "Use omp-kit help planning.");
+		return value;
+	};
+	const plan = flag("--plan"), out = flag("--out");
+	for (const value of [plan, out]) if (typeof value === "object") return value;
+	const competingFlag = request.flags.get("--competing");
+	if (competingFlag !== undefined && (typeof competingFlag !== "string" || competingFlag.split("\n").some(file => !file.trim())))
+		return refusal("INVALID_FLAG", "--competing requires a non-empty file path", "Use --competing FILE once per competing plan.");
+	return runPlanningPrompt({ kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, ".."), name: request.argument ?? "",
+		...(typeof plan === "string" ? { plan } : {}), competing: typeof competingFlag === "string" ? competingFlag.split("\n") : [],
+		fleet: request.flags.has("--fleet"), ...(typeof out === "string" ? { out } : {}), cwd: process.cwd(), env: process.env });
+}
+registerCommandHandler("planning prompt", planningPromptCommand);
 function planningKickoffCommand(request: ParsedCommand): CliResult {
 	if (request.argument !== "check")
 		return refusal("INVALID_ARGUMENT", "Use `planning kickoff check --file PATH`", "Run `omp-kit help planning kickoff` for the exact grammar.");

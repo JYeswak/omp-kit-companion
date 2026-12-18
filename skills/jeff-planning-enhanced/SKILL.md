@@ -46,23 +46,21 @@ Before the review rounds, the plan gets a `## Verbs` table: every command an age
 Each missing row becomes a bead when you convert (step 4), parented with the feature it serves. One-off admin tasks ship with the code as commands, never as scratch scripts ([12-factor XII](https://12factor.net/admin-processes)). The runtime backstop is the toil miner (VERBMINE1, ompkit-za0xp): a scratch script run twice, or an ad-hoc pipeline repeated across seats, is a missing verb that planning failed to catch, so it gets a bead ([Google SRE, toil](https://sre.google/sre-book/eliminating-toil/)).
 
 ### 3. Review the plan: resolve material objections
-Each round, in a **fresh conversation**, a different model than the owner reviews the whole plan with this exact prompt:
+Each round, in a **fresh conversation**, a different model than the owner reviews the whole plan. Print the pinned review prompt with the plan embedded and paste it there:
 
-```
-Carefully review this entire plan for me and come up with your best revisions in terms of better architecture, new features, changed features, etc. to make it better, more robust/reliable, more performant, more compelling/useful, etc. For each proposed change, give me your detailed analysis and rationale/justification for why it would make the project better along with the git-diff style change versus the original plan shown below:
-
-<PASTE YOUR EXISTING COMPLETE PLAN HERE>
+```sh
+omp-kit planning prompt refine --plan PLAN_<MISSION>.md        # add --json for {prompt, sha256}; --out FILE writes it
 ```
 
-The owner integrates the revisions with this exact prompt:
+The prompt is Jeff's, byte for byte (the verb checks its recorded sha256 on every run and refuses a copy that drifted). The owner integrates the revisions with this prompt (Jeff's `planning-workflow` text, not on the pinned sheet):
 
 ```
 OK, now integrate these revisions to the markdown plan in-place; use ultrathink and be meticulous. At the end, you can tell me which changes you wholeheartedly agree with, which you somewhat agree with, and which you disagree with:
 ```
 
-Commit: `plan(<mission>): review round N`. For big plans, optionally get competing plans from other models and blend them with the "Multi-Model Blend" prompt in `planning-workflow/references/PROMPTS.md`.
+Commit: `plan(<mission>): review round N`. For big plans, optionally get competing plans from other models and give the plan's owner the pinned blend prompt: `omp-kit planning prompt blend --competing A.md --competing B.md`.
 
-**Stop** when the rounds reach minutiae or the plan reads like code: about 5 rounds for a simple plan, usually 8 to 10, after material objections are resolved and another pass costs more than its likely decision value. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or small diff never establishes readiness.
+**The round rule (one rule for every review and polish round).** Each round runs in a fresh conversation, and a later round does not read the conclusions of an earlier one: a reviewer that wrote none of the plan has nothing to defend. Stop when the changes devolve into minutiae or the plan starts to look like code, and no material objection is open. Counts are observations, not gates: a simple plan mostly converges in about five rounds, Jeff usually does eight to ten and his record is 26; the more complex the plan, the more rounds. The scorer's targets are diagnostic thresholds, not this rule. A fixed round count or a small diff never establishes readiness. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or a small diff never establishes readiness.
 
 ### 4. Convert or reconcile to beads once
 For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
@@ -87,17 +85,13 @@ ok now I want you to go back over the entire long markdown plan document and ver
 Commit: `beads(<mission>): coverage check N`.
 
 ### 6. Polish in place while it addresses a material gap
-Exact prompt (`beads-workflow`):
+Print the pinned polish prompt and give it to the owner:
 
-```
-Reread AGENTS dot md so it's still fresh in your mind. Check over each bead super carefully-- are you sure it makes sense? Is it optimal? Could we change anything to make the system work better for users? If so, revise the beads. It's a lot easier and faster to operate in "plan space" before we start implementing these things!
-
-DO NOT OVERSIMPLIFY THINGS! DO NOT LOSE ANY FEATURES OR FUNCTIONALITY!
-
-Also, make sure that as part of these beads, we include comprehensive unit tests and e2e test scripts with great, detailed logging so we can be sure that everything is working perfectly after implementation. Put each bead's tests and acceptance criteria in its acceptance field (`br create/update --acceptance-criteria`), not in the description; the description does not restate them. Remember to ONLY use the `br` tool to create and modify the beads and to add the dependencies to beads. Use ultrathink.
+```sh
+omp-kit planning prompt polish --fleet        # --fleet appends the fleet addendum (acceptance lives only in its field)
 ```
 
-Record material changes with `beads(<mission>): polish round N`; do not manufacture rounds. Keep acceptance only in `acceptance_criteria`, and apply the same objection and budget stop rule as plan review.
+The prompt is Jeff's, byte for byte; `--fleet` adds one **[fleet]** sentence after it, outside the pinned text. Record material changes with `beads(<mission>): polish round N`; do not manufacture rounds. Keep acceptance only in `acceptance_criteria`, and stop by the round rule in step 3.
 
 If unit and e2e coverage is unclear, run once: "Do we have full unit test coverage without using mocks/fake stuff? What about complete e2e integration test scripts with great, detailed logging? If not, then create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid with detailed comments."
 
@@ -121,7 +115,7 @@ Run on every `br` write, as reports, never as a review round: cycles and edge di
 | Don't | Instead |
 |---|---|
 | Review beads in lanes with a findings ledger and a coordinator applying fixes (three hand-offs per defect) | The owner polishes in place with the exact prompt |
-| Converge on "two clean rounds" over a DAG that changes with every fix | Stop when the last round's diff is marginal |
+| Converge on "two clean rounds" over a DAG that changes with every fix | Stop by the round rule in step 3 |
 | Freeze all building until planning converges | Build ready beads; fix the plan in place when code teaches you something |
 | Copy governance text (approval rules, landing rules) into every bead | Put it once in AGENTS.md and the mission file |
 | Spawn reviewer subagents on an unapproved model | Workers are luna or muse; Opus orchestrates only |
@@ -133,7 +127,7 @@ Run on every `br` write, as reports, never as a review round: cycles and edge di
 ## Scoring: `omp-kit planning score`
 Reads the repo's git history, plan file and tracker; prints one JSON line per mission and an overall score. Thresholds and weights live in one file, so tuning means editing one number: kit defaults in `omp-kit/config/planning-score.toml`, with an optional repo override in `.omp/planning-score.toml`.
 
-**The comprehensive plan.** A repo whose plan of record is one comprehensive plan names it in `.omp/plan.toml` `[plan]` (`name`, `path`, `reviews`; the same file the omp-kit plan tooling `plan_check.py`/`plan_gen.py` reads). The scorer selects only that mission `<name>` (default `plan`) and counts its review rounds from the review files: distinct `round_<label>_*.md`, `round<label>-*.md` or `round-<label>.md` file names plus `round` fields in `findings.jsonl` (`plan_last_diff` is the plan's change in the commit that recorded the latest round). Without review files it falls back to `plan(<name>): review round N` commits. `OMP_KIT_PLAN_CONFIG=PATH` scores a repo against a plan config kept outside it.
+**The comprehensive plan.** A repo whose plan of record is one comprehensive plan names it in `.omp/plan.toml` `[plan]` (`name`, `path`, `reviews`). The scorer selects only that mission `<name>` (default `plan`) and counts its review rounds from the review files: distinct `round_<label>_*.md`, `round<label>-*.md` or `round-<label>.md` file names plus `round` fields in `findings.jsonl` (`plan_last_diff` is the plan's change in the commit that recorded the latest round). Without review files it falls back to `plan(<name>): review round N` commits. `OMP_KIT_PLAN_CONFIG=PATH` scores a repo against a plan config kept outside it.
 
 **Plan-to-code provenance.** An existing `[plan] first_commit` is the plan's declared
 baseline, not a reason to create a new draft marker. The scorer resolves its full or
