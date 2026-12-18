@@ -15,6 +15,26 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync, type RunResult } from "./kitlib/run.ts";
 
+/** The `release_probes` value one published land carries: status, evidence and the stored-row ref. */
+export interface LandReleaseProbeField {
+	status: string;
+	sha: string;
+	land_at: string;
+	overall: string;
+	probes: LandReleaseProbeResult[];
+	ref: string | null;
+	line: string;
+}
+
+/** One land-result fragment: `{ release_probes }` on success, `null` when the row could not be stored. Spreading `null` is a no-op, so callers stay branch-free. */
+export function probeReleaseOrNull(repo: string, sha: string, kitRoot: string): { release_probes: LandReleaseProbeField } | null {
+	try {
+		return attachLandReleaseProbes(repo, sha, kitRoot);
+	} catch {
+		return null;
+	}
+}
+
 /** The shared preflight probes cheap enough to run at land time (local git reads only). */
 export const LAND_RELEASE_PROBE_NAMES = ["version", "signing", "attestation"] as const;
 export type LandReleaseProbeName = (typeof LAND_RELEASE_PROBE_NAMES)[number];
@@ -120,9 +140,7 @@ export function readLandReleaseProbes(repo: string, sha: string): LandReleasePro
  * Run the land-time probes for one published SHA and store the row. Fail-open:
  * always returns a fragment for the land result, never throws, never refuses.
  */
-export function attachLandReleaseProbes(repo: string, sha: string, kitRoot: string): {
-	release_probes: { status: string; sha: string; land_at: string; overall: string; probes: LandReleaseProbeResult[]; ref: string | null; line: string };
-} {
+export function attachLandReleaseProbes(repo: string, sha: string, kitRoot: string): { release_probes: LandReleaseProbeField } {
 	try {
 		const row = runLandReleaseProbes(repo, sha, kitRoot);
 		const stored = recordLandReleaseProbes(repo, row);

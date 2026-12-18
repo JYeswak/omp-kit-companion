@@ -31,7 +31,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
-import { attachLandReleaseProbes } from "./land-probes.ts";
+import { probeReleaseOrNull } from "./land-probes.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
@@ -2210,19 +2210,10 @@ async function publishQualifiedCandidate(
 		if (published && pushedSha !== null) {
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
-				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed." };
+				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed.", ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}
-		}
-		// LANDPROBE1 (ompkit-byni7): every published land runs the cheap read-only release
-		// probes against the landed SHA beside the suite and stores the row before the cut.
-		// Fail-open evidence: a probe failure is reported to the landing author, never a refusal.
-		let releaseProbes: Record<string, unknown> | null = null;
-		if (published && pushedSha !== null) {
-			try {
-				releaseProbes = attachLandReleaseProbes(repo, pushedSha, repo).release_probes as unknown as Record<string, unknown>;
-			} catch { releaseProbes = null; }
 		}
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.
 		let releaseQualification: ReleaseQualificationStart | "DEFERRED_TO_RELEASE" | null = null;
@@ -2233,14 +2224,13 @@ async function publishQualifiedCandidate(
 				releaseQualification = "DEFERRED_TO_RELEASE";
 			} else {
 				try {
-					releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath,
-						{ base: convergence.up ?? base, owner });
+					releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath, { base: convergence.up ?? base, owner });
 				} catch { releaseQualification = "UNAVAILABLE"; }
 			}
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(releaseProbes !== null ? { release_probes: releaseProbes } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
