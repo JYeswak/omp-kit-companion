@@ -146,6 +146,8 @@ Commit: `plan(<mission>): review round N`. For big plans, optionally get competi
 
 **A plan ends in a self-running loop (Joshua, 2026-12-18, J-2026-12-18-13).** "ideas go into the agent ecosystem; demoable MVPs come out; then, if demand or budget decides, good custom software, quickly, with wow factor, safe and secure. The substrate, not a watcher, drives every project: plan, clear the plan, convert to beads, grade beads, build; when beads run out, find a new plan. An idle seat gets its next step from the kit, never stale text. No seat asks Joshua which bead to start." Every plan therefore names its successor loop: what the substrate does when its beads run out and the per-stage next action an idle seat is sent. A plan whose owner action is "post a task to a busy seat" has no delivery mechanism and is not complete.
 
+**The bar is versioned (Joshua, 2026-12-18, J-2026-12-18-53).** A change to the planning bar or planning process ships only as a candidate version under PLANVERSION1 (`ompkit-20flav`): it must beat the current version on the fixed battery, and needs Joshua again only if it removes one of his rows; research and frontier lab practice can evolve it, because v1 is not a freeze.
+
 ### 4. Convert or reconcile to beads once
 For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
 
