@@ -300,6 +300,35 @@ function compareVersions(left: string, right: string): number {
 	return 0;
 }
 
+/**
+ * A GitHub token for the hosted PR lookup: GH_TOKEN/GITHUB_TOKEN, else the gh CLI's
+ * hosts.yml `github.com` oauth_token (the same file src/gh-doctor.ts reads; no extra
+ * process). Anonymous requests are limited to 60/hour per address, so a shared host
+ * exhausts them and a non-OK lookup must not read as a missing fragment.
+ */
+function githubToken(): string | undefined {
+	for (const name of ["GITHUB_TOKEN", "GH_TOKEN"]) {
+		const value = process.env[name]?.trim();
+		if (value) return value;
+	}
+	const home = process.env.HOME;
+	if (!home) return undefined;
+	try {
+		const text = readFileSync(join(home, ".config", "gh", "hosts.yml"), "utf8");
+		let inGithub = false;
+		for (const line of text.split("\n")) {
+			if (/^\s*github\.com\s*:\s*$/.test(line)) {
+				inGithub = true;
+				continue;
+			}
+			if (/^\S/.test(line)) inGithub = false;
+			const match = inGithub ? /^\s*oauth_token\s*:\s*(\S+)\s*$/.exec(line) : null;
+			if (match) return match[1]!;
+		}
+	} catch { /* no gh config: the anonymous lookup still works, at 60 requests an hour. */ }
+	return undefined;
+}
+
 function githubMergedPulls(git: Git, gitOk: (args: string[]) => boolean): MergedPull | undefined {
 	if (!gitOk(["config", "--get", "remote.origin.url"])) return undefined;
 	const remote = git(["config", "--get", "remote.origin.url"]);
@@ -307,15 +336,22 @@ function githubMergedPulls(git: Git, gitOk: (args: string[]) => boolean): Merged
 	const path = prefix && remote.slice(prefix.length);
 	const repo = path?.endsWith(".git") ? path.slice(0, -4) : path;
 	if (!repo || !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return undefined;
+	const token = githubToken();
 	return async (number, merge) => {
 		const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${number}`, {
-			headers: { Accept: "application/vnd.github+json" },
+			headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
 			redirect: "error", signal: AbortSignal.timeout(5000),
 		});
-		if (!response.ok || !response.body) {
+		if (!response.ok) {
 			await response.body?.cancel();
-			return null;
+			// A rate limit or outage is not the same fact as "no fragment names this PR": throw so
+			// the caller refuses RELEASE_NOTES_PR_UNAVAILABLE instead of blaming a missing fragment
+			// (measured 2026-12-18 08:18Z: an anonymous non-OK lookup made the notes stage refuse
+			// merged PR #1003 as if it had no fragment; it had one, and passed again once the API
+			// answered).
+			throw new Error(`GitHub API returned ${response.status} for PR #${number}`);
 		}
+		if (!response.body) return null;
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let body = "", bytes = 0;
@@ -429,9 +465,13 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 				const bead = close > 8 && typeof title === "string" && (close === title.length - 1 || title[close + 1] === " ")
 					? title.slice(8, close) : "";
 				if (BEAD_SLUG.test(bead)) {
-					const stem = `changelog.d/${bead}`;
-					const matches = eligible.filter(candidate => candidate.path === `${stem}.md` || candidate.path.startsWith(`${stem}-`));
-					if (matches.length === 1) {
+					// One PR may ship several bead-named fragments (e.g. #1003 touched
+					// changelog.d/i7my4-notes.md and changelog.d/i7my4-pr1001.md). Every match is
+					// named for this bead and touched by this merge, so the set is unambiguous; a
+					// strict single match turned a covered PR into a release-time refusal.
+					const stems = [`changelog.d/${bead}`, `changelog.d/ompkit-${bead}`];
+					const matches = eligible.filter(candidate => stems.some(stem => candidate.path === `${stem}.md` || candidate.path.startsWith(`${stem}-`)));
+					if (matches.length >= 1) {
 						byPr.set(pr, matches[0]!);
 						continue;
 					}
@@ -656,8 +696,12 @@ function judgeDirectCommit(label: string, shortHash: string | undefined, body: s
 		const close = subject.indexOf("]");
 		const slug = close > 8 ? subject.slice(8, close) : "";
 		if (BEAD_SLUG.test(slug)) {
-			const expected = [`changelog.d/${slug}.md`, `changelog.d/ompkit-${slug}.md`];
-			const match = fragments.find(candidate => !candidate.pr && expected.includes(candidate.path));
+			// Any bead-named fragment for this slug that this squash commit itself touched
+			// (changelog.d/<slug>.md, changelog.d/ompkit-<slug>.md, or <slug>-*.md); a fragment
+			// present in the range but added by another commit does not vouch for this merge.
+			const stems = [`changelog.d/${slug}`, `changelog.d/ompkit-${slug}`];
+			const match = fragments.find(candidate => !candidate.pr && changedPaths.includes(candidate.path) &&
+				stems.some(stem => candidate.path === `${stem}.md` || candidate.path.startsWith(`${stem}-`)));
 			if (match) return { verdict: "covered", bead: `ompkit-${slug}`, fragment: match };
 		}
 	}
