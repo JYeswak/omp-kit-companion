@@ -187,12 +187,12 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// bootstraps or enables; enable stays a separate operator act.
 	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		commandConfigKey: "pipelineServe", lockedRun: true, installDisabled: true },
-	// WATCHCAP1: the bounded write observer. Its command is operator data (fleet-watch.json `writewatch`:
-	// python3 <path>/scripts/writewatch.py run), never a constant path in the kit. `run` collects ONE bounded
-	// fswatch session (its own --budget, 300 s by default) into the managed journal under
-	// ~/.local/state/writewatch and exits, so the job is a daemon with restart "always": launchd relaunches
-	// it and coverage is continuous while the state stays inside its declared 512 MB (class writewatch-self in
-	// scripts/writewatch-producers.json).
+	// OVNFSREAPSVC1 (ompkit-km3iv6): hourly, the ovnfs checkout reaper from operator data (fleet-watch.json
+	// `ovnfsReaper`: python3 <skills>/ovnfs_reap.py --apply --ovnfs <bin>) under the stable Developer-ID launcher,
+	// so launchd's removable-volume grant applies; lockedRun holds the job lock and caps a pass at 4/5 of the hour.
+	"ovnfs-reaper": { name: "ovnfs-reaper", label: "com.omp-kit.ovnfs-reaper", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "ovnfsReaper", lockedRun: true },
+	// WATCHCAP1: the bounded write observer (fleet-watch.json `writewatch`); a restart-"always" daemon so launchd
+	// relaunches it and coverage stays continuous inside its declared 512 MB (scripts/writewatch-producers.json).
 	"writewatch": { name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", intervalSeconds: 0, runAtLoad: true,
 		restart: "always", commandConfigKey: "writewatch", qos: "background",
 		ownedState: home => [{ path: writewatchStateDir(home) }] },

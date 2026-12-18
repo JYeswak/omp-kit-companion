@@ -206,6 +206,50 @@ test("close-pass is a 300 s interval job whose argv and cwd come from fleet-watc
 	}
 });
 
+// OVNFSREAPSVC1 (ompkit-km3iv6): the hourly ovnfs reaper runs as a lockedRun service job from fleet-watch.json ovnfsReaper under the stable launcher.
+test("ovnfs-reaper is a 3600 s lockedRun job whose argv and cwd come from fleet-watch.json ovnfsReaper; planted: keyless install refuses OVNFS_REAPER_UNCONFIGURED", () => {
+	const job = KNOWN_JOBS["ovnfs-reaper"]!;
+	expect(job).toMatchObject({ label: "com.omp-kit.ovnfs-reaper", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "ovnfsReaper", lockedRun: true });
+	expect(job.program).toBeUndefined();
+	expect(() => renderLaunchdPlist(HOME, { ...job }, LAUNCHER, null)).toThrow("OVNFS_REAPER_UNCONFIGURED");
+	if (process.platform !== "darwin") return;
+	const home = ownedTmp("service-contract-ovnfsreaper", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	try {
+		mkdirSync(join(home, ".local", "bin"), { recursive: true });
+		writeFileSync(join(home, ".local", "bin", "omp-kit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		const configPath = join(home, ".config", "omp-kit", "fleet-watch.json");
+		mkdirSync(dirname(configPath), { recursive: true });
+		const plan = (config: unknown) => {
+			writeFileSync(configPath, JSON.stringify(config));
+			const env: Record<string, string> = {};
+			for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
+			Object.assign(env, { HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), OMP_KIT_FLEET_WATCH_CONFIG: configPath,
+				OMP_KIT_TEST_LABEL_NAMESPACE: `com.omp-kit.test.ovnfsreaper${Math.random().toString(36).slice(2, 10)}` });
+			const child = runSync([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "install", "ovnfs-reaper", "--plan", "--json"],
+				{ deadline_s: fixtureDeadlineS(20), cwd: home, env });
+			return { code: child.rc, envelope: JSON.parse(new TextDecoder().decode(child.stdout)) };
+		};
+		const argv = ["/usr/bin/python3", "/fixture/skills/ovnfs_reap.py", "--apply", "--ovnfs", "/fixture/bin/ovnfs"];
+		const configured = plan({ sessions: [], ovnfsReaper: { argv, cwd: "/fixture/skills" } });
+		expect(configured.envelope.errors ?? []).toEqual([]);
+		expect(configured.code).toBe(0);
+		expect(configured.envelope.data.program).toEqual({ argv, cwd: "/fixture/skills" });
+		expect(configured.envelope.data.plist).toContain("<key>StartInterval</key>\n\t<integer>3600</integer>");
+		expect(configured.envelope.data.plist).toContain("<key>WorkingDirectory</key>\n\t<string>/fixture/skills</string>");
+		expect(configured.envelope.data.plist).toContain("<string>service</string>\n\t\t<string>run</string>\n\t\t<string>ovnfs-reaper</string>");
+		// The configured argv carries no kit path; the supervisor only invokes the kit's run lock around it.
+		expect(argv.some(arg => arg.includes("omp-kit"))).toBe(false);
+		const keyless = plan({ sessions: [] });
+		expect(keyless.code).toBe(2);
+		expect(keyless.envelope.errors[0].code).toBe("OVNFS_REAPER_UNCONFIGURED");
+		expect(keyless.envelope.errors[0].message).toContain("no ovnfsReaper key");
+		expect(keyless.envelope.errors[0].message).toContain(configPath);
+		expect(keyless.envelope.errors[0].remediation).toContain(`"ovnfsReaper"`);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
 test("WATCHCAP1: writewatch is a registered native always-restart daemon with its declared state", () => {
 	const job = KNOWN_JOBS["writewatch"]!;
 	expect(job).toMatchObject({ name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", runAtLoad: true,
