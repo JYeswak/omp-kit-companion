@@ -17,11 +17,18 @@
  * regexploit gate has nothing to judge.
  */
 import { openSync, closeSync, readSync, fstatSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { dirname, relative, resolve } from "node:path";
 import { run } from "./kitlib/run.ts";
 
-/** Byte cap for one backlog read; mirrors rule_coverage's 8 MiB bound. */
-export const COVERAGE_BACKLOG_BYTES_CAP = 8 << 20;
+/** Byte cap for one backlog record. The backlog is an append-only rule log,
+ * so the bound belongs on the record, not on the file: the chief's backlog
+ * passed the old 8 MiB whole-file bound (8,390,134 bytes, 7,824 rows, on
+ * 2026-12-17) and the check then refused every backlog as invalid input. */
+export const COVERAGE_BACKLOG_LINE_BYTES_CAP = 1 << 20;
+/** Total read guard for one backlog file: a sanity ceiling well above any
+ * real backlog, not the bound that decides whether a backlog is readable. */
+export const COVERAGE_BACKLOG_BYTES_CAP = 1 << 30;
 /** Byte cap for one skill file read; mirrors rule_coverage.MAX_SKILL_BYTES. */
 export const COVERAGE_SKILL_BYTES_CAP = 1 << 20;
 /** Byte cap for one `git show` output; skill files stay far under it. */
@@ -100,8 +107,9 @@ export interface CoverageReport {
 
 export class CoverageInputError extends Error {}
 
-/** Bounded backlog read: at most the cap plus one byte, so an oversized
- * backlog is refused instead of truncated into a JSON error. */
+/** Streaming backlog read: the log is append-only, so the bound is on one
+ * record (COVERAGE_BACKLOG_LINE_BYTES_CAP) plus a total sanity ceiling. A
+ * backlog larger than the old whole-file cap is checked, not refused. */
 export function loadCoverageBacklog(path: string): CoverageBacklogRule[] {
 	let size = -1;
 	try {
@@ -112,20 +120,42 @@ export function loadCoverageBacklog(path: string): CoverageBacklogRule[] {
 	if (size > COVERAGE_BACKLOG_BYTES_CAP) {
 		throw new CoverageInputError(`backlog exceeds ${COVERAGE_BACKLOG_BYTES_CAP} bytes: ${path}`);
 	}
+	const rules: CoverageBacklogRule[] = [];
 	let fd = -1;
-	let raw: Buffer;
 	try {
 		fd = openSync(path, "r");
-		const stat = fstatSync(fd);
-		const take = Math.min(stat.size, COVERAGE_BACKLOG_BYTES_CAP + 1);
-		raw = Buffer.alloc(take);
-		let at = 0;
-		while (at < take) {
-			const n = readSync(fd, raw, at, take - at, at);
+		const chunk = Buffer.alloc(1 << 20);
+		const decoder = new StringDecoder("utf8");
+		let pending = "";
+		let lineno = 0;
+		let consumed = 0;
+		for (;;) {
+			const n = readSync(fd, chunk, 0, chunk.length, null);
 			if (n <= 0) break;
-			at += n;
+			consumed += n;
+			if (consumed > COVERAGE_BACKLOG_BYTES_CAP) {
+				throw new CoverageInputError(`backlog exceeds ${COVERAGE_BACKLOG_BYTES_CAP} bytes: ${path}`);
+			}
+			pending += decoder.write(chunk.subarray(0, n));
+			for (;;) {
+				const at = pending.indexOf("\n");
+				if (at < 0) break;
+				const line = pending.slice(0, at);
+				lineno++;
+				assertBacklogLineWithinCap(line, lineno, path);
+				pushCoverageBacklogLine(rules, line, lineno);
+				pending = pending.slice(at + 1);
+			}
+			if (Buffer.byteLength(pending, "utf8") > COVERAGE_BACKLOG_LINE_BYTES_CAP) {
+				throw new CoverageInputError(`backlog line ${lineno + 1} exceeds ${COVERAGE_BACKLOG_LINE_BYTES_CAP} bytes: ${path}`);
+			}
 		}
-		raw = raw.subarray(0, at);
+		pending += decoder.end();
+		if (pending.trim().length > 0) {
+			lineno++;
+			assertBacklogLineWithinCap(pending, lineno, path);
+			pushCoverageBacklogLine(rules, pending, lineno);
+		}
 	} catch (error) {
 		if (error instanceof CoverageInputError) throw error;
 		throw new CoverageInputError(`backlog unreadable: ${path}`);
@@ -138,37 +168,37 @@ export function loadCoverageBacklog(path: string): CoverageBacklogRule[] {
 			}
 		}
 	}
-	if (raw.length > COVERAGE_BACKLOG_BYTES_CAP) {
-		throw new CoverageInputError(`backlog exceeds ${COVERAGE_BACKLOG_BYTES_CAP} bytes: ${path}`);
-	}
-	const rules: CoverageBacklogRule[] = [];
-	const text = raw.toString("utf8");
-	let lineno = 0;
-	for (const line of text.split("\n")) {
-		lineno++;
-		if (line.trim().length === 0) continue;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line) as unknown;
-		} catch (error) {
-			throw new CoverageInputError(`backlog line ${lineno}: invalid JSON`);
-		}
-		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-			throw new CoverageInputError(`backlog line ${lineno}: not an object`);
-		}
-		const row = parsed as Record<string, unknown>;
-		rules.push({
-			rule_id: typeof row["rule_id"] === "string" ? row["rule_id"] : "?",
-			stated_at: typeof row["stated_at"] === "string" || typeof row["stated_at"] === "number" ? row["stated_at"] : null,
-			durable: row["durable"] === true,
-			owning_skill: typeof row["owning_skill"] === "string" ? row["owning_skill"] : "",
-			skill_path: typeof row["skill_path"] === "string" ? row["skill_path"] : "",
-			anchor: typeof row["anchor"] === "string" ? row["anchor"] : "",
-			...(typeof row["status"] === "string" ? { status: row["status"] } : {}),
-			...(typeof row["superseded_by"] === "string" ? { superseded_by: row["superseded_by"] } : {}),
-		});
-	}
 	return rules;
+}
+
+function assertBacklogLineWithinCap(line: string, lineno: number, path: string): void {
+	if (Buffer.byteLength(line, "utf8") > COVERAGE_BACKLOG_LINE_BYTES_CAP) {
+		throw new CoverageInputError(`backlog line ${lineno} exceeds ${COVERAGE_BACKLOG_LINE_BYTES_CAP} bytes: ${path}`);
+	}
+}
+
+function pushCoverageBacklogLine(rules: CoverageBacklogRule[], line: string, lineno: number): void {
+	if (line.trim().length === 0) return;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line) as unknown;
+	} catch (error) {
+		throw new CoverageInputError(`backlog line ${lineno}: invalid JSON`);
+	}
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new CoverageInputError(`backlog line ${lineno}: not an object`);
+	}
+	const row = parsed as Record<string, unknown>;
+	rules.push({
+		rule_id: typeof row["rule_id"] === "string" ? row["rule_id"] : "?",
+		stated_at: typeof row["stated_at"] === "string" || typeof row["stated_at"] === "number" ? row["stated_at"] : null,
+		durable: row["durable"] === true,
+		owning_skill: typeof row["owning_skill"] === "string" ? row["owning_skill"] : "",
+		skill_path: typeof row["skill_path"] === "string" ? row["skill_path"] : "",
+		anchor: typeof row["anchor"] === "string" ? row["anchor"] : "",
+		...(typeof row["status"] === "string" ? { status: row["status"] } : {}),
+		...(typeof row["superseded_by"] === "string" ? { superseded_by: row["superseded_by"] } : {}),
+	});
 }
 
 /** Bounded skill read: files over the cap read as absent (skill_missing),
