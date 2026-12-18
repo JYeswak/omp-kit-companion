@@ -7,6 +7,7 @@ import { run } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
+import { releaseAcceptsTestVerdict } from "./test-verdict.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -399,7 +400,12 @@ export async function runKitPostcheck(input: { executablePath: string; home: str
  if (result.timed_out) throw new Error("KIT_POSTCHECK_TIMEOUT");
  if (result.killed || result.truncated) throw new Error("KIT_POSTCHECK_REPORT_INVALID");
  try {
-  const report = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout)).data?.test;
+  const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout));
+  const data = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+   && "data" in parsed && parsed.data !== null && typeof parsed.data === "object" && !Array.isArray(parsed.data)
+   ? parsed.data as Record<string, unknown> : undefined;
+  const report = data?.test as FullTestReport | undefined;
+  if (data?.overall === "PASS" && !releaseAcceptsTestVerdict(data).ok) throw new Error("KIT_POSTCHECK_REPORT_INVALID");
   if (!report || !["PASS", "FAIL", "BLOCKED", "DEFERRED"].includes(report.status) ||
    ![0, 1, 3].includes(report.exitCode) || report.exitCode !== result.rc ||
    (report.status === "PASS") !== (result.rc === 0) ||

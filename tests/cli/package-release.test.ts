@@ -9,6 +9,7 @@ import { resolveOmpIdentity } from "../../src/paths.ts";
 import { previewKitRelease, stageKitRelease, validateReleaseManifest } from "../../src/kit-release.ts";
 import type { KitReleasePreview, ReleaseAsset, StagedKitRelease } from "../../src/kit-release.ts";
 import { judgeKitPostcheck } from "../../src/kit-update.ts";
+import { releaseAcceptsTestVerdict } from "../../src/test-verdict.ts";
 import { classifyLadder, fullTestVerdict } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES } from "../../scripts/package-release.ts";
@@ -35,6 +36,15 @@ test("native release refuses a drifted or duplicate policy import before staging
 		expect(() => packageSecretOutputGuard(Buffer.from(planted)))
 			.toThrow(`PACKAGE_IMPORT_MISMATCH: extensions/secret-output-guard.ts: expected exactly one ${original}`);
 	}
+});
+
+test("VERDICTOVERALL1: release reader accepts PASS with a known unprovable set and refuses PASS with an unknown one", () => {
+	const known = { component: "effective_profile", status: "UNVERIFIED", reason: "On-disk settings cannot prove OMP effective values, runtime overlays or activation" };
+	expect(releaseAcceptsTestVerdict({ overall: "PASS", unprovable: [known] })).toEqual({ ok: true });
+	expect(releaseAcceptsTestVerdict({ overall: "PASS", unprovable: [{ ...known, component: "project_rules", reason: "No project was selected" }] }))
+		.toMatchObject({ ok: false, reason: expect.stringContaining("unknown unprovable") });
+	expect(releaseAcceptsTestVerdict({ overall: "PASS" })).toMatchObject({ ok: false, reason: expect.stringContaining("no unprovable set") });
+	expect(releaseAcceptsTestVerdict({ overall: "FAIL", unprovable: [known] }).ok).toBe(false);
 });
 
 type PackageArchiveStage = { plan: KitReleasePreview; staged: StagedKitRelease };
