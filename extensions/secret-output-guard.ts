@@ -3,10 +3,12 @@
  * tool-output protection.
  *
  * Covers, with synthetic sentinels only (never real credentials):
- *   (a) gh auth metadata / token-shaped output (ghp_/gho_/github_pat_/hosts.yml
- *       oauth_token) -> SHA-256 fingerprint prefix (first 16 hex), the same
- *       semantics as src/gh-doctor.ts `fingerprint_prefix`. Safe metadata
- *       (usernames, scopes, status, remedy) passes through byte-identical.
+ *   (a) provider token-shaped output (ghp_/gho_/github_pat_/hosts.yml
+ *       oauth_token, Anthropic sk-ant-api/oat, OpenAI sk-proj, AWS AKIA/ASIA,
+ *       Slack xoxb etc., ci_live) -> SHA-256 fingerprint prefix (first 16
+ *       hex), the same semantics as src/gh-doctor.ts `fingerprint_prefix`.
+ *       Safe metadata (usernames, scopes, status, remedy) passes through
+ *       byte-identical.
  *   (a) `security find-generic-password` output through truncating/prefix
  *       consumers: the `password: "..."` value is redacted BEFORE any
  *       truncation, so first-byte prefixes cannot leak.

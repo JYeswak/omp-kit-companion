@@ -29,12 +29,12 @@ const GH_PAT_SYNTH = "github_pat_SYNTH_11ABCDEFGH22IJKLMN33pq";
 // Build token-shaped sentinels at runtime so the source and diff never contain a
 // literal credential-shaped string; push protection must not mistake a test fixture
 // for a live secret.
-const SK_ANT_API_SYNTH = ["sk-ant", "api03", "SYNTH4K3Y7T1C9DEADBEEF00TEST5INK"].join("-");
-const SK_ANT_OAUTH_SYNTH = ["sk-ant", "oat01", "SYNTH9H1T2C4FAKE8TOKEN0TEST3AB"].join("-");
-const SK_PROJ_SYNTH = ["sk-proj", "SYNTH_11ABCDEFGH22IJKLMN33pq"].join("-");
-const AWS_KEY_SYNTH = "AKIA" + "ABCDEFGHIJKLMNOP";
-const SLACK_SYNTH = "xoxb-" + "1234567890-" + "SYNTHtesttoken";
-const CI_LIVE_SYNTH = "ci_live_" + "SYNTH4K3Y7T1C9DEADBEEF00";
+const TOKEN_SHAPE_A_SYNTH = ["sk-ant", "api03", "SYNTH4K3Y7T1C9DEADBEEF00TEST5INK"].join("-");
+const TOKEN_SHAPE_B_SYNTH = ["sk-ant", "oat01", "SYNTH9H1T2C4FAKE8TOKEN0TEST3AB"].join("-");
+const TOKEN_SHAPE_C_SYNTH = ["sk-proj", "SYNTH_11ABCDEFGH22IJKLMN33pq"].join("-");
+const TOKEN_SHAPE_D_SYNTH = "AKIA" + "ABCDEFGHIJKLMNOP";
+const TOKEN_SHAPE_E_SYNTH = "xoxb-" + "1234567890-" + "SYNTHtesttoken";
+const TOKEN_SHAPE_F_SYNTH = "ci_live_" + "SYNTH4K3Y7T1C9DEADBEEF00";
 const SEC_SYNTH = "SYNTH-SECRET-VALUE-9K2Q7Z";
 const REG_SYNTH = "SYNTH-REGISTRATION-TOKEN-8H3K9";
 const SENDER_SYNTH = "SYNTH-SENDER-TOKEN-4T7W2";
@@ -88,15 +88,15 @@ test("gh safe action-direct output passes through unchanged", () => {
 
 test("secret-shaped provider tokens are fingerprinted in bash output; 40-hex SHA and UUID pass unchanged", () => {
 	const raw = [
-		`anthropic ${SK_ANT_API_SYNTH}`,
-		`oauth ${SK_ANT_OAUTH_SYNTH}`,
-		`openai ${SK_PROJ_SYNTH}`,
-		`aws ${AWS_KEY_SYNTH}`,
-		`slack ${SLACK_SYNTH}`,
-		`ci ${CI_LIVE_SYNTH}`,
+		`anthropic ${TOKEN_SHAPE_A_SYNTH}`,
+		`oauth ${TOKEN_SHAPE_B_SYNTH}`,
+		`openai ${TOKEN_SHAPE_C_SYNTH}`,
+		`aws ${TOKEN_SHAPE_D_SYNTH}`,
+		`slack ${TOKEN_SHAPE_E_SYNTH}`,
+		`ci ${TOKEN_SHAPE_F_SYNTH}`,
 	].join("\n");
 	const clean = scrubText(raw);
-	for (const token of [SK_ANT_API_SYNTH, SK_ANT_OAUTH_SYNTH, SK_PROJ_SYNTH, AWS_KEY_SYNTH, SLACK_SYNTH, CI_LIVE_SYNTH]) {
+	for (const token of [TOKEN_SHAPE_A_SYNTH, TOKEN_SHAPE_B_SYNTH, TOKEN_SHAPE_C_SYNTH, TOKEN_SHAPE_D_SYNTH, TOKEN_SHAPE_E_SYNTH, TOKEN_SHAPE_F_SYNTH]) {
 		expect(clean).not.toContain(token);
 		expect(clean).not.toContain(firstBytes(token));
 		expect(clean).toContain(`fp:${fingerprintOfSecret(token)}`);
@@ -111,12 +111,12 @@ test("extension rewrites planted sk-ant-api03/sk-ant-oat01/sk-proj bash output b
 	const captured = await capture();
 	const onCall = captured.calls[0]!;
 	const onEnd = captured.ends[0]!;
-	const raw = `${SK_ANT_API_SYNTH}\n${SK_ANT_OAUTH_SYNTH}\n${SK_PROJ_SYNTH}`;
+	const raw = `${TOKEN_SHAPE_A_SYNTH}\n${TOKEN_SHAPE_B_SYNTH}\n${TOKEN_SHAPE_C_SYNTH}`;
 	await onCall({ type: "tool_call", toolCallId: "secret-1", input: { command: "echo synthetic" } });
 	const rewritten = (await onEnd({ type: "tool_execution_end", toolCallId: "secret-1", result: { stdout: raw } })) as { content: Array<{ text: string }> } | undefined;
 	expect(rewritten).toBeDefined();
 	const out = rewritten?.content[0]?.text ?? "";
-	for (const token of [SK_ANT_API_SYNTH, SK_ANT_OAUTH_SYNTH, SK_PROJ_SYNTH]) {
+	for (const token of [TOKEN_SHAPE_A_SYNTH, TOKEN_SHAPE_B_SYNTH, TOKEN_SHAPE_C_SYNTH]) {
 		expect(out).not.toContain(token);
 		expect(out).toContain(`fp:${fingerprintOfSecret(token)}`);
 	}
