@@ -132,6 +132,7 @@ import { acquireDaemonLock, acquireRunLock, claimIncarnation, DAEMON_HELD_EXIT, 
 import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, serviceLauncherPath } from "./service-launcher.ts";
 import { type RunLock } from "./service-run.ts";
 import { appendLesson, appendLessonAndCommit, collectCheckinActivity, inspectLessons, isLessonClass, latestCheckinAt, lessonIdentity, lessonRecordId, readLessonsLog, writeCheckin, writeCheckinAndCommit, type AddLessonInput, type CheckinInput } from "./lessons.ts";
+import { lessonsDoctorCommand } from "./lessons-doctor-cli.ts";
 import { buildFleetLessonsReport, FleetRepoSnapshot, readFleetRepoSnapshot, runFleetLessonsOnce } from "./fleet-lessons.ts";
 import { renderMine, runMine } from "./mine.ts";
 import { readSkillMineStatus, renderSkillMineText, runSkillMine } from "./skill-mine.ts";
@@ -6509,6 +6510,7 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	}
 	if (path === "lessons") return { code: 0, data: { text: help(command) }, verification: "PERFORMED" };
 	if (path === "lessons add" || path === "checkin") return lessonRecordCommand(request);
+	if (path === "lessons doctor") return lessonsDoctorCommand(request);
 	const handler = handlers.get(path);
 	// Pending acknowledgement only edits the send ledger; it neither observes nor actuates a terminal.
 	const missingTool = (path === "send" && flags.has("--ack-pending"))
