@@ -1455,12 +1455,83 @@ class LandHoldScope {
 	}
 }
 
+/**
+ * RESERVELEAK1: a successful land releases the caller's pre-existing Board holds for the
+ * exact paths it published, names any unrelated holds it still carries, and reports the
+ * release line. A refusal or UNRUN releases nothing; auto-acquired land holds already
+ * settled in LandHoldScope.release() and never reach this path.
+ */
+async function releasePublishedHolds(repo: string, result: CliResult): Promise<{ result: CliResult; warnings: string[] }> {
+	const data = result.data as Record<string, unknown> | null;
+	if (result.errors?.[0]?.code === "BOARD_UNREACHABLE" || result.errors?.[0]?.code === "RESERVATION_TIMEOUT") return { result, warnings: [] };
+	const published = result.code === 0 && data !== null && typeof data === "object" && data["overall"] === "PUSHED";
+	const owner = typeof data?.["owner"] === "string" && data["owner"] !== "" ? data["owner"] : process.env.AGENT_NAME ?? "";
+	if (owner === "") return { result, warnings: [] };
+	const pushedSha = typeof data?.["pushed_sha"] === "string" ? data["pushed_sha"] : "";
+	const rawPaths = data?.["paths"];
+	const publishedPaths = Array.isArray(rawPaths)
+		? rawPaths.filter((path): path is string => typeof path === "string" && path !== "")
+		: [];
+	const warnings: string[] = [];
+	let released = 0;
+	if (published && pushedSha !== "" && publishedPaths.length > 0) {
+		const before = readActiveReservations(repo, owner);
+		if ("error" in before) {
+			warnings.push(`LAND_RESERVATION_RELEASE_UNVERIFIED: ${before.error.errors?.[0]?.message ?? "the Board reservation read failed"}`);
+		} else {
+			const mine = before.rows.filter((row) => row.agent === owner && row.exclusive === true && row.remaining_seconds > 0);
+			if (mine.some((row) => publishedPaths.some((path) => reservationPatternCovers(row.path, path)))) {
+				try {
+					released = await new BoardReservations().release(repo, owner, publishedPaths);
+				} catch (error) {
+					warnings.push(`LAND_RESERVATION_RELEASE_UNVERIFIED: ${previewText(String(error), 300)}`);
+				}
+			}
+		}
+	}
+	const after = readActiveReservations(repo, owner);
+	let stillHeld: string[] = [];
+	if ("error" in after) {
+		if (published && warnings.length === 0) warnings.push(`LAND_RESERVATION_RELEASE_UNVERIFIED: ${after.error.errors?.[0]?.message ?? "the Board reservation read failed"}`);
+	} else {
+		stillHeld = after.rows
+			.filter((row) => row.agent === owner && row.exclusive === true && row.remaining_seconds > 0)
+			.map((row) => row.path)
+			.sort();
+	}
+	if (!published && stillHeld.length === 0) return { result, warnings: [] };
+	const line = published
+		? `released ${released} path(s) published under ${pushedSha}${stillHeld.length > 0 ? `; still held: ${stillHeld.join(", ")}` : ""}`
+		: stillHeld.length > 0 ? `reservations still held: ${stillHeld.join(", ")}` : "";
+	if (data === null || typeof data !== "object") return { result, warnings };
+	const existingText = typeof data["text"] === "string" ? data["text"] : "";
+	const text = line === "" ? existingText : existingText === "" ? line : `${existingText} ${line}`;
+	return {
+		result: {
+			...result,
+			data: {
+				...data,
+				...(text === "" ? {} : { text }),
+				reservation_release: {
+					released,
+					published_sha: published ? pushedSha : null,
+					released_paths: published && released > 0 ? publishedPaths : [],
+					still_held: stillHeld,
+				},
+			},
+		},
+		warnings,
+	};
+}
+
 async function withLandHolds(repo: string, run: (holds: LandHoldScope) => Promise<CliResult>): Promise<CliResult> {
 	const holds = new LandHoldScope(repo);
 	try {
 		const result = await run(holds);
 		const warnings = await holds.release();
-		return warnings.length ? { ...result, warnings: [...(result.warnings ?? []), ...warnings] } : result;
+		const reported = await releasePublishedHolds(repo, result);
+		const allWarnings = [...warnings, ...reported.warnings];
+		return allWarnings.length ? { ...reported.result, warnings: [...(reported.result.warnings ?? []), ...allWarnings] } : reported.result;
 	} catch (error) {
 		const warnings = await holds.release();
 		if (warnings.length) process.stderr.write(`${warnings.join("\n")}\n`);
