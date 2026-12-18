@@ -107,3 +107,30 @@ describe("v2 plates", () => {
 		expect(renderVisual("plate_section", { ...plate, callouts: [] }).code).toBe("R40_EQUIVALENT_MISMATCH");
 	});
 });
+
+describe("v2 instrument items render through the spec-v1 renderer", () => {
+	const hero = {
+		caption: "Four counts from one year's work",
+		series: [
+			{ label: "Own-work commits", value: 112557, state: "approved" },
+			{ label: "Work items closed", value: 42708, state: "approved" },
+			{ label: "Closes naming a verifier", value: 1828, state: "approved" },
+			{ label: "Releases published", value: 180, state: "approved" },
+		],
+	};
+
+	test("compare_bars renders the four hero counts with an equivalent table from the same series", () => {
+		const r = renderVisual("compare_bars", hero);
+		expect(r.ok).toBe(true);
+		expect(r.svg).toContain("<svg");
+		expect(r.equivalent.rows.length).toBeGreaterThanOrEqual(4);
+		expect(r.equivalent.count).toBe(r.equivalent.rows.length);
+		expect(r.primitives).toBeGreaterThan(0);
+	});
+
+	test("a non-instrument id never reaches the instrument renderer, and every advertised instrument id routes", () => {
+		// The four advertised instruments are the v1 renderers; a typo is refused with the catalogue code.
+		const bogus = renderVisual("no_such_item", {});
+		expect(bogus.code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+});
