@@ -335,16 +335,25 @@ function parseTrackedBeads(stdout: string): TrackedBead[] | null {
 	}
 }
 
+/**
+ * LOOPCLOSEBR1 (ompkit-69hrx): the kit-standard no-auto flags every other br caller passes
+ * (fleet-lessons.ts, preflight.ts, beads-migrate.ts, lessons.ts, milestone.ts, next.ts). Without them br may import
+ * and flush the shared tracker's JSONL on every call, which under tracker contention exceeded the 60 s deadline and
+ * left loop-close red (rc -9 / rc -143 at 2026-12-18T00:57Z).
+ */
+export function loopCloseBrArgv(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+	const db = typeof env.BEADS_DB === "string" && env.BEADS_DB.length > 0 ? ["--db", env.BEADS_DB] : [];
+	return ["br", "--no-auto-import", "--no-auto-flush", ...argv, ...db];
+}
 /** Production br seam: kitlib run with argv, never a shell string. The seam prepends
- * the `br` binary name and threads the verify.ts `...db` spread, so write call sites
+ * the `br` binary name and its standard flags through loopCloseBrArgv, so write call sites
  * carry no tracker literal of their own. */
 async function defaultRunBr(argv: string[], deps: LoopCloseDeps): Promise<LoopCloseBrResult> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(deps.env ?? process.env)) {
 		if (typeof value === "string") env[key] = value;
 	}
-	const db = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
-	const result = await run(["br", ...argv, ...db], { cwd: deps.repo, deadline_s: 60, env });
+	const result = await run(loopCloseBrArgv(argv, env), { cwd: deps.repo, deadline_s: 60, env });
 	const text = new TextDecoder();
 	return { rc: result.rc, stdout: text.decode(result.stdout), stderr: text.decode(result.stderr) };
 }
