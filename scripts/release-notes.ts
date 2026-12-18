@@ -646,6 +646,21 @@ function judgeDirectCommit(label: string, shortHash: string | undefined, body: s
 		return { verdict: "waived", reason };
 	}
 
+	// A GitHub squash merge's subject ends "(#N)" and carries the PR title. A title that opens
+	// with [ompkit-<slug>] is covered by the fragment named for that slug, the same lookup the
+	// merged-PR loop gives a PR merged with its own fragment. Without it a squash-merged PR whose
+	// fragment does not name "(PR #N)" — the number cannot be in the fragment before the PR
+	// exists — failed the notes stage at release time only: #1011 (597b2835b6), 0.2.217 cut
+	// 2026-12-18 04:19Z (NOTESQUASHTITLE1 ompkit-anbcu).
+	if (squashPr && subject.startsWith("[ompkit-")) {
+		const close = subject.indexOf("]");
+		const slug = close > 8 ? subject.slice(8, close) : "";
+		if (BEAD_SLUG.test(slug)) {
+			const expected = [`changelog.d/${slug}.md`, `changelog.d/ompkit-${slug}.md`];
+			const match = fragments.find(candidate => !candidate.pr && expected.includes(candidate.path));
+			if (match) return { verdict: "covered", bead: `ompkit-${slug}`, fragment: match };
+		}
+	}
 	const beads = commitBeads(body);
 	const referenced = shortHash ? fragments.find(candidate => candidate.content.includes(`(commit ${shortHash})`)) : undefined;
 	if (referenced) return { verdict: "covered", bead: beads[0] ?? "-", fragment: referenced };
