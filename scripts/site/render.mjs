@@ -7,6 +7,25 @@ import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
 import { renderVisual } from './visuals.mjs';
 
+/** One catalogue item's figure markup: its identity, the data digest, the rest state, an optional
+ *  caption, the accessible equivalent list and the opt-in canvas/script layer. */
+function visualFigure({ named, id, r, data, caption, instrument }) {
+  const source = createHash('sha256').update(JSON.stringify(data || {})).digest('hex').slice(0, 16);
+  const equivalent = r.equivalent.rows.length
+    ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : '';
+  // A decorative item is charged no caption: the section's own caption already covers it.
+  const cap = r.role === 'decorative' || !caption ? '' : `<figcaption>${esc(caption)}</figcaption>`;
+  // An exhibit carries its opt-in script: catalogue-validated id and numeric values only. The canvas
+  // is named, not hidden: R41 reads any aria-hidden in an informative figure as a hidden exhibit.
+  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}"></canvas><script>${r.script}</script>` : '';
+  const instrumentAttr = instrument ? ` data-instrument="${esc(instrument)}"` : '';
+  return `<figure data-visual="${esc(named)}"${instrumentAttr} data-source="${source}">
+  <div class="fig-body">${r.svg}</div>
+  ${cap}${equivalent}${motionLayer}
+</figure>`;
+}
+
 /** A published visual: content names an id@version and supplies its data; the item renders it. */
 function catalogueFigure(f) {
   if (f.svg || f.html || f.raw) refuse('R35_RAW_MARKUP_IN_CONTENT', 'a figure carries raw markup instead of a catalogue item');
@@ -15,20 +34,10 @@ function catalogueFigure(f) {
   if (!id || !version) refuse('R34_VISUAL_NOT_IN_CATALOG', `figure names '${named || '(nothing)'}' instead of id@version`);
   const item = catalogV2.items.find((i) => i.id === id);
   if (!item || Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `figure names '${named}', the catalogue carries ${item ? `${id}@${item.version}` : 'no such item'}`);
-  const r = renderVisual(id, f.data || {});
+  const data = f.data || {};
+  const r = renderVisual(id, data);
   if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
-  const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
-  const equivalent = r.equivalent.rows.length
-    ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
-    : '';
-  // A decorative item is charged no caption: the section's own caption already covers it.
-  const caption = r.role === 'decorative' ? '' : `<figcaption>${esc(f.caption)}</figcaption>`;
-  // An exhibit carries its opt-in script: catalogue-validated id and numeric values only.
-  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
-  return `<figure data-visual="${esc(named)}" data-source="${source}">
-  <div class="fig-body">${r.svg}</div>
-  ${caption}${equivalent}${motionLayer}
-</figure>`;
+  return visualFigure({ named, id, r, data, caption: f.caption });
 }
 
 const here = dirname(new URL(import.meta.url).pathname);
@@ -96,6 +105,26 @@ function checkInstrument(id, data) {
 }
 
 // ---------- accent phrase ----------
+/** An instrument slot: a spec-v1 instrument keeps its own contract path; a spec-v2 catalogue item
+ *  (hero_flow, diagram_set, canvas_scene, plate, ...) dispatches through visuals.mjs with its
+ *  accessible equivalent, so the hero can carry the live exhibit the catalogue advertises. */
+function checkInstrumentSlot(slot, where) {
+  if (!slot || !slot.id) refuse('R18_UNKNOWN_TOKEN', `${where} instrument has no id`);
+  const named = String(slot.id);
+  const at = named.indexOf('@');
+  const base = at === -1 ? named : named.slice(0, at);
+  const version = at === -1 ? null : named.slice(at + 1);
+  if (instruments.instruments.some((i) => i.id === base)) return checkInstrument(base, slot.data);
+  const item = catalogV2.items.find((i) => i.id === base);
+  if (!item) refuse('R18_UNKNOWN_TOKEN', `instrument '${named}' not in spec v1`);
+  if (item.status === 'blocked') refuse('R34_VISUAL_NOT_IN_CATALOG', `instrument '${named}' is ${item.status} in the catalogue`);
+  if (version !== null && Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `instrument '${named}', the catalogue carries ${base}@${item.version}`);
+  const data = slot.data || {};
+  const r = renderVisual(base, data);
+  if (!r.ok) refuse(r.code, `instrument '${named}': ${r.detail}`);
+  return visualFigure({ named: `${base}@${item.version}`, id: base, r, data, instrument: base });
+}
+
 function headlineWithAccent(h) {
   if (!h || !h.text) refuse('R03_NO_ACCENT_PHRASE', 'hero.headline.text is empty');
   if (!h.accent) refuse('R03_NO_ACCENT_PHRASE', 'hero.headline.accent is empty: a display heading needs exactly one emphasised phrase');
@@ -119,7 +148,7 @@ const SECTION = {
   <h1 id="hero-h">${headlineWithAccent(s.headline)}</h1>
   <p class="caption">${esc(s.caption)}</p>
   <p class="cta-row">${ctas}</p>
-  ${checkInstrument(s.instrument.id, s.instrument.data)}
+  ${checkInstrumentSlot(s.instrument, 'hero')}
 </section>`;
   },
   opener(s) {
@@ -145,7 +174,7 @@ const SECTION = {
     return `<section class="instrument-section">
   <h2>${esc(s.h2)}</h2>
   <p class="caption">${esc(s.caption)}</p>
-  ${checkInstrument(s.instrument.id, s.instrument.data)}${receipt(s.receipt)}
+  ${checkInstrumentSlot(s.instrument, 'instrument_section')}${receipt(s.receipt)}
 </section>`;
   },
   compare(s) {
