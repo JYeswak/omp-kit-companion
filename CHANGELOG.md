@@ -4,6 +4,106 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.218] - 2026-12-18
+
+### Added
+
+- **The converged flywheel-alignment plan now ships in the repo.** `docs/plans/2026-12-05-flywheel-alignment.md`
+  carries the 16-round blend (Sonnet, Muse and lead drafts; 2,975 lines) previously held only in the
+  chief's evidence store, so builders, reviewers and fresh agents can dogfood the plan without access
+  to reapable scratch. `tests/cli/plans-doc.test.ts` pins its substance (line count, blend markers,
+  no truncation marker) and fails against the stub fixture.
+- Bead: ompkit-5mqnm
+- **frontend-foundations: the owner questions-not-asked pass.** Before deciding F0–F29 and again before ship, list what the owner and the paying user would ask that the 30 do not (owner bank Q1–Q12 in `references/foundations.md`: how many boxes on a screen and whether they share one shape, the screen's one job, what changes by role/time/place/stage, the field test, empty/error/offline, progress and done, the app's unit, who sees what, first day, platform gifts, phone vs tablet, the measured success bar), and write each with its answer into `frontend.foundations.json` under `questionsNotAsked`; `init.mjs` seeds the prompt unanswered and `omp-kit frontend check` refuses a missing, empty or unanswered list (selftest gains two planted negatives). Joshua, 2026-12-17: "we need our frontend foundations asking the questions I would and better".
+- New class `canvas_scene`: five items (`scene_field`, `scene_wheel`, `scene_hex`, `scene_cells`, `scene_orbit`) port the flywheel presentation's 420-point spring engine from source (dot-for-dot parity harnesses), render as a static rest SVG at t=4.2 plus a labelled list equivalent, and animate through a bundled canvas client that pauses when hidden and shows the still under reduced motion. `data.theme` recolours the scene through the theme slot without touching geometry. The v2 catalogue now carries 23 items across 6 classes.
+- `visuals.mjs` now routes `state_machine`, `timeline_rail`, `meter` and `diff` to the v1 instrument renderer: the v2 catalogue already advertised them with `v1_renderer`, but the standalone `site visual render` answered R34 for them. Tests cover all four.
+- The diagram box in `place()` sized non-row layouts from `maxRows` instead of the column count, so a six-node `state_ladder` chain drew past a 200-wide viewBox and an edgeless `contrast_pair` was 1288 wide; width now always comes from the column count and height from the longest column (tests assert 1320x76 for the chain and 200 wide for the pair).
+
+### Changed
+
+- **The planning brief template gains the five blocks promised by Joshua's
+  2026-11-11 planning decisions.** `skills/jeff-planning-enhanced/references/INTENT_template.md`
+  now covers the user's experience (who, first 60 seconds, wow moment, what
+  was removed), a pre-mortem whose answers become beads or accepted risks,
+  2-3 competing approaches argued against each other, non-code work, and
+  external dependencies and accounts. `SKILL.md` step 2 tells the plan owner
+  to fill it before drafting.
+- Bead: ompkit-1ra0d.160
+- `planStartGate` (PLANSTART1, `ompkit-1ra0d.252.2`): project add and goal
+  delivery consume the same shared bound PLANVERDICT1 admission before any
+  registration or send. A passing approved plan admits the intended scoped
+  operation; a red, missing, stale, or mismatched admission refuses with
+  `PLAN_GATE_RED` naming every failing metric (or every blocking reason when
+  no metric failed), with zero mints, writes, or sends. Explicit owner pause
+  and drop legs bypass the gate, and a failed or stale verdict preserves
+  existing seats, edits, and pause/goal-less state.
+- `expectedStartupSeats` / `validatePlanStartup` (PLANSTART1): the expected
+  started seats derive from the approved configuration (worker count, profile,
+  requested model), never from roster counts or a hardcoded census. Actual
+  startup validates every seat's program/model identity against the server
+  contract; the turn-on must start exactly the minted set (a substituted or
+  hidden seat refuses `PROJECT_STARTUP_MISMATCH`). Missing, mismatched, or
+  empty-for-an-expected-live-set evidence stays `UNKNOWN` or mismatched,
+  never admitted.
+- Bead: ompkit-1ra0d.252.2
+- `planNextUnit` (PLANNEXT1, `ompkit-1ra0d.252.3`): next-build-unit gate consuming the bound PLANVERDICT1 verdict after goal delivery. Only a `build` admission with no amendment impact proceeds; a red, stale, or missing admission stops further units with a safe quiesce plan that preserves edits and leases, transfers evidence, and sets an explicit pause, never a destructive kill, automatic publication, observer assignment, or goal rewrite. Unknown amendment impact is fail-closed, never silently unaffected.
+- **`omp-kit project add` refuses to register a project whose plan fails the
+  planning score.** A repo with a declared plan that scores `FAIL` now stops with
+  `PLAN_GATE_RED` naming the failing metrics, before any roster, fleet-watch,
+  turn-on, delivery or receipt write; the dry run (`--plan`) refuses the same way.
+  A repo with no declared plan scores `UNKNOWN`, which is an absent plan rather
+  than a failing one, so it is not gated. This is the first half of PLANGATE1
+  (`ompkit-1ra0d.252`): no project gets build seats while its plan is red.
+- Bead: ompkit-1ra0d.252
+- PLANSTATION1 (`ompkit-23a46`): the conveyor admits a bead only after a fresh bound plan verdict (PLANVERDICT1's shared predicate) and a recorded non-author slice review. `omp-kit planning score --repo PATH --record` writes `.omp/plan-verdict.json` binding the verdict to the plan revision, tracker graph revision and scorer identity; admission reads `.omp/plan.toml`, `.omp/plan-verdict.json` and `.omp/plan-reviews.jsonl`, and any red, stale, missing or self-reviewed input ends `BLOCKED:plan-gate` naming the reasons and failing metrics before any claim, reservation or role spawn. `PIPELINE_PLAN_GATE=shadow` records the would-be refusal and admits; repositories without `.omp/plan.toml` are not configured. `omp-kit planning convert --admit` accepts `--actor` and refuses `REVIEW_SELF_ADMIT` / `REVIEW_SELF_REVIEW` (DS-2), comparing reviewer, recorded plan author and admitting actor as normalized base seats after stripping pod, pane, lab and wave suffixes (`RoseSquirrel-w1` = `RoseSquirrel`; Board actor ids included).
+- The install postcheck no longer rolls back a healthy release when a live pre-push gate writes its work
+  tree under `<stateRoot>/gate-work` while the isolated test runs. `KIT_PRODUCER_NAMESPACES` now includes
+  `gate-work`, so the isolated test is write-fenced off it and changes under it are attributed only under
+  that fence for the same state root; look-alike names and unfenced changes still fail. Measured on the
+  0.2.217 install (job `02aa6ee4`, receipt `f29f21f0`), whose 20 isolated-test failures were 20 paths under
+  one concurrent `pre-push-gate-base.57131` tree.
+
+### Fixed
+
+- **scratch-reaper: the scheduled run writes a one-line `scanComplete` record the CEO tick's jobs signal reads.**
+  `applyScratch` now states whether the walk it planned this run finished (every row of the slice judged and
+  acted on inside the deadline, no root unreadable for a reason other than an OS denial, which stays
+  inspection-UNKNOWN). A non-JSON `service run scratch-reaper` prints `{"scanComplete":...,"job":"scratch-reaper",
+  ...}` as one compact JSON line before the pretty result and keeps the key out of the pretty data, so the
+  executive tick's backward line scan (`ceo_tick.py m_jobs`, `json.loads(line)`) parses the record instead of
+  stopping on an unparsable pretty line. Before this the reaper log never carried a scanComplete record, so once
+  the reaper exited 0 the jobs signal could not be measured and stayed UNKNOWN.
+- Bead: ompkit-0xi4o
+- **A revision-qualified file reference is no longer counted as a second component.** A bead whose
+  acceptance names the same file at another revision (for example `git show HEAD~1:scripts/measure.py`)
+  was scored as two components (`HEAD~1:scripts/measure` and `scripts/measure`), so `bead_breadth`
+  failed on a bead whose real product footprint sat at the limit. The path parser now strips a git
+  revision qualifier (`HEAD~1:`, `HEAD^`, a hex sha, `@`, `@{...}`) before treating a token as a path,
+  and leaves a directory that merely spells such a word alone.
+- **Command syntax inside a backticked acceptance command is no longer read as a file.** A shell
+  assignment prefix (`D=docs/evidence/note.md`) and a jq or JSON field reference (`.author`,
+  `.source_sha`) were counted as root files or extra components, so `bead_breadth` failed on beads
+  whose real product footprint sat at the limit. A token containing `=` is now rejected as a path,
+  and a bare `.name` token counts only when it names a known root dotfile (`.gitignore`,
+  `.gitattributes`, `.editorconfig`, `.npmrc`, `.nvmrc`, `.env`).
+- Bead: ompkit-1ra0d.254
+- `site check` R09 (`R09_REMOTE_ASSET`) now tests what a page loads — `src` attributes, `<link>` `href` values and CSS `url()` origins — instead of every `href`. The rule's condition is "any remote font, image, script or stylesheet origin"; the old scan also refused plain `<a href>` citation links, so a page that cited its sources (GitHub release notes, commits, pull requests) could never pass. The planted negatives now cover a remote stylesheet link and a remote image `src`; a citation link passes.
+- **`cache-retain` reads live open-file evidence through the shared bounded-capture runner, so a
+  cut-off capture is classified as truncation instead of an anonymous result.** The private adapter
+  in `src/cache-retain.ts` dropped the `timedOut`/`truncated` flags its runner returned, so
+  `takeLsofSnapshot` could not select its complete name-walk fallback and the run reported
+  `CACHE_RETAIN_FAILED: CACHE_RETAIN_LIVENESS_UNAVAILABLE` where a retry was available. The adapter
+  is now `scratch.ts`'s `defaultRunner` (one implementation owns the bounded-capture contract), the
+  report names the sanitized failure class as a second entry
+  (`CACHE_RETAIN_LIVENESS_REASON_LSOF_OUTPUT_TRUNCATED`) without printing file names, and the
+  fail-closed rule is unchanged: incomplete evidence still removes nothing and stays `UNVERIFIED`.
+- The readback failure class belongs to the invocation that performed the readback: a caller that
+  supplies its own open-file observation stays `UNVERIFIED` without inheriting a previous run's
+  reason token.
+- Bead: ompkit-h3pto.11
+- `omp-kit site new` now emits the content shape the renderer reads for every archetype: a hero carries a `headline` object (`text` + `accent`) and a `ctas` array, a receipt is a `{label, href}` object, a compare carries `columns` + `rows`, a ledger `entries`, a gallery a `figures` list, a close `exit_links`, and each scaffold carries a section `id` plus a `#top` anchor. Before, `site new` wrote the grammar's slot names verbatim (`h1`, `accent_phrase`, `cta_primary`, a string receipt), so every scaffold was refused at render with `R22_SECTION_NO_ARTIFACT`. Found by exercising the installed site verbs on 2026-12-17.
+- `site render` and the `site check` R23 rule now refuse an unfilled `__slot__` value by its own pattern. Before, a scaffold stayed refused only because its note happened to contain the word `placeholder`; rewording the note would have let an unfilled scaffold render.
+
 ## [0.2.217] - 2026-12-18
 
 ### Added
