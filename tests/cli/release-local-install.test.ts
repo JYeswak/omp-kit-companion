@@ -76,7 +76,7 @@ const fleetScenarios = ["fleet-partial", "fleet-foreign", "fleet-mutant"] as con
 // POSTCHECKSCRATCH1 (ompkit-5ecqq): the 0.2.168 shape, whose only changed file is the kit's own scratch registry entry
 // written by a concurrent `omp-kit scratch new/release`. A look-alike that is not a registry entry, a nested path and a
 // foreign sibling must all still refuse, so the class cannot be widened into a broad ignore.
-const scratchScenarios = ["scratch-partial", "scratch-foreign"] as const;
+const scratchScenarios = ["scratch-partial", "scratch-foreign", "scratch-mutant"] as const;
 const findingsScenarios = ["findings", "findings-wrong-version", "findings-postcheck-fail", "findings-stale-link"] as const;
 const updateProofScenarios = ["updated-proof-complete", "updated-proof-no-receipt", "updated-proof-stale-link",
 	"updated-proof-missing-profile", "updated-proof-wrong-store", "updated-proof-receipt-id-only",
@@ -246,10 +246,13 @@ process.exit(99);
 		// The mutants restore an older class: its writer-only PARTIAL must fall back to the refusal. writer-mutant drops the class
 		// entirely; fleet-mutant keeps the class as it stood before UPDPOST1 (a function replacement, as the text holds `$'`).
 		const previousClass = "'^(gate-events\\.jsonl(\\.1)?|inbox-wake/[A-Za-z0-9._-]+\\.json|diagnostics/handler-[0-9a-f]{32}\\.json)$'";
+		// POSTCHECKSCRATCH1 mutant: the class exactly as it stood before scratch-roots joined it.
+		const previousScratchClass = "'^(gate-events\\.jsonl(\\.1)?|inbox-wake/[A-Za-z0-9._-]+\\.json|diagnostics/handler-[0-9a-f]{32}\\.json|native-tool-attempts\\.json|model-evidence/[A-Za-z0-9][A-Za-z0-9._-]*\\.jsonl|chief/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*)$'";
 		const installHelpers = scenario === "writer-mutant"
 			? stagePrelude.replace(/^RELREMEDY_LIVE_WRITER=.*$/m, "RELREMEDY_LIVE_WRITER='^$.'")
-			: scenario === "fleet-mutant" ? stagePrelude.replace(/^RELREMEDY_LIVE_WRITER=.*$/m, () => `RELREMEDY_LIVE_WRITER=${previousClass}`) : stagePrelude;
-		if (scenario === "writer-mutant" || scenario === "fleet-mutant") expect(installHelpers).not.toBe(stagePrelude);
+			: scenario === "fleet-mutant" ? stagePrelude.replace(/^RELREMEDY_LIVE_WRITER=.*$/m, () => `RELREMEDY_LIVE_WRITER=${previousClass}`)
+			: scenario === "scratch-mutant" ? stagePrelude.replace(/^RELREMEDY_LIVE_WRITER=.*$/m, () => `RELREMEDY_LIVE_WRITER=${previousScratchClass}`) : stagePrelude;
+		if (scenario === "writer-mutant" || scenario === "fleet-mutant" || scenario === "scratch-mutant") expect(installHelpers).not.toBe(stagePrelude);
 		const receiptFunction = releaseStage("receipt() {", 'if [ "$DRY_RUN" = 1 ]; then\n\t# shellcheck');
 		const fixture = join(work, "install.sh");
 		writeFileSync(fixture, `${installHelpers}
@@ -293,6 +296,12 @@ receipt installed fixture fixture
 				for (const path of ["chief/fleet-guard/last.json", "chief/fleet-guard/state.json", "chief/tick-watchdog.log", "model-evidence/2026-11-21.jsonl", "model-evidence/current.jsonl", "native-tool-attempts.json"])
 					expect(stderr).toContain(`${path}: written by a kit service during the isolated test (live-writer race)`);
 			}
+			if (scenario === "scratch-mutant") {
+				// The plant: with the pre-scratch-roots class the registry write is foreign again, so the same receipt refuses.
+				expect(stderr).toContain("not the known live-browser, kit live-writer or deferred-live PARTIAL");
+				expect(stderr).toContain("~/.local/state/omp-kit/scratch-roots/c5fa1a7f3b2e9d0c4a6b8e1f5079a2c3d4e5f60718293a4b5c6d7e8f9012345a: changed outside the kit live-writer class");
+				expect(calls.filter(args => args.includes("--reconcile"))).toEqual([]);
+			}
 			if (scenario === "writer-foreign" || scenario === "writer-mutant" || scenario === "diagnostics-foreign" || scenario === "fleet-foreign" || scenario === "fleet-mutant") {
 				expect(stderr).toContain("not the known live-browser, kit live-writer or deferred-live PARTIAL");
 				expect(stderr).toContain(`reconcile it with: ${kit} update --reconcile cd03799d-67fd --yes`);
@@ -327,7 +336,7 @@ receipt installed fixture fixture
 				expect(stdout).not.toContain("installed 0.0.0; every profile link aligned");
 				expect(stdout).not.toContain("INSTALLED_WITH_FINDINGS:");
 				const refusal = staleLink ? "installed profile alignment is stale"
-					: findings || scenario === "foreign-write" || scenario === "writer-foreign" || scenario === "writer-mutant" || scenario === "diagnostics-foreign" || scenario === "fleet-foreign" || scenario === "fleet-mutant" || scenario === "scratch-foreign" ? "not the known live-browser, kit live-writer or deferred-live PARTIAL"
+					: findings || scenario === "foreign-write" || scenario === "writer-foreign" || scenario === "writer-mutant" || scenario === "diagnostics-foreign" || scenario === "fleet-foreign" || scenario === "fleet-mutant" || scenario === "scratch-foreign" || scenario === "scratch-mutant" ? "not the known live-browser, kit live-writer or deferred-live PARTIAL"
 					: scenario === "wrong-version" ? "installed CLI version readback differs"
 					: "live-browser-state reconcile refused";
 				expect(stderr).toContain(refusal);
