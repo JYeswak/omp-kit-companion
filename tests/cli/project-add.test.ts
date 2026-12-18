@@ -3,8 +3,9 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpat
 import { readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deliverFirstSeatGoal } from "../../src/send.ts";
-import { applyProjectAdd } from "../../src/project-add.ts";
+import { applyProjectAdd, planProjectAdd } from "../../src/project-add.ts";
 import { projectStatus, resolveTurnOnPath, resolveRosterPath } from "../../src/project-add.ts";
+import { runPlanningScore } from "../../src/planning-score.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -731,5 +732,33 @@ test("REPOMANAGED1 registry row without verifiable repo aborts unverified", asyn
 		expect(existsSync(join(repo, ".omp", "fleet.json"))).toBe(false);
 	} finally {
 		task.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("PLANGATE1 a declared failing plan refuses with PLAN_GATE_RED; a passing plan admits the seats", async () => {
+	const f = await fixture();
+	try {
+		// The injectable scorer stands in for a real plan: a FAIL overall status with its metrics.
+		const scorer = (code: 0 | 1, metrics: Record<string, { status: string }>) =>
+			(() => ({ code, data: { kind: "summary", status: code === 1 ? "FAIL" : "PASS", metrics } })) as unknown as typeof runPlanningScore;
+		const request = { repo: f.repo, session: "plangate", workers: 1, profile: "codex", env: f.env as NodeJS.ProcessEnv };
+		// Control: a declared FAIL refuses, naming the failing metric and not the merely unknown one.
+		const red = planProjectAdd({ ...request, deps: { planningScore: scorer(1, { bead_breadth: { status: "FAIL" }, main_green: { status: "UNKNOWN" } }) } });
+		expect(red.ok).toBe(false);
+		if (red.ok) throw new Error("a failing plan admitted the seats");
+		expect(red.code).toBe("PLAN_GATE_RED");
+		expect(red.detail).toContain("bead_breadth");
+		expect(red.detail).not.toContain("main_green");
+		// The apply path refuses through the same planner, before any roster, turn-on or receipt write.
+		const refused = await applyProjectAdd({ ...request, deps: { planningScore: scorer(1, { bead_breadth: { status: "FAIL" } }) } });
+		expect(refused.ok).toBe(false);
+		if (refused.ok) throw new Error("the apply path admitted a failing plan");
+		expect(refused.code).toBe("PLAN_GATE_RED");
+		expect(existsSync(join(f.repo, ".omp", "fleet.json"))).toBe(false);
+		// Planted negative: a passing plan is admitted by the gate.
+		const green = planProjectAdd({ ...request, deps: { planningScore: scorer(0, { bead_breadth: { status: "PASS" } }) } });
+		expect(green.ok).toBe(true);
+	} finally {
+		f.killDecoys();
 	}
 }, fixtureDeadlineS(60) * 1000);
