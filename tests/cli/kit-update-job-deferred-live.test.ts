@@ -5,7 +5,7 @@
  * the fake package manager's child spawn stays at the single path the kitlib ratchet allowlists.
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { kitUpdateJobOverall, runKitUpdateJob, type KitUpdateJobConfig } from "../../src/kit-update-job.ts";
 import { isLiveDeferredOnly, judgeKitPostcheck, reconcilePendingUpdate, type KitUpdateResult } from "../../src/kit-update.ts";
@@ -153,6 +153,7 @@ test("KITREC1 planted: an OMP-changed PARTIAL cannot be automatically reconciled
 	let receiptId = "";
 	const notes: string[] = [];
 	const result = await runKitUpdateJob(value, {
+		...fixtureActivation,
 		plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 		apply: async () => {
 			receiptId = activate(value);
@@ -173,6 +174,7 @@ test("KITREC1 planted: null activeVersion names bricked activation without offer
 	let receiptId = "";
 	const notes: string[] = [];
 	const result = await runKitUpdateJob(value, {
+		...fixtureActivation,
 		plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 		apply: async () => {
 			receiptId = activate(value);
@@ -491,10 +493,60 @@ test("KITLIVEDEFER1 finish: an executed live failure compensates to UNDONE", asy
 			omp: () => seatOmp,
 			notify: () => {},
 		});
-		expect(result).toMatchObject({ status: "UNDONE", receiptId, activeVersion: "1.2.3", receipt: "ABORTED_AFTER_COMPENSATION",
+		expect(result).toMatchObject({ status: "UNDONE", receiptId, activeVersion: "1.2.3", targetVersion: "1.2.4", receipt: "ABORTED_AFTER_COMPENSATION",
 			postcheck: "FAIL", postcheckReason: "KIT_LIVE_TEST_FAILED", relink: "NOT_RUN", service: "NOT_RUN" });
 		expect(readlinkSync(join(value.prefix, "bin", "omp-kit"))).toBe("../releases/1.2.3/bin/omp-kit");
 		expect(inspectPendingKitUpdate(value.stateRoot)).toBeNull();
+	});
+}, fixtureDeadlineS() * 1000);
+
+test("KITROLLBACKHOLD1: deferred rollback binds the postimage and holds the static target across OMP and history changes", async () => {
+	await withPollEnv(null, async () => {
+		const value = config(); installSymlink(value.prefix, "1.2.3");
+		preparePluginStores(value);
+		const receiptId = activate(value);
+		seedPendingDeferred(value, receiptId);
+		const seatOmp = { launcher: "/seat/omp", version: "18.18.9", resolvedFrom: "tern-bundle" as const };
+		const result = await runKitUpdateJob(value, {
+			plan: async () => { throw new Error("a deferred-live PENDING must recheck, never re-plan"); },
+			apply: async () => { throw new Error("a deferred-live PENDING must recheck, never re-apply"); },
+			recheckLive: async () => (executedLivePostcheck().report as never),
+			omp: () => seatOmp,
+			notify: () => {},
+		});
+		expect(result).toMatchObject({ status: "UNDONE", receiptId, activeVersion: "1.2.3", targetVersion: "1.2.4", receipt: "ABORTED_AFTER_COMPENSATION" });
+		const receiptFile = join(value.stateRoot, `kit-activation-${receiptId}.json`);
+		const receiptBytes = readFileSync(receiptFile);
+		expect(JSON.parse(receiptBytes.toString())).toMatchObject({ state: "RESTORED", before: { version: "1.2.3" }, after: { version: "1.2.4" } });
+		value.pollRelease = async () => ({ indexPath: join(value.prefix, "i"), archivePath: join(value.prefix, "a"), version: "1.2.4", sourceTag: "v1.2.4" });
+		const old = new Date(Date.now() - 7 * 3600_000);
+		for (const omp of [seatOmp, { ...seatOmp, version: "19.5.0" }]) {
+			for (const name of readdirSync(value.stateRoot).filter(name => name.startsWith("kit-update-job-"))) rmSync(join(value.stateRoot, name));
+			utimesSync(receiptFile, old, old);
+			let plans = 0;
+			const held = await runKitUpdateJob(value, {
+				omp: () => omp,
+				plan: async () => { plans++; throw new Error("a compensated target was replanned"); },
+				apply: async () => { throw new Error("a compensated target was reapplied"); },
+			});
+			expect(held).toMatchObject({ status: "SKIPPED", receiptId, activeVersion: "1.2.3", targetVersion: "1.2.4",
+				reason: "KIT_UPDATE_ROLLBACK_HELD", relink: "NOT_RUN", service: "NOT_RUN", notification: false });
+			expect(plans).toBe(0);
+			expect(inspectPendingKitUpdate(value.stateRoot)).toBeNull();
+		}
+		// A pending retry runs its own recovery before the historical hold is consulted, and leaves the original hold intact.
+		const retryId = activate(value);
+		seedPendingDeferred(value, retryId);
+		const finished = await runKitUpdateJob(value, {
+			omp: () => seatOmp,
+			recheckLive: async () => passedLiveReport(),
+			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-finish", undoCommand: "omp-kit undo plugin-finish --yes" }),
+			reconcile: async () => ({ ok: true, detail: "" }),
+			plan: async () => { throw new Error("pending retry must finish without planning"); },
+		});
+		expect(finished).toMatchObject({ status: "UPDATED", receiptId: retryId, activeVersion: "1.2.4", targetVersion: "1.2.4", receipt: "RECONCILED" });
+		expect(inspectPendingKitUpdate(value.stateRoot)).toBeNull();
+		expect(readFileSync(receiptFile)).toEqual(receiptBytes);
 	});
 }, fixtureDeadlineS() * 1000);
 

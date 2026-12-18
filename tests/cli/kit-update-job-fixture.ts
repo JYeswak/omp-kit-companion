@@ -42,24 +42,25 @@ export function pluginLink(home: string, profile: string): string {
 	return join(profileRoot, "node_modules", "omp-kit-companion");
 }
 
-/** What applyKitUpdate leaves before its postcheck: the stable link on 1.2.4, a pending kit receipt and its READY activation record. */
-export function activate(value: KitUpdateJobConfig, recordedBinary?: Buffer, scope: "kit" | "all" = "kit"): string {
+/** What applyKitUpdate leaves before its postcheck: the new stable link and a READY activation receipt. */
+export function activate(value: KitUpdateJobConfig, recordedBinary?: Buffer, scope: "kit" | "all" = "kit",
+	[before, after]: readonly [string, string] = ["1.2.3", "1.2.4"]): string {
 	rmSync(join(value.prefix, "bin", "omp-kit"));
-	installSymlink(value.prefix, "1.2.4");
+	installSymlink(value.prefix, after);
 	const binary = (version: string) => join(value.prefix, "releases", version, "bin", "omp-kit");
-	mkdirSync(dirname(binary("1.2.3")), { recursive: true });
-	if (!existsSync(binary("1.2.3"))) writeFileSync(binary("1.2.3"), "known-good prior binary", { mode: 0o755 });
-	const priorSha = sha(readFileSync(binary("1.2.3")));
+	mkdirSync(dirname(binary(before)), { recursive: true });
+	if (!existsSync(binary(before))) writeFileSync(binary(before), "known-good prior binary", { mode: 0o755 });
+	const priorSha = sha(readFileSync(binary(before)));
 	mkdirSync(value.stateRoot, { recursive: true, mode: 0o700 });
 	chmodSync(value.stateRoot, 0o700);
 	const lock = acquireKitUpdateLock(value.stateRoot);
 	let id: string;
-	try { id = beginKitUpdateReceipt(value.stateRoot, lock, { scope, identitySha256: priorSha, kitVersion: "1.2.3", ompVersion: null, channel: null }).id; }
+	try { id = beginKitUpdateReceipt(value.stateRoot, lock, { scope, identitySha256: priorSha, kitVersion: before, ompVersion: null, channel: null }).id; }
 	finally { lock.release(); }
 	const path = join(value.stateRoot, `kit-activation-${id}.json`);
 	writeFileSync(path, JSON.stringify({ schema_version: 1, id,
-		before: { version: "1.2.3", sha256: priorSha, target: "../releases/1.2.3/bin/omp-kit", binary: binary("1.2.3") },
-		after: { version: "1.2.4", sha256: sha(recordedBinary ?? readFileSync(binary("1.2.4"))), target: "../releases/1.2.4/bin/omp-kit", binary: binary("1.2.4") },
+		before: { version: before, sha256: priorSha, target: `../releases/${before}/bin/omp-kit`, binary: binary(before) },
+		after: { version: after, sha256: sha(recordedBinary ?? readFileSync(binary(after))), target: `../releases/${after}/bin/omp-kit`, binary: binary(after) },
 		state: "READY" }), { mode: 0o600 });
 	chmodSync(path, 0o600);
 	return id;

@@ -183,7 +183,7 @@ test("STATERETAIN1: a CURRENT no-op job run writes no record while a FAILED run 
 	expect(records).toHaveLength(1);
 });
 
-test("STATERETAIN1: cache-retain expires old upgrade-notice and git-lock-rate files and keeps young ones", async () => {
+test("KITROLLBACKHOLD1 / STATERETAIN1: age pruning keeps activation evidence and expires unrelated receipts", async () => {
 	// Planted negative: pre-change selection keeps upgrade-notice-* forever,
 	// failing the expired-notice assertion below. plugin-* receipts stay out of
 	// expiry because recovery reads them.
@@ -201,12 +201,16 @@ test("STATERETAIN1: cache-retain expires old upgrade-notice and git-lock-rate fi
 	aged("upgrade-notice-fedcba9876543210.json", 0);
 	aged("git-lock-rate.ledger", 120);
 	aged("plugin-keepme.json", 120);
+	aged("kit-activation-01234567-1234-1234-1234-0123456789ab.json", 120);
+	aged("kit-reconcile-89abcdef-1234-1234-1234-0123456789ab.json", 120);
 	const report = await retainFleetCaches(home, join(root, "removed.jsonl"), { nowMs: now, openFiles: new Set() });
 	expect(report.overall).toBe("OK");
 	expect(existsSync(join(kit, "upgrade-notice-0123456789abcdef.json"))).toBe(false);
 	expect(existsSync(join(kit, "upgrade-notice-fedcba9876543210.json"))).toBe(true);
 	expect(existsSync(join(kit, "git-lock-rate.ledger"))).toBe(false);
 	expect(existsSync(join(kit, "plugin-keepme.json"))).toBe(true);
+	expect(existsSync(join(kit, "kit-activation-01234567-1234-1234-1234-0123456789ab.json"))).toBe(true);
+	expect(existsSync(join(kit, "kit-reconcile-89abcdef-1234-1234-1234-0123456789ab.json"))).toBe(false);
 });
 
 function makeLedgerRoot(): string {

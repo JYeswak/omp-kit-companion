@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { parseReleaseIndexJson } from "./kit-release.ts";
-import { applyKitUpdate, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, kitPostcheckDetail, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
+import { applyKitUpdate, assertKitUpdateTarget, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, KitUpdateHoldError, kitPostcheckDetail, kitRollbackHolds, pendingKitTarget, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
 import type { FullTestReport } from "./full-test-runner.ts";
 import { refreshFleetHooksLive, type HookRefreshReport } from "./hook-refresh.ts";
 import { acquireKitUpdateLock, inspectPendingKitUpdate, type PendingKitUpdate, type UpdateLockToken } from "./mutations.ts";
@@ -205,6 +205,31 @@ function installedVersion(prefix: string): string | null {
 	} catch { return null; }
 }
 
+/** Local status is not a latest query; a pending activation can be linked but not yet settled. */
+export function kitUpdateStatus(prefix: string, stateRoot: string) {
+	const active = installedVersion(prefix);
+	const pending = inspectPendingKitUpdate(stateRoot);
+	const from = pending?.kitVersion ?? active;
+	const held = new Map<string, string>(), currentHolds = new Map<string, string>();
+	for (const { version, receiptId } of kitRollbackHolds(prefix, stateRoot)) {
+		if (!pending && version === active) currentHolds.set(version, receiptId);
+		if (version === from || from !== null && SEMVER.test(version) && SEMVER.test(from) && compareSemver(version, from) <= 0) continue;
+		held.set(version, receiptId);
+	}
+	return {
+		status: pending ? "PENDING" : held.size > 0 ? "HELD" : active === null ? "UNKNOWN" : "READY",
+		active_version: active,
+		held: Array.from(held, ([version, receipt_id]) => ({
+			version, receipt_id, reason: "KIT_UPDATE_ROLLBACK_HELD",
+			retry: `omp-kit update --apply --version ${version} --retry-held ${version} --index ABSOLUTE_INDEX --archive ABSOLUTE_ARCHIVE`,
+		})),
+		current_holds: Array.from(currentHolds, ([version, receipt_id]) => ({ version, receipt_id, reason: "KIT_UPDATE_ROLLBACK_HELD", status: "CURRENT" })),
+		pending: pending ? { receipt_id: pending.id, from_version: pending.kitVersion,
+			target_version: pendingKitTarget(prefix, stateRoot, pending.id), scope: pending.scope,
+			reconcile: `omp-kit update --reconcile ${pending.id} --yes` } : null,
+	};
+}
+
 export type PublishedTuple = Pick<KitUpdateInput, "indexPath" | "archivePath" | "version" | "sourceTag">;
 /**
  * Install-on-publish poll (RELTRAIN1): when OMP_KIT_UPDATE_POLL=github, fetch
@@ -243,6 +268,7 @@ export async function pollPublishedRelease(prefix: string, stateRoot: string, pl
 	try {
 		const current = installedVersion(prefix);
 		if (current !== null && compareSemver(version, current) <= 0) return null;
+		assertKitUpdateTarget(prefix, stateRoot, version);
 		const dir = join(stateRoot, `poll-${version}`);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const indexPath = join(dir, "release-index.json");
@@ -526,7 +552,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 	// reconciles first: automatic compensation requires an audit PENDING.
 	const compensateFailure = async (args: {
 		receiptId: string | null; automatic: KitPostcheck; postcheck: PostcheckPick;
-		activeVersion: string | null; targetVersion: string; omp: UpdateOmpSelection | null;
+		activeVersion: string | null; omp: UpdateOmpSelection | null;
 		runningVersion: string | null;
 	}): Promise<KitUpdateJobResult> => {
 		let restored: KitUndoResult | null = null, refusal = "KIT_RECEIPT_INVALID";
@@ -554,7 +580,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			: undefined;
 		return record(config, runId, { status: "UNDONE", receiptId: args.receiptId, activeVersion: restored.activeVersion,
 			notification: true, receipt: "ABORTED_AFTER_COMPENSATION", ...args.postcheck, relink: "NOT_RUN", service: "NOT_RUN",
-			targetVersion: args.targetVersion,
+			targetVersion: restored.rejectedVersion,
 			...(args.omp ? { ompResolvedFrom: args.omp.resolvedFrom, ompVersion: args.omp.version, ompLauncher: args.omp.launcher } : {}),
 			...(undoneRetention ? { retention: undoneRetention } : {}) });
 	};
@@ -642,7 +668,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 	 * compensates exactly as a failed postcheck; another deferral stays PENDING.
 	 */
 	const finishDeferredLive = async (
-		receipt: Pick<PendingKitUpdate, "id" | "kitVersion">,
+		receipt: Pick<PendingKitUpdate, "id">,
 		deferred: LiveDeferredOnlyDetail,
 		recorded: boolean,
 	): Promise<KitUpdateJobResult> => {
@@ -680,7 +706,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 			try {
 				const reconciled = reconcilePendingUpdate({ stateRoot: config.stateRoot, prefix: config.prefix, id: receipt.id });
 				return await finishActivation({ receiptId: receipt.id, activeVersion: reconciled.activeVersion, omp: judgedOmp,
-					postcheck: { postcheck: "PASS" }, targetVersion: receipt.kitVersion, runningVersion });
+					postcheck: { postcheck: "PASS" }, targetVersion: reconciled.activeVersion, runningVersion });
 			} catch (error) {
 				const refusal = error instanceof Error ? error.message : String(error);
 				return record(config, runId, { status: "PENDING", receiptId: receipt.id, activeVersion: liveVersion,
@@ -693,7 +719,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 				notification: !recorded, reason: "KIT_POSTCHECK_DEFERRED", receipt: "PENDING", ...check, relink: "NOT_RUN", service: "NOT_RUN" });
 		}
 		return await compensateFailure({ receiptId: receipt.id, automatic: judged, postcheck: check,
-			activeVersion: liveVersion, targetVersion: receipt.kitVersion, omp: judgedOmp, runningVersion });
+			activeVersion: liveVersion, omp: judgedOmp, runningVersion });
 	};
 	/**
 	 * PENDINGSTUCK1: finish a pending receipt that carries no deferred-live detail. The live ladder runs again; a PASS with the
@@ -705,7 +731,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 	 * An executed failure, a changed OMP or a throwing ladder returns null and the receipt stays PENDING exactly as before:
 	 * a restart has no witness for why the first postcheck failed, so nothing is undone here.
 	 */
-	const finishRecovered = async (receipt: Pick<PendingKitUpdate, "id" | "kitVersion">): Promise<KitUpdateJobResult | null> => {
+	const finishRecovered = async (receipt: Pick<PendingKitUpdate, "id">): Promise<KitUpdateJobResult | null> => {
 		const ompResolver = dependencies.omp ?? (() => selectUpdateOmp({ ...process.env, HOME: config.home }));
 		const judgedOmp = ompResolver();
 		if (judgedOmp === null) return null;
@@ -728,7 +754,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		let reconciled: KitReconcileResult;
 		try { reconciled = reconcilePendingUpdate({ stateRoot: config.stateRoot, prefix: config.prefix, id: receipt.id }); } catch { return null; }
 		return await finishActivation({ receiptId: receipt.id, activeVersion: reconciled.activeVersion, omp: judgedOmp,
-			postcheck, targetVersion: receipt.kitVersion, runningVersion: runningReleaseVersion(config.prefix) });
+			postcheck, targetVersion: reconciled.activeVersion, runningVersion: runningReleaseVersion(config.prefix) });
 	};
 	try {
 		// A restart has no trustworthy postcheck/OMP identity witness. Never guess an undo reason or
@@ -773,6 +799,7 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// Nothing reads kit-update-job-*.json except this post-mortem scan, so
 		// skipping the write loses no consumer.
 		if (!source) { pruneKitUpdateRunRecords(config.stateRoot); return { status: "CURRENT", receiptId: null, activeVersion: installedVersion(config.prefix), notification: false, relink: "NOT_RUN", service: "NOT_RUN" }; }
+		if (source.version !== installedVersion(config.prefix)) assertKitUpdateTarget(config.prefix, config.stateRoot, source.version);
 		const preview = await plan({ prefix: config.prefix, stateRoot: config.stateRoot, home: config.home, platform: config.platform, ...source });
 		if (preview.status === "CURRENT") { pruneKitUpdateRunRecords(config.stateRoot); return { status: "CURRENT", receiptId: null, activeVersion: preview.current.version, notification: false, relink: "NOT_RUN" }; }
 		// Never a project: launchd runs the job from HOME, and watching HOME's .omp/.agents/.claude as one made every live postcheck fail.
@@ -842,11 +869,16 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 					notification: true, reason, receipt: "PENDING", ...postcheck, relink: "NOT_RUN", service: "NOT_RUN" });
 			}
 			return await compensateFailure({ receiptId: result.receiptId, automatic: result.postcheck, postcheck,
-				activeVersion, targetVersion: source.version, omp: result.omp ?? null, runningVersion });
+				activeVersion, omp: result.omp ?? null, runningVersion });
 		}
 		return await finishActivation({ receiptId: result.receiptId, activeVersion, omp: result.omp ?? null,
-			postcheck, targetVersion: source.version, runningVersion });
+			postcheck, targetVersion: activeVersion ?? source.version, runningVersion });
 	} catch (error) {
+		if (error instanceof KitUpdateHoldError) {
+			const held = error.code === "KIT_UPDATE_ROLLBACK_HELD";
+			return { status: held ? "SKIPPED" : "REFUSED", receiptId: error.receiptId, activeVersion: installedVersion(config.prefix),
+				...(error.version ? { targetVersion: error.version } : {}), notification: false, reason: error.code, relink: "NOT_RUN", service: "NOT_RUN" };
+		}
 		const reason = error instanceof Error ? error.message : String(error);
 		if (reason === "KIT_UPDATE_POLL_DEFERRED") return { status: "SKIPPED", receiptId: null,
 			activeVersion: installedVersion(config.prefix), notification: false, reason, relink: "NOT_RUN", service: "NOT_RUN" };

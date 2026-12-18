@@ -1,9 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { reconcilePendingUpdate, undoKitUpdate } from "../../src/kit-update.ts";
+import { runSync } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 // ompkit-3isy.1 UPDREC1: a supported reconcile path for PARTIAL receipts.
 
@@ -73,6 +75,13 @@ test("[2] planted: differing active bytes refuse and stay pending", () => {
 	}
 });
 
+function runUpdate(root: string, ...args: string[]) {
+	const result = runSync([process.execPath, join(repoRoot, "src", "cli.ts"), "update", ...args, "--json"], {
+		deadline_s: fixtureDeadlineS(), cwd: repoRoot, env: { ...process.env, HOME: root, XDG_STATE_HOME: root },
+	});
+	return { exitCode: result.rc, stdout: new TextDecoder().decode(result.stdout) };
+}
+
 test("CLI without --prefix reports relink failures and refuses tampered postimages", () => {
 	for (const tampered of [false, true]) {
 		const ctx = fixture({
@@ -106,7 +115,7 @@ test("CLI without --prefix reports relink failures and refuses tampered postimag
 			rmSync(ctx.root, { recursive: true, force: true });
 		}
 	}
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("unknown receipt id and missing activation record refuse", () => {
 	const ctx = fixture();
@@ -198,5 +207,55 @@ test("KITREC1: reconcile-then-undo is supported once, and post-reconcile tamper 
 		} finally { rmSync(ctx.root, { recursive: true, force: true }); }
 	}
 });
+
+test("KITROLLBACKHOLD1: update status shows held and pending side by side, then refuses invalid evidence", () => {
+	const ctx = fixture();
+	try {
+		const stateRoot = join(ctx.root, "omp-kit");
+		renameSync(ctx.stateRoot, stateRoot);
+		const prior = join(ctx.prefix, "releases", "0.2.16", "bin", "omp-kit");
+		mkdirSync(join(ctx.prefix, "releases", "0.2.16", "bin"), { recursive: true });
+		writeFileSync(prior, "old", { mode: 0o755 });
+		undoKitUpdate({ stateRoot, prefix: ctx.prefix, receiptId: ID });
+		const activation = join(stateRoot, `kit-activation-${ID}.json`);
+		const bytes = readFileSync(activation, "utf8");
+		const old = JSON.parse(bytes);
+		const retryId = "fedcba98-7654-4321-abcd-0123456789ab";
+		const pending = join(stateRoot, "kit-update.pending.json");
+		writeFileSync(pending, JSON.stringify({ id: retryId, state: "PENDING", scope: "kit", identitySha256: old.before.sha256,
+			kitVersion: old.before.version, ompVersion: null, channel: null }), { mode: 0o600 });
+		writeFileSync(join(stateRoot, `kit-activation-${retryId}.json`), JSON.stringify({ ...old, id: retryId, state: "READY" }), { mode: 0o600 });
+		const link = join(ctx.prefix, "bin", "omp-kit");
+		rmSync(link);
+		symlinkSync(old.after.target, link);
+		const stateNames = readdirSync(stateRoot).sort();
+		const status = runUpdate(ctx.root, "status", "--prefix", ctx.prefix);
+		expect(status.exitCode).toBe(0);
+		expect(JSON.parse(status.stdout).data).toMatchObject({
+			status: "PENDING", active_version: "0.2.17",
+			held: [{ version: "0.2.17", receipt_id: ID, reason: "KIT_UPDATE_ROLLBACK_HELD", retry: expect.stringContaining("--retry-held 0.2.17") }],
+			pending: { receipt_id: retryId, from_version: "0.2.16", target_version: "0.2.17" },
+		});
+		expect(readdirSync(stateRoot).sort()).toEqual(stateNames);
+		const conflict = runUpdate(ctx.root, "--retry-held", "0.2.17", "--reconcile", retryId, "--yes");
+		expect(conflict.exitCode).toBe(2);
+		expect(JSON.parse(conflict.stdout).errors[0].code).toBe("KIT_RETRY_HELD_MISMATCH");
+		expect(readdirSync(stateRoot).sort()).toEqual(stateNames);
+		expect(readFileSync(activation, "utf8")).toBe(bytes);
+		expect(reconcilePendingUpdate({ stateRoot, prefix: ctx.prefix, id: retryId }).activeVersion).toBe("0.2.17");
+		const reconciled = runUpdate(ctx.root, "status", "--prefix", ctx.prefix);
+		expect(reconciled.exitCode).toBe(0);
+		expect(JSON.parse(reconciled.stdout).data).toMatchObject({ active_version: "0.2.17", held: [], pending: null,
+			current_holds: [{ version: "0.2.17", receipt_id: ID, reason: "KIT_UPDATE_ROLLBACK_HELD", status: "CURRENT" }] });
+		expect(readFileSync(activation, "utf8")).toBe(bytes);
+		writeFileSync(activation, JSON.stringify({ ...old, after: { ...old.after, sha256: old.before.sha256 } }));
+		const invalid = runUpdate(ctx.root, "status", "--prefix", ctx.prefix);
+		expect(invalid.exitCode).toBe(2);
+		expect(JSON.parse(invalid.stdout)).toMatchObject({
+			data: { status: "INVALID", receipt_id: ID }, errors: [{ code: "KIT_UPDATE_HOLD_INVALID" }],
+		});
+		expect(readlinkSync(link)).toBe(old.after.target);
+	} finally { rmSync(ctx.root, { recursive: true, force: true }); }
+}, fixtureDeadlineS(30) * 1000);
 
 afterAll(() => cleanupAllOwnedTmp());
