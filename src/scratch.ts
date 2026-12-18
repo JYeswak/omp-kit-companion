@@ -12,6 +12,7 @@ import { runSync } from "./kitlib/run.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
+import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
 /**
@@ -2009,7 +2010,7 @@ export function quarantineDirsFor(home: string, roots: readonly string[]): strin
 	for (const root of roots) {
 		const local = join(root, QUARANTINE_LOCAL_DIR);
 		try {
-			if (statSync(local).isDirectory() && !isSymlink(local)) dirs.push(local);
+			if (isRealDirectoryNoFollow(local)) dirs.push(local);
 		} catch { /* absent: nothing quarantined there */ }
 	}
 	return dirs;
@@ -2246,7 +2247,7 @@ export function resolveSystemWorkDirs(deps: Pick<InspectDeps, "systemTempBases" 
 				continue;
 			}
 			try {
-				if (statSync(dir).isDirectory() && !isSymlink(dir)) roots.push(dir);
+				if (isRealDirectoryNoFollow(dir)) roots.push(dir);
 			} catch { /* concurrent deletion */ }
 		}
 	}
@@ -2358,7 +2359,7 @@ export function scratchRootRegistryDir(env: NodeJS.ProcessEnv = process.env): st
 function repoScratchRoot(repo: string): string | null {
 	const root = join(repo, "var", "agent-tmp");
 	try {
-		if (!existsSync(join(repo, ".git")) || isSymlink(repo) || isSymlink(join(repo, "var")) || isSymlink(root) || !statSync(root).isDirectory()) return null;
+		if (isSymlink(repo) || !existsSync(join(repo, ".git")) || isSymlink(join(repo, "var")) || isSymlink(root) || !statSync(root).isDirectory()) return null;
 	} catch {
 		return null;
 	}
@@ -2427,8 +2428,7 @@ export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
 	for (const project of projects) {
 		const candidate = join(dev, project, "var", "agent-tmp");
 		try {
-			const stat = statSync(candidate);
-			if (stat.isDirectory() && !isSymlink(candidate) && !isSymlink(join(dev, project, "var")) && !isSymlink(join(dev, project))) {
+			if (!isSymlink(join(dev, project)) && !isSymlink(join(dev, project, "var")) && !isSymlink(candidate) && statSync(candidate).isDirectory()) {
 				add(candidate, "developer");
 			}
 		} catch {
@@ -2437,18 +2437,17 @@ export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
 	}
 	for (const { repo, source } of fleetWatchRepos(home)) {
 		try {
-			// A fleet repo may be named through an alias; its real path is the repo.
-			if (underBlockedMount(repo)) continue;
+			if (underBlockedMount(repo) || isSymlink(repo)) continue;
 			const real = realpathSync(repo);
 			const candidate = join(real, "var", "agent-tmp");
-			if (statSync(candidate).isDirectory() && !isSymlink(candidate) && !isSymlink(join(real, "var"))) add(candidate, source);
+			if (!isSymlink(join(real, "var")) && !isSymlink(candidate) && statSync(candidate).isDirectory()) add(candidate, source);
 		} catch {
 			continue;
 		}
 	}
 	for (const root of registeredScratchRoots()) add(root, "registered");
 	try {
-		if (statSync(fleetTestTmpBase()).isDirectory() && !isSymlink(fleetTestTmpBase())) add(fleetTestTmpBase(), "fleet-test-tmp");
+		if (!isSymlink(fleetTestTmpBase()) && statSync(fleetTestTmpBase()).isDirectory()) add(fleetTestTmpBase(), "fleet-test-tmp");
 	} catch {
 		/* absent until a suite creates it */
 	}
@@ -2464,7 +2463,7 @@ export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
 			if (!entry.startsWith("omp-")) continue;
 			const candidate = join(base, entry);
 			try {
-				if (statSync(candidate).isDirectory() && !isSymlink(candidate)) add(candidate, "temp");
+				if (isRealDirectoryNoFollow(candidate)) add(candidate, "temp");
 			} catch {
 				continue;
 			}
@@ -5829,7 +5828,7 @@ function isNestedWorkDir(path: string, start = 0): boolean {
 	return false;
 }
 
-function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit,
+export function eachSessionDir(root: string, visit: (dir: string) => void, visitNested: (dir: string) => void = visit,
 	onUnreadable?: (error: NodeJS.ErrnoException) => void): void {
 	let entries: string[];
 	try {
@@ -5845,6 +5844,7 @@ function eachSessionDir(root: string, visit: (dir: string) => void, visitNested:
 	}
 	for (const entry of entries) {
 		if (entry === "." || entry === "..") continue;
+		if (!isRealDirectoryNoFollow(join(root, entry))) continue;
 		let children: string[];
 		try {
 			children = readdirSync(join(root, entry));
