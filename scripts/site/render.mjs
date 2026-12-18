@@ -285,7 +285,7 @@ figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
 .fig-body{max-width:100%;overflow-x:auto}
-.fig-body svg,.fig-body canvas{max-width:100%;height:auto;display:block}
+.fig-body svg,figure canvas{max-width:100%;height:auto;display:block}
 .fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
 .fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
 .fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
