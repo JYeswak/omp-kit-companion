@@ -19,9 +19,9 @@ A tested rule pack, 16 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
 Install the newest release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+
-(installed but not logged in). To run your first rule check, also put `omp`
-and `bun` on PATH. If Bun is missing, [install it](https://bun.sh/docs/installation)
-and verify `bun --version` in a new shell. See [Installation](#installation).
+(installed, not logged in). The first rule check also needs `omp` and `bun`
+on PATH; if Bun is missing, [install it](https://bun.sh/docs/installation) and
+check `bun --version` in a new shell. See [Installation](#installation).
 
 ```sh
 sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
@@ -298,7 +298,9 @@ Tool list with install and verify commands: [docs/setup.md](docs/setup.md).
 
 ### 1. Latest release installer (recommended)
 
-Run the installer command from the top of this README; it installs the newest release.
+```sh
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+```
 
 [`get.sh`](installer/get.sh) runs only after a full download and fetches the
 selected tag's installer, not `main`'s. See
@@ -482,9 +484,9 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | Command | Usage | What it does | Example |
 |---|---|---|---|
 | `omp-kit full-suite verdict` | `list [TREE] [--repo PATH] \| get TREE [--repo PATH]` | Show tree, judge identity, verdict and integrity, including invalid records | `omp-kit full-suite verdict list --json` |
-| `omp-kit status` | `status` | Kit and OMP presence; runtime `effective_rules` is `NOT_RUN` (use `doctor --scope rules --json`); changes nothing | `omp-kit status --json` |
+| `omp-kit status` | `status` | Kit and OMP presence; runtime `effective_rules` is `NOT_RUN` (use `doctor --scope rules --json`); no changes | `omp-kit status --json` |
 | `omp-kit lessons` | `lessons add --class CLASS --what TEXT --evidence TEXT [--kind KIND] [--project PATH] [--commit --bead ID]` | Append an evidence-backed lesson; `--commit` is for lead publication | `omp-kit lessons add --class MISSING_EDGE --what w --evidence e` |
-| `omp-kit fleet-lessons` | `fleet-lessons [--project PATH]... [--json]` | Read current lesson advice, preserved history and unresolved references without intake or service effects | `omp-kit fleet-lessons --project . --json` |
+| `omp-kit fleet-lessons` | `fleet-lessons [--project PATH]... [--json]` | Read lesson advice, preserved history and unresolved references without intake or service effects | `omp-kit fleet-lessons --project . --json` |
 | `omp-kit mine` | `mine --since DATE --until DATE [--project P\|--all] [--json]` | Read-only UTC-window mining of transcripts, tracker, git and hooks; ranked cited candidates; unbound events quarantined; unmeasured minutes null | `omp-kit mine --since 2026-10-01 --until 2026-11-01 --all --json` |
 | `omp-kit milestone` | `milestone pin\|unpin SESSION BEAD... --reason TEXT`; `milestone date SESSION DATE --reason TEXT`; `milestone show SESSION`; `milestone launch SESSION [--set KEY=VALUE]` | Launch READY iff 4 resolve | `omp-kit milestone launch cfsios --json` |
 | `omp-kit tools` | `verify NAME ...`; `update ovnfs [--plan\|--apply]` | Pinned hashes; update verifies and swaps with rollback | `omp-kit tools update ovnfs --apply --json` |
@@ -503,10 +505,10 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit undo` | `undo RUN_ID [--yes]` | Restore one verified receipt | `omp-kit undo RUN_ID --yes` |
 | `omp-kit audit` | `audit` | Receipt chronology | `omp-kit audit --json` |
 | `omp-kit why` | `why RUN_ID` | Explain one recorded run | `omp-kit why RUN_ID --json` |
-| `omp-kit explain` | `explain [--seat S] [--last N]` | Bounded gate-event history and current gate-contract forms from known fleet roots or the current repository; other repo paths are skipped; DCG is not read without a verified seat join | `omp-kit explain --seat RoseSquirrel --json` |
+| `omp-kit explain` | `explain [--seat S] [--last N]` | Gate-event history and gate-contract forms from fleet roots or the current repository; other repo paths are skipped; DCG is not read without a verified seat join | `omp-kit explain --seat RoseSquirrel --json` |
 | `omp-kit update` | `update [--plan\|--apply] --version X.Y.Z --index PATH --archive PATH` or `update --reconcile RECEIPT --yes [--prefix PATH]` | Guarded update from a local index + archive; never infers latest (`LOCAL_SOURCE_REQUIRED` names missing files) | `omp-kit help update` |
 | `omp-kit review` | `review rules\|reduce` | Compare two rule versions on witness unions or minimize a reproduced false fire | `omp-kit review rules --incumbent-rules /old/rules --incumbent-cases /old/cases.tsv --candidate-rules /new/rules --candidate-cases /new/cases.tsv --json` |
-| `omp-kit corpus` | `corpus --sessions ABS_DIR [--out ABS_FILE] [--plan]` | Per-rule fire rates over transcripts; never uploads; `--sessions` must exist (fresh HOMEs have none) | `omp-kit corpus --sessions /absolute/sessions --json` |
+| `omp-kit corpus` | `corpus --sessions ABS_DIR [--out ABS_FILE] [--plan]` | Per-rule fire rates over transcripts; never uploads; `--sessions` must exist (fresh HOMEs have none) | `omp-kit corpus --sessions /abs/sessions --json` |
 | `omp-kit skill-mine` | `skill-mine [--apply] \| status \| coverage --backlog PATH` | Mine 4 sources; prove rules held | `omp-kit skill-mine --json` |
 | `omp-kit skills` | `skills find Q... [--bm25] [--sections] \| skills index \| skills manual [--profile NAME] \| skills canary-report` | Find skills, return exact sections, build their corpus, apply or undo a smaller catalog, report canary searches; a stale index fallback is marked. | `omp-kit skills find isolated checkout --sections --json` |
 | `omp-kit lsp` | `lsp setup --plan [--project PATH] [--file PATH]` | Readiness only; full needs a source-backed OMP | `omp-kit lsp setup --plan --json` |
@@ -514,8 +516,8 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit planning` | `planning score\|convert\|kickoff\|prompt\|reviews` | Planning diagnostics, conversion, kickoff check, plan-review check, or a pinned prompt. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml` fields and hashes; `anchor` compares live-doc Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
-| `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work must complete its author's `in_review` handoff before replay; open-bead verification remains supported | `omp-kit verify x` |
-| `omp-kit verify migration-count` | `verify migration-count --tracker PATH [--tracker PATH ...] [--json]` | Count active acceptance boxes that need an explicit outcome for the strict verifier cutover. Reads trackers without syncing or executing boxes; unreadable trackers produce no count. | `omp-kit verify migration-count --tracker ~/Developer/omp-kit --json` |
+| `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work needs its author's `in_review` handoff before replay; open-bead verification stays supported | `omp-kit verify x` |
+| `omp-kit verify migration-count` | `verify migration-count --tracker PATH [--tracker PATH ...] [--json]` | Count active acceptance boxes needing an explicit outcome for the strict verifier cutover. Reads trackers without syncing or executing boxes; unreadable trackers produce no count. | `omp-kit verify migration-count --tracker ~/Developer/omp-kit --json` |
 | `omp-kit slice-verify` | `slice-verify --overlay PATH [--test FILE...]` | Base-vs-overlay verdict | `omp-kit slice-verify --overlay src/next.ts --test tests/cli/next.test.ts` |
 | `omp-kit drain` | `drain close-queue\|stale-claims (--db PATH \| --project DIR) [--repo DIR] [--json]` | Report landed-but-open beads and orphaned claims; reclaim only with no live holder; UNKNOWN never reclaimed | `omp-kit drain stale-claims --project .` |
 | `omp-kit load` | `load watch` | One load census sample to the state root | `omp-kit load watch --json` |
@@ -534,7 +536,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for already-present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage the kit's launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |
 | `omp-kit send` | `send SESSION PANE MESSAGE [--no-bead-reason TEXT] [--drop-dir PATH]` | Tags agent text; bare slash commands; refuses forgeries | `omp-kit send s %1 "status" --json` |
-| `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: ancestry for a commit, holders and remaining seconds for a path, a fetched remote tip; unknown is never reported as free or unchanged | `omp-kit help state` |
+| `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: commit ancestry, path holders and remaining seconds, a fetched remote tip; unknown is never reported as free or unchanged | `omp-kit help state` |
 | `omp-kit brief` | `brief --repo PATH [--paths PATH...]` \| `brief frontier` \| `brief build` | Gate contract, frontier or operations brief | `omp-kit brief frontier` |
 | `omp-kit sha` | `sha SHA [--repo PATH]...` | Which fleet repos hold a commit; exit 0 found, 1 absent everywhere | `omp-kit sha dd82fb4e --json` |
 | `omp-kit custody` | `custody check --repo PATH [--agent NAME] [--reserve [--ttl SECONDS] [--reason TEXT]] PATH` | Answer whether one repo-relative path may be edited, from git and reservations | `omp-kit custody check --repo /path/to/repo --json doc/README.md` |
@@ -542,10 +544,10 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the receiving seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against its target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash); reply, push once per key, brief | `omp-kit imessage poll --json` |
-| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan a respawn of stale panes | `omp-kit fleet liveset --json` |
-| `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes, not a complete preview. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
+| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
+| `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
-| `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all`, `reservations [--check-staged]` | Board file reservations, one leased task per glob; `omp-kit release` frees, `omp-kit reservations` lists and audits | `omp-kit reserve 'src/mod/**' --reason ID --json` |
+| `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all`, `reservations [--check-staged]` | Board file reservations, one leased task per glob; `omp-kit release` frees, `omp-kit reservations` lists | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
 | `omp-kit tern-ref` | `tern-ref build\|query\|validate\|drift [--root DIR]` | Version-pinned local Tern Plugin SDK reference, with blind-label eval and drift re-index | `omp-kit tern-ref query --query 'restyle without rebuild'` |
 | `omp-kit infra` | `infra pin\|check\|promote\|undo\|upgrade-plan\|upgrade-verify` | Pin, test, promote toolchain; gate machine upgrades | `omp-kit infra pin --json` |
@@ -571,9 +573,9 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `apply policy` | Per-profile TTSR keys via native `omp config set`, with profile backup and read-back; `--profiles NAMES\|all`, `--include-default`. The apply writes a reversal receipt; `undo` restores the values | `omp-kit apply policy --plan --json` |
 | `apply extensions` | Install portable defaults into selected profiles; `--fleet` selects the external-tool fleet integrations instead | `omp-kit apply extensions --plan --profiles all --json` |
 | `apply plugin` | Link the kit plugin package into profiles (`--store` is the kit root holding `package.json`, `rules/`, `extensions/`); bare form plans the default profile, else `--profiles all --include-default` | `omp-kit apply plugin --plan --profiles all --include-default --json` |
-| `apply mcp` | Import MCP servers from claude, cursor, codex, project or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`): seed the file in the example, then `--from` it | `echo '{"mcpServers":{"x":{"command":"true"}}}' > "$HOME/.cache/mcp.json" && omp-kit apply mcp --from "$HOME/.cache/mcp.json" --servers all --profiles all --plan --json` |
+| `apply mcp` | Import MCP servers from claude, cursor, codex, project or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`): seed the file, then `--from` it | `echo '{"mcpServers":{"x":{"command":"true"}}}' > mcp.json && omp-kit apply mcp --from mcp.json --servers all --profiles all --plan --json` |
 | `activation opt-out` | Record an opt-out with a reason; empty reasons are refused and nothing is written | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
-| `repair --scope rules` / `policy` / `extensions` / `skills` / `repo-index` | Reversible repair (`skills` saves the local `jeff-planning-enhanced` SKILL.md under `<state>/backups/<receipt id>/` before overwriting it; `omp-kit undo RUN_ID` restores it; `github` unsupported: `UNSUPPORTED_REPAIR_SCOPE`; `repo-index`: foreign index/remote) | `omp-kit repair --scope policy --plan --json` |
+| `repair --scope rules` / `policy` / `extensions` / `skills` / `repo-index` | Reversible repair (`skills` saves the local `jeff-planning-enhanced` SKILL.md under `<state>/backups/<receipt id>/`; `omp-kit undo RUN_ID` restores it; `github` unsupported: `UNSUPPORTED_REPAIR_SCOPE`; `repo-index`: foreign index/remote) | `omp-kit repair --scope policy --plan --json` |
 | `repair --scope state` | Restore the private state root to mode 0700, nothing else | `omp-kit repair --scope state --plan --json` |
 | `service list` / `status [JOB\|--all]` | Known jobs with installed and loaded state. `loaded` true with `installed` false means the label runs from another install | `omp-kit service status --all --json` |
 | `service install JOB` | Render, diff, back up, bootstrap, verify; `--replace` takes over a label loaded from another plist; needs `$HOME/.local/bin/omp-kit` first, else `LAUNCHER_UNAVAILABLE` | `omp-kit service install omp-watch --dry-run --json` |
@@ -586,7 +588,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `infra check` | Run the ladder with a candidate binary first on PATH: `PASS`, `FAIL`, `INCONCLUSIVE`; refuses above 1.5x cores unless `--wait` or `--force` | `omp-kit infra check --tool bun --candidate X.Y.Z --binary /abs/bun --json` |
 | `infra promote` | Certify a checked candidate into the pin file (`--human --apply --yes`) | `omp-kit infra promote --tool bun --candidate X.Y.Z --binary /abs/bun --human --apply --yes` |
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
-| `scratch new` / `plan` / `release DIR` / `apply` | A finished session's scratch can be reaped while its parent seat still runs. It stops counting toward the seat cap only when the session ended and no open files, live or unverified users, holds or untransferred evidence keep it. Retirement rechecks open files and hard links before deleting. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
+| `scratch new` / `plan` / `release DIR` / `apply` | A finished session's scratch can be reaped while its parent seat still runs. It stops counting toward the seat cap only when the session ended and no open files, live or unverified users, holds or untransferred evidence keep it. Deletion rechecks open files and hard links. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
 | `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes for manual use; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
 | `planning convert` | Markdown to beads: rehearse with `--db`, write with `--apply --tracker-root DIR --actor ACTOR`, or read with `--admit`; needs `br`. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
 | `planning prompt` | Print one pinned prompt (blend, refine, polish) after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |
@@ -617,7 +619,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `--scope browsers` | Browser processes and leftover automation clones | |
 | `--scope services` | launchd jobs: running, idle, failing, path mismatch; `--services FILE` checks a required-jobs list | |
 | `--scope regex-tools` | Regex engineering tools on PATH | |
-| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
+| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or `AGENT_NAME` if unset; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
 | `--scope dicklesworthstone` | Installed agent tools (`ntm`, `br`, `caam`, ...) behind their latest release | |
@@ -636,13 +638,13 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `--scope plugin_release` | Linked vs latest published plugin version, per profile | |
 | `--scope mission` | Repos building through rch and whether their gate calls the kit lease | |
 | `--scope hooks` | Stale hook members per fleet repo | |
-| `--scope push-latency` | Repo median/max pre-push span and five slowest members from gate-events; excludes transport and untimed rows; incomplete input is `PARTIAL` | `omp-kit doctor --scope push-latency --json` |
+| `--scope push-latency` | Repo median/max pre-push span and five slowest gate-event members; excludes transport and untimed rows; incomplete is `PARTIAL` | `omp-kit doctor --scope push-latency --json` |
 | `--scope rch` | Worker gc roots and health | |
-| `--scope land` | Land guard identity: pane identity and reservations qualified against the publication parent | `omp-kit doctor --scope land --project PATH` |
-| `--scope activation` | ON, OFF-WITH-REASON, or OFF-NO-REASON for rule packs, extensions, profile links, kit services, and hook members; OFF-NO-REASON exits nonzero | |
+| `--scope land` | Land guard identity: pane identity and reservations qualified against the parent | `omp-kit doctor --scope land --project PATH` |
+| `--scope activation` | ON, OFF-WITH-REASON or OFF-NO-REASON for rule packs, extensions, profile links, kit services and hook members; OFF-NO-REASON exits nonzero | |
 | `--scope release` | Exact origin/main cut readiness, including hosted CI for that commit; no suites or signing | `omp-kit doctor --scope release --project PATH` |
-| `--scope release_skew` | Installed release vs `origin/main`: FAIL past 24 h of unreleased commits; unreadable refs are UNVERIFIED, never OK | |
-| `--scope access` | Opens `~/Desktop`, `~/Documents` and each network or removable mount with the kit's own binary under a 5 s deadline; a blocked open is `TCC_CONSENT_PENDING` (an unanswered prompt hangs new omp starts), a refused one `DENIED` | |
+| `--scope release_skew` | Installed release vs `origin/main`: FAIL past 24 h unreleased commits; unreadable refs are UNVERIFIED, never OK | |
+| `--scope access` | Opens `~/Desktop`, `~/Documents` and network or removable mounts with the kit's own binary under a 5 s deadline; a blocked open is `TCC_CONSENT_PENDING` (an unanswered prompt hangs new omp starts), a refused one `DENIED` | |
 `doctor` also takes rules-calibration flags (`--corpus-report`, `--labels`,
 `--seed`, `--sample-size`, `--noisy-lower-bound`) for reading an F2 corpus
 report without writing.
