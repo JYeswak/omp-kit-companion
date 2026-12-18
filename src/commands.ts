@@ -65,6 +65,10 @@ const cleanClosesData: DataSchema = { type: "object", required: ["overall"], pro
 } };
 const testData: DataSchema = { type: "object", required: ["overall"], properties: {
 	overall: { enum: ["PASS", "FAIL", "BLOCKED", "UNVERIFIED", "NOT_RUN", "OK"] },
+	unprovable: { type: "array", items: { type: "object", required: ["component", "status", "reason"], properties: {
+		component: { type: "string" }, status: { enum: ["UNVERIFIED", "NOT_RUN"] }, reason: { type: "string" },
+	} } },
+	diagnostic_blockers: { type: "array", items: { type: "string" } },
 	recorded: { type: "boolean" },
 	test: { type: "object", required: ["status"], properties: {
 		status: { enum: ["PASS", "FAIL", "BLOCKED"] },
