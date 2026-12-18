@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runFixture } from "./fixture-process.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
+import { collectHistory } from "../../scripts/release-notes.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const scratch = join(repo, "var", "agent-tmp");
@@ -117,4 +118,36 @@ test("a merged PR that ships a source path still needs a release note (planted)"
 	const missing = release("check", "--base-tag", "v0.2.2", "--head", "HEAD");
 	expect(missing.exitCode).toBe(1);
 	expect(missing.output).toContain("merged PR #58 has no changelog.d fragment or tagged line in CHANGELOG.md ## [Unreleased]");
+});
+
+test("a squash-merged [ompkit-<slug>] PR is covered by its slug fragment (NOTESQUASHTITLE1)", async () => {
+	const base = git("rev-parse", "v0.2.2");
+	const tree = treeWithFiles(base, {
+		"src/fixture-visual.mjs": "// shipped change with a slug-named fragment\n",
+		"changelog.d/llvhy.5.md": "### Fixed\n\n- The fixture ships without naming a pull request.\n",
+	});
+	const squash = commitTree(tree, [base], "[ompkit-llvhy.5] site visual render: instrument items (#1011)", []);
+	git("update-ref", "refs/heads/main", squash);
+	const history = await collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture", async () => "[ompkit-llvhy.5] site visual render: instrument items");
+	const row = history.directCommits.find((entry) => "bead" in entry && entry.bead === "ompkit-llvhy.5");
+	expect(row, JSON.stringify(history.directCommits)).toMatchObject({ bead: "ompkit-llvhy.5", fragment: { path: "changelog.d/llvhy.5.md" } });
+});
+
+test("a squash-merged commit whose subject slug has no fragment still refuses (planted)", async () => {
+	const base = git("rev-parse", "v0.2.2");
+	// The hosted PR title (llvhy.5) covers the merge loop through changelog.d/llvhy.5.md, but the
+	// squash commit's own subject names other.9 and there is no fragment for that slug: the new
+	// direct-commit lookup must refuse rather than fall through to any other fragment.
+	const tree = treeWithFiles(base, {
+		"src/fixture-visual.mjs": "// shipped change with a slug mismatch\n",
+		"changelog.d/llvhy.5.md": "### Fixed\n\n- The fixture ships without naming a pull request.\n",
+	});
+	const squash = commitTree(tree, [base], "[ompkit-other.9] site visual render: instrument items (#1011)", []);
+	git("update-ref", "refs/heads/main", squash);
+	await expect(collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture", async () => "[ompkit-llvhy.5] site visual render: instrument items"))
+		.rejects.toThrow(/must have one Bead/);
 });
