@@ -1,0 +1,1 @@
+- `omp-kit lessons doctor [--project PATH] [--interval-min N] [--now ISO] [--tracker PATH] [--json]` exposes the existing lessons doctor (`inspectLessons`): lessons-log validity, overdue close check-ins and the close-to-check-in follow-up share, read-only; exit 0 on OK, 1 on FAIL, 2 on UNVERIFIED

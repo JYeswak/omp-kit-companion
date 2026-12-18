@@ -630,6 +630,21 @@ const lessonData: DataSchema = { type: "object", required: ["overall", "entry", 
 	overall: { enum: ["OK"] }, entry: { type: "object" }, commit: { type: ["object", "null"] },
 	lesson_id: { type: "string" },
 } };
+const lessonsDoctorData: DataSchema = { type: "object",
+	required: ["overall", "log_status", "log_path", "activity_status", "findings", "agents", "close_followup", "text"],
+	properties: {
+		overall: { enum: ["OK", "FAIL", "UNVERIFIED", "NOT_RUN"] }, log_status: { type: "string" }, log_path: { type: "string" },
+		activity_status: { type: "string" },
+		findings: { type: "array", items: { type: "object", required: ["code", "status", "message"], properties: {
+			code: { type: "string" }, status: { enum: ["FAIL", "UNVERIFIED"] }, message: { type: "string" },
+			agent: { type: "string" }, line: { type: "number" } } } },
+		agents: { type: "array", items: { type: "object", properties: {
+			agent: { type: "string" }, last_checkin_at: { type: ["string", "null"] }, last_activity_at: { type: "string" },
+			overdue: { type: "boolean" }, overdue_minutes: { type: ["number", "null"] } } } },
+		close_followup: { type: "object", required: ["closed", "followed_by_checkin", "share"], properties: {
+			closed: { type: ["number", "null"] }, followed_by_checkin: { type: ["number", "null"] }, share: { type: ["number", "null"] } } },
+		text: { type: "string" },
+	} };
 
 export const COMMANDS: readonly Command[] = [
 	TOOLS_COMMAND,
@@ -816,6 +831,12 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 			{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 		], example: "omp-kit lessons add --class MISSING_EDGE --what 'Caller was unwired' --evidence 'native CLI exit 2' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
+		{ name: "doctor", description: "Read-only lessons doctor: log validity, overdue close check-ins and the close-to-checkin follow-up share", usage: "lessons doctor [--project PATH] [--interval-min N] [--now ISO] [--tracker PATH] [--json]", flags: [
+			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
+			{ name: "--interval-min", value: "N", description: "Check-in interval in minutes; defaults to 120" },
+			{ name: "--now", value: "ISO", description: "As-of instant for a replay; defaults to now" },
+			{ name: "--tracker", value: "PATH", description: "Tracker root for close activity; defaults to the project when it has .beads" },
+		], example: "omp-kit lessons doctor --project . --json", runnable: true, dataSchema: lessonsDoctorData },
 	], example: "omp-kit lessons add --class MISSING_EDGE --what 'Caller was unwired' --evidence 'native CLI exit 2' --json", runnable: true, dataSchema: textData },
 	{ name: "fleet-lessons", description: "Read current lesson advice, preserved history and unresolved references; never runs intake, classification or services", usage: "fleet-lessons [--project PATH]... [--json]", flags: [
 		{ name: "--project", value: "PATH", repeatable: true, description: "Repository to read; repeat for cross-repo grouping, defaults to the current directory" },
