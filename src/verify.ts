@@ -1433,7 +1433,11 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	delete replayBase.NODE_OPTIONS;
 	// VERIFYHOSTENV1: the omp host's touch hook rides in through PYTHONPATH (a sitecustomize that opens a socket in every
 	// python box), BUN_OPTIONS (a --preload into every bun box) and PI_TOUCH_*; the verdict judges the export, not the host.
-	const hostHookKeys = Object.keys(replayBase).filter(key => key === "PYTHONPATH" || key === "PYTHONSTARTUP" || key === "BUN_OPTIONS" || key.startsWith("PI_TOUCH_")).sort();
+	// VERIFYPLANTENV1 (ompkit-fp72.146): the seat that started this verify also carries its own PLANT_PARENT (in shared
+	// replay the driver's parent sha). plant-parent.sh prefers that value over the export's HEAD~1, so a planted box replays
+	// the caller's tree instead of the export's and the verdict judges the wrong commit; strip it here. The deliberate
+	// replayEnv.PLANT_PARENT set below comes only from the bead's own bound commit.
+	const hostHookKeys = Object.keys(replayBase).filter(key => key === "PYTHONPATH" || key === "PYTHONSTARTUP" || key === "BUN_OPTIONS" || key === "PLANT_PARENT" || key.startsWith("PI_TOUCH_")).sort();
 	for (const key of hostHookKeys) delete replayBase[key];
 	if (hostHookKeys.length > 0) log.push(`replay env: removed host hook variables ${hostHookKeys.join(", ")}`);
 	replayBase.PATH = (env.PATH ?? "/usr/bin:/bin").split(delimiter)
