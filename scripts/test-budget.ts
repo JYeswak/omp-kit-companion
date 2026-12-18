@@ -34,6 +34,11 @@ type Reference = {
 type FilePolicy = {
 	cap: number; grandfathered: Map<string, number>; references: Map<string, Reference>;
 	envelope: { maxLoad: number; workerRule: "gate-default-widths" } | undefined;
+	// GATEBUDGET1 (ompkit-w9w4i): load1 per CPU above which a wall overage is waiting, not work. A run inside
+	// the qualification envelope (<= maxLoad per CPU) can still be contended - measured 2026-12-18 on 32 cores:
+	// load1 77 while tests/cli/release-local.test.ts used 42.5 s of CPU over 159.5 s of wall against a 90 s
+	// ceiling, 45 affected tests green. The wall clock decides only at or below this bound.
+	wallQuietLoad: number;
 };
 function digest(value: unknown, length: number): string {
 	if (typeof value !== "string" || value.length !== length) throw new Error("INVALID_INPUT reference evidence digest");
@@ -53,11 +58,15 @@ function filePolicy(config: Record<string, unknown>, predecessor = false): FileP
 		grandfathered.set(name, measured);
 	}
 	const references = new Map<string, Reference>();
-	if (predecessor && policy.version === undefined) return { cap, grandfathered, references, envelope: undefined };
+	if (predecessor && policy.version === undefined) return { cap, grandfathered, references, envelope: undefined, wallQuietLoad: 1 };
 	if (policy.version !== 2) throw new Error("INVALID_INPUT changed-file budget version");
 	const envelope = object(policy.envelope);
 	const maxLoad = number(envelope.max_load_per_cpu, "max_load_per_cpu");
 	if (maxLoad <= 0 || maxLoad > 2.5 || envelope.worker_rule !== "gate-default-widths") throw new Error("INVALID_INPUT qualification envelope (max_load_per_cpu 0 < x <= 2.5)");
+	// GATEBUDGET1: the wall clock's quiet bound. Absent means 1 load unit per CPU (the fleet's own single-seat
+	// width); it may never exceed the qualification envelope, so a policy cannot claim quiet and busy at once.
+	const wallQuietLoad = policy.wall_quiet_load_per_cpu === undefined ? Math.min(1, maxLoad) : number(policy.wall_quiet_load_per_cpu, "wall_quiet_load_per_cpu");
+	if (wallQuietLoad <= 0 || wallQuietLoad > maxLoad) throw new Error("INVALID_INPUT wall_quiet_load_per_cpu must be in (0, qualification max_load_per_cpu]");
 	for (const [name, value] of Object.entries(object(policy.references))) {
 		path(name);
 		const reference = object(value);
@@ -70,7 +79,7 @@ function filePolicy(config: Record<string, unknown>, predecessor = false): FileP
 			judge_sha256: digest(evidence.judge_sha256, 64), output_sha256: digest(evidence.output_sha256, 64),
 		} });
 	}
-	return { cap, grandfathered, references, envelope: { maxLoad, workerRule: "gate-default-widths" } };
+	return { cap, grandfathered, references, envelope: { maxLoad, workerRule: "gate-default-widths" }, wallQuietLoad };
 }
 
 function checkFilePolicy(config: Record<string, unknown>, baseline: Record<string, unknown>, repo: string) {
@@ -82,6 +91,7 @@ function checkFilePolicy(config: Record<string, unknown>, baseline: Record<strin
 		const old = previous.grandfathered.get(name);
 		if (old === undefined || ceiling > old) throw new Error(`FILE_BUDGET_RATCHET ${name}: grandfather list and measured ceilings may only shrink`);
 	}
+	if (previous.envelope && next.envelope && next.wallQuietLoad > previous.wallQuietLoad) throw new Error("FILE_BUDGET_RATCHET the wall quiet bound may only tighten");
 	if (previous.envelope && next.envelope && next.envelope.maxLoad > previous.envelope.maxLoad) {
 		// LOADCEIL1 (ompkit-yfuzp): the envelope may widen only when the policy says so in its own decision text,
 		// so a raise is an auditable policy change rather than an edit nobody can trace back to a ruling.
@@ -117,12 +127,23 @@ function judgeFiles(policy: FilePolicy, observed: Record<string, unknown>[], cha
 			&& finite(row.load_1m) && finite(row.load_1m_end)
 			&& row.load_1m <= ncpu * envelope.maxLoad && row.load_1m_end <= ncpu * envelope.maxLoad;
 		const cpuOver = equivalent !== undefined && equivalent > ceiling;
-		const wallOver = qualified && elapsed > ceiling;
+		// GATEBUDGET1: a qualified run that is above the quiet bound is contended even inside the envelope; an
+		// overage there with no CPU overage is the machine's queue, not the file's work, so it is neither RED nor
+		// PASS. Quiet runs and CPU overages keep refusing at any load.
+		const quietLimit = finite(ncpu) && ncpu > 0 && finite(row.load_1m) ? ncpu * policy.wallQuietLoad : undefined;
+		// No `!cpuOver` term here: it is redundant. `queued` requires `qualified`, and every qualified cpuOver
+		// row is already FILE_OVER_BUDGET by the status expression below (`cpuOver && qualified` precedes the
+		// queued arm), so the term could be deleted without changing any status, clock, queued row or exit code
+		// (probed on a load-77.474 / elapsed-159477 / cpu-46 s row: identical JSON and rc 1 with and without it).
+		// A guard that cannot be observed is not a guard; the behaviour it protected is expressed by precedence.
+		const queued = qualified && quietLimit !== undefined && Number(row.load_1m) > quietLimit && elapsed > ceiling;
+		const wallOver = qualified && !queued && elapsed > ceiling;
 		return {
 			path: name, elapsed_s: elapsed, cpu_s: cpu, equivalent_wall_s: equivalent, cap_s: ceiling,
 			qualified, ncpu, workers: workerCount, default_workers: defaultWorkers, load_1m: row.load_1m, load_1m_end: row.load_1m_end,
-			status: wallOver || (cpuOver && qualified) ? "FILE_OVER_BUDGET" : cpuOver ? "UNQUALIFIED" : qualified ? "OK" : "NOT_CALIBRATED",
-			clock: cpuOver ? "cpu-equivalent" : wallOver ? "qualified-wall" : undefined,
+			quiet_limit: quietLimit,
+			status: wallOver || (cpuOver && qualified) ? "FILE_OVER_BUDGET" : queued ? "QUEUED" : cpuOver ? "UNQUALIFIED" : qualified ? "OK" : "NOT_CALIBRATED",
+			clock: cpuOver ? "cpu-equivalent" : wallOver ? "qualified-wall" : queued ? "busy-wall" : undefined,
 			reference_evidence: reference?.evidence,
 		};
 	});
@@ -237,6 +258,7 @@ try {
 	}));
 	const uncalibrated = judgments.filter(row => row.status === "NOT_CALIBRATED");
 	const unqualified = judgments.filter(row => row.status === "UNQUALIFIED");
+	const queued = judgments.filter(row => row.status === "QUEUED");
 	if (annotateRecords && enforcement) {
 		const byPath = new Map(judgments.map(row => [row.path, row]));
 		for (const row of observed) {
@@ -267,8 +289,8 @@ try {
 	const makespanLowerBound = Math.max(total / workers, longest.elapsed_ms / 1000);
 	const aggregateOverBudget = derive && makespanLowerBound > cycle;
 	const result = { status: violations.length ? "OVER_BUDGET" : aggregateOverBudget ? "AGGREGATE_OVER_BUDGET" : "OK", mode: enforcement ? "enforce" : "derive", timings_dir: timingSource, W_s: total, p_max_s: longest.elapsed_ms / 1000, p_max_path: longest.path, m: workers, worker_count_source: seen.has("--workers") ? "declared" : "default_not_measured", makespan_lower_bound_s: makespanLowerBound, makespan_bound_note: "Necessary lower bound only; not a scheduling or p95 guarantee", push_p95_s: push, full_cycle_s: cycle, per_file_cap_s: cap, per_file_cap_status: heuristic.status, per_file_cap_mode: heuristic.mode, queueing, violations };
-	const fileResult = { cap_s: fileBudget?.cap, mode: "enforce", clock: "qualified-wall+cpu-equivalent", envelope: fileBudget?.envelope, judgments, violations: fileViolations, not_calibrated: uncalibrated, unqualified };
-	const output = { ...result, ...(fileBudget ? { file_budget: fileResult } : {}), status: fileViolations.length ? "FILE_OVER_BUDGET" : unqualified.length ? "UNQUALIFIED" : uncalibrated.length ? "NOT_CALIBRATED" : result.status };
+	const fileResult = { cap_s: fileBudget?.cap, mode: "enforce", clock: "qualified-wall+cpu-equivalent", envelope: fileBudget?.envelope, wall_quiet_load_per_cpu: fileBudget?.wallQuietLoad, judgments, violations: fileViolations, not_calibrated: uncalibrated, unqualified, queued };
+	const output = { ...result, ...(fileBudget ? { file_budget: fileResult } : {}), status: fileViolations.length ? "FILE_OVER_BUDGET" : queued.length ? "QUEUED" : unqualified.length ? "UNQUALIFIED" : uncalibrated.length ? "NOT_CALIBRATED" : result.status };
 	if (machine) console.log(JSON.stringify(output));
 	else {
 		console.log(`W=${total}s p_max=${result.p_max_s}s path=${longest.path} m=${workers} (${result.worker_count_source})`);
@@ -278,6 +300,7 @@ try {
 		if (aggregateOverBudget) console.log(`AGGREGATE_OVER_BUDGET max(W_s/m,p_max_s)=${makespanLowerBound} full_cycle_s=${cycle}; necessary lower bound only, not a p95 guarantee`);
 		for (const violation of fileViolations) console.error(`${violation.code} ${violation.path}: ${violation.clock}=${violation.clock === "cpu-equivalent" ? violation.equivalent_wall_s : violation.elapsed_s}s > ${violation.cap_s}s. ${violation.remedy}`);
 	}
+	for (const row of queued) console.error(`QUEUED ${row.path}: elapsed=${row.elapsed_s}s > ${row.cap_s}s with cpu=${row.cpu_s}s at load1=${row.load_1m}/${row.load_1m_end} on ${row.ncpu} cpus (the wall clock decides only at or below ${fileBudget?.wallQuietLoad ?? 1} load/CPU = ${row.quiet_limit}); waiting, not work: neither RED nor PASS, retry when load1 < ${row.quiet_limit} or on a remote worker`);
 	for (const row of uncalibrated) console.error(`NOT_CALIBRATED busy machine or non-default worker widths: ${row.path} wall=${row.elapsed_s}s load1=${row.load_1m}/${row.load_1m_end} ncpu=${row.ncpu} workers=${row.workers} default_workers=${row.default_workers}; no budget PASS credit; other gates may continue`);
 	// UNQUALIFIED (the chief's ruling, AM91999): a CPU-equivalent overage measured outside the qualification envelope is
 	// neither RED nor PASS. The same unchanged file read 34.6 cpu-s at load 35 against a 24.6 cpu-s ceiling it meets at 20-22
@@ -286,7 +309,7 @@ try {
 	// The per-file cap is an initial heuristic, not derived from measured distributions: it reports
 	// and never refuses until SUITEBUDGET1 (ompkit-kup44.1) derives it (J-2026-10-31-01).
 	if (aggregateOverBudget || fileViolations.length) process.exitCode = 1;
-	else if (unqualified.length) process.exitCode = 76;
+	else if (queued.length || unqualified.length) process.exitCode = 76;
 	else if (uncalibrated.length) process.exitCode = 75;
 } catch (error) {
 	const message = error instanceof Error ? error.message : String(error);
