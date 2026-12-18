@@ -80,6 +80,13 @@ test("RECLAIMEXIT1 a cut-off capture keeps its truncation class so the complete 
 	expect(result.removed).toBe(0);
 	expect(result.errors).toContain("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
 	expect(result.errors).toContain("CACHE_RETAIN_LIVENESS_REASON_LSOF_OUTPUT_TRUNCATED");
+
+	// (4) The class belongs to the run that read the evidence. A caller that supplies its own
+	// observation must stay UNVERIFIED without inheriting the previous run's reason token.
+	const explicit = await retain(f.home, f.journal, { nowMs: f.now, openFiles: null });
+	expect(explicit.overall).toBe("UNVERIFIED");
+	expect(explicit.errors).toContain("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
+	expect(explicit.errors.some((entry: string) => entry.startsWith("CACHE_RETAIN_LIVENESS_REASON_"))).toBe(false);
 });
 
 test("CACHERETAIN1 unknown open-file evidence preserves the old data instead of claiming cleanup", async () => {

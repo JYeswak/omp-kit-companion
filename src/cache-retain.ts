@@ -235,13 +235,19 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 	const journalState = join(dirname(recordPath), "cache-retain.locks");
 	const journalOptions = { deadline_s: 5, durable: true, mode: 0o600, state_dir: journalState };
 	const report: CacheRetentionReport = { overall: "OK", removed: 0, kept: 0, held: 0, bytesRemoved: 0, directories: [], errors: [] };
+	// The class belongs to the run that performed the readback: a caller supplying its own
+	// observation must never inherit the previous invocation's reason token (review finding, P2).
+	const readback = options.openFiles === undefined;
+	// The repeated check keeps TypeScript's narrowing on options.openFiles (undefined is not a
+	// snapshot, and only the readback branch can carry a failure class).
 	const snapshot = options.openFiles === undefined ? sdkSnapshot(options.lsofRunner) : options.openFiles;
 	if (snapshot === null) {
 		report.overall = "UNVERIFIED";
 		report.errors.push("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
 		// The class only: the raw producer reason carries file names, and one token is enough for a
-		// detector to tell a cut-off capture from a missing lsof (RECLAIMEXIT1).
-		if (lsofFailureClass !== null && lsofFailureClass !== "unknown")
+		// detector to tell a cut-off capture from a missing lsof (RECLAIMEXIT1) - never for a run
+		// that took its observation from the caller instead of reading it.
+		if (readback && lsofFailureClass !== null && lsofFailureClass !== "unknown")
 			report.errors.push(`CACHE_RETAIN_LIVENESS_REASON_${lsofFailureClass.toUpperCase().replace(/-/g, "_")}`);
 		return report;
 	}
