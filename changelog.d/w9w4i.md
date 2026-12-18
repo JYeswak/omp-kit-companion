@@ -1,0 +1,1 @@
+- gate: the changed-file wall clock decides only on a quiet host; a wall overage on a busy host (load1 above 1 per CPU) is QUEUED - neither RED nor PASS - so a green set is not refused for time spent queueing (GATEBUDGET1 ompkit-w9w4i).
