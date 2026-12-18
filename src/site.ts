@@ -14,6 +14,7 @@ import type { Command, DataSchema } from "./commands.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run } from "./kitlib/run.ts";
 import { releaseRoot } from "./paths.ts";
+import { publishSite } from "./site-publish.ts";
 
 // In a checkout the scripts live beside this module. In the compiled binary import.meta.url is
 // $bunfs, so the installed release's own root is the only path that can exist there. Resolved
@@ -196,11 +197,13 @@ export async function siteScoreCommand(request: ParsedCommand): Promise<CliResul
 	if (!Array.isArray(parsed.rows)) {
 		return { code: 2, data: { overall: "ERROR", code: "SITE_SCORE_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
 	}
-	const rows = parsed.rows as Record<string, unknown>[];
-	const failed = rows.filter((r) => r.verdict !== "PASS").map((r) => String(r.axis));
+	const rawRows = parsed.rows as Record<string, unknown>[];
+	const failed = rawRows.filter((r) => r.verdict !== "PASS").map((r) => String(r.axis));
 	const ok = parsed.ok === true;
+	// Floors wording: this measures counts and sizes, not quality, so it says "floors met" and never "PASS".
+	const rows = rawRows.map((r) => ({ ...r, verdict: r.verdict === "PASS" ? "met" : "below" }));
 	return { code: ok ? 0 : 1, data: { overall: ok ? "OK" : "FINDINGS",
-		text: ok ? `${rows.length} axes pass against ${String(parsed.reference_files ?? args.length - 1)} reference extracts` : `${failed.length} axes fail: ${failed.join(", ")}`,
+		text: ok ? `floors met on ${rows.length} axes against ${String(parsed.reference_files ?? args.length - 1)} reference extracts` : `floors not met: ${failed.length} axes below: ${failed.join(", ")}`,
 		rows, page: parsed.page ?? null, references: parsed.references ?? [], code: ok ? null : "SITE_SCORE_FINDINGS" }, verification: "PERFORMED" };
 }
 
@@ -216,6 +219,19 @@ export async function siteNewCommand(request: ParsedCommand): Promise<CliResult>
 	}
 	if (res.code === 3) return { code: 3, data: { overall: "REFUSED", code: String(parsed.code ?? "R18_UNKNOWN_TOKEN"), text: String(parsed.detail ?? res.stderr), hint: "Known archetypes: hero, opener, claim, instrument_section, compare, ledger, gallery, close" }, verification: "PERFORMED" };
 	return { code: 2, data: { overall: "ERROR", code: "SITE_NEW_FAILED", text: res.stderr.trim() || `new exited ${String(res.code)}` }, verification: "NOT_RUN" };
+}
+
+export async function sitePublishCommand(request: ParsedCommand): Promise<CliResult> {
+	const [dist] = positionals(request);
+	const project = request.flags.get("--project");
+	if (!dist || typeof project !== "string" || !project.trim()) {
+		return refusal("SITE_ARGS", "site publish needs <dist> --project <pages-project> [--preview]", "omp-kit site publish dist --project my-pages --preview");
+	}
+	const outcome = await publishSite({ distDir: dist, projectDir: process.cwd(), project: project.trim(), preview: request.flags.has("--preview") });
+	return { code: outcome.code, verification: outcome.refused ? "NOT_RUN" : "PERFORMED", data: { overall: outcome.overall,
+		code: outcome.ok ? null : (outcome.findings[0]?.code ?? "SITE_PUBLISH_FAILED"), text: outcome.text,
+		findings: outcome.findings, pageDigest: outcome.pageDigest, distDigest: outcome.distDigest,
+		...(outcome.deploy ? { deploy: outcome.deploy } : {}) } };
 }
 
 export async function siteSelftestCommand(): Promise<CliResult> {
@@ -254,6 +270,10 @@ export const siteCommand: Command = {
 			{ name: "--out", value: "FILE", description: "Write the standalone HTML instead of the summary line" },
 		], example: "omp-kit site visual render arch_map --data map.json --out map.html", runnable: false, dataSchema: baseSchema },
 		{ name: "score", description: "Score one page extract against the reference extracts: absolute floors and composition medians, one row per axis", usage: "site score <page-extract.json> <reference-extract.json...>", argument: "PAGE REF...", maxArguments: 64, flags: [], example: "omp-kit site score page.json ref-a.json ref-b.json", runnable: false, dataSchema: baseSchema },
+		{ name: "publish", description: "Deploy a built site to Cloudflare Pages only after the owner-approved story, picked direction, passing truth/composition/accessibility reviews, and site and frontend checks hold for the exact page", usage: "site publish <dist> --project <pages-project> [--preview]", argument: "DIST", maxArguments: 1, flags: [
+			{ name: "--project", value: "NAME", description: "Cloudflare Pages project name passed to wrangler" },
+			{ name: "--preview", description: "Deploy to the preview branch instead of production" },
+		], example: "omp-kit site publish dist --project my-pages --preview", runnable: false, dataSchema: baseSchema },
 		{ name: "catalog", description: "List the spec-v2 visual catalogue: id@version, class, tier, status and what the item shows", usage: "site catalog [--json] [--class <c>] [--status <s>]", flags: [
 			{ name: "--json", description: "Print the item contracts as JSON" },
 			{ name: "--class", value: "CLASS", description: "Only this class (live_canvas_exhibit, diagram_set, instrument, plate, image_card)" },

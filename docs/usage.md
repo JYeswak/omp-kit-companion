@@ -48,6 +48,36 @@ A completed check still reports `data.overall: "NEEDS_JUDGE"` in JSON
 when human judgment is outstanding. Signed execution approval does not
 clear it; require `VERIFIED` to ship.
 
+## Publish a kit site
+
+`omp-kit site publish <dist> --project <pages-project> [--preview]` is the
+only deploy path for a kit site. Run it from the site project root; `--project`
+names the Cloudflare Pages project passed to `wrangler`, and `--preview`
+deploys to the preview branch. It refuses before any `wrangler` call unless,
+for the exact page being deployed (`dist/index.html`, or the single `.html`
+file in `dist`):
+
+1. **Story approved.** `frontend.foundations.json` carries a non-empty `story`
+   block, and `frontend.approval.json` names its digest in `storyDigest`
+   (`sha256:` over the canonical JSON of the block), with `decision: "approve"`
+   and a non-empty `approver`.
+2. **Direction picked.** `frontend.foundations.json` records
+   `directions.rendered` with 2–4 unique direction ids and `directions.picked`
+   naming one of them with the picking owner (`by`) and `reason`.
+3. **Reviews pass.** `.omp-kit/site-reviews/receipts.json` has valid passing
+   receipts for that page digest, and the truth, composition and accessibility
+   passes all exist (a receipt covers a pass with its `pass` field or a cue
+   starting with the pass name, for example `--cue truth`). Any `fail` or
+   `HOLD` receipt refuses and names the review.
+4. **Checks pass.** `site check` passes on the page and `frontend check
+   --require-approval --approval frontend.approval.json` passes in the project.
+
+The final result records the exact dist digest (sorted paths and contents) and
+page digest, and only a green gate reaches `wrangler pages deploy`.
+
+`omp-kit site score` reports counts and sizes, not quality: its output says
+"floors met" and never "PASS".
+
 ## First-verification evidence
 
 `omp-kit verify BEAD --export SHA` records original author claim/model,
