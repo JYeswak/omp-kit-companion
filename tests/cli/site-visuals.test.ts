@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { renderVisual } from "../../scripts/site/visuals.mjs";
+import { renderSite } from "../../scripts/site/render.mjs";
+
+// Dynamic import only for the plant-parent seam: scripts/plant-parent.sh sets HEROFLOWLIVE_VISUALS_MODULE to
+// the parent copy of visuals.mjs so the planted-negative box exercises the before-change renderer. The path
+// is selected at runtime from the environment, so a static import cannot resolve it here.
+const visualsPath = process.env.HEROFLOWLIVE_VISUALS_MODULE ?? "../../scripts/site/visuals.mjs";
+const { renderVisual } = await import(visualsPath);
 
 const four = (n) => Array.from({ length: n }, (_, i) => ({ id: `n${i}`, label: `node ${i}` }));
 
@@ -201,5 +207,205 @@ describe("every catalogue item renders and the diagram box matches its layout", 
 		const r = renderVisual("contrast_pair", { title: "pair", nodes, delta: { label: "delta", value: -3, unit: "%" } });
 		expect(r.ok).toBe(true);
 		expect(r.width).toBe(200);
+	});
+});
+
+const exhibitData = (base = 0) => ({
+	title: "Who checked the work",
+	question: "What share is verified?",
+	motion: { consequence: "the verified share grows through the year", interval_ms: 900 },
+	frames: [
+		{ state: "measured", label: "July", items: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, label: `series ${i}`, value: base + i * 10 })) },
+		{ state: "verified", label: "December", items: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, label: `series ${i}`, value: base + 35 + i * 10 })) },
+	],
+});
+
+const exhibitPage = (sections: unknown[]) => ({ site: { title: "Exhibits", description: "live exhibits", mast: "mast" }, sections });
+
+const exhibitSection = (data: unknown = exhibitData()) => ({
+	archetype: "instrument_section",
+	h2: "A live exhibit",
+	caption: "what the exhibit shows",
+	receipt: { label: "How we know", href: "#top" },
+	instrument: { id: "hero_flow", data },
+});
+
+type ExhibitButton = {
+	listeners: Record<string, (() => void)[]>;
+	addEventListener: (ev: string, fn: () => void) => void;
+	click: () => void;
+};
+
+type ExhibitFigure = {
+	figure: { querySelector: (sel: string) => unknown };
+	svg: { style: Record<string, string> } | null;
+	canvas: { id: string; hidden: boolean; getContext: (kind: string) => unknown };
+	buttons: Record<string, ExhibitButton>;
+	script: string;
+	drawn: string[];
+	dataExhibit: string[];
+};
+
+/** A minimal DOM for an exhibit's inline script: it reads document.currentScript, the figure around it,
+ *  its canvas 2d context and its controls, and toggles canvas.hidden and the rest SVG's display. */
+function exhibitFigures(html: string): ExhibitFigure[] {
+	const figures = html.match(/<figure\b[\s\S]*?<\/figure>/g) ?? [];
+	return figures.map((fig) => {
+		const svg = /<svg\b[\s\S]*?<\/svg>/.test(fig) ? { style: {} as Record<string, string> } : null;
+		const canvasTag = /<canvas\b[^>]*>/.exec(fig)?.[0] ?? "";
+		const drawn: string[] = [];
+		const ctx = { font: "", fillStyle: "", textAlign: "", clearRect() {}, fillRect() {}, fillText(text: string) { drawn.push(String(text)); } };
+		const canvas = {
+			id: /\bid="([^"]+)"/.exec(canvasTag)?.[1] ?? "",
+			hidden: /\shidden(?=[\s>])/.test(canvasTag),
+			getContext: (kind: string) => (kind === "2d" ? ctx : null),
+		};
+		const buttons: Record<string, ExhibitButton> = {};
+		for (const m of fig.matchAll(/<button\b[^>]*data-exhibit-control="([^"]+)"[^>]*>/g)) {
+			const button: ExhibitButton = {
+				listeners: {},
+				click() { for (const fn of button.listeners.click ?? []) fn(); },
+				addEventListener(ev: string, fn: () => void) { (button.listeners[ev] ??= []).push(fn); },
+			};
+			buttons[m[1]] = button;
+		}
+		const figure = {
+			querySelector(sel: string) {
+				if (sel === ".fig-body svg") return svg;
+				if (sel === "canvas") return canvas;
+				const m = /^\[data-exhibit-control="(.*)"\]$/.exec(sel);
+				return m ? buttons[m[1]] ?? null : null;
+			},
+		};
+		const script = /<script>([\s\S]*?)<\/script>/i.exec(fig)?.[1] ?? "";
+		const dataExhibit = [...fig.matchAll(/data-exhibit="([^"]+)"/g)].map((m) => m[1]);
+		return { figure, svg, canvas, buttons, script, drawn, dataExhibit };
+	});
+}
+
+/** Run one figure's inline script against the minimal DOM. Returns the interval callbacks it scheduled. */
+function mountExhibit(item: ExhibitFigure, opts: { reducedMotion?: boolean; hidden?: boolean } = {}) {
+	const timers: (() => void)[] = [];
+	const doc = {
+		hidden: opts.hidden ?? false,
+		documentElement: {},
+		currentScript: { closest: (sel: string) => (sel === "figure" ? item.figure : null) },
+		addEventListener() {},
+	};
+	const media = () => ({ matches: opts.reducedMotion ?? false });
+	new Function("document", "window", "matchMedia", "getComputedStyle", "setInterval", "clearInterval", item.script)(
+		doc,
+		{ matchMedia: media },
+		media,
+		() => ({ getPropertyValue: () => "" }),
+		(fn: () => void) => timers.push(fn),
+		() => {},
+	);
+	return { timers, doc };
+}
+
+describe("HEROFLOWLIVE1 hero_flow is a real live exhibit", () => {
+	test("HEROFLOWLIVE1 the script draws each frame on the canvas and exposes play/pause/step", () => {
+		const r = renderVisual("hero_flow", exhibitData());
+		expect(r.ok).toBe(true);
+		// The canvas path must actually draw: a context, cleared and painted per frame.
+		expect(r.script).toContain("getContext");
+		expect(r.script).toContain("clearRect");
+		expect(r.script).toContain("fillRect");
+		// The controls are declared and wired by id, and the page renders one button per control.
+		expect(r.controls.map((c: { id: string }) => c.id)).toEqual(["play", "pause", "step"]);
+		expect(r.script).toContain('data-exhibit-control="\'+t+\'"');
+	});
+
+	test("HEROFLOWLIVE1 autoplay pauses under reduced motion and while the tab is hidden, and the SVG rest state remains", () => {
+		const r = renderVisual("hero_flow", exhibitData());
+		expect(r.script).toContain("prefers-reduced-motion");
+		expect(r.script).toContain("visibilitychange");
+		expect(r.script).toContain("document.hidden");
+		// The static final frame is the rest state: its labels are live text in the SVG.
+		expect(r.svg).toContain("December");
+		expect(r.svg).toContain("series 0");
+		expect(r.equivalent.rows.length).toBe(2);
+	});
+
+	test("HEROFLOWLIVE1 a frame or item label cannot break out of the inline script, and the value is unchanged at runtime", () => {
+		const evil = exhibitData();
+		evil.frames[1].label = "</script><script>alert(1)</script>";
+		evil.frames[1].items[0].label = "</script>&<\u2028\u2029>";
+		const r = renderVisual("hero_flow", evil);
+		expect(r.ok).toBe(true);
+		expect(r.script).not.toContain("</script>");
+		expect(r.script).not.toContain("\u2028");
+		expect(r.script).toContain("\\u003c/script\\u003e");
+		// The page carries one script element, not the label's markup, and the script decodes the label intact.
+		const html = renderSite(exhibitPage([exhibitSection(evil)])) as string;
+		expect([...html.matchAll(/<script\b/gi)]).toHaveLength(1);
+		expect([...html.matchAll(/<\/script>/gi)]).toHaveLength(1);
+		const [item] = exhibitFigures(html);
+		mountExhibit(item);
+		expect(item.drawn.some((t) => t.includes("</script>"))).toBe(true);
+	});
+
+	test("HEROFLOWLIVE1 mounting the canvas hides the static rest SVG, and a hidden tab stops the timer", () => {
+		const html = renderSite(exhibitPage([exhibitSection()])) as string;
+		const [item] = exhibitFigures(html);
+		// No script yet: the SVG is the visible rest state and the canvas starts hidden.
+		expect(item.canvas.hidden).toBe(true);
+		expect(item.svg?.style.display).toBeUndefined();
+		const { timers, doc } = mountExhibit(item);
+		expect(item.canvas.hidden).toBe(false);
+		expect(item.svg?.style.display).toBe("none");
+		expect(timers).toHaveLength(1);
+		const drawn = item.drawn.length;
+		doc.hidden = true;
+		timers[0]();
+		expect(item.drawn.length).toBe(drawn);
+		doc.hidden = false;
+		timers[0]();
+		expect(item.drawn.length).toBeGreaterThan(drawn);
+
+		// Reduced motion: no timer is armed, and the controls still step the canvas.
+		const [reduced] = exhibitFigures(renderSite(exhibitPage([exhibitSection()])) as string);
+		const quiet = mountExhibit(reduced, { reducedMotion: true });
+		expect(quiet.timers).toHaveLength(0);
+		const quietDrawn = reduced.drawn.length;
+		reduced.buttons.step.click();
+		expect(reduced.drawn.length).toBeGreaterThan(quietDrawn);
+	});
+
+	test("HEROFLOWLIVE1 two exhibits on one page get distinct instance ids and each script owns its canvas and controls", () => {
+		const html = renderSite(exhibitPage([exhibitSection(), exhibitSection(exhibitData(100))])) as string;
+		expect(html).toBe(renderSite(exhibitPage([exhibitSection(), exhibitSection(exhibitData(100))])));
+		const items = exhibitFigures(html);
+		expect(items).toHaveLength(2);
+		expect(items.map((f) => f.canvas.id)).toEqual(["hero_flow-1-canvas", "hero_flow-2-canvas"]);
+		expect(items[0].dataExhibit).toEqual(["hero_flow-1", "hero_flow-1", "hero_flow-1"]);
+		expect(items[1].dataExhibit).toEqual(["hero_flow-2", "hero_flow-2", "hero_flow-2"]);
+		for (const item of items) mountExhibit(item);
+		for (const item of items) {
+			expect(item.canvas.hidden).toBe(false);
+			expect(item.svg?.style.display).toBe("none");
+		}
+		const before = items.map((f) => f.drawn.length);
+		items[1].buttons.step.click();
+		expect(items[1].drawn.length).toBeGreaterThan(before[1]);
+		expect(items[0].drawn.length).toBe(before[0]);
+		items[0].buttons.step.click();
+		expect(items[0].drawn.length).toBeGreaterThan(before[0]);
+	});
+
+	test("HEROFLOWLIVE1 two canvas scenes on one page keep distinct canvas ids and mount their own figure's canvas", () => {
+		const scene = (title: string) => ({
+			archetype: "instrument_section",
+			h2: "Scenes",
+			caption: "what the scene shows",
+			receipt: { label: "How we know", href: "#top" },
+			instrument: { id: "scene_hex", data: { title, caption: "rest", labels: ["one", "two", "three", "four"] } },
+		});
+		const html = renderSite(exhibitPage([scene("first"), scene("second")])) as string;
+		const ids = [...html.matchAll(/<canvas\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
+		expect(ids).toEqual(["scene_hex-1-canvas", "scene_hex-2-canvas"]);
+		expect(html).toContain("document.currentScript");
+		expect(html).toContain("host.querySelector('canvas')");
 	});
 });
