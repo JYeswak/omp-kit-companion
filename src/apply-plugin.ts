@@ -501,9 +501,11 @@ function restorePluginFilesystem(
  * PLUGINPOSTIMAGE1 (ompkit-upgradeloop-qum98.19.1): the one fresh terminal snapshot per profile operation.
  * Every value is read once, after the last mutation, and the postcheck and the receipt both consume it, so no
  * caller repeats the native plugin list / config get / tree hashes that a second snapshot would launch.
+ * PLUGINREADBATCH1 (ompkit-upgradeloop-qum98.19.2): an unchanged profile has no mutation after its fresh
+ * current snapshot, so that observation is its terminal postimage too.
  */
-export function pluginPostimage(runner: Pick<PluginRunner, "snapshot" | "postcheck">, profile: string): PluginPostimage {
-	const snapshot = runner.snapshot(profile);
+export function pluginPostimage(runner: Pick<PluginRunner, "snapshot" | "postcheck">, profile: string, observed?: PluginSnapshot): PluginPostimage {
+	const snapshot = observed ?? runner.snapshot(profile);
 	return { check: runner.postcheck?.(profile, snapshot), after: snapshot };
 }
 
@@ -615,19 +617,25 @@ export function applyPlugin(plan: PluginPlan, runner: PluginRunner, stateRoot: s
 				continue;
 			}
 		}
-		const preMutation = runner.snapshot(step.profile);
-		if (!sameSnapshot(before, preMutation)) {
-			rows.push({ profile: step.profile, status: "REFUSED", before, after: preMutation, reason: "FRESH_PLAN" });
-			continue;
-		}
 		const desiredRules = step.disabled_rules_after;
 		const rulesChanged = desiredRules !== undefined &&
 			JSON.stringify(desiredRules) !== JSON.stringify(before.disabled_rules ?? []);
 		if (step.action === "UNCHANGED" && !rulesChanged) {
-			const postimage = pluginPostimage(runner, step.profile);
+			// PLUGINREADBATCH1: no mutation is coming, so the fresh current snapshot is the terminal
+			// observation too; no pre-mutation recheck or second native read is needed.
+			if (!sameSnapshot(before, current)) {
+				rows.push({ profile: step.profile, status: "REFUSED", before, after: current, reason: "FRESH_PLAN" });
+				continue;
+			}
+			const postimage = pluginPostimage(runner, step.profile, current);
 			rows.push(postimage.check && !postimage.check.ok
 				? { profile: step.profile, status: "REFUSED", before, after: postimage.after, reason: postimage.check.reason ?? "POSTCHECK_FAILED" }
 				: { profile: step.profile, status: "UNCHANGED", before, after: postimage.after });
+			continue;
+		}
+		const preMutation = runner.snapshot(step.profile);
+		if (!sameSnapshot(before, preMutation)) {
+			rows.push({ profile: step.profile, status: "REFUSED", before, after: preMutation, reason: "FRESH_PLAN" });
 			continue;
 		}
 		if (rulesChanged) {

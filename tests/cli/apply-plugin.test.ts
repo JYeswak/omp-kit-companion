@@ -156,10 +156,53 @@ test("PLUGINPOSTIMAGE1: an unchanged profile feeds its one terminal snapshot to 
 			return { ok: snapshot?.target === before.target };
 		} }, stateRoot);
 		expect(receipt.rows[0]).toMatchObject({ profile: "default", status: "UNCHANGED", after: before });
-		// Planted negative: a second read for the receipt would make this four.
-		expect(reads).toEqual(["default", "default", "default"]);
+		// PLUGINREADBATCH1: no mutation is coming; the fresh current read is the terminal postimage.
+		expect(reads).toEqual(["default"]);
 		expect(observed).toEqual([before]);
 		expect(fake.calls).toEqual([]);
+	} finally {
+		rmSync(stateRoot, { recursive: true, force: true });
+	}
+});
+
+test("PLUGINREADBATCH1: unchanged profiles read once and stale lock, wrong link and changed policy still refuse", () => {
+	const fake = runner();
+	const stateRoot = makeStateRoot("pluginreadbatch");
+	const profiles = Array.from({ length: 24 }, (_, index) => ({ name: index === 0 ? "default" : `p${String(index).padStart(2, "0")}`, configFiles: ["config.yml"] }));
+	const snapshots = new Map<string, PluginSnapshot>();
+	for (const profile of profiles) {
+		const snapshot = { ...fake.runner.snapshot(profile.name), installed: true, target: resolve(store), link_kind: "SYMLINK" as const, plugins_dir_hash: "tree", lock_hash: "lock", disabled_rules: [] };
+		fake.state.set(profile.name, snapshot);
+		snapshots.set(profile.name, { ...snapshot });
+	}
+	const reads: string[] = [];
+	const observed: PluginSnapshot[] = [];
+	const wrapped = observingRunner(fake, reads, (_profile, snapshot) => {
+		if (snapshot) observed.push(snapshot);
+		return { ok: true };
+	});
+	try {
+		const plan = planPlugin(store, profiles, snapshots);
+		expect(plan.steps.every(step => step.action === "UNCHANGED")).toBe(true);
+		const receipt = applyPlugin(plan, wrapped, stateRoot);
+		expect(receipt.rows.map(row => row.status)).toEqual(profiles.map(() => "UNCHANGED"));
+		// One fresh current read per eligible profile; the pre-mutation recheck and second terminal read are gone.
+		expect(reads.length).toBe(profiles.length);
+		for (const [index, row] of receipt.rows.entries()) expect(observed[index]).toBe(row.after as PluginSnapshot);
+		for (const row of receipt.rows) expect(fake.state.get(row.profile)).toEqual(row.after as PluginSnapshot);
+
+		const planted = (mutate: (state: PluginSnapshot) => void) => {
+			const local = runner();
+			const name = "default";
+			const snapshot = { ...local.runner.snapshot(name), installed: true, target: resolve(store), link_kind: "SYMLINK" as const, plugins_dir_hash: "tree", lock_hash: "lock", disabled_rules: [] };
+			local.state.set(name, snapshot);
+			const planOne = planPlugin(store, [{ name, configFiles: ["config.yml"] }], new Map([[name, { ...snapshot }]]));
+			mutate(local.state.get(name)!);
+			return applyPlugin(planOne, local.runner, stateRoot).rows[0];
+		};
+		expect(planted(state => { state.lock_hash = "changed-lock"; })).toMatchObject({ status: "REFUSED", reason: "FRESH_PLAN" });
+		expect(planted(state => { state.target = "/fixture/releases/0.0.9"; })).toMatchObject({ status: "REFUSED", reason: "FRESH_PLAN" });
+		expect(planted(state => { state.disabled_rules = ["ttsr.disabledRules"]; })).toMatchObject({ status: "REFUSED", reason: "FRESH_PLAN" });
 	} finally {
 		rmSync(stateRoot, { recursive: true, force: true });
 	}
