@@ -9,7 +9,6 @@ import { readLocalArtifact } from "./kitlib/artifact.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
 import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
-
 type PlanItem = {
 	slug: string;
 	title: string;
@@ -175,13 +174,11 @@ const VALID_TYPES = ["task", "feature", "bug", "epic"];
 const REQUIRED_FIELDS = ["type", "priority", "labels", "depends-on", "existing", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM"];
 const NATIVE_ARGS = ["--no-auto-import", "--no-auto-flush", "--no-daemon", "--no-color"];
 const REVIEW_PREFIX = "Planning-Review:";
-
 function splitLines(value: string): string[] {
 	const lines = value.split("\n");
 	for (let index = 0; index < lines.length; index++) if (lines[index]!.endsWith("\r")) lines[index] = lines[index]!.slice(0, -1);
 	return lines;
 }
-
 function isSlug(value: string): boolean {
 	if (!value || value.startsWith("-") || value.endsWith("-")) return false;
 	for (const character of value) if (!ALLOWED_SLUG_CHARS.includes(character)) return false;
@@ -193,7 +190,6 @@ function isValidLabel(value: string): boolean {
 	for (const character of value) if (!ALLOWED_LABEL_CHARS.includes(character)) return false;
 	return true;
 }
-
 function headerFromLine(line: string): BlockHeader | null {
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("### ")) return null;
@@ -231,7 +227,6 @@ function fieldLine(line: string): { key: string; value: string } | null {
 	}
 	return null;
 }
-
 function parseTypeAndPriority(value: string): { type: string; priority: string | null } {
 	const marker = "priority:";
 	const index = value.indexOf(marker);
@@ -1705,6 +1700,11 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		dependency_cycles: graph.cycles,
 		beads_over_one_product_file: productFileWidthReport(source),
 	});
+	if (!items.length && !parsed.unparseable.length) {
+		initial.item_findings = [...findings, { code: "NO_PLAN_ITEMS", message: "no executable plan items found: executable items must sit inside a fenced ```text block" }];
+		initial.overall = "REFUSED";
+		return finish(initial, 1);
+	}
 	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
 	const database = safeDbDirectory(requestedDb, cwd);
 	if ("error" in database) {
