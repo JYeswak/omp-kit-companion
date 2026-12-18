@@ -400,6 +400,21 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		const line = unreleasedByPr.get(pr);
 		if (fragment && line) fail(`merged PR #${pr} has both a changelog.d fragment and a tagged line in CHANGELOG.md ## [Unreleased]`);
 		if (fragment || line || releasedPrs.has(pr)) continue;
+		// A merge that changes only tests/ or docs/ needs no release note. The direct-commit gate already
+		// exempts those paths (judgeDirectCommit's SHIPPED_PATH), and such a PR cannot name its own pull
+		// request before it opens, so demanding a note buys nothing but a fragment-only repair PR that
+		// then needs its own note: measured on PR #984, which blocked the 0.2.217 cut three times
+		// (autocut 01:12Z, 01:13Z, 01:19Z) while changing only tests/pipeline/run.test.ts. A merge that
+		// touches changelog.d or any other path keeps the conservative rule, including the bead-title
+		// lookup below. A merge with no parent history (a release export) keeps it too.
+		let proseOnly: boolean;
+		try {
+			proseOnly = git(["diff-tree", "--no-commit-id", "--name-only", "-r", `${merge}^1`, merge])
+				.split("\n").filter(Boolean).every(path => /^(?:tests|docs)\//.test(path));
+		} catch {
+			proseOnly = false;
+		}
+		if (proseOnly) continue;
 		// Only a tagged release check reads hosted metadata. Incremental land keeps its offline contract.
 		// A later or similarly named fragment cannot vouch for this merge: the squash/merge itself must touch it.
 		if (lookup) {
