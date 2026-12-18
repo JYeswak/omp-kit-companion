@@ -148,11 +148,12 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 		peer = git(work, ["rev-parse", "HEAD"]).trim();
 		git(work, ["switch", "-q", "main"]);
 		git(bare, ["fetch", "--no-tags", work, "refs/heads/peer"]);
+		const gateLog = join(setup.copyRoot, "gate.log");
 		writeExactParentGate(work, [
 			`main=$(git -C ${JSON.stringify(bare)} rev-parse refs/heads/main) || exit 1`,
 			`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
 			`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-		].join("\n"));
+		].join("\n"), gateLog);
 	}
 	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
 	const result = exactParentRun({ ...setup, env }, reviewed);
@@ -171,6 +172,7 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	const reviewedPatch = git(work, ["diff", `${reviewed}^`, reviewed, "--"]);
 	const publishedPatch = git(work, ["diff", `${actualTip}^`, actualTip, "--"]);
 	expect(publishedPatch).toBe(reviewedPatch);
+	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
 });
 
 test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch touches", () => {
@@ -198,7 +200,7 @@ test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch
 	expect(remoteHead(work), JSON.stringify(result.body)).toBe(peer);
 	expect(result.status).not.toBe(0);
 	const refusedAs = responseCode(result.body as Record<string, unknown>);
-	expect(refusedAs === "LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW" || refusedAs === "LAND_PUBLICATION_REFUSED", JSON.stringify(result.body)).toBe(true);
+	expect(refusedAs === "LAND_EXACT_PARENT_REBASE_CONFLICT" || refusedAs === "LAND_PUBLICATION_REFUSED", JSON.stringify(result.body)).toBe(true);
 	expectUnpublished(setup, reviewed);
 });
 

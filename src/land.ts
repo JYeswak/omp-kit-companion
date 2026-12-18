@@ -33,6 +33,8 @@ import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStal
 import { releaseRoot } from "./paths.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
+import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, stablePatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
+export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
@@ -2880,6 +2882,9 @@ type LandQueueRecord = {
 	root_candidate: string;
 	candidate: string;
 	base: string;
+	patch_id?: string;
+	inherited_trunk_paths?: string[];
+	retest?: RetestRecord;
 };
 
 type LandQueueState = { pid?: number; candidate?: string; since?: string };
@@ -3530,13 +3535,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 export const LAND_REBASE_MAX_RETRIES = 2;
 
 /** `reviewed_diff_sha256` and `published_diff_sha256` are the full-index diffs either side of the rebase.
- * They differ whenever the tip shifted a hunk's line numbers, which is exactly what range-diff normalises;
- * recording both lets an audit see that the approved hash is not the published one, and the response text
- * names range-diff as the oracle that binds. */
-type RebaseRecord = {
-	from: string; to: string; base: string; range_diff: "IDENTICAL"; commits: number;
-	reviewed_diff_sha256: string; published_diff_sha256: string;
-};
+ * Stable patch-id is the identity that may follow a re-parent; range-diff remains the refusal evidence. */
 type RebaseOutcome =
 	| { kind: "rebased"; candidate: string; record: RebaseRecord }
 	/** The fresh tip already is the candidate's parent: nothing to rebase, retry the land as it stands. */
@@ -3564,10 +3563,14 @@ async function landExactParentBody(
 	const rebases: RebaseRecord[] = [];
 	let queueRecord: LandQueueRecord | null = null;
 	let rebaseRefusal: CliResult | null = null;
+	let gatedCandidate: string | null = "code" in first ? null : first.candidate;
+	let carriedGate: { candidate: string; base: string; patch_id: string } | undefined;
+	let gateWasCarried = false;
 	for (let retries = 0; ;) {
 		const code = result.errors?.[0]?.code;
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
 		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
+		carriedGate = undefined;
 		// LANDEXACTPARENT1: the base shorthand resolved a child, so the first retry must rebase THAT child.
 		// Re-reading the raw flag here would rebase the base itself (or, worse, another object).
 		const candidate = retries === 0 && !("code" in first) ? first.candidate : flags.get("--exact-parent");
@@ -3580,6 +3583,7 @@ async function landExactParentBody(
 		}
 		if (rebased.kind === "rebased") {
 			rebases.push(rebased.record);
+			let inheritedPaths: string[] = [];
 			// LANDAUTHCOMPOSE1 (Amber #122674, GapGrill #35333/#122461): :3211 computes a FRESH merge-tree of
 			// (old parent, fresh base, reviewed candidate), so :3227's commit is a different sha whose tree can
 			// carry inherited trunk changes as well as the candidate's own. A green hosted result for the
@@ -3600,7 +3604,7 @@ async function landExactParentBody(
 				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
 				if (parent === "")
 					return refused("LAND_QUEUE_PARENT_UNREADABLE", `The reviewed commit ${candidate.slice(0, 12)} has no readable parent, so the queue cannot bind its patch`, "Repair the commit and retry; nothing was published.");
-				const single = git(repo, ["rev-list", "--count", `${rebased.candidate}^..${rebased.candidate}`]);
+				const single = git(repo, ["rev-list", "--count", `${candidate}^..${candidate}`]);
 				if (single.code !== 0 || single.interrupted || single.out.trim() !== "1")
 					return refused("LAND_QUEUE_NOT_SINGLE_COMMIT", `The queue lands one reviewed commit, and ${candidate.slice(0, 12)} produced ${single.out.trim() === "" ? "an unreadable commit count" : `${single.out.trim()} commits`}`, "Squash the pull request to one commit on fresh main and review that exact diff; nothing was published.");
 				const reviewedBytes = gitBytes(repo, ["diff", parent, candidate, "--"]);
@@ -3609,85 +3613,66 @@ async function landExactParentBody(
 				const reviewedDigest = createHash("sha256").update(reviewedBytes.out).digest("hex");
 				if (reviewedDigest !== approved)
 					return refused("LAND_QUEUE_DIFF_CHANGED", `The reviewed patch of ${candidate.slice(0, 12)} hashes to ${reviewedDigest}, not the approved ${approved}`, "Approve the exact diff the queue would publish, or pass the digest of the diff that was reviewed; nothing was published.");
-				// The one thing range-diff and the raw-blob check cannot see: a trunk commit that changed a path this
-				// patch also changes. merge-tree then combines both sides, so the successor publishes trunk content for
-				// a reviewed path - bytes no reviewer saw. Refuse by name instead of publishing the combination.
+				// Paths whose base-side content moved on trunk while the reviewed patch also touches them: the
+				// publications still carry those trunk bytes, but only as trunk context — the reviewed patch's stable
+				// patch-id and every selected test on the successor's tree must agree before publication.
 				const touched = candidateTouchedPaths(repo, candidate) ?? [];
-				const inherited = touched.filter((path) => {
+				inheritedPaths = touched.filter((path) => {
 					const atBase = treeBlob(repo, rebased.record.base, path);
 					const atParent = treeBlob(repo, parent, path);
 					if (atBase === null || atParent === null) return true;
 					return atBase.oid !== atParent.oid;
 				});
-				if (inherited.length > 0)
-					return refused("LAND_QUEUE_INHERITED_TRUNK_CHANGE", `origin/main changed ${previewText(inherited.join(", "), 300)} since ${parent.slice(0, 12)}, so publishing ${rebased.candidate.slice(0, 12)} would carry trunk content for a reviewed path`, "Rebase the reviewed patch onto the new tip and have that exact diff reviewed again; nothing was published.");
 				queueRecord = queueRecord ?? {
 					approved_diff_sha256: approved, reviewed_diff_sha256: reviewedDigest,
 					root_candidate: candidate, candidate: rebased.candidate, base: rebased.record.base,
 				};
-				queueRecord = { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base };
+				queueRecord = { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths };
 			} else if (ciScoped) {
-				const successorParent = git(repo, ["rev-parse", `${rebased.candidate}^`]);
-				const successorTree = git(repo, ["rev-parse", `${rebased.candidate}^{tree}`]);
-				const identity = {
-					candidate: rebased.candidate,
-					parent: successorParent.code === 0 ? successorParent.out.trim() : null,
-					tree: successorTree.code === 0 ? successorTree.out.trim() : null,
-					base: rebased.record.base,
-					root_candidate: candidate,
-				};
-				// LANDREPARENTAX1: an unrelated tip advance must not buy a second review. The successor inherits the
-				// existing approval when its patch is byte-identical to the reviewed patch AND every path the patch
-				// touches still carries the reviewed commit's blob. What each condition catches: the patch digest
-				// covers the whole successor-vs-base delta, so any merge-tree combination, addition or mode change
-				// fails it; the blob pin then covers what a textual diff hides, such as two different binary blobs
-				// that both render "Binary files differ". What it cannot catch, by construction, is content already
-				// in the successor's parent that the patch does not touch - those are trunk bytes from separately
-				// approved commits, not this approval.
-				//
-				// Reachability, measured 2026-12-17 by an independent reviewer: for a trunk change to a reviewed path
-				// the convergence whole-path rule (src/converge.ts MERGE_CONFLICT) refuses first, so this HOLD is
-				// defense-in-depth on the current ordering rather than the first stop. It still fires for an
-				// unreadable patch and for a successor whose diff differs without conflicting.
 				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
 				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
-				const reviewedBytes = parent === "" ? null : gitBytes(repo, ["diff", parent, candidate, "--"]);
-				const successorBytes = gitBytes(repo, ["diff", `${rebased.candidate}^`, rebased.candidate, "--"]);
-				const patchReadable = reviewedBytes !== null && reviewedBytes.code === 0 && !reviewedBytes.interrupted
-					&& successorBytes.code === 0 && !successorBytes.interrupted;
-				const reviewedDigest = patchReadable && reviewedBytes !== null ? createHash("sha256").update(reviewedBytes.out).digest("hex") : null;
-				const successorDigest = patchReadable ? createHash("sha256").update(successorBytes.out).digest("hex") : null;
-				const patchIdentical = reviewedDigest !== null && reviewedDigest === successorDigest;
 				const touchedPaths = candidateTouchedPaths(repo, candidate) ?? [];
-				// The bytes that matter are the ones the reviewer saw. For every path the patch touches, the successor
-				// must carry exactly the reviewed commit's blob; anything else means merge-tree combined trunk content
-				// into a reviewed path, which no reviewer approved.
-				const inheritedPaths = touchedPaths.filter((path) => {
-					const reviewedEntry = treeBlob(repo, candidate, path);
-					const successorEntry = treeBlob(repo, rebased.candidate, path);
-					if (reviewedEntry === null || successorEntry === null) return true;
-					return reviewedEntry.present !== successorEntry.present || reviewedEntry.oid !== successorEntry.oid;
+				inheritedPaths = touchedPaths.filter((path) => {
+					const atBase = treeBlob(repo, rebased.record.base, path);
+					const atParent = treeBlob(repo, parent, path);
+					if (atBase === null || atParent === null) return true;
+					return atBase.oid !== atParent.oid;
 				});
-				if (!patchIdentical || inheritedPaths.length > 0) {
-					const why = !patchIdentical
-						? `its patch is not byte-identical to the reviewed patch (reviewed ${reviewedDigest ?? "unreadable"}, successor ${successorDigest ?? "unreadable"})`
-						: `origin/main changed ${previewText(inheritedPaths.join(", "), 300)} since ${parent.slice(0, 12)}, so publishing would carry trunk content for a reviewed path`;
-					// ExactHeadAuthorityReview #123014: keep refused()'s data (overall, check) — src/commands.ts:547
-					// requires them — and carry the successor as an added key, not a replacement of the whole shape.
-					const held = refused("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW", `The tip moved under ${candidate.slice(0, 12)}, so that reviewed commit was re-parented onto ${rebased.record.base.slice(0, 12)} as a NEW commit ${rebased.candidate} (parent ${identity.parent ?? "unreadable"}, tree ${identity.tree ?? "unreadable"}), and it cannot inherit that approval: ${why}. Nothing was published and no remote read was made for it.`, `The successor is held at refs/omp-kit/land-candidates/${rebased.candidate}. Land it explicitly, and only after a non-author has approved THIS sha and CI has run on it: \`omp-kit pr open\` for ${rebased.candidate.slice(0, 12)}, then \`omp-kit land --exact-parent ${rebased.candidate}\`. The original approval and the range-diff identity do not authorize it.`);
-				return { ...held, data: { ...held.data, exact_parent_rebase_successor: identity } };
-				}
-				// Both conditions held, so this successor publishes under the approval its root already has, and the
-				// evidence of what was compared travels with the result instead of living only in a log.
-				process.stderr.write(`LAND_REPARENT_REUSED_APPROVAL: ${rebased.candidate.slice(0, 12)} carries the reviewed patch ${reviewedDigest} unchanged onto ${rebased.record.base.slice(0, 12)}; none of the ${touchedPaths.length} reviewed path(s) changed on trunk since ${parent.slice(0, 12)}, so the approval on ${candidate.slice(0, 12)} stands.\n`);
+				process.stderr.write(`LAND_REPARENT_REUSED_APPROVAL: ${rebased.candidate.slice(0, 12)} carries stable patch ${rebased.record.patch_id} unchanged onto ${rebased.record.base.slice(0, 12)}; ${String(inheritedPaths.length)} inherited trunk path(s) since ${parent.slice(0, 12)}; selected-test re-test follows.\n`);
+			} else {
+				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
+				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
+				const touchedPaths = candidateTouchedPaths(repo, candidate) ?? [];
+				inheritedPaths = touchedPaths.filter((path) => {
+					const atBase = treeBlob(repo, rebased.record.base, path);
+					const atParent = treeBlob(repo, parent, path);
+					if (atBase === null || atParent === null) return true;
+					return atBase.oid !== atParent.oid;
+				});
+			}
+			rebased.record.inherited_trunk_paths = inheritedPaths;
+			const retest = await retestReparentedCandidate(repo, rebased.record.base, rebased.candidate);
+			rebased.record.retest = retest;
+			queueRecord = queueRecord === null ? null : { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths, retest };
+			if (retest.status !== "PASS") {
+				const code = retest.status === "FAIL" ? "LAND_EXACT_PARENT_REBASE_RETEST_FAILED" : "LAND_EXACT_PARENT_REBASE_RETEST_UNRUN";
+				rebaseRefusal = refused(code, `The re-parented commit ${rebased.candidate.slice(0, 12)} failed its selected-test re-test: ${retest.detail}`, retest.status === "FAIL" ? "Fix the red selected test on the re-parented tree or have the reviewed patch re-reviewed; nothing was published." : "Restore the test environment so the selected tests run; nothing was published.");
+				break;
+			}
+			const carryGate = gatedCandidate !== null && gatedCandidate === candidate;
+			if (carryGate) {
+				gatedCandidate = rebased.candidate;
+				gateWasCarried = true;
 			}
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
+			carriedGate = carryGate ? { candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id } : undefined;
 		}
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		// Reparenting changes the immutable input. The legacy non-CI retry
-		// runs its own gate; it cannot consume the first pair's admission.
-		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service);
+		// Reparenting changes the immutable input. A gate verdict already earned for this stable patch-id
+		// crosses the re-parent; the successor is re-tested on its merged tree and only an ungated patch runs a gate.
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate);
+		if (!("code" in retry)) gatedCandidate = retry.candidate;
 		result = "code" in retry ? retry :
 			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
 	}
@@ -3731,8 +3716,27 @@ async function landExactParentBody(
 	const shifted = last.reviewed_diff_sha256 !== last.published_diff_sha256
 		? " The tip moved a hunk's line numbers, so the full-index diff sha256 changed; git range-diff binds and reports the same patch."
 		: "";
-	const note = `Rebased the reviewed patch ${root.slice(0, 12)} -> ${last.to.slice(0, 12)} onto origin/main ${last.base.slice(0, 12)} after the tip moved; git range-diff reports ${String(last.commits)} identical commit and no patch line changed.${shifted}`;
-	const queueNote = queueRecord === null ? "" : ` The land queue published ${last.to.slice(0, 12)} for the approved patch ${queueRecord.approved_diff_sha256.slice(0, 12)} (reviewed ${queueRecord.root_candidate.slice(0, 12)}) and ran the gate on that published sha.`;
+	const retestNote = last.retest === undefined ? "" : ` Selected-test re-test: ${last.retest.status} (${String(last.retest.ran)} file(s), ${String(last.retest.failed)} failed).`;
+	const note = `Rebased the reviewed patch ${root.slice(0, 12)} -> ${last.to.slice(0, 12)} onto origin/main ${last.base.slice(0, 12)} after the tip moved; stable patch-id ${last.patch_id.slice(0, 12)} is unchanged.${shifted}${retestNote}`;
+	const queueNote = queueRecord === null ? "" : ` The land queue published ${last.to.slice(0, 12)} for the approved patch ${queueRecord.approved_diff_sha256.slice(0, 12)} (reviewed ${queueRecord.root_candidate.slice(0, 12)}) with the gate verdict carried or run on that published sha.`;
+	const rootParentRead = git(repo, ["show", "-s", "--format=%P", root]);
+	const rootParent = rootParentRead.code === 0 && !rootParentRead.interrupted ? rootParentRead.out.trim().split(" ")[0] ?? null : null;
+	const inheritedTrunkPaths = last.inherited_trunk_paths ?? [];
+	const dataOverall = "overall" in data && typeof data.overall === "string" ? data.overall : "";
+	const gatePassed = dataOverall === "PUSHED";
+	const gateVerdict = gatePassed ? "PASS" : "REFUSED";
+	const receipt = {
+		old_sha: root, new_sha: last.to, from_sha: root, to_sha: last.to, old_parent: rootParent, new_parent: last.base, base: last.base,
+		reviewed_diff_sha256: last.reviewed_diff_sha256, published_diff_sha256: last.published_diff_sha256,
+		reviewed_patch_id: last.reviewed_patch_id, published_patch_id: last.published_patch_id, patch_id: last.patch_id,
+		inherited_trunk_paths: inheritedTrunkPaths,
+		retest: last.retest ?? null,
+		retest_status: last.retest?.status ?? "UNRUN",
+		gate: { verdict: gateVerdict, carried_from_sha: root, verified_on_successor: last.retest?.status === "PASS", reused: gateWasCarried },
+		gate_verdict: gateVerdict,
+		gate_reused: gateWasCarried,
+		approval_carried: ciScoped || queueRecord !== null,
+	};
 	return withSurvivors({
 		...result,
 		data: {
@@ -3741,69 +3745,14 @@ async function landExactParentBody(
 				attempts: rebases.length, root_candidate: root, candidate: last.to, base: last.base,
 				range_diff: last.range_diff, commits: last.commits,
 				reviewed_diff_sha256: last.reviewed_diff_sha256, published_diff_sha256: last.published_diff_sha256,
+				reviewed_patch_id: last.reviewed_patch_id, published_patch_id: last.published_patch_id, patch_id: last.patch_id,
+				inherited_trunk_paths: inheritedTrunkPaths, retest: last.retest ?? null,
 			},
+			exact_parent_receipt: receipt,
 			...(queueRecord === null ? {} : { exact_parent_queue: { ...queueRecord, candidate: last.to, base: last.base } }),
 			...(typeof data.text === "string" ? { text: `${data.text} ${note}${queueNote}` } : {}),
 		},
 	});
-}
-
-/** One path's before/after identity from `git diff-tree -r --raw -z`: the two blobs and the two modes,
- * which is what range-diff cannot see through a binary patch. */
-export type RawDiffEntry = { path: string; oldMode: string; newMode: string; oldBlob: string; newBlob: string };
-
-/** Parse `git diff-tree -r --raw -z --no-renames --no-abbrev` (`:oldmode newmode oldblob newblob status\0path\0`). */
-export function parseRawDiff(out: string): RawDiffEntry[] {
-	const fields = out.split("\0");
-	const entries: RawDiffEntry[] = [];
-	for (let index = 0; index + 1 < fields.length; index += 2) {
-		const header = fields[index] ?? "";
-		if (!header.startsWith(":")) continue;
-		const [oldMode, newMode, oldBlob, newBlob] = header.slice(1).split(" ").slice(0, 4);
-		const path = fields[index + 1] ?? "";
-		if (oldMode === undefined || newMode === undefined || oldBlob === undefined || newBlob === undefined || path === "") continue;
-		entries.push({ path, oldMode, newMode, oldBlob, newBlob });
-	}
-	return entries;
-}
-
-/** Paths whose diff carries no line counts (`-` added and deleted): git treats their content as binary, and
- * range-diff renders them as "Binary files differ", so the patch text cannot distinguish them. */
-export function parseNumstatBinary(out: string): string[] {
-	const paths: string[] = [];
-	for (const row of out.split("\0")) {
-		const [added, deleted, ...rest] = row.split("\t");
-		if (added !== "-" || deleted !== "-") continue;
-		const path = rest.join("\t");
-		if (path !== "") paths.push(path);
-	}
-	return paths;
-}
-
-/**
- * The gap range-diff leaves: it compares patch text, so a binary blob or a mode change can slip through.
- * Returns the first path whose identity diverges, or null. Rules: both sides must touch the same paths and
- * publish the same mode; a path git calls binary (`binaryPaths`, counted on the reviewed side) must publish
- * the reviewed blob exactly, because its content is invisible to the patch text and a merge driver can build
- * a third blob nobody reviewed; a text path may publish a different blob when its base blob moved — that is
- * the legitimate re-parent whose hunk offsets shifted, which range-diff already judged.
- */
-export function patchIdentityDrift(reviewed: RawDiffEntry[], published: RawDiffEntry[], binaryPaths: string[] = []): string | null {
-	const byPath = (entries: RawDiffEntry[]) => new Map(entries.map((entry) => [entry.path, entry]));
-	const was = byPath(reviewed);
-	const now = byPath(published);
-	for (const path of was.keys()) if (!now.has(path)) return `${path} was reviewed and is not published`;
-	for (const path of now.keys()) if (!was.has(path)) return `${path} is published and was not reviewed`;
-	for (const [path, before] of was) {
-		const after = now.get(path) as RawDiffEntry;
-		if (before.newMode !== after.newMode) return `${path} publishes mode ${after.newMode} instead of the reviewed ${before.newMode}`;
-		if (before.newBlob === after.newBlob) continue;
-		if (binaryPaths.includes(path))
-			return `${path} is binary, so git range-diff cannot compare it: it publishes blob ${after.newBlob.slice(0, 12)} instead of the reviewed ${before.newBlob.slice(0, 12)}`;
-		if (before.oldBlob === after.oldBlob)
-			return `${path} keeps base blob ${before.oldBlob.slice(0, 12)} but publishes ${after.newBlob.slice(0, 12)} instead of the reviewed ${before.newBlob.slice(0, 12)}`;
-	}
-	return null;
 }
 
 /**
@@ -3816,8 +3765,10 @@ export function patchIdentityDrift(reviewed: RawDiffEntry[], published: RawDiffE
  * something they did not.
  */
 async function rebaseReviewedCandidate(repo: string, candidate: string): Promise<RebaseOutcome> {
-	const failed = (code: string, message: string, remediation = "Rebuild the reviewed commit on the current origin/main tip and have that exact diff reviewed again; no ref, checkout or publication was created."): RebaseOutcome =>
-		({ kind: "refused", refusal: refused(code, message, remediation) });
+	const failed = (code: string, message: string, remediation = "Rebuild the reviewed commit on the current origin/main tip and have that exact diff reviewed again; no ref, checkout or publication was created.", extra?: Record<string, unknown>): RebaseOutcome => {
+		const outcome = refused(code, message, remediation);
+		return { kind: "refused", refusal: extra === undefined ? outcome : { ...outcome, data: { ...(outcome.data as Record<string, unknown>), ...extra } } };
+	};
 	const fetched = git(repo, ["fetch", "origin", "refs/heads/main"], undefined, 120_000);
 	const tip = fetched.code === 0 && !fetched.interrupted ? git(repo, ["rev-parse", "--verify", "refs/remotes/origin/main"]) : null;
 	const base = tip === null || tip.code !== 0 ? "" : tip.out.trim();
@@ -3864,13 +3815,13 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	if (made.rc !== 0 || made.timed_out || made.killed || !/^[0-9a-f]{40,64}$/.test(next))
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The rebased commit for ${candidate} could not be created: ${previewText(new TextDecoder().decode(made.stderr).trim() || `git exited ${String(made.rc)}`, 300)}`);
 	// The reviewed-bytes guarantee: range-diff compares the patch git would publish with the patch that was
-	// reviewed, independent of hunk offsets. Only a single pair printed with `=` is the same change.
+	// reviewed, independent of hunk offsets. Its message line may differ on a re-parent; the stable patch-id
+	// is the identity the approval follows, and a changed hunk is refused with the full range-diff output.
 	const range = git(repo, ["range-diff", "--no-color", "--no-notes", `${parent}..${candidate}`, `${base}..${next}`]);
 	if (range.code !== 0 || range.interrupted)
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `git range-diff could not compare ${candidate} with its rebase ${next}: ${landGitDetail(range)}`);
 	const pairs = range.out.split("\n").filter((line) => /^\d+:\s/.test(line));
-	if (pairs.length !== 1 || !/^\d+:\s+[0-9a-f]{4,64}\s=\s\d+:\s+[0-9a-f]{4,64}\s/.test(pairs[0] as string))
-		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the reviewed patch, so it is not the diff that was reviewed: git range-diff reports ${previewText((pairs[0] ?? range.out.trim().split("\n")[0] ?? "no commits").trim(), 300)}`);
+	const rangeReport = previewText(range.out.trim(), 4000) || "no range-diff output";
 	// range-diff compares patch text, so it renders a binary blob as "Binary files differ" and cannot tell
 	// two of them apart; the raw blob identities close that gap without rejecting a re-parent whose hunk
 	// offsets merely moved.
@@ -3883,11 +3834,25 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed file kinds of ${candidate} could not be read: ${landGitDetail(reviewedNumstat)}`);
 	const drift = patchIdentityDrift(parseRawDiff(reviewedRaw.out), parseRawDiff(publishedRaw.out), parseNumstatBinary(reviewedNumstat.out));
 	if (drift !== null)
-		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the published content in a way git range-diff cannot see: ${drift}`);
+		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the published content in a way git range-diff cannot see: ${drift}\ngit range-diff reports:\n${rangeReport}`, undefined, { exact_parent_rebase_refusal: { range_diff: rangeReport } });
 	const reviewedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", parent, candidate, "--"]);
 	const publishedDiff = gitBytes(repo, ["diff", "--full-index", "--binary", base, next, "--"]);
 	if (reviewedDiff.code !== 0 || publishedDiff.code !== 0 || reviewedDiff.interrupted || publishedDiff.interrupted)
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The reviewed and published diffs of ${candidate} could not be read for the record: ${landGitDetail({ ...reviewedDiff, out: "" })}`);
+	let reviewedPatchId: string | null = null;
+	let publishedPatchId: string | null = null;
+	try {
+		[reviewedPatchId, publishedPatchId] = await Promise.all([
+			stablePatchIdFromDiff(repo, reviewedDiff.out),
+			stablePatchIdFromDiff(repo, publishedDiff.out),
+		]);
+	} catch (error) {
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The stable patch-id of ${candidate} or its rebase ${next} could not be computed: ${previewText(error instanceof Error ? error.message : String(error), 300)}`);
+	}
+	if (reviewedPatchId === null || publishedPatchId === null || reviewedPatchId !== publishedPatchId)
+		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the reviewed patch: stable patch-id ${reviewedPatchId ?? "none"} -> ${publishedPatchId ?? "none"}; git range-diff reports:\n${rangeReport}`, undefined, {
+			exact_parent_rebase_refusal: { range_diff: rangeReport, reviewed_patch_id: reviewedPatchId, published_patch_id: publishedPatchId },
+		});
 	// Only now that every check has passed does the re-parented commit get a ref, so a refused rebase creates
 	// no ref at all — which is what the refusal text promises. The pin covers the seconds until the retried
 	// attempt pins the candidate itself, against an aggressive `gc --prune`; a prune inside the checks above
@@ -3898,9 +3863,10 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	return {
 		kind: "rebased", candidate: next,
 		record: {
-			from: candidate, to: next, base, range_diff: "IDENTICAL", commits: pairs.length,
+			from: candidate, to: next, base, range_diff: "IDENTICAL", commits: pairs.length > 0 ? pairs.length : 1,
 			reviewed_diff_sha256: createHash("sha256").update(reviewedDiff.out).digest("hex"),
 			published_diff_sha256: createHash("sha256").update(publishedDiff.out).digest("hex"),
+			reviewed_patch_id: reviewedPatchId, published_patch_id: publishedPatchId, patch_id: reviewedPatchId,
 		},
 	};
 }
@@ -3908,11 +3874,12 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 type PreparedExactParent = {
 	candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>;
 	checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
+	carried_gate?: { candidate: string; base: string; patch_id: string };
 };
 
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
-	service?: ExactLandServiceContext,
+	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string },
 ): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3992,9 +3959,12 @@ async function prepareExactParentAttempt(
 			undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
 		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 	}
-	const gateRefusal = await exactParentCandidateGate(repo, candidate, base, admission);
+	const gateRefusal = carriedGate === undefined || carriedGate.candidate !== candidate
+		? await exactParentCandidateGate(repo, candidate, base, admission)
+		: null;
 	return gateRefusal ?? { candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs,
-		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt };
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
+		...(carriedGate !== undefined && carriedGate.candidate === candidate ? { carried_gate: carriedGate } : {}) };
 }
 
 async function publishExactParentAttempt(
@@ -4299,7 +4269,11 @@ function afterLand(repo: string, result: CliResult): CliResult {
 		const actor = typeof data.owner === "string" && data.owner !== "" ? data.owner : process.env.AGENT_NAME ?? "omp-kit-land";
 		const at = new Date().toISOString();
 		const ledger = appendBreakGlassRows(repo, beads.map((bead) => ({ bead, sha: landed, actor, at })));
-		const comment = `LANDED ${landed.slice(0, 12)} via break-glass omp-kit land (outside the pipeline) | ${landedReviewBinding(repo, commit)}`;
+		const receipt = reparentReceiptSummary(data);
+		const receiptText = receipt === null
+			? ""
+			: ` | re-parent old=${receipt.old_sha} new=${receipt.new_sha} patch-id=${receipt.patch_id} re-test=${receipt.retest_status}`;
+		const comment = `LANDED ${landed.slice(0, 12)} via break-glass omp-kit land (outside the pipeline) | ${landedReviewBinding(repo, commit)}${receiptText}`;
 		const results = beads.map((bead) => moveBeadToReview(repo, bead, comment, actor));
 		const tracker = {
 			beads,

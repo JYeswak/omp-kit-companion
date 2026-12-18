@@ -38,6 +38,7 @@ import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
 import type { BreakGlassRow } from "./land.ts";
+import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem } from "./high-risk-review.ts";
@@ -208,6 +209,8 @@ export interface PipelineLedger {
 	shas: { candidate: string | null; landed: string | null; diff: string | null };
 	/** Hosted CI evidence for the exact candidate; absent on the legacy route. */
 	prCi?: PrCiVerdict;
+	/** The receipt of a clean re-parent that carried the approval to the published sha, recorded on the bead at close. */
+	landReparent?: { old_sha: string; new_sha: string; patch_id: string; retest_status: string };
 	/** Private unreviewed evidence only; never used as a land candidate. */
 	parkedBuilder?: { checkout: string; sha: string; diff: string };
 	/**
@@ -4677,38 +4680,6 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	return ci;
 }
 
-/** Evidence that a land result is a clean re-parent of the approved candidate on a moved tip. */
-type CleanReparentProof = { base: string };
-
-/**
- * LANDREPARENT1: accept a merge queue's re-parented publication only when land's own result proves
- * the successor carries the approved candidate's patch unchanged: overall PUSHED, a single-commit
- * range-diff IDENTICAL, the approved candidate as root_candidate, the published SHA as candidate,
- * and the reviewed diff digest bound to the approval. Every other differing or unproven SHA stays
- * BLOCKED:pr-land-unverified.
- */
-function cleanMergeQueueReparent(envelope: unknown, approved: string, landed: string, approvedDiff: string): CleanReparentProof | null {
-	if (typeof envelope !== "object" || envelope === null) return null;
-	if (!("ok" in envelope) || envelope.ok !== true || !("meta" in envelope) || !("data" in envelope)) return null;
-	const meta = envelope.meta;
-	if (typeof meta !== "object" || meta === null || !("verification" in meta) || meta.verification !== "PERFORMED") return null;
-	const data = envelope.data;
-	if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
-	if (!("overall" in data) || data.overall !== "PUSHED") return null;
-	if (!("exact_parent_rebase" in data)) return null;
-	const rebase = data.exact_parent_rebase;
-	if (typeof rebase !== "object" || rebase === null || Array.isArray(rebase)) return null;
-	const fullOid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40,64}$/i.test(value);
-	if (!("range_diff" in rebase) || rebase.range_diff !== "IDENTICAL") return null;
-	if (!("root_candidate" in rebase) || !fullOid(rebase.root_candidate) || rebase.root_candidate.toLowerCase() !== approved.toLowerCase()) return null;
-	if (!("candidate" in rebase) || !fullOid(rebase.candidate) || rebase.candidate.toLowerCase() !== landed.toLowerCase()) return null;
-	if (!("base" in rebase) || !fullOid(rebase.base)) return null;
-	if (!("commits" in rebase) || rebase.commits !== 1) return null;
-	if (!("reviewed_diff_sha256" in rebase) || typeof rebase.reviewed_diff_sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(rebase.reviewed_diff_sha256)) return null;
-	if (approvedDiff === "" || rebase.reviewed_diff_sha256.toLowerCase() !== approvedDiff.toLowerCase()) return null;
-	return { base: rebase.base };
-}
-
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
  * the reviewed change must go back to a builder: origin/main moved and it cannot
@@ -4718,9 +4689,9 @@ function cleanMergeQueueReparent(envelope: unknown, approved: string, landed: st
 async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir: string; persist: () => void }): Promise<ReparentRework | null> {
 	ledger.state = "LANDING";
 	let highRisk = false;
-	// GATEAPPROVE1: the commit and parent the second approval binds. Any move
-	// after the approval (lease-align or in-loop re-parent) refuses the land:
-	// an approval bound to candidate A never authorizes a landing of B.
+	// GATEAPPROVE1: the second approval binds candidate and parent. A clean
+	// lease-align re-parent updates these; land's published receipt-bound
+	// clean re-parent is accepted by cleanMergeQueueReparent before close.
 	let approvedCandidate: string | null = null;
 	let approvedParent: string | null = null;
 	const refuseStaleSecondApproval = (): void => {
@@ -4814,13 +4785,19 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 	ledger.landTiming = { waitMs: hold.waitMs, qualifyMs: 0 };
 	event(ledger, `land lease acquired after ${String(hold.waitMs)}ms (${hold.waited ? "waited" : "uncontended"})`);
 	try {
-		if (hold.waited) {
-			const aligned = await alignLandToTip(ledger, env, timeoutS, reparentContext);
-			if (aligned !== null) return aligned;
-			// The align may have re-parented in place: an approval bound to
-			// the old commit never authorizes the new one.
-			refuseStaleSecondApproval();
+	if (hold.waited) {
+		const aligned = await alignLandToTip(ledger, env, timeoutS, reparentContext);
+		if (aligned !== null) return aligned;
+		// alignLandToTip returns null after a clean re-parent only, where reparentCandidate proved the
+		// reviewed diff byte-identical and replayed acceptance green; carry the second approval to that
+		// re-parented patch-id. Any other candidate change stays stale below.
+		if (highRisk && approvedCandidate !== null && ledger.shas.candidate !== null && ledger.shas.candidate !== approvedCandidate) {
+			approvedCandidate = ledger.shas.candidate;
+			approvedParent = ledger.parent;
+			event(ledger, `lease align cleanly re-parented the approved candidate to ${approvedCandidate.slice(0, 12)}; carrying the second approval`);
 		}
+		refuseStaleSecondApproval();
+	}
 		const kit = bin(env, "PIPELINE_KIT", "omp-kit");
 		let reparents = 0;
 		for (;;) {
@@ -4874,20 +4851,24 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 				if (!/^[0-9a-f]{7,64}$/i.test(landed)) {
 					throw new PipelineRefusal("LAND_SHA_UNKNOWN", "land exited 0 but named no landed SHA and origin/main is unreadable");
 				}
-				// GATEAPPROVE1: the approval binds the candidate, not the
-				// publication. Land rebases the reviewed patch onto a moved tip
-				// inside the call and publishes the rebased commit (LANDREBASE1),
-				// so the published SHA can differ from the approved candidate;
-				// an approval bound to A never authorizes B, even with an
-				// identical range-diff. Refuse stale instead of closing on a
-				// commit the second reviewer never saw. The publication is
-				// still recorded: the commit exists, it just needs a new review.
+				// GATEAPPROVE1: a clean receipt-bound re-parent carries the
+				// second approval to the published patch-id; any other published
+				// SHA refuses stale here. The publication stays recorded when
+				// refused: the commit exists, it needs a new review.
 				if (highRisk && approvedCandidate !== null && landed.toLowerCase() !== approvedCandidate.toLowerCase()) {
-					ledger.shas.landed = landed;
-					event(ledger, `published ${landed.slice(0, 12)} is not the approved candidate ${approvedCandidate.slice(0, 12)}; refusing stale`);
-					throw new PipelineRefusal("SECOND_REVIEW_STALE", `land published ${landed.slice(0, 12)} but the second review approved ${approvedCandidate.slice(0, 12)} on parent ${(approvedParent ?? "").slice(0, 12)} (origin/main moved under the land and land rebased internally); the published commit needs a new review`);
+					reparented = cleanMergeQueueReparent(parsedEnvelope, approvedCandidate, landed, ledger.shas.diff ?? "");
+					if (reparented === null) {
+						ledger.shas.landed = landed;
+						event(ledger, `published ${landed.slice(0, 12)} is not the approved candidate ${approvedCandidate.slice(0, 12)} and has no clean re-parent proof; refusing stale`);
+						throw new PipelineRefusal("SECOND_REVIEW_STALE", `land published ${landed.slice(0, 12)} but the second review approved ${approvedCandidate.slice(0, 12)} on parent ${(approvedParent ?? "").slice(0, 12)} and land reported no receipt-bound clean re-parent; the published commit needs a new review`);
+					}
+					event(ledger, `published ${landed.slice(0, 12)} is a receipt-bound clean re-parent of approved ${approvedCandidate.slice(0, 12)}; carrying the second approval to the published patch-id`);
 				}
 				ledger.shas.landed = landed;
+				if (typeof parsedEnvelope === "object" && parsedEnvelope !== null && "data" in parsedEnvelope && typeof parsedEnvelope.data === "object" && parsedEnvelope.data !== null && !Array.isArray(parsedEnvelope.data)) {
+					const receipt = reparentReceiptSummary(parsedEnvelope.data as Record<string, unknown>);
+					if (receipt !== null) ledger.landReparent = receipt;
+				}
 				event(ledger, reparented === null
 					? `landed ${landed} (exact parent ${candidate})`
 					: `landed ${landed} (clean merge-queue re-parent of approved ${candidate} on ${reparented.base}; range-diff IDENTICAL)`);
@@ -4945,12 +4926,24 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			if (/RED MAIN|ANDON|RELEASE VERDICT|MAIN-ROLE|LAND_MAIN|REDMAIN/.test(upper)) {
 				throw waitFor("land-red-main", `land refused on red main / andon (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-red-main");
 			}
+			if (/LAND_EXACT_PARENT_REBASE_RETEST_UNRUN/.test(upper)) {
+				throw waitFor("land-retest-unrun", `land could not run the selected-test re-test for the re-parented tree (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-retest-unrun");
+			}
+			if (/LAND_EXACT_PARENT_REBASE_RETEST_FAILED/.test(upper)) {
+				if (reparents >= MAX_REPARENTS) {
+					throw new PipelineRefusal("BLOCKED:parent-moved", `the re-parented tree's selected tests stayed red after ${String(MAX_REPARENTS)} attempts: ${refusal}`);
+				}
+				const back = await reparentCandidate(ledger, env, timeoutS, { ...reparentContext, forceRework: `the re-parented tree's selected tests failed: ${refusal}` });
+				if (back !== null) return back;
+				reparents += 1;
+				continue;
+			}
 			// LAND_EXACT_PARENT_CHANGED while the fetched tip is already the candidate parent is not a reservation and not a re-parent: record DEFERRED:land-parent. A tip that actually moved still re-parents. Matched before the reservation class, so a refusal that also names a reservation never wins.
 			// LANDREBASE1 (ompkit-t5bco): land itself now re-parents an identical diff and retries, so the only
 			// notes it sends here are the ones where that re-parent was refused — a conflict or a changed patch.
 			// Those are the same parent-moved disposition this branch already gives a NOT_TIP land: the bead goes
 			// back to a builder on the new tip, and never blocks as an unknown land rc.
-			if (code === "LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW" || /EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 				if (/LAND_EXACT_PARENT_CHANGED/.test(upper)) {
 					const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 					const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null;
@@ -4992,7 +4985,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
  * BLOCKED:parent-moved is for the machinery failing (no checkout, fetch, tip
  * or merge), never for the change itself.
  */
-export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir?: string; requireFreshReview?: boolean }): Promise<ReparentRework | null> {
+export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeoutS: number, ctx: { acceptance: BeadAcceptance; resultDir?: string; requireFreshReview?: boolean; forceRework?: string }): Promise<ReparentRework | null> {
 	const blocked = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:parent-moved", `land refused: parent moved and ${why}; rebuild on the new tip`);
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
 	const old = ledger.shas.candidate;
@@ -5018,6 +5011,7 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 		event(ledger, `re-parent of ${old} onto origin/main ${tip} needs a rework: ${why}`);
 		return { reworkReason: reason, tip, kind: "parent-moved" };
 	};
+	if (ctx.forceRework !== undefined) return sendBack(ctx.forceRework, null);
 	if (ctx.requireFreshReview === true) return sendBack("the new commit needs its own review and pull-request CI", null);
 	const merged = await runGit(env, checkout.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${fromParent}`, tip, old], timeoutS);
 	const mergedLines = merged.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
@@ -5202,8 +5196,12 @@ async function closeStation(ledger: PipelineLedger, env: Env, timeoutS: number):
 		throw new PipelineRefusal("BLOCKED:verify-refused", `verify refused (rc ${String(verify.rc)}): ${combined.slice(0, 240)}`);
 	}
 	ledger.tokensTotal = sumTokens(ledger);
+	const reparentLine = ledger.landReparent === undefined
+		? []
+		: [`re-parent old=${ledger.landReparent.old_sha} new=${ledger.landReparent.new_sha} patch-id=${ledger.landReparent.patch_id} re-test=${ledger.landReparent.retest_status}`];
 	const text = [
 		`VERIFY-PASS ${ledger.labels.verifier} ${landed.slice(0, 12)} ledger:${session} | independence builder!=reviewer!=verifier | acceptance replayed green`,
+		...reparentLine,
 		commentBlock(ledger),
 	].join("\n");
 	await postBeadComment(env, ledger, text, timeoutS);

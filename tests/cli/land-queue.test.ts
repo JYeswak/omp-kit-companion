@@ -56,8 +56,19 @@ type QueueData = {
 	overall: string;
 	pushed_sha: string;
 	base: string;
-	exact_parent_queue?: { approved_diff_sha256: string; reviewed_diff_sha256: string; root_candidate: string; candidate: string; base: string };
-	exact_parent_rebase?: { attempts: number; root_candidate: string; candidate: string; base: string; range_diff: string; commits: number };
+	exact_parent_queue?: {
+		approved_diff_sha256: string; reviewed_diff_sha256: string; root_candidate: string; candidate: string; base: string;
+		patch_id?: string; inherited_trunk_paths?: string[]; retest?: { status: string; selected: string[]; ran: number; failed: number; rc: number | null; detail: string };
+	};
+	exact_parent_rebase?: { attempts: number; root_candidate: string; candidate: string; base: string; range_diff: string; commits: number; patch_id?: string };
+	exact_parent_receipt?: {
+		old_sha: string; new_sha: string; old_parent: string; new_parent: string;
+		reviewed_patch_id: string; published_patch_id: string; patch_id: string;
+		inherited_trunk_paths: string[];
+		retest: { status: string; selected: string[]; ran: number; failed: number; rc: number | null; detail: string } | null;
+		gate: { verdict: string; carried_from_sha: string; verified_on_successor: boolean };
+		approval_carried: boolean;
+	};
 };
 
 test("queue-lands-clean: a single-commit candidate whose parent is an ancestor lands through the queue", () => {
@@ -82,21 +93,32 @@ test("queue-lands-clean: a single-commit candidate whose parent is an ancestor l
 		const merged = git(setup.work, ["merge-tree", "--write-tree", `--merge-base=${setup.base}`, tip, setup.reviewed]).split("\n")[0];
 		expect(git(setup.work, ["rev-parse", `${published}^{tree}`]).trim()).toBe(merged);
 		// The record names both shas and the approved digest, and the gate ran on the published sha.
-		expect(data.exact_parent_queue).toEqual({
+		expect(data.exact_parent_queue).toMatchObject({
 			approved_diff_sha256: digest, reviewed_diff_sha256: digest,
 			root_candidate: setup.reviewed, candidate: published, base: tip,
 		});
-		expect(data.exact_parent_rebase).toMatchObject({ root_candidate: setup.reviewed, candidate: published, base: tip, range_diff: "IDENTICAL", commits: 1 });
+		expect(data.exact_parent_queue?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
+		expect(data.exact_parent_queue?.inherited_trunk_paths).toEqual([]);
+		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "PASS", failed: 0 });
+		expect(data.exact_parent_rebase).toMatchObject({ root_candidate: setup.reviewed, candidate: published, base: tip, range_diff: "IDENTICAL", commits: 1, patch_id: data.exact_parent_queue?.patch_id });
+		const receipt = data.exact_parent_receipt;
+		expect(receipt).toMatchObject({
+			old_sha: setup.reviewed, new_sha: published, new_parent: tip,
+			patch_id: data.exact_parent_queue?.patch_id, inherited_trunk_paths: [],
+			gate: { verdict: "PASS", carried_from_sha: setup.reviewed, verified_on_successor: true },
+			approval_carried: true,
+		});
+		expect(receipt?.retest).toMatchObject({ status: "PASS", failed: 0 });
 		expect(readFileSync(gateLog, "utf8")).toContain(published);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
-	// The planted negative rides in this box: the same queue, the same digest binding, refused by name.
-	inheritedTrunkChangeRefused();
+	// The paired proof: an unrelated trunk change to a reviewed path is legitimate context, lands, and is re-tested.
+	inheritedTrunkChangeCarried();
 });
 
-/** The planted negative the clean case must also prove: a trunk change to a reviewed path is refused by name. */
-function inheritedTrunkChangeRefused(): void {
+/** A trunk change outside the reviewed hunk is legitimate context: stable patch-id matches and the re-test runs. */
+function inheritedTrunkChangeCarried(): void {
 	const setup = exactParentSetup();
 	// The reviewed commit also appends to a file that exists at its parent.
 	git(setup.work, ["switch", "-q", "reviewed"]);
@@ -112,10 +134,18 @@ function inheritedTrunkChangeRefused(): void {
 	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
 	try {
 		const run = queueRun(setup, setup.reviewed, digest);
-		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
-		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_QUEUE_INHERITED_TRUNK_CHANGE");
-		expect(remoteHead(setup.work)).toBe(tip);
-		expectUnpublished(setup, setup.reviewed);
+		expect(run.status, JSON.stringify(run.body)).toBe(0);
+		const data = run.body.data as QueueData;
+		expect(data.overall).toBe("PUSHED");
+		expect(data.pushed_sha).not.toBe(setup.reviewed);
+		expect(remoteHead(setup.work)).toBe(data.pushed_sha);
+		expect(data.exact_parent_queue?.inherited_trunk_paths).toContain("scripts/pre-push-gate.sh");
+		expect(data.exact_parent_receipt?.inherited_trunk_paths).toContain("scripts/pre-push-gate.sh");
+		expect(data.exact_parent_receipt?.retest).toMatchObject({ status: "PASS", failed: 0 });
+		expect(data.exact_parent_receipt?.patch_id).toBe(data.exact_parent_queue?.patch_id);
+		const published = git(setup.work, ["show", `${data.pushed_sha}:scripts/pre-push-gate.sh`]);
+		expect(published).toContain("# peer note");
+		expect(published).toContain("# reviewed note");
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
@@ -176,6 +206,26 @@ test("one-at-a-time: a second queue admission during a gate run is refused by na
 	}
 });
 
-test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused by name, never published", () => {
-	inheritedTrunkChangeRefused();
+test("queue-inherited-trunk-change: a patch-preserving trunk change to a reviewed path is carried and re-tested", () => {
+	inheritedTrunkChangeCarried();
+});
+
+test("planted: a red selected-test re-test on the re-parented tree refuses without publishing", () => {
+	const setup = exactParentSetup();
+	// The peer adds the selector the real repo ships. In selector mode it emits itself; run as a Bun test it fails,
+	// so the re-test proves that a merged tree whose selected test is red is refused, not carried.
+	const selector = `if (process.argv.includes("--root")) { console.log("scripts/affected-tests.ts"); } else { throw new Error("red selected re-test"); }\n`;
+	const tip = advanceOrigin(setup, "scripts/affected-tests.ts", (file) => writeFileSync(file, selector));
+	const digest = diffDigest(setup.work, setup.reviewed);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
+	try {
+		const run = queueRun(setup, setup.reviewed, digest);
+		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_RETEST_FAILED");
+		expect(JSON.stringify(run.body)).toContain("red selected re-test");
+		expect(remoteHead(setup.work)).toBe(tip);
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
 });

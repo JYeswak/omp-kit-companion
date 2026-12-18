@@ -19,8 +19,8 @@
  * [d] "spawn failure" - planted: a failing second spawn defers the bead naming
  *     the attempt, never closing it. Full pipeline on a HIGH-risk fixture.
  * Plus a full-pipeline control: a HIGH-risk land publishes the approved candidate
- * and closes, and land's internal rebase onto a moved tip is refused
- * (SECOND_REVIEW_STALE): the published commit is recorded but never closed on.
+ * and closes; a receipt-bound clean re-parent carries the second approval to the
+ * published patch-id, while an unproven re-parent stays SECOND_REVIEW_STALE.
  */
 import { expect, test, describe, beforeAll } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -340,14 +340,16 @@ exec "${base}" "$@"
  * A land shim that models the real auto-rebase path (LANDREBASE1,
  * src/land.ts): the first call moves origin/main behind the pipeline's back,
  * rebases the reviewed patch onto the new tip inside the call, and succeeds
- * with the rebased commit. The pipeline must refuse STALE: the published
- * commit is not the approved candidate, even with an identical patch.
- * Later calls behave like the base shim.
+ * with the rebased commit. With a valid proof the pipeline carries approval;
+ * with a tampered digest it must refuse STALE. Later calls use the base shim.
  */
-function installMovingLand(h: Harness, bare: string): string {
+function installMovingLand(h: Harness, bare: string, tamperProof = false): string {
 	const real = join(h.bin, "omp-kit");
 	renameSync(real, join(h.bin, "omp-kit.base"));
 	const count = join(h.dir, "land.count");
+	const reviewedLine = tamperProof
+		? `  reviewed=${"0".repeat(64)}`
+		: `  reviewed=$(git -C "$build" diff --full-index --binary "${h.parent}" "$cand" | shasum -a 256 | cut -d" " -f1)`;
 	writeFileSync(
 		real,
 		`#!/bin/sh
@@ -369,9 +371,12 @@ if [ "$n" = 1 ]; then
   git -C "$rb" -c user.name=t -c user.email=t@t cherry-pick --no-edit FETCH_HEAD >&2 || exit 9
   t3=$(git -C "$rb" rev-parse HEAD) || exit 9
   git -C "$rb" push -q origin HEAD:refs/heads/main || exit 9
-  reviewed=$(git -C "$build" diff --full-index --binary "${h.parent}" "$cand" | shasum -a 256 | cut -d" " -f1)
+  git -C "$repo" fetch -q origin refs/heads/main || exit 9
+  git -C "$repo" update-ref refs/heads/verify-landed "$t3" || exit 9
+${reviewedLine}
   published=$(git -C "$rb" diff --full-index --binary "$tip2" "$t3" | shasum -a 256 | cut -d" " -f1)
-  printf '{"data":{"pushed_sha":"%s","candidate_sha":"%s","exact_parent_rebase":{"attempts":1,"root_candidate":"%s","candidate":"%s","base":"%s","range_diff":"IDENTICAL","commits":1,"reviewed_diff_sha256":"%s","published_diff_sha256":"%s"}}}' "$t3" "$cand" "$cand" "$t3" "$tip2" "$reviewed" "$published"
+  patchid=$(git -C "$build" diff --full-index --binary "${h.parent}" "$cand" | git -C "$build" patch-id --stable | cut -d" " -f1)
+  printf '{"ok":true,"meta":{"schema_version":"1","verification":"PERFORMED"},"data":{"overall":"PUSHED","pushed_sha":"%s","candidate_sha":"%s","exact_parent_rebase":{"attempts":1,"root_candidate":"%s","candidate":"%s","base":"%s","range_diff":"IDENTICAL","commits":1,"reviewed_diff_sha256":"%s","published_diff_sha256":"%s","patch_id":"%s","reviewed_patch_id":"%s","published_patch_id":"%s"},"exact_parent_receipt":{"old_sha":"%s","new_sha":"%s","reviewed_diff_sha256":"%s","published_diff_sha256":"%s","patch_id":"%s","reviewed_patch_id":"%s","published_patch_id":"%s","gate":{"verdict":"PASS"},"retest":{"status":"PASS"},"retest_status":"PASS"}}}' "$t3" "$cand" "$cand" "$t3" "$tip2" "$reviewed" "$published" "$patchid" "$patchid" "$patchid" "$cand" "$t3" "$reviewed" "$published" "$patchid" "$patchid" "$patchid"
   exit 0
 fi
 exec "${join(h.bin, "omp-kit.base")}" "$@"
@@ -415,25 +420,41 @@ describe("second review stale parent", () => {
 		// The land published exactly the approved candidate: no substitution.
 		expect(ledger.shas.landed).toBe(ledger.shas.candidate);
 	}, fixtureDeadlineS(240) * 1000);
-	test("planted: land's internal rebase publishes a commit the review never saw, refused stale", async () => {
+	test("control: land's internal clean re-parent carries the second approval to the published patch-id", async () => {
 		const bead = "kit-sr-stale";
 		const h = await highHarness(bead);
 		const bare = await withOrigin(h);
 		const count = installMovingLand(h, bare);
 		const out = await runPipeline(h, bead);
-		expect(out.data["state"]).toBe("BLOCKED:SECOND_REVIEW_STALE");
+		expect(out.data["state"], JSON.stringify(out.data)).toBe("CLOSED");
 		// The second reviewer ran and approved before the move; the land ran
-		// once and succeeded with the rebased commit, which is refused.
+		// once and published a receipt-bound re-parent of the approved patch.
 		expect(secondReviewerRuns(h)).toBe(1);
 		expect(readFileSync(count, "utf8").trim()).toBe("1");
 		const ledger = ledgerOf(h, bead);
-		// The publication is recorded (the commit exists on origin/main) but
-		// it is not the approved candidate, so the bead never closes on it.
 		const main = await git(h, bare, "rev-parse", "refs/heads/main");
 		expect(ledger.shas.landed).toBe(main);
 		expect(ledger.shas.landed).not.toBe(ledger.shas.candidate);
 		expect(ledger.reparents.length).toBe(0);
-		expect(String(out.data["detail"] ?? "")).toContain("needs a new review");
+		const verdicts = gateHistory(h, bead).filter((row) => row["provider"] === `reviewer:TestSeat-second-reviewer-${bead}` && row["passed"] === true && row["to_status"] === "closed");
+		expect(verdicts.length).toBe(1);
+		// The bead comment records the old/new sha, stable patch-id and re-test result of the carried re-parent.
+		const brLog = readFileSync(join(h.dir, "br.log"), "utf8");
+		expect(brLog).toContain(`re-parent old=${ledger.shas.candidate} new=${ledger.shas.landed} patch-id=`);
+		expect(brLog).toContain("re-test=PASS");
+	}, fixtureDeadlineS(240) * 1000);
+	test("planted: an unproven high-risk re-parent stays BLOCKED:SECOND_REVIEW_STALE", async () => {
+		const bead = "kit-sr-stale-unproven";
+		const h = await highHarness(bead);
+		const bare = await withOrigin(h);
+		installMovingLand(h, bare, true);
+		const out = await runPipeline(h, bead);
+		expect(out.data["state"], JSON.stringify(out.data)).toBe("BLOCKED:SECOND_REVIEW_STALE");
+		expect(secondReviewerRuns(h)).toBe(1);
+		const ledger = ledgerOf(h, bead);
+		const main = await git(h, bare, "rev-parse", "refs/heads/main");
+		expect(ledger.shas.landed).toBe(main);
+		expect(ledger.shas.landed).not.toBe(ledger.shas.candidate);
 		const row = JSON.parse(readFileSync(h.beadFile(bead), "utf8")) as { status: string }[];
 		expect(row[0]?.status).not.toBe("closed");
 	}, fixtureDeadlineS(240) * 1000);
