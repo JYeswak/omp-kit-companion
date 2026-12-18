@@ -78,7 +78,13 @@ function decisionsDoc(dir, overrides) {
     foundations[id].evidence = { path: outputPath, exit: 0 };
     foundations[id].status = "pass";
   }
-  return { version: 2, generatedBy: "check-selftest", buildDir: "build", foundations };
+  return {
+    version: 2,
+    generatedBy: "check-selftest",
+    buildDir: "build",
+    questionsNotAsked: [{ question: "What would the owner ask that F0-F29 do not?", answer: "selftest: nothing beyond the 30" }],
+    foundations,
+  };
 }
 function writeProject(dir, doc, buildFiles) {
   mkdirSync(join(dir, "build"), { recursive: true });
@@ -173,6 +179,28 @@ async function undecided() {
     else fail("undecided", "rc!=0 naming F0 undecided", "rc=" + r.status + "\n" + r.stderr);
   } finally {
     rmTemp(dir);
+  }
+}
+// The gate refuses a decisions file that skipped the owner's questions-not-asked
+// pass: both a missing list and a blank answer fail, named in the output.
+async function questionsNotAsked() {
+  for (const [name, mutate] of [
+    ["questions-missing", (doc) => { delete doc.questionsNotAsked; }],
+    ["questions-blank", (doc) => { doc.questionsNotAsked[0].answer = "  "; }],
+  ]) {
+    const dir = mkTemp(name);
+    try {
+      const doc = decisionsDoc(dir, {});
+      mutate(doc);
+      const inPath = writeProject(dir, doc);
+      const r = await runCheck(["--in", inPath, "--foundations", MD], dir);
+      count++;
+      const want = name === "questions-missing" ? /questionsNotAsked: required/ : /questionsNotAsked\[0\]: unanswered/;
+      if (r.status !== 0 && want.test(r.stderr)) pass(name, "questionsNotAsked");
+      else fail(name, "rc!=0 naming questionsNotAsked", "rc=" + r.status + "\n" + r.stderr);
+    } finally {
+      rmTemp(dir);
+    }
   }
 }
 async function failedExit() {
@@ -427,7 +455,7 @@ const approvalDecisionsOnly = flags.has("--approval-decisions-only");
 if (approvalDecisionsOnly) {
   await approvalDecisions();
 } else {
-  for (const test of [positive, missingId, extraId, emptyObject, undecided, failedExit,
+  for (const test of [positive, missingId, extraId, emptyObject, undecided, questionsNotAsked, failedExit,
     forgedExit, staleBuild, wrongApproval, needsJudge, overlayAbsent, malformed,
     wrongOutputAndCriteria, approvalDecisions]) {
     await test();
