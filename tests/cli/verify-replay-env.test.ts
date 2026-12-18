@@ -51,3 +51,26 @@ test("VERIFYPLANTENV1: PLANT_PARENT set on verify never reaches a replayed box",
 	const removed = res.log.split("\n").find(line => line.startsWith("replay env: removed host hook variables")) ?? "";
 	expect(removed).toContain("PLANT_PARENT");
 });
+
+// VERIFYINDEXENV1 (ompkit-3w95h): a caller's leaked GIT_INDEX_FILE (measured on ompkit-54pd2) turned the export
+// integrity check's git diff-files red and refused a green bead as "the source lacks objects". The box reports what
+// git selectors it sees; none of the caller's leaked selectors may reach the replayed box or the export build.
+const INDEX_PROBE = "#!/bin/sh\necho \"GIT:${GIT_INDEX_FILE:-unset}:${GIT_COMMON_DIR:-unset}:${GIT_OBJECT_DIRECTORY:-unset}:${GIT_ALTERNATE_OBJECT_DIRECTORIES:-unset}\"\n";
+const INDEX_BOX = "- [ ] [a] [build] `sh scripts/git-index-env.sh` -> GIT:unset:unset:unset:unset";
+
+test("VERIFYINDEXENV1: a leaked GIT_INDEX_FILE and other git selectors never reach a replayed box", async () => {
+	const { dir, sha } = await repo("git-index-env", { "git-index-env.sh": INDEX_PROBE });
+	const br = fakeBr(inReview(INDEX_BOX));
+	const env = {
+		...br.env,
+		GIT_INDEX_FILE: "/nonexistent/foreign.index",
+		GIT_COMMON_DIR: "/nonexistent/foreign-common.git",
+		GIT_OBJECT_DIRECTORY: "/nonexistent/foreign-objects",
+		GIT_ALTERNATE_OBJECT_DIRECTORIES: "/nonexistent/foreign-alternates",
+	};
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env, trackerRepo: br.trackerRepo, dryRun: true });
+	expect(res.code, res.log).toBe("DRY_RUN");
+	expect(res.replays.map(r => [r.letter, r.pass]), res.log).toEqual([["a", true]]);
+	const removed = res.log.split("\n").find(line => line.startsWith("replay env: removed host hook variables")) ?? "";
+	for (const key of ["GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) expect(removed).toContain(key);
+});

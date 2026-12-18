@@ -1432,8 +1432,6 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const replayBase = { ...env };
 	delete replayBase.BEADS_DIR;
 	delete replayBase.BEADS_DB;
-	delete replayBase.GIT_DIR;
-	delete replayBase.GIT_WORK_TREE;
 	// VERIFYDEPS1: NODE_PATH would resolve unpinned packages from the working repo's closure
 	// and NODE_OPTIONS can --require arbitrary code into every node box; neither reaches replay.
 	delete replayBase.NODE_PATH;
@@ -1444,7 +1442,14 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// replay the driver's parent sha). plant-parent.sh prefers that value over the export's HEAD~1, so a planted box replays
 	// the caller's tree instead of the export's and the verdict judges the wrong commit; strip it here. The deliberate
 	// replayEnv.PLANT_PARENT set below comes only from the bead's own bound commit.
-	const hostHookKeys = Object.keys(replayBase).filter(key => key === "PYTHONPATH" || key === "PYTHONSTARTUP" || key === "BUN_OPTIONS" || key === "PLANT_PARENT" || key.startsWith("PI_TOUCH_")).sort();
+	// VERIFYINDEXENV1 (ompkit-3w95h): a caller's leaked GIT_INDEX_FILE (measured on ompkit-54pd2) made the export
+	// integrity check read the caller's index and refuse a green bead as "source lacks objects". Scrub every git
+	// repository selector with the host hook variables so replayBase (and gitEnv built from it) is hermetic.
+	const gitHostEnv: Record<string, true> = {
+		GIT_DIR: true, GIT_WORK_TREE: true, GIT_INDEX_FILE: true, GIT_COMMON_DIR: true,
+		GIT_OBJECT_DIRECTORY: true, GIT_ALTERNATE_OBJECT_DIRECTORIES: true,
+	};
+	const hostHookKeys = Object.keys(replayBase).filter(key => key === "PYTHONPATH" || key === "PYTHONSTARTUP" || key === "BUN_OPTIONS" || key === "PLANT_PARENT" || key.startsWith("PI_TOUCH_") || Object.hasOwn(gitHostEnv, key)).sort();
 	for (const key of hostHookKeys) delete replayBase[key];
 	if (hostHookKeys.length > 0) log.push(`replay env: removed host hook variables ${hostHookKeys.join(", ")}`);
 	replayBase.PATH = (env.PATH ?? "/usr/bin:/bin").split(delimiter)
