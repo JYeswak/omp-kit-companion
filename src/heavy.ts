@@ -17,6 +17,8 @@ import type { LoadCensus, LoadJob } from "./load-doctor.ts";
 import labelBudgets from "../config/heavy-labels.json";
 
 const LOAD_PER_CORE_LIMIT = 2.5;
+const RELEASE_LOAD_LIMIT = 120;
+const RELEASE_WAIT_SECONDS = 3600;
 const STATUS_INTERVAL_MS = 30_000;
 const LOCK_POLL_MS = 100;
 // HEAVYLOCK1: a lock directory is published by renaming a fully written sibling into place, so `mutex`
@@ -65,10 +67,10 @@ function writeLoadDiagnostic(load: MachineLoad, census: LoadCensus): void {
 	process.stderr.write(`${prefix}omitted=${omitted}\n${rows.join("")}`);
 }
 
-type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string; nonce?: string; nested_of?: string };
+type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string; nonce?: string; nested_of?: string; priority?: "release" };
 type DiskObserver = "sbh" | "statfs" | "auto";
 const DISK_OBSERVERS: readonly DiskObserver[] = ["sbh", "statfs", "auto"];
-type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number> };
+type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number>; release_load1_max?: number };
 type MachineLoad = { load1: number; ncpu: number };
 type HeavySignal = "SIGINT" | "SIGTERM";
 type HeavyChild = { pid: number; exited: Promise<number>; kill(signal: HeavySignal | "SIGKILL"): void };
@@ -117,6 +119,9 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 	const sbhDeadline = "sbh_deadline_s" in value ? value.sbh_deadline_s : SBH_CHECK_DEADLINE_S;
 	const runtimeBudgets: unknown = "runtime_budget_s" in value ? value.runtime_budget_s : {};
 	const laneSlots: unknown = "lane_slots" in value ? value.lane_slots : {};
+	const releaseLoadLimit = "release_load1_max" in value ? value.release_load1_max : RELEASE_LOAD_LIMIT;
+	if (typeof releaseLoadLimit !== "number" || !Number.isFinite(releaseLoadLimit) || releaseLoadLimit <= 0 || releaseLoadLimit > RELEASE_LOAD_LIMIT)
+		throw new Error(`invalid heavy-work config: release_load1_max must be greater than 0 and at most ${RELEASE_LOAD_LIMIT}`);
 	if (typeof laneSlots !== "object" || laneSlots === null || Array.isArray(laneSlots) ||
 		Object.entries(laneSlots).some(([lane, count]) => !validLane(lane) || typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 64))
 		throw new Error("invalid heavy-work config: lane_slots must map lane names to slot counts 1..64");
@@ -132,7 +137,7 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 		throw new Error(`invalid heavy-work config: disk_floor_pct must be 0..50: ${path}`);
 	if (typeof sbhDeadline !== "number" || !Number.isFinite(sbhDeadline) || sbhDeadline <= 0)
 		throw new Error(`invalid heavy-work config: sbh_deadline_s must be positive finite seconds: ${path}`);
-	return { slots, max_wait_s: maxWait, disk_observer: override ?? observer, disk_floor_pct: override === "statfs" ? null : floor, sbh_deadline_s: sbhDeadline, runtime_budget_s: runtimeBudgets as Record<string, number>, lane_slots: laneSlots as Record<string, number> };
+	return { slots, max_wait_s: maxWait, disk_observer: override ?? observer, disk_floor_pct: override === "statfs" ? null : floor, sbh_deadline_s: sbhDeadline, runtime_budget_s: runtimeBudgets as Record<string, number>, lane_slots: laneSlots as Record<string, number>, release_load1_max: releaseLoadLimit };
 }
 
 export function machineLoadBlockReason(load1: number, ncpu: number): string | null {
@@ -342,6 +347,7 @@ function validJob(value: unknown): value is HeavyJob {
 		"repo" in value && typeof value.repo === "string" && "cwd" in value && typeof value.cwd === "string" &&
 		"agent" in value && typeof value.agent === "string" && "tmux_pane" in value && typeof value.tmux_pane === "string" &&
 		(!("lane" in value) || (typeof value.lane === "string" && validLane(value.lane))) &&
+		(!("priority" in value) || value.priority === "release") &&
 		(!("nonce" in value) || (typeof value.nonce === "string" && HEAVY_SLOT_NONCE.test(value.nonce))) &&
 		(!("nested_of" in value) || (typeof value.nested_of === "string" && value.nested_of !== "")) &&
 		"state" in value && (value.state === "queued" || value.state === "running") && "argv" in value && Array.isArray(value.argv) &&
@@ -401,6 +407,16 @@ export async function inheritedSlot(stateRoot: string, raw: string | undefined, 
 	// A pid can be reused while the walk runs; the recorded incarnation must still be the live one.
 	if ((await probeIncarnation(holder)).state !== "live") return null;
 	return record;
+}
+
+function heavyStateRoot(): string {
+	return join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "omp-kit", "load");
+}
+
+/** Read-only proof of a live ancestor slot with the requested label and, if specified, priority. */
+export async function hasInheritedHeavyLease(label: string, priority?: HeavyJob["priority"]): Promise<boolean> {
+	const lease = await inheritedSlot(heavyStateRoot(), process.env[HEAVY_SLOT_ENV], process.pid);
+	return lease?.label === label && (priority === undefined || lease.priority === priority);
 }
 
 async function readJobs(directory: string): Promise<HeavyJob[]> {
@@ -737,10 +753,23 @@ function holderDescription(job: HeavyJob): string {
 	return `${job.label}@${job.repo}[${job.agent}; pane=${job.tmux_pane || "none"}; pid=${job.pid}; held=${age}]`;
 }
 
+function jobLoadBlockReason(load: MachineLoad, config: HeavyConfig, priority: HeavyJob["priority"]): string | null {
+	if (process.env.GITHUB_ACTIONS === "true") return null;
+	const normal = machineLoadBlockReason(load.load1, load.ncpu);
+	if (priority !== "release" || normal === "machine load unavailable") return normal;
+	const limit = config.release_load1_max ?? RELEASE_LOAD_LIMIT;
+	return load.load1 >= limit ? `LOAD1 ${load.load1.toFixed(2)} reaches release ceiling ${limit.toFixed(2)}` : null;
+}
+
+function compareQueuedJobs(left: HeavyJob, right: HeavyJob): number {
+	return Number(right.priority === "release") - Number(left.priority === "release") ||
+		left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id);
+}
+
 function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyConfig, load: MachineLoad): string | null {
 	const own = jobs.find((job) => job.id === id);
 	const exempt = exemptNestedRows(jobs);
-	const loadReason = process.env.GITHUB_ACTIONS === "true" ? null : machineLoadBlockReason(load.load1, load.ncpu);
+	const loadReason = jobLoadBlockReason(load, config, own?.priority);
 	if (loadReason) return loadReason;
 	// HEAVYNEST1: a nested job still riding its parent's admitted slot needs no slot, lane or pane
 	// gate of its own — but the machine load ceiling above applies to it exactly as to any caller.
@@ -752,7 +781,8 @@ function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyCon
 		const slots = laneCapacity(config, own.lane);
 		if (holders.length >= slots) return `lane ${own.lane}: all ${slots} slot${slots === 1 ? " is" : "s are"} occupied; holders=${holders.map(holderDescription).join(", ")}`;
 	}
-	const allQueued = jobs.filter((job) => job.state === "queued").sort((left, right) => left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id));
+	const allQueued = jobs.filter((job) => job.state === "queued" &&
+		(job.priority === own?.priority || !jobLoadBlockReason(load, config, job.priority))).sort(compareQueuedJobs);
 	if (own && !countsGlobally(own, exempt)) {
 		// A global-exempt lane waits only for its own lane's holders and queue head, never for a global slot.
 		const head = allQueued.find((job) => job.lane === own.lane);
@@ -773,7 +803,7 @@ function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyCon
 function statusLine(jobs: readonly HeavyJob[], id: string, reason: string): string {
 	const active = jobs.filter((job) => job.state === "running");
 	const running = active.length ? active.map((job) => `${job.label}@${job.repo}[${job.agent}; pane=${job.tmux_pane || "none"}]`).join(", ") : "none";
-	const queued = jobs.filter((job) => job.state === "queued").sort((left, right) => left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id));
+	const queued = jobs.filter((job) => job.state === "queued").sort(compareQueuedJobs);
 	const position = queued.findIndex((job) => job.id === id) + 1;
 	return `heavy: queue position ${position}; running=${running}; waiting: ${reason}`;
 }
@@ -807,9 +837,13 @@ async function diagnoseLoadAdmission(stateRoot: string, jobs: readonly HeavyJob[
 	process.stderr.write("LOAD_ACTION new kit work remains queued; foreign and unbudgeted processes require their named owner; no command runs above the load limit\n");
 }
 
-export async function runHeavy(command: readonly string[], options: { label?: string; lane?: string; noWait: boolean; diskObserver?: string; maxRuntime?: string }): Promise<number> {
+export async function runHeavy(command: readonly string[], options: { label?: string; lane?: string; noWait: boolean; diskObserver?: string; maxRuntime?: string; priority?: string }): Promise<number> {
 	if (command.length === 0 || !command[0]) {
-		process.stderr.write("heavy: expected `omp-kit heavy [--label LABEL] [--lane NAME] [--no-wait] [--max-runtime SECONDS] [--disk-observer statfs|sbh|auto] -- <command...>`\n");
+		process.stderr.write("heavy: expected `omp-kit heavy [--priority release] [--label LABEL] [--lane NAME] [--no-wait] [--max-runtime SECONDS] [--disk-observer statfs|sbh|auto] -- <command...>`\n");
+		return 2;
+	}
+	if (options.priority !== undefined && options.priority !== "release") {
+		process.stderr.write("heavy: --priority must be release; no command was run\n");
 		return 2;
 	}
 	if (options.lane !== undefined && !validLane(options.lane)) {
@@ -849,7 +883,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	const cwd = process.cwd();
 	const id = randomUUID();
 	const label = options.label || basename(command[0] ?? "heavy");
-	const stateRoot = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "omp-kit", "load");
+	const stateRoot = heavyStateRoot();
 	// HEAVYNEST1: resolve any inherited slot token against the parent's live ledger record before
 	// anything else. Only a caller that proves it descends from an admitted, still-running holder
 	// reuses that slot; every other caller (forged env, dead holder, released slot) admits normally.
@@ -886,6 +920,8 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	// HEAVYNEST1: a nested job keeps its parent's lane, so while the parent is gone but the nested
 	// child still runs, that lane stays occupied and its neighbours keep queueing.
 	const lane = inherited === null ? options.lane : inherited.lane;
+	// The parent's live, incarnation-bound record is the authority for inherited priority.
+	const priority = inherited === null ? options.priority : inherited.priority;
 	// HEAVYNEST1: the child inherits its parent's slot token as an environment assignment carried in
 	// its own argv, so the spawn call below keeps the exact line text the kitlib ratchet already
 	// allows. `env` execs the command in place, so its pid, niceness, stdio and signal handling are
@@ -900,6 +936,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 		// A nested job rides its parent's slot and keeps that parent's lane while it runs.
 		...(inherited === null ? {} : { nested_of: inherited.id }),
 		...(lane === undefined ? {} : { lane }),
+		...(priority === undefined ? {} : { priority }),
 	};
 	const declared = Object.hasOwn(labelBudgets, job.label) ? labelBudgets[job.label as keyof typeof labelBudgets] : undefined;
 	const configured = Object.hasOwn(config.runtime_budget_s ?? {}, job.label) ? config.runtime_budget_s?.[job.label] : undefined;
@@ -920,7 +957,8 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 		return 1;
 	}
 
-	const deadline = Date.now() + (waitCapS === null ? config.max_wait_s : Math.min(config.max_wait_s, waitCapS)) * 1000;
+	const waitSeconds = priority === "release" ? RELEASE_WAIT_SECONDS : config.max_wait_s;
+	const deadline = Date.now() + Math.min(waitSeconds, waitCapS ?? waitSeconds) * 1000;
 	let nextStatus = 0;
 	let nextDiagnosis = 0;
 	let signal: HeavySignal | null = null;
@@ -1023,7 +1061,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				releaseLock(storage.lock, owner);
 			}
 			if (observerFailure !== null) return refuseObserver(observerFailure);
-			if (!child && process.env.GITHUB_ACTIONS !== "true" && machineLoadBlockReason(load.load1, load.ncpu) && Date.now() >= nextDiagnosis) {
+			if (!child && jobLoadBlockReason(load, config, priority) && Date.now() >= nextDiagnosis) {
 				await diagnoseLoadAdmission(stateRoot, waitingJobs, load);
 				nextDiagnosis = Date.now() + STATUS_INTERVAL_MS;
 			}
