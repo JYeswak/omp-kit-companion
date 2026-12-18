@@ -31,6 +31,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { probeReleaseOrNull } from "./land-probes.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
@@ -2209,9 +2210,9 @@ async function publishQualifiedCandidate(
 		if (published && pushedSha !== null) {
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
-				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed." };
+				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed.", ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}
 		}
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.
@@ -2223,8 +2224,7 @@ async function publishQualifiedCandidate(
 				releaseQualification = "DEFERRED_TO_RELEASE";
 			} else {
 				try {
-					releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath,
-						{ base: convergence.up ?? base, owner });
+					releaseQualification = scheduleReleaseQualification(repo, pushedSha, process.env, process.execPath, { base: convergence.up ?? base, owner });
 				} catch { releaseQualification = "UNAVAILABLE"; }
 			}
 		}
