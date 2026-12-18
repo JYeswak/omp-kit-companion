@@ -130,6 +130,37 @@ darwinTest("live producer: a change beside the namespaces is still an operator-f
 	expect(result.changed_paths).toEqual(["~/.local/state/omp-kit/pipeline.bak", "~/.local/state/omp-kit/scratch-roots-extra.json"]);
 });
 
+darwinTest("GATECHURN2: a gate-work tree past 5,000 changed paths and its tracked symlink are producer churn; a hard link inside it and a symlink outside the namespaces still fail", () => {
+	const { home, stateRoot, paths } = operatorHome();
+	const fence = runner.postcheckWriteFence?.(stateRoot) ?? null;
+	expect(fence).not.toBeNull();
+	if (fence === null) return;
+	// UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21) fenced gate-work, but the 0.2.219 install postcheck (2026-12-18)
+	// still failed: a pre-push gate staged a whole tree there (2,537 entries per tree, two trees = ~5,074 changed
+	// paths), attribution silently stopped at MAX_LIVE_PRODUCER_PATHS = 5,000, and the three tracked symlinks under
+	// tests/fixtures/package-manifest-inputs/scripts were marked unsafe and refused. This tree alone passes the old cap.
+	mkdirSync(join(home, ".agents", "rules"), { recursive: true });
+	const before = snapshotWatched(paths, { trackIsolatedState: true });
+	const tree = join(stateRoot, "gate-work", "pre-push-gate.4242", "tree");
+	const scripts = join(tree, "tests", "fixtures", "package-manifest-inputs", "scripts");
+	mkdirSync(scripts, { recursive: true });
+	symlinkSync("../../../build-manifest.sh", join(scripts, "build-manifest.sh"));
+	for (let index = 0; index < 5_040; index++) writeFileSync(join(tree, `case-${String(index).padStart(4, "0")}.txt`), "x");
+	// A hard link inside the fenced namespace can write outside it, so its own entry stays an ambiguity failure.
+	const outside = join(home, ".agents", "rules", "outside-target.txt");
+	writeFileSync(outside, "outside\n");
+	linkSync(outside, join(tree, "hard-link.txt"));
+	// A symlink outside every covered namespace is not producer churn either.
+	symlinkSync(outside, join(stateRoot, "state-alias"));
+	const after = snapshotWatched(paths, { trackIsolatedState: true });
+	const result = compareWatched(before, after, home, undefined, runner.liveWriterAttribution(before, after, { stateRoot, fence }));
+	expect(result.changed_paths).toEqual([
+		"~/.agents/rules/outside-target.txt",
+		"~/.local/state/omp-kit/gate-work/pre-push-gate.4242/tree/hard-link.txt",
+		"~/.local/state/omp-kit/state-alias",
+	]);
+}, fixtureDeadlineS(60) * 1000);
+
 test("test write: without the producer fence (plain operator fence, no fence, or another state root) a pipeline or registry change fails", () => {
 	const { home, stateRoot, paths } = operatorHome();
 	const write = () => {
