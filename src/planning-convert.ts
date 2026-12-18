@@ -107,6 +107,7 @@ type PlanningAdmissionOptions = {
 	/** DS-2: the admitting actor; a Planning-Review whose reviewer equals it is refused (REVIEW_SELF_ADMIT). */
 	actor?: string;
 };
+type ProductFileWidthEntry = { slug: string; line: number; product_files: string[] };
 type ConvertReport = {
 	kind: "planning-convert";
 	overall: "CLEAN" | "FINDINGS" | "REFUSED" | "UNAVAILABLE";
@@ -145,6 +146,7 @@ type ConvertReport = {
 	br_list_exit_code: number | null;
 	br_list_error: string | null;
 	planning_score_bead_metrics: PlanningBeadMetrics;
+	beads_over_one_product_file: ProductFileWidthEntry[];
 	database_path?: string;
 	db_refusal?: string;
 	apply?: boolean;
@@ -880,6 +882,94 @@ function median(values: number[]): number | null {
 	return ordered.length % 2 ? ordered[middle]! : (ordered[middle - 1]! + ordered[middle]!) / 2;
 }
 
+/**
+ * PLANWIDTH1 (ompkit-msg1ym): one product file per bead. Tokens naming tests or
+ * bookkeeping never count; only distinct normalized product paths remain.
+ */
+function normalizeProductFileToken(raw: string): string | null {
+	const leading = "`'\"([{<";
+	const trailing = "`'\".,;:!?)]}>";
+	let start = 0;
+	let end = raw.length;
+	while (start < end && leading.includes(raw[start]!)) start++;
+	while (end > start && trailing.includes(raw[end - 1]!)) end--;
+	let path = raw.slice(start, end);
+	if (!path || path.includes("=")) return null;
+	const colon = path.lastIndexOf(":");
+	if (colon > path.lastIndexOf("/")) {
+		const suffix = path.slice(colon + 1);
+		if (/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(suffix)) path = path.slice(0, colon);
+		else if (suffix.length > 0) return null;
+	}
+	if (path.startsWith("./")) path = path.slice(2);
+	while (path.startsWith("./")) path = path.slice(2);
+	if (!path || path.startsWith("/") || path.startsWith("-")) return null;
+	if (path.includes("\\") || path.includes("://") || path.includes("*") || path.includes("?")) return null;
+	if (path.includes("..")) return null;
+	if (path.includes(":")) return null;
+	const parts = path.split("/");
+	for (const part of parts) if (!part || part === "." || part === "..") return null;
+	const filename = parts.at(-1)!;
+	const dot = filename.lastIndexOf(".");
+	if (dot <= 0 || dot === filename.length - 1) return null;
+	const extension = filename.slice(dot + 1);
+	if (!/^[A-Za-z0-9]+$/.test(extension)) return null;
+	let allDigits = true;
+	for (const character of extension) if (character < "0" || character > "9") { allDigits = false; break; }
+	if (allDigits) return null;
+	return path;
+}
+
+function isProductFileTestPath(path: string): boolean {
+	const parts = path.split("/");
+	if (parts[0] === "tests" || parts[0] === "test") return true;
+	const filename = parts.at(-1)!;
+	if (filename.includes(".test.") || filename.includes(".spec.")) return true;
+	if (filename.startsWith("test_")) return true;
+	const dot = filename.lastIndexOf(".");
+	const stem = dot > 0 ? filename.slice(0, dot) : filename;
+	if (stem.endsWith("_test")) return true;
+	return false;
+}
+
+function isProductFileBookkeeping(path: string): boolean {
+	if (path === "ROADMAP.md") return true;
+	if (path.startsWith("changelog.d/") && path.endsWith(".md")) return true;
+	return false;
+}
+
+function collectProductFiles(text: string): string[] {
+	const files = new Set<string>();
+	let start = 0;
+	while (start < text.length) {
+		while (start < text.length && (text[start] === "," || text[start] === ";" || text[start]!.trim().length === 0)) start++;
+		if (start >= text.length) break;
+		let end = start;
+		while (end < text.length && text[end] !== "," && text[end] !== ";" && text[end]!.trim().length > 0) end++;
+		const candidate = normalizeProductFileToken(text.slice(start, end));
+		if (candidate && !isProductFileTestPath(candidate) && !isProductFileBookkeeping(candidate)) files.add(candidate);
+		start = end + 1;
+	}
+	return [...files].sort();
+}
+
+/**
+ * PLANWIDTH1 (ompkit-msg1ym): deterministic product-file width report. Every
+ * executable (non-epic) parsed plan item naming more than one product file in
+ * its WHAT, WHY, NO-CLAIM or ACCEPTANCE text contributes one entry. Pure: plan
+ * source in, entries out; never touches the tracker or the exit status.
+ */
+export function productFileWidthReport(source: string): ProductFileWidthEntry[] {
+	const entries: ProductFileWidthEntry[] = [];
+	for (const item of parsePlan(source).items) {
+		if (item.type.trim().toLowerCase() === "epic") continue;
+		const combined = [item.what, item.why, item.noClaim, item.acceptance].join("\n");
+		const productFiles = collectProductFiles(combined);
+		if (productFiles.length > 1) entries.push({ slug: item.slug, line: item.line, product_files: productFiles });
+	}
+	return entries;
+}
+
 function reportText(data: ConvertReport): string {
 	const lines = [
 		"Planning conversion: " + data.overall,
@@ -913,6 +1003,10 @@ function reportText(data: ConvertReport): string {
 	lines.push("", "Item findings:");
 	if (!data.item_findings.length) lines.push("(none)");
 	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "") + " " + finding.code + ": " + finding.message);
+	lines.push("", "Beads over one product file:");
+	const widthEntries = data.beads_over_one_product_file ?? [];
+	if (!widthEntries.length) lines.push("(none)");
+	else for (const entry of widthEntries) lines.push("- " + entry.slug + " (line " + entry.line + "): " + entry.product_files.join(", "));
 	lines.push("", "Unparseable blocks:");
 	if (!data.unparseable_blocks.length) lines.push("(none)");
 	else for (const block of data.unparseable_blocks) lines.push("- " + (block.slug ?? "<unknown>") + " (line " + block.line + "): " + block.reasons.join("; "));
@@ -990,6 +1084,7 @@ function baseReport(planPath: string, mission: string, dbDir: string): ConvertRe
 		br_cycle_stdout: "", br_cycle_stderr: "", br_cycle_error: null,
 		br_list_exit_code: null, br_list_error: null,
 		planning_score_bead_metrics: { median_description_chars: null, planning_score_median_chars: null, acceptance_share: null, deps_per_bead: null, mission_beads: null },
+		beads_over_one_product_file: [],
 	};
 }
 
@@ -1608,6 +1703,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		item_findings: findings,
 		uncovered_what_letters: coverage,
 		dependency_cycles: graph.cycles,
+		beads_over_one_product_file: productFileWidthReport(source),
 	});
 	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
 	const database = safeDbDirectory(requestedDb, cwd);
