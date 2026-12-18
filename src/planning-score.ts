@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
+import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue } from "./planning-end-state.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
 import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
 import type { PresentationResult } from "./output.ts";
@@ -75,6 +76,7 @@ export type PlanningScoreSnapshot = {
 	mission: string;
 	planPath: string | null;
 	planExists: boolean | null;
+	planText?: string | null;
 	/** Absent uses draft tags; null means a configured but invalid reference. */
 	planFirstCommit?: string | null;
 	repoCommits: readonly PlanningCommit[] | null;
@@ -133,7 +135,7 @@ const MAX_RECEIPT_BYTES = 1_048_576;
 const PLAN_CONFIG_REL = join(".omp", "plan.toml");
 const DEFAULT_PLAN_MISSION = "plan";
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
-const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green"] as const;
+const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green", "plan_end_state", "plan_end_state_visual"] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
 const CODE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".mjs", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue"]);
 const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
@@ -142,9 +144,6 @@ const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
 	".csv": true, ".lock": true, ".plist": true, ".ini": true, ".patch": true,
 };
 
-function stringValue(value: unknown): string | null { return typeof value === "string" ? value : null; }
-function numberValue(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? value : null; }
-function positiveInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
 function safePathStat(path: string): "missing" | "file" | "directory" | "unsafe" {
 	try {
 		const stat = lstatSync(path);
@@ -499,12 +498,6 @@ export function analyzeBeadBreadth(beads: readonly PlanningBead[], limits: BeadB
 		...(scopeErrors.length ? { scope_errors: scopeErrors } : {}),
 	};
 }
-function stableValue(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(stableValue);
-	if (!record(value)) return value;
-	return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableValue(value[key])]));
-}
-function stableJson(value: unknown): string { return JSON.stringify(stableValue(value)); }
 export function polishChangedShare(previous: readonly PlanningBead[] | null, current: readonly PlanningBead[] | null, mission: string, planPath: string | null): number | null {
 	if (!previous || !current) return null;
 	const eligible = (rows: readonly PlanningBead[]) => rows.filter((bead) => isMissionBead(bead, mission, planPath) && !(isParked(bead) && !isPlanBead(bead, mission, planPath)));
@@ -517,12 +510,6 @@ export function polishChangedShare(previous: readonly PlanningBead[] | null, cur
 		if (!before.has(id) || !after.has(id) || stableJson(before.get(id)) !== stableJson(after.get(id))) changed++;
 	}
 	return changed / ids.size;
-}
-function median(values: readonly number[]): number | null {
-	if (!values.length) return null;
-	const ordered = [...values].sort((left, right) => left - right);
-	const middle = Math.floor(ordered.length / 2);
-	return ordered.length % 2 ? ordered[middle] ?? null : ((ordered[middle - 1] ?? 0) + (ordered[middle] ?? 0)) / 2;
 }
 function safeMissionBeads(beads: readonly PlanningBead[] | null, mission: string, planPath: string | null): PlanningBead[] | null {
 	return beads === null ? null : beads.filter((bead) => isMissionBead(bead, mission, planPath));
@@ -728,15 +715,12 @@ export function scorePlanningSnapshot(snapshot: PlanningScoreSnapshot, tuning: P
 	else { scorePlanPresence(snapshot, target, put); scoreHistoryMetrics(snapshot, target, put); scorePlanToCode(snapshot, target, put); }
 	scoreBeadQuality(snapshot, target, put);
 	scoreBeadBreadth(snapshot, target, put);
+	scoreEndStateMetrics(snapshot, target, put);
 	const planShip = planShipRatio(snapshot, tuning);
 	put("plan_ship_ratio_7d", planShip.value, "<= " + String(target("plan_ship_ratio_7d", 2)), planShip.status, planShip.evidence);
 	const ci = localMainGreenOrHosted(snapshot.ci);
 	put("main_green", ci.value, target("main_green", true), ci.status, ci.evidence);
 	return { kind: "mission", repo: snapshot.repoPath, mission: snapshot.mission, ...(snapshot.stage ? { stage: snapshot.stage } : {}), ...scoreOverall(metrics), metrics };
-}
-function positiveRound(value: string): boolean {
-	const parsed = Number(value.trim());
-	return Number.isInteger(parsed) && parsed > 0;
 }
 function planToCodeTiming(repoCommits: readonly PlanningCommit[] | null, mission: string, reference?: string | null): { hours: number | null; evidence: Record<string, unknown> } {
 	const source = reference === undefined ? "draft_tag" : "configured_first_commit";
@@ -836,12 +820,13 @@ function scoreMission(context: RepositoryScoreContext, mission: string): Mission
 	const fromPlanConfig = planConfig?.mission === mission ? planConfig : null;
 	const planPath = fromPlanConfig ? fromPlanConfig.planPath : resolvePlanPath(repoPath, mission, stringValue(settings.plan) ?? config.planDefault, home);
 	const planExists = planPath === null ? null : safePathStat(join(repoPath, planPath)) === "file";
+	const planText = planPath === null || planExists !== true ? null : safeRead(join(repoPath, planPath), MAX_RECEIPT_BYTES);
 	const repoWithDiff = attachLastPlanDiff(repoPath, mission, planPath, repoCommits);
 	const polish = trackerCommits.filter((commit) => isPolishRound(commit, mission)).sort((left, right) => left.timestamp - right.timestamp);
 	const previous = polish.at(-2);
 	const current = polish.at(-1);
 	const reviewRounds = fromPlanConfig?.reviews && planPath ? readReviewRounds(repoPath, fromPlanConfig.reviews, planPath) : null;
-	return scorePlanningSnapshot({ repoPath, trackerPath, mission, planPath, planExists, repoCommits: repoWithDiff, trackerCommits, beads,
+	return scorePlanningSnapshot({ repoPath, trackerPath, mission, planPath, planExists, planText, repoCommits: repoWithDiff, trackerCommits, beads,
 		planFirstCommit: fromPlanConfig?.firstCommit,
 		polishPreviousBeads: previous ? readIssuesAtCommit(trackerPath, previous.sha) : null,
 		polishCurrentBeads: current ? readIssuesAtCommit(trackerPath, current.sha) : null, nowEpochSeconds, stage: stringValue(settings.stage) ?? undefined, reviewRounds, ci }, config.tuning);
@@ -955,6 +940,7 @@ function singleRepoEntry(options: PlanningScoreOptions, fleet: readonly FleetRep
 		...(planConfig ? { planConfig: expandPath(planConfig, home, options.cwd ?? process.cwd()) } : {}) }];
 }
 function targetForMetric(name: string, tuning: PlanningScoreTuning): unknown {
+	if (name === "plan_end_state" || name === "plan_end_state_visual") return tuning.targets[name] ?? true;
 	if (name === "bead_self_contained") return beadQualityBounds((key, fallback) => tuning.targets[key] ?? fallback);
 	if (name === "bead_breadth") return {
 		max_files: tuning.targets.bead_breadth_max_files ?? 5,
@@ -1089,10 +1075,6 @@ function planDiffRatio(repo: string, sha: string, planPath: string): number | nu
 	if (oldText === null || newText === null) return null;
 	const oldLines = lineCount(oldText), newLines = lineCount(newText), total = oldLines + newLines;
 	return total > 0 ? (added + deleted) / total : null;
-}
-function lineCount(text: string): number {
-	if (!text) return 0;
-	return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 function parseMissionSubject(subject: string): TaggedSubject | null {
 	return parseTag(subject, "plan") ?? parseTag(subject, "beads");
@@ -1252,8 +1234,12 @@ function validateTuning(raw: Record<string, unknown>): PlanningScoreTuning | nul
 	const requiredTargets = ["plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained_median_chars", "bead_self_contained_acceptance_present_share", "bead_self_contained_deps_per_bead", "bead_breadth_max_files", "bead_breadth_max_components", "plan_to_code_hours", "plan_ship_ratio_7d"];
 	for (const key of requiredTargets) if (numberValue(targets[key]) === null) return null;
 	if (!positiveInteger(targets.bead_breadth_max_files) || !positiveInteger(targets.bead_breadth_max_components)) return null;
-	for (const name of SCORE_METRIC_NAMES) if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
+	for (const name of SCORE_METRIC_NAMES) {
+		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual")) continue;
+		if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
+	}
 	if (typeof targets.plan_present !== "boolean" || typeof targets.main_green !== "boolean") return null;
+	for (const name of ["plan_end_state", "plan_end_state_visual"] as const) if (targets[name] !== undefined && typeof targets[name] !== "boolean") return null;
 	return { targets: targets as Record<string, number | boolean>, weights: weights as Record<string, number> };
 }
 function readFleetConfig(kitRoot: string, home: string): { raw: Record<string, unknown>; tuning: PlanningScoreTuning; fleet: FleetRepo[]; planDefault: string } | null {
