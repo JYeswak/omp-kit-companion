@@ -197,7 +197,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -301,6 +301,102 @@ export function parseBoxes(acceptance: string): Box[] {
 /** The command a box names: its FIRST backticked span, or null when it names none. */
 export function commandOf(body: string): string | null {
 	return CMD.exec(body)?.[1] ?? null;
+}
+
+/**
+ * VACUOUSBOX2 (ompkit-2yhml): the role of one acceptance box's body for the
+ * witness gate, judged by its leading word. A witness starts `planted:`; a
+ * control states non-regression intent up front (`control:`); anything else
+ * (unchanged-neighbour checks, prose obligations) is other. The phase check
+ * (only `[build]` boxes can be witnesses) lives with the caller, which owns
+ * the parsed Box; this pure function judges the body's leading word only.
+ */
+export type BoxRole = "witness" | "control" | "other";
+export function boxRole(body: string): BoxRole {
+	if (/^\s*planted\s*:/i.test(body)) return "witness";
+	if (/^\s*control\s*:/i.test(body)) return "control";
+	return "other";
+}
+
+/**
+ * VACUOUSBOX2 (ompkit-2yhml): a witness is a `[build]` box whose body starts
+ * `planted:`. Controls (`control:`), unchanged-neighbour checks and
+ * `[landed]`/`[live]`/`[after]` boxes are never witnesses and are never
+ * replayed at the parent; they often pass there by design.
+ */
+export function isPlantedWitness(box: Box): boolean {
+	return box.phase === "build" && boxRole(box.body) === "witness";
+}
+
+/** A control box states its non-regression intent up front; it is never replayed at the parent. */
+export function isControlBox(box: Box): boolean {
+	return boxRole(box.body) === "control";
+}
+
+/**
+ * VACUOUSBOX2 (ompkit-2yhml): whether a witness command already runs against
+ * the parent tree by construction: through scripts/plant-parent.sh, a
+ * `.plant-parent.`/`.plant-absent.` copy path, or an explicit PLANT_PARENT
+ * reference. Construction shows intent only, never discrimination: verify
+ * judges such a witness from its bound receipt (the export replay's own rc
+ * and output, which already ran against the parent) instead of replaying a
+ * second time.
+ */
+export function witnessRunsAgainstParent(command: string): boolean {
+	return /(?:plant-parent\.sh|\.plant-(?:parent|absent)\.|PLANT_PARENT)/.test(command);
+}
+
+export type WitnessVerdict = "DISCRIMINATING" | "VACUOUS" | "UNJUDGED" | "SKIP";
+
+/** The parent run failed before any test assertion could run: history or config unreadable. */
+const PARENT_UNREADABLE = /PLANT_HISTORY_UNREADABLE/i;
+
+/**
+ * VACUOUSBOX2 (ompkit-2yhml): evidence that a test assertion actually ran and
+ * failed in parent output: a nonzero fail count in a runner summary, an
+ * assertion error, a failed TAP plan, or a failure marker. A bare nonzero rc
+ * with none of these (usage error, missing binary, empty output) proves no
+ * assertion ran and never counts as discrimination.
+ */
+export function parentShowsTestFailure(out: string): boolean {
+	return (
+		/\b[1-9]\d*\s+fail(?:ures?|ed)?\b/i.test(out)
+		|| /\bfail\s+[1-9]\d*\b/i.test(out)
+		|| /\bfail(?:ures?|ed)?\s*[:=]\s*[1-9]/i.test(out)
+		|| /\(fail\)/i.test(out)
+		|| /AssertionError/.test(out)
+		|| /error:\s*expect\(/i.test(out)
+		|| /\bnot ok\b/.test(out)
+		|| /✗/.test(out)
+	);
+}
+
+/**
+ * VACUOUSBOX2 (ompkit-2yhml): compare a witness's judged outcome at the landed
+ * commit with its judged outcome at the resolved parent. VACUOUS names a
+ * witness that passes identically at both, so its green replay proves nothing
+ * about the change. DISCRIMINATING names a witness whose parent run failed
+ * with an observed test assertion while the landed run passes. UNJUDGED names
+ * every other pair (no parent evidence, an unreadable parent, a setup error
+ * with no assertion, an incomplete run): the caller blocks the close without
+ * moving the tracker, never a pass. SKIP names boxes this gate never judges:
+ * controls, non-witnesses, and witnesses the export did not pass (the normal
+ * fail path already owns those).
+ */
+export function judgeWitness(
+	role: BoxRole,
+	landedPass: boolean,
+	parent: { pass: boolean | null; rc: number | null; out: string } | null,
+): WitnessVerdict {
+	if (role !== "witness") return "SKIP";
+	if (!landedPass) return "SKIP";
+	if (parent === null) return "UNJUDGED";
+	if (parent.pass === true) return "VACUOUS";
+	if (parent.pass === null) return "UNJUDGED";
+	if (parent.rc === 3 || PARENT_UNREADABLE.test(parent.out)) return "UNJUDGED";
+	if (parent.rc === 2 || parent.rc === 127) return "UNJUDGED";
+	if (parent.rc === null || parent.rc < 0) return "UNJUDGED";
+	return parentShowsTestFailure(parent.out) ? "DISCRIMINATING" : "UNJUDGED";
 }
 
 /** A path token: absolute, `~`, or `$HOME`/`${HOME}` rooted, starting a word or after `=`/`:`/`(`/a quote. */
@@ -1708,6 +1804,120 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		const pending = buildJudgements.map(tag).join(" ");
 		requiredJudgementPending = `required build judgement remains pending: ${pending}`;
 		return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays, log: log.concat(`pending: ${pending} build judgement remains on the parent; it cannot be replayed or deferred as rollout debt`).join("\n"), acts });
+	}
+	// VACUOUSBOX2 (ompkit-2yhml): a `planted:` witness that passes identically
+	// at the parent and the landed commit proves nothing, so the close is
+	// refused with VACUOUS_WITNESS and nothing moves in the tracker. Only
+	// witnesses are checked: controls (`control:`), unchanged-neighbour checks
+	// and `[landed]`/`[live]`/`[after]` boxes are never replayed at the parent;
+	// they often pass there by design. A witness that already runs against the
+	// parent (scripts/plant-parent.sh or a parent-copy path) is judged from its
+	// bound receipt — the export replay's own rc and output, which already ran
+	// against the parent — instead of a second replay; intent alone never
+	// discriminates, only an observed assertion failure on the parent does. Any
+	// other passing witness is replayed once against an export of the landed
+	// commit's first parent and must differ there. An unreadable parent, a
+	// setup error with no assertion, or an incomplete run is UNJUDGED: the
+	// close is blocked with code UNKNOWN and no tracker act, never a pass. A
+	// bead with no planted witness is not refused by this gate. Dry and
+	// self-replay runs only log the advisory; the close path enforces it.
+	const passedWitnesses = replayable.filter(b => isPlantedWitness(b) && replays.some(r => r.index === b.index && r.pass === true));
+	if (passedWitnesses.length > 0 && (dry || boundCommit === null || exportCommit === null)) {
+		log.push(`witness gate deferred for ${passedWitnesses.map(tag).join(" ")}: ${dry ? "a dry or self-replay run never closes" : "the export names no bead commit, so the pre-change parent is unproven"}; the close path replays each witness against the resolved parent`);
+	} else if (passedWitnesses.length > 0) {
+		const witnessParent = await resolvePlantParentRef(input.repo, boundCommit!, exportCommit!, env);
+		if (witnessParent === null) {
+			log.push(`UNJUDGED witness discrimination: the landed commit's first parent is unreadable here (root commit, shallow boundary, or non-descendant export); a planted: witness cannot be shown to fail without the change; no tracker act ran`);
+			return await finishAttempt({ ok: false, code: "UNKNOWN", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts });
+		}
+		let parentDir: string | null = null;
+		const ensureParentDir = async (): Promise<string | null> => {
+			if (parentDir !== null) return parentDir;
+			const dir = join(scratch.path, "parent");
+			mkdirSync(dir, { recursive: true });
+			const init = await run(["git", "init", "--quiet", "--template=", "--", dir], { deadline_s: 60, env: gitEnv });
+			if (init.rc !== 0 || init.timed_out || init.killed) {
+				log.push(`UNJUDGED witness discrimination: parent export init failed rc ${init.rc ?? "null"}; no tracker act ran`);
+				return null;
+			}
+			try {
+				mkdirSync(join(dir, ".git", "objects", "info"), { recursive: true });
+				writeFileSync(join(dir, ".git", "objects", "info", "alternates"), `${sourceObjects}\n`);
+				if (existsSync(sourceShallow)) writeFileSync(join(dir, ".git", "shallow"), readFileSync(sourceShallow));
+			} catch (error) {
+				log.push(`UNJUDGED witness discrimination: parent export alternates setup failed: ${error instanceof Error ? error.message : String(error)}; no tracker act ran`);
+				return null;
+			}
+			const checkout = await run(["git", "-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", witnessParent], { deadline_s: 300, env: gitEnv });
+			if (checkout.rc !== 0 || checkout.timed_out || checkout.killed) {
+				log.push(`UNJUDGED witness discrimination: parent export checkout of ${witnessParent} failed rc ${checkout.rc ?? "null"}; no tracker act ran`);
+				return null;
+			}
+			log.push(`witness parent exported to ${dir} (detached at ${witnessParent}, first parent of the landed commit)`);
+			parentDir = dir;
+			return dir;
+		};
+		const vacuous: string[] = [];
+		const unjudged: string[] = [];
+		for (const w of passedWitnesses) {
+			const named = commandOf(w.body)!;
+			const expected = expectedOf(w.body)!; // non-null: unreplayableReason refused every box without one
+			if (witnessRunsAgainstParent(named)) {
+				const cached = commandResults.get(named);
+				if (cached === undefined) {
+					unjudged.push(`${tag(w)} no bound receipt for ${JSON.stringify(named)}`);
+					log.push(`${tag(w)} UNJUDGED ${JSON.stringify(named)} ran against the parent by construction but its export replay kept no output; no tracker act ran`);
+					continue;
+				}
+				const innerPassed = cached.rc === 0 && !parentShowsTestFailure(cached.out);
+				const verdict = judgeWitness("witness", true, { pass: innerPassed, rc: cached.rc, out: cached.out });
+				const sha = createHash("sha256").update(cached.stdout).update(cached.stderr).digest("hex");
+				if (verdict === "DISCRIMINATING") log.push(`${tag(w)} DISCRIMINATING from its bound receipt ${JSON.stringify(named)} -> parent-run assertion failed as expected; rc ${cached.rc}; output_sha256 ${sha}`);
+				else if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent and the landed commit (bound receipt rc ${cached.rc}; output_sha256 ${sha})`);
+				else unjudged.push(`${tag(w)} bound receipt proves no assertion (rc ${cached.rc}; output_sha256 ${sha})`);
+				if (verdict !== "DISCRIMINATING") log.push(`${tag(w)} ${verdict} from its bound receipt ${JSON.stringify(named)} -> rc ${cached.rc}; output_sha256 ${sha}; no tracker act ran`);
+				continue;
+			}
+			const dir = await ensureParentDir();
+			if (dir === null) {
+				unjudged.push(`${tag(w)} parent export unavailable`);
+				continue;
+			}
+			const paths = mapRepoPaths(named, input.repo, dir, replayEnv.HOME || homedir());
+			if (paths.unmapped.length > 0) {
+				unjudged.push(`${tag(w)} unproven at the parent`);
+				log.push(`${tag(w)} UNJUDGED ${JSON.stringify(named)} names a repo path that cannot be rewritten into the parent export (${paths.unmapped.map(t => JSON.stringify(t)).join(", ")}); no tracker act ran`);
+				continue;
+			}
+			const deps = await ensureBoxDeps(paths.command, dir, replayEnv, log, provisioned);
+			if (deps !== null && !deps.ok) {
+				unjudged.push(`${tag(w)} unproven at the parent`);
+				log.push(`${tag(w)} UNJUDGED ${deps.detail}; no tracker act ran`);
+				continue;
+			}
+			const started = Date.now();
+			// Static `-c` wrapper with the parent command as `$1` (the recordBox `sh -c`
+			// wrapper shape), so the gate sees a literal payload while the box text
+			// keeps shell semantics in the parent export.
+			const result = await run(["sh", "-c", 'eval "$1"', "sh-witness-parent", paths.command], { cwd: dir, deadline_s: 900, env: replayEnv, max_output_bytes: 4 * 1024 * 1024 });
+			const out = text(result.stdout) + text(result.stderr);
+			const complete = result.rc !== null && result.rc >= 0 && !result.timed_out && !result.killed && !result.truncated && !result.total_truncated;
+			const parentVerdict = complete ? judgeReplay(expected, result, out) : null;
+			const verdict = judgeWitness("witness", true, parentVerdict === null ? { pass: null, rc: result.rc, out } : { pass: parentVerdict.pass, rc: result.rc, out });
+			const sha = createHash("sha256").update(result.stdout).update(result.stderr).digest("hex");
+			log.push(`${tag(w)} parent replay ${verdict} ${JSON.stringify(named)} -> ${parentVerdict === null ? "incomplete run" : parentVerdict.detail}; rc ${result.rc}; output_sha256 ${sha} (${Date.now() - started} ms)`);
+			if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent (${witnessParent}) and the landed commit`);
+			else if (verdict !== "DISCRIMINATING") unjudged.push(`${tag(w)} unproven at the parent (${witnessParent})`);
+			else log.push(`${tag(w)} DISCRIMINATING: fails at the parent, passes at the landed commit`);
+		}
+		if (vacuous.length > 0) {
+			log.push(`VACUOUS_WITNESS: ${vacuous.join("; ")}; no tracker act ran`);
+			return await finishAttempt({ ok: false, code: "VACUOUS_WITNESS", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts });
+		}
+		if (unjudged.length > 0) {
+			log.push(`UNJUDGED witness discrimination: ${unjudged.join("; ")}; no tracker act ran`);
+			return await finishAttempt({ ok: false, code: "UNKNOWN", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts });
+		}
 	}
 	// CLOSEPASS1 (ompkit-774u.52, J-2026-10-29-20): br closes a bead only when every box is ticked, so unticked
 	// [live]/[after] boxes this export cannot run move word for word into one LIVEREADBACK child. An unchecked
