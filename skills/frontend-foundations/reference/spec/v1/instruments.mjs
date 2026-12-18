@@ -108,7 +108,7 @@ function timelineRail(d) {
     <span class="when">${esc(e.date)}</span>
     <div class="what">${esc(e.label)}</div></li>`).join('');
   return `<figure class="inst" data-instrument="timeline_rail" style="--min-h:220px">
-    <ol class="inst-rail">${items}</ol></figure>`;
+    <ol class="inst-rail" aria-label="${esc(d.aria || 'Timeline')}">${items}</ol></figure>`;
 }
 
 /* ---------- 3. ledger ---------- */

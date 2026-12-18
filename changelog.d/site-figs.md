@@ -1,0 +1,6 @@
+### Fixed
+
+- `site render`: instrument-class catalogue figures (`compare_bars@2`, `state_machine@2`, `timeline_rail@2`, `console@2`, `meter@2`, `xy_plot@2`, `ledger@2`, `diff@2`) used in a `claim.figure` or `gallery` now render through the instrument renderer. Extracting an `<svg>` from the instrument html dropped its `.inst` stylesheet scope (the chart drew unstyled) and emptied the four instruments that are not SVG. `catalogueFigure` also sizes a scene canvas from the item's own width and height instead of a hardcoded 560x220 that cropped a 640x360 scene.
+- `R41_ROLE_ARIA_MISMATCH` judges the visual elements of a figure rather than the whole block: a figure may carry a decorative `aria-hidden` canvas beside its named rest drawing (the scene renderer emits both), which previously made every `canvas_scene` figure fail its own renderer's output.
+- `contrast_pair` keeps its delta label inside the viewBox (it was drawn below the bottom edge and clipped), and `timeline_rail` gives its list an `aria-label`.
+- Declared `R_DENSITY_UNDER_FLOOR` in `refusals.json`: the visual renderer already returned the code, but without a declaration `render.mjs` threw `undeclared refusal` and crashed instead of refusing an under-dense item (found on a three-node `sequence_rail`).

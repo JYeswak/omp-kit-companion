@@ -15,16 +15,27 @@ function catalogueFigure(f) {
   if (!id || !version) refuse('R34_VISUAL_NOT_IN_CATALOG', `figure names '${named || '(nothing)'}' instead of id@version`);
   const item = catalogV2.items.find((i) => i.id === id);
   if (!item || Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `figure names '${named}', the catalogue carries ${item ? `${id}@${item.version}` : 'no such item'}`);
+  const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
+  // Instrument items keep the instrument renderer's own markup: it carries the .inst scope its
+  // stylesheet needs, and half the instruments are not SVG (ledger, timeline rail, console, diff),
+  // so taking the <svg> out of its html left an empty figure and an unstyled chart (seen 2026-12-18
+  // while rendering the Beyond the Prompt page through this renderer).
+  if (item.class === 'instrument') {
+    const html = checkInstrument(id, f.data || {});
+    const withId = html.replace(/^<figure\b/, `<figure data-visual="${esc(named)}" data-source="${source}"`);
+    return withId.replace(/\s*<\/figure>\s*$/, `\n  <figcaption>${esc(f.caption ?? '')}</figcaption>\n</figure>\n`);
+  }
   const r = renderVisual(id, f.data || {});
   if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
-  const source = createHash('sha256').update(JSON.stringify(f.data || {})).digest('hex').slice(0, 16);
   const equivalent = r.equivalent.rows.length
     ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
     : '';
   // A decorative item is charged no caption: the section's own caption already covers it.
   const caption = r.role === 'decorative' ? '' : `<figcaption>${esc(f.caption)}</figcaption>`;
   // An exhibit carries its opt-in script: catalogue-validated id and numeric values only.
-  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
+  // The canvas takes the item's own drawing size: a canvas_scene draws 640x360, so the old 560x220
+  // placeholder cropped the live drawing to its top half (found 2026-12-18 on the gallery scenes).
+  const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" aria-hidden="true"></canvas><script>${r.script}</script>` : '';
   return `<figure data-visual="${esc(named)}" data-source="${source}">
   <div class="fig-body">${r.svg}</div>
   ${caption}${equivalent}${motionLayer}
