@@ -75,6 +75,9 @@ export type PlanningScoreSnapshot = {
 	mission: string;
 	planPath: string | null;
 	planExists: boolean | null;
+	/** Configured plan file bytes; null when the plan is absent or unreadable. Absent entirely
+	 * on snapshots that predate the finished-end-state check (scoreMission always sets it). */
+	planText?: string | null;
 	/** Absent uses draft tags; null means a configured but invalid reference. */
 	planFirstCommit?: string | null;
 	repoCommits: readonly PlanningCommit[] | null;
@@ -130,10 +133,11 @@ const SECONDS_PER_DAY = 86_400;
 const MAX_TOML_BYTES = 1_048_576;
 const MAX_TRACKER_BYTES = 64 * 1_048_576;
 const MAX_RECEIPT_BYTES = 1_048_576;
+const MAX_PLAN_TEXT_BYTES = 1_048_576;
 const PLAN_CONFIG_REL = join(".omp", "plan.toml");
 const DEFAULT_PLAN_MISSION = "plan";
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
-const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green"] as const;
+const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green", "plan_end_state", "plan_end_state_visual"] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
 const CODE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".mjs", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue"]);
 const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
@@ -713,6 +717,67 @@ function scoreBeadBreadth(snapshot: PlanningScoreSnapshot, target: (name: string
 	}
 	put("bead_breadth", { oversized_count: 0, oversized_ids: [] }, metricTarget, "PASS", evidence);
 }
+/** Reference example for the finished-end-state standard (J-2026-12-18-33). */
+const END_STATE_REFERENCE_PLAN = "frankensqlite/docs/planning/COMPREHENSIVE_SPEC_FOR_FRANKENSQLITE_V1.md";
+const END_STATE_HEADING = /^#{1,6}\s+End state\b/i;
+const END_STATE_NEXT_HEADING = /^#{1,6}\s/;
+const END_STATE_FUTURE_MARKERS = [/\bwill\b/i, /\bshall\b/i, /\bgoing to\b/i, /\bplan to\b/i, /\bto be built\b/i];
+const END_STATE_VISUALS = [
+	/!\[[^\]\n]*\]\([^)\n]*\)/,
+	/^[ \t]*```[ \t]*(mermaid|svg)\b/im,
+	/\[[^\]\n]*\]\([^)\n]*\.(svg|png|jpe?g|webp)([?#][^)\n]*)?\)/i,
+	/<[A-Za-z][^>\n]*\.(svg|png|jpe?g|webp)([?#][^>\n]*)?[^>\n]*>/i,
+];
+type EndStateSection = { line: number; body: string };
+function findEndStateSection(text: string): EndStateSection | null {
+	const lines = text.split("\n");
+	for (let index = 0; index < lines.length; index++) {
+		if (!END_STATE_HEADING.test(lines[index]!)) continue;
+		const body: string[] = [];
+		for (let cursor = index + 1; cursor < lines.length; cursor++) {
+			if (END_STATE_NEXT_HEADING.test(lines[cursor]!)) break;
+			body.push(lines[cursor]!);
+		}
+		return { line: index + 1, body: body.join("\n") };
+	}
+	return null;
+}
+function scoreEndState(snapshot: PlanningScoreSnapshot, target: (name: string, fallback: number | boolean) => number | boolean, put: MetricWriter): void {
+	// Snapshots that predate the planText field keep the prior metric set, so historical
+	// callers and goldens stay stable; scoreMission always sets the field.
+	if (snapshot.planText === undefined) return;
+	// Like plan_present, the finished-end-state check reads the plan document, so it freezes
+	// in build stage instead of failing plans whose history already converted.
+	if (snapshot.stage?.toLowerCase() === "build") {
+		put("plan_end_state", null, target("plan_end_state", true), "NOT_APPLICABLE", { stage: "build" });
+		put("plan_end_state_visual", null, target("plan_end_state_visual", true), "NOT_APPLICABLE", { stage: "build" });
+		return;
+	}
+	const planPath = snapshot.planPath;
+	const base = { ...(planPath ? { plan_path: planPath } : {}), reference: END_STATE_REFERENCE_PLAN };
+	if (snapshot.planText === null) {
+		put("plan_end_state", null, target("plan_end_state", true), "UNKNOWN", { ...base, reason: "plan text is unavailable" });
+		put("plan_end_state_visual", null, target("plan_end_state_visual", true), "UNKNOWN", { ...base, reason: "plan text is unavailable" });
+		return;
+	}
+	const section = findEndStateSection(snapshot.planText);
+	if (section === null) {
+		put("plan_end_state", false, target("plan_end_state", true), "FAIL", { ...base, reason: "no End state section" });
+		put("plan_end_state_visual", false, target("plan_end_state_visual", true), "FAIL", { ...base, reason: "no End state section to carry a visual" });
+		return;
+	}
+	const evidence = { ...base, section_line: section.line };
+	if (!section.body.trim()) {
+		put("plan_end_state", false, target("plan_end_state", true), "FAIL", { ...evidence, reason: "End state section is empty" });
+		put("plan_end_state_visual", false, target("plan_end_state_visual", true), "FAIL", { ...evidence, reason: "End state section is empty" });
+		return;
+	}
+	const future = END_STATE_FUTURE_MARKERS.find((pattern) => pattern.test(section.body));
+	if (future) put("plan_end_state", false, target("plan_end_state", true), "FAIL", { ...evidence, reason: "End state section uses future tense (" + future.source + ")" });
+	else put("plan_end_state", true, target("plan_end_state", true), "PASS", evidence);
+	if (END_STATE_VISUALS.some((pattern) => pattern.test(section.body))) put("plan_end_state_visual", true, target("plan_end_state_visual", true), "PASS", evidence);
+	else put("plan_end_state_visual", false, target("plan_end_state_visual", true), "FAIL", { ...evidence, reason: "End state section has no visual" });
+}
 function scorePlanToCode(snapshot: PlanningScoreSnapshot, target: (name: string, fallback: number | boolean) => number | boolean, put: MetricWriter): void {
 	const timing = planToCodeTiming(snapshot.repoCommits, snapshot.mission, snapshot.planFirstCommit);
 	const maxHours = numberValue(target("plan_to_code_hours", 24)) ?? 24;
@@ -728,6 +793,7 @@ export function scorePlanningSnapshot(snapshot: PlanningScoreSnapshot, tuning: P
 	else { scorePlanPresence(snapshot, target, put); scoreHistoryMetrics(snapshot, target, put); scorePlanToCode(snapshot, target, put); }
 	scoreBeadQuality(snapshot, target, put);
 	scoreBeadBreadth(snapshot, target, put);
+	scoreEndState(snapshot, target, put);
 	const planShip = planShipRatio(snapshot, tuning);
 	put("plan_ship_ratio_7d", planShip.value, "<= " + String(target("plan_ship_ratio_7d", 2)), planShip.status, planShip.evidence);
 	const ci = localMainGreenOrHosted(snapshot.ci);
@@ -836,12 +902,13 @@ function scoreMission(context: RepositoryScoreContext, mission: string): Mission
 	const fromPlanConfig = planConfig?.mission === mission ? planConfig : null;
 	const planPath = fromPlanConfig ? fromPlanConfig.planPath : resolvePlanPath(repoPath, mission, stringValue(settings.plan) ?? config.planDefault, home);
 	const planExists = planPath === null ? null : safePathStat(join(repoPath, planPath)) === "file";
+	const planText = planPath === null || !planExists ? null : safeRead(join(repoPath, planPath), MAX_PLAN_TEXT_BYTES);
 	const repoWithDiff = attachLastPlanDiff(repoPath, mission, planPath, repoCommits);
 	const polish = trackerCommits.filter((commit) => isPolishRound(commit, mission)).sort((left, right) => left.timestamp - right.timestamp);
 	const previous = polish.at(-2);
 	const current = polish.at(-1);
 	const reviewRounds = fromPlanConfig?.reviews && planPath ? readReviewRounds(repoPath, fromPlanConfig.reviews, planPath) : null;
-	return scorePlanningSnapshot({ repoPath, trackerPath, mission, planPath, planExists, repoCommits: repoWithDiff, trackerCommits, beads,
+	return scorePlanningSnapshot({ repoPath, trackerPath, mission, planPath, planExists, planText, repoCommits: repoWithDiff, trackerCommits, beads,
 		planFirstCommit: fromPlanConfig?.firstCommit,
 		polishPreviousBeads: previous ? readIssuesAtCommit(trackerPath, previous.sha) : null,
 		polishCurrentBeads: current ? readIssuesAtCommit(trackerPath, current.sha) : null, nowEpochSeconds, stage: stringValue(settings.stage) ?? undefined, reviewRounds, ci }, config.tuning);
@@ -1252,8 +1319,15 @@ function validateTuning(raw: Record<string, unknown>): PlanningScoreTuning | nul
 	const requiredTargets = ["plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained_median_chars", "bead_self_contained_acceptance_present_share", "bead_self_contained_deps_per_bead", "bead_breadth_max_files", "bead_breadth_max_components", "plan_to_code_hours", "plan_ship_ratio_7d"];
 	for (const key of requiredTargets) if (numberValue(targets[key]) === null) return null;
 	if (!positiveInteger(targets.bead_breadth_max_files) || !positiveInteger(targets.bead_breadth_max_components)) return null;
-	for (const name of SCORE_METRIC_NAMES) if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
+	for (const name of SCORE_METRIC_NAMES) {
+		// The finished-end-state metrics postdate shipped configs that still validate: a missing
+		// new weight falls back to 1, but a present one must stay positive like every other weight.
+		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual")) continue;
+		if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
+	}
 	if (typeof targets.plan_present !== "boolean" || typeof targets.main_green !== "boolean") return null;
+	for (const name of ["plan_end_state", "plan_end_state_visual"] as const)
+		if (targets[name] !== undefined && typeof targets[name] !== "boolean") return null;
 	return { targets: targets as Record<string, number | boolean>, weights: weights as Record<string, number> };
 }
 function readFleetConfig(kitRoot: string, home: string): { raw: Record<string, unknown>; tuning: PlanningScoreTuning; fleet: FleetRepo[]; planDefault: string } | null {
