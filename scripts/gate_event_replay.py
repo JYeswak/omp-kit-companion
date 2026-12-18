@@ -43,7 +43,7 @@ class ScrubPolicy:
         self.secret_flags = frozenset(secret_flags)
         self.short_secret_flags = tuple(flag for flag in secret_flags if len(flag) == 2 and flag[1] != '-')
         self.patterns = {}
-        for name in ('GH_CLASSIC', 'GH_FINE_GRAINED', 'HOSTS_OAUTH_TOKEN', 'SECURITY_PASSWORD'):
+        for name in ('GH_CLASSIC', 'GH_FINE_GRAINED', 'ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'OPENAI_PROJECT_KEY', 'AWS_ACCESS_KEY', 'SLACK_TOKEN', 'CI_LIVE_KEY', 'HOSTS_OAUTH_TOKEN', 'SECURITY_PASSWORD'):
             spec = policy['patterns'][name]
             if not isinstance(spec.get('pattern'), str) or spec.get('flags') not in ('g', 'gm'):
                 raise ValueError('SECRET_OUTPUT_POLICY_INVALID')
@@ -97,7 +97,7 @@ class ScrubPolicy:
 
     def scrub(self, text: str) -> str:
         text = self.patterns['HOSTS_OAUTH_TOKEN'].sub(lambda match: match[1] + self.fingerprint(match[2]), text)
-        for name in ('GH_CLASSIC', 'GH_FINE_GRAINED'):
+        for name in ('GH_CLASSIC', 'GH_FINE_GRAINED', 'ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'OPENAI_PROJECT_KEY', 'AWS_ACCESS_KEY', 'SLACK_TOKEN', 'CI_LIVE_KEY'):
             text = self.patterns[name].sub(lambda match: self.fingerprint(match[0]), text)
         return self.patterns['SECURITY_PASSWORD'].sub(lambda match: match[1] + '"[REDACTED]"', text)
 
