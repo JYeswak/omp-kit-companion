@@ -286,7 +286,10 @@ class CaseRun:
             try:
                 writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
             except OSError as error:
-                if error.errno != errno.ENXIO:
+                # ENXIO: the child's cat has not opened the read end yet. EACCES: seen twice in main-role verdicts
+                # under fleet load on a FIFO this process just created with mode 0o600; it clears on a later
+                # attempt in the same loop. A permanent permission problem still fails at the deadline below.
+                if error.errno not in (errno.ENXIO, errno.EACCES):
                     raise
             else:
                 self.inheritors[step["as"]] = (proc, fifo, writer)  # Keep cat alive until end_inheritor.
@@ -311,7 +314,7 @@ class CaseRun:
             try:
                 os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
             except OSError as error:
-                if error.errno != errno.ENXIO:
+                if error.errno not in (errno.ENXIO, errno.EACCES):
                     raise
             if time.monotonic() > deadline:
                 break
