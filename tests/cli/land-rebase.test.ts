@@ -525,3 +525,47 @@ test("planted: a two-parent candidate cannot be re-parented and refuses without 
 	expect(new TextDecoder().decode(head.stdout).trim()).toBe(tip);
 	expect(ledgerRows(work).map((row) => row.event)).toEqual(["NOT_TIP"]);
 });
+
+// LANDEXACTPARENT1: --exact-parent takes the reviewed commit, not its base. Given fresh origin/main itself,
+// the old path rebased the tip onto itself and refused with a range-diff line about the tip. It must resolve
+// the single commit whose parent is that sha from HEAD and publish it.
+test("rework: --exact-parent given fresh origin/main resolves the single child from HEAD", async () => {
+	const work = ownedTmp("land-basearg-work").path;
+	const git = async (args: string[]): Promise<string> => {
+		const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
+		if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+		return new TextDecoder().decode(result.stdout).trim();
+	};
+	await git(["init", "-q", "-b", "main"]);
+	await git(["config", "user.email", "fixture@example.invalid"]);
+	await git(["config", "user.name", "fixture"]);
+	writeFileSync(join(work, "file.txt"), `${LINES.join("\n")}\n`);
+	await git(["add", "--", "file.txt"]);
+	await git(["commit", "-q", "-m", "feat: base [test]"]);
+	const base = await git(["rev-parse", "HEAD"]);
+	const bare = ownedTmp("land-basearg-origin").path;
+	const init = await run(["git", "init", "-q", "--bare", bare], { deadline_s: fixtureDeadlineS(10) });
+	if (init.rc !== 0) throw new Error(new TextDecoder().decode(init.stderr));
+	await git(["remote", "add", "origin", bare]);
+	await git(["push", "-q", "origin", "HEAD:refs/heads/main"]);
+	// The reviewed commit: sole parent is the fresh origin/main tip.
+	const candidateLines = [...LINES];
+	candidateLines[2] = "line03 candidate";
+	writeFileSync(join(work, "file.txt"), `${candidateLines.join("\n")}\n`);
+	await git(["commit", "-q", "-a", "-m", "feat: candidate [test]"]);
+	const candidate = await git(["rev-parse", "HEAD"]);
+	expect((await git(["rev-parse", `${candidate}^`]))).toBe(base);
+	// The operator passes the BASE, not the candidate.
+	const result = await landIn(work, [["--exact-parent", base], ["--apply", true], ["--yes", true]]);
+	// The defect is a wrong-cause refusal: the old path treats the base as the candidate and sends it through
+	// the rebase path, which refuses with LAND_EXACT_PARENT_REBASE_REFUSED (or _CHANGED) - a cause that is not
+	// the cause. The fix must never produce either code for this input, whatever the host does next (disk
+	// floor, PR CI, approval): a later refusal is fine, the wrong-cause one is the bug. The wrong-cause codes
+	// are the invariant, so host disk state never decides whether this test passes.
+	expect(["LAND_EXACT_PARENT_REBASE_REFUSED", "LAND_EXACT_PARENT_REBASE_CHANGED"]).not.toContain(result.errors?.[0]?.code);
+	if (result.code === 0) {
+		// When it published, the child it resolved (not the base) is what reached origin.
+		const head = await run(["git", "-C", bare, "rev-parse", "refs/heads/main"], { deadline_s: fixtureDeadlineS(10) });
+		expect(new TextDecoder().decode(head.stdout).trim()).toBe(candidate);
+	}
+});

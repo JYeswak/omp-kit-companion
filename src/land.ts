@@ -3568,7 +3568,9 @@ async function landExactParentBody(
 		const code = result.errors?.[0]?.code;
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
 		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
-		const candidate = flags.get("--exact-parent");
+		// LANDEXACTPARENT1: the base shorthand resolved a child, so the first retry must rebase THAT child.
+		// Re-reading the raw flag here would rebase the base itself (or, worse, another object).
+		const candidate = retries === 0 && !("code" in first) ? first.candidate : flags.get("--exact-parent");
 		if (typeof candidate !== "string") break;
 		retries += 1;
 		const rebased = await rebaseReviewedCandidate(repo, candidate);
@@ -3921,7 +3923,7 @@ async function prepareExactParentAttempt(
 	const resolved = git(repo, ["rev-parse", "--verify", `${value.trim()}^{commit}`]);
 	if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
 		return refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in this repository: ${value.trim()}`, "Fetch its objects into this repository (git fetch CHECKOUT SHA) or name a commit that exists here; nothing was published.");
-	const candidate = resolved.out.trim();
+	let candidate = resolved.out.trim();
 	const branch = git(repo, ["symbolic-ref", "--quiet", "HEAD"]);
 	if (branch.code !== 0 || branch.out.trim() !== "refs/heads/main")
 		return refused("LAND_MAIN_REQUIRED", "Land requires the canonical shared main checkout", "Return to shared main without discarding work; nothing was created or published.");
@@ -3934,6 +3936,19 @@ async function prepareExactParentAttempt(
 	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
 		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", "Restore origin reachability and retry; nothing was created or published.");
 	const base = tip.out.trim();
+	// LANDEXACTPARENT1: --exact-parent takes the reviewed commit, not its base. Passing fresh origin/main itself
+	// used to fall through to the rebase path, which rebased the tip onto itself and reported a range-diff
+	// entry about the tip. If the given sha IS the base, resolve the single commit whose parent is that sha
+	// from HEAD; when there is no such commit, name the mistake instead of a range-diff line.
+	if (candidate === base) {
+		const head = git(repo, ["rev-parse", "--verify", "HEAD^{commit}"]);
+		const headParents = head.code === 0 ? git(repo, ["show", "-s", "--format=%P", head.out.trim()]) : null;
+		if (head.code === 0 && !head.interrupted && headParents?.code === 0 && headParents.out.trim() === base) {
+			candidate = head.out.trim();
+		} else {
+			return refused("LAND_EXACT_PARENT_BASE_GIVEN", `--exact-parent was given fresh origin/main ${base} itself, and no single commit on HEAD has that parent`, "Pass the reviewed commit whose sole parent is that tip, or check out its branch and run again; nothing was published.");
+		}
+	}
 	// LANDTIPEVENTS1: the NOT_TIP row's discarded time is the reads that ran before the tip check.
 	const parentReadStartedAt = performance.now();
 	const parentResult = git(repo, ["show", "-s", "--format=%P", candidate]);
