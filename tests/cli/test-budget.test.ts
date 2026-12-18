@@ -338,13 +338,18 @@ test("GATEBUDGET1 (ompkit-w9w4i): a wall overage on a busy host is QUEUED 76, wh
 	expect(quiet.rc).toBe(1);
 	expect(JSON.parse(quiet.stdout).file_budget.violations[0].clock).toBe("qualified-wall");
 	// Work-dominated row: a CPU-equivalent overage refuses at any load, busy host included.
+	// The elapsed time must exceed the cap, or this row cannot reach the queued predicate at all:
+	// with elapsed below the ceiling `queued` is false whatever the CPU guard says, and dropping
+	// `!cpuOver` from the predicate would survive. This is the row that keeps that guard honest.
 	const policyPath = join(root, ".github/test-budget.json");
 	const policy = JSON.parse(await Bun.file(policyPath).text());
 	policy.changed_file_budget.references["same.test.ts"] = reference();
 	writeFileSync(policyPath, JSON.stringify(policy));
-	const work = await measured(root, "same.test.ts", 1000, "same.test.ts", { cpu_user_ms: 46000, cpu_system_ms: 0, load_1m: 77.474, load_1m_end: 77.474 });
+	const work = await measured(root, "same.test.ts", 159477, "same.test.ts", { cpu_user_ms: 46000, cpu_system_ms: 0, load_1m: 77.474, load_1m_end: 77.474 });
 	expect(work.rc, work.stdout).toBe(1);
-	expect(JSON.parse(work.stdout).file_budget.violations[0].clock).toBe("cpu-equivalent");
+	const workData = JSON.parse(work.stdout);
+	expect(workData.file_budget.violations[0]).toMatchObject({ clock: "cpu-equivalent", equivalent_wall_s: 92, cap_s: 90 });
+	expect(workData.file_budget.queued).toEqual([]);
 });
 
 test("FILEBUDGET1 v2 original grandfather references preserve their exact evidence-bound CPU ceilings", async () => {

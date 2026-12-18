@@ -131,7 +131,12 @@ function judgeFiles(policy: FilePolicy, observed: Record<string, unknown>[], cha
 		// overage there with no CPU overage is the machine's queue, not the file's work, so it is neither RED nor
 		// PASS. Quiet runs and CPU overages keep refusing at any load.
 		const quietLimit = finite(ncpu) && ncpu > 0 && finite(row.load_1m) ? ncpu * policy.wallQuietLoad : undefined;
-		const queued = qualified && quietLimit !== undefined && Number(row.load_1m) > quietLimit && elapsed > ceiling && !cpuOver;
+		// No `!cpuOver` term here: it is redundant. `queued` requires `qualified`, and every qualified cpuOver
+		// row is already FILE_OVER_BUDGET by the status expression below (`cpuOver && qualified` precedes the
+		// queued arm), so the term could be deleted without changing any status, clock, queued row or exit code
+		// (probed on a load-77.474 / elapsed-159477 / cpu-46 s row: identical JSON and rc 1 with and without it).
+		// A guard that cannot be observed is not a guard; the behaviour it protected is expressed by precedence.
+		const queued = qualified && quietLimit !== undefined && Number(row.load_1m) > quietLimit && elapsed > ceiling;
 		const wallOver = qualified && !queued && elapsed > ceiling;
 		return {
 			path: name, elapsed_s: elapsed, cpu_s: cpu, equivalent_wall_s: equivalent, cap_s: ceiling,
