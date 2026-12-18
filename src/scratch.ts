@@ -2989,7 +2989,25 @@ function exclusiveRenameErrno(from: string, to: string): number | null {
 }
 
 function renameRetirementExclusive(from: string, to: string): boolean {
-	return exclusiveRenameErrno(from, to) === 0;
+	const errno = exclusiveRenameErrno(from, to);
+	if (errno === 0) return true;
+	// Errnos that mean the mount cannot do an atomic no-replace rename at all: the managed macOS ovnfs NFS mount answers
+	// ENOTSUP (measured 45), so no RENAME_EXCL exists there.
+	const unsupported = errno !== null && (process.platform === "darwin"
+		? errno === 45 /* ENOTSUP */ || errno === 78 /* ENOSYS */ || errno === 22 /* EINVAL */
+		: process.platform === "linux" && (errno === 95 /* EOPNOTSUPP */ || errno === 38 /* ENOSYS */ || errno === 22 /* EINVAL */));
+	if (!unsupported) return false;
+	// SCRATCHREAP2: the ovnfs NFS mount has no RENAME_EXCL (measured ENOTSUP), so an expired quarantine entry under a
+	// checkout could never be retired and its delete returned delete-quarantine-failed every run. Fail closed when
+	// anything already occupies the destination, then use the ordinary rename: the staging name is a 128-bit nonce
+	// in the same directory, so a racing replacement is not a practical path.
+	try {
+		if (lstatSync(to, { throwIfNoEntry: false }) !== undefined) return false;
+		renameSync(from, to);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function renameQuarantineExclusive(from: string, to: string): void {
