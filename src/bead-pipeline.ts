@@ -40,6 +40,7 @@ import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRisk
 import type { SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
+import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts";
 
@@ -1239,6 +1240,40 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 }
 
 /**
+ * PLANBUNFS1 (ompkit-aw0oi): resolve the kit root for the plan gate when the
+ * driver runs from a bundled binary. A compiled release serves sources from
+ * `/$bunfs/...`, so `resolve(import.meta.dir, "..")` points at a virtual path
+ * with no `config/planning-score.toml` and the gate refuses SCORER_UNAVAILABLE.
+ * `PIPELINE_KIT_ROOT` still wins as an explicit override; otherwise a bundled
+ * run resolves through the executable's release root (`<prefix>/releases/<v>`
+ * via `releaseRoot(process.execPath)`), and a source run keeps the
+ * `import.meta.dir` layout. `moduleDir`/`execPath` are injectable so the
+ * packaged entry is testable without a real binary.
+ */
+export function resolvePipelineKitRoot(
+	env: Env,
+	moduleDir: string = import.meta.dir,
+	execPath: string = process.execPath,
+): string {
+	const override = env["PIPELINE_KIT_ROOT"];
+	if (override !== undefined && override !== "") return override;
+	const bundled = moduleDir.includes("$bunfs");
+	if (bundled) {
+		try {
+			return releaseRoot(execPath);
+		} catch {
+			return resolve(moduleDir, "..");
+		}
+	}
+	try {
+		if (!Bun.main.endsWith(".ts")) return releaseRoot(execPath);
+	} catch {
+		// No release identity follows from an unrecognized launcher: source layout.
+	}
+	return resolve(moduleDir, "..");
+}
+
+/**
  * PLANSTATION1: evaluate the repository's recorded plan verdict and the bead's recorded non-author
  * slice review at fresh admission. A repository with no `.omp/plan.toml` is not configured and admits
  * as before; every configured repository fails closed on missing, stale, red or self-reviewed evidence.
@@ -1261,7 +1296,7 @@ async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: num
 		event(ledger, "plan gate: not configured (no .omp/plan.toml); admit proceeds");
 		return { ok: true };
 	}
-	const kitRoot = env["PIPELINE_KIT_ROOT"] ?? resolve(import.meta.dir, "..");
+	const kitRoot = resolvePipelineKitRoot(env);
 	let tuning: PlanningScoreTuning;
 	try {
 		tuning = loadPlanningScoreConfig(kitRoot, ledger.repo, home).tuning;
