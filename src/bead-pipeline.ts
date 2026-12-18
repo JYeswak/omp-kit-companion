@@ -913,6 +913,44 @@ function distinctLabRefusal(rules: LabRules, builder: string, reviewer: string):
 		: null;
 }
 
+export interface DistinctReviewerChoice {
+	model: string;
+	index: number;
+	builderFamily: string;
+	tried: { model: string; family: string; reason: string }[];
+}
+
+/**
+ * SAMEFAMILY1: a lane with multiple candidate models must pick a reviewer from
+ * another family than the builder, or refuse at admission with every candidate
+ * tried and why each was rejected. Unknown families are never accepted as
+ * distinct because they cannot prove independence.
+ */
+export function selectDistinctReviewerModel(builder: string, candidates: readonly string[], rules: LabRules): DistinctReviewerChoice {
+	const builderFamily = labOf(builder, rules);
+	const tried: DistinctReviewerChoice["tried"] = [];
+	for (let index = 0; index < candidates.length; index += 1) {
+		const model = candidates[index] as string;
+		const family = labOf(model, rules);
+		if (builderFamily !== UNKNOWN_LAB && family !== UNKNOWN_LAB && family !== builderFamily) {
+			return { model, index, builderFamily, tried };
+		}
+		const reason = builderFamily === UNKNOWN_LAB
+			? `builder ${builder} has unknown family`
+			: family === UNKNOWN_LAB
+				? "candidate family is unknown"
+				: `same family ${family} as builder`;
+		tried.push({ model, family, reason });
+	}
+	const attempts = tried.length === 0
+		? "no reviewer candidates configured"
+		: tried.map((entry) => `${entry.model} (${entry.family}: ${entry.reason})`).join("; ");
+	throw new PipelineRefusal(
+		"ROUTE_NO_DISTINCT_REVIEWER",
+		`no reviewer candidate has a distinct family from builder ${builder} (${builderFamily === UNKNOWN_LAB ? "UNKNOWN" : builderFamily}); candidates tried: ${attempts}`,
+	);
+}
+
 function reviewerModelRefusal(ledger: PipelineLedger, model: string): PipelineRefusal | null {
 	if (ledger.requireDistinctReviewModel && model === ledger.models.builder) {
 		return new PipelineRefusal(
@@ -6116,14 +6154,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		const defaultReviewer = config?.roles.reviewer !== undefined && roleModelOverride("reviewer", opts, env) === undefined;
 		const reviewLabRules = opts.requireDistinctReviewLab || defaultReviewer ? config?.labs ?? {} : undefined;
 		if (defaultReviewer && reviewLabRules !== undefined) {
-			const builderLab = labOf(models.builder[0] as string, reviewLabRules);
-			if (builderLab !== UNKNOWN_LAB) {
-				const distinct = models.reviewer.findIndex(model => {
-					const reviewerLab = labOf(model, reviewLabRules);
-					return reviewerLab !== UNKNOWN_LAB && reviewerLab !== builderLab;
-				});
-				if (distinct > 0) models.reviewer.unshift(...models.reviewer.splice(distinct, 1));
-			}
+			const selected = selectDistinctReviewerModel(models.builder[0] as string, models.reviewer, reviewLabRules);
+			if (selected.index > 0) models.reviewer.unshift(...models.reviewer.splice(selected.index, 1));
 		}
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models, reviewLabRules);
 		// Kept on the ledger, not in memory: a deferral or a resume adopts it later instead of starting a builder.
