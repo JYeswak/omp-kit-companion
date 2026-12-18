@@ -118,6 +118,10 @@ export function verifyBoxOutcomes(reason: string): BoxOutcome[] {
 	let last = -1;
 	for (let at = reason.indexOf("): "); at >= 0; at = reason.indexOf("): ", at + 3)) last = at + 3;
 	if (last >= 0) tail = reason.slice(last);
+	// Older verify closes carry no "(attempt ..., acceptance ...):" marker: "verified by X ... on export SHA:
+	// [a] ... -> ...; [b] ...". Start at the first box marker, or the first outcome is read as prose and dropped.
+	const firstBox = /\[[a-z0-9]+\]\s/i.exec(tail);
+	if (firstBox !== null) tail = tail.slice(firstBox.index);
 	const outcomes: BoxOutcome[] = [];
 	for (const raw of tail.split(/;\s*(?=\[[a-z0-9]+\]\s)/i)) {
 		const part = raw.trim();

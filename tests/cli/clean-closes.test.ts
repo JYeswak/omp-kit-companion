@@ -26,6 +26,7 @@ interface CleanClosesModule {
 	namesEvidence: (reason: string) => boolean;
 	declaresPlanted: (text: string) => boolean;
 	showsPlantedFailure: (text: string) => boolean;
+	verifyBoxOutcomes: (reason: string) => { scope: string; command: string; outcome: string }[];
 	parseSince: (value: string) => { ms: number; iso: string } | null;
 }
 
@@ -172,6 +173,15 @@ test("CLEANCLOSE1 verify close: recorded omp-kit verify outcomes and non-bun fai
 	const acc2h = "- [x] [a] [build] control: a published tag newer than the installed kit triggers the update; planted negative: the parent build leaves the installed version unchanged. `bun test tests/cli/autocut.test.ts -t published-uninstalled-install` -> 0 fail";
 	const reason2h = "verified by FoggyTower (family: deepseek (cheaper-inference/deepseek-v4.1-flash)) on export a1f03b1a0d5815a485d9c3f9adfc1b617beb5448 (attempt af5eadcd-33ed-45c8-a1bf-99f338fc515b, acceptance 5de120fbf6638d90f721146a210c719a5218f6125a5375f06bd70cd465b00ac3): [a] bun test tests/cli/autocut.test.ts -t published-uninstalled-install -> summary 0 fail: found";
 	expect(mod.classifyClose({ ...bead6, id: "2hvrj", acceptance_criteria: acc2h, close_reason: reason2h }, gates, [])).toEqual({ clean: true, clause: null });
+	// Older verify closes carry no "(attempt ..., acceptance ...):" marker (ompkit-tool-catalog-second-batch-cxaw6):
+	// the first "[a]" box must still be parsed, or a real verified close lands vacuous.
+	const accLegacy = "- [x] [a] [build] planted: the shipped catalog parses every new row and still refuses duplicate rows. `bun test tests/cli/tools-catalog.test.ts` -> 0 fail";
+	const reasonLegacy = "verified by VerifierToolcat2 (family: unknown (set --family)) on export 184c850b20fd2632edae8de93b6a8391987cfb25: [a] bun test tests/cli/tools-catalog.test.ts -> summary 0 fail: found; [b] bun test tests/cli/tools-gaps.test.ts -t gaps -> summary 0 fail: found";
+	expect(mod.verifyBoxOutcomes(reasonLegacy).map(outcome => outcome.scope)).toEqual(["a", "b"]);
+	expect(mod.classifyClose({ ...bead6, id: "cxaw6", acceptance_criteria: accLegacy, close_reason: reasonLegacy }, gates, [])).toEqual({ clean: true, clause: null });
+	// The same legacy shape with the planted box's expectation unmet stays vacuous.
+	const reasonLegacyMiss = reasonLegacy.replace("tools-catalog.test.ts -> summary 0 fail: found", "tools-catalog.test.ts -> summary 1 fail: found");
+	expect(mod.classifyClose({ ...bead6, id: "cxaw6b", acceptance_criteria: accLegacy, close_reason: reasonLegacyMiss }, gates, [])).toEqual({ clean: false, clause: "vacuous" });
 	// A recorded outcome that does not match the planted box's declared expectation stays vacuous.
 	const mismatch = { ...bead6, close_reason: VERIFY_REASON_6HW.replace("rc 1, expected 1", "rc 0, expected 0") };
 	expect(mod.classifyClose(mismatch, gates, [])).toEqual({ clean: false, clause: "vacuous" });
