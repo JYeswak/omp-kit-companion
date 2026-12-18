@@ -9,7 +9,7 @@ import { renderVisual } from './visuals.mjs';
 
 /** One catalogue item's figure markup: its identity, the data digest, the rest state, an optional
  *  caption, the accessible equivalent list and the opt-in canvas/script layer. */
-function visualFigure({ named, id, r, data, caption, instrument }) {
+function visualFigure({ named, id, r, data, caption, instrument, diagram }) {
   const source = createHash('sha256').update(JSON.stringify(data || {})).digest('hex').slice(0, 16);
   const equivalent = r.equivalent.rows.length
     ? `<ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
@@ -20,8 +20,12 @@ function visualFigure({ named, id, r, data, caption, instrument }) {
   // is named, not hidden: R41 reads any aria-hidden in an informative figure as a hidden exhibit.
   const motionLayer = r.script ? `<canvas id="${esc(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}" role="img" aria-label="${esc(r.title || named)}"></canvas><script>${r.script}</script>` : '';
   const instrumentAttr = instrument ? ` data-instrument="${esc(instrument)}"` : '';
+  // Diagrams are fixed-width drawings (a six-node rail is 1320 units wide): under 40rem the SVG
+  // shrinks to a strip whose labels print around 3.5 px, so the small-screen rule hides the strip
+  // and the inst-fallback list (shown at that width) carries the content instead.
+  const bodyClass = diagram ? 'fig-body fig-diagram' : 'fig-body';
   return `<figure data-visual="${esc(named)}"${instrumentAttr} data-source="${source}">
-  <div class="fig-body">${r.svg}</div>
+  <div class="${bodyClass}">${r.svg}</div>
   ${cap}${equivalent}${motionLayer}
 </figure>`;
 }
@@ -35,9 +39,19 @@ function catalogueFigure(f) {
   const item = catalogV2.items.find((i) => i.id === id);
   if (!item || Number(version) !== item.version) refuse('R34b_VISUAL_VERSION_UNKNOWN', `figure names '${named}', the catalogue carries ${item ? `${id}@${item.version}` : 'no such item'}`);
   const data = f.data || {};
+  // Instrument items keep the instrument renderer's own markup: it carries the .inst scope its
+  // stylesheet needs, and half the instruments are not SVG (ledger, timeline rail, console, diff),
+  // so taking the <svg> out of its html left an empty figure and an unstyled chart (seen 2026-12-18
+  // while rendering the Beyond the Prompt page through this renderer).
+  if (item.class === 'instrument') {
+    const html = checkInstrument(id, data);
+    const source = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16);
+    const withId = html.replace(/^<figure\b/, `<figure data-visual="${esc(named)}" data-source="${source}"`);
+    return withId.replace(/\s*<\/figure>\s*$/, `\n  <figcaption>${esc(f.caption ?? '')}</figcaption>\n</figure>\n`);
+  }
   const r = renderVisual(id, data);
   if (!r.ok) refuse(r.code, `figure '${named}': ${r.detail}`);
-  return visualFigure({ named, id, r, data, caption: f.caption });
+  return visualFigure({ named, id, r, data, caption: f.caption, diagram: item.class === 'diagram_set' });
 }
 
 const here = dirname(new URL(import.meta.url).pathname);
@@ -303,7 +317,7 @@ figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
 .fig-body{max-width:100%;overflow-x:auto}
-.fig-body svg{max-width:100%;height:auto;display:block}
+.fig-body svg,figure canvas{max-width:100%;height:auto;display:block}
 .fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
 .fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
 .fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
@@ -318,6 +332,7 @@ ${INSTRUMENT_CSS}
 .fig-body .plate-dot{fill:var(--accent)}
 .fig-body .plate-subject{fill:var(--panel)}
 .fig-body .delta-label{fill:var(--accent)}
+@media (max-width:40rem){.fig-diagram{display:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 </style>
 </head>

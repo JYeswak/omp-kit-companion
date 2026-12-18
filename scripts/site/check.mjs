@@ -324,7 +324,13 @@ add('R41_ROLE_ARIA_MISMATCH', (html) => {
       const p = parseNamed(v);
       const item = p ? ITEM.get(p.id) : null;
       if (!item) continue;
-      const hidden = /aria-hidden="true"/i.test(b.body);
+      // A figure can carry a decorative canvas beside its named rest drawing: the scene renderer
+      // emits the still SVG (role=img + aria-label) and the animation canvas (aria-hidden, since it
+      // repeats the still). Judge the visual elements: hidden from AT when every drawing is
+      // aria-hidden, named when one carries an aria-label. Reading the whole figure block as hidden
+      // made every canvas_scene figure fail its own renderer's output (2026-12-18).
+      const els = [...b.body.matchAll(/<(svg|canvas|img)\b[^>]*>/gi)].map((m) => m[0]);
+      const hidden = els.length ? els.every((t) => /aria-hidden="true"/i.test(t)) : /aria-hidden="true"/i.test(b.body);
       const hasName = /aria-label="[^"]+"/i.test(b.body);
       if (item.role === 'decorative' && !hidden) wrong.push(`${v}: decorative but exposed`);
       if (item.role === 'informative' && hidden) wrong.push(`${v}: informative but aria-hidden`);

@@ -169,6 +169,9 @@ export function renderDiagram(id, data) {
 	if (!nodes.length) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: 'no nodes' };
 	const direction = id === 'sequence_rail' ? 'row' : id === 'state_ladder' ? 'col' : 'col';
 	const { positions, at, w, h } = place(nodes, edges, direction === 'row' ? 'row' : 'col');
+	// The contrast pair prints its delta under the drawing: the label sat at h - pad + 18, past the
+	// viewBox bottom, so the delta value was clipped out of the picture (seen 2026-12-18).
+	const H = h + (id === 'contrast_pair' && data.delta ? 22 : 0);
 	const out = [];
 	// An information-free context needs at least two nodes and one edge; a one-node box is a label.
 	const needsEdge = id !== 'contrast_pair';
@@ -181,13 +184,18 @@ export function renderDiagram(id, data) {
 	if (id === 'contrast_pair' && data.delta) {
 		const colX = T.pad + (T.node_w + T.gap_x) / 2;
 		out.push(`<line x1="${colX}" y1="${T.pad}" x2="${colX}" y2="${h - T.pad}" class="delta-axis"/>`);
-		out.push(labelAt(colX, h - T.pad + 18, `Δ ${data.delta.label ?? ''} ${data.delta.value ?? ''}${data.delta.unit ? ` ${data.delta.unit}` : ''}`, { anchor: 'middle', cls: 'delta-label' }));
+		out.push(labelAt(colX, H - 4, `Δ ${data.delta.label ?? ''} ${data.delta.value ?? ''}${data.delta.unit ? ` ${data.delta.unit}` : ''}`, { anchor: 'middle', cls: 'delta-label' }));
 	}
 	out.push(`</g>`);
 	// The equivalent is generated from the same data; its row count is the R40 count.
+	// The equivalent is read aloud and, under 40rem, shown as the figure's text: it names the node
+	// labels, not their ids, and leaves out the state keyword (the reader is told what the step is,
+	// not that a rectangle has a CSS class; the 2026-12-18 composition pass found raw "n1 → n2" and
+	// "(pending)" reaching readers).
+	const nodeName = new Map(nodes.map((x) => [String(x.id), String(x.label ?? x.id)]));
 	const eq = [
-		...nodes.map((x) => `${x.label ?? x.id}${x.state ? ` (${x.state})` : ''}`),
-		...edges.map((e, i) => `step ${i + 1}: ${e.from} → ${e.to}${e.label ? ` — ${e.label}` : ''}`),
+		...nodes.map((x) => String(x.label ?? x.id)),
+		...edges.map((e, i) => `step ${i + 1}: ${nodeName.get(String(e.from)) ?? e.from} → ${nodeName.get(String(e.to)) ?? e.to}${e.label ? ` — ${e.label}` : ''}`),
 	];
 	const labels = nodes.map((x) => String(x.label ?? '')).filter(Boolean);
 	// Geometric primitives only - the same set the extractor counts (path, line, polyline, circle,
@@ -198,8 +206,8 @@ export function renderDiagram(id, data) {
 	if (primitives < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `primitives ${primitives} < 15` };
 	if (labels.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `live labels ${labels.length} < 4` };
 	return {
-		ok: true, id, width: w, height: h,
-		svg: `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`,
+		ok: true, id, width: w, height: H,
+		svg: `<svg viewBox="0 0 ${w} ${H}" width="${w}" height="${H}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`,
 		equivalent: { kind: 'list', rows: eq, count: eq.length },
 		labels: labels.length,
 		primitives,

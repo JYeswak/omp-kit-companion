@@ -284,8 +284,9 @@ export function extractInPage() {
           table: !!scope.querySelector('table'),
           details: !!scope.querySelector('details'),
           data_link: !!scope.querySelector('a[href$=".csv"],a[href$=".json"],a[download]'),
-          // The generator's accessible equivalent is an inst-fallback list rendered from the same data.
-          list: !!scope.querySelector('ul.inst-fallback, ol.inst-fallback'),
+          // The generator's accessible equivalent is an inst-fallback element rendered from the same data.
+          // The meter's fallback is a paragraph (one sentence); the rest are lists, so any tag counts.
+          list: !!scope.querySelector('.inst-fallback'),
         };
         records.push(rec);
       }
