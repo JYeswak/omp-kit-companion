@@ -1634,6 +1634,22 @@ function commentBlock(ledger: PipelineLedger): string {
 export const CHECKOUT_NAME_MAX = 32;
 
 /**
+ * CHECKOUTHOOKS1 (ompkit-9vgbt): an ovnfs checkout gets its own git dir and no hooks, so a `git push` from
+ * it runs no gate at all - not the fresh gate, not the raw-main-push refusal. Point the checkout's
+ * core.hooksPath at the source repository's installed hooks so every push from a checkout is judged
+ * exactly as one from the canonical repo. A source with no hooks directory is left alone: there is
+ * nothing to inherit, and inventing a path would be a gate that never runs.
+ */
+export async function wireCheckoutHooks(checkout: string, repo: string, env: Env, timeoutS: number): Promise<boolean> {
+	const git = bin(env, "PIPELINE_GIT", "git");
+	const source = await sh([git, "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"], { env, timeoutS });
+	const hooks = source.rc === 0 ? source.stdout.trim() : "";
+	if (hooks === "" || !isAbsolute(hooks) || !existsSync(join(hooks, "pre-push"))) return false;
+	const wired = await sh([git, "-C", checkout, "config", "core.hooksPath", hooks], { env, timeoutS });
+	return wired.rc === 0;
+}
+
+/**
  * Deterministic ovnfs checkout name, always within CHECKOUT_NAME_MAX chars:
  * long bead ids keep a head slice plus a hash suffix, so build/replay/verify
  * checkouts for one bead stay distinct and `ovnfs rm` re-derives the same
@@ -1708,6 +1724,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	}
 	ledger.checkouts.push({ name, path: checkoutPath, role: "builder" });
 	event(ledger, `builder checkout ${name} at ${checkoutPath}`);
+	await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS);
 	await awaitCheckoutVisible(ledger, env, checkoutPath);
 	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
 }
@@ -2589,6 +2606,7 @@ async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS:
 		}
 		at = { name, path, role: "parent" };
 		ledger.checkouts.push(at);
+		await wireCheckoutHooks(path, ledger.repo, env, timeoutS);
 		await awaitCheckoutVisible(ledger, env, path);
 	}
 	// The new tip after a re-parent is not in a checkout that predates it.
@@ -3871,6 +3889,7 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		throw new PipelineRefusal("BLOCKED:replay-checkout", `replay checkout at candidate ${candidate} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 	}
 	ledger.checkouts.push({ name, path: replayPath, role: "replay" });
+	await wireCheckoutHooks(replayPath, ledger.repo, env, opts.timeoutS);
 	await awaitCheckoutVisible(ledger, env, replayPath);
 	const onMiss: ReplayMissHook | undefined = opts.parentCheck === true
 		? (box, run) => parentMissCheck(ledger, env, { box, run, candidate, acceptance: opts.acceptance, timeoutS: opts.timeoutS })
@@ -4393,6 +4412,7 @@ async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: numbe
 		if (created.rc !== 0 || !isAbsolute(path)) throw refuse(`publication checkout failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 		checkout = { name, path, role: "pr" };
 		ledger.checkouts.push(checkout);
+		await wireCheckoutHooks(path, ledger.repo, env, timeoutS);
 		persist();
 	}
 	await awaitCheckoutVisible(ledger, env, checkout.path);
@@ -5085,6 +5105,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout at landed ${landed} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 	}
 	ledger.checkouts.push({ name: verifyName, path: checkoutPath, role: "verifier" });
+	await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS);
 	await awaitCheckoutVisible(ledger, env, checkoutPath);
 	const spawn = await spawnRole(
 		ledger,

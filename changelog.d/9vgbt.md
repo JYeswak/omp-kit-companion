@@ -1,0 +1,2 @@
+- A checkout the conveyor creates now runs the source repository's pre-push gate: `wireCheckoutHooks` points the checkout's `core.hooksPath` at the installed hooks after `ovnfs new`, so a hand push from a checkout is judged exactly as one from the canonical repo (CHECKOUTHOOKS1).
+- `scripts/checkout-hook-probe.sh` reports whether one checkout is gated (`GATED`, rc 0) or not (`UNGATED`, rc 1), and `--expect-missing` proves the probe reddens on a hookless checkout.
