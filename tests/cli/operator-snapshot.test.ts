@@ -172,7 +172,9 @@ test("writes by installed service jobs under the state root are not changes; any
 	appendFileSync(join(state, "fleet-flush.jsonl"), "{}\n");
 	writeFileSync(join(state, "claude-save-abc123.json"), "{}\n");
 	appendFileSync(join(state, "scratch-reap-log.jsonl"), "{}\n");
-	for (let file = 0; file < 25_000; file++) writeFileSync(join(state, "scratch-quarantine", "big", `f${file}`), "");
+	// A job-owned bulk directory is ignored whatever its size; 2,000 files prove that without the 25,000-file
+	// burst that timed out at 120 s on the main-role verdict under fleet load (154-199 s measured 2026-12-17).
+	for (let file = 0; file < 2_000; file++) writeFileSync(join(state, "scratch-quarantine", "big", `f${file}`), "");
 	const quiet = compareWatched(before, snapshotWatched(paths), home);
 	expect(quiet, JSON.stringify(quiet)).toMatchObject({ unchanged: true, complete: true, changed_paths: [], incomplete_paths: [] });
 	writeFileSync(join(state, "receipts", "r1.json"), "{\"tampered\":true}\n");
