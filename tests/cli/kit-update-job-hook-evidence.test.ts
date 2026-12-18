@@ -5,9 +5,9 @@
  * kitlib-ratchet allowlisted child spawn at its original path.
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { kitUpdateJobOverall, retainReleases, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
 import { reconcilePendingUpdate } from "../../src/kit-update.ts";
 import { inspectPendingKitUpdate } from "../../src/mutations.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
@@ -23,6 +23,11 @@ const HOOK_EVIDENCE_MEMBER = "hooks.d/pre-commit/40-omp-kit-evidence";
 const HOOK_EVIDENCE_OLD = "# managed hook before update\n";
 const HOOK_EVIDENCE_NEW = "# managed hook after update\n";
 const HOOK_EVIDENCE_ASSERTION = "HOOKJOBEVIDENCE1 persisted member evidence";
+const RUNNING_RELEASE = "1.0.0";
+const EXPIRED_RELEASE = "1.0.1";
+const PINNED_RELEASE = "1.0.2";
+const PREDECESSOR_RELEASES = ["1.1.9", "1.2.0", "1.2.1", "1.2.2"];
+const UPDATERETAIN_ASSERTION = "UPDATERETAIN1 persisted mixed-hook retention";
 type HookEvidenceMode = "untracked" | "tracked-and-failed";
 type HookEvidenceContext = {
 	value: Pick<KitUpdateJobConfig, "enabled" | "prefix" | "stateRoot" | "home" | "platform">;
@@ -32,6 +37,7 @@ type HookEvidenceContext = {
 	repos: { repo: string; source: string; dest: string; tracked: boolean; kind: "managed" | "owner" | "never" }[];
 	service: string;
 	notes: string;
+	retention?: { running: string; expired: string; pinned: string; predecessors: string[] };
 };
 
 function hookEvidenceEnv(root: string): Record<string, string> {
@@ -61,6 +67,23 @@ function hookEvidenceBinary(): Buffer {
 async function prepareHookEvidence(mode: HookEvidenceMode) {
 	const value = config();
 	const root = value.prefix;
+	const retention = mode === "tracked-and-failed"
+		? { running: RUNNING_RELEASE, expired: EXPIRED_RELEASE, pinned: PINNED_RELEASE, predecessors: PREDECESSOR_RELEASES }
+		: undefined;
+	if (retention) {
+		for (const version of [retention.running, retention.expired, retention.pinned, ...retention.predecessors]) {
+			const bin = join(root, "releases", version, "bin");
+			mkdirSync(bin, { recursive: true });
+			if (version === retention.running) {
+				copyFileSync(process.execPath, join(bin, "omp-kit"));
+				chmodSync(join(bin, "omp-kit"), 0o755);
+			} else {
+				writeFileSync(join(bin, "omp-kit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+			}
+			writeFileSync(join(root, "releases", version, "retention-marker"), `owned ${version}\n`);
+		}
+		writeFileSync(join(root, "releases", ".pinned"), `${retention.pinned}\n`);
+	}
 	const payload = [...fixtureContractFiles(),
 		{ name: "package.json", bytes: Buffer.from(JSON.stringify({ name: "omp-kit-companion", version: "1.2.4" })) },
 		{ name: "scripts/evidence-member.sh", bytes: Buffer.from(HOOK_EVIDENCE_NEW) }];
@@ -111,7 +134,8 @@ async function prepareHookEvidence(mode: HookEvidenceMode) {
 	}
 	const context: HookEvidenceContext = { value: { enabled: true, prefix: root, stateRoot: value.stateRoot,
 		home: value.home, platform: value.platform }, release: { indexPath, archivePath, version: "1.2.4", sourceTag: "v1.2.4" },
-		files, oldBinary, repos, service: join(root, "service-reconciled.json"), notes: join(root, "notifications.json") };
+		files, oldBinary, repos, service: join(root, "service-reconciled.json"), notes: join(root, "notifications.json"),
+		...(retention ? { retention } : {}) };
 	const contextPath = join(root, "consumer-context.json");
 	writeFileSync(contextPath, JSON.stringify(context));
 	const runner = join(root, "consumer.test.ts");
@@ -197,12 +221,35 @@ export async function hookJobEvidenceConsumer(
 	});
 	if (result.status !== "UPDATED" || inspectPendingKitUpdate(value.stateRoot) !== null)
 		throw new Error(`owned job did not finish its valid activation: ${JSON.stringify(result)}`);
+	if (context.retention) {
+		const recordNames = readdirSync(value.stateRoot).filter(name => name.startsWith("kit-update-job-") && name.endsWith(".json"));
+		if (recordNames.length !== 1) throw new Error(`${UPDATERETAIN_ASSERTION}: expected one persisted job record, got ${JSON.stringify(recordNames)}`);
+		const persisted: KitUpdateJobResult = JSON.parse(readFileSync(join(value.stateRoot, recordNames[0]!), "utf8"));
+		const retention = persisted.retention;
+		if (!retention || retention.status !== "APPLIED" || persisted.hooks?.status !== "FAILED" || persisted.hooks?.failed !== 1)
+			throw new Error(`${UPDATERETAIN_ASSERTION}: persisted hook/retention state wrong: ${JSON.stringify({ retention, hooks: persisted.hooks })}`);
+		if (!retention.removed.includes(context.retention.expired) || retention.kept.includes(context.retention.expired))
+			throw new Error(`${UPDATERETAIN_ASSERTION}: expired release not removed: ${JSON.stringify(retention)}`);
+		if (!retention.kept.includes(context.retention.running) || !retention.kept.includes(context.retention.pinned))
+			throw new Error(`${UPDATERETAIN_ASSERTION}: protected release not kept: ${JSON.stringify(retention)}`);
+		if (existsSync(join(value.prefix, "releases", context.retention.expired))
+			|| !existsSync(join(value.prefix, "releases", context.retention.running))
+			|| !existsSync(join(value.prefix, "releases", context.retention.pinned)))
+			throw new Error(`${UPDATERETAIN_ASSERTION}: persisted release directory state wrong`);
+		if (readFileSync(join(value.prefix, "releases", ".pinned"), "utf8") !== `${context.retention.pinned}\n`)
+			throw new Error(`${UPDATERETAIN_ASSERTION}: pinned file was not preserved`);
+		if (kitUpdateJobOverall(persisted) !== "FINDINGS")
+			throw new Error(`${UPDATERETAIN_ASSERTION}: overall was not FINDINGS`);
+	}
 }
 
 async function assertHookEvidence(mode: HookEvidenceMode): Promise<void> {
 	const { context, runner, before } = await prepareHookEvidence(mode);
 	const preload = process.env.HOOKJOBEVIDENCE1_TEST_PRELOAD;
-	const result = await runFixtureAsync([process.execPath, "--no-env-file", "test", ...(preload ? ["--preload", preload] : []),
+	const executable = context.retention
+		? join(context.value.prefix, "releases", context.retention.running, "bin", "omp-kit")
+		: process.execPath;
+	const result = await runFixtureAsync([executable, "--no-env-file", "test", ...(preload ? ["--preload", preload] : []),
 		runner, "-t", "^HOOKJOBEVIDENCE1_PROCESS$"], {
 		cwd: context.value.prefix, env: hookEvidenceEnv(context.value.prefix), floor_s: 120,
 	});
@@ -232,6 +279,20 @@ async function assertHookEvidence(mode: HookEvidenceMode): Promise<void> {
 	expect(record).toMatchObject({ status: "UPDATED", receiptId: activation.id, receipt: "RECONCILED",
 		activeVersion: context.release.version, targetVersion: context.release.version, relink: "APPLIED", service: "APPLIED",
 		hooks: { repos: context.repos.length, pending_commit: mode === "untracked" ? 0 : 1, failed: mode === "untracked" ? 0 : 1 } });
+	if (context.retention) {
+		expect(record.hooks?.status).toBe("FAILED");
+		expect(record.hooks?.failed).toBe(1);
+		expect(kitUpdateJobOverall(record)).toBe("FINDINGS");
+		expect(record.retention?.status).toBe("APPLIED");
+		expect(record.retention?.removed).toContain(context.retention.expired);
+		expect(record.retention?.removed).not.toContain(context.retention.running);
+		expect(record.retention?.removed).not.toContain(context.retention.pinned);
+		expect(record.retention?.kept).toEqual(expect.arrayContaining([context.retention.running, context.retention.pinned, context.release.version]));
+		expect(existsSync(join(context.value.prefix, "releases", context.retention.expired))).toBe(false);
+		expect(existsSync(join(context.value.prefix, "releases", context.retention.running))).toBe(true);
+		expect(existsSync(join(context.value.prefix, "releases", context.retention.pinned))).toBe(true);
+		expect(readFileSync(join(context.value.prefix, "releases", ".pinned"), "utf8")).toBe(`${context.retention.pinned}\n`);
+	}
 	expect(activation.after.sha256).toBe(sha(readFileSync(join(context.value.prefix, "releases", "1.2.4", "bin", "omp-kit"))));
 	expect(activation.after.target).toBe("../releases/1.2.4/bin/omp-kit");
 	expect(readlinkSync(pluginLink(context.value.home, "codex"))).toBe(join(context.value.prefix, "releases", "1.2.4"));
@@ -243,6 +304,100 @@ async function assertHookEvidence(mode: HookEvidenceMode): Promise<void> {
 
 test("HOOKJOBEVIDENCE1: untracked producer outcomes survive the completed job process", () => assertHookEvidence("untracked"), fixtureDeadlineS(180) * 1000);
 test("HOOKJOBEVIDENCE1: tracked and failed producer outcomes survive the completed job process", () => assertHookEvidence("tracked-and-failed"), fixtureDeadlineS(180) * 1000);
+
+test("UPDATERETAIN1: unreadable pin source refuses without deleting releases; absent pins allow pruning", () => {
+	const scratch = ownedTmp("updateretain-pinned");
+	try {
+		const root = realpathSync(scratch.path);
+		const prefix = join(root, "kit");
+		const stateRoot = join(root, "state");
+		for (const version of [EXPIRED_RELEASE, PINNED_RELEASE, ...PREDECESSOR_RELEASES, "1.2.3", "1.2.4"]) {
+			const bin = join(prefix, "releases", version, "bin");
+			mkdirSync(bin, { recursive: true });
+			writeFileSync(join(bin, "omp-kit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		}
+		mkdirSync(join(prefix, "bin"), { recursive: true });
+		symlinkSync("../releases/1.2.4/bin/omp-kit", join(prefix, "bin", "omp-kit"));
+		mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+		// EISDIR is not ENOENT: an unreadable pin source must refuse before any delete.
+		mkdirSync(join(prefix, "releases", ".pinned"));
+		const refused = retainReleases(prefix, stateRoot, "1.2.4", []);
+		expect(refused.status).toBe("FAILED");
+		expect(refused.reason).toContain("KIT_RETENTION_PINNED_UNREADABLE");
+		expect(refused.removed).toEqual([]);
+		expect(existsSync(join(prefix, "releases", EXPIRED_RELEASE))).toBe(true);
+		// ENOENT means no pin file: safe pruning proceeds.
+		rmdirSync(join(prefix, "releases", ".pinned"));
+		const absent = retainReleases(prefix, stateRoot, "1.2.4", []);
+		expect(absent.status).toBe("APPLIED");
+		expect(absent.removed).toContain(EXPIRED_RELEASE);
+		expect(absent.removed).toContain(PINNED_RELEASE);
+		expect(existsSync(join(prefix, "releases", EXPIRED_RELEASE))).toBe(false);
+		expect(existsSync(join(prefix, "releases", PINNED_RELEASE))).toBe(false);
+		// EACCES on a real pinned file refuses and preserves old releases when the process is not root.
+		for (const version of [EXPIRED_RELEASE, PINNED_RELEASE]) {
+			const bin = join(prefix, "releases", version, "bin");
+			mkdirSync(bin, { recursive: true });
+			writeFileSync(join(bin, "omp-kit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		}
+		writeFileSync(join(prefix, "releases", EXPIRED_RELEASE, "marker"), "expired\n");
+		writeFileSync(join(prefix, "releases", ".pinned"), `${PINNED_RELEASE}\n`);
+		chmodSync(join(prefix, "releases", ".pinned"), 0o000);
+		if (typeof process.getuid === "function" && process.getuid() !== 0) {
+			const denied = retainReleases(prefix, stateRoot, "1.2.4", []);
+			expect(denied.status).toBe("FAILED");
+			expect(denied.reason).toContain("KIT_RETENTION_PINNED_UNREADABLE");
+			expect(denied.removed).toEqual([]);
+			expect(existsSync(join(prefix, "releases", EXPIRED_RELEASE))).toBe(true);
+		}
+		chmodSync(join(prefix, "releases", ".pinned"), 0o600);
+		// With the pinned file readable, the pinned release survives and the expired one goes.
+		const pinned = retainReleases(prefix, stateRoot, "1.2.4", []);
+		expect(pinned.status).toBe("APPLIED");
+		expect(pinned.kept).toContain(PINNED_RELEASE);
+		expect(pinned.removed).toContain(EXPIRED_RELEASE);
+		expect(existsSync(join(prefix, "releases", PINNED_RELEASE))).toBe(true);
+		expect(existsSync(join(prefix, "releases", EXPIRED_RELEASE))).toBe(false);
+	} finally {
+		scratch.cleanup();
+	}
+});
+
+test("UPDATERETAIN1_MUTANT: restoring the hooks.failed guard fails the mixed persisted retention assertion", async () => {
+	const { context, runner } = await prepareHookEvidence("tracked-and-failed");
+	const scratch = ownedTmp("updateretain-mutant");
+	try {
+		const target = realpathSync(join(import.meta.dir, "../../src/kit-update-job.ts"));
+		const preload = join(scratch.path, "restore-hook-gate.ts");
+		const loaded = join(scratch.path, "mutant-loaded");
+		writeFileSync(preload, `import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+const target = ${JSON.stringify(target)};
+const loaded = ${JSON.stringify(loaded)};
+Bun.plugin({ name: "updateretain-old-hook-gate", setup(builder) {
+	builder.onLoad({ filter: /kit-update-job\\.ts$/ }, args => {
+		if (realpathSync(args.path) !== target) return;
+		const source = readFileSync(target, "utf8");
+		const needle = "const retention = args.activeVersion !== null";
+		if (source.split(needle).length !== 2) throw new Error("updateretain mutant site is not unique");
+		writeFileSync(loaded, "old-hook-gate-restored");
+		return { contents: source.replace(needle, "const retention = hooks.failed === 0 && args.activeVersion !== null"), loader: "ts", resolveDir: dirname(target) };
+	});
+}});
+`);
+		const executable = join(context.value.prefix, "releases", RUNNING_RELEASE, "bin", "omp-kit");
+		const result = await runFixtureAsync([executable, "--no-env-file", "test", "--preload", preload, runner, "-t", "^HOOKJOBEVIDENCE1_PROCESS$"], {
+			cwd: context.value.prefix, env: hookEvidenceEnv(context.value.prefix), floor_s: 180,
+		});
+		const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+		expect(result.rc, output).toBe(1);
+		expect(existsSync(loaded), output).toBe(true);
+		expect(readFileSync(loaded, "utf8")).toBe("old-hook-gate-restored");
+		expect(output).toContain(UPDATERETAIN_ASSERTION);
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(300) * 1000);
 
 test("HOOKJOBEVIDENCE1_MUTANT: losing only member retention fails the unchanged persisted consumers", async () => {
 	const scratch = ownedTmp("hook-job-retention-mutant");

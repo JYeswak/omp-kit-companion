@@ -342,8 +342,12 @@ function readPinnedReleases(prefix: string): string[] {
 	let text: string;
 	try {
 		text = readFileSync(join(prefix, "releases", PINNED_RELEASES_FILE), "utf8");
-	} catch {
-		return [];
+	} catch (error) {
+		let code = "";
+		if (error !== null && typeof error === "object" && "code" in error) code = String(error.code ?? "");
+		if (code === "ENOENT") return [];
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new Error(`KIT_RETENTION_PINNED_UNREADABLE: ${detail}`);
 	}
 	const pinned: string[] = [];
 	for (const line of text.split("\n")) {
@@ -641,7 +645,8 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		// postcheck PASS) let the state root grow until the postcheck could never
 		// pass. Rollback targets survive: active, the five before it, pinned and
 		// running releases are kept, and newer-than-active versions are untouched.
-		const retention = hooks.failed === 0 && args.activeVersion !== null
+		// Foreign hook refresh failures stay FINDINGS but never suppress retention.
+		const retention = args.activeVersion !== null
 			? retainReleases(config.prefix, config.stateRoot, args.activeVersion, [args.runningVersion])
 			: undefined;
 		const hookNote = hooks.repos === 0 ? "; no fleet repos to refresh hooks in"
