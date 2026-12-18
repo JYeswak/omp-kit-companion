@@ -8,5 +8,8 @@
   report names the sanitized failure class as a second entry
   (`CACHE_RETAIN_LIVENESS_REASON_LSOF_OUTPUT_TRUNCATED`) without printing file names, and the
   fail-closed rule is unchanged: incomplete evidence still removes nothing and stays `UNVERIFIED`.
+- The readback failure class belongs to the invocation that performed the readback: a caller that
+  supplies its own open-file observation stays `UNVERIFIED` without inheriting a previous run's
+  reason token.
 
 Bead: ompkit-h3pto.11
