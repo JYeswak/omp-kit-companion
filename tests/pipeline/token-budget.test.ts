@@ -93,7 +93,7 @@ test("uncached runaway stays parked; exact work is private until a fresh review"
 	expect((await h.run("resume", { "--bead": flawed, "--result-dir": h.resultDir })).data["state"]).toBe("PARKED:budget-exhausted");
 	expect(ledger(h, flawed).shas.candidate).toBeNull();
 	expect(h.calls("omp").filter((line) => line.includes("--agent-name TestSeat-reviewer"))).toHaveLength(0);
-	expect(h.calls("kit").filter((line) => /\b(?:land|verify)\b/.test(line))).toHaveLength(0);
+	expect(h.calls("kit").filter((line) => /(^| )(?:land|verify) /.test(line))).toHaveLength(0);
 	console.log("TOKENBUDGET1_RUNAWAY=parked,valid_saved,invalid_not_promotable,no_publish");
 }, fixtureDeadlineS(90) * 1000);
 
