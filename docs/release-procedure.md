@@ -298,6 +298,14 @@ The 180-second budget judges only the gate's own work: each heavy step prints
 `heavy admission wait: Ns`, and that queue wait is subtracted like CI deferral
 (`FRESH-GATE: GREEN ... queued=Ns judged=Ns`).
 
+A release cut is not ordinary queued work. `omp-kit heavy --priority release -- COMMAND`
+(RELPRIORITY1, ompkit-m1c1u) admits a due release while load1 stays below the release
+ceiling of 120 - ordinary admission still refuses above 80 on a 32-core host - prefers a
+freed slot ahead of older ordinary waiters without widening capacity, and waits bounded
+instead of exiting 75. `omp-kit heavy check-lease LABEL --priority release` proves this
+process descends from such a live ancestor slot without taking one; the release path must
+request that priority for the guarantee to hold.
+
 ## 2. Optional changelog bookkeeping (not a release prerequisite)
 
 ```sh
