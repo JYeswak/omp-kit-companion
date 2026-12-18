@@ -212,6 +212,22 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   const projectDir = dirname(inPath);
   const buildDirGiven = doc && typeof doc.buildDir === "string" ? doc.buildDir : null;
   const problems = [];
+  // The 30 are a floor: the owner's questions-not-asked pass is recorded
+  // beside them and cannot be skipped (references/foundations.md).
+  const asked = doc && doc.questionsNotAsked;
+  if (!Array.isArray(asked) || asked.length === 0) {
+    problems.push("questionsNotAsked: required — list what the owner would ask that F0-F29 do not, each with its answer (references/foundations.md: Questions we are not asking)");
+  } else {
+    asked.forEach((entry, index) => {
+      const q = entry && typeof entry.question === "string" ? entry.question.trim() : "";
+      const a = entry && typeof entry.answer === "string" ? entry.answer.trim() : "";
+      if (!q || !a) {
+        problems.push("questionsNotAsked[" + index + "]: " + (!q
+          ? "missing question text"
+          : "unanswered (answer states the decision, 'not relevant: <reason>' or 'open: <what settles it>')"));
+      }
+    });
+  }
   let buildDigest = null;
   let buildFiles = 0;
   if (!buildDirGiven || buildDirGiven.length === 0) {
