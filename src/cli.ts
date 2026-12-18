@@ -65,8 +65,8 @@ import { parseCallSpec, parseExpectSpec, probeMcpProfiles, type McpCallSpec } fr
 import { defaultInventoryDeps, inventoryServices, ServicesInputError } from "./services.ts";
 import { auditMemoryAtRest } from "./memory-audit.ts";
 import { inspectMemoryReadiness } from "./memory-readiness.ts";
-import { applyKitUpdate, kitUpdateEnvelope, planKitUpdate, reconcilePendingUpdate, undoKitUpdate, type KitUpdateInput } from "./kit-update.ts";
-import { KIT_UPDATE_REPO_PATTERN, kitUpdateJobOverall, relinkKitPlugin, retainReleases, runKitUpdateJob, runningReleaseVersion } from "./kit-update-job.ts";
+import { applyKitUpdate, KitUpdateHoldError, kitUpdateEnvelope, planKitUpdate, reconcilePendingUpdate, undoKitUpdate, type KitUpdateInput } from "./kit-update.ts";
+import { KIT_UPDATE_REPO_PATTERN, kitUpdateJobOverall, kitUpdateStatus, relinkKitPlugin, retainReleases, runKitUpdateJob, runningReleaseVersion } from "./kit-update-job.ts";
 import { runStartProbe } from "./start-probe.ts";
 import { claudeSaveServiceConfig, claudeSaveUserConfigPath, runClaudeSaveJob, runGitleaksScan, type GitleaksScanRequest } from "./claude-save-job.ts";
 import { ensureMutationStateRoot, writePrivate, type PendingInspection } from "./mutations.ts";
@@ -5818,6 +5818,37 @@ async function reconcileUpdateCommand(stateRoot: string, id: string, confirmed: 
 			"Inspect omp-kit audit and the private receipt; nothing was changed.");
 	}
 }
+function updateHoldRefusal(error: KitUpdateHoldError): CliResult {
+	const invalid = error.code === "KIT_UPDATE_HOLD_INVALID";
+	const held = error.code === "KIT_UPDATE_ROLLBACK_HELD";
+	const message = invalid ? "The kit activation evidence cannot establish a safe update"
+		: held ? `Kit ${error.version} is held after rollback`
+		: "An explicit retry must name the same held release as --version";
+	return { code: 2, data: { overall: "FINDINGS", action: "REFUSED", status: invalid ? "INVALID" : held ? "HELD" : "REFUSED",
+		receipt_id: error.receiptId, target_version: error.version, reason: error.code }, errors: [{
+		code: error.code, message,
+		remediation: invalid ? "Inspect the named activation receipt; do not retry until its identity is understood."
+			: held ? `Wait for a newer release, or pass --retry-held ${error.version} with --apply and the exact certified release index and archive.`
+			: "Run omp-kit update status to find a held version before specifying --retry-held.",
+	}], verification: "UNVERIFIED" };
+}
+
+function updateStatusCommand(request: ParsedCommand): CliResult {
+	const stateRoot = receiptStateRoot(), release = kitIdentity().release.root;
+	const prefix = request.flags.get("--prefix") ?? (release ? dirname(dirname(release)) : null);
+	if (!stateRoot || typeof prefix !== "string" || !isAbsolute(prefix) || resolve(prefix) !== prefix)
+		return refusal("UPDATE_CONTEXT_UNAVAILABLE", "Cannot read kit update status without a canonical install prefix and state root",
+			"Run the installed kit or supply its absolute prefix with --prefix.");
+	try {
+		const status = kitUpdateStatus(prefix, stateRoot);
+		return { code: status.status === "UNKNOWN" ? 3 : 0, data: { overall: status.status === "READY" ? "OK" : "FINDINGS", ...status }, verification: "UNVERIFIED" };
+	} catch (error) {
+		if (error instanceof KitUpdateHoldError) return updateHoldRefusal(error);
+		return refusal("KIT_UPDATE_STATUS_UNAVAILABLE", "Cannot verify pending kit update state",
+			"Inspect the native update state; no network or install action was performed.");
+	}
+}
+
 async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 	const scope = "kit";
 	const applying = request.flags.has("--apply");
@@ -5826,8 +5857,11 @@ async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 		return refusal("UPDATE_CONTEXT_UNAVAILABLE", "An installed kit and canonical absolute HOME/state root are required",
 			"Install a verified local kit archive, then set a canonical HOME and XDG_STATE_HOME.");
 	const reconcileId = request.flags.get("--reconcile");
-	if (typeof reconcileId === "string") return reconcileUpdateCommand(stateRoot, reconcileId, request.flags.has("--yes"), request.flags.get("--prefix"));
 	const version = request.flags.get("--version"), indexPath = request.flags.get("--index"), archivePath = request.flags.get("--archive");
+	const retryHeld = request.flags.get("--retry-held");
+	if (retryHeld !== undefined && (!applying || typeof reconcileId === "string" || typeof retryHeld !== "string" || retryHeld !== version))
+		return updateHoldRefusal(new KitUpdateHoldError("KIT_RETRY_HELD_MISMATCH", null));
+	if (typeof reconcileId === "string") return reconcileUpdateCommand(stateRoot, reconcileId, request.flags.has("--yes"), request.flags.get("--prefix"));
 	if (typeof version !== "string" || typeof indexPath !== "string" || typeof archivePath !== "string" ||
 		![indexPath, archivePath].every(path => isAbsolute(path) && resolve(path) === path))
 		return refusal("LOCAL_SOURCE_REQUIRED", "Kit update requires an exact version and matching absolute local index/archive paths",
@@ -5848,7 +5882,7 @@ async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 				source: plan.provenance, asset_sha256: plan.release.asset.sha256 },
 		}, verification: "UNVERIFIED" };
 	try {
-		const outcome = await applyKitUpdate(plan);
+		const outcome = await applyKitUpdate(plan, typeof retryHeld === "string" ? { retryHeld } : {});
 		const envelope = kitUpdateEnvelope(plan, outcome);
 		if (outcome.status !== "UPDATED") return envelope;
 		// TCCPROMPT1: probe omp after installing, before the plugin link moves. Only a
@@ -5893,6 +5927,7 @@ async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		return { ...finished, data: { ...finished.data, retention } };
 	} catch (error) {
+		if (error instanceof KitUpdateHoldError) return updateHoldRefusal(error);
 		const code = error instanceof Error ? error.message : "";
 		if (code === "PENDING_RECOVERY") return { code: 1, data: { overall: "FAIL", scope, action: "PARTIAL" },
 			errors: [{ code, message: "Previous kit/OMP update requires recovery",
@@ -6328,6 +6363,7 @@ registerCommandHandler("grader next", graderNextCommand);
 
 
 registerCommandHandler("update", updateCommand);
+registerCommandHandler("update status", updateStatusCommand);
 
 function lessonRecordCommand(request: ParsedCommand): CliResult {
 	const flags = request.flags;
