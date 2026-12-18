@@ -1,1 +1,0 @@
-- fix(release-notes): a merge whose changed paths are all under `tests/` or `docs/` no longer needs a fragment or a CHANGELOG line, the same exemption the direct-commit gate already applies, so a tests- or docs-only pull request can no longer block a release cut (RELNOTESEXEMPT1 ompkit-hnsoq).

@@ -4,6 +4,124 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.217] - 2026-12-18
+
+### Added
+
+- **`omp-kit beads clean-closes --since DATE` counts beads closed cleanly, with every failing
+  clause named.** The ladder rung "beads closed per day by an independent verifier" had no
+  command behind it, so any number quoted was a guess. A CLEAN close now requires a closed
+  bead in the window, a close reason naming an export sha or a command with its exit code or
+  a ledger row, a reviewer/verifier gate pass by someone other than the assignee, a declared
+  planted-parent command whose recorded evidence shows a test matched and failed at the
+  parent, and no reopen. Everything else lands in its own bucket (`no-evidence`,
+ `no-verifier`, `unpinned`, `vacuous`, `reopened`), and the command reads the tracker
+ through `br`, never a stale `issues.jsonl`. The planted evidence is recognized in a
+ runner's own output (bun `(fail)`, pytest `FAILED ... N failed`, unittest `FAIL: ... Ran N
+ tests`, TAP `not ok`, or a summary line that is only `N fail`/`N failed` or carries both a
+ pass count and a failing count - never free prose like "2 failed attempts") and, for real
+ omp-kit verify closes, in the recorded per-box close reason (`[X] <planted command> -> rc
+ N, expected N` or `summary <expected>: found`) only when the outcome matches the bead's
+ own planted box; a zero-match filter stays VACUOUS. Per-bead reads run in bounded batches
+ and skip the comments read only when the acceptance or close reason already declares
+ planted evidence and the close reason alone shows it.
+- Bead: ompkit-26x5d
+- Fixed: a verify close_reason in the older format (no `(attempt ..., acceptance ...):` marker, e.g.
+- `verified by X ... on export SHA: [a] ...; [b] ...`) lost its first box to the prose prefix and was bucketed VACUOUS; the parser now starts at the first `[scope]` marker, so the first box's recorded outcome counts.
+- `omp-kit planning prompt blend|refine|polish` prints Jeffrey Emanuel's three planning prompts byte for byte from the installed kit (`skills/jeff-planning-enhanced/references/prompts.md`, taken from his guide's sheet 27, the blend text cross-checked against the fleet copy). Each prompt's recorded sha256 is checked on every run and a drifted copy is refused (`PROMPT_PIN_MISMATCH`). `refine --plan PLAN.md` embeds the plan, `blend --competing FILE ...` appends the competing plans, `polish --fleet` appends the one fleet sentence outside the pinned text, `--json` returns `{prompt, sha256}` and `--out FILE` never overwrites. A missing `--plan` or `--competing`, an unreadable file or a misplaced flag is exit 2 with a remedy line (ompkit-54pd2).
+- `skills/jeff-planning-enhanced/SKILL.md` no longer carries its own copies of the refine and polish prompts (they were edited, yet labelled "exact") and cites them only through the verb; it states one round rule (fresh conversation each round, stop at minutiae, counts are observations) and drops its citations of `planning-workflow/references/PROMPTS.md` and `plan_check`/`plan_gen`, which do not ship. SKILL.md changed, so `omp-kit doctor` reads `planning_skill` as DRIFT on each machine until its owner reviews and copies the packaged skill into `~/.agents/skills/jeff-planning-enhanced`. `tests/cli/skill-refs.test.ts` now fails a SKILL.md that names a `references/` file its own skill directory lacks.
+- `omp-kit heavy --priority release` gives due release work priority with a bounded wait, without bypassing disk or slot checks. `omp-kit heavy check-lease LABEL` verifies a live inherited slot without acquiring another. The release controller still uses its existing path until the new CLI is installed.
+- **Wake seats on Board task events and direct mentions, not on thread replies.**
+  The chief also wakes on any block/fail in the chief and decisions channels,
+  and once when any other block stays unresolved 15 minutes. A bare task
+  assignment wakes its assignee; a task created with a pending need stays quiet
+  until it turns ready.
+- Bead: ompkit-t859v.4
+
+### Changed
+
+- `readPlanVerdict` (PLANVERDICT1, `ompkit-1ra0d.252.1`): revision-bound planning-score verdict reader. Binds one admission interpretation to the approved plan revision, tracker graph revision, and scorer/policy identity; only a PASS whose observed binding matches admits build work, everything else permits planning only and never resumes an explicit pause. UNKNOWN is never a PASS waiver.
+- fix(gate): the work-root owner is provable without ps, and `.owner` repos compare canonically (HELPERWORKDIR1 ompkit-337z4)
+- fix(gate): the synthetic sentinel control waits for the child it observes instead of a 2 s guess, so a loaded host cannot fail it (SENTINELWAIT1 ompkit-d8hqh)
+- The push gate was red on main: `full-suite-verdict-incomplete.test.sh` went from `pass=69 fail=3` to `pass=72 fail=1` in a clean checkout at `b0f5c60294`. Three defects in the helper: the non-fenced helper never declared its scratch as `OMP_KIT_TEST_WORK_ROOT` (so `runtime-adapter` printed `falling back to /tmp`); `validate_work_root` compared the `.owner` repo textually against a physical path (a work root the kit had just written was refused on macOS); and `new_workdir` required a `ps`-proven ancestor, which a fenced suite can never obtain. The sentinel control now ends its window when the observed child exits instead of guessing 2 s, so the remaining load-sensitive failure is gone. With both fixes the same contract reads `pass=73 fail=0` and the push gate is green.
+- The commit-autocomplete gate now reads the seat's live reservations from the Board (`res/<project>` holds created by `omp-kit reserve`) instead of the retired Agent Mail `storage.sqlite3`, so a Board-reserved path no longer commits as `PATH_UNRESERVED`; the bead still comes from the reservation reason. An unreadable Board is its own `RESERVATIONS_UNREADABLE` refusal, never a list of unreserved paths.
+- Docs: the packaging fragment for 0.2.217 names its merged PR so release-notes binds it (PR #994).
+- Release packaging now ships `scripts/site/new.mjs`, `visuals.mjs`, `review.mjs` and `score.mjs`: 0.2.216 omitted them, so from the installed binary only `site catalog` ran and `site new`/`render`/`visual render`/`review`/`score` failed with "Cannot find module .../scripts/site/visuals.mjs". A test asserts every `scripts/site/*.mjs` the site command runs is in the package list and fails on the old list. (PR #981)
+- `omp-kit service` scratch-reaper: a scratch root the OS denies (EACCES/EPERM on scandir, e.g. a removable volume launchd cannot read) now counts as an inspection UNKNOWN — named in `unreadable_roots` and counted in `unknown`, with the scheduled census `INCOMPLETE` instead of a failed run — while a root unreadable for another errno still fails the run and the receipt never reports OK for an incomplete sweep
+- fix(release-notes): a squash-merged `[ompkit-<slug>]` pull request is now covered by its bead-named fragment (`changelog.d/<slug>.md`, no `(PR #N)` tag needed), the same lookup a merged PR gets, so a GitHub squash merge no longer passes every other gate and fails only at the release cut (NOTESQUASHTITLE1 ompkit-anbcu).
+- **land: delete the unreferenced `pushCheckHeadSha256` export.** Only its
+  definition remained; `pushCheckHeadBytes` already returns `{bytes, sha256, oid}`
+  and is the function the push-check verb uses. Behavior is unchanged; one fewer
+  way to compute the same digest.
+- Bead: ompkit-g7m59
+- `omp-kit service status` and `service list` now report a job's last exit as ok, deferred, failed or unknown, and a job that skipped its tick (exit 4) no longer reads as a failure
+- only kit-supervised jobs treat exit 4 as a skip: a job running its own program (autocut) keeps its own exit meanings, so a failed release cut is still reported as a failure
+- fix(release-notes): a merge whose changed paths are all under `tests/` or `docs/` no longer needs a fragment or a CHANGELOG line, the same exemption the direct-commit gate already applies, so a tests- or docs-only pull request can no longer block a release cut (RELNOTESEXEMPT1 ompkit-hnsoq).
+- bead-lint now refuses an acceptance box whose outcome after `-> rc N` carries free prose (anything other than nothing, `and prints <text>` or `and contains <text>`) at create and on a changed box at update, naming the box and the corrected form; an unchanged stored box is reported as `OUTCOME_PROSE_LEGACY`, and a claim or in_review move refuses the bead with `REFUSED_NOT_REPLAYABLE` until the box is rewritten.
+- Docs: release-notes repair for the 0.2.217 cut; this fragment carries no PR reference and lets the merged-PR title "[ompkit-i7my4] ..." bind the notes PR that adds it.
+- Docs: the release-notes fragments for the test-only PRs now name those PRs so the 0.2.217 cut can bind them (PR #1000).
+- Docs: this fragment binds merged PR #1001 to the 0.2.217 release notes (PR #1001).
+- Tests: the operator-snapshot bulk fixture and the kitlib-lock FIFO wait no longer time out on a loaded host, so a main-role verdict no longer fails on them and the release cut is not held by a flake (PR #990).
+- `omp-kit lessons doctor [--project PATH] [--interval-min N] [--now ISO] [--tracker PATH] [--json]` exposes the existing lessons doctor (`inspectLessons`): lessons-log validity, overdue close check-ins and the close-to-check-in follow-up share, read-only; exit 0 on OK, 1 on FAIL, 2 on UNVERIFIED
+- Apply plugin preflight reads an already-current profile once: the fresh current snapshot feeds both its postcheck and receipt instead of taking a pre-mutation recheck and a second terminal read. Stale locks, wrong symlinks and changed policy still refuse as before. (PLUGINREADBATCH1 ompkit-upgradeloop-qum98.19.2)
+- The conveyor no longer puts a token cap on roles to begin with (ompkit-r54bi, J-2026-12-17-05): with no flag and no `PIPELINE_<ROLE>_MAX_TOKENS` env the role budget is `null` (unbounded) instead of the built-in 4M/2M/2M defaults, which parked 25 runs in 3 days. An explicit flag or env still caps that role, and a present-but-invalid value is still refused.
+- `tests/pipeline/run.test.ts` asserts the unbounded default budgets so the main-role verdict matches the unchanged-behaviour change above (PR #984).
+
+### Fixed
+
+- **land: only the exact gate completion line records a reusable PASS.** The recorder
+  matched `FRESH-GATE: COMPLETION ` by a `complete` prefix, so an unknown token such as
+  `complete-invalid ci=active` was accepted as a complete run (HIGH review finding
+  RV0xl1a). It now matches the producer's whole grammar
+  `^FRESH-GATE: COMPLETION complete ci=\S+$`; a deferred, tokenless or prefixed token
+  writes no record.
+- Bead: ompkit-0xl1a
+- **pipeline: a clean merge-queue re-parent is recorded as the landed SHA.** When land publishes a new successor commit carrying the approved candidate's patch unchanged (`range-diff IDENTICAL`), the conveyor now binds the approval digest to that successor and runs the verifier against it instead of ending `BLOCKED:pr-land-unverified`; any differing or unproven successor still refuses.
+- Bead: ompkit-9iuoe
+- **pipeline: role failures name the model and the flag to change it, and a provider refusal falls back to the next configured model.** A failed role records its spawn argv and the child's stderr tail in the ledger; park and block details name `--<role>-model`, the failed model, the Board channel when missing, and `--<role>-max-tokens`/`PIPELINE_<ROLE>_MAX_TOKENS` for a budget park. `pipeline run --help` now lists the three role budget flags, and a usage-limit or provider refusal advances to the next listed model instead of parking on the first unavailable provider.
+- Bead: ompkit-ddzug
+- **Pipeline role defaults no longer park muse-builder runs at the reviewer.** The reviewer list now falls back to `cheaper-inference/deepseek-v4.1-flash` between the muse and openai-codex entries, and the verifier list leads with it: with a muse builder the distinct-lab rule used to leave only the uncredited `openai-codex/gpt-6-luna` reviewer, parking every run at `PARKED:provider-refusal`. `tests/pipeline/role-defaults.test.ts` pins a credited distinct reviewer for every builder lab and a non-openai verifier lead.
+- Bead: ompkit-j4wqe
+- `omp-kit site visual render` now renders the four advertised instrument items (`compare_bars`, `ledger`, `xy_plot`, `console`) through the spec-v1 instrument renderer, and every standalone figure carries the version the v2 catalogue declares (`compare_bars@2`, diagrams at `@1`). Before, the verb refused every instrument with `R34_VISUAL_NOT_IN_CATALOG`, so a page could not take its hero instrument from the catalogue as the visuals plan requires. (PR #1011)
+- `compare_bars` honors the catalogue's `what_it_shows: "log"`: bar length follows the order of magnitude (`log(v+1) / log(max+1)`), the printed value stays exact, and the svg's accessible name says "log scale". Before, 180 beside 112,557 drew as a 0.16% sliver — the page's 2026 hero could not render its four counts honestly as a linear bar chart.
+- **land: patch mode inserts `Authored-On` inside the message's trailer block instead of appending a
+  new paragraph after it.** A candidate message whose trailers (`Bead:`, `Deploy-Step:`, ...) were its
+  last paragraph landed with `Authored-On:` as a separate final paragraph, so
+  `git interpret-trailers --parse` no longer saw the original trailers and the commit gate refused
+  `DEPLOY_STEP_MISSING` on a message that carried one. Patch mode now uses the same `insertLandTrailers`
+  placement as the checkout-provenance path; a message with no trailer block still gets the trailer
+  appended as its own paragraph with the body unchanged.
+- Bead: ompkit-m3ibh
+- **pre-push: the fresh gate refuses a candidate only for an affected test the candidate turned
+  red.** A suite already red on `main` was selected as affected for every candidate whose import
+  graph reached it, so the push died for a cause the candidate did not create (RELEASE_ROLE_DRIFT:
+  `tests/cli/release-verdict-reuse.test.sh` fails 4 pass / 10 fail identically on the unmodified tip,
+  because `br` is not on the qualification `PATH`). Each failing affected test is now re-run on an
+  exact export of the base commit (`scripts/base-red.ts`): a suite red there is reported as
+  `BASE_RED <path>` and does not refuse the push; a suite the candidate turned red is
+  `TURNED_RED` and refuses; a base the gate could not export or run is `BASE_UNKNOWN` and refuses.
+  The ledger row names the excused tests (`base_red.named` / `base_red.unknown`), so a reader can
+  tell "nothing failed" from "the failure predates the candidate".
+- Bead: ompkit-mcbyb
+- Verify replays a planted box against the bead's own landed parent at any later export (ompkit-nqc79): `verifyBead` pins `PLANT_PARENT` to the first parent of the commit carrying the bead's `Bead:` trailer whenever the export is that commit or a descendant of it, instead of defaulting to the export's `HEAD~1`. A later main no longer replays the post-change tree vacuously, so the planted box fails as boxed and the bead stays closable.
+- **loop-close: generated acceptance boxes conform to the outcome grammar.** Since
+  OUTCOMEGRAMMAR1 (7f2a5e7931), the loop-close lifecycle-gap and red-service [a]
+  boxes ended their outcome with `-> rc 0: <prose>`, which `bead_lint.py` refuses
+  as free prose after an rc outcome, so the real `br-create-lint.py` rejected
+  every generated create (LOOPCLOSEFIX1 red on main, blocking fresh-gate pushes
+  that select loop-close). The two templates now end the outcome at `;` (where
+  `EXPECTED_CLAUSE` ends), and `loop-close.test.ts` loads its module through
+  `LOOP_CLOSE_MODULE` so plant-parent can replay the parent module.
+- Bead: ompkit-pa7b2
+- **pysafe: the parent-death reaper has its own bound, and a bare fork child drops its pipe.**
+  A fork-without-exec child (the detached `release-verdict-start.py` worker) inherited the
+  write end of its caller's reaper pipe, so the reaper never saw EOF and never swept its
+  registered sessions, and leaked workers held the remote-verdict lane. `pysafe.py` now
+  gains `reaper_child_reset()` (the fork child closes the inherited registry pipe) and
+  `REAPER_MAX_S` (the reaper stops and sweeps on its own bound even while stdin stays
+  open); `release-verdict-start.py` calls the reset in its detached child.
+- Bead: ompkit-ryzi3
+
 ## [0.2.216] - 2026-12-17
 
 ### Changed

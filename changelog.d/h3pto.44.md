@@ -1,2 +1,0 @@
-- `omp-kit service status` and `service list` now report a job's last exit as ok, deferred, failed or unknown, and a job that skipped its tick (exit 4) no longer reads as a failure
-- only kit-supervised jobs treat exit 4 as a skip: a job running its own program (autocut) keeps its own exit meanings, so a failed release cut is still reported as a failure

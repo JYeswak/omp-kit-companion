@@ -1,1 +1,0 @@
-- fix(release-notes): a squash-merged `[ompkit-<slug>]` pull request is now covered by its bead-named fragment (`changelog.d/<slug>.md`, no `(PR #N)` tag needed), the same lookup a merged PR gets, so a GitHub squash merge no longer passes every other gate and fails only at the release cut (NOTESQUASHTITLE1 ompkit-anbcu).

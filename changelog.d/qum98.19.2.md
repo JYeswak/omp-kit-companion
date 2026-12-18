@@ -1,1 +1,0 @@
-- Apply plugin preflight reads an already-current profile once: the fresh current snapshot feeds both its postcheck and receipt instead of taking a pre-mutation recheck and a second terminal read. Stale locks, wrong symlinks and changed policy still refuse as before. (PLUGINREADBATCH1 ompkit-upgradeloop-qum98.19.2)
