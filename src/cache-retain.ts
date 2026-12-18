@@ -166,10 +166,10 @@ function selected(target: CacheRetentionTarget, name: string): boolean {
 		// STATERETAIN1: upgrade-notice-* and git-lock-rate.* are per-run files no
 		// reader needs after the fact: a missing notice marker only re-notices once
 		// (readSentReleases falls back to []), and git-lock-rate.* has no reader at
-		// all. plugin-* receipts stay out: recovery reads them.
+		// all. Plugin and kit activation receipts are durable undo/hold evidence.
 		if (name.startsWith("upgrade-notice-") || name.startsWith("git-lock-rate.")) return true;
 		return name.endsWith(".json") &&
-			(name.startsWith("claude-save-") || name.startsWith("kit-activation-") || name.startsWith("kit-reconcile-"));
+			(name.startsWith("claude-save-") || name.startsWith("kit-reconcile-"));
 	}
 	return true;
 }

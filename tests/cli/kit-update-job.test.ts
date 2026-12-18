@@ -1,7 +1,8 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { KIT_UPDATE_REPEAT_WINDOW_MS, kitUpdateJobOverall, kitUpdateStatus, pollPublishedRelease, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies, type KitUpdateJobResult } from "../../src/kit-update-job.ts";
+import { undoKitUpdate } from "../../src/kit-update.ts";
 import { acquireKitUpdateLock, auditMutations, inspectPendingKitUpdate } from "../../src/mutations.ts";
 import type { PluginReceipt } from "../../src/apply-plugin.ts";
 import { resolveOmpLauncher } from "../../src/paths.ts";
@@ -321,6 +322,7 @@ test("planted: a live install that does not match its activation record stays PE
 test("the job never hands a project to plan or apply, even when its config carries one", async () => {
 	const value = config(); const seen: object[] = [];
 	await runKitUpdateJob({ ...value, project: value.home } as KitUpdateJobConfig, {
+		...fixtureActivation,
 		plan: async input => { seen.push(input); return { ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never; },
 		apply: async plan => { seen.push(plan); return { status: "UPDATED", exitCode: 0, receiptId: "r9", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "SIGSTORE_VERIFIED" }; },
 		relink: async () => ({ ok: true, detail: "", receiptId: "plugin-r9", undoCommand: "omp-kit undo plugin-r9 --yes" }),
@@ -441,9 +443,9 @@ test("poll downloads a newer published release into one directory", async () => 
 
 const POLLED_ASSET = "omp-kit-v1.2.4-darwin-arm64-none.tar";
 /** Writes the published index for `published` archive bytes into `dir`. */
-function writePolledIndex(dir: string, published: string): void {
-	writeFileSync(join(dir, "release-index.json"), JSON.stringify({ schema_version: 1, version: "1.2.4", source_tag: "v1.2.4", assets: {
-		"darwin-arm64-none": { os: "darwin", arch: "arm64", libc: "none", filename: POLLED_ASSET, sha256: sha(published), manifest_sha256: "b".repeat(64) },
+function writePolledIndex(dir: string, published: string, version = "1.2.4"): void {
+	writeFileSync(join(dir, "release-index.json"), JSON.stringify({ schema_version: 1, version, source_tag: `v${version}`, assets: {
+		"darwin-arm64-none": { os: "darwin", arch: "arm64", libc: "none", filename: `omp-kit-v${version}-darwin-arm64-none.tar`, sha256: sha(published), manifest_sha256: "b".repeat(64) },
 	} }));
 }
 /** The attestation-bundle fetch seam: records the sha256 of the archive bytes it is asked about and answers `bytes` as the bundle. */
@@ -451,16 +453,17 @@ function bundleFetch(seen: string[], bytes: string): NonNullable<KitUpdateJobDep
 	return async archivePath => { seen.push(sha(readFileSync(archivePath, "utf8"))); return Buffer.from(bytes); };
 }
 /** gh as it behaves: `release download` refuses an existing target file unless --clobber, then writes the published bytes. */
-function publishedGh(calls: string[][], published: string): NonNullable<KitUpdateJobDependencies["exec"]> {
+function publishedGh(calls: string[][], published: string, version = "1.2.4"): NonNullable<KitUpdateJobDependencies["exec"]> {
 	return async argv => {
 		calls.push([...argv]);
-		if (argv[2] === "view") return { exit: 0, stdout: "v1.2.4\n", stderr: "" };
+		if (argv[2] === "view") return { exit: 0, stdout: `v${version}\n`, stderr: "" };
 		const dir = argv[argv.indexOf("--dir") + 1]!;
-		for (const name of ["release-index.json", POLLED_ASSET])
+		const asset = `omp-kit-v${version}-darwin-arm64-none.tar`;
+		for (const name of ["release-index.json", asset])
 			if (existsSync(join(dir, name)) && !argv.includes("--clobber"))
 				return { exit: 1, stdout: "", stderr: `${join(dir, name)} already exists (use \`--clobber\` to overwrite file or \`--skip-existing\` to skip file)` };
-		writePolledIndex(dir, published);
-		writeFileSync(join(dir, POLLED_ASSET), published);
+		writePolledIndex(dir, published, version);
+		writeFileSync(join(dir, asset), published);
 		return { exit: 0, stdout: "", stderr: "" };
 	};
 }
@@ -602,6 +605,7 @@ test("poll-only install uses the published tuple when the static fallback is nul
 		value.pollRelease = async () => null;
 		const seen: string[] = [];
 		const result = await runKitUpdateJob(value, {
+			...fixtureActivation,
 			exec: async argv => {
 				if (argv[2] === "view") return { exit: 0, stdout: "v1.2.4\n", stderr: "" };
 				const dir = argv[argv.indexOf("--dir") + 1]!;
@@ -695,6 +699,127 @@ test("KITUPDATEOMP1: the update postcheck judges the seat omp, not the stale ser
 
 });
 
+test("KITROLLBACKHOLD1: d20-shaped evidence holds .180 before download and lets .181 supersede the static tuple", async () => {
+	const value = config();
+	const restored = "0.2.177", rejected = "0.2.180", newer = "0.2.181";
+	installSymlink(value.prefix, restored);
+	const rejectedBin = join(value.prefix, "releases", rejected, "bin");
+	mkdirSync(rejectedBin, { recursive: true });
+	writeFileSync(join(rejectedBin, "omp-kit"), "rejected release bytes", { mode: 0o755 });
+	const id = activate(value, undefined, "kit", [restored, rejected]);
+	undoKitUpdate({ prefix: value.prefix, stateRoot: value.stateRoot, receiptId: id });
+	value.pollRelease = async () => ({ indexPath: join(value.prefix, "i"), archivePath: join(value.prefix, "a"), version: rejected, sourceTag: `v${rejected}` });
+	const file = join(value.stateRoot, `kit-activation-${id}.json`);
+	const aged = new Date(Date.now() - 120 * 86400_000);
+	utimesSync(file, aged, aged);
+	writeFileSync(join(value.stateRoot, "kit-update-job-11111111-1111-4111-8111-111111111111.json"), JSON.stringify({
+		schema_version: 1, run_id: "11111111-1111-4111-8111-111111111111", status: "UNDONE",
+		receiptId: id, targetVersion: restored, activeVersion: restored, ompVersion: "19.4.9",
+		receipt: "ABORTED_AFTER_COMPENSATION", postcheck: "FAIL", postcheckReason: "KIT_LIVE_TEST_FAILED",
+	}));
+	const state = readdirSync(value.stateRoot).sort();
+	const calls: string[][] = [];
+	const seen: string[] = [];
+	let plans = 0;
+	const deps: KitUpdateJobDependencies = {
+		...fixtureActivation, exec: publishedGh(calls, "archive", rejected), fetchBundle: bundleFetch(seen, "{}"),
+		plan: async input => { plans++; return { ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never; },
+		apply: async plan => {
+			rmSync(join(value.prefix, "bin", "omp-kit"));
+			installSymlink(value.prefix, plan.version);
+			return { status: "UPDATED", exitCode: 0, receiptId: "new-version", activeVersion: plan.version, postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "SIGSTORE_VERIFIED" };
+		},
+		relink: async () => ({ ok: true, detail: "", receiptId: "plugin", undoCommand: "omp-kit undo plugin --yes" }),
+		reconcile: async () => ({ ok: true, detail: "" }),
+	};
+	await withPollEnv("o/r", async () => {
+		expect(await runKitUpdateJob(value, deps)).toMatchObject({ status: "SKIPPED", activeVersion: restored, targetVersion: rejected,
+			receiptId: id, reason: "KIT_UPDATE_ROLLBACK_HELD", relink: "NOT_RUN", service: "NOT_RUN", notification: false });
+	});
+	expect(calls.map(argv => argv[2])).toEqual(["view"]);
+	expect(seen).toEqual([]);
+	expect(plans).toBe(0);
+	expect(readdirSync(value.stateRoot).filter(name => name !== ".kit-update.lock").sort()).toEqual(state.filter(name => name !== ".kit-update.lock"));
+	expect(readlinkSync(join(value.prefix, "bin", "omp-kit"))).toBe(`../releases/${restored}/bin/omp-kit`);
+	await withPollEnv(null, async () => {
+		for (const omp of [{ launcher: "/seat/omp", version: "19.4.9", resolvedFrom: "tern-bundle" as const },
+			{ launcher: "/seat/omp", version: "19.5.0", resolvedFrom: "tern-bundle" as const }]) {
+			expect(await runKitUpdateJob(value, { ...deps, omp: () => omp })).toMatchObject({ status: "SKIPPED", targetVersion: rejected,
+				receiptId: id, reason: "KIT_UPDATE_ROLLBACK_HELD" });
+		}
+	});
+	expect(plans).toBe(0);
+	await withPollEnv("o/r", async () => {
+		expect(await runKitUpdateJob(value, { ...deps, exec: publishedGh(calls, "new archive", newer) })).toMatchObject({
+			status: "UPDATED", targetVersion: newer, activeVersion: newer, relink: "APPLIED", service: "APPLIED",
+		});
+	});
+	expect(plans).toBe(1);
+	expect(seen).toEqual([sha("new archive")]);
+	expect(readlinkSync(join(value.prefix, "bin", "omp-kit"))).toBe(`../releases/${newer}/bin/omp-kit`);
+});
+
+test("KITROLLBACKHOLD1: a symlinked install prefix cannot bypass a rollback hold", async () => {
+	const value = config();
+	const restored = "0.2.177", rejected = "0.2.180";
+	installSymlink(value.prefix, restored);
+	const rejectedBin = join(value.prefix, "releases", rejected, "bin");
+	mkdirSync(rejectedBin, { recursive: true });
+	writeFileSync(join(rejectedBin, "omp-kit"), "rejected release bytes", { mode: 0o755 });
+	const id = activate(value, undefined, "kit", [restored, rejected]);
+	undoKitUpdate({ prefix: value.prefix, stateRoot: value.stateRoot, receiptId: id });
+	const link = join(value.home, "prefix-link");
+	symlinkSync(value.prefix, link);
+	expect(kitUpdateStatus(link, value.stateRoot)).toMatchObject({ status: "HELD", held: [{ version: rejected, receipt_id: id }] });
+	value.pollRelease = async () => ({ indexPath: join(value.prefix, "i"), archivePath: join(value.prefix, "a"), version: rejected, sourceTag: `v${rejected}` });
+	const calls: string[][] = [];
+	await withPollEnv("o/r", async () => {
+		await expect(pollPublishedRelease(link, value.stateRoot, value.platform, { exec: publishedGh(calls, "archive", rejected) }))
+			.rejects.toThrow("KIT_UPDATE_ROLLBACK_HELD");
+	});
+	expect(calls.map(argv => argv[2])).toEqual(["view"]);
+	let plans = 0;
+	let held: KitUpdateJobResult | undefined;
+	await withPollEnv(null, async () => {
+		held = await runKitUpdateJob({ ...value, prefix: link }, {
+			...fixtureActivation,
+			plan: async () => { plans++; throw new Error("a symlinked held prefix reached planning"); },
+			apply: async () => { throw new Error("a symlinked held prefix reached apply"); },
+		});
+	});
+	expect(held).toMatchObject({ status: "SKIPPED", receiptId: id, activeVersion: restored, targetVersion: rejected,
+		reason: "KIT_UPDATE_ROLLBACK_HELD", relink: "NOT_RUN", service: "NOT_RUN", notification: false });
+	expect(plans).toBe(0);
+});
+
+test("KITROLLBACKHOLD1: degenerate or mixed-prefix RESTORED evidence fails closed even for a newer target", async () => {
+	await withPollEnv(null, async () => {
+		const value = config();
+		installSymlink(value.prefix, "1.2.3");
+		preparePluginStores(value);
+		const id = activate(value);
+		undoKitUpdate({ prefix: value.prefix, stateRoot: value.stateRoot, receiptId: id });
+		const path = join(value.stateRoot, `kit-activation-${id}.json`);
+		const receipt = JSON.parse(readFileSync(path, "utf8"));
+		value.pollRelease = async () => ({ indexPath: join(value.prefix, "i"), archivePath: join(value.prefix, "a"), version: "1.2.5", sourceTag: "v1.2.5" });
+		let plans = 0;
+		for (const after of [{ ...receipt.after, sha256: receipt.before.sha256 },
+			{ ...receipt.before, sha256: receipt.after.sha256 },
+			{ ...receipt.after, version: [receipt.after.version] },
+			{ ...receipt.after, binary: join(value.prefix, "foreign", "releases", receipt.after.version, "bin", "omp-kit") }]) {
+			writeFileSync(path, JSON.stringify({ ...receipt, after }));
+			const result = await runKitUpdateJob(value, {
+				...fixtureActivation,
+				plan: async () => { plans++; throw new Error("invalid activation proof reached planning"); },
+			});
+			expect(result).toMatchObject({ status: "REFUSED", reason: "KIT_UPDATE_HOLD_INVALID", receiptId: id });
+			expect(readlinkSync(join(value.prefix, "bin", "omp-kit"))).toBe("../releases/1.2.3/bin/omp-kit");
+			expect(inspectPendingKitUpdate(value.stateRoot)).toBeNull();
+		}
+		expect(plans).toBe(0);
+	});
+});
+
 test("KITUPDATEOMP1-once: a second scheduled run after an UNDONE for the same cause skips without unpacking", async () => {
 	await withPollEnv(null, async () => {
 		const value = config(); installSymlink(value.prefix, "1.2.3");
@@ -708,6 +833,7 @@ test("KITUPDATEOMP1-once: a second scheduled run after an UNDONE for the same ca
 		const notes: string[] = [];
 		let applied = 0;
 		const skipped = await runKitUpdateJob(value, {
+			...fixtureActivation,
 			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 			apply: async () => { applied++; throw new Error("a suppressed repeat must not unpack or postcheck"); },
 			omp: () => staleOmp,
@@ -721,6 +847,7 @@ test("KITUPDATEOMP1-once: a second scheduled run after an UNDONE for the same ca
 		// A changed omp version retries the same target instead of skipping.
 		const freshOmp = { launcher: "/seat/omp", version: "18.18.8", resolvedFrom: "tern-bundle" as const };
 		const retried = await runKitUpdateJob(value, {
+			...fixtureActivation,
 			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 			apply: async () => { applied++; return { status: "UPDATED", exitCode: 0, receiptId: "r-new", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY", omp: freshOmp }; },
 			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-new", undoCommand: "omp-kit undo plugin-new --yes" }),
@@ -733,6 +860,7 @@ test("KITUPDATEOMP1-once: a second scheduled run after an UNDONE for the same ca
 		// A changed kit version retries even when the omp is unchanged.
 		value.pollRelease = async () => ({ indexPath: join(value.prefix, "i"), archivePath: join(value.prefix, "a"), version: "1.2.5", sourceTag: "v1.2.5" });
 		const newer = await runKitUpdateJob(value, {
+			...fixtureActivation,
 			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 			apply: async () => { applied++; return { status: "UPDATED", exitCode: 0, receiptId: "r-newer", activeVersion: "1.2.5", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY", omp: freshOmp }; },
 			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-newer", undoCommand: "omp-kit undo plugin-newer --yes" }),
@@ -842,6 +970,7 @@ test("UPGRADEHOLD1: an active upgrade hold keeps the installed release (nothing 
 		let planned = 0;
 		let applied = 0;
 		const dependencies: KitUpdateJobDependencies = {
+			...fixtureActivation,
 			plan: async input => { planned++; return { ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never; },
 			apply: async () => { applied++; return { status: "UPDATED", exitCode: 0, receiptId: "r-held", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY", omp: freshOmp }; },
 			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-held", undoCommand: "omp-kit undo plugin-held --yes" }),
@@ -874,6 +1003,7 @@ test("KITUPDATEOMP1-once: transient causes retry after six hours, deterministic 
 			utimesSync(join(value.stateRoot, name), old, old);
 		};
 		const skipRun = (value: KitUpdateJobConfig, notes: string[], applied: { count: number }) => runKitUpdateJob(value, {
+			...fixtureActivation,
 			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 			apply: async () => { applied.count++; throw new Error("a suppressed repeat must not unpack or postcheck"); },
 			omp: () => staleOmp,
@@ -883,6 +1013,7 @@ test("KITUPDATEOMP1-once: transient causes retry after six hours, deterministic 
 		const aged = config(); installSymlink(aged.prefix, "1.2.3"); seedUndone(aged, "KIT_LIVE_TEST_FAILED");
 		const agedNotes: string[] = []; const agedApplied = { count: 0 };
 		const retried = await runKitUpdateJob(aged, {
+			...fixtureActivation,
 			plan: async input => ({ ...input, status: "UPDATE_AVAILABLE", exitCode: 0, provenance: "INTEGRITY_ONLY" } as never),
 			apply: async () => { agedApplied.count++; return { status: "UPDATED", exitCode: 0, receiptId: "r-new", activeVersion: "1.2.4", postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY", omp: staleOmp }; },
 			relink: async () => ({ ok: true, detail: "", receiptId: "plugin-new", undoCommand: "omp-kit undo plugin-new --yes" }),

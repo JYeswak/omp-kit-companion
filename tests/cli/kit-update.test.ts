@@ -377,7 +377,7 @@ test("verified archive activates one symlink, retains old release and leaves fai
  // UNDONETARGET1: the undone candidate is not a rollback target, so the same version re-plans and re-applies.
  const retry = await planKitUpdate(input(ctx));
  if (retry.status !== "UPDATE_AVAILABLE") throw new Error("compensated retry plan rejected");
- const retried = await applyKitUpdate(retry);
+ const retried = await applyKitUpdate(retry, { retryHeld: "1.2.3" });
  expect(retried.status).toBe("PARTIAL");
  expect(retried.postcheck.status).not.toBe("PASS");
  expect(retried.receiptId).toBeTruthy();
@@ -401,15 +401,31 @@ test("UNDONETARGET1 planted: a compensated update retries the same version; othe
   return result.receiptId;
  };
  // Planted: the undone candidate is proven by its RESTORED receipt, so the retry clears it under lock.
- await compensate();
+ const originalId = await compensate();
+ const original = join(ctx.stateRoot, `kit-activation-${originalId}.json`);
+ const restored = readFileSync(original);
  expect(isUndoneCandidateReleaseDir(ctx.prefix, ctx.stateRoot, "1.2.3")).toBe(true);
  const retry = await planKitUpdate(input(ctx));
  if (retry.status !== "UPDATE_AVAILABLE") throw new Error("compensated retry plan rejected: " + JSON.stringify(retry));
- const retried = await applyKitUpdate(retry);
+ await expect(applyKitUpdate(retry)).rejects.toThrow("KIT_UPDATE_ROLLBACK_HELD");
+ expect(readlinkSync(link)).toBe("../releases/1.2.2/bin/omp-kit");
+ expect(inspectPendingKitUpdate(ctx.stateRoot)).toBeNull();
+ await expect(applyKitUpdate(retry, { retryHeld: "1.2.4" })).rejects.toThrow("KIT_RETRY_HELD_MISMATCH");
+ expect(readFileSync(original)).toEqual(restored);
+ const bundle = `${ctx.archivePath}.sigstore.json`;
+ const signed = readFileSync(bundle);
+ writeFileSync(bundle, JSON.stringify({ fixture: false }));
+ await expect(applyKitUpdate(retry, { retryHeld: "1.2.3" })).rejects.toThrow("KIT_ATTESTATION_UNVERIFIED");
+ expect(isUndoneCandidateReleaseDir(ctx.prefix, ctx.stateRoot, "1.2.3")).toBe(true);
+ expect(inspectPendingKitUpdate(ctx.stateRoot)).toBeNull();
+ writeFileSync(bundle, signed);
+ const retried = await applyKitUpdate(retry, { retryHeld: "1.2.3" });
  expect(retried.status).toBe("PARTIAL");
  expect(readlinkSync(link)).toBe("../releases/1.2.3/bin/omp-kit");
  expect(inspectPendingKitUpdate(ctx.stateRoot)?.id).toBe(retried.receiptId);
-}));
+ expect(retried.receiptId).not.toBe(originalId);
+ expect(readFileSync(original)).toEqual(restored);
+}), fixtureDeadlineS(30) * 1000);
 
 test("UNDONETARGET1 controls: active, pinned, unknown, and tampered dirs still refuse KIT_TARGET_EXISTS", async () => fixture(async ctx => {
  const link = join(ctx.prefix, "bin", "omp-kit");
@@ -447,9 +463,9 @@ test("UNDONETARGET1 controls: active, pinned, unknown, and tampered dirs still r
  renameSync(link, join(ctx.prefix, "bin", "omp-kit.before"));
  symlinkSync("../releases/1.2.3/bin/omp-kit", link);
  expect(isUndoneCandidateReleaseDir(ctx.prefix, ctx.stateRoot, "1.2.3")).toBe(false);
- expect((await planKitUpdate(input(ctx))).status).toBe("CURRENT");
- renameSync(join(ctx.prefix, "bin", "omp-kit.before"), link);
-}));
+  expect((await planKitUpdate(input(ctx))).status).toBe("CURRENT");
+  renameSync(join(ctx.prefix, "bin", "omp-kit.before"), link);
+}), fixtureDeadlineS(20) * 1000);
 
 test("KITREC1: null activation requires known-good binary repair, not undo or reconciliation", async () => fixture(async ctx => {
  const planned = await planKitUpdate(input(ctx));

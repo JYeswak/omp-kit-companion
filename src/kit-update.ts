@@ -48,7 +48,7 @@ export type KitUndoInput = {
  /** Only the current tick's failed, kit-only postcheck may authorize unattended compensation. Omit for manual undo. */
  automatic?: KitPostcheck;
 };
-export type KitUndoResult = { status: "RESTORED"; receiptId: string; activeVersion: string; updatePending: boolean };
+export type KitUndoResult = { status: "RESTORED"; receiptId: string; activeVersion: string; rejectedVersion: string; updatePending: boolean };
 export function updateFailureCause(error: unknown, roots: readonly string[] = []): FullTestCause {
  const isError = error instanceof Error;
  const record = error !== null && typeof error === "object" ? error as { code?: unknown } : null;
@@ -211,9 +211,77 @@ function readReceipt(stateRoot: string, id: string): ActivationReceipt {
  if (!value || typeof value !== "object") throw new Error("KIT_RECEIPT_INVALID");
  const receipt = value as ActivationReceipt;
  if (receipt.schema_version !== 1 || receipt.id !== id || !["READY", "UNDO_PENDING", "RESTORED"].includes(receipt.state) ||
-  !receipt.before || !receipt.after || !VERSION.test(receipt.before.version) || !VERSION.test(receipt.after.version) ||
-  ![receipt.before.sha256, receipt.after.sha256].every(hash => isSha256Hex(hash))) throw new Error("KIT_RECEIPT_INVALID");
+  ![receipt.before, receipt.after].every(image => image && typeof image.version === "string" && VERSION.test(image.version) &&
+   typeof image.binary === "string" && typeof image.target === "string" && isSha256Hex(image.sha256))) throw new Error("KIT_RECEIPT_INVALID");
  return receipt;
+}
+
+function activationMatchesPrefix(prefix: string, receipt: ActivationReceipt): boolean {
+ return [receipt.before, receipt.after].every(image =>
+  image.binary === installedBinary(prefix, image.version) && image.target === relativeTarget(image.version));
+}
+
+/** Hold matching is by the install the prefix resolves to: a symlinked prefix must not bypass a hold. */
+function canonicalPrefix(prefix: string): string {
+ try { return realpathSync(prefix); } catch { return prefix; }
+}
+
+export class KitUpdateHoldError extends Error {
+ constructor(readonly code: "KIT_UPDATE_ROLLBACK_HELD" | "KIT_UPDATE_HOLD_INVALID" | "KIT_RETRY_HELD_MISMATCH",
+  readonly receiptId: string | null, readonly version: string | null = null) {
+  super(code);
+  this.name = "KitUpdateHoldError";
+ }
+}
+
+/** A historical hold depends on native activation evidence, not retired release bytes or job history. */
+export function* kitRollbackHolds(prefix: string, stateRoot: string): Iterable<{ receiptId: string; version: string }> {
+ const resolvedPrefix = canonicalPrefix(prefix);
+ let names: string[];
+ try { names = readdirSync(stateRoot); }
+ catch (error) {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+  throw new KitUpdateHoldError("KIT_UPDATE_HOLD_INVALID", null);
+ }
+ for (const name of names) {
+  const id = /^kit-activation-([a-f0-9-]+)\.json$/.exec(name)?.[1];
+  if (!id) continue;
+  let receipt: ActivationReceipt;
+  try { receipt = readReceipt(stateRoot, id); }
+  catch (error) {
+   if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+   throw new KitUpdateHoldError("KIT_UPDATE_HOLD_INVALID", id);
+  }
+  if (receipt.state !== "RESTORED") continue;
+  const suffix = `/releases/${receipt.after.version}/bin/omp-kit`;
+  const binary = receipt.after.binary;
+  const owner = typeof binary === "string" && binary.endsWith(suffix) ? binary.slice(0, -suffix.length) : "";
+  if (!isAbsolute(owner) || resolve(owner) !== owner || !activationMatchesPrefix(owner, receipt))
+   throw new KitUpdateHoldError("KIT_UPDATE_HOLD_INVALID", id, receipt.after.version);
+  if (owner !== resolvedPrefix) continue;
+  if (receipt.before.version === receipt.after.version || receipt.before.sha256 === receipt.after.sha256)
+   throw new KitUpdateHoldError("KIT_UPDATE_HOLD_INVALID", id, receipt.after.version);
+  yield { receiptId: id, version: receipt.after.version };
+ }
+}
+
+/** Read the attempted version from the pending activation, never the mutation receipt's preimage. */
+export function pendingKitTarget(prefix: string, stateRoot: string, id: string): string | null {
+ try {
+  const receipt = readReceipt(stateRoot, id);
+  return activationMatchesPrefix(canonicalPrefix(prefix), receipt) ? receipt.after.version : null;
+ } catch (error) {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+  throw new KitUpdateHoldError("KIT_UPDATE_HOLD_INVALID", id);
+ }
+}
+
+export function assertKitUpdateTarget(prefix: string, stateRoot: string, version: string, retryHeld?: string): void {
+ let held: string | null = null;
+ for (const item of kitRollbackHolds(prefix, stateRoot)) if (item.version === version) held ??= item.receiptId;
+ if (retryHeld !== undefined) {
+  if (retryHeld !== version || held === null) throw new KitUpdateHoldError("KIT_RETRY_HELD_MISMATCH", held, version);
+ } else if (held !== null) throw new KitUpdateHoldError("KIT_UPDATE_ROLLBACK_HELD", held, version);
 }
 /**
  * UNDONETARGET1: true only when the receipts prove the release dir for this exact version is an undone
@@ -232,7 +300,7 @@ export function isUndoneCandidateReleaseDir(prefix: string, stateRoot: string, v
  return names.filter(name => name.startsWith("kit-activation-") && name.endsWith(".json")).some(name => {
   try {
    const receipt = readReceipt(stateRoot, name.slice("kit-activation-".length, -".json".length));
-   return receipt.state === "RESTORED" && receipt.after.version === version &&
+   return receipt.state === "RESTORED" && activationMatchesPrefix(prefix, receipt) && receipt.after.version === version &&
     shaFile(installedBinary(prefix, version)) === receipt.after.sha256;
   } catch { return false; }
  });
@@ -533,7 +601,7 @@ export function isLiveDeferredOnly(detail: unknown): detail is LiveDeferredOnlyD
 }
 
 /** Retains the update lock across staged activation, the real matcher, and the isolated P09 ladder. */
-export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResult> {
+export async function applyKitUpdate(plan: KitUpdatePlan, options: { retryHeld?: string } = {}): Promise<KitUpdateResult> {
  if (plan.exitCode !== 0 || plan.provenance !== "INTEGRITY_ONLY") throw new Error("STALE_KIT_PLAN");
  const heldLock = acquireKitUpdateLock(plan.stateRoot);
  let receiptId: string | null = null;
@@ -544,17 +612,15 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
   assertFreshKitPlan(plan.release, { currentVersion: current.version, currentSha256: current.sha256, index: parseReleaseIndexJson(source.raw), platform: plan.platform });
   if (current.target !== plan.current.target || current.binary !== plan.current.binary) throw new Error("STALE_KIT_PLAN");
   if (inspectPendingKitUpdate(plan.stateRoot)) throw new Error("PENDING_RECOVERY");
+  if (options.retryHeld !== undefined && plan.status !== "UPDATE_AVAILABLE")
+   throw new KitUpdateHoldError("KIT_RETRY_HELD_MISMATCH", null, plan.version);
   if (plan.status === "CURRENT") return { status: "CURRENT", exitCode: 0, receiptId: null, activeVersion: current.version, postcheck: notRun(), provenance: "INTEGRITY_ONLY" };
   if (plan.status !== "UPDATE_AVAILABLE" || plan.release.status !== "UPDATE_AVAILABLE") throw new Error("STALE_KIT_PLAN");
+  assertKitUpdateTarget(plan.prefix, plan.stateRoot, plan.release.version, options.retryHeld);
   directory(join(plan.prefix, "releases"));
   const targetRoot = join(plan.prefix, "releases", plan.release.version);
-  if (lstatSync(targetRoot, { throwIfNoEntry: false })) {
-   // A newer undone candidate is not a rollback target: when the receipts prove this exact version's
-   // dir is its undone postimage, clear it under the held lock and retry. Anything else still refuses.
-   if (!isUndoneCandidateReleaseDir(plan.prefix, plan.stateRoot, plan.release.version)) throw new Error("KIT_TARGET_EXISTS");
-   rmSync(targetRoot, { recursive: true, force: true });
-   syncDirectory(join(plan.prefix, "releases"));
-  }
+  const replaceUndone = lstatSync(targetRoot, { throwIfNoEntry: false }) !== undefined;
+  if (replaceUndone && !isUndoneCandidateReleaseDir(plan.prefix, plan.stateRoot, plan.release.version)) throw new Error("KIT_TARGET_EXISTS");
   const selectedOmp = selectedOmpSnapshot(plan.home);
   // Authenticate a private snapshot before any extraction, candidate execution, or activation.
   const archive = regular(source.archivePath);
@@ -567,6 +633,13 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
    sha256: staged.manifest.files.find(file => file.path === "bin/omp-kit")!.sha256 };
   let postcheck = notRun();
   try {
+   if (options.retryHeld !== undefined && (next.version === current.version || next.sha256 === current.sha256))
+    throw new KitUpdateHoldError("KIT_RETRY_HELD_MISMATCH", null, next.version);
+   // Replace only verified rolled-back bytes, after the retry archive has authenticated and staged.
+   if (replaceUndone) {
+    rmSync(targetRoot, { recursive: true, force: true });
+    syncDirectory(join(plan.prefix, "releases"));
+   }
    receiptId = beginKitUpdateReceipt(plan.stateRoot, heldLock, {
     scope: "kit", identitySha256: current.sha256, kitVersion: current.version, ompVersion: null, channel: null,
    }).id;
@@ -593,7 +666,10 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
    return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: next.version, postcheck, provenance: "SIGSTORE_VERIFIED", signature, omp };
   } catch (error) {
-   if (!receiptId) throw error;
+   if (!receiptId) {
+    rmSync(staged.root, { recursive: true, force: true });
+    throw error;
+   }
    const cause = updateFailureCause(error, [plan.home, plan.stateRoot, plan.prefix, plan.project ?? ""]);
    const message = selectedOmp && !sameOmpSnapshot(selectedOmp, selectedOmpSnapshot(plan.home))
     ? "OMP_CHANGED_DURING_KIT_UPDATE" : error instanceof Error ? error.message : "KIT_UPDATE_INTERRUPTED";
@@ -603,7 +679,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan): Promise<KitUpdateResu
   }
  } catch (error) {
   const message = error instanceof Error ? error.message : "KIT_UPDATE_REFUSED";
-  if (error instanceof Error && message.startsWith("KIT_ATTESTATION_")) throw error;
+  if (error instanceof KitUpdateHoldError || error instanceof Error && message.startsWith("KIT_ATTESTATION_")) throw error;
   throw new Error(/^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UPDATE_REFUSED");
  } finally { heldLock.release(); }
 }
@@ -712,9 +788,7 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
  const heldLock = acquireKitUpdateLock(input.stateRoot);
  try {
   const receipt = readReceipt(input.stateRoot, input.receiptId);
-  if (receipt.state !== "READY" || receipt.before.binary !== installedBinary(input.prefix, receipt.before.version) ||
-   receipt.after.binary !== installedBinary(input.prefix, receipt.after.version) || receipt.before.target !== relativeTarget(receipt.before.version) ||
-   receipt.after.target !== relativeTarget(receipt.after.version)) throw new Error("KIT_RECEIPT_INVALID");
+  if (receipt.state !== "READY" || !activationMatchesPrefix(input.prefix, receipt)) throw new Error("KIT_RECEIPT_INVALID");
   const known = auditMutations(input.stateRoot).find(row => row.id === receipt.id && row.kind === "update");
   if (!known || !["PENDING", "RECONCILED"].includes(known.status)) throw new Error("KIT_RECEIPT_INVALID");
   if (input.automatic) {
@@ -747,7 +821,8 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
    } catch { /* The symlink was restored; leave uncertain finalization visibly pending. */ }
   }
   const updatePending = inspectPendingKitUpdate(input.stateRoot)?.id === receipt.id;
-  return { status: "RESTORED", receiptId: receipt.id, activeVersion: receipt.before.version, updatePending };
+  return { status: "RESTORED", receiptId: receipt.id, activeVersion: receipt.before.version,
+   rejectedVersion: receipt.after.version, updatePending };
  } catch (error) {
   const message = error instanceof Error ? error.message : "KIT_UNDO_REFUSED";
   throw new Error(/^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UNDO_REFUSED");
