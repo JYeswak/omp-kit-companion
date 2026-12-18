@@ -4,6 +4,7 @@
 // data renders byte-identical SVG across runs (the density floor is met by the labels, not by
 // decorative ink).
 import { renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+import { renderScene, SCENES } from './scenes/render.mjs';
 
 const ESC = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -238,6 +239,7 @@ function renderInstrumentItem(id, data) {
 
 /** The catalogue's single entry point: an item id plus its data, one of the five classes. */
 export function renderVisual(id, data) {
+	if (SCENES[id]) return renderScene(id, data);
 	if (EXHIBITS.has(id)) return renderExhibit(id, data);
 	if (PLATES.has(id)) return renderPlate(id, data);
 	if (DIAGRAMS.has(id)) return renderDiagram(id, data);
@@ -267,7 +269,7 @@ if (import.meta.main) {
 	const r = renderVisual(id, data);
 	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
 	// Every interpolation goes through ESC: labels, titles and ids reach the page from data.
-	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@${version}"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
+	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@${version}"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}"${r.width ? '' : ' aria-hidden="true"'}></canvas><script>${r.script}</script>` : ''}</figure>\n`;
 	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
 	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
 }

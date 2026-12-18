@@ -1,254 +1,882 @@
 {
-  "spec_version": "v2",
-  "derived_from": "PLAN_VISUALS.md revision 3 (ompkit-llvhy) + reference-inventory.json measured 2026-12-17 over the eight reference homepages",
-  "principle": "Every visual is a versioned catalogue item rendered from data. A version is immutable once shipped content pins it; a change is a new version; retirement is deprecated (still renders for pinned readers) then removed (only when no pinned page references it, with replaced_by).",
-  "reference_set": {
-    "id": "jeffrey-homepages-2026-12-17",
-    "pages": 8,
-    "median": { "visuals": 5.5, "svg_median_primitives": 15, "share_hidden_from_at": 0.167, "share_with_alt": 1.0, "share_with_rest": 1.0, "share_with_motion": 0.6, "share_with_equivalent": 0.0 },
-    "artifact": "reference-inventory.json"
+ "spec_version": "v2",
+ "derived_from": "PLAN_VISUALS.md revision 3 (ompkit-llvhy) + reference-inventory.json measured 2026-12-17 over the eight reference homepages",
+ "principle": "Every visual is a versioned catalogue item rendered from data. A version is immutable once shipped content pins it; a change is a new version; retirement is deprecated (still renders for pinned readers) then removed (only when no pinned page references it, with replaced_by).",
+ "reference_set": {
+  "id": "jeffrey-homepages-2026-12-17",
+  "pages": 8,
+  "median": {
+   "visuals": 5.5,
+   "svg_median_primitives": 15,
+   "share_hidden_from_at": 0.167,
+   "share_with_alt": 1.0,
+   "share_with_rest": 1.0,
+   "share_with_motion": 0.6,
+   "share_with_equivalent": 0.0
   },
-  "tiers": {
-    "hero": { "description": "Owns the fold; answers one question; rest state is the final frame at full label density." },
-    "explanation": { "description": "States one structure or comparison; the frankensqlite-class object.", "density": { "min_primitives": 15, "min_labels_when_text": 4 } },
-    "evidence": { "description": "Data in, data out, sources named." },
-    "plate": { "description": "Large labelled artwork; informative or decorative." }
+  "artifact": "reference-inventory.json"
+ },
+ "tiers": {
+  "hero": {
+   "description": "Owns the fold; answers one question; rest state is the final frame at full label density."
   },
-  "caption_contract": {
-    "slots": ["claim_with_value_and_units", "source_pointer", "what_the_shape_shows", "caveat_pointer"],
-    "caption_ceiling_words": 30,
-    "note_ceiling_words": 50,
-    "comparison_requires": "a registered reference extract id",
-    "banned": ["invented_analogy", "unattributed_comparison", "superlative_without_measurement"]
+  "explanation": {
+   "description": "States one structure or comparison; the frankensqlite-class object.",
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4
+   }
   },
-  "items": [
-    {
-      "id": "hero_flow", "version": 1, "class": "live_canvas_exhibit", "tier": "hero", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "a quantity moving through named stages, one state at a time",
-      "data": { "title": "string, the accessible name", "question": "string", "frames": "[{state,label,items:[{id,label,value}]}]", "controls": "[{id:play|pause|step,label}]", "motion": "{consequence, interval_ms}", "js_budget_bytes": "integer" },
-      "rest": "static inline SVG of the final frame at full label density; canvas absent at rest",
-      "motion": { "contract": "frames animate only while visible and not reduced-motion", "consequence": "declared per instance: the state change the motion reveals", "interval_ms": "declared per instance; the R38 observation interval" },
-      "a11y": { "equivalent": "ordered list of states with the values each shows", "name": "data.title", "hidden": false },
-      "density": { "min_h": 360 },
-      "refusals": ["R16_INSTRUMENT_NO_REST_STATE", "R17_NO_REDUCED_MOTION", "R38_PURE_LOOP", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH", "R46_JS_BUDGET_EXCEEDED"],
-      "planted_negative": "canvas replaces the rest SVG; frames observed under reduced motion; no keyboard step path; js_budget_bytes exceeded",
-      "js_budget_bytes_max": 65536
-    },
-    {
-      "id": "figure_flow", "version": 1, "class": "live_canvas_exhibit", "tier": "hero", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "the same contract at figure scale, beside a claim rather than in the fold",
-      "data": { "title": "string", "question": "string", "frames": "[{state,label,items:[{id,label,value}]}]", "controls": "[{id:play|pause|step,label}]", "motion": "{consequence, interval_ms}", "js_budget_bytes": "integer" },
-      "rest": "static inline SVG of the final frame at full label density; canvas absent at rest",
-      "motion": { "contract": "frames animate only while visible and not reduced-motion", "consequence": "declared per instance", "interval_ms": "declared per instance" },
-      "a11y": { "equivalent": "ordered list of states with the values each shows", "name": "data.title", "hidden": false },
-      "density": { "min_h": 280 },
-      "refusals": ["R16_INSTRUMENT_NO_REST_STATE", "R17_NO_REDUCED_MOTION", "R38_PURE_LOOP", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH", "R46_JS_BUDGET_EXCEEDED"],
-      "planted_negative": "canvas replaces the rest SVG; frames observed under reduced motion; no keyboard step path",
-      "js_budget_bytes_max": 32768
-    },
-    {
-      "id": "arch_map", "version": 1, "class": "diagram_set", "tier": "explanation", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "how parts connect: nodes, edges and the flow through them",
-      "data": { "title": "string, the accessible name", "kind": "arch_map", "nodes": "[{id,label,state}]", "edges": "[{from,to,label}]", "flow": "[node ids, optional]" },
-      "rest": "static SVG bytes identical across renders",
-      "motion": { "contract": "edges reveal once when the section is entered; reduced motion shows all", "consequence": "the reader sees the path order" },
-      "a11y": { "equivalent": "nested list of nodes and labelled edges; R40 count = total nodes + edges", "name": "data.title", "hidden": false },
-      "density": { "min_primitives": 15, "min_labels_when_text": 4, "min_h": 280 },
-      "refusals": ["R19_RAW_LITERAL", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH", "R42_DUPLICATE_VISUAL_DATA"],
-      "planted_negative": "an unlabelled edge; an empty node set; a one-node diagram; under the joint density floor"
-    },
-    {
-      "id": "sequence_rail", "version": 1, "class": "diagram_set", "tier": "explanation", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "the order in which events happened and what each produced",
-      "data": { "title": "string", "kind": "sequence_rail", "nodes": "[{id,label,state}]", "edges": "[{from,to,label}]", "flow": "[node ids]" },
-      "rest": "static SVG bytes identical across renders",
-      "motion": { "contract": "edges reveal once; reduced motion shows all", "consequence": "the reader sees the sequence order" },
-      "a11y": { "equivalent": "nested list of steps in order with their labels", "name": "data.title", "hidden": false },
-      "density": { "min_primitives": 15, "min_labels_when_text": 4, "min_h": 240 },
-      "refusals": ["R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH", "R42_DUPLICATE_VISUAL_DATA"],
-      "planted_negative": "an out-of-order edge with no label; an empty sequence; under the joint density floor"
-    },
-    {
-      "id": "state_ladder", "version": 1, "class": "diagram_set", "tier": "explanation", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "which states exist, how they are entered and what blocks each",
-      "data": { "title": "string", "kind": "state_ladder", "nodes": "[{id,label,state}]", "edges": "[{from,to,label}]" },
-      "rest": "static SVG bytes identical across renders",
-      "motion": { "contract": "edges reveal once; reduced motion shows all", "consequence": "the reader sees the transition conditions" },
-      "a11y": { "equivalent": "nested list of states and their transitions", "name": "data.title", "hidden": false },
-      "density": { "min_primitives": 15, "min_labels_when_text": 4, "min_h": 240 },
-      "refusals": ["R16_INSTRUMENT_NO_REST_STATE", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH"],
-      "planted_negative": "a state with no entry edge and no explanation; an unlabelled transition; under the joint density floor"
-    },
-    {
-      "id": "contrast_pair", "version": 1, "class": "diagram_set", "tier": "explanation", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "two states side by side, and the delta the reader should notice",
-      "data": { "title": "string", "kind": "contrast_pair", "nodes": "[{id,label,state}]", "edges": "[] — flow optional for this kind", "delta": "{label,value,unit}" },
-      "rest": "static SVG bytes identical across renders",
-      "motion": { "contract": "none by default; a delta marker may appear once", "consequence": "the reader sees which side changed" },
-      "a11y": { "equivalent": "two labelled lists and the delta as text", "name": "data.title", "hidden": false },
-      "density": { "min_primitives": 15, "min_labels_when_text": 4, "min_h": 220 },
-      "refusals": ["R37_TRIVIAL_ENCODING", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH"],
-      "planted_negative": "two sides whose delta is inside the noise band and is drawn as a linear chart anyway; an unlabelled delta"
-    },
-    {
-      "id": "ledger", "version": 2, "class": "instrument", "tier": "evidence", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "a sequence of recorded events with verdicts",
-      "data": { "events": "[{date,label,verdict,evidence}]" },
-      "rest": "the table itself, with th scope",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "the table is the equivalent; th scope on every column", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 240 },
-      "refusals": ["R20_TABLE_NO_SCOPE", "R21_TABLE_NO_SCROLLER", "R31_INSTRUMENT_UNSOURCED"],
-      "planted_negative": "a table with no th scope; a row with no evidence pointer",
-      "v1_renderer": "state_machine/ledger"
-    },
-    {
-      "id": "compare_bars", "version": 2, "class": "instrument", "tier": "evidence", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "how two or more measured quantities compare, when the comparison is not trivial",
-      "data": { "series": "[{label,value,unit}]", "what_it_shows": "ratio|delta|log — the comparison the shape carries" },
-      "rest": "the final bars plus the value table",
-      "motion": { "contract": "bars grow once on entry; reduced motion shows the final state", "consequence": "the reader sees the relative magnitude" },
-      "a11y": { "equivalent": "table of label/value/unit generated from the same series", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 160 },
-      "refusals": ["R37_TRIVIAL_ENCODING", "R40_EQUIVALENT_MISMATCH", "R31_INSTRUMENT_UNSOURCED"],
-      "planted_negative": "series 100 vs 104 drawn as a linear bar chart with no declared encoding; a table whose rows do not match the series",
-      "v1_renderer": "compare_bars"
-    },
-    {
-      "id": "xy_plot", "version": 2, "class": "instrument", "tier": "evidence", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "the relationship between two measured quantities",
-      "data": { "points": "[{x,y,label}]", "axes": "{x:{label,unit},y:{label,unit}}" },
-      "rest": "the final point cloud plus the points table",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "table of points generated from the same data", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 220 },
-      "refusals": ["R40_EQUIVALENT_MISMATCH", "R31_INSTRUMENT_UNSOURCED"],
-      "planted_negative": "a plot whose table does not carry the same point count",
-      "v1_renderer": "xy_plot"
-    },
-    {
-      "id": "console", "version": 2, "class": "instrument", "tier": "evidence", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "the exact recorded output of a command",
-      "data": { "transcript": "string", "command": "string" },
-      "rest": "a pre with the full transcript",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "the pre is the equivalent", "name": "data.command", "hidden": false },
-      "density": { "min_h": 160 },
-      "refusals": ["R19_RAW_LITERAL", "R31_INSTRUMENT_UNSOURCED"],
-      "planted_negative": "a transcript with an unresolved placeholder; a command with no receipt",
-      "v1_renderer": "console"
-    },
-    {
-      "id": "state_machine", "version": 2, "class": "instrument", "tier": "evidence", "status": "supported",
-      "role": "informative",
-      "what_it_shows": "a recorded change moving through named states with verdicts",
-      "data": { "states": "[{id,label,state}]", "events": "[{from,to,label,verdict,evidence}]", "initial": "state id", "final": "state id" },
-      "rest": "the final state with every transition drawn",
-      "motion": { "contract": "one event per 1200 ms; a state can be stopped to show its evidence", "consequence": "the reader sees which transition carried the change" },
-      "a11y": { "equivalent": "ordered list of events with verdict text", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 140 },
-      "refusals": ["R16_INSTRUMENT_NO_REST_STATE", "R40_EQUIVALENT_MISMATCH"],
-      "planted_negative": "a state machine whose rest frame omits the final state",
-      "v1_renderer": "state_machine"
-    },
-    {
-      "id": "timeline_rail", "version": 2, "class": "instrument", "tier": "evidence", "status": "supported",
-      "role": "informative",
-      "what_it_shows": "ordered events with their dates and outcomes",
-      "data": { "events": "[{date,label,outcome,state}]", "scale": "linear|ordinal" },
-      "rest": "the full rail with every event labelled",
-      "motion": { "contract": "none by default; a reveal is permitted once", "consequence": "n/a" },
-      "a11y": { "equivalent": "definition list of events", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 220 },
-      "refusals": ["R40_EQUIVALENT_MISMATCH"],
-      "planted_negative": "an event with no date or outcome",
-      "v1_renderer": "timeline_rail"
-    },
-    {
-      "id": "meter", "version": 2, "class": "instrument", "tier": "evidence", "status": "supported",
-      "role": "informative",
-      "what_it_shows": "one measured quantity against its range",
-      "data": { "value": "number", "min": "number", "max": "number", "unit": "string", "label": "string" },
-      "rest": "the meter at its value with the label",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "role=meter with aria-valuenow/min/max", "name": "data.label", "hidden": false },
-      "density": { "min_h": 200 },
-      "refusals": ["R41_ROLE_ARIA_MISMATCH"],
-      "planted_negative": "a meter whose value sits outside its declared range",
-      "v1_renderer": "meter"
-    },
-    {
-      "id": "diff", "version": 2, "class": "instrument", "tier": "evidence", "status": "supported",
-      "role": "informative",
-      "what_it_shows": "what changed between two recorded states",
-      "data": { "before": "[lines]", "after": "[lines]", "labels": "{before,after}" },
-      "rest": "two labelled lists with the changed lines marked",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "two labelled lists", "name": "the section heading", "hidden": false },
-      "density": { "min_h": 160 },
-      "refusals": ["R19_RAW_LITERAL"],
-      "planted_negative": "a diff with no line marked as changed",
-      "v1_renderer": "diff"
-    },
-    {
-      "id": "card_receipt", "version": 1, "class": "image_card", "tier": "evidence", "status": "blocked",
-      "role": "informative",
-      "blocked_reason": "no in-toolchain contains_text:false attestation exists (plan step 0); no raster may be admitted until it does",
-      "what_it_shows": "a photographed receipt or artefact with live caption and credit",
-      "data": { "asset_id": "string", "alt": "string", "caption": "string", "credit": "string", "aspect": "string" },
-      "rest": "static raster in a fixed aspect box",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "alt text plus caption", "name": "data.alt", "hidden": false },
-      "density": { "not_applicable": "raster card; the density floor is a vector measure" },
-      "refusals": ["R08_RASTER_IN_FOLD", "R09_REMOTE_ASSET", "R39_RASTER_NOT_ADMITTED"],
-      "planted_negative": "a raster with baked text; a missing alt; a remote src; an asset not in the catalogue"
-    },
-    {
-      "id": "card_gallery", "version": 1, "class": "image_card", "tier": "evidence", "status": "blocked",
-      "role": "informative",
-      "blocked_reason": "same attestation gate as card_receipt",
-      "what_it_shows": "a set of admitted artefacts, each captioned and credited",
-      "data": { "assets": "[{asset_id,alt,caption,credit,aspect}]" },
-      "rest": "a static grid of admitted rasters",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "alt text plus caption per asset", "name": "the section heading", "hidden": false },
-      "density": { "not_applicable": "raster card" },
-      "refusals": ["R08_RASTER_IN_FOLD", "R09_REMOTE_ASSET", "R39_RASTER_NOT_ADMITTED"],
-      "planted_negative": "one asset with baked text; one missing caption; a remote src"
-    },
-    {
-      "id": "plate_section", "version": 1, "class": "plate", "tier": "plate", "status": "advertised",
-      "role": "informative",
-      "what_it_shows": "one labelled subject with callouts that annotate it",
-      "data": { "subject": "string", "labels": "[{id,text,x,y}]", "callouts": "[{ids,text}]" },
-      "rest": "static artwork at full label density",
-      "motion": { "contract": "one callout reveal permitted; reduced motion shows all", "consequence": "the reader sees which part the callout names" },
-      "a11y": { "equivalent": "list of labels and callout meanings", "name": "data.subject", "hidden": false },
-      "density": { "min_labels_when_text": 4, "min_h": 280 },
-      "refusals": ["R19_RAW_LITERAL", "R40_EQUIVALENT_MISMATCH", "R41_ROLE_ARIA_MISMATCH"],
-      "planted_negative": "baked text in a raster; overlapping labels; an informative plate with empty callouts"
-    },
-    {
-      "id": "plate_close", "version": 1, "class": "plate", "tier": "plate", "status": "advertised",
-      "role": "decorative",
-      "what_it_shows": "a closing scene; carries no claim",
-      "data": { "subject": "string", "labels": "[{id,text,x,y}]" },
-      "rest": "static artwork",
-      "motion": { "contract": "none", "consequence": "n/a" },
-      "a11y": { "equivalent": "none required for a decorative plate", "name": null, "hidden": true },
-      "density": { "min_h": 240 },
-      "refusals": ["R41_ROLE_ARIA_MISMATCH"],
-      "planted_negative": "a decorative plate exposed to AT without a name; a caption charged to a decorative plate"
-    }
+  "evidence": {
+   "description": "Data in, data out, sources named."
+  },
+  "plate": {
+   "description": "Large labelled artwork; informative or decorative."
+  }
+ },
+ "caption_contract": {
+  "slots": [
+   "claim_with_value_and_units",
+   "source_pointer",
+   "what_the_shape_shows",
+   "caveat_pointer"
+  ],
+  "caption_ceiling_words": 30,
+  "note_ceiling_words": 50,
+  "comparison_requires": "a registered reference extract id",
+  "banned": [
+   "invented_analogy",
+   "unattributed_comparison",
+   "superlative_without_measurement"
   ]
+ },
+ "items": [
+  {
+   "id": "hero_flow",
+   "version": 1,
+   "class": "live_canvas_exhibit",
+   "tier": "hero",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "a quantity moving through named stages, one state at a time",
+   "data": {
+    "title": "string, the accessible name",
+    "question": "string",
+    "frames": "[{state,label,items:[{id,label,value}]}]",
+    "controls": "[{id:play|pause|step,label}]",
+    "motion": "{consequence, interval_ms}",
+    "js_budget_bytes": "integer"
+   },
+   "rest": "static inline SVG of the final frame at full label density; canvas absent at rest",
+   "motion": {
+    "contract": "frames animate only while visible and not reduced-motion",
+    "consequence": "declared per instance: the state change the motion reveals",
+    "interval_ms": "declared per instance; the R38 observation interval"
+   },
+   "a11y": {
+    "equivalent": "ordered list of states with the values each shows",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 360
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "canvas replaces the rest SVG; frames observed under reduced motion; no keyboard step path; js_budget_bytes exceeded",
+   "js_budget_bytes_max": 65536
+  },
+  {
+   "id": "figure_flow",
+   "version": 1,
+   "class": "live_canvas_exhibit",
+   "tier": "hero",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "the same contract at figure scale, beside a claim rather than in the fold",
+   "data": {
+    "title": "string",
+    "question": "string",
+    "frames": "[{state,label,items:[{id,label,value}]}]",
+    "controls": "[{id:play|pause|step,label}]",
+    "motion": "{consequence, interval_ms}",
+    "js_budget_bytes": "integer"
+   },
+   "rest": "static inline SVG of the final frame at full label density; canvas absent at rest",
+   "motion": {
+    "contract": "frames animate only while visible and not reduced-motion",
+    "consequence": "declared per instance",
+    "interval_ms": "declared per instance"
+   },
+   "a11y": {
+    "equivalent": "ordered list of states with the values each shows",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "canvas replaces the rest SVG; frames observed under reduced motion; no keyboard step path",
+   "js_budget_bytes_max": 32768
+  },
+  {
+   "id": "arch_map",
+   "version": 1,
+   "class": "diagram_set",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "how parts connect: nodes, edges and the flow through them",
+   "data": {
+    "title": "string, the accessible name",
+    "kind": "arch_map",
+    "nodes": "[{id,label,state}]",
+    "edges": "[{from,to,label}]",
+    "flow": "[node ids, optional]"
+   },
+   "rest": "static SVG bytes identical across renders",
+   "motion": {
+    "contract": "edges reveal once when the section is entered; reduced motion shows all",
+    "consequence": "the reader sees the path order"
+   },
+   "a11y": {
+    "equivalent": "nested list of nodes and labelled edges; R40 count = total nodes + edges",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R19_RAW_LITERAL",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R42_DUPLICATE_VISUAL_DATA"
+   ],
+   "planted_negative": "an unlabelled edge; an empty node set; a one-node diagram; under the joint density floor"
+  },
+  {
+   "id": "sequence_rail",
+   "version": 1,
+   "class": "diagram_set",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "the order in which events happened and what each produced",
+   "data": {
+    "title": "string",
+    "kind": "sequence_rail",
+    "nodes": "[{id,label,state}]",
+    "edges": "[{from,to,label}]",
+    "flow": "[node ids]"
+   },
+   "rest": "static SVG bytes identical across renders",
+   "motion": {
+    "contract": "edges reveal once; reduced motion shows all",
+    "consequence": "the reader sees the sequence order"
+   },
+   "a11y": {
+    "equivalent": "nested list of steps in order with their labels",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 240
+   },
+   "refusals": [
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R42_DUPLICATE_VISUAL_DATA"
+   ],
+   "planted_negative": "an out-of-order edge with no label; an empty sequence; under the joint density floor"
+  },
+  {
+   "id": "state_ladder",
+   "version": 1,
+   "class": "diagram_set",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "which states exist, how they are entered and what blocks each",
+   "data": {
+    "title": "string",
+    "kind": "state_ladder",
+    "nodes": "[{id,label,state}]",
+    "edges": "[{from,to,label}]"
+   },
+   "rest": "static SVG bytes identical across renders",
+   "motion": {
+    "contract": "edges reveal once; reduced motion shows all",
+    "consequence": "the reader sees the transition conditions"
+   },
+   "a11y": {
+    "equivalent": "nested list of states and their transitions",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 240
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH"
+   ],
+   "planted_negative": "a state with no entry edge and no explanation; an unlabelled transition; under the joint density floor"
+  },
+  {
+   "id": "contrast_pair",
+   "version": 1,
+   "class": "diagram_set",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "two states side by side, and the delta the reader should notice",
+   "data": {
+    "title": "string",
+    "kind": "contrast_pair",
+    "nodes": "[{id,label,state}]",
+    "edges": "[] \u2014 flow optional for this kind",
+    "delta": "{label,value,unit}"
+   },
+   "rest": "static SVG bytes identical across renders",
+   "motion": {
+    "contract": "none by default; a delta marker may appear once",
+    "consequence": "the reader sees which side changed"
+   },
+   "a11y": {
+    "equivalent": "two labelled lists and the delta as text",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 220
+   },
+   "refusals": [
+    "R37_TRIVIAL_ENCODING",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH"
+   ],
+   "planted_negative": "two sides whose delta is inside the noise band and is drawn as a linear chart anyway; an unlabelled delta"
+  },
+  {
+   "id": "ledger",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "a sequence of recorded events with verdicts",
+   "data": {
+    "events": "[{date,label,verdict,evidence}]"
+   },
+   "rest": "the table itself, with th scope",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "the table is the equivalent; th scope on every column",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 240
+   },
+   "refusals": [
+    "R20_TABLE_NO_SCOPE",
+    "R21_TABLE_NO_SCROLLER",
+    "R31_INSTRUMENT_UNSOURCED"
+   ],
+   "planted_negative": "a table with no th scope; a row with no evidence pointer",
+   "v1_renderer": "state_machine/ledger"
+  },
+  {
+   "id": "compare_bars",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "how two or more measured quantities compare, when the comparison is not trivial",
+   "data": {
+    "series": "[{label,value,unit}]",
+    "what_it_shows": "ratio|delta|log \u2014 the comparison the shape carries"
+   },
+   "rest": "the final bars plus the value table",
+   "motion": {
+    "contract": "bars grow once on entry; reduced motion shows the final state",
+    "consequence": "the reader sees the relative magnitude"
+   },
+   "a11y": {
+    "equivalent": "table of label/value/unit generated from the same series",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 160
+   },
+   "refusals": [
+    "R37_TRIVIAL_ENCODING",
+    "R40_EQUIVALENT_MISMATCH",
+    "R31_INSTRUMENT_UNSOURCED"
+   ],
+   "planted_negative": "series 100 vs 104 drawn as a linear bar chart with no declared encoding; a table whose rows do not match the series",
+   "v1_renderer": "compare_bars"
+  },
+  {
+   "id": "xy_plot",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "the relationship between two measured quantities",
+   "data": {
+    "points": "[{x,y,label}]",
+    "axes": "{x:{label,unit},y:{label,unit}}"
+   },
+   "rest": "the final point cloud plus the points table",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "table of points generated from the same data",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 220
+   },
+   "refusals": [
+    "R40_EQUIVALENT_MISMATCH",
+    "R31_INSTRUMENT_UNSOURCED"
+   ],
+   "planted_negative": "a plot whose table does not carry the same point count",
+   "v1_renderer": "xy_plot"
+  },
+  {
+   "id": "console",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "the exact recorded output of a command",
+   "data": {
+    "transcript": "string",
+    "command": "string"
+   },
+   "rest": "a pre with the full transcript",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "the pre is the equivalent",
+    "name": "data.command",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 160
+   },
+   "refusals": [
+    "R19_RAW_LITERAL",
+    "R31_INSTRUMENT_UNSOURCED"
+   ],
+   "planted_negative": "a transcript with an unresolved placeholder; a command with no receipt",
+   "v1_renderer": "console"
+  },
+  {
+   "id": "state_machine",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "supported",
+   "role": "informative",
+   "what_it_shows": "a recorded change moving through named states with verdicts",
+   "data": {
+    "states": "[{id,label,state}]",
+    "events": "[{from,to,label,verdict,evidence}]",
+    "initial": "state id",
+    "final": "state id"
+   },
+   "rest": "the final state with every transition drawn",
+   "motion": {
+    "contract": "one event per 1200 ms; a state can be stopped to show its evidence",
+    "consequence": "the reader sees which transition carried the change"
+   },
+   "a11y": {
+    "equivalent": "ordered list of events with verdict text",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 140
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R40_EQUIVALENT_MISMATCH"
+   ],
+   "planted_negative": "a state machine whose rest frame omits the final state",
+   "v1_renderer": "state_machine"
+  },
+  {
+   "id": "timeline_rail",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "supported",
+   "role": "informative",
+   "what_it_shows": "ordered events with their dates and outcomes",
+   "data": {
+    "events": "[{date,label,outcome,state}]",
+    "scale": "linear|ordinal"
+   },
+   "rest": "the full rail with every event labelled",
+   "motion": {
+    "contract": "none by default; a reveal is permitted once",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "definition list of events",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 220
+   },
+   "refusals": [
+    "R40_EQUIVALENT_MISMATCH"
+   ],
+   "planted_negative": "an event with no date or outcome",
+   "v1_renderer": "timeline_rail"
+  },
+  {
+   "id": "meter",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "supported",
+   "role": "informative",
+   "what_it_shows": "one measured quantity against its range",
+   "data": {
+    "value": "number",
+    "min": "number",
+    "max": "number",
+    "unit": "string",
+    "label": "string"
+   },
+   "rest": "the meter at its value with the label",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "role=meter with aria-valuenow/min/max",
+    "name": "data.label",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 200
+   },
+   "refusals": [
+    "R41_ROLE_ARIA_MISMATCH"
+   ],
+   "planted_negative": "a meter whose value sits outside its declared range",
+   "v1_renderer": "meter"
+  },
+  {
+   "id": "diff",
+   "version": 2,
+   "class": "instrument",
+   "tier": "evidence",
+   "status": "supported",
+   "role": "informative",
+   "what_it_shows": "what changed between two recorded states",
+   "data": {
+    "before": "[lines]",
+    "after": "[lines]",
+    "labels": "{before,after}"
+   },
+   "rest": "two labelled lists with the changed lines marked",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "two labelled lists",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "min_h": 160
+   },
+   "refusals": [
+    "R19_RAW_LITERAL"
+   ],
+   "planted_negative": "a diff with no line marked as changed",
+   "v1_renderer": "diff"
+  },
+  {
+   "id": "card_receipt",
+   "version": 1,
+   "class": "image_card",
+   "tier": "evidence",
+   "status": "blocked",
+   "role": "informative",
+   "blocked_reason": "no in-toolchain contains_text:false attestation exists (plan step 0); no raster may be admitted until it does",
+   "what_it_shows": "a photographed receipt or artefact with live caption and credit",
+   "data": {
+    "asset_id": "string",
+    "alt": "string",
+    "caption": "string",
+    "credit": "string",
+    "aspect": "string"
+   },
+   "rest": "static raster in a fixed aspect box",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "alt text plus caption",
+    "name": "data.alt",
+    "hidden": false
+   },
+   "density": {
+    "not_applicable": "raster card; the density floor is a vector measure"
+   },
+   "refusals": [
+    "R08_RASTER_IN_FOLD",
+    "R09_REMOTE_ASSET",
+    "R39_RASTER_NOT_ADMITTED"
+   ],
+   "planted_negative": "a raster with baked text; a missing alt; a remote src; an asset not in the catalogue"
+  },
+  {
+   "id": "card_gallery",
+   "version": 1,
+   "class": "image_card",
+   "tier": "evidence",
+   "status": "blocked",
+   "role": "informative",
+   "blocked_reason": "same attestation gate as card_receipt",
+   "what_it_shows": "a set of admitted artefacts, each captioned and credited",
+   "data": {
+    "assets": "[{asset_id,alt,caption,credit,aspect}]"
+   },
+   "rest": "a static grid of admitted rasters",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "alt text plus caption per asset",
+    "name": "the section heading",
+    "hidden": false
+   },
+   "density": {
+    "not_applicable": "raster card"
+   },
+   "refusals": [
+    "R08_RASTER_IN_FOLD",
+    "R09_REMOTE_ASSET",
+    "R39_RASTER_NOT_ADMITTED"
+   ],
+   "planted_negative": "one asset with baked text; one missing caption; a remote src"
+  },
+  {
+   "id": "plate_section",
+   "version": 1,
+   "class": "plate",
+   "tier": "plate",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "one labelled subject with callouts that annotate it",
+   "data": {
+    "subject": "string",
+    "labels": "[{id,text,x,y}]",
+    "callouts": "[{ids,text}]"
+   },
+   "rest": "static artwork at full label density",
+   "motion": {
+    "contract": "one callout reveal permitted; reduced motion shows all",
+    "consequence": "the reader sees which part the callout names"
+   },
+   "a11y": {
+    "equivalent": "list of labels and callout meanings",
+    "name": "data.subject",
+    "hidden": false
+   },
+   "density": {
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R19_RAW_LITERAL",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH"
+   ],
+   "planted_negative": "baked text in a raster; overlapping labels; an informative plate with empty callouts"
+  },
+  {
+   "id": "plate_close",
+   "version": 1,
+   "class": "plate",
+   "tier": "plate",
+   "status": "advertised",
+   "role": "decorative",
+   "what_it_shows": "a closing scene; carries no claim",
+   "data": {
+    "subject": "string",
+    "labels": "[{id,text,x,y}]"
+   },
+   "rest": "static artwork",
+   "motion": {
+    "contract": "none",
+    "consequence": "n/a"
+   },
+   "a11y": {
+    "equivalent": "none required for a decorative plate",
+    "name": null,
+    "hidden": true
+   },
+   "density": {
+    "min_h": 240
+   },
+   "refusals": [
+    "R41_ROLE_ARIA_MISMATCH"
+   ],
+   "planted_negative": "a decorative plate exposed to AT without a name; a caption charged to a decorative plate"
+  },
+  {
+   "id": "scene_field",
+   "version": 1,
+   "class": "canvas_scene",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "the drafting grid the deck rests on: 420 points at the grid intersections, a slow wave, an optional sweep",
+   "data": {
+    "title": "string, the accessible name",
+    "caption": "string, one-line caption",
+    "labels": "[string] optional; the accessible equivalent rows",
+    "equivalent": "[string] optional override of the equivalent rows"
+   },
+   "rest": "static inline SVG of the renderStatic frame (t = 4.2, the same 420 points) built from the port call list; readable without script",
+   "motion": {
+    "contract": "requestAnimationFrame spring loop; pauses when document.hidden; reduced motion shows the still",
+    "consequence": "the drafting grid the deck rests on: 420 points at the grid intersections, a slow wave, an optional sweep"
+   },
+   "a11y": {
+    "equivalent": "list of labels or the rest description",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R34_VISUAL_NOT_IN_CATALOG",
+    "R34b_VISUAL_VERSION_UNKNOWN",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "a figure naming a scene id not in the catalogue (R34), a version the item does not carry (R34b), or an informative scene with aria-hidden (R41)",
+   "js_budget_bytes_max": 65536
+  },
+  {
+   "id": "scene_wheel",
+   "version": 1,
+   "class": "canvas_scene",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "a flywheel turning: rim dots, scale marks, spokes and hub, spun up by a push",
+   "data": {
+    "title": "string, the accessible name",
+    "caption": "string, one-line caption",
+    "labels": "[string] optional; the accessible equivalent rows",
+    "equivalent": "[string] optional override of the equivalent rows"
+   },
+   "rest": "static inline SVG of the renderStatic frame (t = 4.2, the same 420 points) built from the port call list; readable without script",
+   "motion": {
+    "contract": "requestAnimationFrame spring loop; pauses when document.hidden; reduced motion shows the still",
+    "consequence": "a flywheel turning: rim dots, scale marks, spokes and hub, spun up by a push"
+   },
+   "a11y": {
+    "equivalent": "list of labels or the rest description",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R34_VISUAL_NOT_IN_CATALOG",
+    "R34b_VISUAL_VERSION_UNKNOWN",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "a figure naming a scene id not in the catalogue (R34), a version the item does not carry (R34b), or an informative scene with aria-hidden (R41)",
+   "js_budget_bytes_max": 65536
+  },
+  {
+   "id": "scene_hex",
+   "version": 1,
+   "class": "canvas_scene",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "a crowded labor pool around six scarce nodes, with streams leaving each node",
+   "data": {
+    "title": "string, the accessible name",
+    "caption": "string, one-line caption",
+    "labels": "[string] optional; the accessible equivalent rows",
+    "equivalent": "[string] optional override of the equivalent rows"
+   },
+   "rest": "static inline SVG of the renderStatic frame (t = 4.2, the same 420 points) built from the port call list; readable without script",
+   "motion": {
+    "contract": "requestAnimationFrame spring loop; pauses when document.hidden; reduced motion shows the still",
+    "consequence": "a crowded labor pool around six scarce nodes, with streams leaving each node"
+   },
+   "a11y": {
+    "equivalent": "list of labels or the rest description",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R34_VISUAL_NOT_IN_CATALOG",
+    "R34b_VISUAL_VERSION_UNKNOWN",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "a figure naming a scene id not in the catalogue (R34), a version the item does not carry (R34b), or an informative scene with aria-hidden (R41)",
+   "js_budget_bytes_max": 65536
+  },
+  {
+   "id": "scene_cells",
+   "version": 1,
+   "class": "canvas_scene",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "six agents holding non-overlapping reservations on a shared grid, moving on a fixed schedule",
+   "data": {
+    "title": "string, the accessible name",
+    "caption": "string, one-line caption",
+    "labels": "[string] optional; the accessible equivalent rows",
+    "equivalent": "[string] optional override of the equivalent rows"
+   },
+   "rest": "static inline SVG of the renderStatic frame (t = 4.2, the same 420 points) built from the port call list; readable without script",
+   "motion": {
+    "contract": "requestAnimationFrame spring loop; pauses when document.hidden; reduced motion shows the still",
+    "consequence": "six agents holding non-overlapping reservations on a shared grid, moving on a fixed schedule"
+   },
+   "a11y": {
+    "equivalent": "list of labels or the rest description",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R34_VISUAL_NOT_IN_CATALOG",
+    "R34b_VISUAL_VERSION_UNKNOWN",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "a figure naming a scene id not in the catalogue (R34), a version the item does not carry (R34b), or an informative scene with aria-hidden (R41)",
+   "js_budget_bytes_max": 65536
+  },
+  {
+   "id": "scene_orbit",
+   "version": 1,
+   "class": "canvas_scene",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "a wide stream narrowed at gates; what survives lands in the kept pile and speeds the loop",
+   "data": {
+    "title": "string, the accessible name",
+    "caption": "string, one-line caption",
+    "labels": "[string] optional; the accessible equivalent rows",
+    "equivalent": "[string] optional override of the equivalent rows"
+   },
+   "rest": "static inline SVG of the renderStatic frame (t = 4.2, the same 420 points) built from the port call list; readable without script",
+   "motion": {
+    "contract": "requestAnimationFrame spring loop; pauses when document.hidden; reduced motion shows the still",
+    "consequence": "a wide stream narrowed at gates; what survives lands in the kept pile and speeds the loop"
+   },
+   "a11y": {
+    "equivalent": "list of labels or the rest description",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R16_INSTRUMENT_NO_REST_STATE",
+    "R17_NO_REDUCED_MOTION",
+    "R34_VISUAL_NOT_IN_CATALOG",
+    "R34b_VISUAL_VERSION_UNKNOWN",
+    "R38_PURE_LOOP",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R46_JS_BUDGET_EXCEEDED"
+   ],
+   "planted_negative": "a figure naming a scene id not in the catalogue (R34), a version the item does not carry (R34b), or an informative scene with aria-hidden (R41)",
+   "js_budget_bytes_max": 65536
+  }
+ ]
 }

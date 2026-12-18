@@ -145,3 +145,30 @@ describe("v2 instrument items render through the spec-v1 renderer", () => {
 		expect(linear.svg).not.toContain("log scale");
 	});
 });
+
+describe("canvas_scene items render through the scene renderer", () => {
+	const data = { title: "Six scarce nodes", caption: "rest", labels: ["one", "two", "three", "four"] };
+
+	test("an advertised scene renders a rest SVG, the equivalent list and a script under the budget", () => {
+		const r = renderVisual("scene_hex", data);
+		expect(r.ok).toBe(true);
+		expect(r.svg).toContain('role="img"');
+		expect(r.svg).toContain('aria-label="Six scarce nodes"');
+		expect(r.equivalent.count).toBe(4);
+		expect(r.primitives).toBeGreaterThanOrEqual(15);
+		expect(r.js_bytes).toBeLessThanOrEqual(65536);
+		expect(r.script).toContain("__ompSceneMount");
+	});
+
+	test("the theme slot recolours the rest SVG without changing its geometry", () => {
+		const a = renderVisual("scene_hex", data);
+		const b = renderVisual("scene_hex", { ...data, theme: { ink: "#123456" } });
+		expect(a.svg).not.toBe(b.svg);
+		expect(a.primitives).toBe(b.primitives);
+		expect(b.svg).toContain("#123456");
+	});
+
+	test("an unknown scene id is refused with the catalogue code", () => {
+		expect(renderVisual("scene_nowhere", data).code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+});
