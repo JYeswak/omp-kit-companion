@@ -1181,6 +1181,33 @@ test("PLANSCOREBREADTH1-NEG a directory that merely spells a revision word is no
 	expect(breadthMetricFor([item]).status).toBe("FAIL");
 });
 
+test("PLANSCOREBREADTH2 a shell assignment prefix is not a second component", () => {
+	// `D=docs/evidence/note.md` inside a backticked command is an assignment, not a path. Counted, it
+	// became its own component (D=docs/evidence) beside the real files, pushing 3 directories to 4.
+	const item = bead("assign-prefix", {
+		acceptance_criteria: "- [ ] [a] [build] control: `sh -c 'D=docs/evidence/note.md; grep -q x $D'` and `src/a/one.py` and `src/b/two.py` and `src/c/three.py` -> rc 0",
+	});
+	expect(breadthMetricFor([item]).status).toBe("PASS");
+});
+
+test("PLANSCOREBREADTH2 a jq field reference is not a root file", () => {
+	// `.author` inside a jq program is a JSON field, not a file. Counted, it became root/.author and
+	// plus three real directories read as oversized.
+	const item = bead("jq-field", {
+		acceptance_criteria: "- [ ] [a] [build] control: `jq -e '[.[] | .author, .text, .source_sha] | length > 0'` and `src/a/one.py` and `src/b/two.py` and `src/c/three.py` -> rc 0",
+	});
+	expect(breadthMetricFor([item]).status).toBe("PASS");
+});
+
+test("PLANSCOREBREADTH2-NEG a real root dotfile still counts as a component", () => {
+	// The allowlist must not become a blanket dotfile strip: .gitignore is a real repository file, so
+	// four real directories stay four components and the bead still reads oversized.
+	const item = bead("real-dotfile", {
+		acceptance_criteria: "- [ ] [a] [build] control: `.gitignore` and `src/a/one.py` and `src/b/two.py` and `src/c/three.py` -> rc 0",
+	});
+	expect(breadthMetricFor([item]).status).toBe("FAIL");
+});
+
 test("SCOPEOWN1 invalid ownership cannot downgrade six declared writes to UNKNOWN", () => {
 	const files = Array.from({ length: 6 }, (_, index) => `src/large/write${index}.ts`);
 	expect(breadthMetricFor([bead("six-invalid", { acceptance_criteria: "- [ ] Original outcome.",
