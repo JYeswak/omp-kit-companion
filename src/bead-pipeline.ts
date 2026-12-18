@@ -29,6 +29,7 @@ import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError } from "./bead-packet.ts";
+import { selectAffected } from "../scripts/affected-tests.ts";
 import type { BeadPacketInput, PacketContext, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
@@ -2328,6 +2329,67 @@ export async function kitlibRatchetProblem(ledger: PipelineLedger, env: Env, tim
 	}
 }
 
+/** The serial suffix of the transient checkout the pre-review stale-test check runs in (never a replay's own). */
+const STALE_CHECKOUT_SERIAL = 90;
+
+/**
+ * PIPESTALETEST1 (ompkit-y011g): the builder may only edit the bead's declared paths, so a change that makes an
+ * EXISTING test outside those paths stale cannot be fixed by it. Before the reviewer spawns, select the tests the
+ * candidate's changed paths affect (scripts/affected-tests.ts selectAffected) and run the selected tests outside
+ * the owned paths in a fresh checkout at the candidate. A failing one is a stale test pinned to the old behaviour:
+ * the run returns it as rework, and the caller adds its path to the owned paths and the reservation so the rework
+ * builder can update it in the same commit (a foreign hold on it refuses BLOCKED:reservation when the reservation
+ * moves under the new builder label).
+ */
+export async function staleTestProblem(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<{ reason: string; added: string[] } | null> {
+	const builder = ledger.checkouts.find((entry) => entry.role === "builder");
+	const candidate = ledger.shas.candidate ?? "";
+	if (builder === undefined || candidate === "" || !existsSync(builder.path)) return null;
+	const names = await runGit(env, builder.path, ["diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", ledger.parent, candidate, "--"], timeoutS);
+	if (names.rc !== 0) throw new PipelineRefusal("BLOCKED:stale-test-selection", `the candidate's changed paths could not be listed (rc ${String(names.rc)}): ${names.stderr.slice(0, 160)}`);
+	const changed = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+	if (changed.length === 0) return null;
+	await bringCandidateIntoRepo(ledger, env, candidate, timeoutS);
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
+	const name = checkoutName(ledger.bead, "replay", ledger.attempt, STALE_CHECKOUT_SERIAL);
+	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS });
+	const replayPath = created.stdout.trim().split("\n").pop() ?? "";
+	if (created.rc !== 0 || replayPath === "" || !replayPath.startsWith("/"))
+		throw new PipelineRefusal("BLOCKED:stale-test-checkout", `stale-test checkout at candidate ${candidate.slice(0, 12)} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
+	try {
+		await awaitCheckoutVisible(ledger, env, replayPath);
+		let selected: string[];
+		try {
+			selected = selectAffected(replayPath, changed).tests;
+		} catch (error) {
+			throw new PipelineRefusal("BLOCKED:stale-test-selection", `affected-test selection failed for ${candidate.slice(0, 12)}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		// Owned paths are the run's own (the bead's declared paths, plus any stale test added by an earlier round); a
+		// selected test inside them is the builder's to change. Only the unowned ones can be stale by this change.
+		const outside = selected.filter((test) => !ledger.paths.some((declared) => declaredCovers(declared, test)));
+		if (outside.length === 0) return null;
+		const bun = bin(env, "PIPELINE_BUN", "bun");
+		const python = bin(env, "PIPELINE_PYTHON", "python3");
+		const failures: { test: string; detail: string }[] = [];
+		for (const test of outside) {
+			const argv = test.endsWith(".test.sh") ? ["/bin/sh", test]
+				: test.endsWith(".py") ? [python, test]
+				: [bun, "test", `./${test}`];
+			const ran = await shSpawn(argv, { cwd: replayPath, env, timeoutS }, `stale-test check of ${test} at candidate ${candidate.slice(0, 12)}`);
+			if (ran.timedOut) failures.push({ test, detail: `timed out after ${String(timeoutS)}s` });
+			else if (ran.rc !== 0) failures.push({ test, detail: `rc ${String(ran.rc)}: ${`${ran.stdout}\n${ran.stderr}`.trim().slice(-400)}` });
+		}
+		if (failures.length === 0) return null;
+		const added = failures.map((entry) => entry.test).filter((test) => !ledger.paths.some((declared) => declaredCovers(declared, test)));
+		return {
+			reason: `STALE_TEST: the change makes existing ${failures.length === 1 ? "test" : "tests"} outside the owned paths fail: ${failures.map((entry) => `${entry.test} (${entry.detail})`).join("; ")}; update the stale test in the same commit, keeping its purpose`.slice(0, 1200),
+			added,
+		};
+	} finally {
+		await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS });
+	}
+}
+
 /**
  * Red-green proof, run before any reviewer: the CONTROL box's command runs in
  * a checkout of the PARENT commit with the CANDIDATE's test paths overlaid
@@ -2482,7 +2544,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
 		acceptance: acceptance.commands,
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
-		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command naming a changed path or the test runner is what rework is made of${rework}`,
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; stale tests pinned to the old behaviour are updated in the same commit, keeping their purpose; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command naming a changed path or the test runner is what rework is made of${rework}`,
 		pitfalls: acceptance.pitfalls,
 		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
@@ -6217,8 +6279,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
 					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
-					const problem = formatProblem ?? ratchetProblem ?? redProblem;
-					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
+					// PIPESTALETEST1: a change that leaves an existing selected test (outside the owned paths) red is
+					// refused before review; the stale test joins the owned paths and the rework builder's reservation.
+					const stale = formatProblem === null && ratchetProblem === null && redProblem === null ? await staleTestProblem(ledger, env, timeoutS) : null;
+					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? stale?.reason ?? null;
+					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : "stale test";
 					try {
 						if (problem === null) {
 							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
@@ -6226,6 +6291,16 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 							if (judged !== "approve") reviewerReason = judged.rework;
 						} else {
 							event(ledger, `${problemKind} refused before review: ${problem}`);
+							if (stale !== null && stale.added.length > 0) {
+								for (const path of stale.added) {
+									if (!ledger.paths.includes(path)) ledger.paths.push(path);
+									if (!ledger.reservation.paths.includes(path)) ledger.reservation.paths.push(path);
+								}
+								// reworkRound moves the run's hold onto the new builder label with these paths included; another
+								// holder on the stale test refuses BLOCKED:reservation there, so one writer per file still holds.
+								ledger.reservation.released = false;
+								event(ledger, `stale test added to the owned paths and the rework builder's reservation: ${stale.added.join(", ")}`);
+							}
 							vote = "rework";
 						}
 					} catch (error) {
