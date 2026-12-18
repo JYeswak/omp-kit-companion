@@ -18,6 +18,8 @@ import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
+import { runPlanningScore } from "./planning-score.ts";
+import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 
@@ -32,6 +34,8 @@ export interface ProjectAddMail {
 export interface ProjectAddDeps {
 	exec?: ProjectAddExec;
 	mail?: ProjectAddMail;
+	/** PLANGATE1 (ompkit-1ra0d.252): injectable so a test can drive the plan gate without a real plan. */
+	planningScore?: typeof runPlanningScore;
 	observe?: (seat: TernSeatBinding, io: TernObserverIo) => Promise<{ sessionFile: string | null }>;
 	io?: TernObserverIo;
 	wait?: (ms: number) => Promise<void>;
@@ -115,6 +119,33 @@ export interface ProjectAddPlan {
 
 function fail(code: string, detail: string, remediation: string): { ok: false; code: string; detail: string; remediation: string } {
 	return { ok: false, code, detail, remediation };
+}
+
+/** PLANGATE1 (ompkit-1ra0d.252, Joshua J-2026-12-17): no project gets build seats while its declared
+ * plan fails the planning score. Only a declared FAIL refuses - a repo with no plan scores UNKNOWN,
+ * which is an absent plan, not a failing one, so it is not gated here. */
+function planGate(input: ProjectAddInput, repo: string, home: string): { ok: true } | { ok: false; code: string; detail: string; remediation: string } {
+	const score = (input.deps?.planningScore ?? runPlanningScore)({
+		// The same root the CLI's own planning-score command reads its config from: a source
+		// checkout scores against the checkout, a compiled release against its release root.
+		kitRoot: planGateRoot(), repoPath: repo, cwd: repo, home,
+	});
+	if (score.code !== 1) return { ok: true };
+	const failing = Object.entries((score.data.metrics ?? {}) as Record<string, { status?: unknown }>)
+		.filter(([, metric]) => metric?.status === "FAIL").map(([name]) => name).sort();
+	return fail("PLAN_GATE_RED",
+		`planning score for ${repo} is FAIL (${failing.length > 0 ? failing.join(", ") : "see the score detail"})`,
+		`Run omp-kit planning score --repo ${repo} for the metric evidence, fix the failing metric(s) or the plan, then retry project add.`);
+}
+
+/** PLANGATE1: the kit root the planning-score config is read from. Mirrors `kitIdentity`/`brief.ts`
+ * (source checkout vs compiled release); an unrecognized launcher falls back to the module's parent. */
+function planGateRoot(): string {
+	try {
+		return Bun.main.endsWith(".ts") ? resolve(import.meta.dir, "..") : releaseRoot(process.execPath);
+	} catch {
+		return resolve(import.meta.dir, "..");
+	}
 }
 
 function checkInput(input: ProjectAddInput, home: string): { ok: true; repo: string } | { ok: false; code: string; detail: string; remediation: string } {
@@ -294,6 +325,10 @@ export function planProjectAdd(input: ProjectAddInput): { ok: true; plan: Projec
 	const home = input.env.HOME ?? "";
 	const checked = checkInput(input, home);
 	if (!checked.ok) return checked;
+	// PLANGATE1: the gate runs in the planner, before any turn-on, roster, fleet-watch, delivery or
+	// receipt read or write, so the dry run and the apply both refuse on a declared FAIL.
+	const gated = planGate(input, checked.repo, home);
+	if (!gated.ok) return gated;
 	const fleetWatchPath = fleetWatchConfigPath(home);
 	const turnOn = resolveTurnOnPath(input.env, fleetWatchPath);
 	if (!turnOn.ok) return turnOn;
