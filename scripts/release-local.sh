@@ -1250,8 +1250,8 @@ report_next_version_on_main() {
 
 # NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
 # second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
-# at the published source, and the two diffs must hash equal (the reproduction is the review of this mechanical
-# commit). ADVANCEPR1 (ompkit-advancepr1-oy70c): the commit is then fetched into the canonical repository
+# at the advance's own parent (ADVANCERACE1, ompkit-4ym6p), and the two diffs must hash equal (the reproduction is
+# the review of this mechanical commit). ADVANCEPR1 (ompkit-advancepr1-oy70c): the commit is then fetched into the canonical repository
 # (OMP_KIT_RELEASE_LAND_REPO, default: the checkout that started the release) and published as its own pull request
 # by RELEASE_PR_CMD (default `omp-kit pr open`), run in a throwaway checkout whose HEAD is the advance commit, never
 # the canonical repository's own work tree. The step ends pending with `NEXT_VERSION_PR_PENDING <url>`, so the
@@ -1260,33 +1260,46 @@ report_next_version_on_main() {
 # script never retries it and the release stays published, and the retry text it prints is a manual next step for the
 # operator, never an automatic second attempt.
 # The compared diff is the advance commit's own (parent..advance) against the reproduction's tree change from the
-# source: they are the same bytes unless the tools or inputs of the advance changed after the cut.
+# same parent: they are the same bytes because both runs prepare the same base with the same tools. A land that
+# arrives mid-run moves hosted main after the compare, so the second re-parent below (disjoint paths) or a named
+# NEXT_VERSION_MAIN_MOVED refusal (overlap) owns it; the compare itself never sees the tip move.
+# ADVANCETOOLS1: the four scripts the advance executes from the checkout (release-notes.sh, release-notes.ts,
+# stamp-release-line.sh, kitlib-tmp.sh) must be unchanged between the published source and the advance parent.
+# A source-based reproduction would use the older tools and mismatch; the pinned reproduction cannot see that, so
+# the drift is refused here instead, with the same code and the same no-push, no-land shape as a mismatch.
 land_next_version_advance() {
-	local land_repo="${OMP_KIT_RELEASE_LAND_REPO:-}" origin repro="$WORK/advance-repro" rc=0 produced reproduced
+	local land_repo="${OMP_KIT_RELEASE_LAND_REPO:-}" origin repro="$WORK/advance-repro" rc=0 produced reproduced advance_parent drifted
 	local resume="release-local --advance-only --version $VERSION"
 	if [ -z "$land_repo" ] || ! git -C "$land_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		die "NEXT_VERSION_LAND_REPO_MISSING: OMP_KIT_RELEASE_LAND_REPO is not a repository (${land_repo:-unset}); retry: $resume"
 	fi
 	next_version_reparent_if_moved
+	advance_parent="$(git -C "$ROOT" rev-parse --verify "$NEXT_SHA^")" ||
+		die "cannot resolve the advance parent of $NEXT_SHA; retry: $resume"
+	if ! git -C "$ROOT" diff --quiet --no-renames "$SOURCE" "$advance_parent" -- scripts/release-notes.sh scripts/release-notes.ts scripts/stamp-release-line.sh scripts/kitlib-tmp.sh; then
+		drifted="$(git -C "$ROOT" diff --no-renames --name-only "$SOURCE" "$advance_parent" -- scripts/release-notes.sh scripts/release-notes.ts scripts/stamp-release-line.sh scripts/kitlib-tmp.sh | sort -u | tr '\n' ' ')"
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_REPRODUCTION_MISMATCH: advance tools changed between $SOURCE and $advance_parent (${drifted}); a source-based reproduction would not match, so land was not called and is not retried; inspect $NEXT_SHA, then land it by hand or rerun release-local --advance-only --fresh-main --version $VERSION once the tools are stable" >&2
+		exit 5
+	fi
 	origin="$(git -C "$ROOT" config --get remote.origin.url)" || die "cannot resolve origin for the next-version reproduction; retry: $resume"
 	rm -rf "$repro"
 	if ! bounded 300 git clone --quiet --no-hardlinks --branch main -- "$origin" "$repro" ||
-		! git -C "$repro" switch -q -C main "$SOURCE"; then
-		die "cannot prepare the next-version reproduction checkout at $SOURCE; retry: $resume"
+		! git -C "$repro" switch -q -C main "$advance_parent"; then
+		die "cannot prepare the next-version reproduction checkout at $advance_parent; retry: $resume"
 	fi
 	OMP_KIT_RELEASE_ADVANCE_CLONE=0 OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$repro" TMPDIR="$WORK" \
 		bounded 1800 /bin/bash "${BASH_SOURCE[0]}" --advance-only --caller-commit-next-version --version "$VERSION" \
 		>"$WORK/advance-repro.log" 2>&1 || rc=$?
 	if [ "$rc" != 3 ]; then
 		cat "$WORK/advance-repro.log" >&2
-		die "next-version reproduction at $SOURCE ended rc $rc, not the prepared state (rc 3); retry: $resume"
+		die "next-version reproduction at $advance_parent ended rc $rc, not the prepared state (rc 3); retry: $resume"
 	fi
 	produced="$(git -C "$ROOT" diff --full-index --binary "$NEXT_SHA^" "$NEXT_SHA" | shasum -a 256 | cut -d' ' -f1)" ||
 		die "cannot hash the next-version commit $NEXT_SHA; retry: $resume"
-	reproduced="$(git -C "$repro" diff --full-index --binary "$SOURCE" | shasum -a 256 | cut -d' ' -f1)" ||
+	reproduced="$(git -C "$repro" diff --full-index --binary "$advance_parent" | shasum -a 256 | cut -d' ' -f1)" ||
 		die "cannot hash the next-version reproduction; retry: $resume"
 	if [ "$produced" != "$reproduced" ]; then
-		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_REPRODUCTION_MISMATCH: advance $NEXT_SHA diff $produced differs from its independent reproduction at $SOURCE $reproduced; land was not called and is not retried; inspect $NEXT_SHA, then land it by hand or rerun release-local --advance-only --fresh-main --version $VERSION" >&2
+		echo "release-local: refused: v$VERSION is published; NEXT_VERSION_REPRODUCTION_MISMATCH: advance $NEXT_SHA diff $produced differs from its independent reproduction at $advance_parent $reproduced; land was not called and is not retried; inspect $NEXT_SHA, then land it by hand or rerun release-local --advance-only --fresh-main --version $VERSION" >&2
 		exit 5
 	fi
 	say "next-version reproduction matches $NEXT_SHA ($produced)"
