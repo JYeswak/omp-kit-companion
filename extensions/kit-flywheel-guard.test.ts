@@ -1924,8 +1924,21 @@ describe("NATIVESPAWN1 native-only child model policy", () => {
 	});
 });
 
+describe("CHIEFNOASK1 chief cannot block on ask", () => {
+	test("CHIEFNOASK1 refuses the blocking ask tool from the chief seat", async () => {
+		const { result } = await askSeat("PeachLeopard", undefined, true, withDefault, "goal");
+		expect(result?.block).toBe(true);
+		expect(String(result?.reason ?? "")).toContain("CHIEF_NO_BLOCKING_ASK");
+	});
+	test("CHIEFNOASK1 lets another seat's ask through", async () => {
+		const { result } = await askSeat("SilverCondor", undefined, true, withDefault, "goal");
+		expect(result?.block).not.toBe(true);
+	});
+});
+
 describe("RETIREGUARD1 legitimate work", () => {
-	for (const name of ["SilverCondor", "JadeThrush", "RusticPine", "PeachLeopard"]) {
+	// CHIEFNOASK1 (ompkit-dtbokv): the chief (PeachLeopard) no longer asks; covered above.
+	for (const name of ["SilverCondor", "JadeThrush", "RusticPine"]) {
 		test(`human questions: ${name} may request explicit human authority`, async () => {
 			const { result } = await askSeat(name, undefined, true, withDefault, "goal");
 			expect(result?.block).not.toBe(true);

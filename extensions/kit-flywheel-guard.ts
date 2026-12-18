@@ -1592,6 +1592,26 @@ export function checkGoalSend(event: FlywheelToolCallEvent, owner: string | null
 	};
 }
 
+/** CHIEFNOASK1 (ompkit-dtbokv, J-2026-12-18-18): the chief seat cannot block its
+ * own pane on Joshua with the blocking `ask` tool (it froze the chief ~9 h on
+ * 2026-12-13 and ~7.5 h on 2026-12-18). A skill line did not prevent the second
+ * freeze, so the guard refuses in code (AGENTS.md rule 9). No setting or bypass
+ * flag: background agents and other seats are unaffected. */
+export const CHIEF_NO_BLOCKING_ASK = "CHIEF_NO_BLOCKING_ASK";
+
+export function checkChiefAsk(event: FlywheelToolCallEvent, owner: string | null, chiefs: readonly string[] | null): FlywheelToolCallResult | undefined {
+	if (typeof event.toolName !== "string" || event.toolName.toLowerCase() !== "ask") return undefined;
+	if (owner === null || chiefs === null) return undefined;
+	const isChief = chiefs.some(chief => chief.toLowerCase() === owner.toLowerCase());
+	if (!isChief) return undefined;
+	return {
+		block: true,
+		reason: `kit-flywheel-guard ${CHIEF_NO_BLOCKING_ASK}: ${owner} may not call the blocking ask tool (J-2026-12-18-18). `
+			+ "Create a decisions task with the effect, recommendation, default and deadline, "
+			+ "write the question in the chat reply, and keep ticking. Nothing was asked.",
+	};
+}
+
 /** DEADLINEAUTO1 (ompkit-1ra0d.177): the kit's chosen policy default a `timeout: 0`
 bash call is patched to. OMP's own default for finite Bash commands is 300 seconds;
 the kit admits the call at 3600 seconds instead of refusing. */
@@ -3178,6 +3198,40 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		);
 		const goalSend = checkGoalSend(event, admissionOwner(env));
 		if (goalSend !== undefined) return refuseWithNotices(goalSend);
+		// CHIEFNOASK1 (ompkit-dtbokv): the chief seat never blocks on ask. Child
+		// sessions share the lead's process env, so sub kind always passes
+		// (background agents are unaffected). A stock install has no roster and
+		// passes; an unreadable roster also passes (fail-open: ask is advisory).
+		if (typeof event.toolName === "string" && event.toolName.toLowerCase() === "ask" && ctx.agent?.kind !== "sub") {
+			let chiefs: readonly string[] | null = null;
+			try {
+				if (!configuredRoster) {
+					try {
+						lstatSync(rosterPath);
+					} catch (error) {
+						if (field(error, "code") === "ENOENT") chiefs = null;
+						else chiefs = null;
+					}
+					if (chiefs === null) {
+						try {
+							chiefs = rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs;
+						} catch {
+							chiefs = null;
+						}
+					}
+				} else {
+					try {
+						chiefs = rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs;
+					} catch {
+						chiefs = null;
+					}
+				}
+			} catch {
+				chiefs = null;
+			}
+			const chiefAsk = checkChiefAsk(event, admissionOwner(env), chiefs);
+			if (chiefAsk !== undefined) return refuseWithNotices(chiefAsk);
+		}
 		// DEADLINEAUTO1: a rung-2 admission (a patched input with a note) never ends
 		// evaluation; the note accumulates and later checks still run. A kept refusal
 		// still wins and carries the note.
