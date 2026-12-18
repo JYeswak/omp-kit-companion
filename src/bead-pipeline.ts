@@ -40,6 +40,8 @@ import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRisk
 import type { SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
+import { evaluatePlanGate } from "./plan-gate.ts";
+import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -267,6 +269,23 @@ export interface PipelineLedger {
 	driver?: { pid: number; start: string; shared: boolean };
 	/** Set only on a `BLOCKED:rework-exhausted` ledger: the named owner and the action the bead needs. */
 	handoff?: PipelineHandoff;
+	/**
+	 * PLANSTATION1 (ompkit-23a46): the plan gate's verdict at fresh admission (configured or not, the
+	 * digests it adjudicated, reasons and failing metrics). Absent on legacy ledgers and before the gate runs.
+	 */
+	planGate?: {
+		configured: boolean;
+		shadow: boolean;
+		mission: string | null;
+		slug: string | null;
+		planRevision: string | null;
+		graphRevision: string | null;
+		scorerId: string | null;
+		sliceSha256: string | null;
+		reasons: string[];
+		metrics: string[];
+		at: string;
+	};
 	updatedAt: string;
 }
 
@@ -1171,7 +1190,69 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 			return { ok: false, code: "admit:backing-disk", detail: `only ${String(verdict.freeBytes)} bytes free on ${backing.mount ?? mount.root} (holding the checkout root); need ${String(verdict.neededBytes)} for the exact parent tree plus floor ${String(verdict.floorBytes)}; the result volume does not override the backing store`, defer: true };
 		}
 	}
+	// PLANSTATION1 (ompkit-23a46): the plan gate is an admit precondition, never a seventh station.
+	// It runs on fresh admission/re-dispatch of an ADMITTED ledger here, before claim, reserve or spawn;
+	// BUILDING/REVIEWING/LANDING ledgers never re-enter this branch, so running work is never blocked retroactively.
+	const planGate = await planAdmissionGate(ledger, env, opts.timeoutS);
+	if (!planGate.ok) return { ok: false, code: "plan-gate", detail: planGate.detail };
 	return { ok: true, code: "admit:ok", detail: `disk free ${space.free} bytes on ${space.mount ?? opts.resultDir}; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
+}
+
+/**
+ * PLANSTATION1: evaluate the repository's recorded plan verdict and the bead's recorded non-author
+ * slice review at fresh admission. A repository with no `.omp/plan.toml` is not configured and admits
+ * as before; every configured repository fails closed on missing, stale, red or self-reviewed evidence.
+ * `PIPELINE_PLAN_GATE=shadow` records the would-be refusal and admits (pilot rollout).
+ */
+async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<{ ok: true } | { ok: false; detail: string }> {
+	const at = new Date().toISOString();
+	const home = env["HOME"] ?? process.env.HOME ?? "";
+	let planConfig: PlanConfigEntry | null;
+	try {
+		planConfig = loadRepoPlanConfig(ledger.repo, home);
+	} catch (error) {
+		const detail = `plan gate refused: reasons: PLAN_CONFIG_INVALID (${error instanceof Error ? error.message : String(error)})`;
+		ledger.planGate = { configured: true, shadow: false, mission: null, slug: null, planRevision: null, graphRevision: null, scorerId: null, sliceSha256: null, reasons: ["PLAN_CONFIG_INVALID"], metrics: [], at };
+		event(ledger, detail);
+		return { ok: false, detail };
+	}
+	if (planConfig === null) {
+		ledger.planGate = { configured: false, shadow: false, mission: null, slug: null, planRevision: null, graphRevision: null, scorerId: null, sliceSha256: null, reasons: [], metrics: [], at };
+		event(ledger, "plan gate: not configured (no .omp/plan.toml); admit proceeds");
+		return { ok: true };
+	}
+	const kitRoot = env["PIPELINE_KIT_ROOT"] ?? resolve(import.meta.dir, "..");
+	let tuning: PlanningScoreTuning;
+	try {
+		tuning = loadPlanningScoreConfig(kitRoot, ledger.repo, home).tuning;
+	} catch (error) {
+		const detail = `plan gate refused: reasons: SCORER_UNAVAILABLE (${error instanceof Error ? error.message : String(error)})`;
+		ledger.planGate = { configured: true, shadow: false, mission: planConfig.mission, slug: null, planRevision: null, graphRevision: null, scorerId: null, sliceSha256: null, reasons: ["SCORER_UNAVAILABLE"], metrics: [], at };
+		event(ledger, detail);
+		return { ok: false, detail };
+	}
+	const fields = await readBeadFields(env, ledger.bead, timeoutS);
+	const evaluation = evaluatePlanGate({
+		repoRoot: ledger.repo, mission: planConfig.mission, planPath: planConfig.planPath,
+		beadExternalRef: fields.externalRef ?? null, seat: ledger.seat, tuning,
+	});
+	const shadow = env["PIPELINE_PLAN_GATE"] === "shadow";
+	ledger.planGate = {
+		configured: true, shadow, mission: evaluation.mission, slug: evaluation.slug,
+		planRevision: evaluation.planRevision, graphRevision: evaluation.graphRevision,
+		scorerId: evaluation.scorerId, sliceSha256: evaluation.sliceSha256,
+		reasons: evaluation.reasons, metrics: evaluation.metrics, at,
+	};
+	if (!evaluation.ok) {
+		if (shadow) {
+			event(ledger, `plan gate (shadow): would block BLOCKED:plan-gate: ${evaluation.detail}`);
+			return { ok: true };
+		}
+		event(ledger, evaluation.detail);
+		return { ok: false, detail: evaluation.detail };
+	}
+	event(ledger, `${evaluation.detail} (graph ${(evaluation.graphRevision ?? "").slice(0, 12)} scorer ${evaluation.scorerId.slice(0, 12)})`);
+	return { ok: true };
 }
 
 /**
@@ -2782,6 +2863,8 @@ export interface BeadFields {
 	assignee: string | null;
 	/** Tracker's current status (`open`, `in_progress`, `in_review`, ...), or null when the row carries none. */
 	status: string | null;
+	/** The bead's tracker `external_ref` (`<mission>:<slug>` written by planning convert), or null when absent. */
+	externalRef?: string | null;
 	/** The tracker row's `updated_at` stamp, the compare-and-swap proof `br update --if-unchanged` needs; absent when the row carries none. */
 	updatedAt?: string;
 	/**
@@ -3086,6 +3169,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
 	const rawStatus = row["status"];
 	const status = typeof rawStatus === "string" && rawStatus.trim() !== "" ? rawStatus.trim() : null;
+	const rawExternalRef = row["external_ref"];
+	const externalRef = typeof rawExternalRef === "string" && rawExternalRef.trim() !== "" ? rawExternalRef.trim() : null;
 	const rawUpdated = row["updated_at"];
 	const updatedAt = typeof rawUpdated === "string" && rawUpdated.trim() !== "" ? rawUpdated.trim() : undefined;
 	const control = boxes.find((box) => box.role === "control");
@@ -3099,6 +3184,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
+		externalRef,
 		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: liveParsed.boxes,
 		liveUnrunnable: liveParsed.unrunnable,

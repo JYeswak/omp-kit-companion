@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
+import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
 import type { PresentationResult } from "./output.ts";
 
 export type PlanningStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
@@ -106,7 +107,7 @@ type FleetRepo = { name: string; path: string; tracker?: string; planConfig?: st
 /** Review rounds read from a plan config's review dir (round<label>-*.md files and findings.jsonl `round`). */
 export type ReviewRounds = { labels: string[]; files: number; last_commit: string | null; last_diff: number | null };
 /** The repo's comprehensive plan, from <repo>/.omp/plan.toml [plan] (omp-kit scripts/plan_config.py schema). */
-type PlanConfigEntry = { mission: string; planPath: string; reviews: string | null; source: string; firstCommit?: string | null };
+export type PlanConfigEntry = { mission: string; planPath: string; reviews: string | null; source: string; firstCommit?: string | null };
 export type LoadedPlanningScoreConfig = {
 	raw: Record<string, unknown>;
 	tuning: PlanningScoreTuning;
@@ -781,7 +782,7 @@ function trackerRepositoryPath(path: string): string {
 	return path;
 }
 /** planConfig: a plan config file read instead of <repo>/.omp/plan.toml (single-repo mode only). */
-export type PlanningScoreOptions = { kitRoot: string; repoPath?: string; fleet?: boolean; cwd?: string; home?: string; planConfig?: string };
+export type PlanningScoreOptions = { kitRoot: string; repoPath?: string; fleet?: boolean; cwd?: string; home?: string; planConfig?: string; record?: boolean };
 function scoreRepoEntry(entry: FleetRepo, kitRoot: string, home: string, defaultTuning: PlanningScoreTuning, nowEpochSeconds: number): MissionScore[] {
 	const repoPath = expandPath(entry.path, home, kitRoot);
 	const trackerPath = trackerRepositoryPath(expandPath(entry.tracker ?? entry.path, home, kitRoot));
@@ -822,6 +823,10 @@ function scoreMission(context: RepositoryScoreContext, mission: string): Mission
 		planFirstCommit: fromPlanConfig?.firstCommit,
 		polishPreviousBeads: previous ? readIssuesAtCommit(trackerPath, previous.sha) : null,
 		polishCurrentBeads: current ? readIssuesAtCommit(trackerPath, current.sha) : null, nowEpochSeconds, stage: stringValue(settings.stage) ?? undefined, reviewRounds, ci }, config.tuning);
+}
+/** PLANSTATION1: read <repo>/.omp/plan.toml; absent is null, malformed or escaping the repo throws. */
+export function loadRepoPlanConfig(repoPath: string, home = process.env.HOME ?? ""): PlanConfigEntry | null {
+	return loadPlanConfig(resolve(repoPath), null, home);
 }
 /** Read <repo>/.omp/plan.toml (or `override`). Absent: null. Malformed, or a plan path outside the repo: throws. */
 function loadPlanConfig(repo: string, override: string | null, home: string): PlanConfigEntry | null {
@@ -878,6 +883,7 @@ const SCORE_PURPOSE = "diagnostics-only";
 export function runPlanningScore(options: PlanningScoreOptions): PresentationResult {
 	try {
 		if (options.fleet && options.repoPath) return usageFailure("--repo and --fleet are mutually exclusive");
+		if (options.record === true && options.fleet) return usageFailure("--record requires --repo PATH; --fleet keeps scoring read-only");
 		const kitRoot = resolve(options.kitRoot);
 		const home = options.home ?? process.env.HOME ?? "";
 		const baseConfig = parseConfigError(kitRoot, home);
@@ -886,12 +892,32 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 		const nowEpochSeconds = Math.floor(Date.now() / 1000);
 		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds));
 		const overall = scorePlanningFleet(rows, baseConfig.tuning);
+		let recorded: { path: string; mission: string; status: PlanningStatus; plan_revision: string; graph_revision: string; scorer_id: string } | undefined;
+		if (options.record === true) {
+			const recordRepo = resolve(options.repoPath ?? options.cwd ?? process.cwd());
+			const planConfig = loadPlanConfig(recordRepo, entries[0]?.planConfig ?? null, home);
+			if (planConfig === null)
+				return unavailable("planning score --record needs the repository's configured plan", "Add [plan] name and path to .omp/plan.toml in the repository, then rerun planning score --repo PATH --record.");
+			const missionRow = rows.find((row) => row.mission === planConfig.mission);
+			if (missionRow === undefined)
+				return unavailable("the configured mission could not be scored", "Fix the planning-score configuration, then rerun planning score --repo PATH --record.");
+			const recordedConfig = loadPlanningScoreConfig(kitRoot, recordRepo, home);
+			const recordValue = recordPlanVerdict({
+				repoRoot: recordRepo, planPath: planConfig.planPath, trackerIssuesPath: join(".beads", "issues.jsonl"),
+				mission: planConfig.mission, score: missionRow, tuning: recordedConfig.tuning,
+			});
+			recorded = {
+				path: PLAN_VERDICT_RECORD_REL, mission: recordValue.mission, status: recordValue.status,
+				plan_revision: recordValue.plan_revision, graph_revision: recordValue.graph_revision, scorer_id: recordValue.scorer_id,
+			};
+		}
 		const jsonl = [...rows, overall].map(row => ({ ...row, purpose: SCORE_PURPOSE }));
 		const text = [...rows.map((row) => row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score === null ? "UNKNOWN" : row.weighted_score) + ")"),
 			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")",
+			...(recorded === undefined ? [] : [`recorded verdict: ${recorded.path} (mission ${recorded.mission}, status ${recorded.status})`]),
 			"Planning score is diagnostic only; it cannot admit a plan."].join("\n");
 		const code = overall.status === "FAIL" ? 1 : overall.status === "UNKNOWN" ? 3 : 0;
-		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, mission_count: rows.length, metrics: overall.metrics, text }, jsonl,
+		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, mission_count: rows.length, metrics: overall.metrics, ...(recorded === undefined ? {} : { record: recorded }), text }, jsonl,
 			commands: [options.fleet ? "omp-kit planning score --fleet" : "omp-kit planning score --repo PATH"], verification: "PERFORMED" };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
