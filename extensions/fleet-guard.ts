@@ -1,7 +1,7 @@
 import { cpus } from "node:os";
-import { lstatSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-import { check as checkGit, commandFromEvent, executedShellCommands } from "../src/fleet-guard/git.ts";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { check as checkGit, commandFromEvent, executedShellCommands, privateCheckout, repositoryRoot } from "../src/fleet-guard/git.ts";
 import { check as checkReservations, exportAgentMailStorageRoot } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
 import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
@@ -12,7 +12,7 @@ import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durabl
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
 import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
-import { fleetPolicyState } from "./fleet-policy.ts";
+import { fleetPolicyState, type FleetPolicyState } from "./fleet-policy.ts";
 import { nativeIdentity } from "./native-identity.ts";
 import type { NativeContext } from "./native-identity.ts";
 import { recordGateEvent } from "./gate-events.ts";
@@ -89,17 +89,67 @@ export function checkContention(event: FleetGuardEvent, ncpu = cpus().length): F
 	return { block: true, reason: `fleet-guard CONTENTION1: ${why}; ${CONTENTION_REMEDY}` };
 }
 
-/** Ordered chain: lexical scratch, Git, repository facts, write ownership, then reservations. First block wins. */
+/** Ordered chain: lexical scratch, Git, repository facts, canonical write, write ownership, then reservations. First block wins. */
 export async function handleToolCall(event: FleetGuardEvent, context: FleetGuardContext & { childAgentName?: string }): Promise<FleetGuardBlock | undefined> {
 	const reservations = { cwd: context.cwd, agentName: context.agentName,
 		isTrackedPath: context.isTrackedPath, lookupReservations: context.lookupReservations, warn: context.warn };
 	const early = checkScratch(event, context) ?? checkGit(event, context) ?? await checkDurability(event, context) ??
-		await checkWriteOwnership(event, { ...context, fleetPolicy: fleetPolicyState });
+		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context, fleetPolicy: fleetPolicyState });
 	if (early) return early;
 	// NATIVEPREGRADE1: a native child's own hold admits the write as well as the seat's (the parent may reserve for it).
 	if (context.childAgentName && !(await checkReservations(event, { ...reservations, agentName: context.childAgentName }))) return undefined;
 	return await checkReservations(event, reservations) ?? undefined;
 }
+/**
+ * CANONWRITE1: a canonical checkout is for landing, not editing. A write/edit tool_call to a
+ * tracked file in a canonical checkout is refused before write-ownership can auto-reserve it,
+ * naming the ovnfs checkout command as the fix. Ovnfs/private checkouts and scratch paths are
+ * unaffected; untracked files are left to the normal ownership checks.
+ */
+function isCanonicalTrackedFile(root: string, rel: string): boolean {
+	try {
+		const result = runSync(["git", "-C", root, "ls-files", "--error-unmatch", "--", rel], { deadline_s: 3, max_output_bytes: 64 * 1024 });
+		return result.rc === 0 && !result.timed_out && !result.killed;
+	} catch {
+		return false;
+	}
+}
+
+export async function checkCanonicalWrite(event: FleetGuardEvent, context: FleetGuardContext): Promise<FleetGuardBlock | undefined> {
+	const tool = typeof event.toolName === "string" ? event.toolName : "";
+	if (tool !== "write" && tool !== "edit") return undefined;
+	const cwd = context.cwd ?? process.cwd();
+	const policies = new Map<string, FleetPolicyState>();
+	for (const target of toolTargetPaths(event.input)) {
+		if (target === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(target)) continue;
+		const absolute = resolveFilesystemWriteTarget(cwd, target, context);
+		if (absolute === undefined) continue;
+		let physical = absolute;
+		try { physical = realpathSync(absolute); }
+		catch {
+			try { physical = join(realpathSync(dirname(absolute)), basename(absolute)); }
+			catch { physical = absolute; }
+		}
+		const root = repositoryRoot(physical);
+		if (root === undefined || privateCheckout(root)) continue;
+		const rel = relative(root, physical).split(sep).join("/");
+		if (rel === "" || rel === ".." || rel.startsWith("../")) continue;
+		if (rel === "var/agent-tmp" || rel.startsWith("var/agent-tmp/")) continue;
+		let policy = policies.get(root);
+		if (policy === undefined) {
+			policy = await fleetPolicyState(root);
+			policies.set(root, policy);
+		}
+		if (policy.kind !== "on") continue;
+		if (!isCanonicalTrackedFile(root, rel)) continue;
+		return {
+			block: true,
+			reason: `fleet-guard CANONWRITE1: refusing ${tool} to tracked file ${rel} in the canonical checkout ${root}; edit in your own isolated checkout instead: run \`ovnfs new --name <n>\` from ${root}, then edit the returned checkout. No files were changed.`,
+		};
+	}
+	return undefined;
+}
+
 /**
  * Per-guard session rewrite state: one owned scratch dir, the literal -> file mapping, the
  * scratch-top dirs this session created (M3: only these may be adopted), and adopted dirs to
