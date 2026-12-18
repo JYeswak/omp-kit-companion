@@ -1052,6 +1052,30 @@ export async function exportNamesBead(repo: string, exportCommit: string, bead: 
 	return others.size === 0 ? { status: "UNNAMED" } : { status: "OTHER_BEAD", others: [...others].sort(), scanned, boundary };
 }
 
+/**
+ * VERIFYPARENT1 (ompkit-nqc79): the ref a planted box replays against.
+ * The export may be a descendant of the bead's own landed commit (the commit
+ * carrying its `Bead:` trailer, i.e. the BOUND commit above); its HEAD~1 is then
+ * already after the change, so `sh scripts/plant-parent.sh` (which defaults to
+ * HEAD~1) replays the post-change tree and the planted box passes vacuously.
+ * The pre-change tree is the first parent of the bound commit. Returns that
+ * parent's sha when the export is the bound commit itself or a descendant of it
+ * (verified with `git merge-base --is-ancestor`, which holds for equality), else
+ * null to keep the caller's default. A bound commit with no resolvable first
+ * parent (root commit, shallow boundary) is also null: the caller keeps HEAD~1
+ * and plant-parent.sh reports PLANT_HISTORY_UNREADABLE itself.
+ */
+export async function resolvePlantParentRef(repo: string, boundCommit: string, exportCommit: string, env: Record<string, string>): Promise<string | null> {
+	const opts = { cwd: repo, deadline_s: 60, env, max_output_bytes: 1 << 20 };
+	const ancestor = await run(["git", "merge-base", "--is-ancestor", boundCommit, exportCommit], opts);
+	if (ancestor.rc !== 0 || ancestor.timed_out || ancestor.killed) return null;
+	const parent = await run(["git", "rev-parse", "--verify", `${boundCommit}^1^{commit}`], opts);
+	if (parent.rc !== 0 || parent.timed_out || parent.killed || parent.truncated || parent.total_truncated) return null;
+	const sha = text(parent.stdout).trim();
+	if (!/^[0-9a-f]{40}$/i.test(sha) && !/^[0-9a-f]{64}$/i.test(sha)) return null;
+	return sha.toLowerCase();
+}
+
 export interface BackgroundVerifier { label: string; parent: string; session: string }
 export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; /** LESSONCLASS1 (ompkit-oomwx): the typed failure class the close lesson records (`--lesson-class`); a close without one is refused before any act runs. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line a lesson names as `path:line`, or `NONE: <reason>`. */ lessonTarget?: string; trackerRepo?: string; verifier?: BackgroundVerifier;
 	/** EXPORTCFSENV1 (ompkit-m3nny): inputs the export declares in .omp/verify-inputs.json, offered by the producer that started this run (verify-inputs.ts). */
@@ -1253,8 +1277,12 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		&& !resolvedExport.truncated && !resolvedExport.total_truncated && isFullCommit(candidate) ? candidate : null;
 	// VERIFYBIND1 (ompkit-hx1yq): the evidence binds to the claim it closes. An export no commit of which names this bead is some
 	// other change's replay; refuse before any attempt record or tracker act.
+	// VERIFYPARENT1 (ompkit-nqc79): the bound commit's first parent is the pre-change
+	// tree a planted box must replay against, even when the export is a descendant.
+	let boundCommit: string | null = null;
 	if (exportCommit !== null) {
 		const binding = await exportNamesBead(input.repo, exportCommit, input.bead, env);
+		if (binding.status === "BOUND") boundCommit = binding.commit;
 		if (binding.status === "OTHER_BEAD") {
 			// VERIFYCLOSEPATH1 (ompkit-bn21u): a verification-only bead has no commit to point at, so "verify the commit that
 			// lands it" is a dead end. Name both next actions in the refusal, with argv the caller can run as-is.
@@ -1428,6 +1456,17 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// repo root needs it, as the gates provide it (fresh-gate.sh, full-suite-verdict.sh).
 	const exportTmp = join(exportDir, "var", "agent-tmp");
 	const replayEnv: Record<string, string> = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
+	// VERIFYPARENT1 (ompkit-nqc79): pin the planted-box parent to the bead's own
+	// landed commit, so a descendant export replays the pre-change tree instead of
+	// its own HEAD~1. Null (no bound commit, non-descendant, or unresolvable
+	// parent) keeps plant-parent.sh's HEAD~1 default.
+	if (boundCommit !== null && exportCommit !== null) {
+		const plantParent = await resolvePlantParentRef(input.repo, boundCommit, exportCommit, env);
+		if (plantParent !== null) {
+			replayEnv.PLANT_PARENT = plantParent;
+			log.push(`plant parent ${plantParent} (first parent of ${boundCommit}, the commit naming ${input.bead})`);
+		}
+	}
 	if (wantsOwned) log.push(`owned fixture ${ownedDb} (per-run read-only replay)`);
 	// VERIFYGITLESS1 (ompkit-uxtod) / VERIFYSHALLOW1 (ompkit-t4l8s): the export is a history-bearing checkout detached at the exact sha, so a
 	// box sees `.git`, `HEAD~1` (the parent plant) and the runtime adapter's source-checkout fallback exactly as in a builder checkout. It lives
