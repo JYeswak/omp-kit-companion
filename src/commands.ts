@@ -207,6 +207,11 @@ const doctorData: DataSchema = { type: "object", required: [], properties: {}, a
 	{ ...statusData, properties: { ...statusData.properties, report: lspReportData, calibration: calibrationData, sessions: sessionData, deep_probe: { oneOf: [deepDoctorData, lspProbeData] }, mcp_sources: { type: "object" } } },
 	pushLatencyData,
 ] }] };
+const planningPromptData: DataSchema = { type: "object", required: ["kind", "name", "prompt", "sha256", "prompt_sha256", "text"], properties: {
+	kind: { enum: ["planning-prompt"] }, name: { enum: ["blend", "refine", "polish"] }, prompt: { type: "string" },
+	sha256: { type: "string" }, prompt_sha256: { type: "string" }, source: { type: "string" }, fleet_addendum: { type: "boolean" },
+	plan: { type: "object" }, competing: { type: "array" }, out: { type: "string" }, text: { type: "string" },
+} };
 const planningScoreData: DataSchema = { type: "object", required: ["kind", "status", "metrics"], properties: {
 	kind: { enum: ["mission", "overall"] }, repo: { type: "string" }, mission: { type: "string" },
 	status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] }, weighted_score: { type: ["number", "null"] },
@@ -895,7 +900,7 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, or check a kickoff document", usage: "planning score|convert|kickoff", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+	{ name: "planning", description: "Report planning diagnostics, convert plans, check native plan admission, check a kickoff document, or print the pinned planning prompts", usage: "planning score|convert|kickoff|prompt", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; never grants launch admission", usage: "planning score [--repo PATH] [--fleet] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
@@ -912,6 +917,12 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--yes", description: "Confirm the apply in noninteractive mode; valid only with --apply" },
 			{ name: "--amend-acceptance", description: "With --apply: append changed acceptance boxes under the native revision gate instead of refusing STALE_ACCEPTANCE; valid only with --apply" },
 		], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run --json", runnable: false, mutation: true, dataSchema: planningConvertData },
+		{ name: "prompt", description: "Print one pinned planning prompt (blend, refine or polish) from the installed kit; refuses a prompt that no longer matches its recorded sha256", usage: "planning prompt blend|refine|polish [--plan PATH] [--competing FILE ...] [--fleet] [--out FILE] [--json]", argument: "blend|refine|polish", flags: [
+			{ name: "--plan", value: "PATH", description: "refine: the plan embedded in the prompt (required); polish: validated and recorded in --json, the prompt text is unchanged" },
+			{ name: "--competing", value: "FILE", repeatable: true, description: "blend: one competing plan per flag, appended after the prompt (at least one required)" },
+			{ name: "--fleet", description: "polish only: append the fleet addendum after the pinned prompt" },
+			{ name: "--out", value: "FILE", description: "Write the prompt to FILE instead of stdout; refuses to overwrite" },
+		], example: "omp-kit planning prompt refine --plan PLAN.md --json", runnable: false, dataSchema: planningPromptData },
 		{ name: "kickoff", description: "Check that a kickoff document states what it is, who uses it, the end state and the constraints; presence only, never sharpness", usage: "planning kickoff check --file PATH [--json]", argument: "check", flags: [
 			{ name: "--file", value: "PATH", description: "Kickoff Markdown to check; never modified" },
 		], example: "omp-kit planning kickoff check --file KICKOFF.md --json", runnable: false, dataSchema: planningKickoffData },
