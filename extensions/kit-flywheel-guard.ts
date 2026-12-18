@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,10 +157,13 @@ export interface FlywheelBeforeSubagentSpawnEvent {
 export interface FlywheelGuardApi {
 	on(event: "session_compact", handler: (event: { type: "session_compact" }, ctx: FlywheelContext) => unknown): void;
 	on(event: "session_start", handler: (event: { type: "session_start" }, ctx: FlywheelContext) => unknown): void;
+	on(event: "turn_start", handler: (event: { type: "turn_start" }, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_call", handler: (event: FlywheelToolCallEvent, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_execution_end", handler: (event: FlywheelToolExecutionEndEvent, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_execution_start", handler: (event: { toolCallId?: unknown; toolName?: unknown }, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_result", handler: (event: FlywheelToolResultEvent, ctx: FlywheelContext) => unknown): void;
+	getActiveTools?(): readonly string[];
+	setActiveTools?(toolNames: string[]): Promise<void>;
 	getAllTools?(): readonly { name: string }[];
 	registerTool?: ExtensionAPI["registerTool"];
 	zod?: ExtensionAPI["zod"];
@@ -1599,17 +1602,113 @@ export function checkGoalSend(event: FlywheelToolCallEvent, owner: string | null
  * flag: background agents and other seats are unaffected. */
 export const CHIEF_NO_BLOCKING_ASK = "CHIEF_NO_BLOCKING_ASK";
 
-export function checkChiefAsk(event: FlywheelToolCallEvent, owner: string | null, chiefs: readonly string[] | null): FlywheelToolCallResult | undefined {
+export function checkChiefAsk(event: FlywheelToolCallEvent, owner: string | null, chiefs: readonly string[] | null, opts?: { grillReady?: boolean; markerPath?: string }): FlywheelToolCallResult | undefined {
 	if (typeof event.toolName !== "string" || event.toolName.toLowerCase() !== "ask") return undefined;
 	if (owner === null || chiefs === null) return undefined;
 	const isChief = chiefs.some(chief => chief.toLowerCase() === owner.toLowerCase());
 	if (!isChief) return undefined;
+	// GRILLREADY1 (ompkit-grillready-owpvfo, J-2026-12-18-24): a recorded
+	// grill-ready marker lets the chief's ask through for that session.
+	// Without it the CHIEFNOASK1 refusal stands.
+	if (opts?.grillReady === true) return undefined;
 	return {
 		block: true,
 		reason: `kit-flywheel-guard ${CHIEF_NO_BLOCKING_ASK}: ${owner} may not call the blocking ask tool (J-2026-12-18-18). `
 			+ "Create a decisions task with the effect, recommendation, default and deadline, "
-			+ "write the question in the chat reply, and keep ticking. Nothing was asked.",
+			+ "write the question in the chat reply, and keep ticking. Nothing was asked."
+			+ (opts?.markerPath !== undefined ? ` For a grill Joshua joined, record readiness at ${opts.markerPath}; the guard and the tool list consult it.` : ""),
 	};
+}
+
+/** XDG config home for a (home, env) pair. Shared by the roster path and the grill-ready marker directory. */
+export function configHomeFor(env: Record<string, string | undefined>, home: string): string {
+	return env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config");
+}
+
+/** Directory holding one grill-ready marker file per session. A recorded
+ * marker survives context compaction, so readiness still holds after
+ * session_compact clears the guard's in-memory maps. */
+export function grillReadyDir(home: string, env: Record<string, string | undefined>): string {
+	return join(configHomeFor(env, home), "omp-kit", "grill-ready");
+}
+
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Marker path for a session, or null when the session id is missing or
+ * unsafe. Null reads as not ready (fail closed: the refusal stands). */
+export function grillReadyMarkerPath(home: string, env: Record<string, string | undefined>, sessionId: string | undefined | null): string | null {
+	if (typeof sessionId !== "string" || !SESSION_ID_PATTERN.test(sessionId)) return null;
+	return join(grillReadyDir(home, env), sessionId);
+}
+
+/** Record grill readiness for a session. The seat writes this after Joshua
+ * says he is ready for a grill. Returns the marker path. */
+export function recordGrillReady(home: string, env: Record<string, string | undefined>, sessionId: string, actor: string): string {
+	const path = grillReadyMarkerPath(home, env, sessionId);
+	if (path === null) throw new Error("kit-flywheel-guard GRILLREADY1: refusing to record a marker for a missing or unsafe session id");
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `grill-ready\n${new Date().toISOString()} ${actor}\n`);
+	return path;
+}
+
+/** True when a recorded grill-ready marker holds for the session. A missing,
+ * unsafe or unreadable marker reads as not ready. */
+export function grillReadySession(home: string, env: Record<string, string | undefined>, sessionId: string | undefined | null): boolean {
+	const path = grillReadyMarkerPath(home, env, sessionId);
+	if (path === null) return false;
+	try {
+		return readFileSync(path, "utf8").split("\n", 1)[0]?.trim() === "grill-ready";
+	} catch {
+		return false;
+	}
+}
+
+export type ChiefToolShape = "hidden" | "shown" | "skipped" | "unsupported";
+
+/** GRILLREADY1 shaping: hide `ask` from the chief seat's model without a
+ * recorded marker, restore it with one. Non-chief seats are skipped;
+ * hosts without the tool-selection API report "unsupported" and change nothing. */
+export async function shapeChiefTools(args: {
+	activeTools?: () => readonly string[];
+	setTools?: (names: string[]) => Promise<void>;
+	owner: string | null;
+	chiefs: readonly string[] | null;
+	grillReady: boolean;
+}): Promise<ChiefToolShape> {
+	const { owner, chiefs, grillReady } = args;
+	if (owner === null || chiefs === null) return "skipped";
+	if (!chiefs.some(chief => chief.toLowerCase() === owner.toLowerCase())) return "skipped";
+	if (typeof args.activeTools !== "function" || typeof args.setTools !== "function") return "unsupported";
+	const current = args.activeTools();
+	const hasAsk = current.some(name => name.toLowerCase() === "ask");
+	if (grillReady) {
+		if (hasAsk) return "shown";
+		await args.setTools([...current, "ask"]);
+		return "shown";
+	}
+	if (!hasAsk) return "hidden";
+	await args.setTools(current.filter(name => name.toLowerCase() !== "ask"));
+	return "hidden";
+}
+
+/** Resolve the roster and shape one session or turn. Never fatal: an unreadable
+ * roster reads as no chiefs (skip), matching the tool_call path's fail-open. */
+async function shapeChiefTurn(pi: FlywheelGuardApi, env: Record<string, string | undefined>, home: string, rosterPath: string, ctx: FlywheelContext): Promise<ChiefToolShape> {
+	const rawSessionId = ctx.sessionManager?.getSessionId?.();
+	const sessionId = typeof rawSessionId === "string" ? rawSessionId : undefined;
+	let chiefs: readonly string[] | null = null;
+	try {
+		chiefs = rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs;
+	} catch {
+		chiefs = null;
+	}
+	return shapeChiefTools({
+		activeTools: typeof pi.getActiveTools === "function" ? () => pi.getActiveTools!() : undefined,
+		setTools: typeof pi.setActiveTools === "function" ? (names) => pi.setActiveTools!(names) : undefined,
+		owner: admissionOwner(env),
+		chiefs,
+		grillReady: grillReadySession(home, env, sessionId),
+	});
 }
 
 /** DEADLINEAUTO1 (ompkit-1ra0d.177): the kit's chosen policy default a `timeout: 0`
@@ -2921,7 +3020,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	const home = deps.home ?? homedir();
 	// Operator data is not part of a skill installation. An explicit roster
 	// override supports existing fleets; portable installs follow XDG config.
-	const configHome = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config");
+	const configHome = configHomeFor(env, home);
 	const configuredRoster = deps.rosterPath !== undefined || env.OMP_KIT_FLEET_ROSTER !== undefined;
 	const rosterPath = deps.rosterPath ?? env.OMP_KIT_FLEET_ROSTER?.trim() ?? join(configHome, "omp-kit", "fleet-roster.json");
 	const protectedSpawner = async (ctx: FlywheelContext): Promise<boolean | "unreadable fleet roster"> => {
@@ -3094,6 +3193,18 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		if (!projected.ok) {
 			ctx.ui?.notify(`kit-flywheel-guard GATEPLANE1: br shim PATH projection failed (${projected.reason}); Python/Bun br calls may bypass admission.`, "warning");
 		}
+		// GRILLREADY1 (ompkit-grillready-owpvfo): shape the first turn's tools.
+		// The guard still refuses every unmarked ask call, so shaping can only hide, never smuggle.
+		shapeChiefTurn(pi, env, home, rosterPath, ctx).catch((error) => {
+			ctx.ui?.notify(`kit-flywheel-guard GRILLREADY1: tool shaping failed (${error instanceof Error ? error.message : String(error)}); ask stays as the host left it.`, "warning");
+		});
+	});
+	pi.on("turn_start", (_event, ctx) => {
+		// GRILLREADY1: reassert the tool list every turn, so a marker recorded
+		// mid-session takes effect on the next turn without a failed try.
+		shapeChiefTurn(pi, env, home, rosterPath, ctx).catch((error) => {
+			ctx.ui?.notify(`kit-flywheel-guard GRILLREADY1: tool shaping failed (${error instanceof Error ? error.message : String(error)}); ask stays as the host left it.`, "warning");
+		});
 	});
 	pi.on("session_compact", async (_event, ctx) => {
 		pendingCalls.clear();
@@ -3229,7 +3340,13 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 			} catch {
 				chiefs = null;
 			}
-			const chiefAsk = checkChiefAsk(event, admissionOwner(env), chiefs);
+			const rawSessionId = ctx.sessionManager?.getSessionId?.();
+			const turnSessionId = typeof rawSessionId === "string" ? rawSessionId : undefined;
+			const markerPath = grillReadyMarkerPath(home, env, turnSessionId);
+			const chiefAsk = checkChiefAsk(event, admissionOwner(env), chiefs, {
+				grillReady: markerPath !== null && grillReadySession(home, env, turnSessionId),
+				...(markerPath === null ? {} : { markerPath }),
+			});
 			if (chiefAsk !== undefined) return refuseWithNotices(chiefAsk);
 		}
 		// DEADLINEAUTO1: a rung-2 admission (a patched input with a note) never ends

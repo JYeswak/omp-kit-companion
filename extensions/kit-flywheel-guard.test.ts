@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import kitFlywheelGuard, { FINITE_JOB_DEFAULT_TIMEOUT_S, FLYWHEEL_EXEC_TIMEOUT_MS, isMutatingCall, trackerRequests, normalizeRemoteUrl } from "./kit-flywheel-guard";
+import kitFlywheelGuard, { CHIEF_NO_BLOCKING_ASK, FINITE_JOB_DEFAULT_TIMEOUT_S, FLYWHEEL_EXEC_TIMEOUT_MS, checkChiefAsk, grillReadyMarkerPath, grillReadySession, isMutatingCall, normalizeRemoteUrl, recordGrillReady, shapeChiefTools, trackerRequests } from "./kit-flywheel-guard";
 import type { FlywheelBeforeSubagentSpawnEvent, FlywheelContext, FlywheelExecResult, FlywheelGuardApi, FlywheelToolCallResult } from "./kit-flywheel-guard";
 import { createFlywheelHost, toolCall, bashInput } from "../tests/fleet-guard/kit-flywheel-host";
 import type { FakeHost, Responder } from "../tests/fleet-guard/kit-flywheel-host";
@@ -1933,6 +1933,65 @@ describe("CHIEFNOASK1 chief cannot block on ask", () => {
 	test("CHIEFNOASK1 lets another seat's ask through", async () => {
 		const { result } = await askSeat("SilverCondor", undefined, true, withDefault, "goal");
 		expect(result?.block).not.toBe(true);
+	});
+});
+
+describe("GRILLREADY1 grill-session marker and tool shaping", () => {
+	test("GRILLREADY1 marker lets a recorded grill-ready chief ask through", () => {
+		const home = freshDir(base, "grill-home-");
+		const env = { AGENT_NAME: "PeachLeopard" };
+		const sessionId = "sess-grill-1";
+		// No marker: the refusal stands.
+		expect(grillReadySession(home, env, sessionId)).toBe(false);
+		const refused = checkChiefAsk({ toolName: "ask" }, "PeachLeopard", ["PeachLeopard"], { grillReady: false });
+		expect(refused?.block).toBe(true);
+		expect(String(refused?.reason ?? "")).toContain(CHIEF_NO_BLOCKING_ASK);
+		// Recorded marker: allowed through.
+		const path = recordGrillReady(home, env, sessionId, "PeachLeopard");
+		expect(grillReadySession(home, env, sessionId)).toBe(true);
+		expect(checkChiefAsk({ toolName: "ask" }, "PeachLeopard", ["PeachLeopard"], { grillReady: grillReadySession(home, env, sessionId), markerPath: path })).toBeUndefined();
+	});
+	test("GRILLREADY1 marker stays closed on a missing or unsafe session id", () => {
+		const home = freshDir(base, "grill-home-");
+		const env = { AGENT_NAME: "PeachLeopard" };
+		expect(grillReadyMarkerPath(home, env, undefined)).toBeNull();
+		expect(grillReadyMarkerPath(home, env, "../escape")).toBeNull();
+		expect(grillReadyMarkerPath(home, env, "")).toBeNull();
+		expect(grillReadySession(home, env, undefined)).toBe(false);
+		expect(grillReadySession(home, env, "../escape")).toBe(false);
+		expect(() => recordGrillReady(home, env, "../escape", "PeachLeopard")).toThrow();
+	});
+	test("GRILLREADY1 tools hides ask without a marker and restores it with one", async () => {
+		const chiefs = ["PeachLeopard"];
+		let active = ["read", "ask", "bash"];
+		const calls: string[][] = [];
+		const activeTools = () => active;
+		const setTools = async (names: string[]) => {
+			calls.push(names);
+			active = names;
+		};
+		expect(await shapeChiefTools({ activeTools, setTools, owner: "PeachLeopard", chiefs, grillReady: false })).toBe("hidden");
+		expect(active).toEqual(["read", "bash"]);
+		expect(await shapeChiefTools({ activeTools, setTools, owner: "PeachLeopard", chiefs, grillReady: true })).toBe("shown");
+		expect(active).toEqual(["read", "bash", "ask"]);
+		// Already shaped: no redundant host call.
+		const before = calls.length;
+		expect(await shapeChiefTools({ activeTools, setTools, owner: "PeachLeopard", chiefs, grillReady: true })).toBe("shown");
+		expect(calls.length).toBe(before);
+		expect(await shapeChiefTools({ activeTools, setTools, owner: "PeachLeopard", chiefs, grillReady: false })).toBe("hidden");
+		expect(active).toEqual(["read", "bash"]);
+	});
+	test("GRILLREADY1 tools leaves other seats alone and reports hosts without the API", async () => {
+		const chiefs = ["PeachLeopard"];
+		const activeTools = () => ["read", "ask"];
+		let called = false;
+		const setTools = async (_names: string[]) => {
+			called = true;
+		};
+		expect(await shapeChiefTools({ activeTools, setTools, owner: "SilverCondor", chiefs, grillReady: false })).toBe("skipped");
+		expect(called).toBe(false);
+		expect(await shapeChiefTools({ owner: "PeachLeopard", chiefs, grillReady: false })).toBe("unsupported");
+		expect(await shapeChiefTools({ owner: null, chiefs, grillReady: false })).toBe("skipped");
 	});
 });
 
