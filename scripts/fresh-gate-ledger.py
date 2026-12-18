@@ -73,6 +73,13 @@ entry = {"version": 2, "ts": datetime.now(timezone.utc).isoformat(),
                     "workers": {"bun": int(os.environ["WORKER_COUNT"]), "scripts": int(any(row["runner"] != "bun" for row in rows))}, "stages": stages},
          "evidence": {"complete": bool(declared) and len(rows) == len(declared) and all(row["complete"] for row in rows),
                       "declared_files": declared, "files": rows}}
+# BASERED1 (ompkit-mcbyb): a failing affected test excused because it is already red at the base is named
+# in the row, so a reader can tell "nothing failed" from "the failure predates the candidate". Additive:
+# the block is absent when the caller names no excused test.
+base_red_named = [path for path in os.environ.get("BASE_RED_NAMES", "").splitlines() if path.strip()]
+base_red_unknown = [path for path in os.environ.get("BASE_UNKNOWN_NAMES", "").splitlines() if path.strip()]
+if base_red_named or base_red_unknown:
+    entry["base_red"] = {"named": base_red_named, "unknown": base_red_unknown}
 # FULLHANDOFF1: a FULL plan admitted by the exact tree's main-role full-suite PASS ran every suite,
 # so its evidence is complete and names the tree that PASS was keyed to.
 full_tree_path = Path(os.environ.get("FULL_SUITE_TREE_FILE") or "")
