@@ -7,7 +7,7 @@
  * commit's bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -81,3 +81,17 @@ test("the policy stub refuses a gate report from in_progress, as br does", async
 	expect(reported.rc).not.toBe(0);
 	expect(new TextDecoder().decode(reported.stderr)).toContain("workflow does not require gate 'min_reviewers' for transition 'in_progress -> closed'");
 }, fixtureDeadlineS(60) * 1000);
+test("a tracker whose workflow declares no min_reviewers gate: the refusal is recorded and the run still reaches CLOSED", async () => {
+	const h = await makeHarness({ policy: "gateless" });
+	h.mkBead("kit-gord4");
+	const out = await h.run("run", FLAGS(h, "kit-gord4"));
+	expect(out.code).toBe(0);
+	expect(out.data["state"]).toBe("CLOSED");
+	const ledger = ledgerOf(h, "kit-gord4");
+	expect(ledger.events.some((line) => line.includes("not required by this tracker's workflow"))).toBe(true);
+	// Both stations still attempted the report, and the gateless stub refused each one without recording a gate row.
+	expect(h.calls("br").filter((line) => line.includes("gate report kit-gord4")).length).toBe(2);
+	expect(existsSync(join(h.dir, "tracker-gates-kit-gord4.json"))).toBe(false);
+	// The run reached the close instead of stopping at BLOCKED:reviewer-gate; the fake verify prints CLOSED and does not move the bead.
+	expect(ledger.events.some((line) => line.includes("closed at"))).toBe(true);
+}, fixtureDeadlineS(120) * 1000);

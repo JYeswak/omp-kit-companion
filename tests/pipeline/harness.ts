@@ -55,7 +55,7 @@ function sh(body: string): string {
 	// (e.g. a commit-msg verification gate) that would refuse the fixture's
 	// throwaway commits. An explicit empty hooks path rides every git call the
 	// harness and its shims make, so fixtures never depend on machine config.
-export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<string, string> } = {}): Promise<Harness> {
+export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<string, string>; policy?: "strict" | "gateless" } = {}): Promise<Harness> {
 	const mode = resolveIsolationMode(opts.mode);
 	const dir = ownedTmp("pipeline-test").path;
 	const bin = join(dir, "bin");
@@ -137,7 +137,7 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 
 	// The tracker's gate and status rules, enforced like br 0.7.x does against the kit's strict policy (tests/fixtures/pipeline/br-policy.json):
 	// a status change must be an allowed transition with its required fields, and `gate report --to T` must name a gated edge from the CURRENT status.
-	copyFileSync(join(import.meta.dir, "../fixtures/pipeline/br-policy.json"), join(dir, "tracker-policy.json"));
+	copyFileSync(join(import.meta.dir, `../fixtures/pipeline/br-policy${opts.policy === "gateless" ? "-gateless" : ""}.json`), join(dir, "tracker-policy.json"));
 	writeFileSync(join(dir, "tracker-policy.py"), `import json, os, sys
 dirp, args = sys.argv[1], sys.argv[2:]
 policy = json.load(open(os.path.join(dirp, "tracker-policy.json")))
