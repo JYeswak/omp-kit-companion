@@ -17,7 +17,7 @@
       "worker_rule": "gate-default-widths"
     },
     "cap_s": 90,
-    "decision": "90 s qualified wall ceiling; start/end load1 <= 2.5x ncpu (raised from 0.5x on 2026-12-09 per Joshua: work is not halted below load 80, and a 32-core host is comfortable at 80 = 2.5x cores; max_load_per_cpu widened) and actual gate widths equal its own defaults for the selection (including concurrent Bun/script stages). Otherwise budget item NOT_CALIBRATED, no budget PASS credit, but other commit gates continue. Frozen CPU-equivalent overages refuse at any load.",
+    "decision": "90 s qualified wall ceiling; start/end load1 <= 2.5x ncpu (raised from 0.5x on 2026-12-09 per Joshua: work is not halted below load 80, and a 32-core host is comfortable at 80 = 2.5x cores; max_load_per_cpu widened) and actual gate widths equal its own defaults for the selection (including concurrent Bun/script stages). Otherwise budget item NOT_CALIBRATED, no budget PASS credit, but other commit gates continue. Frozen CPU-equivalent overages refuse at any load. GATEBUDGET1 (ompkit-w9w4i, 2026-12-18): wall_quiet_load_per_cpu = 1; the wall clock decides only at or below 1 load per CPU. Above that, a wall overage with no CPU-equivalent overage is QUEUED (exit 76, neither RED nor PASS) naming elapsed, cpu and load, because it is queueing, not the file own work; quiet-host wall overages and frozen CPU-equivalent overages still refuse (measured row: tests/cli/release-local.test.ts 159.5 s wall / 42.5 s cpu under the 90 s ceiling at load1 77 on 32 cores).",
     "grandfathered": {
       "tests/cli/private-index-land.test.ts": {
         "measured_s": 139.818255083,
@@ -49,6 +49,7 @@
           "output_sha256": "f1827531377d743dacd536fd2e5eca454d0823d97ddd873b6349e3c89c719011"
         }
       }
-    }
+    },
+    "wall_quiet_load_per_cpu": 1
   }
 }
