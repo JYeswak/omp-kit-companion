@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { run as runProcess } from "../../src/kitlib/run.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { resolveTopologyToolPath } from "../../extensions/skill-topology-session-start.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 // Repositories are case-owned; only the immutable installed hook template is shared.
@@ -576,6 +577,28 @@ test("PUSHBEHIND1: a behind WIP candidate is judged on merge-base while destinat
 	expect(recorded).not.toContain("extensions/ahead-only.ts");
 	expect(recorded).not.toContain(`\n${advanced}\n`);
 }, fixtureDeadlineS(120) * 1_000);
+
+test("PORTPATH1a: skill-topology gate resolves from HOME and honors overrides without machine paths", async () => {
+	// A synthetic HOME picks up its own gate instead of the operator's machine path.
+	expect(resolveTopologyToolPath("zestgraph-skill-topology-gate", { HOME: "/synth-home" })).toBe(
+		"/synth-home/.local/bin/zestgraph-skill-topology-gate",
+	);
+	expect(resolveTopologyToolPath("skill-topology-hook", { HOME: "/synth-home/" })).toBe(
+		"/synth-home/.local/bin/skill-topology-hook",
+	);
+	// A configured gate path wins over HOME.
+	expect(
+		resolveTopologyToolPath("zestgraph-skill-topology-gate", {
+			HOME: "/synth-home",
+			SKILL_TOPOLOGY_GATE_PATH: "/opt/gates/zestgraph-skill-topology-gate",
+		}),
+	).toBe("/opt/gates/zestgraph-skill-topology-gate");
+	// No HOME falls back to the bare command name so PATH resolution applies.
+	expect(resolveTopologyToolPath("skill-topology-hook", {})).toBe("skill-topology-hook");
+	// The shipped gate must not hardcode the operator's machine-specific home.
+	const shipped = readFileSync(join(repoRoot, "extensions/skill-topology-session-start.ts"), "utf8");
+	expect(shipped).not.toContain("/Users/josh/.local/bin");
+});
 
 test("gates: pre-push admits a clean range without a baseline", async () => {
 	const repo = await newPrepushRepo("prepush-paths-baseline-less", false);

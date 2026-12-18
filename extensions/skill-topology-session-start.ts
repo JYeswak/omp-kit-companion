@@ -56,8 +56,14 @@ type OmpExtensionApi = {
   sendMessage: (message: string, options?: { deliverAs?: "steer" | "followUp" | "nextTurn" }) => void;
 };
 
-const GATE_PATH = "/Users/josh/.local/bin/zestgraph-skill-topology-gate";
-const HOOK_PATH = "/Users/josh/.local/bin/skill-topology-hook";
+const GATE_COMMAND: TopologyCommand = "zestgraph-skill-topology-gate";
+const HOOK_COMMAND: TopologyCommand = "skill-topology-hook";
+// Portable install location: resolved from the operator's HOME at call time so a
+// synthetic HOME (tests, fresh machines) picks up its own gate. Never hardcode a
+// machine-specific home directory here; the portable-paths gate refuses it.
+const LOCAL_BIN_SEGMENT = ".local/bin";
+const GATE_PATH_ENV = "SKILL_TOPOLOGY_GATE_PATH";
+const HOOK_PATH_ENV = "SKILL_TOPOLOGY_HOOK_PATH";
 const COMMAND_TIMEOUT_MS = 15_000;
 const COMMAND_FAILURE_MESSAGE = "skill-topology SessionStart command failed; inspect native hook health.";
 
@@ -118,13 +124,26 @@ async function runOne(
   }
 }
 
+export function resolveTopologyToolPath(
+  command: TopologyCommand,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const overrideKey = command === GATE_COMMAND ? GATE_PATH_ENV : HOOK_PATH_ENV;
+  const override = (env[overrideKey] ?? "").trim();
+  if (override !== "") return override;
+  const home = (env.HOME ?? "").trim().replace(/\/+$/, "");
+  if (home !== "") return `${home}/${LOCAL_BIN_SEGMENT}/${command}`;
+  return command;
+}
+
 export function makeTopologyHookRunner(
   spawn: SpawnProcess = spawnNative,
   timeoutMs = COMMAND_TIMEOUT_MS,
+  env: Record<string, string | undefined> = process.env,
 ): TopologyHookRunner {
   return async (payload, cwd) => Promise.all([
-    runOne("zestgraph-skill-topology-gate", GATE_PATH, payload, cwd, spawn, timeoutMs),
-    runOne("skill-topology-hook", HOOK_PATH, payload, cwd, spawn, timeoutMs),
+    runOne(GATE_COMMAND, resolveTopologyToolPath(GATE_COMMAND, env), payload, cwd, spawn, timeoutMs),
+    runOne(HOOK_COMMAND, resolveTopologyToolPath(HOOK_COMMAND, env), payload, cwd, spawn, timeoutMs),
   ]);
 }
 
