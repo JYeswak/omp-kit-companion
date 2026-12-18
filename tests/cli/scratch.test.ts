@@ -1968,6 +1968,14 @@ test("scratch apply writes one metrics receipt and rotates logs at one MiB", () 
 test("failed expiry stays in the failed bucket across ticks", () => {
   const home = useState();
   const now = Date.now();
+  // SCRATCHSUITE1 (ompkit-ed9s3): resolveScratchRoots(home) returns this machine's real scratch roots even
+  // for a fixture home, so an exact bucket count measured against them is ambient state, not code. Pin the
+  // roots to a fixture root for the duration and restore, as the neighbouring cases already do.
+  const root = agentTmp("failed-bucket");
+  roots.push(root);
+  const previousRoots = process.env.OMP_KIT_SCRATCH_ROOTS;
+  process.env.OMP_KIT_SCRATCH_ROOTS = root;
+  try {
   const qt = quarantineDir(home);
   mkdirSync(qt, { recursive: true });
   const path = join(qt, quarantineEntryFor("failed-persist", new Date(now - 25 * 3600 * 1000)));
@@ -1989,6 +1997,10 @@ test("failed expiry stays in the failed bucket across ticks", () => {
   expect(existsSync(marked)).toBe(true);
   expect(quarantineBuckets(home, now).failed.entries).toBe(1);
   expect(quarantineBuckets(home, now).expiredHeld.entries).toBe(0);
+  } finally {
+    if (previousRoots === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
+    else process.env.OMP_KIT_SCRATCH_ROOTS = previousRoots;
+  }
 });
 
 test("failure marker does not rename an open or replaced quarantine directory", () => {
@@ -2926,21 +2938,27 @@ test("SCRATCHMARK1: a dir carrying a release marker is omitted from mine and the
   roots.push(root);
   process.env.OMP_KIT_SCRATCH_ROOTS = root;
   const dir = sessionDir(root, "mark1", process.pid);
-  const fields = { pid: String(process.pid), label: "mark1", repo: fixtureRepo, created: "2026-10-01T00:00:00Z", bin: "throwaway", purpose: "probe" };
+  // SCRATCHSUITE1 (ompkit-ed9s3): disposal accounting is exact-seat ownership, so a fixture owner with no
+  // agent/session can never be listed - the row was dropped before the marker was read and the case asserted
+  // undefined. The fixture now names a seat and the caller agrees with it, which is what a real owner file
+  // holds; the marker behaviour is then the only thing under test.
+  const fields = { pid: String(process.pid), label: "mark1", repo: fixtureRepo, created: "2026-10-01T00:00:00Z", bin: "throwaway", purpose: "probe", agent: "FixtureSeat", session: "fixture-session" };
+  const caller = () => ({ agent: "FixtureSeat", sessions: ["fixture-session"], main: "fixture-session" });
+  const deps = () => depsFor({ callerSeat: caller });
   writeFileSync(join(dir, ".owner"), ownerText(fields));
   // First release writes the marker.
-  expect(releaseScratch(dir, home, depsFor(), { bin: "throwaway" })).toMatchObject({ ok: true, reason: "owner-released" });
+  expect(releaseScratch(dir, home, deps(), { bin: "throwaway" })).toMatchObject({ ok: true, reason: "owner-released" });
   expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
   // Rehome-style drift: same seat pid, rewritten owner text, so the owner hash no longer matches the marker.
   writeFileSync(join(dir, ".owner"), ownerText({ ...fields, label: "mark1-moved" }));
   // Mine and the save guard omit the marked dir instead of owing it.
-  const rows = ownedScratch(home, depsFor());
+  const rows = ownedScratch(home, deps());
   expect(rows.find((row) => row.dir === dir)?.state).toBe("released");
   expect(rows.filter(owesRelease).some((row) => row.dir === dir)).toBe(false);
-  expect(disposalGate(home, "push", depsFor()).owed.some((row) => row.dir === dir)).toBe(false);
+  expect(disposalGate(home, "push", deps()).owed.some((row) => row.dir === dir)).toBe(false);
   // A second release reports already-released (rc 0) instead of refusing.
-  expect(releaseScratch(dir, home, depsFor(), { bin: "throwaway" })).toMatchObject({ ok: true, changed: false, reason: "already-released" });
+  expect(releaseScratch(dir, home, deps(), { bin: "throwaway" })).toMatchObject({ ok: true, changed: false, reason: "already-released" });
   // Deleting the marker makes mine list it again.
   rmSync(join(dir, ".omp-kit-release"));
-  expect(ownedScratch(home, depsFor()).find((row) => row.dir === dir)?.state).toBe("unreleased");
+  expect(ownedScratch(home, deps()).find((row) => row.dir === dir)?.state).toBe("unreleased");
 });
