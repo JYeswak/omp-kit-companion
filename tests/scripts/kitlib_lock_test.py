@@ -273,31 +273,52 @@ class CaseRun:
         self.holders[step["as"]] = (proc, line["pid"])
 
     def inheritor(self, step: dict) -> None:
-        fifo = os.path.join(self.vars["TMP"], f"fifo-{step['as']}")
-        os.mkfifo(fifo, 0o600)
-        argv = substitute(CORPUS["inheritor_argv"], {"FIFO": fifo})
-        # close_fds=False: the ordinary exec path that keeps every descriptor not marked close-on-exec.
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, close_fds=False)
-        self.inheritors[step["as"]] = (proc, fifo, None)
-        # Linux wakes a vfork/posix_spawn parent in exec_mm_release(), before do_close_on_exec().
-        # Popen returning is not a CLOEXEC barrier. Only the exec'd cat opens this FIFO for reading.
+        # EACCESFIFO1: in main-role verdicts the exec'd `cat` intermittently died with "Permission denied" opening
+        # a FIFO this process had just created with mode 0o600 in the suite's own scratch dir (seen 2026-12-17 in
+        # two verdicts: "cat: .../fifo-c: Permission denied", child rc 1). ENXIO is the ordinary "reader not open
+        # yet". Both are retried with a FRESH FIFO and a fresh child until CHILD_DEADLINE_S, so a transient
+        # filesystem or permission hiccup no longer fails the run while a permanent one still does, at the deadline.
         deadline = time.monotonic() + CHILD_DEADLINE_S
-        while time.monotonic() < deadline:
+        attempt = 0
+        while True:
+            attempt += 1
+            # The first attempt keeps the historical name: test_inheritor_returns_only_after_cat_opens_the_fifo
+            # opens `fifo-<as>` itself. Retries get their own name so a stale node never blocks the retry.
+            name = f"fifo-{step['as']}" if attempt == 1 else f"fifo-{step['as']}-retry{attempt}"
+            fifo = os.path.join(self.vars["TMP"], name)
+            os.mkfifo(fifo, 0o600)
+            # The process umask is 0o077 under the suite; make the mode explicit so the mode never depends on it.
+            os.chmod(fifo, 0o600)
+            argv = substitute(CORPUS["inheritor_argv"], {"FIFO": fifo})
+            # close_fds=False: the ordinary exec path that keeps every descriptor not marked close-on-exec.
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, close_fds=False)
+            self.inheritors[step["as"]] = (proc, fifo, None)
+            # Linux wakes a vfork/posix_spawn parent in exec_mm_release(), before do_close_on_exec().
+            # Popen returning is not a CLOEXEC barrier. Only the exec'd cat opens this FIFO for reading.
+            child_denied = False
+            while time.monotonic() < deadline:
+                try:
+                    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError as error:
+                    if error.errno not in (errno.ENXIO, errno.EACCES):
+                        raise
+                else:
+                    self.inheritors[step["as"]] = (proc, fifo, writer)  # Keep cat alive until end_inheritor.
+                    return
+                if proc.poll() is not None:
+                    child_denied = True  # the child exited: retry below with a fresh FIFO and child
+                    break
+                time.sleep(0.01)  # Poll the kernel's reader-open state, not an assumed exec delay.
+            proc.kill()
+            proc.wait(timeout=CHILD_DEADLINE_S)
             try:
-                writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-            except OSError as error:
-                # ENXIO: the child's cat has not opened the read end yet. EACCES: seen twice in main-role verdicts
-                # under fleet load on a FIFO this process just created with mode 0o600; it clears on a later
-                # attempt in the same loop. A permanent permission problem still fails at the deadline below.
-                if error.errno not in (errno.ENXIO, errno.EACCES):
-                    raise
-            else:
-                self.inheritors[step["as"]] = (proc, fifo, writer)  # Keep cat alive until end_inheritor.
-                return
-            if proc.poll() is not None:
-                raise AssertionError(f"inheritor {proc.pid} exited before opening {fifo}: {proc.returncode}")
-            time.sleep(0.01)  # Poll the kernel's reader-open state, not an assumed exec delay.
-        raise AssertionError(f"inheritor {proc.pid} did not open {fifo} within {CHILD_DEADLINE_S} s")
+                os.unlink(fifo)
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"inheritor could not open a FIFO in {self.vars['TMP']} within {CHILD_DEADLINE_S} s "
+                    f"after {attempt} attempt(s); last child exited={'yes' if child_denied else 'no'}")
 
     def end_inheritor(self, name: str) -> None:
         if name not in self.inheritors:
