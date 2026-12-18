@@ -126,13 +126,13 @@ test("native runner uses fixed argv, passes the session payload, and drains both
     };
     return next;
   };
-  const runner = makeTopologyHookRunner(spawn, 50);
+  const runner = makeTopologyHookRunner(spawn, 50, { HOME: "/synth-home" });
   const payload = buildSessionStartPayload("session-proof", "/tmp/topology-proof"); // tempsafe: fake cwd passed to a stubbed runner, never touched on disk
   const results = await runner(payload, "/tmp/topology-proof"); // tempsafe: fake cwd passed to a stubbed runner, never touched on disk
 
   assert.deepEqual(calls.map(call => call.argv), [
-    ["/Users/josh/.local/bin/zestgraph-skill-topology-gate", "--hook"],
-    ["/Users/josh/.local/bin/skill-topology-hook", "--hook"],
+    ["/synth-home/.local/bin/zestgraph-skill-topology-gate", "--hook"],
+    ["/synth-home/.local/bin/skill-topology-hook", "--hook"],
   ]);
   assert.deepEqual(JSON.parse(writes[0]), payload);
   assert.deepEqual(JSON.parse(writes[1]), payload);
