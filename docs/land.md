@@ -174,26 +174,26 @@ land process as committer at the time it ran — the commit says who re-parented
 it, and never claims the original committer made bytes they did not). It then
 proves the result is the reviewed patch with `git range-diff <old
 parent>..<candidate> <new tip>..<rebased>` (one commit pair printed with `=`,
-so hunk offsets may move but no patch line may differ). In a repository where
-J-34 applies — one whose commits are pull-request-CI scoped — the re-parented
-commit is a commit nobody has approved: its hosted reading belonged to the
-original head, so the run stops with
-`LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW`, records the successor's sha, parent
-and tree as `exact_parent_rebase_successor`, keeps it reachable at
-`refs/omp-kit/land-candidates/<sha>`, and publishes nothing. That sha carries
-no authority from the commit it replaced: it lands only through its own
-`land --exact-parent`, with hosted CI of its own, and a non-author review of
-it is required by process rather than checked by land. In a repository where
-J-34 does not apply, land re-parents and retries the land on that commit, at
-most twice. Both tip refusals count — the parent check
-before the gate and the publication check that catches a tip moving under the
-gate, which is the 250-second case — and every other refusal class is
-unchanged. A rebase that would change a hunk is
+so hunk offsets may move but no patch line may differ) and binds the approval
+to the stable patch identity (`git patch-id --stable`): a changed hunk changes
+that id and refuses with the range-diff output, while a different index blob
+from a moving base does not. In a repository where J-34 applies — one whose
+commits are pull-request-CI scoped — the approval and a recorded gate verdict
+follow that stable patch-id onto the successor instead of demanding a second
+review or a second gate run. Land re-tests the successor's merged tree with
+the tests selected for its changed paths by `scripts/affected-tests.ts`; a red
+re-test is `LAND_EXACT_PARENT_REBASE_RETEST_FAILED`, an environment that
+cannot run it is `LAND_EXACT_PARENT_REBASE_RETEST_UNRUN`, and nothing is
+published. The gate is not rerun when a verdict was already earned for the
+patch-id. Land re-parents and retries on that commit, at most twice. Both tip
+refusals count — the parent check before the gate and the publication check
+that catches a tip moving under the gate, which is the 250-second case — and
+every other refusal class is unchanged. A rebase that would change a hunk is
 `LAND_EXACT_PARENT_REBASE_CHANGED` — a new diff needs a new review, never a
 silent land — and a conflict is `LAND_EXACT_PARENT_REBASE_CONFLICT`, naming
 the files; either refuses before any ref, checkout or publication is created.
-In a repository where J-34 does not apply, `LAND_EXACT_PARENT_NOT_TIP` is the
-terminal refusal, for a tip that moved again after both re-parents.
+`LAND_EXACT_PARENT_NOT_TIP` is the terminal refusal for a tip that moved again
+after both re-parents.
 range-diff renders a binary blob as `Binary files differ` and cannot tell two of them apart, so the
 re-parent also compares each side's raw blob and mode identity (`git diff-tree --raw`, with the binary
 paths read from `--numstat`): **a path git calls binary must publish exactly the reviewed blob**, whatever
@@ -202,11 +202,14 @@ a different blob is refused unless its base blob moved, which is the legitimate 
 offsets shifted. Either way the refusal is `LAND_EXACT_PARENT_REBASE_CHANGED`, even though the patch text
 matched.
 
-**`git range-diff` is the oracle that binds**: it normalises hunk line numbers,
-so a re-parent that merely shifted a hunk's offsets is the same change, and the
-result records `reviewed_diff_sha256` and `published_diff_sha256` — the
-full-index diffs either side — precisely so an audit can see that the approved
-hash is not the published one and know which of the two decides.
+**The stable patch-id is the oracle that binds**: `git range-diff` and the
+full-index diff sha256 still travel in the response and in a refusal, so a
+reviewer sees exactly what moved; the stable patch-id ignores hunk offsets and
+index lines, so a re-parent that only moved hunk offsets or base blobs keeps
+the same stable patch-id. The result records the patch ids and the
+`reviewed_diff_sha256` / `published_diff_sha256` side by side — an audit can
+see that the approved hash is not the published one without losing the proof
+that the change bytes are the same.
 Every attempt that found the parent moved keeps its own row in the land tip ledger —
 `NOT_TIP` for the check before the gate, `TIP_MOVED_DURING_GATE` for a tip that
 moved under it — so the discarded time stays visible.
@@ -232,9 +235,14 @@ into local `main`; the held commits stay where they were and stay unpublished.
 The result reports `exact_parent` (candidate, base, checkout, whether it was
 removed), `exact_parent_rebase` when a re-parent happened (attempts, the
 reviewed root commit, the re-parented commit, the tip it now sits on, the
-`range-diff` verdict `IDENTICAL`, the commit pairs compared, and the reviewed
-and published full-index diff sha256) and `local_reconcile` (converge state,
-applied, new head, reason).
+`range-diff` verdict `IDENTICAL`, the commit pairs compared, the stable patch
+id, inherited trunk paths, the selected-test re-test and the reviewed and
+published full-index diff sha256), `exact_parent_receipt` (old and new sha,
+old and new parent, reviewed and published diff sha256, stable patch-id,
+inherited trunk paths, re-test status and the carried gate verdict) and
+`local_reconcile` (converge state, applied, new head, reason). The pipeline's
+bead comment records the receipt's old and new sha, stable patch-id and re-test
+result, as does a break-glass land's bead comment.
 A failed reconcile leaves `PUSHED` standing and names the converge command to
 run. Remove the verb if it ever publishes a commit that is not a descendant of
 the remote tip.
@@ -247,21 +255,26 @@ lands a reviewed single-commit candidate whose parent is an *ancestor* of
 is the reviewer's own: sha256 over `git diff <candidate>^ <candidate> --`.
 
 When the tip has moved, the queue re-parents through the same `merge-tree`,
-`git commit-tree` and `range-diff` prover exact-parent mode uses, and then
-refuses by name rather than publishing:
+`git commit-tree`, `git range-diff` and stable patch-id prover exact-parent
+mode uses, and refuses by name only for a real conflict or changed patch:
 - `LAND_QUEUE_NOT_SINGLE_COMMIT` when the candidate is not one commit;
 - `LAND_QUEUE_DIFF_CHANGED` when the reviewed patch's sha256 is not
   `--approved-diff` (re-review the diff, or pass the digest that was reviewed);
-- `LAND_QUEUE_INHERITED_TRUNK_CHANGE` when the trunk changed a path this patch
-  also changes. The merge would then publish trunk content for a reviewed path
-  - the one case `range-diff` and the raw-blob comparison cannot see - so the
-  queue refuses instead of publishing the combination.
-Otherwise it runs the parent's gate on the *successor* and publishes that
-commit, recording both shas, both digests and the `range-diff` verdict in
-`exact_parent_queue` beside `exact_parent_rebase`. A candidate whose sole
-parent is already the tip lands through the ordinary exact-parent path
-unchanged; without `--queue` every existing refusal stands, including the
-J-34 successor HOLD.
+- `LAND_EXACT_PARENT_REBASE_CHANGED` when the stable patch-id changes on
+  re-parent, carrying the `git range-diff` output for the reviewer;
+- `LAND_EXACT_PARENT_REBASE_CONFLICT` when the merge conflicts;
+- `LAND_EXACT_PARENT_REBASE_RETEST_FAILED` or `..._RETEST_UNRUN` when the
+  selected tests on the merged tree are red or cannot run.
+A trunk change to a path the reviewed patch also touches is carried when the
+stable patch-id matches and the selected-test re-test is green; the old
+`LAND_QUEUE_INHERITED_TRUNK_CHANGE` refusal is retired for that clean case. If
+a gate verdict was already earned for the stable patch-id, the queue carries it
+instead of rerunning the parent's gate; otherwise it gates and publishes the
+successor. Both shas, both diff digests, the patch-id, inherited trunk paths,
+the re-test and the `range-diff` verdict are recorded in `exact_parent_queue`
+beside `exact_parent_rebase` and `exact_parent_receipt`. A candidate whose
+sole parent is already the tip lands through the ordinary exact-parent path
+unchanged.
 
 One queue run at a time: admission is recorded under
 `<gitdir>/omp-kit/land-queue.json` before the first gate, and a second
