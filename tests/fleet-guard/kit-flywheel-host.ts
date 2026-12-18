@@ -24,6 +24,7 @@ export interface FakeHost {
  sent: { message: FlywheelMessage; options?: { deliverAs?: string } }[];
  execs: ExecCall[];
  notices: string[];
+ shaped: string[][];
 }
 
 export interface ExecCall { command: string; args: string[]; options?: FlywheelExecOptions }
@@ -35,7 +36,7 @@ type EndHandler = (event: Record<string, unknown>, ctx: FlywheelContext) => unkn
 type ResultHandler = (event: FlywheelToolResultEvent, ctx: FlywheelContext) => unknown;
 type HostRegistration = ["session_start", SessionStartHandler] | ["session_compact", CompactHandler] | ["tool_call", ToolHandler] | ["tool_execution_start", EndHandler] | ["tool_execution_end", EndHandler] | ["tool_result", ResultHandler];
 /** Fake omp host: records handlers, sent messages and every exec the guard makes. */
-export async function createFlywheelHost(base: string, opts: { env?: Record<string, string | undefined>; home?: string; respond?: Responder; clock?: () => number } = {}): Promise<FakeHost> {
+export async function createFlywheelHost(base: string, opts: { env?: Record<string, string | undefined>; home?: string; respond?: Responder; clock?: () => number; activeTools?: string[] } = {}): Promise<FakeHost> {
 	const starts: SessionStartHandler[] = [];
 	const compacts: CompactHandler[] = [];
 	const tools: ToolHandler[] = [];
@@ -45,6 +46,9 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 	const sent: FakeHost["sent"] = [];
 	const execs: ExecCall[] = [];
 	const notices: string[] = [];
+	const shaped: string[][] = [];
+	const full = opts.activeTools === undefined ? undefined : [...opts.activeTools];
+	const active = full === undefined ? undefined : [...full];
 	const respond: Responder = opts.respond ?? (() => ({ stdout: "", stderr: "not stubbed", code: 127 }));
 	const pi = {
 		on: (...args: HostRegistration) => {
@@ -56,9 +60,18 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 		else if (args[0] === "tool_execution_start") executionStarts.push(args[1]);
 		else if (args[0] === "tool_execution_end") ends.push(args[1]);
 		else if (args[0] === "tool_result") resultHandlers.push(args[1]);
-		else tools.push(args[1]);
+		else if (args[0] === "tool_call") tools.push(args[1]);
 		},
 		sendMessage: (message: FlywheelMessage, options?: { deliverAs?: string }) => void sent.push({ message, options }),
+		...(active === undefined || full === undefined ? {} : {
+			getAllTools: (): readonly { name: string }[] => full.map((name) => ({ name })),
+			getActiveTools: (): readonly string[] => [...active],
+			setActiveTools: async (names: readonly string[]): Promise<void> => {
+				active.length = 0;
+				active.push(...names);
+				shaped.push([...names]);
+			},
+		}),
 		exec: async (command: string, args: string[], options?: FlywheelExecOptions) => {
 			const call = { command, args, options };
 			execs.push(call);
@@ -97,7 +110,7 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 	};
 	const ctx = (cwd: string, idle = true): FlywheelContext =>
 		({ cwd, isIdle: () => idle, ui: { notify: (message: string) => void notices.push(message) } });
-	return { emit, ctx, sent, execs, notices };
+	return { emit, ctx, sent, execs, notices, shaped };
 }
 
 export async function toolCall(h: FakeHost, cwd: string, command: string): Promise<FlywheelToolCallResult | undefined> {

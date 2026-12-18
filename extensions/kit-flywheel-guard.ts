@@ -24,6 +24,7 @@ import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
+import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts";
 interface SpawnModelIdentity { provider: string; id: string }
 
 /**
@@ -162,6 +163,8 @@ export interface FlywheelGuardApi {
 	on(event: "tool_execution_start", handler: (event: { toolCallId?: unknown; toolName?: unknown }, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_result", handler: (event: FlywheelToolResultEvent, ctx: FlywheelContext) => unknown): void;
 	getAllTools?(): readonly { name: string }[];
+	getActiveTools?(): readonly string[];
+	setActiveTools?(tools: readonly string[]): unknown;
 	registerTool?: ExtensionAPI["registerTool"];
 	zod?: ExtensionAPI["zod"];
 	sendMessage(message: FlywheelMessage, options?: { triggerTurn?: boolean; deliverAs?: "nextTurn" | "aside" }): void;
@@ -1595,12 +1598,13 @@ export function checkGoalSend(event: FlywheelToolCallEvent, owner: string | null
 /** CHIEFNOASK1 (ompkit-dtbokv, J-2026-12-18-18): the chief seat cannot block its
  * own pane on Joshua with the blocking `ask` tool (it froze the chief ~9 h on
  * 2026-12-13 and ~7.5 h on 2026-12-18). A skill line did not prevent the second
- * freeze, so the guard refuses in code (AGENTS.md rule 9). No setting or bypass
- * flag: background agents and other seats are unaffected. */
+ * freeze, so the guard refuses in code (AGENTS.md rule 9). GRILLREADY1 lets a
+ * recorded per-session marker allow the ask again; other seats always pass. */
 export const CHIEF_NO_BLOCKING_ASK = "CHIEF_NO_BLOCKING_ASK";
 
-export function checkChiefAsk(event: FlywheelToolCallEvent, owner: string | null, chiefs: readonly string[] | null): FlywheelToolCallResult | undefined {
+export function checkChiefAsk(event: FlywheelToolCallEvent, owner: string | null, chiefs: readonly string[] | null, grillReady = false): FlywheelToolCallResult | undefined {
 	if (typeof event.toolName !== "string" || event.toolName.toLowerCase() !== "ask") return undefined;
+	if (grillReady) return undefined;
 	if (owner === null || chiefs === null) return undefined;
 	const isChief = chiefs.some(chief => chief.toLowerCase() === owner.toLowerCase());
 	if (!isChief) return undefined;
@@ -2924,6 +2928,16 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	const configHome = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config");
 	const configuredRoster = deps.rosterPath !== undefined || env.OMP_KIT_FLEET_ROSTER !== undefined;
 	const rosterPath = deps.rosterPath ?? env.OMP_KIT_FLEET_ROSTER?.trim() ?? join(configHome, "omp-kit", "fleet-roster.json");
+	const readChiefs = (): readonly string[] | null => {
+		try { return rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs; }
+		catch { return null; }
+	};
+	const grillSeat = (ctx: FlywheelContext): { owner: string | null; chief: boolean; ready: boolean; chiefs: readonly string[] | null } => {
+		const owner = admissionOwner(env);
+		const chiefs = readChiefs();
+		return { owner, chiefs, ready: isGrillReady(home, env, ctx.sessionManager?.getSessionId?.() ?? null),
+			chief: owner !== null && chiefs !== null && chiefs.some((name) => name.toLowerCase() === owner.toLowerCase()) };
+	};
 	const protectedSpawner = async (ctx: FlywheelContext): Promise<boolean | "unreadable fleet roster"> => {
 		// Child sessions inherit launcher variables, not the chief's seat role.
 		if (ctx.agent?.kind === "sub") return false;
@@ -3089,6 +3103,8 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	/** Every tracker a successful br call reached this session, by key: an empty list in one never vouches for the others. */
 	const sessionTrackers = new Map<string, TrackerRef>();
 	pi.on("session_start", (_event, ctx) => {
+		const seat = grillSeat(ctx);
+		void shapeGrillReadyTools(pi, seat.chief, seat.ready).catch(() => {});
 		if (!env.AGENT_NAME?.trim()) return;
 		const projected = projectAgentBrShimPath(env, home, deps.lintScriptsDir ?? BEAD_LINT_SCRIPTS_DIR);
 		if (!projected.ok) {
@@ -3198,39 +3214,19 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		);
 		const goalSend = checkGoalSend(event, admissionOwner(env));
 		if (goalSend !== undefined) return refuseWithNotices(goalSend);
-		// CHIEFNOASK1 (ompkit-dtbokv): the chief seat never blocks on ask. Child
-		// sessions share the lead's process env, so sub kind always passes
-		// (background agents are unaffected). A stock install has no roster and
-		// passes; an unreadable roster also passes (fail-open: ask is advisory).
-		if (typeof event.toolName === "string" && event.toolName.toLowerCase() === "ask" && ctx.agent?.kind !== "sub") {
-			let chiefs: readonly string[] | null = null;
-			try {
-				if (!configuredRoster) {
-					try {
-						lstatSync(rosterPath);
-					} catch (error) {
-						if (field(error, "code") === "ENOENT") chiefs = null;
-						else chiefs = null;
-					}
-					if (chiefs === null) {
-						try {
-							chiefs = rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs;
-						} catch {
-							chiefs = null;
-						}
-					}
-				} else {
-					try {
-						chiefs = rosterRoles(JSON.parse(readFileSync(rosterPath, "utf8"))).chiefs;
-					} catch {
-						chiefs = null;
-					}
+		// CHIEFNOASK1 (ompkit-dtbokv) refuses the chief's blocking ask; GRILLREADY1
+		// shapes ask visibility at session start and on every turn, and a recorded
+		// per-session marker lets the ask through. Sub kind always passes.
+		if (typeof event.toolName === "string" && ctx.agent?.kind !== "sub") {
+			const askCall = event.toolName.toLowerCase() === "ask";
+			if (askCall || typeof pi.setActiveTools === "function") {
+				const seat = grillSeat(ctx);
+				try { await shapeGrillReadyTools(pi, seat.chief, seat.ready); } catch { /* advisory; the refusal below still enforces. */ }
+				if (askCall) {
+					const chiefAsk = checkChiefAsk(event, seat.owner, seat.chiefs, seat.ready);
+					if (chiefAsk !== undefined) return refuseWithNotices(chiefAsk);
 				}
-			} catch {
-				chiefs = null;
 			}
-			const chiefAsk = checkChiefAsk(event, admissionOwner(env), chiefs);
-			if (chiefAsk !== undefined) return refuseWithNotices(chiefAsk);
 		}
 		// DEADLINEAUTO1: a rung-2 admission (a patched input with a note) never ends
 		// evaluation; the note accumulates and later checks still run. A kept refusal
