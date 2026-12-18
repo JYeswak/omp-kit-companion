@@ -18,6 +18,7 @@ const MUTATIONS = [
   ['R25_HEADING_SKIP', (h) => h.replace(/<h2>What actually took the year<\/h2>/, '<h4>What actually took the year</h4>')],
   ['R19_RAW_LITERAL', (h) => h.replace('<body>', '<body><p style="color:#ff0000">raw</p>')],
   ['R09_REMOTE_ASSET', (h) => h.replace('</head>', '<link rel="stylesheet" href="https://fonts.example-cdn.test/x.css"></head>')],
+  ['R09_REMOTE_ASSET', (h) => h.replace('</body>', '<img src="https://cdn.example-cdn.test/pixel.png" alt=""></body>')],
   ['R08_RASTER_IN_FOLD', (h) => h.replace(/<section id="top"/, '<section id="top"><img src="hero.png" alt="">')],
   ['R15_HERO_WITHOUT_INSTRUMENT', (h) => h.replace(/<figure class="inst" data-instrument="state_machine"[\s\S]*?<\/figure>/, '')],
   ['R16_INSTRUMENT_NO_REST_STATE', (h) => h.replace(/<div class="inst-fallback">[\s\S]*?<\/div>/, '')],

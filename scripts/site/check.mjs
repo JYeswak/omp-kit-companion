@@ -152,7 +152,15 @@ add('R19_RAW_LITERAL', (html) => {
   return { ok: inline.length === 0, detail: inline.slice(0, 3) };
 });
 add('R09_REMOTE_ASSET', (html) => {
-  const hits = [...html.matchAll(/(?:src|href)="(https?:\/\/[^"]+)"|url\((https?:\/\/[^)]+)\)/g)].map((m) => m[1] || m[2]);
+  // The rule's condition is "any remote font, image, script or stylesheet origin": what the page LOADS.
+  // That is a src attribute, a <link> href, or a css url(). A plain <a href> is a citation the reader may
+  // follow, and the old scan refused every one of them, so a page that cited its source could not pass
+  // (2026-12-18). The planted negatives cover a remote stylesheet link and a remote image src.
+  const hits = [
+    ...[...html.matchAll(/\bsrc\s*=\s*"(https?:\/\/[^"]+)"/gi)].map((m) => m[1]),
+    ...[...html.matchAll(/<link\b[^>]*\bhref\s*=\s*"(https?:\/\/[^"]+)"/gi)].map((m) => m[1]),
+    ...[...html.matchAll(/url\(\s*["']?(https?:\/\/[^)"']+)/gi)].map((m) => m[1]),
+  ];
   return { ok: hits.length === 0, detail: hits.slice(0, 3) };
 });
 add('R08_RASTER_IN_FOLD', (html) => {
