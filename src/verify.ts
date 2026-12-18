@@ -134,7 +134,7 @@ async function minReviewersRequired(repo: string, bead: string, from: string, en
 }
 
 /** The transition a gate-not-required validation names, or null when the text names none. */
-function notRequiredTransition(stderr: string): string | null {
+export function notRequiredTransition(stderr: string): string | null {
 	const marker = `${GATE_NOT_REQUIRED} '`;
 	const start = stderr.indexOf(marker);
 	if (start < 0) return null;
