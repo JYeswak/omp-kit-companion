@@ -29,14 +29,16 @@ export interface FakeHost {
 export interface ExecCall { command: string; args: string[]; options?: FlywheelExecOptions }
 export type Responder = (call: ExecCall) => FlywheelExecResult | Promise<FlywheelExecResult>;
 type SessionStartHandler = (event: { type: "session_start" }, ctx: FlywheelContext) => unknown;
+type TurnStartHandler = (event: { type: "turn_start" }, ctx: FlywheelContext) => unknown;
 type CompactHandler = (event: { type: "session_compact" }, ctx: FlywheelContext) => unknown;
 type ToolHandler = (event: FlywheelToolCallEvent, ctx: FlywheelContext) => unknown;
 type EndHandler = (event: Record<string, unknown>, ctx: FlywheelContext) => unknown;
 type ResultHandler = (event: FlywheelToolResultEvent, ctx: FlywheelContext) => unknown;
-type HostRegistration = ["session_start", SessionStartHandler] | ["session_compact", CompactHandler] | ["tool_call", ToolHandler] | ["tool_execution_start", EndHandler] | ["tool_execution_end", EndHandler] | ["tool_result", ResultHandler];
+type HostRegistration = ["session_start", SessionStartHandler] | ["turn_start", TurnStartHandler] | ["session_compact", CompactHandler] | ["tool_call", ToolHandler] | ["tool_execution_start", EndHandler] | ["tool_execution_end", EndHandler] | ["tool_result", ResultHandler];
 /** Fake omp host: records handlers, sent messages and every exec the guard makes. */
 export async function createFlywheelHost(base: string, opts: { env?: Record<string, string | undefined>; home?: string; respond?: Responder; clock?: () => number } = {}): Promise<FakeHost> {
 	const starts: SessionStartHandler[] = [];
+	const turns: TurnStartHandler[] = [];
 	const compacts: CompactHandler[] = [];
 	const tools: ToolHandler[] = [];
 	const executionStarts: EndHandler[] = [];
@@ -50,6 +52,10 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 		on: (...args: HostRegistration) => {
 		if (args[0] === "session_start") {
 			starts.push(args[1]);
+			return;
+		}
+		if (args[0] === "turn_start") {
+			turns.push(args[1]);
 			return;
 		}
 		if (args[0] === "session_compact") compacts.push(args[1]);
@@ -82,6 +88,8 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 		const results: unknown[] = [];
 		if (type === "session_start") {
 			for (const handler of starts) results.push(await handler({ type: "session_start" }, ctx));
+		} else if (type === "turn_start") {
+			for (const handler of turns) results.push(await handler({ type: "turn_start" }, ctx));
 		} else if (type === "session_compact") {
 			for (const handler of compacts) results.push(await handler({ type: "session_compact" }, ctx));
 		} else if (type === "tool_call") {
