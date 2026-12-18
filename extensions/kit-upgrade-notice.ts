@@ -359,9 +359,9 @@ function createNoticeCheck(pi: UpgradeNoticeApi, deps: UpgradeNoticeDeps, home: 
 			// NOTICEGATESLICE1 (ompkit-v66l.22.4.2): a seat whose OWN profile still links an older kit would be told to restart
 			// onto a release it does not load, so it restarts, loads nothing new, and repeats. Read-only: the gate never
 			// relinks and never restarts; the relink is what has to happen first, and until it does this sends no notice and
-			// consumes no marker. Only the shared default is required: that is the link every seat loads from, and a profile
-			// row that links a different release is that profile's own drift, reported by doctor plugin_release, not a reason
-			// to withhold the one notice this seat gets.
+			// consumes no marker. The link that gates is the seat's OWN, not the shared default's: a seat launched with
+			// `--profile X` or `--restore .../.omp/profiles/X/...` loads that profile's link, so a stale profile link
+			// withholds the notice and a current profile link lets it through even when the default link is stale.
 			// The rule is deliberately narrower than "a link must exist": a seat with no kit-plugin link has nothing to wait
 			// for, and suppressing there would silence the notice on installs that never used one - which the suite's real-home
 			// fixture demonstrates. Only a link that EXISTS and resolves to a different release is the class this gates, and a

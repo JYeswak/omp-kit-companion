@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readKitLoad } from "../src/kit-load-receipt.ts";
@@ -658,6 +658,45 @@ test("NOTICEGATESLICE1 profile control: a profile seat whose OWN link is current
 		selfPath: LOADED, seatArgs: PROFILE_ARGS, session: "seat-1", home: "/h", ...f.deps,
 		readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
 			? (path.includes("/profiles/") ? "../releases/0.2.58" : "../releases/0.2.57")
+			: INSTALLED_58,
+	});
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toHaveLength(1);
+	expect(f.writes).toHaveLength(1);
+});
+
+// NOTICEGATESLICE1-NITS (ompkit-v66l.22.4.2.1): seats on this host are launched as `omp --restore .../.omp/profiles/<name>/agent/sessions/...`
+// as well as with `--profile X`; seatProfile resolves both forms, so the committed evidence has to cover the restore form real
+// seats use, and the notice's own comment must not claim the shared default link is the only one that gates.
+const RESTORE_ARGS = "omp --restore /Users/josh/.omp/profiles/claude/agent/sessions/2026-12-01T00-06-50-997Z_abc.jsonl";
+
+test("NOTICEGATESLICE1 source: the notice no longer claims only the shared default link is required", () => {
+	const source = readFileSync(join(import.meta.dir, "kit-upgrade-notice.ts"), "utf8");
+	expect(source).not.toContain("Only the shared default is required");
+	expect(source).toContain("not the shared default");
+});
+
+test("NOTICEGATESLICE1-restore planted: a seat launched with --restore .../.omp/profiles/<name>/ whose OWN link is stale gets no notice, even when the default link is current", async () => {
+	const f = files();
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, {
+		selfPath: LOADED, seatArgs: RESTORE_ARGS, session: "seat-1", home: "/h", ...f.deps,
+		readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
+			? (path.includes("/profiles/claude/") ? "../releases/0.2.57" : "../releases/0.2.58")
+			: INSTALLED_58,
+	});
+	handlers["session_start"]!(null, IDLE);
+	expect(sent).toEqual([]);
+	expect(f.writes).toEqual([]);
+});
+
+test("NOTICEGATESLICE1-restore control: a seat launched with --restore .../.omp/profiles/<name>/ whose OWN link is current is notified, even when the default link is stale", async () => {
+	const f = files();
+	const { api, sent, handlers } = fakePi(IDLE);
+	await kitUpgradeNotice(api, {
+		selfPath: LOADED, seatArgs: RESTORE_ARGS, session: "seat-1", home: "/h", ...f.deps,
+		readlink: (path: string) => path.includes("node_modules/omp-kit-companion")
+			? (path.includes("/profiles/claude/") ? "../releases/0.2.58" : "../releases/0.2.57")
 			: INSTALLED_58,
 	});
 	handlers["session_start"]!(null, IDLE);
