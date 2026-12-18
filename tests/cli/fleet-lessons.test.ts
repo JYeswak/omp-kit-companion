@@ -12,7 +12,7 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 // Runtime-selected on purpose: scripts/plant-parent.sh swaps the module under test through FLEET_LESSONS_MOD to show the parent fails.
-const fleetLessons: typeof FleetLessons = await import(process.env.FLEET_LESSONS_MOD ?? "../../src/fleet-lessons.ts");
+const fleetLessons: typeof FleetLessons = await import(process.env.FLEET_LESSONS_MODULE ?? process.env.FLEET_LESSONS_MOD ?? "../../src/fleet-lessons.ts");
 const { buildFleetLessonsReport, differentBlockerTrigger, gradeFailureRunIds, lowThroughputTriggers, parseLessonsConfig, readLessonsConfig, runClefShadow, runFleetLessonsOnce, scoreChanges, surveyFailureClasses, targetStageSurvey } = fleetLessons;
 
 // Every `service run` below sees only this file's own launchers in the host process table.
@@ -454,17 +454,21 @@ test("A11 scheduled learning writes a real fleet report instead of accepting mat
 		expect(foreign.exitCode, foreign.stderr.toString()).toBe(0);
 		expect(JSON.parse(foreign.stdout.toString()).issues).toEqual([]);
 	}
-	// These fixture repos deliberately have no planning inputs; a created intake is not a healthy planning score.
-	expect(produced.run_status).toBe("BLOCKED");
-	expect(produced.blockers).toEqual(["planning-score-unavailable"]);
-	expect(envelope.data.receipt.exit).toBe(1);
-	expect(envelope.data.receipt.status).toBe("FAILED");
-	expect(code).toBe(1);
+	// LESSONSCORE1 (ompkit-dwdd5): fixture repos have no planning inputs, so the score grades its verdict - a parsed
+	// report, not an unavailable input - and the run stays OK with the rows in the snapshot. The rows never say PASS:
+	// a created intake is still not a healthy planning score.
+	expect(produced.run_status).toBe("OK");
+	expect(produced.blockers).toEqual([]);
+	expect(produced.score_snapshot.length).toBeGreaterThan(0);
+	expect(produced.score_snapshot.every((row: { status?: string }) => row.status !== "PASS")).toBe(true);
+	expect(envelope.data.receipt.exit).toBe(0);
+	expect(envelope.data.receipt.status).toBe("OK");
+	expect(code).toBe(0);
 
 	const replay = await runService();
 	const replayReport = JSON.parse(readFileSync(reportPath, "utf8"));
-	expect(replay.code).toBe(1);
-	expect(replayReport.blockers).toEqual(["planning-score-unavailable"]);
+	expect(replay.code).toBe(0);
+	expect(replayReport.blockers).toEqual([]);
 	expect(replayReport.intake_plan).toEqual([]);
 	expect(replayReport.survey.intake_beads).toEqual([]);
 	const inventory = Bun.spawnSync(["br", "--db", intakeDatabase, "--no-auto-import", "--no-auto-flush",
@@ -832,4 +836,70 @@ test("fleet lessons files one bead for the target-NONE class seen 3+ times and n
 	expect(rerun.report.survey.intake_beads).toEqual([{ external_ref: issues[0]!.external_ref, status: "EXISTS", bead_id: "cls-1" }]);
 	// The survey row from the first run is generated, so it is not counted as an unclassified lesson.
 	expect(rerun.report.survey.unclassified).toBe(4);
+});
+
+// LESSONSCORE1 (ompkit-dwdd5): the planning score is data when a report parses, whatever its verdict.
+function lessscoreFixture(label: string) {
+	const repoRoot = resolve(import.meta.dir, "../..");
+	const scratchRoot = join(repoRoot, "var", "agent-tmp");
+	mkdirSync(scratchRoot, { recursive: true });
+	const home = ownedTmp(label, { root: scratchRoot }).path;
+	writeFileSync(join(home, ".owner"), `pid=${process.pid}\nlabel=${label}\nrepo=${repoRoot}\ncreated=${new Date().toISOString()}\n`);
+	const kitRoot = join(home, "release");
+	mkdirSync(join(kitRoot, "config"), { recursive: true });
+	writeFileSync(join(kitRoot, "config", "lessons.toml"), readFileSync(join(repoRoot, "config", "lessons.toml"), "utf8").replace('mode = "shadow"', 'mode = "off"'));
+	const intake = join(home, "intake");
+	const repoPath = join(home, "score-one");
+	const overlay = join(home, "fleet.toml");
+	writeFileSync(overlay, `[fleet]\nintake_tracker = ${JSON.stringify(intake)}\nrepos = [\n  { name = "score-one", path = ${JSON.stringify(repoPath)}, tracker = ${JSON.stringify(intake)} },\n]\n`);
+	withEnv({ OMP_KIT_FLEET_CONFIG: overlay });
+	mkdirSync(join(repoPath, ".omp"), { recursive: true });
+	writeFileSync(join(repoPath, ".omp", "lessons.jsonl"), JSON.stringify({ ...lesson("score-one", "Score fixture lesson."), proposed_fix: "Fix it." }) + "\n");
+	const tracker = (_database: string, args: readonly string[]) => args.includes("list")
+		? { code: 0, stdout: JSON.stringify({ issues: [], has_more: false, offset: 0, total: 0 }), stderr: "" }
+		: { code: 0, stdout: "[]", stderr: "" };
+	const run = (planningScore: unknown) => runFleetLessonsOnce(
+		{ kitRoot, home, stateRoot: join(home, "state"), now: new Date("2026-10-06T12:00:00.000Z") },
+		{ tracker, planningScore: (() => planningScore) as unknown as NonNullable<FleetLessonsRunDependencies["planningScore"]> },
+	);
+	return { home, kitRoot, tracker, run };
+}
+
+test("LESSONSCORE1 (ompkit-dwdd5): a planning-score report that parses but grades FAIL is data, not a blocker", () => {
+	const fixture = lessscoreFixture("lessonscore-fail");
+	const result = fixture.run({
+		code: 1,
+		data: { kind: "summary", purpose: "planning-score-diagnosis", status: "FAIL", weighted_score: 10.33, text: "fleet: FAIL (10.33)" },
+		jsonl: [
+			{ kind: "mission", repo: "score-one", mission: "main", status: "FAIL", weighted_score: 10.33, metrics: { bead_breadth: { status: "PASS", value: null } } },
+			{ kind: "overall", repo: "fleet", mission: "fleet", status: "FAIL", weighted_score: 10.33 },
+		],
+		errors: [],
+		verification: "PERFORMED",
+	});
+	expect(result.blockers).not.toContain("planning-score-unavailable");
+	expect(result.blockers).toEqual([]);
+	expect(result.status).toBe("OK");
+	expect(result.report.score_snapshot).toHaveLength(2);
+	expect(result.report.score_snapshot[1]).toMatchObject({ kind: "overall", status: "FAIL", weighted_score: 10.33 });
+	expect(result.report.survey.target_stages.map(target => target.target)).toEqual(["bead_breadth"]);
+});
+
+test("LESSONSCORE1 (ompkit-dwdd5) planted: an empty or unparseable planning-score output still blocks", () => {
+	const fixture = lessscoreFixture("lessonscore-unavailable");
+	const empty = fixture.run({ code: 3, data: {}, jsonl: [], errors: [] });
+	expect(empty.status).toBe("BLOCKED");
+	expect(empty.blockers).toContain("planning-score-unavailable");
+	expect(empty.report.score_snapshot).toEqual([]);
+	const noKind = fixture.run({ code: 1, data: { status: "FAIL" }, jsonl: [{ status: "FAIL" }] });
+	expect(noKind.status).toBe("BLOCKED");
+	expect(noKind.blockers).toContain("planning-score-unavailable");
+	const declared = fixture.run({
+		code: 3,
+		data: { kind: "overall", status: "UNKNOWN", text: "Planning score could not read its configuration or inputs" },
+		jsonl: [{ kind: "overall", status: "UNKNOWN", weighted_score: null }],
+		errors: [{ code: "PLANNING_SCORE_UNAVAILABLE", message: "unreadable", remediation: "check fleet config" }],
+	});
+	expect(declared.status).toBe("BLOCKED");
+	expect(declared.blockers).toContain("planning-score-unavailable");
 });
