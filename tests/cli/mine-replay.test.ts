@@ -64,6 +64,12 @@ test("canonical secret policy baseline matches pre-extraction regex sources flag
 	const expected = {
 		GH_CLASSIC: { pattern: String.raw`\bgh[po]_[A-Za-z0-9]{8,}`, flags: "g" },
 		GH_FINE_GRAINED: { pattern: String.raw`\bgithub_pat_[A-Za-z0-9_]{8,}`, flags: "g" },
+		ANTHROPIC_API_KEY: { pattern: String.raw`\bsk-ant-api[0-9]{0,2}-[A-Za-z0-9_-]{8,}`, flags: "g" },
+		ANTHROPIC_OAUTH_TOKEN: { pattern: String.raw`\bsk-ant-oat[0-9]{0,2}-[A-Za-z0-9_-]{8,}`, flags: "g" },
+		OPENAI_PROJECT_KEY: { pattern: String.raw`\bsk-proj-[A-Za-z0-9_-]{8,}`, flags: "g" },
+		AWS_ACCESS_KEY: { pattern: String.raw`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`, flags: "g" },
+		SLACK_TOKEN: { pattern: String.raw`\bxox[baprs]-[A-Za-z0-9-]{8,}`, flags: "g" },
+		CI_LIVE_KEY: { pattern: String.raw`\bci_live_[A-Za-z0-9_-]{8,}`, flags: "g" },
 		HOSTS_OAUTH_TOKEN: { pattern: String.raw`^([ \t]*oauth_token[ \t]*:[ \t]*)(\S+)[ \t]*$`, flags: "gm" },
 		SECURITY_PASSWORD: { pattern: String.raw`(password[ \t]*:[ \t]*)(?:"[^"\n]*"|'[^'\n]*')`, flags: "g" },
 	};
@@ -88,7 +94,15 @@ test("canonical secret policy baseline matches pre-extraction regex sources flag
 });
 
 test("canonical secret policy TS Python parity screens the same complete synthetic values", async () => {
-	const values = ["ordinary text", "ghp_12345678", "github_pat_12345678", 'password: "opaque-value"', "oauth_token: opaque-value", "oauth_token: opaque\u0085value", "oauth_token: opaque-value\r\n", "Ωghp_abcdef123456", "oauth_token: secret\ufefftail", sentinel, "ghp_1234567", "xghp_12345678", `${"x".repeat(70000)} ghp_1234567`];
+	const syntheticTokens = [
+		["sk-ant", "api03", "SYNTHETICVALUE1234567890"].join("-"),
+		["sk-ant", "oat01", "SYNTHETICVALUE1234567890"].join("-"),
+		["sk-proj", "SYNTHETICVALUE1234567890"].join("-"),
+		"AKIA" + "ABCDEFGHIJKLMNOP",
+		"xoxb-" + "1234567890-abcdef",
+		"ci_live_" + "SYNTHETICVALUE1234567890",
+	];
+	const values = ["ordinary text", "ghp_12345678", "github_pat_12345678", ...syntheticTokens, 'password: "opaque-value"', "oauth_token: opaque-value", "oauth_token: opaque\u0085value", "oauth_token: opaque-value\r\n", "Ωghp_abcdef123456", "oauth_token: secret\ufefftail", sentinel, "ghp_1234567", "xghp_12345678", `${"x".repeat(70000)} ghp_1234567`];
 	const started = performance.now();
 	const expected = values.map(value => scrubText(value));
 	expect(performance.now() - started).toBeLessThan(5000);
