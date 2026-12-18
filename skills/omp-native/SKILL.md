@@ -44,6 +44,33 @@ Settings are read-only here: `omp config list --json` shows every key,
 `omp config get KEY --json` reads one. `set` and `reset` change the
 profile and get no example.
 
+## Session modes instead of pane typing (NATIVEMODES1 ompkit-df90aq)
+
+Drive a seat through omp's own mode APIs; never type goal text into a
+Tern pane or a composer. The Extension API `ctx.sessionModes` (interactive
+TUI sessions) exposes `getState()` and `set()` for plan, vibe, goal and
+loop modes, with typed refusals (`busy`, `conflict`, `disabled`,
+`invalid_request`) instead of keystroke replay:
+
+- Plan: read-only drafting surface with the `/plan-review` overlay
+  (`openPlanReview()`, `getPendingPlanReview()`, `resolvePlanReview()`).
+  Use it as the human review surface where it fits; `omp-kit planning`
+  keeps what native lacks (multi-lab rounds, bead conversion, verdict
+  binding).
+- Goal: `sessionModes.set({ mode: "goal", action: "enter", objective,
+  tokenBudget })` starts a goal, `action: "resume"` re-arms a held one,
+  `pause` / `drop` end it. The kit transport is `armSeatGoal` in
+  `extensions/kit-session-modes.ts`, which records the typed result (`ok`,
+  `changed`, `state`, or the refusal code) without touching a held draft.
+  RPC sessions use `goal create|resume|pause|drop` with
+  `goal.continuationModes` containing `"rpc"`. A seat with no live session
+  reports `disabled`: respawn it (SEATDOWN1), never replay keystrokes.
+- Loop: `sessionModes.set({ mode: "loop", action: "enter", prompt, limit,
+  condition })` repeats a prompt after each turn until a `condition`
+  command or `limit` stops it. Prefer it (or goal continuation) for idle
+  nudges and parked-seat wakes; see `docs/native-surfaces.md` for the
+  per-path ADOPT / EXTEND map.
+
 ## Shared Chrome for fleet browser work (J-2026-11-28-16)
 
 On macOS, run `omp-kit browser ensure --omp-profile NAME --launch --json`
