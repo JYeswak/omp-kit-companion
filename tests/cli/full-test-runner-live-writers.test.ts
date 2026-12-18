@@ -161,6 +161,29 @@ darwinTest("GATECHURN2: a gate-work tree past 5,000 changed paths and its tracke
 	]);
 }, fixtureDeadlineS(60) * 1000);
 
+// POSTCHECKCUTTER1 (ompkit-r3d55h): the release cutter's machine-wide lease dir (ONECUTTER1 scripts/release-local.sh)
+// is a kit producer namespace: the postcheck fence attributes its writes instead of failing the install.
+darwinTest("release-cutter: the lease dir written during the isolated test is skipped under the postcheck fence; planted negative: the plain operator fence still fails it", () => {
+	const planter = (stateRoot: string) => () => {
+		mkdirSync(join(stateRoot, "release-cutter.lock"), { recursive: true });
+		writeFileSync(join(stateRoot, "release-cutter.lock", "owner"), '{"pid":1,"agent":"cut"}\n');
+		writeFileSync(join(stateRoot, "release-cutter.lock.bak"), "{}\n");
+	};
+	const fenced = operatorHome();
+	const fence = runner.postcheckWriteFence?.(fenced.stateRoot) ?? runner.kitProducerFence(fenced.stateRoot);
+	expect(fence).not.toBeNull();
+	const under = judge(fenced.home, fenced.stateRoot, fenced.paths, fence, planter(fenced.stateRoot));
+	expect(under.changed_paths).toEqual(["~/.local/state/omp-kit/release-cutter.lock.bak"]);
+	expect(under.skipped_live_writer_paths?.map(skip => skip.path)).toEqual([
+		"~/.local/state/omp-kit/release-cutter.lock",
+		"~/.local/state/omp-kit/release-cutter.lock/owner",
+	]);
+	const plain = operatorHome();
+	const planted = judge(plain.home, plain.stateRoot, plain.paths, operatorWriteFence(plain.stateRoot), planter(plain.stateRoot));
+	expect(planted.changed_paths).toContain("~/.local/state/omp-kit/release-cutter.lock/owner");
+	expect(planted.changed_paths).toContain("~/.local/state/omp-kit/release-cutter.lock.bak");
+});
+
 test("test write: without the producer fence (plain operator fence, no fence, or another state root) a pipeline or registry change fails", () => {
 	const { home, stateRoot, paths } = operatorHome();
 	const write = () => {

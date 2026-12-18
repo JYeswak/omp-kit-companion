@@ -617,23 +617,22 @@ export function fullTestVerdict(input: { passed: boolean; blocked: boolean; caus
 
 /**
  * KITPRODUCER1 (ompkit-rub5t): the 0.2.171 install ended PARTIAL because live kit producers rewrote their own state by
- * atomic rename during the isolated test: `omp-kit pipeline run` ledgers and result files under <stateRoot>/pipeline/
- * and the scratch registry under <stateRoot>/scratch-roots/. No writer holds either open at a snapshot, so the
- * concurrent-writer probe cannot see them, and under SERVEON1 the conveyor always runs. Same provenance rule as
- * POSTFENCE (operator-snapshot.ts): the two namespaces are added to the sandbox deny-list every isolated-test process
- * runs under (kitProducerFence), so a change under them cannot be the test's own write; the test's own attempt to
- * write there gets EPERM and fails the stage. A change under them is skipped only when the run's fence carries the
- * deny rule for that namespace (liveProducerPaths). With no fence (not darwin, no sandbox-exec) or the plain
- * operatorWriteFence, nothing is skipped and every change fails. Accepted residual, as for POSTFENCE: the fence covers
- * the test's own processes, not IPC or an existing hard link into the namespace.
- * UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21): the 0.2.217 install (kit-update-job-02aa6ee4, receipt f29f21f0)
- * ended ABORTED_AFTER_COMPENSATION / KIT_POSTCHECK_FAILED with 20 isolated-test failures, every one under
- * ~/.local/state/omp-kit/gate-work/pre-push-gate-base.57131.DeU5Pa/tree/..., while live PASS and no stage failed.
- * scripts/pre-push-gate.sh stages pre-push-gate-base.<pid>.* under <stateRoot>/gate-work when a fleet push runs from
- * an ovnfs checkout (.git is a file), so gate-work joins the fenced producer namespaces: an isolated test cannot
- * write it and external changes are attributed only under the fence for the same state root.
+ * atomic rename during the isolated test: `omp-kit pipeline run` ledgers under <stateRoot>/pipeline/ and the scratch
+ * registry under <stateRoot>/scratch-roots/. No writer holds either open at a snapshot, so the concurrent-writer probe
+ * cannot see them, and under SERVEON1 the conveyor always runs. Same provenance rule as POSTFENCE
+ * (operator-snapshot.ts): each namespace joins the sandbox deny-list every isolated-test process runs under
+ * (kitProducerFence), so a change under it cannot be the test's own write (the test's own attempt gets EPERM and fails
+ * the stage) and an external change is skipped only under a fence carrying that deny for the same state root. With no
+ * fence (not darwin, no sandbox-exec) or the plain operatorWriteFence, every change fails. Accepted residual, as for
+ * POSTFENCE: the fence covers the test's own processes, not IPC or an existing hard link into the namespace.
+ * UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21): the 0.2.217 install (job 02aa6ee4, receipt f29f21f0) ended
+ * ABORTED_AFTER_COMPENSATION with 20 failures under <stateRoot>/gate-work/pre-push-gate-base.<pid>.<rand>/tree: the
+ * pre-push gate stages that tree when a fleet push runs from an ovnfs checkout (.git is a file), so gate-work joins.
+ * POSTCHECKCUTTER1 (ompkit-r3d55h): the 0.2.221 install (job aba8c1ad, receipt 2b145cbf) ended the same way with one
+ * failure, <stateRoot>/release-cutter.lock/owner, written by the release cutter (ONECUTTER1 release-local.sh) while
+ * autocut held its lease during the postcheck; release-cutter.lock joins too.
  */
-const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots", "gate-work"] as const;
+const KIT_PRODUCER_NAMESPACES = ["pipeline", "scratch-roots", "gate-work", "release-cutter.lock"] as const;
 /**
  * SKILLPICKISOLATION1 (ompkit-e7xq3.2): the 0.2.180 install postcheck ended FAIL because the live
  * skillpick-v2 service rewrote its corpus state under <stateRoot>/skillpick-v2/ during the isolated
