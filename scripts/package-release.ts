@@ -70,6 +70,13 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	// new/review/score are invoked directly by src/site.ts. Without them the installed binary reported
 	// "Cannot find module .../scripts/site/visuals.mjs" and every site verb but catalog failed.
 	"scripts/site/new.mjs", "scripts/site/visuals.mjs", "scripts/site/review.mjs", "scripts/site/score.mjs",
+	// visuals.mjs renders the canvas_scene items through ./scenes/render.mjs, which imports the five scene modules
+	// and reads client.iife.js at render time. 0.2.218 shipped visuals.mjs without the scenes directory, so
+	// `site visual render scene_*` and `site selftest` failed from the installed binary with
+	// "Cannot find module './scenes/render.mjs'".
+	"scripts/site/scenes/render.mjs", "scripts/site/scenes/colors.mjs", "scripts/site/scenes/field.mjs",
+	"scripts/site/scenes/wheel.mjs", "scripts/site/scenes/hex.mjs", "scripts/site/scenes/cells.mjs",
+	"scripts/site/scenes/orbit.mjs", "scripts/site/scenes/client.iife.js", "scripts/site/scenes/client.js",
 	"scripts/site/fixtures/content.btp.json",
 ];
 export const PACKAGE_FILES = files;

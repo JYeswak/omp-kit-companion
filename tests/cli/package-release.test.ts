@@ -1234,6 +1234,14 @@ test("every scripts/site module the site command runs is in the release package"
 	const referenced = new Set([...cli.matchAll(/join\(siteDir\(\),\s*"([a-z0-9-]+\.mjs)"/g)].map((m) => `scripts/site/${m[1]}`));
 	const render = readFileSync(new URL("../../scripts/site/render.mjs", import.meta.url), "utf8");
 	for (const m of render.matchAll(/from\s+'\.\/([a-z0-9-]+\.mjs)'/g)) referenced.add(`scripts/site/${m[1]}`);
-	expect(referenced.size).toBeGreaterThanOrEqual(8);
+	// visuals.mjs renders canvas_scene items through ./scenes/render.mjs, which imports the scene modules and
+	// reads client.iife.js at render time. 0.2.218 shipped visuals.mjs without the scenes directory, so
+	// `site visual render scene_*` and `site selftest` failed from the installed binary.
+	const visuals = readFileSync(new URL("../../scripts/site/visuals.mjs", import.meta.url), "utf8");
+	for (const m of visuals.matchAll(/from\s+'\.\/scenes\/([a-z0-9.-]+\.m?js)'/g)) referenced.add(`scripts/site/scenes/${m[1]}`);
+	const sceneRender = readFileSync(new URL("../../scripts/site/scenes/render.mjs", import.meta.url), "utf8");
+	for (const m of sceneRender.matchAll(/from\s+'\.\/([a-z0-9-]+\.mjs)'/g)) referenced.add(`scripts/site/scenes/${m[1]}`);
+	for (const m of sceneRender.matchAll(/readFileSync\(join\(HERE,\s*'([a-z0-9.-]+\.js)'/g)) referenced.add(`scripts/site/scenes/${m[1]}`);
+	expect(referenced.size).toBeGreaterThanOrEqual(16);
 	for (const file of referenced) expect({ file, packaged: PACKAGE_FILES.includes(file) }).toEqual({ file, packaged: true });
 });
