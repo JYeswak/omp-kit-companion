@@ -164,8 +164,8 @@ export interface ReparentRecord {
 	/** The reviewed full-index diff hash (sha256): the bytes the approval binds. */
 	diffSha: string;
 	at: string;
-	/** `reparented`: the reviewed bytes survive on the new tip. `rework`: they do not, and the bead went back to its builder on the new tip; also a fresh-gate RED at land, where `fromParent === toParent` (the parent did not move). */
-	outcome: "reparented" | "rework";
+	/** `reparented`: the reviewed bytes survive on the new tip. `rework`: they do not, and the bead went back to its builder on the new tip; also a fresh-gate RED at land, where `fromParent === toParent` (the parent did not move). `already-published` (PIPELINEEMPTYREPARENT1): the merged tree equals the tip's tree, so the reviewed change is already in origin/main; `toCandidate` is the tip and the run ends pointing at `omp-kit verify`. */
+	outcome: "reparented" | "rework" | "already-published";
 	/** What the rework builder was told; null for `reparented`. */
 	reason: string | null;
 }
@@ -3895,7 +3895,7 @@ const MAX_REPARENTS = 3;
 interface ReparentRework {
 	reworkReason: string;
 	tip: string;
-	kind: "parent-moved" | "fresh-gate";
+	kind: "parent-moved" | "fresh-gate" | "already-published";
 }
 
 /** One entry of `omp-kit land --json` errors[]: the typed cause of a refusal. */
@@ -4929,6 +4929,19 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 	if (merged.rc === 1) return sendBack(`it conflicts with the new tip${mergedLines.length > 1 ? ` (${mergedLines.slice(1).join(", ").slice(0, 120)})` : ""}`, null);
 	const tree = mergedLines[0] ?? "";
 	if (merged.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw blocked(`the merge with the new tip could not be computed (rc ${String(merged.rc)}): ${merged.stderr.slice(0, 160)}`);
+	// PIPELINEEMPTYREPARENT1 (ompkit-88l5o): the same change reached origin/main while the candidate was in review, so the
+	// merged tree equals the tip tree (empty delta). The reviewed change is already published: record it, point at the
+	// verify route and end the run instead of charging a rework that rebuilds bytes main already has.
+	const tipTree = await runGit(env, checkout.path, ["rev-parse", "--verify", `${tip}^{tree}`], timeoutS);
+	if (tipTree.rc === 0 && tipTree.stdout.trim() === tree) {
+		const verifyRoute = `omp-kit verify ${ledger.bead} --export ${tip}`;
+		const reason = `the reviewed change is already in origin/main ${tip}: the re-parented tree equals the tip tree (empty delta), so nothing needs rebuilding; close the bead with: ${verifyRoute}`;
+		ledger.reparents.push({ fromParent, toParent: tip, fromCandidate: old, toCandidate: tip, diffSha: reviewed, at: new Date().toISOString(), outcome: "already-published", reason });
+		ledger.parent = tip;
+		ledger.shas.candidate = tip;
+		event(ledger, `re-parent of ${old} onto origin/main ${tip}: the reviewed change is already published (empty delta); verify with ${verifyRoute}`);
+		return { reworkReason: reason, tip, kind: "already-published" };
+	}
 	const meta = await runGit(env, checkout.path, ["show", "-s", "--format=%an%x1f%ae%x1f%aD%x1f%cn%x1f%ce%x1f%B", old], timeoutS);
 	const [authorName, authorEmail, authorDate, committerName, committerEmail, ...rest] = meta.stdout.split("\x1f");
 	const message = rest.join("\x1f").trimEnd();
@@ -6428,6 +6441,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					throw error;
 				}
 				if (back !== null) {
+					if (back.kind === "already-published") return finish("BLOCKED:already-published", back.reworkReason);
 					reworks += 1;
 					if (reworks > 2) {
 						return back.kind === "fresh-gate"

@@ -16,7 +16,7 @@
 import { expect, test } from "bun:test";
 import { run as kitRun } from "../../src/kitlib/run.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
@@ -50,7 +50,10 @@ async function withOrigin(h: Harness): Promise<Origin> {
 	const moveMain = async (files: Record<string, string>): Promise<string> => {
 		const clone = join(h.dir, "other-clone");
 		await git(h, h.dir, "clone", "-q", bare, clone);
-		for (const [name, text] of Object.entries(files)) writeFileSync(join(clone, name), text);
+		for (const [name, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(clone, name)), { recursive: true });
+			writeFileSync(join(clone, name), text);
+		}
 		await git(h, clone, "add", "-A");
 		await git(h, clone, "commit", "-q", "-m", "main moved");
 		await git(h, clone, "push", "-q", "origin", "HEAD:refs/heads/main");
@@ -483,4 +486,55 @@ test("an interrupted release never leaves a pre-release ledger behind, and a sta
 		expect(String(resumed.data["detail"])).toMatch(/builder checkout .* is gone/);
 		expect(String(resumed.data["detail"])).not.toMatch(/ENOENT/);
 	}
+}, fixtureDeadlineS(180) * 1000);
+
+test("a candidate whose whole delta is already in the tip ends already-published naming the effective sha, not rework", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	const log = installLandShim(h);
+	h.mkBead("kit-rp8");
+	// origin/main receives the identical change while the candidate is in review: the merged tree equals the tip tree.
+	const newTip = await origin.moveMain({
+		"work.txt": "one\npipeline build\n",
+		"src/work.txt": "pipeline build\n",
+		"tests/work.test.txt": "pipeline build\n",
+		"changelog.d/rp8.md": "pipeline build\n",
+	});
+	const out = await runPipeline(h, "kit-rp8");
+	expect(out.data["state"]).toBe("BLOCKED:already-published");
+	const detail = String(out.data["detail"] ?? "");
+	expect(detail).toContain("already in origin/main");
+	expect(detail).toContain(`omp-kit verify kit-rp8 --export ${newTip}`);
+	// The land refused once; the empty re-parent starts no rework builder and no second review.
+	expect(landLog(log).length).toBe(1);
+	expect(ledgerOf(h, "kit-rp8").attempt).toBe(1);
+	expect(reviewerRuns(h)).toBe(1);
+	expect(h.calls("br").some((line) => line.includes("update kit-rp8 --status rework"))).toBe(false);
+}, fixtureDeadlineS(180) * 1000);
+
+test("the ledger records already-published with the effective sha for a tip-equal tree", async () => {
+	const h = await makeHarness();
+	const origin = await withOrigin(h);
+	installLandShim(h);
+	h.mkBead("kit-rp9");
+	const newTip = await origin.moveMain({
+		"work.txt": "one\npipeline build\n",
+		"src/work.txt": "pipeline build\n",
+		"tests/work.test.txt": "pipeline build\n",
+		"changelog.d/rp9.md": "pipeline build\n",
+	});
+	const out = await runPipeline(h, "kit-rp9");
+	expect(out.data["state"]).toBe("BLOCKED:already-published");
+	const ledger = ledgerOf(h, "kit-rp9");
+	expect(ledger.parent).toBe(newTip);
+	expect(ledger.shas.candidate).toBe(newTip);
+	expect(ledger.shas.landed).toBeNull();
+	expect(ledger.reparents.length).toBe(1);
+	const record = ledger.reparents[0];
+	expect(record).toMatchObject({ outcome: "already-published", fromParent: h.parent, toParent: newTip, toCandidate: newTip, diffSha: ledger.shas.diff });
+	expect(record?.fromCandidate).toMatch(SHA);
+	expect(record?.reason).toContain(`omp-kit verify kit-rp9 --export ${newTip}`);
+	// Planted negative: a tip-equal tree recorded as rework is refused.
+	expect(record?.outcome).not.toBe("rework");
+	expect(ledger.events.some((line) => line.includes("already published (empty delta)") && line.includes(newTip))).toBe(true);
 }, fixtureDeadlineS(180) * 1000);
