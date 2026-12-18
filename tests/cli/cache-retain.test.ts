@@ -7,6 +7,7 @@ import { appendLedgerEntry, ledgerFileFor } from "../../src/kit-write-ledger.ts"
 import { observeServiceLaunchers } from "../../src/service-run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 import { privateLock } from "../../src/kitlib/lock.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -49,7 +50,7 @@ test("CACHERETAIN1 registered artifact families remove expired entries and retai
 test("RECLAIMEXIT1 a cut-off capture keeps its truncation class so the complete fallback stays reachable", async () => {
 	// (1) The shared runner flags an overflow instead of erasing it: a real owned subprocess emits
 	// more than defaultRunner's in-memory cap, in the shape lsof -Fn produces.
-	const huge = defaultRunner(["/bin/sh", "-c", "yes 'n/tmp/reclaimexit1' | head -c 9000000"], { timeoutMs: 20000 });
+	const huge = defaultRunner(["/bin/sh", "-c", "yes 'n/tmp/reclaimexit1' | head -c 9000000"], { timeoutMs: Math.round(fixtureDeadlineS(20) * 1000) });
 	expect(huge.truncated).toBe(true);
 	expect(huge.code).toBe(null);
 
