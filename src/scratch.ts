@@ -6338,9 +6338,12 @@ export interface ScratchGap { dir: string; label: string; agent: string | null; 
 
 export interface ScratchGapReport { rows: ScratchGap[]; by_agent: Record<string, number>; by_class: Record<string, { count: number; bytes: number; guard: string }> }
 
-export interface ScratchApplyResult extends Omit<ScratchPlan, "overall" | "scanComplete"> {
+export interface ScratchApplyResult extends Omit<ScratchPlan, "overall"> {
 	/** SCRATCHPARTIAL1: PARTIAL when a scratch root could not be read, so a partial sweep never reports OK. */
 	overall: "OK" | "PARTIAL";
+	/** TICKSCANREC1: this run judged every row of its planned slice and acted on every judged row inside its
+	 * deadline, with no root unreadable for a reason other than an OS denial (REAPEREPERM1 keeps that UNKNOWN). */
+	scanComplete: boolean;
 	applied: ScratchVerdict[];
 	killed: ScratchOrphanResult[];
 	expired: ScratchVerdict[];
@@ -6861,8 +6864,14 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	appendLog(home, { event: "run-receipt", dir: "", at: finishedAt, ...receipt });
 	const gapReport = scratchGapReport(applied, now, home);
 	for (const row of gapReport.rows) appendLog(home, { event: "gap", dir: row.dir, at: finishedAt, ...row });
+	// TICKSCANREC1 (ompkit-0xi4o): did the walk this run planned finish? Every row of its slice judged, every
+	// judged row acted on, inside the deadline, and no root unreadable for a reason other than an OS denial
+	// (REAPEREPERM1 keeps a denied root inspection-UNKNOWN, never a failed or incomplete scan).
+	const scanComplete = [...unreadableRoots].every(root => osDeniedRoots.has(root))
+		&& consumed === slice.length && applied.length === planned.length && batchOpen;
 	return {
 		overall: unreadableRoots.size > 0 ? "PARTIAL" : "OK",
+		scanComplete,
 		roots: allRoots,
 		sessions: planEcho,
 		bunBuilds,
