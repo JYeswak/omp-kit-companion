@@ -93,6 +93,10 @@ if [ -z "${FRESH_GATE_LIB:-}" ]; then
 	CHANGED=
 	WORK=
 fi
+# BASERED1 (ompkit-mcbyb): named by base_red_excuse, read by record_run below.
+gate_base_red_named=
+gate_base_red_turned=
+gate_base_red_unknown=
 OWN_WORK=0
 ADMISSION=0
 
@@ -821,6 +825,46 @@ PYEOF
 }
 # FRESHREMOTE1 end
 
+# BASERED1 (ompkit-mcbyb): refuse a push only for an affected test the CANDIDATE turned red. One suite
+# already red on main (RELEASE_ROLE_DRIFT: tests/cli/release-verdict-reuse.test.sh fails 4 pass / 10 fail
+# identically at the unmodified tip, because br is not on the qualification PATH) is selected as affected
+# for every candidate whose graph reaches it, so the push died for a cause the candidate did not create.
+# $1 is the newline list of failing test paths; scripts/base-red.ts re-runs each on an exact export of
+# the base commit. Sets gate_base_red_named / gate_base_red_turned / gate_base_red_unknown (newline
+# lists) and returns 0 only when every failing test is already red at the base (the push may pass).
+# TURNED_RED and BASE_UNKNOWN refuse: a base the gate could not read is never an excuse.
+base_red_excuse() {
+	gate_base_red_named=
+	gate_base_red_turned=
+	gate_base_red_unknown=
+	if [ -z "${BASE:-}" ]; then
+		echo "FRESH-GATE: base-red: no base commit names what the candidate started from" >&2
+		return 1
+	fi
+	if [ -z "${FRESH_GATE_REPO:-}" ]; then
+		echo "FRESH-GATE: base-red: no repository names the base objects, so the base cannot be evaluated" >&2
+		return 1
+	fi
+	if [ ! -f "$SCRIPT_DIR/base-red.ts" ]; then
+		echo "FRESH-GATE: base-red: scripts/base-red.ts is missing beside the runner; the base cannot be evaluated" >&2
+		return 1
+	fi
+	mkdir -p "$WORK/base-red" || return 1
+	printf '%s\n' "$1" >"$WORK/base-red/failing" || return 1
+	base_red_out="$WORK/base-red/result.txt"
+	# base-red.ts judges the export itself and prints one verdict per failing test; its exit status is 0
+	# only for ALLOW, and the summary line restates the verdict for the branch in the caller.
+	(cd "$WORK/base-red" && bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/base-red.ts" \
+		--repo "${FRESH_GATE_REPO:-$ROOT}" --base "$BASE" --work-dir "$WORK/base-red" \
+		--failing-file "$WORK/base-red/failing") >"$base_red_out" 2>&1 || :
+	cat "$base_red_out"
+	gate_base_red_named=$(awk '$1 == "BASE_RED" { print $2 }' "$base_red_out")
+	gate_base_red_turned=$(awk '$1 == "TURNED_RED" { print $2 }' "$base_red_out")
+	gate_base_red_unknown=$(awk '$1 == "BASE_UNKNOWN" { print $2 }' "$base_red_out")
+	base_red_verdict=$(awk '$1 == "BASERED-SUMMARY" { for (i = 2; i <= NF; i++) if ($i ~ /^verdict=/) { sub(/^verdict=/, "", $i); print $i } }' "$base_red_out")
+	[ "$base_red_verdict" = ALLOW ]
+}
+
 # run_affected_tests TEST...: run every selected test to completion on the exact-commit export, or
 # refuse. Nothing defers to CI: the old per-suite 25 s budget and --no-wait admission (heavy's
 # default sbh observer) turned every push on this host into a GREEN gate that ran 0 tests
@@ -1107,6 +1151,25 @@ print(local_scripts, json.dumps(paths, separators=(",", ":")))
 			failed=$((failed + ${producer_summary%% *}))
 			producer_detail=" producers_failed=${producer_summary#* }"
 		}
+	fi
+	# BASERED1: producer_summary carries the failing file paths (the complete rows with a non-zero status).
+	# Each is re-run on an exact base export; the push is excused only when every one is already red there.
+	if [ "$tests_rc" -ne 0 ] && [ -n "${producer_summary:-}" ]; then
+		failing_paths=$(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])))' "${producer_summary#* }") || failing_paths=
+		if [ -n "$failing_paths" ] && base_red_excuse "$failing_paths"; then
+			for base_red_file in $gate_base_red_named; do
+				echo "FRESH-GATE: BASE_RED $base_red_file: already red at base ${BASE:-unknown}; it does not refuse this push"
+			done
+			tests_rc=0
+			tests_step=base_red
+		else
+			for base_red_file in ${gate_base_red_turned:-}; do
+				echo "FRESH-GATE: REFUSED reason=TURNED_RED $base_red_file: green at the base, red now" >&2
+			done
+			for base_red_file in ${gate_base_red_unknown:-}; do
+				echo "FRESH-GATE: BASE_UNKNOWN $base_red_file: the base cannot be evaluated, so this push is refused" >&2
+			done
+		fi
 	fi
 	printf '%s\n' "affected tests: files=$files ran=$ran fail=${failed:-0} rc=$tests_rc elapsed_s=$elapsed_total local_s=$local_s remote_s=$remote_seconds heavy_n=$heavy_n heavy_share=$heavy_share$producer_detail"
 	record_run "$ran" "$files" "$tests_rc"
@@ -1464,6 +1527,7 @@ record_run() {
 	METRICS="${metric_rows:-}" DECLARED="${metric_declared:-}" START_MS="${gate_started_ms:-${metric_started_ms:-0}}" LOAD_START="${gate_load_start:-${metric_load_start:-null}}" \
 	WORKER_COUNT="${workers:-0}" LEDGER="${FRESH_GATE_LEDGER:-}" RUN_COMMIT="$COMMIT" RUN_BASE="${BASE:-}" \
 	RUN_CHANGED="$CHANGED" RUN_TESTS="$1" RUN_FILES="$2" RUN_RC="$3" JUDGE="$SCRIPT_DIR/fresh-gate.sh" JUDGE_ID="${gate_judge_id:-}" GATE_PHASES="$WORK/gate-phases.jsonl" WORKDIR="$WORK" \
+	BASE_RED_NAMES="${gate_base_red_named:-}" BASE_UNKNOWN_NAMES="${gate_base_red_unknown:-}" \
 	FULL_SUITE_TREE_FILE="$WORK/full-suite-tree" python3 "$SCRIPT_DIR/fresh-gate-ledger.py"
 }
 
