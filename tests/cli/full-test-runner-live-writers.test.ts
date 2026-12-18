@@ -171,6 +171,61 @@ darwinTest("test write: an isolated-test process cannot write, rename or create 
 	expect(fence.profile).toContain(`(subpath ${JSON.stringify(join(stateRoot, "pipeline"))})`);
 });
 
+const GATE_WORK_TREE = "gate-work/pre-push-gate-base.57131.DeU5Pa/tree";
+const GATE_MANIFEST = `${GATE_WORK_TREE}/tests/fixtures/package-manifest-inputs/scripts/build-manifest.sh`;
+const GATE_OWNER = `${GATE_WORK_TREE}/var/agent-tmp/fresh-gate.64678.rNCtRA/.owner`;
+
+// UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21): the 0.2.217 install (kit-update-job-02aa6ee4, receipt f29f21f0)
+// rolled back with 20 isolated-test failures, all under ~/.local/state/omp-kit/gate-work/pre-push-gate-base.57131.*,
+// written by a live pre-push gate while the postcheck ran. gate-work joins the fenced kit-producer namespaces.
+darwinTest("GATECHURN1 live: gate-work tree churn under the producer fence is skipped, look-alike and unfenced changes fail", () => {
+	const { home, stateRoot, paths } = operatorHome();
+	mkdirSync(join(stateRoot, GATE_WORK_TREE, "tests/fixtures/package-manifest-inputs/scripts"), { recursive: true });
+	mkdirSync(join(stateRoot, GATE_WORK_TREE, "var/agent-tmp/fresh-gate.64678.rNCtRA"), { recursive: true });
+	writeFileSync(join(stateRoot, GATE_MANIFEST), "before\n");
+	writeFileSync(join(stateRoot, GATE_OWNER), "pid=64678\n");
+	const fence = runner.kitProducerFence(stateRoot);
+	expect(fence).not.toBeNull();
+	const result = judge(home, stateRoot, paths, fence, () => {
+		renameWrite(join(stateRoot, GATE_MANIFEST), "after\n");
+		writeFileSync(join(stateRoot, GATE_OWNER), "pid=64678\nprocess_start=x\n");
+		mkdirSync(join(stateRoot, "gate-work/pre-push-gate.57132.NEW001/tree"), { recursive: true });
+		writeFileSync(join(stateRoot, "gate-work/pre-push-gate.57132.NEW001/tree/f"), "live\n");
+		writeFileSync(join(stateRoot, "gate-work.json"), "{}\n");
+	});
+	expect(result.changed_paths, JSON.stringify(result)).toEqual(["~/.local/state/omp-kit/gate-work.json"]);
+	const skipped = result.skipped_live_writer_paths ?? [];
+	expect(skipped.map(row => row.path)).toContain(`~/.local/state/omp-kit/${GATE_MANIFEST}`);
+	expect(skipped.map(row => row.path)).toContain(`~/.local/state/omp-kit/${GATE_OWNER}`);
+	expect(skipped.every(row => row.evidence.namespace === join(stateRoot, "gate-work"))).toBe(true);
+	// Without the producer fence for this state root, the same gate-work change stays an operator-file failure.
+	const plain = operatorWriteFence(stateRoot);
+	const other = runner.kitProducerFence(join(home, "other-state"), "darwin", process.execPath);
+	for (const [index, unfenced] of [plain, null, other].entries()) {
+		const before = snapshotWatched(paths);
+		renameWrite(join(stateRoot, GATE_MANIFEST), `unfenced-${index}\n`);
+		const after = snapshotWatched(paths);
+		const checked = compareWatched(before, after, home, undefined, runner.liveWriterAttribution(before, after, { stateRoot, fence: unfenced }));
+		expect(checked.changed_paths).toContain(`~/.local/state/omp-kit/${GATE_MANIFEST}`);
+	}
+});
+
+darwinTest("GATECHURN1 planted: an isolated-test process cannot write gate-work and an unfenced gate-work change stays an operator-file failure", () => {
+	const { stateRoot } = operatorHome();
+	mkdirSync(join(stateRoot, "gate-work/pre-push-gate-base.99999.PLANTED"), { recursive: true });
+	const fence = runner.kitProducerFence(stateRoot)!;
+	const sandboxed = (script: string, ...args: string[]) =>
+		runSync([fence.executable, "-p", fence.profile, "/bin/sh", "-c", script, "probe", ...args], { deadline_s: fixtureDeadlineS(30) }).rc;
+	const planted = join(stateRoot, "gate-work/pre-push-gate-base.99999.PLANTED/tree");
+	expect(sandboxed('mkdir -p "$1"', planted)).not.toBe(0);
+	expect(existsSync(planted)).toBe(false);
+	expect(sandboxed('printf x > "$1"', join(stateRoot, "gate-work", "planted.json"))).not.toBe(0);
+	expect(existsSync(join(stateRoot, "gate-work", "planted.json"))).toBe(false);
+	// The fence names gate-work as a subpath for this state root and leaves a look-alike sibling writable.
+	expect(fence.profile).toContain(`(subpath ${JSON.stringify(join(stateRoot, "gate-work"))})`);
+	expect(sandboxed('printf x > "$1"', join(stateRoot, "gate-work.json"))).toBe(0);
+});
+
 const SKILLPICK_HOMES = "skillpick-v2/corpus-homes.json";
 const SKILLPICK_V2_REPORT = "skillpick-v2/corpus-report.json";
 const SKILLPICK_REJECTED = "skillpick-v2/corpus.jsonl.rejected";
