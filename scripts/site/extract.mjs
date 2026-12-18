@@ -259,9 +259,14 @@ export function extractInPage() {
         } else if (tag === 'canvas') {
           rec.intrinsic = { w: e.width, h: e.height };
           rec.context = !!(e.getContext && (e.getContext('2d') || e.getContext('webgl') || e.getContext('webgl2')));
-          rec.fallback_text = tail(e.innerText, 160);
+          // A canvas's children are fallback content and are never laid out, so innerText is always empty;
+          // read textContent. A static drawing in the same figure (the scene renderer emits its rest SVG at
+          // t=4.2 beside the canvas, hidden while the canvas runs) is the rest state too.
+          rec.fallback_text = tail(e.textContent, 160);
+          const restFig = e.closest('figure');
+          rec.rest_svg = !!(restFig && restFig.querySelector('svg'));
           rec.motion = { js: rec.context, css: animated(e).css };
-          rec.rest = !!rec.fallback_text;
+          rec.rest = !!rec.fallback_text || rec.rest_svg;
         } else if (tag === 'img') {
           rec.natural = { w: e.naturalWidth, h: e.naturalHeight };
           rec.alt_present = e.hasAttribute('alt');
