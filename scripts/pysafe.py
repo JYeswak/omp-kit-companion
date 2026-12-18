@@ -332,7 +332,12 @@ def reaper_child_reset() -> None:
     caller's reaper pipe open after the caller dies, so the reaper never reads
     EOF and never sweeps; it is stranded until REAPER_MAX_S. The child's own
     later run_bounded calls start their own reaper. No lock is taken: a forked
-    child can inherit the lock held by another thread."""
+    child can inherit the lock held by another thread.
+
+    PLANT_REAPER_RESET_NOOP=1 skips the reset so the contract test proves the
+    fix without changing the code under test (the REAPERRESET1 planted negative)."""
+    if os.environ.get("PLANT_REAPER_RESET_NOOP", "").strip() not in ("", "0"):
+        return
     fd = _reaper_state.get("fd")
     _reaper_registered.clear()
     _reaper_state.update(owner=None, fd=None, proc=None)
