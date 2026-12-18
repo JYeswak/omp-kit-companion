@@ -9,11 +9,11 @@ import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import {
 	checkCoverageRule, loadCoverageBacklog, normalizeCoverageAnchor, runCoverage,
-	renderCoverageText,
+	renderCoverageText, COVERAGE_BACKLOG_LINE_BYTES_CAP,
 } from "../../src/skill-mine-coverage.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
-afterAll(cleanupAllOwnedTmp);
+afterAll(cleanupAllOwnedTmp, fixtureDeadlineS(120) * 1_000);
 
 const repo = resolve(import.meta.dir, "../..");
 const scratchParent = join(repo, "var", "agent-tmp");
@@ -100,7 +100,7 @@ test("RULESKILL1-coverage: covered rule reports latency from git", async () => {
 	expect(report.totals.covered).toBe(1);
 	expect(report.totals.durable).toBe(1);
 	expect(report.overdue).toEqual([]);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: missing rule exits 1 naming it", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-missing");
@@ -113,7 +113,7 @@ test("RULESKILL1-coverage: missing rule exits 1 naming it", async () => {
 	expect(report.exit_code).toBe(1);
 	expect(report.rules[0]!.status).toBe("missing");
 	expect(report.overdue).toEqual(["R-2026-11-10-02"]);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: superseded rule is not owed; unknown successor still owed", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-superseded");
@@ -137,7 +137,7 @@ test("RULESKILL1-coverage: superseded rule is not owed; unknown successor still 
 	const orphanById = new Map(orphan.rules.map(row => [row.rule_id, row] as const));
 	expect(orphanById.get("R-2026-11-10-05")!.status).toBe("missing");
 	expect(orphan.exit_code).toBe(1);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: anchor present only in a different skill counts as missing", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-otherskill");
@@ -151,7 +151,7 @@ test("RULESKILL1-coverage: anchor present only in a different skill counts as mi
 	const report = await runCoverage({ backlog, graceHours: 24, nowMs: NOW_MS });
 	expect(report.rules[0]!.status).toBe("missing");
 	expect(report.exit_code).toBe(1);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: emphasis, whitespace and case normalize", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-normalize");
@@ -163,7 +163,7 @@ test("RULESKILL1-coverage: emphasis, whitespace and case normalize", async () =>
 	const backlog = writeBacklog(f.root, [ruleRow("R-2026-11-10-04", sk, "always file the job card")]);
 	const report = await runCoverage({ backlog, graceHours: 24, nowMs: NOW_MS });
 	expect(report.rules[0]!.status).toBe("covered");
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: anchor deleted after landing flips to missing", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-deleted");
@@ -177,7 +177,7 @@ test("RULESKILL1-coverage: anchor deleted after landing flips to missing", async
 	const report = await runCoverage({ backlog, graceHours: 24, nowMs: NOW_MS });
 	expect(report.rules[0]!.status).toBe("missing");
 	expect(report.exit_code).toBe(1);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: fresh misses stay in grace; absent skill files are skill_missing", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-grace");
@@ -200,7 +200,7 @@ test("RULESKILL1-coverage: fresh misses stay in grace; absent skill files are sk
 		graceHours: 24, nowMs: Date.parse("2026-11-18T13:00:00Z"),
 	});
 	expect(freshOnly.exit_code).toBe(0);
-});
+}, fixtureDeadlineS() * 1000);
 
 test("RULESKILL1-coverage: checkCoverageRule measures status without git when history is absent", async () => {
 	const f = makeCoverageFixture("skill-mine-coverage-nogit");
@@ -214,6 +214,37 @@ test("RULESKILL1-coverage: checkCoverageRule measures status without git when hi
 	// skills/ is not a git repo: covered by file content, no landing history.
 	expect(row.status).toBe("covered");
 	expect(row.latency_hours).toBeNull();
+}, fixtureDeadlineS() * 1000);
+
+test("RULESKILL1-coverage: an oversize valid backlog is checked instead of refused", () => {
+	const f = makeCoverageFixture("skill-mine-coverage-oversize");
+	const skillPath = join(f.skills, "alpha", "SKILL.md");
+	const path = join(f.root, "big-backlog.jsonl");
+	// A valid backlog larger than the old 8 MiB whole-file cap: the reader
+	// must check it rather than refuse it as invalid input.
+	const lines: string[] = [];
+	let bytes = 0;
+	for (let i = 0; bytes <= (8 << 20) + (1 << 19); i++) {
+		const line = JSON.stringify(ruleRow(`R-BIG-${i}`, skillPath, `anchor number ${i}`,
+			"2026-11-10T00:00:00Z", { verbatim: "x".repeat(900) }));
+		lines.push(line);
+		bytes += line.length + 1;
+	}
+	writeFileSync(path, `${lines.join("\n")}\n`, "utf8");
+	expect(bytes).toBeGreaterThan(8 << 20);
+	const rules = loadCoverageBacklog(path);
+	expect(rules.length).toBe(lines.length);
+	expect(rules[rules.length - 1]?.rule_id).toBe(`R-BIG-${lines.length - 1}`);
+});
+
+test("RULESKILL1-coverage: an oversize line refuses typed and an absent path refuses", () => {
+	const f = makeCoverageFixture("skill-mine-coverage-oversize-line");
+	const skillPath = join(f.skills, "alpha", "SKILL.md");
+	const path = join(f.root, "long-line.jsonl");
+	writeFileSync(path, `${JSON.stringify(ruleRow("R-LONG", skillPath, "anchor",
+		"2026-11-10T00:00:00Z", { verbatim: "x".repeat(COVERAGE_BACKLOG_LINE_BYTES_CAP + 64) }))}\n`, "utf8");
+	expect(() => loadCoverageBacklog(path)).toThrow(/exceeds/);
+	expect(() => loadCoverageBacklog(join(f.root, "absent-backlog.jsonl"))).toThrow(/not found/);
 });
 
 test("RULESKILL1-coverage: invalid backlog input throws", () => {
