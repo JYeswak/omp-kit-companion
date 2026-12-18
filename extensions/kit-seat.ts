@@ -25,7 +25,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
 	closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
-	renameSync, unlinkSync, writeFileSync,
+	renameSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -33,6 +33,10 @@ import { isRecord } from "../src/type-guards.ts";
 
 export const SEAT_POLL_MS = 1_000;
 export const SEAT_REQUEST_SCHEMA = 1;
+/** Peer-writable inbox bounds: oversized files are refused and unlinked, never allocated. */
+export const SEAT_MAX_REQUEST_BYTES = 256 * 1024;
+export const SEAT_MAX_RECEIPT_BYTES = 1024 * 1024;
+export const SEAT_MAX_DRAIN_ENTRIES = 512;
 
 /** Named receipt codes. */
 export const SEAT_OK = "OK";
@@ -180,10 +184,6 @@ export function seatRecordPath(stateDir: string, sessionFile: string | null, pan
 	return join(stateDir, "records", `${key}.json`);
 }
 
-/** Durable marker that the operator paused this seat's goal (J-2026-12-18-20). */
-export function joshuaPauseMarkerPath(stateDir: string): string {
-	return join(stateDir, "joshua-goal-paused.json");
-}
 
 function normalizePath(path: string): string {
 	try {
@@ -239,17 +239,23 @@ function parseRequest(raw: unknown, fileId: string): SeatRequest | null {
 	};
 }
 
-function joshuaPaused(stateDir: string): boolean {
-	const path = joshuaPauseMarkerPath(stateDir);
-	if (!existsSync(path)) return false;
-	try {
-		const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-		if (!isRecord(value)) return true;
-		if (value.paused === false) return false;
-		return true;
-	} catch {
-		return true;
-	}
+/** The goal state the extension itself observed: `goal_updated` (goal.status/state.enabled) or `mode_changed`. */
+function goalEventPaused(event: unknown): boolean | null {
+	if (!isRecord(event) || !("goal" in event)) return null;
+	const goal = event.goal;
+	if (!isRecord(goal)) return goal === null || goal === undefined ? false : null;
+	if (goal.status === "paused") return true;
+	if (goal.status === "active" && (!isRecord(event.state) || event.state.enabled !== false)) return false;
+	if (isRecord(event.state) && event.state.enabled === false) return true;
+	return goal.status === undefined ? null : false;
+}
+
+function modeStateGoalPaused(state: unknown): boolean | null {
+	if (!isRecord(state) || !isRecord(state.goal)) return null;
+	const status = state.goal.status;
+	if (status === "paused") return true;
+	if (status === "active") return false;
+	return null;
 }
 
 export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): Promise<void> {
@@ -263,8 +269,9 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	let latestCtx: KitSeatContext | null = null;
 	let recordPathWritten: string | null = null;
 	let lastGoal: unknown = null;
+	let observedPaused = false;
 	const claimedHere = new Set<string>();
-	const pendingRetries = new Set<string>();
+	const inFlight = new Set<string>();
 	const pendingMessages = new Map<string, Meta>();
 	const pendingModes = new Map<string, Meta>();
 
@@ -316,11 +323,17 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 
 	function readReceipt(meta: Meta): SeatReceipt | null {
 		try {
+			const stat = statSync(meta.receiptPath);
+			if (!stat.isFile() || stat.size > SEAT_MAX_RECEIPT_BYTES) return null;
 			const raw: unknown = JSON.parse(readFileSync(meta.receiptPath, "utf8"));
 			return isRecord(raw) ? raw as unknown as SeatReceipt : null;
 		} catch {
 			return null;
 		}
+	}
+
+	function observedGoalPaused(ctx: KitSeatContext): boolean {
+		return observedPaused || modeStateGoalPaused(safeModeState(ctx)) === true;
 	}
 
 	function metaForRequest(request: SeatRequest, raw: Buffer, paneId: string): Meta {
@@ -339,7 +352,6 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 
 	function finish(meta: Meta): void {
 		claimedHere.delete(meta.request.request_id);
-		pendingRetries.delete(meta.request.request_id);
 		removeFile(meta.requestPath);
 		removeFile(meta.claimPath);
 	}
@@ -425,7 +437,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 			return;
 		}
 		// J-2026-12-18-20: a request file can never resume or re-enter a Joshua-paused goal.
-		if (mode === "goal" && (action === "enter" || action === "resume") && joshuaPaused(stateDir)) {
+		if (mode === "goal" && (action === "enter" || action === "resume") && observedGoalPaused(ctx)) {
 			refuse(meta, SEAT_JOSHUA_PAUSED, safeModeState(ctx));
 			return;
 		}
@@ -449,7 +461,6 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 			});
 			pendingModes.set(meta.request.request_id, meta);
 			claimedHere.delete(meta.request.request_id);
-			pendingRetries.delete(meta.request.request_id);
 			removeFile(meta.requestPath);
 			removeFile(meta.claimPath);
 			return;
@@ -457,9 +468,8 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		const code = isRecord(outcome) && typeof outcome.code === "string" ? outcome.code : "refused";
 		const state = isRecord(outcome) && outcome.state !== undefined ? outcome.state : stateAfter;
 		if (code === "busy") {
-			// Compaction/restore/turn in flight: retry until the session settles, never report delivered.
+			// Compaction/restore/turn in flight: the request stays on disk and is retried by the next drain, never delivered.
 			writeReceipt(meta, { status: "retrying", ok: false, code: "busy", state });
-			pendingRetries.add(meta.request.request_id);
 			return;
 		}
 		writeReceipt(meta, { status: "refused", ok: false, code, state });
@@ -501,21 +511,53 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		});
 		pendingMessages.set(meta.request.request_id, meta);
 		claimedHere.delete(meta.request.request_id);
-		pendingRetries.delete(meta.request.request_id);
 		removeFile(meta.requestPath);
 		removeFile(meta.claimPath);
 	}
 
 	async function processRequest(ctx: KitSeatContext, pane: string, inboxDir: string, requestId: string): Promise<void> {
+		if (inFlight.has(requestId)) return;
+		inFlight.add(requestId);
+		try {
+			await processRequestOnce(ctx, pane, inboxDir, requestId);
+		} finally {
+			inFlight.delete(requestId);
+		}
+	}
+
+	async function processRequestOnce(ctx: KitSeatContext, pane: string, inboxDir: string, requestId: string): Promise<void> {
 		const requestPath = join(inboxDir, `${requestId}.json`);
-		if (!existsSync(requestPath)) {
-			pendingRetries.delete(requestId);
+		let size: number;
+		try {
+			const stat = statSync(requestPath);
+			if (!stat.isFile()) return;
+			size = stat.size;
+		} catch {
+			return;
+		}
+		const refuseInvalid = (raw: Buffer): void => {
+			const fallback: SeatRequest = {
+				schema: SEAT_REQUEST_SCHEMA, request_id: requestId, nonce: "", repo: "",
+				session_id: "", session_file: "", pane_id: pane, kind: "invalid", payload: {},
+			};
+			const meta = metaForRequest(fallback, raw, pane);
+			writeReceipt(meta, { status: "refused", ok: false, code: SEAT_INVALID_REQUEST, state: null });
+			claimedHere.delete(requestId);
+			removeFile(requestPath);
+			removeFile(meta.claimPath);
+		};
+		if (size > SEAT_MAX_REQUEST_BYTES) {
+			refuseInvalid(Buffer.alloc(0));
 			return;
 		}
 		let raw: Buffer;
 		try {
 			raw = readFileSync(requestPath);
 		} catch {
+			return;
+		}
+		if (raw.byteLength > SEAT_MAX_REQUEST_BYTES) {
+			refuseInvalid(raw);
 			return;
 		}
 		let parsedBody: unknown;
@@ -526,16 +568,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		}
 		const request = parseRequest(parsedBody, requestId);
 		if (request === null) {
-			const fallback: SeatRequest = {
-				schema: SEAT_REQUEST_SCHEMA, request_id: requestId, nonce: "", repo: "",
-				session_id: "", session_file: "", pane_id: pane, kind: "invalid", payload: {},
-			};
-			const meta = metaForRequest(fallback, raw, pane);
-			writeReceipt(meta, { status: "refused", ok: false, code: SEAT_INVALID_REQUEST, state: null });
-			claimedHere.delete(requestId);
-			pendingRetries.delete(requestId);
-			removeFile(requestPath);
-			removeFile(meta.claimPath);
+			refuseInvalid(raw);
 			return;
 		}
 		const meta = metaForRequest(request, raw, pane);
@@ -614,7 +647,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		} catch {
 			names = [];
 		}
-		for (const name of names) {
+		for (const name of names.slice(0, SEAT_MAX_DRAIN_ENTRIES)) {
 			if (!name.endsWith(".json") || name.endsWith(".receipt.json")) continue;
 			const requestId = name.slice(0, -".json".length);
 			if (!SAFE_ID.test(requestId)) continue;
@@ -622,20 +655,6 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 				await processRequest(ctx, pane, inboxDir, requestId);
 			} catch {
 				// A malformed or failing request never throws out of the extension.
-			}
-		}
-	}
-
-	async function retryPending(ctx: KitSeatContext): Promise<void> {
-		if (!isMain(ctx)) return;
-		const pane = currentPane();
-		if (pane === null) return;
-		const inboxDir = seatInboxDir(stateDir, pane);
-		for (const id of [...pendingRetries]) {
-			try {
-				await processRequest(ctx, pane, inboxDir, id);
-			} catch {
-				// keep the retry queued; next tick tries again
 			}
 		}
 	}
@@ -673,8 +692,8 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		if (timer !== null || typeof ctx.setInterval !== "function") return;
 		timer = ctx.setInterval(() => {
 			const current = latestCtx;
-			if (current === null) return;
-			void tick(current).catch(() => {});
+			if (current === null) return undefined;
+			return tick(current).catch(() => {});
 		}, SEAT_POLL_MS);
 	}
 
@@ -691,12 +710,17 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	async function tick(ctx: KitSeatContext): Promise<void> {
 		publish(ctx);
 		await drain(ctx);
-		await retryPending(ctx);
 		publish(ctx);
+	}
+
+	function observeInitialGoal(ctx: KitSeatContext): void {
+		const current = modeStateGoalPaused(safeModeState(ctx));
+		if (current !== null) observedPaused = current;
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		latestCtx = ctx;
+		observeInitialGoal(ctx);
 		armTimer(ctx);
 		publish(ctx);
 		await drain(ctx);
@@ -704,6 +728,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	});
 	pi.on("session_switch", async (_event, ctx) => {
 		latestCtx = ctx;
+		observeInitialGoal(ctx);
 		clearTimer(ctx);
 		armTimer(ctx);
 		publish(ctx);
@@ -713,6 +738,8 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	pi.on("goal_updated", (event, ctx) => {
 		const target = ctx ?? latestCtx;
 		if (target !== null) latestCtx = target;
+		const paused = goalEventPaused(event);
+		if (paused !== null) observedPaused = paused;
 		if (isRecord(event)) {
 			lastGoal = { goal: event.goal !== undefined ? event.goal : null, state: event.state !== undefined ? event.state : null };
 		} else {
@@ -724,6 +751,8 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		const target = ctx ?? latestCtx;
 		if (target !== null) latestCtx = target;
 		const state = isRecord(event) && event.state !== undefined ? event.state : undefined;
+		const paused = modeStateGoalPaused(state);
+		if (paused !== null) observedPaused = paused;
 		markModeDelivered(state);
 		publish(target);
 	});
@@ -741,7 +770,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 			const target = ctx ?? latestCtx;
 			if (target !== null) latestCtx = target;
 			if (target !== null) {
-				await retryPending(target);
+				await drain(target);
 				publish(target);
 			}
 		});
@@ -752,10 +781,10 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 			removeFile(recordPathWritten);
 			recordPathWritten = null;
 		}
-		pendingRetries.clear();
 		pendingMessages.clear();
 		pendingModes.clear();
 		claimedHere.clear();
+		inFlight.clear();
 		latestCtx = null;
 	});
 }

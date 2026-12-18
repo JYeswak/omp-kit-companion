@@ -1,13 +1,14 @@
 /**
  * SEATSTATE1a child-session and paused-goal boxes (ompkit-5197gm.5):
  *  - planted: a child session (`ctx.agent.kind !== "main"`) never consumes the parent inbox.
- *  - planted: the mode handler refuses a Joshua-paused goal (J-2026-12-18-20) with a named code.
+ *  - planted: the mode handler refuses a Joshua-paused goal (J-2026-12-18-20) from the goal
+ *    state the extension itself observed: the `goal_updated` event (`state.enabled === false` or
+ *    `goal.status === "paused"`) and the `goal_paused` mode from `sessionModes.getState()`.
  */
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
-import { joshuaPauseMarkerPath, seatRecordPath } from "../../extensions/kit-seat.ts";
+import { seatRecordPath } from "../../extensions/kit-seat.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { makeHarness } from "./kit-seat-harness.ts";
 
@@ -30,12 +31,13 @@ test("planted: a child session never consumes the parent inbox; the parent's own
 	expect(parent.setCalls).toEqual([{ mode: "plan", action: "enter" }]);
 }, fixtureDeadlineS() * 1000);
 
-test("planted: the mode handler refuses a Joshua-paused goal with JOSHUA_PAUSED_GOAL and never calls set()", async () => {
+test("planted: a goal observed paused by goal_updated (state.enabled=false) refuses resume and enter, and active re-enables resume", async () => {
 	const h = await makeHarness();
-	const marker = joshuaPausedMarker(h.stateDir);
 	await h.fire("session_start");
+	// Real observed path: the goal_updated event carries state.enabled === false (kit-goal-state's goal_paused).
+	await h.fire("goal_updated", { goal: { id: "g1", status: "paused", updatedAt: 1 }, state: { enabled: false } });
 	const resume = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "resume" } });
-	const enter = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "enter", objective: "keep working" } });
+	const enter = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "enter", objective: "restart" } });
 	await h.tick();
 	expect(h.setCalls).toEqual([]);
 	expect(h.receiptOf(resume.requestId)).toMatchObject({
@@ -47,27 +49,32 @@ test("planted: the mode handler refuses a Joshua-paused goal with JOSHUA_PAUSED_
 	expect(h.receiptOf(enter.requestId)).toMatchObject({ status: "refused", ok: false, code: "JOSHUA_PAUSED_GOAL" });
 	expect(h.requestExists(resume.requestId)).toBe(false);
 	expect(h.requestExists(enter.requestId)).toBe(false);
-	// The pause policy is narrow: a pause request is still accepted by the native handler.
+	// The pause policy is narrow: pause is still accepted by the native handler.
 	const pause = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "pause" } });
 	await h.tick();
 	expect(h.setCalls).toEqual([{ mode: "goal", action: "pause" }]);
 	expect(h.receiptOf(pause.requestId)).toMatchObject({ status: "accepted", ok: true, code: "OK" });
-	expect(existsSync(marker)).toBe(true);
+	// Once the observed goal is active again (goal_updated enabled true), resume is accepted.
+	await h.fire("goal_updated", { goal: { id: "g1", status: "active", updatedAt: 2 }, state: { enabled: true } });
+	const resumed = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "resume" } });
+	await h.tick();
+	expect(h.setCalls).toEqual([{ mode: "goal", action: "pause" }, { mode: "goal", action: "resume" }]);
+	expect(h.receiptOf(resumed.requestId)).toMatchObject({ status: "accepted", ok: true, code: "OK" });
 }, fixtureDeadlineS() * 1000);
 
-test("planted: a malformed Joshua pause marker fails closed with the named refusal", async () => {
+test("planted: a goal_paused mode from sessionModes.getState() refuses resume without any prior event", async () => {
 	const h = await makeHarness();
-	const marker = joshuaPausedMarker(h.stateDir);
-	writeFileSync(marker, "{");
-	const request = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "resume" } });
+	// Real observed path: the mode state itself reports goal.status === "paused" (goal-state.ts:85).
+	h.modeState.goal = { status: "paused", objective: "finish the bead" };
 	await h.fire("session_start");
+	const request = h.writeRequest({ kind: "mode", payload: { mode: "goal", action: "resume" } });
+	await h.tick();
 	expect(h.setCalls).toEqual([]);
-	expect(h.receiptOf(request.requestId)).toMatchObject({ ok: false, code: "JOSHUA_PAUSED_GOAL", status: "refused" });
+	expect(h.receiptOf(request.requestId)).toMatchObject({
+		status: "refused",
+		ok: false,
+		code: "JOSHUA_PAUSED_GOAL",
+		state: h.modeState,
+	});
+	expect(h.requestExists(request.requestId)).toBe(false);
 }, fixtureDeadlineS() * 1000);
-
-function joshuaPausedMarker(stateDir: string): string {
-	const path = joshuaPauseMarkerPath(stateDir);
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, JSON.stringify({ paused: true, by: "joshua", at: 1_000 }));
-	return path;
-}
