@@ -211,7 +211,7 @@ describe("site publish gate", () => {
 		const dir = ownedTmp("site-publish-score").path;
 		const refA = { title: "ref-a", visuals: { count: 5, records: [{ box: { w: 600, h: 400 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 200, h: 150 } }, { box: { w: 200, h: 150 } }], svg_median_primitives: 15, svg_with_labels: 3, share_with_rest: 1, share_with_equivalent: 0, share_with_motion: 0.6 } };
 		const refB = { title: "ref-b", visuals: { count: 7, records: Array.from({ length: 7 }, () => ({ box: { w: 280, h: 154 } })), svg_median_primitives: 10, svg_with_labels: 1, share_with_rest: 1, share_with_equivalent: 0, share_with_motion: 0 } };
-		const good = { title: "ours", visuals: { count: 6, records: [{ box: { w: 900, h: 600 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }], svg_median_primitives: 20, svg_with_labels: 4, share_with_rest: 1, share_with_equivalent: 1, share_with_motion: 0.5 } };
+		const good = { title: "ours", visuals: { count: 6, records: [{ box: { w: 900, h: 600 }, kind: "canvas", motion: { js: true }, equivalent: { list: true }, controls: 2 }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }, { box: { w: 300, h: 200 } }], svg_median_primitives: 20, svg_with_labels: 4, share_with_rest: 1, share_with_equivalent: 1, share_with_motion: 0.5 } };
 		const pageFile = join(dir, "page.json");
 		const refAFile = join(dir, "ref-a.json");
 		const refBFile = join(dir, "ref-b.json");
