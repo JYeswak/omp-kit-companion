@@ -783,3 +783,50 @@ const record = JSON.parse(fs.readFileSync(p, "utf8")); fs.writeFileSync(p, JSON.
 		expect(result.skipped_live_writer_paths).toEqual([]);
 	} finally { seat.stop(); await seat.done; }
 }, fixtureDeadlineS(30) * 1000);
+
+// ompkit-3isy.2 POSTCHECKQUEUE1: the hand-fed lane queues are written by the chief (append) and lane-queue.sh
+// (pop) while the lane layer is live. Only the five exact state-root paths are permitted; triage/ itself, an
+// unregistered sibling, a nested path, a suffix look-alike and a top-level look-alike stay watched.
+// OPERATOR_SNAPSHOT_MODULE lets scripts/plant-parent.sh run this control against the parent module, where the
+// exact queue write is still a protected changed path.
+test("POSTCHECKQUEUE1: the five exact hand-fed lane queues are live state; unregistered triage paths stay watched", async () => {
+	const { home, paths } = operatorHome();
+	const state = join(home, ".local", "state", "omp-kit");
+	const triage = join(state, "triage");
+	for (const dir of [triage, join(triage, "andon"), join(triage, "nested")]) mkdirSync(dir, { recursive: true });
+	const queues = ["queue-HOT.txt", "queue-HOT2.txt", "queue-COLD.txt", "queue-COLD2.txt", "queue-REMOTE.txt"];
+	for (const name of queues) writeFileSync(join(triage, name), "seed\n");
+	for (const file of [join(triage, "andon", "state.json"), join(triage, "lane-routes.json"), join(triage, "nested", "queue-HOT.txt")]) writeFileSync(file, "seed\n");
+	const planted = process.env.OPERATOR_SNAPSHOT_MODULE;
+	// A static import cannot serve the planted-negative box: scripts/plant-parent.sh swaps the module path at run time.
+	const snapshot = planted === undefined ? operatorSnapshot : await import(planted);
+	const before = snapshot.snapshotWatched(paths);
+	// The lane layer's own clock during the postcheck window: the chief appends and a lane pops each queue.
+	for (const name of queues) appendFileSync(join(triage, name), "ompkit-example\n");
+	const quiet = snapshot.compareWatched(before, snapshot.snapshotWatched(paths), home);
+	expect(quiet, JSON.stringify(quiet)).toMatchObject({ unchanged: true, complete: true, changed_paths: [], incomplete_paths: [] });
+	expect(quiet.live_state_paths).toEqual(queues.map(name => `~/.local/state/omp-kit/triage/${name}`).sort());
+	// Planted negative: anything else under triage/ or beside it stays a changed operator path.
+	const beforeNegative = snapshot.snapshotWatched(paths);
+	writeFileSync(join(triage, "queue-UNKNOWN.txt"), "x\n");
+	writeFileSync(join(triage, "queue-HOT.txt.bak"), "x\n");
+	writeFileSync(join(triage, "andon", "state.json"), "x\n");
+	writeFileSync(join(triage, "lane-routes.json"), "x\n");
+	writeFileSync(join(state, "queue-HOT.txt"), "x\n");
+	const negative = snapshot.compareWatched(beforeNegative, snapshot.snapshotWatched(paths), home);
+	expect(negative.changed_paths).toEqual([
+		"~/.local/state/omp-kit/queue-HOT.txt",
+		"~/.local/state/omp-kit/triage/andon/state.json",
+		"~/.local/state/omp-kit/triage/lane-routes.json",
+		"~/.local/state/omp-kit/triage/queue-HOT.txt.bak",
+		"~/.local/state/omp-kit/triage/queue-UNKNOWN.txt",
+	]);
+	// The producer mapping is exact: those five keys only, declared producers, and null for every other form.
+	if (planted === undefined) {
+		expect(Object.keys(operatorSnapshot.LANE_QUEUE_PRODUCERS)).toEqual(queues.map(name => `triage/${name}`));
+		for (const name of queues) expect(operatorSnapshot.laneQueueProducers(state, join(triage, name))).toEqual(["chief", "lane-queue.sh"]);
+		expect(operatorSnapshot.laneQueueProducers(state, join(triage, "queue-UNKNOWN.txt"))).toBeNull();
+		expect(operatorSnapshot.laneQueueProducers(state, join(triage, "nested", "queue-HOT.txt"))).toBeNull();
+		expect(operatorSnapshot.laneQueueProducers(state, join(state, "queue-HOT.txt"))).toBeNull();
+	}
+}, fixtureDeadlineS(30) * 1000);

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { classifyLadder, fullTestVerdict, runFullTest } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import { runIsolatedShell } from "../../src/runtime.ts";
@@ -707,7 +707,7 @@ function startLoopWriter(files: string[], operatorFile: string): { stop: () => P
  * this test's synchronous write then lands provably inside the snapshot window, while the
  * loop writer keeps churning so the concurrent-writer probe still observes a live writer.
  */
-async function applyKitUpdateWithWindowWrite(planned: KitUpdatePlan, operatorFile: string): Promise<KitUpdateResult> {
+async function applyKitUpdateWithWindowWrites(planned: KitUpdatePlan, writes: readonly string[]): Promise<KitUpdateResult> {
 	const window = ownedTmp("kit-update-window", { root: scratch });
 	try {
 		const previous = process.env.OMP_KIT_POSTCHECK_WINDOW_DIR;
@@ -720,7 +720,7 @@ async function applyKitUpdateWithWindowWrite(planned: KitUpdatePlan, operatorFil
 			const deadline = Date.now() + fixtureDeadlineS(20) * 1000;
 			while (!existsSync(beforeSentinel) && Date.now() < deadline) await Bun.sleep(10);
 			const opened = existsSync(beforeSentinel);
-			if (opened) writeFileSync(operatorFile, "postcheck window write\n");
+			if (opened) for (const file of writes) writeFileSync(file, "postcheck window write\n");
 			writeFileSync(goSentinel, "go\n");
 			const result = await pending;
 			if (!opened) throw new Error("postcheck window did not open: the postcheck never signaled its before snapshot");
@@ -730,6 +730,7 @@ async function applyKitUpdateWithWindowWrite(planned: KitUpdatePlan, operatorFil
 		}
 	} finally { window.cleanup(); }
 }
+
 
 // ompkit-2pkp1: on a live host the cc service writes its store every 15 s and every kit command appends its spool,
 // so the postcheck must distinguish installed-job state and an unrelated live operator writer.
@@ -749,7 +750,7 @@ test("POSTCHECKBROWSER1: a concurrent operator writer is skipped; installed cc s
 	try {
 		const planned = await planKitUpdate({ ...input(ctx), stateRoot: kitState });
 		if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
-		const result = await applyKitUpdateWithWindowWrite(planned, operatorFile);
+		const result = await applyKitUpdateWithWindowWrites(planned, [operatorFile]);
 		const report = result.postcheck.report;
 		if (!report) throw new Error(`expected a full-test report, observed ${JSON.stringify(result.postcheck)}`);
 		const operatorFailures = report.failures.filter(failure => failure.startsWith("Operator file changed"));
@@ -782,7 +783,7 @@ test("POSTCHECKBROWSER1: live browser profile writer is skipped while its cache 
 	try {
 		const planned = await planKitUpdate({ ...input(ctx), stateRoot: kitState });
 		if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
-		const result = await applyKitUpdateWithWindowWrite(planned, operatorFile);
+		const result = await applyKitUpdateWithWindowWrites(planned, [operatorFile]);
 		const report = result.postcheck.report;
 		if (!report) throw new Error(`expected a full-test report, observed ${JSON.stringify(result.postcheck)}`);
 		const operatorFailures = report.failures.filter(failure => failure.startsWith("Operator file changed"));
@@ -1276,5 +1277,37 @@ test("POSTCHECKFAST1: runKitPostcheck invokes the candidate exactly as the 0.2.1
   expect(readFileSync(`${seenPath}.env`, "utf8")).toBe(invocation.stateRoot);
  } finally { owned.cleanup(); }
 }, fixtureDeadlineS(10) * 1000);
+
+// ompkit-3isy.2 POSTCHECKQUEUE1: a real candidate-owned postcheck while the lane layer is live. The five exact
+// hand-fed queue paths written inside the snapshot window are permitted live state and never appear as a
+// failure; a protected operator path written in the same window still fails. (The exact-matching negatives -
+// unregistered triage sibling, nested path, suffix and top-level look-alike - are replayed unfenced in
+// tests/cli/operator-snapshot.test.ts, because this postcheck's write fence attributes every state-root write
+// to an outside writer.)
+test("POSTCHECKQUEUE1: exact hand-fed lane queues written during the postcheck are permitted live state; a protected operator path still fails", async () => fixture(async ctx => {
+	const kitState = join(ctx.home, ".local", "state", "omp-kit");
+	const triage = join(kitState, "triage");
+	mkdirSync(triage, { recursive: true });
+	mkdirSync(join(ctx.home, ".agents", "rules"), { recursive: true });
+	chmodSync(kitState, 0o700);
+	const queues = ["queue-HOT.txt", "queue-HOT2.txt", "queue-COLD.txt", "queue-COLD2.txt", "queue-REMOTE.txt"].map(name => join(triage, name));
+	for (const file of queues) writeFileSync(file, "seed\n");
+	const operatorFile = join(ctx.home, ".agents", "rules", "planted-queue.md");
+	writeFileSync(operatorFile, "seed\n");
+	const planned = await planKitUpdate({ ...input(ctx), stateRoot: kitState });
+	if (planned.status !== "UPDATE_AVAILABLE") throw new Error("fixture plan rejected");
+	const result = await applyKitUpdateWithWindowWrites(planned, [...queues, operatorFile]);
+	const report = result.postcheck.report;
+	if (!report) throw new Error(`expected a full-test report, observed ${JSON.stringify(result.postcheck)}`);
+	for (const file of queues) {
+		const display = `~/.local/state/omp-kit/triage/${basename(file)}`;
+		expect(report.snapshots.home.changed_paths).not.toContain(display);
+		expect(report.snapshots.home.live_state_paths).toContain(display);
+		expect(report.failures.some(failure => failure.includes(display)), JSON.stringify(report.failures)).toBe(false);
+	}
+	expect(report.snapshots.home.changed_paths, JSON.stringify(report.snapshots.home)).toContain("~/.agents/rules/planted-queue.md");
+	expect(report.failures.some(failure => failure.endsWith("~/.agents/rules/planted-queue.md")), JSON.stringify(report.failures)).toBe(true);
+	expect(report.failures.some(failure => failure.includes("/triage/")), JSON.stringify(report.failures)).toBe(false);
+}, { postcheck: "real" }), fixtureDeadlineS(60) * 1000);
 
 afterAll(() => cleanupAllOwnedTmp());
