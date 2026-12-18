@@ -3235,7 +3235,7 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 	const inspectionUnknown = [...result.applied, ...result.expired].filter(isInspectionUnknown).map(verdict => verdict.dir);
 	const census = scratchReaperCensus(result, failed, inspectionUnknown.length);
 	return { code: failed > 0 ? 1 : census.overall === "PARTIAL" ? 1 : 0,
-		data: { overall: census.overall, job: "scratch-reaper",
+		data: { overall: census.overall, job: "scratch-reaper", scanComplete: result.scanComplete,
 			inspectUnknown: inspectionUnknown,
 		stats: { roots: result.roots.length, sessions: result.applied.length, browser_orphans: browserResult.killed.length, browser_clones: browserResult.quarantined.length, orphans: result.orphans.length,
 			reaped: result.applied.filter(v => v.action === "REAP").length,
@@ -4275,6 +4275,15 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 							remediation: "Repair the state root; the scratch worker may already have run." }], verification: "UNVERIFIED" };
 				}
 				result.data.receipt = receipt;
+				// TICKSCANREC1 (ompkit-0xi4o): the CEO tick jobs signal reads this job's launchd stdout log one JSON
+				// object per line for a top-level scanComplete boolean (ceo_tick.py m_jobs). Write that record as one
+				// compact line here and keep the key out of the pretty result a non-JSON run prints after it: a pretty
+				// `"scanComplete": true,` line would make the tick's json.loads(line) fail and hide the older rows.
+				if (!request.json) {
+					const scanComplete = result.data.scanComplete === true;
+					delete result.data.scanComplete;
+					process.stdout.write(`${JSON.stringify({ scanComplete, job: job.name, overall: result.data.overall ?? null, at: receipt.finished_at })}\n`);
+				}
 				return result;
 			} finally { lock.release(); }
 		}
