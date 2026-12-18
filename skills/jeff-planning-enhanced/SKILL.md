@@ -7,9 +7,31 @@ distribution: subscribers
 
 # Fleet planning protocol (v2)
 
+> 2026-11-24 (J-2026-11-24-09; native CLI 2026-11-28): Agent Mail is retired. Use the local Board: `vb post`, `vb reply`, `vb read --mentions`, `vb read --by me`, `vb wait`, and `vb tasks` (skill `fleet-board`); file reservations move to `omp-kit reserve` once BOARDLIVE1-S4 installs. The Agent Mail wording in this file is the old text, kept for history.
+
 One protocol for every repo in the fleet. It is Jeffrey Emanuel's method as he publishes it, plus a short list of fleet additions, each marked **[fleet]** with the reason. Every step leaves a commit the scorer can read, so we can measure whether a repo plans this way and tune the thresholds in one file.
 
 **Sources (Jeff's own, read 2026-10-05):** official skills `planning-workflow` v7, `beads-workflow` v5, `multi-agent-swarm-workflow` v3, `vibing-with-ntm` v20, `reality-check-for-project` v4, `beads-compliance-and-completion-verification` v21; his slb planning transcript (`jeff-corpus/slb/CLEANED_UP_INITIAL_PROMPTS.md`); his essay on overprompting (`jeffrey_emanuel_personal_site`); his X posts 2026-09-26 to 10-05. Evidence and measurements: `omp-test/var/agent-tmp/planning-retro/jeff-*.md`.
+
+## Every agent: during planning and before beads (Joshua, 2026-12-18, J-2026-12-18-16)
+
+This checklist is the interim rule until Joshua stamps the planning bar (BAR.md, J-2026-12-18-10); the stamped bar sets the quality line and revises it. Sources: this protocol, Jeff's `planning-workflow` and `beads-workflow`, and the failures of 2026-12-18 cited inline. The planning tools existed but went unused in 16 of 17 missions (RoseSquirrel #183682): using them is the rule, not their existence.
+
+**During planning**
+1. **Start from what exists.** Read the code, the open beads, older plans and past sessions (`cass_search`). An adopted plan whose beads already exist is a starting state, not an unknown one (CrimsonHorizon's SELFDRIVE1 challenge: CFS would have been sent nothing).
+2. **Kickoff:** what it is, who uses it, the end state, the constraints. `omp-kit planning kickoff check --file <plan dir>/KICKOFF.md` must pass.
+3. **The plan lives in the repo.** It states the why, each user's workflow, every command an agent or person will run (the `## Verbs` table, step 2b), how each part fails and how that failure is detected and recovered, and what the substrate does when the beads run out (J-2026-12-18-13). An owner's approval of one choice is a step in the plan, not its end: on 2026-12-18 OrangeRiver stopped at Joshua's mock pick with no plan or beads after it (#183810).
+4. **Big plans:** blind drafts from two or three labs, then blend them (step 3).
+5. **Review rounds.** Each round is a fresh conversation with a model from a different lab than the author, given Jeff's exact review prompt (step 3). The owner integrates the revisions and records which they agree with, partly agree with and reject. Every load-bearing claim is checked against current docs, the code or a measured number. A planted defect stays sealed from reviewers until their findings are filed. A file posted as done is frozen by its hash; any later edit starts a new round (bar duel, 2026-12-18).
+6. **Consumer challenge.** A seat from the project that will use the plan runs it against its real repo and answers "would this have worked last night?" (CrimsonHorizon, CHALLENGE-crimson.md).
+7. **Stop** when material objections are resolved and further rounds find only small things: about 5 rounds for a simple plan, 8 to 10 for a big one. A round count or a small diff alone never makes a plan ready.
+
+**Before beads**
+8. **Four checks:** an obscure task given alone to a fresh agent can be built as written; the dependency graph has no cycles and no task nothing consumes; a sample of decisions each states why; the last round's changes were small.
+9. **`omp-kit planning convert --plan <file> --mission <m> --dry-run --db <dir>` is CLEAN.** Every item has acceptance boxes written as commands with the expected exit code, one planted box that catches a defect, its own file paths, and work that fits one conveyor run (about 30 minutes).
+10. **Independent sign-off.** A seat that neither wrote nor admitted the plan records a pass bound to the exact plan revision (PLANSTATION1 `ompkit-23a46` enforces it once it lands).
+11. **Then convert once** (`--apply`, step 4), check coverage of every plan item and verb (step 5), polish in place 6 to 9 rounds with another lab doing the last one (step 6), confirm `br dep cycles` is empty, then `--admit`.
+12. **Never:** ask Joshua which bead to start; build from an approved mockup with no plan; review or admit your own plan; regenerate the bead graph.
 
 ## The rule that matters most
 
@@ -22,6 +44,16 @@ A small, local change (one bead, one file, an obvious fix) gets no plan: write t
 ## The pipeline
 
 One owner integrates the plan and its revisions. The commit tags below feed `omp-kit planning score` for diagnostic counts and diffs; they are not admission criteria.
+
+- (2026-12-17, Joshua) **Deep planning is the gate before build, not a diagnostic.** The fleet
+  agrees that no project gets build seats and no swarm keeps building while its plan of record is
+  red: seats act as plan managers and PhD-grade reviewers, align on the plan, convert it to beads
+  once, and only then launch through the conveyor. Planning admission is the mechanism — a plan
+  whose `omp-kit planning score` is FAIL blocks seats and dispatch until it passes. Until the
+  mechanism lands (PLANGATE1 `ompkit-1ra0d.252`, the build gate at `project add`/goal delivery,
+  and PLANARC-OMPKIT1 `ompkit-1ra0d.254` taking the omp-kit plan through the arc), `planning score`
+  stays diagnostic and this line records the agreed policy, not an enforced state. A small, local
+  one-bead change still skips the plan (see "When to skip").
 
 ### 0. Ship guard **[fleet]**
 Before opening new work, inspect main CI and delivery evidence. A high planning-to-code commit ratio is a prompt to investigate delays, not a launch decision. On 10-04/05 omp-kit made 117 tracker commits against four code commits while main stayed red.
@@ -64,6 +96,14 @@ Commit: `plan(<mission>): review round N`. For big plans, optionally get competi
 
 **The round rule (one rule for every review and polish round).** Each round runs in a fresh conversation, and a later round does not read the conclusions of an earlier one: a reviewer that wrote none of the plan has nothing to defend. Stop when the changes devolve into minutiae or the plan starts to look like code, and no material objection is open. Counts are observations, not gates: a simple plan mostly converges in about five rounds, Jeff usually does eight to ten and his record is 26; the more complex the plan, the more rounds. The scorer's targets are diagnostic thresholds, not this rule. A fixed round count or a small diff never establishes readiness. Record what changed and what would justify another pass. If a material objection remains when the budget ends or further review cannot settle it, stop without admission and narrow the work or seek a decision. A fixed round count or a small diff never establishes readiness.
 
+**Which models plan, 2026-12-18 (J-2026-12-18-07, -08).** Joshua: "when we have ample Claude and codex tokens we can spawn fable and astra on plans as well - using those models for a planning effort instead of a live worker is the best use of them." Spend the frontier models (Claude Fable via the Claude subscription, GPT Astra via the Codex subscription) on blind drafts and examiner rounds, not on live building. "Ample" is read from `omp usage --json` before each spawn: the model's own limit (`anthropic:7d:fable`, `openai-codex:primary`) `status: ok` with most of its window left; when it is exhausted (Codex was at 100% on 2026-12-18 until about 12-21), skip that model and say so in the round log. Fill the remaining lab slots, and every reviewer and grader slot, from the cheap library (J-2026-12-18-07, skill `cheaper-inference`): at about DeepSeek V4.1 Flash's cost or less there are models from Alibaba, Thinking Machines, Mistral, Meta and free ones that caught every planted defect in the 2026-12-18 bake-off, so "no second lab is healthy" is no longer a reason to plan single-lab. Fable and Astra cannot be reached with the omp pass API key during the pass's first month; run them through `omp` with the subscription profile.
+
+**Stamp the bar before grading (Joshua, 2026-12-18, J-2026-12-18-10).** "what is the best plan in the world - what is the bar we're achieving - Jeff's plans are world class in my opinion - but how do we define in our ecosystem and from the best frontier research possible what the best plans look like - we stamp the bar - then we work with the crew on how we get there instead of asking them to grade what we've built." Before reviewers grade a plan, the criteria they grade against must be a stamped bar: defined from Jeff's own plans, frontier research and our measured failures (first done as a three-lab dueling-wizards round, omp-kit-companion `var/agent-tmp/planfirst.12683/bar/BRIEF.md`), with a pass/fail test per criterion, and approved by Joshua. Then the crew plans how its plans, tools and skills reach that bar. Grading a plan against an unstamped, ad-hoc rubric is the mistake this replaces.
+
+**Archive question settled (Joshua, 2026-12-18, J-2026-12-18-16):** "we can archive Jeff-planning-enhanced unless its still relevant". It stays: it is the fleet's one planning protocol, five omp-kit sources (`planning-kickoff.ts`, `diagnostics.ts`, `commands.ts`, `apply-skills.ts`, `save-sweep.ts`) and five other skills (`accretive-cron-orchestration`, `jeff-swarm-ops`, `mission-anchor-init`, `omp-kit-chief`, `omp-kit-orchestration`) cite it, and Jeff's `planning-workflow` and `beads-workflow` are JSM supplier skills that a sync overwrites. Fleet rules for planning go here, never into those two.
+
+**A plan ends in a self-running loop (Joshua, 2026-12-18, J-2026-12-18-13).** "ideas go into the agent ecosystem; demoable MVPs come out; then, if demand or budget decides, good custom software, quickly, with wow factor, safe and secure. The substrate, not a watcher, drives every project: plan, clear the plan, convert to beads, grade beads, build; when beads run out, find a new plan. An idle seat gets its next step from the kit, never stale text. No seat asks Joshua which bead to start." Every plan therefore names its successor loop: what the substrate does when its beads run out and the per-stage next action an idle seat is sent. A plan whose owner action is "post a task to a busy seat" has no delivery mechanism and is not complete.
+
 ### 4. Convert or reconcile to beads once
 For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
 
@@ -74,6 +114,8 @@ OK so now read ALL of [YOUR_PLAN_FILE].md; please take ALL of that and elaborate
 New beads name their tests in their body; acceptance lives only in the `acceptance_criteria` field. Existing beads retain their filled field; do not copy acceptance into the description. Each bead names its plan file and section, with precise dependencies (Jeff: "self-contained, granular, hierarchical beads with corresponding tests and acceptance criteria"). A new mission commits one `beads(<m>): convert`; an existing mission commits one `beads(<m>): reconcile`. The scorer treats either as the single conversion event and rejects both.
 
 **Existing repos.** The mission plan is a bridge from today's reality to the mission. Reconcile it against the existing graph rather than regenerating that graph. Link an existing bead covered by the plan to its plan section, or replace it and close the old bead as superseded. Park an existing bead not covered by the plan with a reason; do not delete it. List older plan documents the new plan supersedes and add a "superseded by" line at the top of each. Parked non-plan beads do not count toward polish metrics.
+
+**Superseding a plan needs a carry-over ledger, not just a stamp (2026-12-06, c2612a).** Before adding the "superseded by" line, list every item of each older plan as CARRIED (bead id), BUILT (where it exists), DROPPED (who decided) or GAP, and file or decide each GAP. A zero keyword count is a lead, not proof: read the source of each candidate gap before filing it (three rows counted as gaps turned out to be built). The c2612a plan stamped three older plans and lost items silently: the whole home reached the first package as 2 rooms of 59, and about 40 lessons stayed only in a stamped file. Ledger: `plans/capture-to-house/CARRYOVER.md` in that repo.
 
 ### 5. Check coverage against the plan
 The plan is the oracle. Jeff's exact prompt, from his slb session:
