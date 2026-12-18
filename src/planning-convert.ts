@@ -260,7 +260,7 @@ function parseDelimited(value: string): string[] {
 }
 
 function requiredFieldError(fields: Map<string, string[]>, key: string): string | null {
-	if (!fields.has(key) || !fieldValue(fields, key)) return "required field `" + key + ":` is missing or empty";
+	if (!fields.has(key) || (key !== "depends-on" && !fieldValue(fields, key))) return "required field `" + key + ":` is missing or empty";
 	return null;
 }
 
