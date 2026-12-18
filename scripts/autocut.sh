@@ -179,7 +179,21 @@ base_tag=$(printf '%s' "$base" | jq -r .tag_name)
 base_at=$(printf '%s' "$base" | jq -r '.published_at // .created_at')
 base_epoch=$(jq -rn --arg t "$base_at" '$t | fromdateiso8601') || die "unreadable release date $base_at"
 base_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$base_tag^{commit}" 2>/dev/null) || base_sha=
-cadence=$(sh "$scripts/release-preflight.sh" cadence "$hotfix" "$WORK/releases.json") || {
+# AUTOCUTPREFLIGHTBOUND1 (ompkit-z6l1s6): the 20:16Z 2026-12-18 launchd run hung 50 minutes inside
+# release-notes.ts product-beads, which ran as a raw command substitution with no timeout while
+# verdict and ci already ran under run_bounded. Every external preflight call is time-bounded now:
+# AUTOCUT_PREFLIGHT_TIMEOUT_S (default 1800) bounds cadence and product_beads the same way, and a
+# timeout is a named log line plus a product-bead-floor skip, never an unbounded wait.
+# release-notes.ts product-beads can legitimately take several minutes on a valid candidate
+# (measured ~9 min for aa5b76eb on 2026-12-18), so the default bound is 1800s: it catches a
+# pathological hang without skipping slow legitimate candidates; tests override
+# AUTOCUT_PREFLIGHT_TIMEOUT_S to 2-3s.
+preflight_timeout=${AUTOCUT_PREFLIGHT_TIMEOUT_S:-1800}
+cadence=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" cadence "$hotfix" "$WORK/releases.json" 2>&1) || {
+	cadence_rc=$?
+	if [ "$cadence_rc" = 124 ]; then
+		cadence="autocut: cadence preflight timed out after ${preflight_timeout}s; waiting for the next tick"
+	fi
 	decide WAIT "$cadence"
 	exit 0
 }
@@ -246,7 +260,11 @@ for sha in $candidates; do
 	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
 	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
 	if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$candidate_version" >/dev/null; then skipped="$skipped ${sha%"${sha#??????????}"}:tagged"; continue; fi
-	floor=$(sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
+	floor=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
+		floor_rc=$?
+		if [ "$floor_rc" = 124 ]; then
+			printf 'autocut: product_beads preflight timed out after %ss; treating as product-bead-floor\n' "$preflight_timeout" >&2
+		fi
 		printf '%s\n' "$floor" >&2
 		skipped="$skipped ${sha%"${sha#??????????}"}:product-bead-floor"
 		continue
