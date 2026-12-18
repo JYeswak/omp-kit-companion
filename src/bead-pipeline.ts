@@ -4704,6 +4704,13 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 					maxTicks: UNJUDGED_MAX_TICKS,
 				});
 			}
+			// LANDPUBENV1 (ompkit-h2nju): the gate refused at a member before any test judged the change. A seat
+			// or Board identity code is a host condition, not the candidate's: retry instead of charging rework,
+			// because re-running the same gate on the same commit cannot make AGENT_NAME appear.
+			const memberRefusal = /refused by ([A-Za-z0-9_.-]+)(?:: ([A-Z][A-Z0-9_]{2,}))?/.exec(refusal);
+			if (memberRefusal !== null && /^(?:AGENT_NAME_REQUIRED|BOARD_[A-Z_]+|IDENTITY_[A-Z_]+|BR_SHIM_[A-Z_]+|TRACKER_[A-Z_]+|RESERVATION_[A-Z_]+)$/.test(memberRefusal[2] ?? "")) {
+				throw waitFor("land-gate-member-refused", `land gate refused at ${memberRefusal[1]} (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-gate-member-refused");
+			}
 			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: LANDAB1 classifies the RED (rerun + parent A/B) before any builder is called. A gate refused heavy admission never judged the commit; that stays terminal.
 			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) {
 				const fate = await freshGateRework(ledger, env, timeoutS, refusal, loadLine(env));
