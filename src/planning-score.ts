@@ -234,6 +234,12 @@ function isParked(bead: PlanningBead): boolean {
 /** A git revision or range designator rather than a directory: HEAD, HEAD~2, HEAD^, a hex sha, @, @{upstream}. */
 const REVISION_QUALIFIER = /^(?:[0-9a-f]{4,40}|HEAD(?:[~^]\d*)*|@(?:\{[^}]*\})?)$/i;
 
+/** Real root dotfiles a bare token may name. Any other bare `.name` is command syntax (a jq or JSON
+ *  field reference such as `.author`), not a file, so it must not count as a component. */
+const ROOT_BREADTH_FILES: Record<string, true> = {
+	".gitignore": true, ".gitattributes": true, ".editorconfig": true, ".npmrc": true, ".nvmrc": true, ".env": true,
+};
+
 function normalizedBreadthPath(raw: string): string | null {
 	const leading = "`'\"([{<";
 	const trailing = "`'\".,;:!?)]}>";
@@ -251,6 +257,10 @@ function normalizedBreadthPath(raw: string): string | null {
 		const target = path.slice(revColon + 1);
 		if (!qualifier.includes("/") && REVISION_QUALIFIER.test(qualifier)) path = target;
 	}
+	// PLANSCOREBREADTH2: a shell assignment inside a backticked command (`D=docs/evidence/x.md`) is
+	// command syntax, not a path - the same class as the revision qualifier. The house rule already
+	// treats a token containing `=` as not-a-path, so a bad token stops inflating a bead's components.
+	if (path.includes("=")) return null;
 	const colon = path.lastIndexOf(":");
 	if (colon > path.lastIndexOf("/")) {
 		const suffix = path.slice(colon + 1).split("-");
@@ -271,7 +281,7 @@ function normalizedBreadthPath(raw: string): string | null {
 	for (const part of parts) if (!part || part === "." || part === "..") return null;
 	const filename = parts.at(-1)!;
 	const dot = filename.lastIndexOf(".");
-	if (dot === 0) return filename.length > 1 ? path : null;
+	if (dot === 0) return filename.length > 1 && ROOT_BREADTH_FILES[filename.toLowerCase()] === true ? path : null;
 	if (dot <= 0 || dot === filename.length - 1) return null;
 	const extension = filename.slice(dot).toLowerCase();
 	if (parts.length === 1 && !CODE_EXTENSIONS.has(extension) && ROOT_BREADTH_EXTENSIONS[extension] !== true) return null;
