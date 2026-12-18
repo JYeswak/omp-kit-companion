@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, opendirSync, rmSync, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { appendJsonl } from "./kitlib/jsonl.ts";
-import { runSync } from "./kitlib/run.ts";
-import { snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
+import { defaultRunner, snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
 import { redactFullTestCause } from "./full-test-runner.ts";
 import { LEDGER_PRUNE_GRACE_MS, pruneDeadRepoLedgerFiles } from "./kit-write-ledger.ts";
 
@@ -42,6 +41,9 @@ export interface CacheRetentionOptions {
 	stateRoot?: string;
 	/** A caller may share an already collected system-wide observation. Null never grants deletion. */
 	openFiles?: Set<string> | null;
+	/** The bounded-capture runner for the observation. Production uses scratch.ts's defaultRunner;
+	 *  a fixture injects a truncated or failing one to exercise the classification (RECLAIMEXIT1). */
+	lsofRunner?: ScratchRunner;
 }
 
 const BROWSER_CACHE_NAMES = ["Cache", "Code Cache", "GPUCache", "DawnCache", "GraphiteDawnCache", "ShaderCache", "GrShaderCache"] as const;
@@ -198,13 +200,19 @@ function expiredBytes(path: string, cutoff: bigint): bigint | null {
 	}
 	return bytes;
 }
-function sdkSnapshot(): Set<string> | null {
-	const runner: ScratchRunner = (args, options) => {
-		const result = runSync(args, { deadline_s: (options?.timeoutMs ?? 15000) / 1000, max_output_bytes: 16 << 20 });
-		return { code: result.timed_out || result.truncated ? null : result.rc,
-			stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
-	};
-	return takeLsofSnapshot(runner, 15000);
+/** The class of the liveness readback failure, one sanitized token: the producer reason carries
+ *  file names and stderr text, and this value is written to the report (RECLAIMEXIT1). */
+let lsofFailureClass: string | null = null;
+function failureClass(why: string): string {
+	const token = why.split(/[^A-Za-z0-9_-]+/).find(part => part !== "") ?? "";
+	return token.slice(0, 40) || "unknown";
+}
+/** The one bounded-capture contract: scratch.ts's defaultRunner keeps timedOut/truncated and the
+ *  complete-spool fallback, so a cut-off capture is classified as truncation (and retried through
+ *  the full name walk) instead of collapsing into an anonymous rc that no fallback can select. */
+function sdkSnapshot(run: ScratchRunner = defaultRunner): Set<string> | null {
+	lsofFailureClass = null;
+	return takeLsofSnapshot(run, 15000, why => { lsofFailureClass = failureClass(why); });
 }
 function heldEntries(snapshot: Set<string>, root: string): Set<string> {
 	const names = new Set<string>(), prefix = `${root}/`;
@@ -227,10 +235,14 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 	const journalState = join(dirname(recordPath), "cache-retain.locks");
 	const journalOptions = { deadline_s: 5, durable: true, mode: 0o600, state_dir: journalState };
 	const report: CacheRetentionReport = { overall: "OK", removed: 0, kept: 0, held: 0, bytesRemoved: 0, directories: [], errors: [] };
-	const snapshot = options.openFiles === undefined ? sdkSnapshot() : options.openFiles;
+	const snapshot = options.openFiles === undefined ? sdkSnapshot(options.lsofRunner) : options.openFiles;
 	if (snapshot === null) {
 		report.overall = "UNVERIFIED";
 		report.errors.push("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
+		// The class only: the raw producer reason carries file names, and one token is enough for a
+		// detector to tell a cut-off capture from a missing lsof (RECLAIMEXIT1).
+		if (lsofFailureClass !== null && lsofFailureClass !== "unknown")
+			report.errors.push(`CACHE_RETAIN_LIVENESS_REASON_${lsofFailureClass.toUpperCase().replace(/-/g, "_")}`);
 		return report;
 	}
 	for (const target of targets) {

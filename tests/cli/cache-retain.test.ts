@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { retainFleetCaches } from "../../src/cache-retain.ts";
+import { defaultRunner, takeLsofSnapshot, type ScratchRunner } from "../../src/scratch.ts";
 import { appendLedgerEntry, ledgerFileFor } from "../../src/kit-write-ledger.ts";
 import { observeServiceLaunchers } from "../../src/service-run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -43,6 +44,41 @@ test("CACHERETAIN1 registered artifact families remove expired entries and retai
 	const events = readFileSync(f.journal, "utf8").trim().split("\n").map(line => JSON.parse(line));
 	expect(events.filter(row => row.event === "planned").length).toBe(6);
 	expect(events.filter(row => row.event === "removed").length).toBe(6);
+});
+
+test("RECLAIMEXIT1 a cut-off capture keeps its truncation class so the complete fallback stays reachable", async () => {
+	// (1) The shared runner flags an overflow instead of erasing it: a real owned subprocess emits
+	// more than defaultRunner's in-memory cap, in the shape lsof -Fn produces.
+	const huge = defaultRunner(["/bin/sh", "-c", "yes 'n/tmp/reclaimexit1' | head -c 9000000"], { timeoutMs: 20000 });
+	expect(huge.truncated).toBe(true);
+	expect(huge.code).toBe(null);
+
+	// (2) The class takeLsofSnapshot reports decides whether it retries through the complete name
+	// walk. Preserving the flag selects the truncation class; the legacy adapter mapping - the shape
+	// cache-retain used before RECLAIMEXIT1 - erases it and is classified anonymously, so no
+	// fallback is selectable from it.
+	const classify = (run: ScratchRunner): string => {
+		let why = "";
+		takeLsofSnapshot(run, 15000, reason => { why = reason; });
+		return why.split(/[^A-Za-z0-9_-]+/).find(part => part !== "") ?? "";
+	};
+	const preserving: ScratchRunner = () => huge;
+	const erasing: ScratchRunner = () => ({ code: null, stdout: huge.stdout, stderr: huge.stderr });
+	expect(classify(preserving)).toBe("lsof-output-truncated");
+	expect(classify(erasing)).not.toBe("lsof-output-truncated");
+
+	// (3) Through the production seam: a cut-off capture leaves the run UNVERIFIED, removes nothing,
+	// and names the class. At the parent the adapter erased the flag, so no class could be named and
+	// the complete fallback was unreachable from the classification.
+	// Imported through the env var so scripts/plant-parent.sh can substitute the parent module: with
+	// the parent's adapter the flag is erased and the injected runner is unused, so this arm is red.
+	const { retainFleetCaches: retain } = await import(process.env.CACHE_RETAIN_MODULE ?? "../../src/cache-retain.ts");
+	const f = fixture();
+	const result = await retain(f.home, f.journal, { nowMs: f.now, lsofRunner: () => huge });
+	expect(result.overall).toBe("UNVERIFIED");
+	expect(result.removed).toBe(0);
+	expect(result.errors).toContain("CACHE_RETAIN_LIVENESS_UNAVAILABLE");
+	expect(result.errors).toContain("CACHE_RETAIN_LIVENESS_REASON_LSOF_OUTPUT_TRUNCATED");
 });
 
 test("CACHERETAIN1 unknown open-file evidence preserves the old data instead of claiming cleanup", async () => {
