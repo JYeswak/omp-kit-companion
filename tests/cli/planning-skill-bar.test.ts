@@ -46,3 +46,34 @@ test("planning skill names the commands and the stamped bar", () => {
   ])
     expect(skill).toContain(phrase);
 });
+
+test("planning skill ports 3b and 3c", () => {
+  for (const phrase of [
+    "J-2026-12-18-46",
+    "rust-best-practices",
+    "typescript-best-practices",
+    "python-best-practices",
+    "schema-validator-duo",
+    "testing-schema-pinned-fixtures",
+    "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+    "canonical-cli-scoping",
+    "shippable-cli-bar",
+    "installer-workmanship",
+    "frontend-foundations",
+    "backend-foundations",
+    "PLANSKILLS1",
+    "PLANVERSION1",
+    "J-2026-12-18-50",
+    "## Tests",
+    "tdd",
+    "testing-conformance-harnesses",
+    "testing-golden-artifacts",
+    "testing-metamorphic",
+    "testing-fuzzing",
+    "testing-real-service-e2e-no-mocks",
+    "oracle-gates",
+    "Kill evidence",
+    "fixed plan battery",
+  ])
+    expect(skill).toContain(phrase);
+});
