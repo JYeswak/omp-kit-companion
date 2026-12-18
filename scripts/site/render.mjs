@@ -284,7 +284,6 @@ function renderSite(content) {
 <title>${esc(content.site.title)}</title>
 <meta name="description" content="${esc(content.site.description || '')}">
 <meta name="spec-version" content="${esc(grammar.spec_version)}">
-<meta name="rendered-by" content="${esc(process.env.AGENT_NAME || '')}">
 <style>
 :root{${rootVars}}
 *,*::before,*::after{box-sizing:border-box}
