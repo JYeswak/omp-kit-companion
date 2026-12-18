@@ -151,3 +151,65 @@ test("a squash-merged commit whose subject slug has no fragment still refuses (p
 	}, base, squash, "v0.2.2", "fixture", async () => "[ompkit-llvhy.5] site visual render: instrument items"))
 		.rejects.toThrow(/must have one Bead/);
 });
+
+test("a squash-merged [ompkit-<slug>] PR touching two <slug>-*.md fragments is covered (planted)", async () => {
+	// Rework of NOTESQUASHTITLE1 (FoggyTower 2026-12-18 08:21Z): a PR may ship more than one
+	// bead-named fragment. The strict single match refused PR #1003's shape.
+	const base = git("rev-parse", "v0.2.2");
+	const tree = treeWithFiles(base, {
+		"src/fixture-visual.mjs": "// shipped change with two bead-named fragments\n",
+		"changelog.d/llvhy.5-notes.md": "### Fixed\n\n- First bead-named fragment names no pull request.\n",
+		"changelog.d/llvhy.5-extra.md": "### Changed\n\n- Second bead-named fragment names no pull request.\n",
+	});
+	const squash = commitTree(tree, [base], "[ompkit-llvhy.5] site visual render: two fragments (#1012)", []);
+	git("update-ref", "refs/heads/main", squash);
+	const history = await collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture", async (number, merge) => {
+		expect([number, merge]).toEqual(["1012", squash]);
+		return "[ompkit-llvhy.5] site visual render: two fragments";
+	});
+	expect(history.byPr.get("1012")?.path).toMatch(/^changelog\.d\/llvhy\.5-(notes|extra)\.md$/);
+	const row = history.directCommits.find((entry) => "bead" in entry && entry.bead === "ompkit-llvhy.5");
+	expect(row, JSON.stringify(history.directCommits)).toBeDefined();
+	if (!row || !("fragment" in row)) throw new Error("expected a fragment-covered direct commit");
+	expect(row.fragment.path).toMatch(/^changelog\.d\/llvhy\.5-(notes|extra)\.md$/);
+});
+
+test("a squash-merged [ompkit-<slug>] PR touching only another bead's fragment still refuses (planted)", async () => {
+	const base = git("rev-parse", "v0.2.2");
+	const tree = treeWithFiles(base, {
+		"src/fixture-visual.mjs": "// shipped change with only another bead's fragment\n",
+		"changelog.d/other.9.md": "### Fixed\n\n- Another bead's fragment names no pull request.\n",
+	});
+	const squash = commitTree(tree, [base], "[ompkit-llvhy.5] site visual render: other bead fragment (#1013)", []);
+	git("update-ref", "refs/heads/main", squash);
+	await expect(collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture", async () => "[ompkit-llvhy.5] site visual render: other bead fragment"))
+		.rejects.toThrow(/merged PR #1013 has no changelog\.d fragment or tagged line/);
+});
+
+test("a bead-named fragment in the range not touched by the squash merge still refuses (planted)", async () => {
+	// The merge loop accepts this merge through its tagged Unreleased line, so the refusal must
+	// come from judgeDirectCommit: the llvhy.5-early fragment is in the range but the squash
+	// commit itself touched no bead-named fragment, so it cannot vouch for the merge.
+	const base = git("rev-parse", "v0.2.2");
+	const seedTree = treeWithFiles(base, {
+		"changelog.d/llvhy.5-early.md": "### Fixed\n\n- A fragment added by an earlier commit, not by this merge.\n",
+	});
+	const seed = commitTree(seedTree, [base], "[ompkit-llvhy.5] earlier note fragment (#1010)", []);
+	const tree = treeWithFiles(seed, {
+		"src/fixture-visual.mjs": "// shipped change; the merge touches no fragment\n",
+		"CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- A tagged unreleased line names the merge. (PR #1011)\n\n## [0.2.2] - 2026-10-02\n\n- Existing published note. (PR #50)\n",
+	});
+	const squash = commitTree(tree, [seed], "[ompkit-llvhy.5] site visual render: no fragment touched (#1011)", []);
+	git("update-ref", "refs/heads/main", squash);
+	const lookup = async (number: string) => number === "1010"
+		? "[ompkit-llvhy.5] earlier note fragment"
+		: "[ompkit-llvhy.5] site visual render: no fragment touched";
+	await expect(collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture", lookup))
+		.rejects.toThrow(/must have one Bead/);
+});
