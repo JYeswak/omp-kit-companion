@@ -29,13 +29,18 @@ export function heroIsLiveObject(extract) {
 	if (!hero) return false;
 	if (hero.kind !== 'svg' && hero.kind !== 'canvas') return false;
 	if (hero.hidden === true || hero.aria?.role === 'presentation') return false;
-	const live = hero.context === true || !!(hero.motion && (hero.motion.js || hero.motion.css || hero.motion.smil));
+	// Live state is canvas drawing, SMIL or a CSS animation. A transition (hover styling) is not live:
+	// a static chart with a hover transition must not pass the hero floor.
+	const live = hero.context === true || !!(hero.motion && (hero.motion.js || hero.motion.smil || hero.motion.animation === true));
 	const equivalent = hero.equivalent && (hero.equivalent.table || hero.equivalent.details || hero.equivalent.data_link || hero.equivalent.list);
+	const isControl = (i) => typeof i.el === 'string' && (/^(button|input|select|textarea)\b/.test(i.el) || i.role === 'button');
+	const inBox = (i) => typeof i.top === 'number' && typeof i.left === 'number'
+		&& typeof hero.box?.y === 'number' && typeof hero.box?.x === 'number'
+		&& i.top >= hero.box.y && i.top <= hero.box.y + (hero.box.h ?? 0)
+		&& i.left >= hero.box.x && i.left <= hero.box.x + (hero.box.w ?? 0);
 	const controls = typeof hero.controls === 'number'
 		? hero.controls > 0
-		: (Array.isArray(extract.interactives)
-			? extract.interactives.some((i) => typeof i.top === 'number' && typeof hero.box?.y === 'number' && i.top >= hero.box.y && i.top <= hero.box.y + (hero.box.h ?? 0))
-			: false);
+		: (Array.isArray(extract.interactives) ? extract.interactives.some((i) => isControl(i) && inBox(i)) : false);
 	return Boolean(live && equivalent && controls);
 }
 

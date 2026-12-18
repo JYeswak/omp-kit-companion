@@ -67,6 +67,18 @@ describe("HEROLIVEAXIS1 hero_is_live_object", () => {
 	test("HEROLIVEAXIS1 svg primitives are not a pass condition any more", () => {
 		expect(scoreExtracts(summarize(reference), refs).rows.map((x) => x.axis)).not.toContain("svg_median_primitives");
 	});
+
+	test("HEROLIVEAXIS1 an ambient canvas with only a header nav link in its vertical band fails, and so does a static svg with a hover transition", () => {
+		const ambient = { title: "ambient", visuals: { count: 2, records: [{ box: { x: 0, y: 0, w: 874, h: 676 }, kind: "canvas", context: true, motion: { js: true }, equivalent: { list: true } }, { box: { x: 0, y: 900, w: 280, h: 154 }, kind: "svg" }] }, interactives: [{ el: "a.site-nav", role: "", top: 8, left: 8, w: 80, h: 20 }] };
+		expect(scoreExtracts(summarize(ambient), refs).rows.find((x) => x.axis === "hero_is_live_object").verdict).toBe("FAIL");
+		const hover = { title: "hover", visuals: { count: 2, records: [{ box: { x: 0, y: 0, w: 900, h: 600 }, kind: "svg", motion: { css: true }, equivalent: { list: true } }, { box: { x: 0, y: 900, w: 280, h: 154 }, kind: "svg" }] }, interactives: [{ el: "a.site-nav", role: "", top: 8, left: 8, w: 80, h: 20 }] };
+		expect(scoreExtracts(summarize(hover), refs).rows.find((x) => x.axis === "hero_is_live_object").verdict).toBe("FAIL");
+	});
+
+	test("HEROLIVEAXIS1 a real button inside the hero box passes while a link elsewhere in the band does not", () => {
+		const liveWithButton = { title: "button", visuals: { count: 2, records: [{ box: { x: 0, y: 0, w: 874, h: 676 }, kind: "canvas", context: true, motion: { js: true }, equivalent: { list: true } }, { box: { x: 0, y: 900, w: 280, h: 154 }, kind: "svg" }] }, interactives: [{ el: "a.site-nav", role: "", top: 8, left: 8, w: 80, h: 20 }, { el: "button.exhibit-play", role: "", top: 200, left: 40, w: 70, h: 28 }] };
+		expect(scoreExtracts(summarize(liveWithButton), refs).rows.find((x) => x.axis === "hero_is_live_object").verdict).toBe("PASS");
+	});
 });
 
 	test("an extract with no visuals scores null rather than passing silently", () => {
