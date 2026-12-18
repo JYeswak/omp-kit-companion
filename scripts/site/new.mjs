@@ -55,8 +55,21 @@ if (a.id === 'hero') {
 		{ label: '__primary call to action__', href: '#top', primary: true },
 		{ label: '__secondary link__', href: '#top' },
 	];
-	slots.instrument = { id: 'state_machine', data: { aria: '__what the exhibit shows__', caption: '__the caption__', states: [{ label: '__state one__', state: 'pending' }, { label: '__state two__', state: 'pending' }], events: [{ from: '__state one__', to: '__state two__', label: '__the recorded event__', verdict: 'pass', evidence: '__record__' }], initial: '__state one__', final: '__state two__' } };
-	slots.focal = 'state_machine@2';
+	// The catalogued live exhibit, not a v1 instrument: the hero's class is live_canvas_exhibit, so
+	// the scaffold must name an advertised item of that class (hero_flow) and a data contract the
+	// renderer accepts once its slots are filled (two frames, eight labelled items, three controls).
+	const heroItems = (base) => ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map((name, i) => ({ id: `s${i + 1}`, label: `__${name} series__`, value: base + (i + 1) * 10 }));
+	slots.instrument = { id: 'hero_flow', data: {
+		title: '__what the exhibit shows__',
+		question: '__the one question it answers__',
+		frames: [
+			{ state: 'measured', label: '__first frame__', items: heroItems(0) },
+			{ state: 'verified', label: '__last frame__', items: heroItems(20) },
+		],
+		controls: [{ id: 'play', label: '__play__' }, { id: 'pause', label: '__pause__' }, { id: 'step', label: '__step__' }],
+		motion: { consequence: '__what the motion reveals__', interval_ms: 900 },
+	} };
+	slots.focal = 'hero_flow@1';
 }
 if (a.id === 'instrument_section') {
 	slots.instrument = { id: 'console', data: { aria: '__what the transcript shows__', lines: [{ kind: 'in', text: '__the command__' }, { kind: 'out', text: '__the recorded output__', exit: 0 }] } };
