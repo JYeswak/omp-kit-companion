@@ -449,9 +449,12 @@ test.skipIf(!AMPLE)("EMBEDDEP1 a deferral while ci.yml is paused prints DEFERRED
 			`mkdir -p "$WORK"\nprintf 'tests/cli/mod.test.ts\\ntests/cli/mod2.test.ts\\n' >"$WORK/excluded"\nprintf '${state}\\n' >"$WORK/ci-state"\nCOMMIT=abc\njudge_budget 10 2 0`);
 		const pausedGreen = green("disabled_manually");
 		expect(pausedGreen.code, pausedGreen.out).toBe(0);
-		expect(pausedGreen.out).toContain("FRESH-GATE: GREEN commit=abc elapsed=10s tests=2s queued=0s judged=8s DEFERRED_TO_PAUSED_CI: 2 files (ci.yml state=disabled_manually): tests/cli/mod.test.ts,tests/cli/mod2.test.ts\n");
+		const pausedLine = pausedGreen.out.split("\n").find(line => line.startsWith("FRESH-GATE: GREEN commit=abc elapsed=10s tests=2s queued=0s judged=8s "));
+		expect(pausedLine).toContain("judged_basis=wall");
+		expect(pausedLine).toContain("DEFERRED_TO_PAUSED_CI: 2 files (ci.yml state=disabled_manually): tests/cli/mod.test.ts,tests/cli/mod2.test.ts");
 		const enabledGreen = green("active");
-		expect(enabledGreen.out).toContain("FRESH-GATE: GREEN commit=abc elapsed=10s tests=2s queued=0s judged=8s\n");
+		const enabledLine = enabledGreen.out.split("\n").find(line => line.startsWith("FRESH-GATE: GREEN commit=abc elapsed=10s tests=2s queued=0s judged=8s "));
+		expect(enabledLine).toContain("judged_basis=wall");
 		expect(enabledGreen.out).not.toContain("DEFERRED_TO_PAUSED_CI");
 	} finally {
 		rmSync(fx.dir, { recursive: true, force: true });
