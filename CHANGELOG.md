@@ -4,6 +4,38 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.219] - 2026-12-18
+
+### Added
+
+- `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl [--table] [--json]` checks the finding-to-disposition join of a plan review: every finding has a disposition with evidence, criticals are verified by another lab (a known lab name or model resolved through the model-labs table; an unknown family never verifies), and the generated reviews-table block matches the files.
+
+### Changed
+
+- `omp-kit verify` now scrubs every git repository selector from a caller's environment (`GIT_INDEX_FILE`,
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`)
+  before building the export and replaying the boxes. A leaked `GIT_INDEX_FILE` used to make the export
+  integrity check read the caller's index and refuse a green bead as "the source lacks objects"
+  (VERIFYINDEXENV1, measured on `ompkit-54pd2`).
+- fix(gate): the synthetic sentinel control now plants a never-dialing child and bounds a never-returning helper by `HERMETIC_PROBE_WAIT_S`, so its verdict is proven independent of a fixed 2 s guess (SENTINELWAIT1 ompkit-d8hqh)
+- A verification box that expects zero failures (`0 fail`, `prints 0 fail`, `failures=0`) is now satisfied by a
+  successful silent run (empty output, `rc 0`) as well as by the literal summary. A checker whose success output
+  is silence (a pass/fail linter) used to be unverifiable: the conveyor refused a correct candidate with
+  `summary 0 fail: not found`. Non-empty output must still match the literal expectation, a non-zero count still
+  requires its literal summary, and a failed exit still fails.
+
+### Fixed
+
+- `secret-output-guard` now fingerprints Anthropic (`sk-ant-api…`, `sk-ant-oat…`), OpenAI (`sk-proj-…`), AWS access-key (`AKIA…`/`ASIA…`), Slack (`xoxb-` etc.) and `ci_live_` shaped tokens in scrubbed output using `src/secret-output-policy.v1.json`; both the TypeScript guard and Python gate-event replay share the patterns, while 40-hex git SHAs and UUIDs pass through unchanged.
+- Guard tests construct synthetic token-shaped sentinels at runtime so repository push protection does not mistake test fixtures for live secrets; CodeQL fixture names stay neutral.
+- **verify: a replayed planted box no longer inherits the launching seat's `PLANT_PARENT`.** `plant-parent.sh`
+  prefers `PLANT_PARENT` over the export's `HEAD~1`, so the verifier seat's own value (the shared-mode driver's
+  parent sha) planted the caller's tree and a real planted negative returned rc 1, forcing REWORK (pa7b2). The
+  replay env now removes the ambient `PLANT_PARENT` with the host hook variables and names it in the
+  removed-variables log line; the deliberate `PLANT_PARENT` a bound commit sets is unaffected.
+- Bead: ompkit-fp72.146
+- The conveyor's tracked model-labs router now selects a reviewer from a different model family than the builder and refuses at admission with `ROUTE_NO_DISTINCT_REVIEWER`, naming every candidate tried and why none supplies a different family, when all reviewer candidates share the builder's family; no builder, claim, or checkout starts.
+
 ## [0.2.218] - 2026-12-18
 
 ### Added

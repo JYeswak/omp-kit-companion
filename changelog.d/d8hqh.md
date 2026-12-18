@@ -1,1 +1,0 @@
-- fix(gate): the synthetic sentinel control now plants a never-dialing child and bounds a never-returning helper by `HERMETIC_PROBE_WAIT_S`, so its verdict is proven independent of a fixed 2 s guess (SENTINELWAIT1 ompkit-d8hqh)
