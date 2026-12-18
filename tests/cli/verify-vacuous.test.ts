@@ -1,5 +1,45 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { run } from "../../src/kitlib/run.ts";
+import { fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 import { readFileSync } from "node:fs";
+
+jest.setTimeout(fixtureDeadlineS(120) * 1_000);
+beforeAll(installFixtureIdentity);
+afterAll(restoreFixtureIdentity);
+const wireBase = ownedTmp("verify-vacuous-wire").path;
+
+const decode = (b: Uint8Array) => new TextDecoder().decode(b);
+
+/** Two-commit fixture repo: commit 1 is the pre-change parent, commit 2 names kit-1. */
+async function twoCommitRepo(name: string, second: Record<string, string>): Promise<{ dir: string; bound: string }> {
+	const dir = join(wireBase, name);
+	mkdirSync(join(dir, "scripts"), { recursive: true });
+	writeFileSync(join(dir, "scripts", "check.sh"), "#!/bin/sh\nif [ -f flag ]; then echo ' 1 pass'; exit 0; else echo ' 1 fail'; exit 1; fi\n");
+	const env = { ...(process.env as Record<string, string>), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+	const git = async (args: string[]): Promise<string> => {
+		const r = await run(["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", ...args], { cwd: dir, deadline_s: fixtureDeadlineS(60), env });
+		if (r.rc !== 0) throw new Error(`git ${args.join(" ")} rc ${r.rc}: ${decode(r.stderr).slice(0, 200)}`);
+		return decode(r.stdout).trim();
+	};
+	await git(["init", "-q"]);
+	await git(["add", "-A"]);
+	await git(["commit", "-qm", "base [test]"]);
+	// Commit 2 is the landed change: it always carries a marker so the commit is non-empty.
+	writeFileSync(join(dir, "marker.txt"), `probe ${name}\n`);
+	for (const [file, contents] of Object.entries(second)) writeFileSync(join(dir, file), contents);
+	await git(["add", "-A"]);
+	await git(["commit", "-qm", "probe [test]\n\nBead: kit-1"]);
+	const bound = await git(["rev-parse", "HEAD"]);
+	const origin = join(wireBase, `${name}.origin.git`);
+	await git(["init", "--bare", "-q", origin]);
+	await git(["remote", "add", "origin", origin]);
+	await git(["push", "-q", "origin", "HEAD:main"]);
+	return { dir, bound };
+}
 
 // VACUOUSBOX1 (ompkit-3eprr). VERIFY_MODULE lets the planted-parent box load the parent's src/verify.ts.
 const { judge, judgeReplay } = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts");
@@ -43,4 +83,111 @@ test("a box whose expectation is not met keeps its own detail, not a vacuous one
 	const verdict = judge("rc 1", 0, bunAllSkipped);
 	expect(verdict.pass).toBe(false);
 	expect(verdict.detail).toBe("rc 0, expected 1");
+});
+
+// VACUOUSBOX2 (ompkit-2yhml). VERIFY_MODULE indirection means this same file fails
+// against the parent's src/verify.ts (no witness gate there) and passes with the fix.
+const witnessModule = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts");
+const { parseBoxes, boxRole, isPlantedWitness, isControlBox, witnessRunsAgainstParent, judgeWitness, parentShowsTestFailure, verifyBead: witnessVerifyBead } = witnessModule;
+
+test("only a [build] box starting with planted: is a witness; controls are never witnesses", () => {
+	expect(typeof boxRole).toBe("function");
+	expect(typeof parseBoxes).toBe("function");
+	if (typeof boxRole !== "function" || typeof parseBoxes !== "function") return;
+	const boxes = parseBoxes(
+		[
+			"- [ ] [a] [build] control: neighbour still closes `bun test x` -> rc 0",
+			"- [ ] [b] [build] planted: witness discriminates `bun test y` -> rc 1",
+			"- [ ] [c] [build] neighbouring check still passes `bun test z` -> rc 0",
+			"- [ ] [d] [landed] planted: rollout probe `true` -> rc 0",
+		].join("\n"),
+	);
+	expect(boxes.length).toBe(4);
+	expect(boxRole(boxes[0]!.body)).toBe("control");
+	expect(boxRole(boxes[1]!.body)).toBe("witness");
+	expect(boxRole(boxes[2]!.body)).toBe("other");
+	expect(boxRole("  Planted: leading spaces still a witness")).toBe("witness");
+	expect(isPlantedWitness(boxes[1]!)).toBe(true);
+	expect(isPlantedWitness(boxes[0]!)).toBe(false);
+	expect(isPlantedWitness(boxes[2]!)).toBe(false);
+	expect(isPlantedWitness(boxes[3]!)).toBe(false);
+	expect(isControlBox(boxes[0]!)).toBe(true);
+	expect(isControlBox(boxes[1]!)).toBe(false);
+});
+
+test("a witness through plant-parent.sh is judged from its bound receipt, a plain command needs a parent replay", () => {
+	expect(typeof witnessRunsAgainstParent).toBe("function");
+	if (typeof witnessRunsAgainstParent !== "function") return;
+	expect(witnessRunsAgainstParent("sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test t")).toBe(true);
+	expect(witnessRunsAgainstParent("VERIFY_MODULE=/x/foo.plant-parent.ts bun test t")).toBe(true);
+	expect(witnessRunsAgainstParent("echo $PLANT_PARENT")).toBe(true);
+	expect(witnessRunsAgainstParent("bun test tests/cli/verify-vacuous.test.ts")).toBe(false);
+});
+
+test("an identical pass at parent and landed commit is VACUOUS; a parent assertion failure discriminates", () => {
+	expect(typeof judgeWitness).toBe("function");
+	if (typeof judgeWitness !== "function") return;
+	const bunFailed = "bun test v1.4.5\n\n 0 pass\n 1 fail\nRan 1 test across 1 file.\n";
+	// Positive control: a witness that truly fails at the parent discriminates and the close proceeds.
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: bunFailed })).toBe("DISCRIMINATING");
+	// A witness that passes identically at both proves nothing and is refused.
+	expect(judgeWitness("witness", true, { pass: true, rc: 0, out: " 10 pass\n 0 fail\n" })).toBe("VACUOUS");
+	// Controls and non-witnesses are never refused by this gate, however identical.
+	expect(judgeWitness("control", true, { pass: true, rc: 0, out: "ok" })).toBe("SKIP");
+	expect(judgeWitness("other", true, { pass: true, rc: 0, out: "ok" })).toBe("SKIP");
+	// A witness the export did not pass belongs to the normal fail path, not this gate.
+	expect(judgeWitness("witness", false, { pass: false, rc: 1, out: bunFailed })).toBe("SKIP");
+});
+
+test("false parents are never discrimination: ignored MODULE output is VACUOUS, setup errors are UNJUDGED", () => {
+	expect(typeof judgeWitness).toBe("function");
+	if (typeof judgeWitness !== "function") return;
+	// A *_MODULE the test ignores: the suite passes at the parent too, so the pair is identical.
+	expect(judgeWitness("witness", true, { pass: true, rc: 0, out: " 5 pass\n 0 fail\n" })).toBe("VACUOUS");
+	// Unreadable parent history or config is UNJUDGED, never a pass.
+	expect(judgeWitness("witness", true, { pass: false, rc: 3, out: "PLANT_HISTORY_UNREADABLE: parent ref does not resolve" })).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, null)).toBe("UNJUDGED");
+	// An unrelated setup error at the parent (usage, missing binary, empty signal) proves no assertion ran.
+	expect(judgeWitness("witness", true, { pass: false, rc: 2, out: "usage: plant-parent.sh FILE ENVVAR -- CMD" })).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: false, rc: 127, out: "bun: command not found" })).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: "" })).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: null, rc: null, out: "" })).toBe("UNJUDGED");
+});
+
+test("parentShowsTestFailure needs a real assertion signal, not a bare nonzero", () => {
+	expect(typeof parentShowsTestFailure).toBe("function");
+	if (typeof parentShowsTestFailure !== "function") return;
+	expect(parentShowsTestFailure(" 0 pass\n 1 fail\n")).toBe(true);
+	expect(parentShowsTestFailure("      Tests  1 failed (5)\n")).toBe(true);
+	expect(parentShowsTestFailure("error: expect(received).toBe(expected) // Object.is equality\n")).toBe(true);
+	expect(parentShowsTestFailure("not ok 1 - the named test\n")).toBe(true);
+	expect(parentShowsTestFailure("AssertionError: expected true to be false")).toBe(true);
+	expect(parentShowsTestFailure(" 10 pass\n 0 fail\n")).toBe(false);
+	expect(parentShowsTestFailure("bun: command not found")).toBe(false);
+	expect(parentShowsTestFailure("")).toBe(false);
+});
+
+test("VACUOUSBOX2 wiring: a planted witness passing identically at the parent is refused VACUOUS_WITNESS with nothing moved", async () => {
+	// `true` passes at every tree, so the witness proves nothing about the change.
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const { dir, bound } = await twoCommitRepo("vacuous-wire", {});
+	const br = fakeBr(inReview("- [ ] [a] [build] planted: always green `true` -> rc 0"));
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("VACUOUS_WITNESS");
+	expect(res.ok).toBe(false);
+	expect(res.acts).toEqual([]);
+	expect(res.log).toContain("VACUOUS_WITNESS");
+	expect(res.log).toContain("no tracker act ran");
+});
+
+test("VACUOUSBOX2 wiring: a witness that fails at the parent with an assertion still closes", async () => {
+	// check.sh prints `1 fail` and exits 1 without flag (the parent), `1 pass` with it (the landed commit).
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const { dir, bound } = await twoCommitRepo("discriminating-wire", { flag: "marker\n" });
+	const br = fakeBr(inReview("- [ ] [b] [build] planted: the flag exists `sh scripts/check.sh` -> rc 0"));
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain("DISCRIMINATING");
 });
