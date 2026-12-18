@@ -1,0 +1,3 @@
+### Fixed
+
+- fix(release-notes): a GitHub squash-merged `[ompkit-<slug>]` PR or merged PR that ships more than one bead-named fragment (e.g. `changelog.d/<slug>-notes.md` and `changelog.d/<slug>-extra.md`) is now covered by the unambiguous set of fragments that merge itself touched instead of requiring a single match, and a squash commit is never vouched for by a `<slug>-*.md` fragment another commit added; the hosted PR-title lookup now sends a token when `GH_TOKEN`/`GITHUB_TOKEN` is set or the gh CLI's `~/.config/gh/hosts.yml` `github.com` oauth_token is readable, and refuses `RELEASE_NOTES_PR_UNAVAILABLE` on a non-OK response instead of blaming a missing fragment (NOTESQUASHTITLE1 rework, ompkit-anbcu).
