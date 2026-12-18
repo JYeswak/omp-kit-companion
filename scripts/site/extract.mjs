@@ -220,16 +220,22 @@ export function extractInPage() {
     });
     const textIn = (e) => Array.from(e.querySelectorAll('text')).map((t) => tail(t.textContent, 40)).filter(Boolean);
     const primCount = (e) => e.querySelectorAll('path,line,polyline,circle,rect,ellipse,polygon').length;
+    // Real controls that operate the visual, read from the visual's own figure/section: a header nav
+    // link in the same vertical band is not a control for what it sits beside.
+    const controlsIn = (e) => {
+      const scope = e.closest('figure, section, article') || document.body;
+      return scope.querySelectorAll('button, [role="button"], input, select, textarea').length;
+    };
     const animated = (e) => {
-      let css = false;
+      let css = false, animation = false;
       const probe = [e, ...Array.from(e.querySelectorAll('*')).slice(0, 80)];
       for (const n of probe) {
         const cs = getComputedStyle(n);
-        if (cs.animationName && cs.animationName !== 'none') css = true;
+        if (cs.animationName && cs.animationName !== 'none') { css = true; animation = true; }
         if (cs.transitionDuration && cs.transitionDuration !== '0s' && cs.transitionProperty && cs.transitionProperty !== 'none') css = true;
-        if (css) break;
+        if (css && animation) break;
       }
-      return { css, smil: !!e.querySelector('animate,animateTransform,animateMotion,set') };
+      return { css, animation, smil: !!e.querySelector('animate,animateTransform,animateMotion,set') };
     };
     const records = [];
     for (const tag of ['svg', 'canvas', 'img', 'video', 'iframe']) {
@@ -255,9 +261,11 @@ export function extractInPage() {
           rec.labels = textIn(e);
           rec.viewbox = e.getAttribute('viewBox') || '';
           rec.motion = animated(e);
+          rec.controls = controlsIn(e);
           rec.rest = rec.primitives > 0 || rec.labels.length > 0;
         } else if (tag === 'canvas') {
           rec.intrinsic = { w: e.width, h: e.height };
+          rec.controls = controlsIn(e);
           rec.context = !!(e.getContext && (e.getContext('2d') || e.getContext('webgl') || e.getContext('webgl2')));
           // A canvas's children are fallback content and are never laid out, so innerText is always empty;
           // read textContent. A static drawing in the same figure (the scene renderer emits its rest SVG at
@@ -318,7 +326,7 @@ export function extractInPage() {
   for (const e of Array.from(document.querySelectorAll('button, a[href], input, select, textarea, [role=button], [tabindex="0"]'))) {
     const r = e.getBoundingClientRect();
     const cs = getComputedStyle(e);
-    out.interactives.push({ el: sig(e), name: name(e), top: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height), bg: cs.backgroundColor, color: cs.color, font: tail(cs.fontFamily.split(',')[0], 24), cursor: cs.cursor });
+    out.interactives.push({ el: sig(e), role: e.getAttribute('role') || '', name: name(e), top: Math.round(r.top + scrollY), left: Math.round(r.left + scrollX), w: Math.round(r.width), h: Math.round(r.height), bg: cs.backgroundColor, color: cs.color, font: tail(cs.fontFamily.split(',')[0], 24), cursor: cs.cursor });
   }
 
   // ---------- motion ----------
