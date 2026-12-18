@@ -37,9 +37,9 @@ test("house-form acceptance parses labels, stated outcomes, roles and live by ve
 	expect(live).toBe(false);
 	expect(unreplayable).toEqual([]);
 	expect(boxes).toEqual([
-		{ label: "a", cmd: "bun test x", expected: "rc 0", body: "first: it runs: `bun test x` -> rc 0" },
-		{ label: "b", cmd: "true", expected: "rc 0", role: "control", body: "control: it passes: `true` -> rc 0" },
-		{ label: "c", cmd: "false", expected: "rc 3", role: "planted", body: "planted: it fails: `false` -> rc 3" },
+		{ label: "a", cmd: "bun test x", expected: "rc 0", phase: "build", body: "first: it runs: `bun test x` -> rc 0" },
+		{ label: "b", cmd: "true", expected: "rc 0", role: "control", phase: "build", body: "control: it passes: `true` -> rc 0" },
+		{ label: "c", cmd: "false", expected: "rc 3", role: "planted", phase: "build", body: "planted: it fails: `false` -> rc 3" },
 	]);
 });
 test("house checkbox form parses real Kit bead lines; prose lines are unreplayable and [live] boxes set live", () => {
@@ -48,9 +48,9 @@ test("house checkbox form parses real Kit bead lines; prose lines are unreplayab
 	const mv1e = "- [x] [a] [build] Plant refused naming the member and control commits: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail\n- [ ] [b] [build] The same planted commit is refused in a fresh CFS checkout: `git commit --allow-empty -m \"no bead here\"` -> rc 1\n- [x] [c] [build] A checkout whose source hooks cannot be found refuses with a named code, never exit 0: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail\n- [ ] [d] [live] Exact-parent land publishes and the live repeat passes: `omp-kit land --exact-parent CANDIDATE --apply --yes` -> rc 0";
 	expect(parseAcceptanceBoxes(mv1e)).toEqual({
 		boxes: [
-			{ label: "a", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail", body: "Plant refused naming the member and control commits: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail" },
-			{ label: "b", cmd: "git commit --allow-empty -m \"no bead here\"", expected: "rc 1", body: "The same planted commit is refused in a fresh CFS checkout: `git commit --allow-empty -m \"no bead here\"` -> rc 1" },
-			{ label: "c", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail", body: "A checkout whose source hooks cannot be found refuses with a named code, never exit 0: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail" },
+			{ label: "a", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail", phase: "build", body: "Plant refused naming the member and control commits: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail" },
+			{ label: "b", cmd: "git commit --allow-empty -m \"no bead here\"", expected: "rc 1", phase: "build", body: "The same planted commit is refused in a fresh CFS checkout: `git commit --allow-empty -m \"no bead here\"` -> rc 1" },
+			{ label: "c", cmd: "bun test tests/cli/land-hookchain-provision.test.ts", expected: "7 pass 0 fail", phase: "build", body: "A checkout whose source hooks cannot be found refuses with a named code, never exit 0: `bun test tests/cli/land-hookchain-provision.test.ts` -> 7 pass 0 fail" },
 		],
 		live: true,
 		unreplayable: [],
