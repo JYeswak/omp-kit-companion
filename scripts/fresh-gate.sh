@@ -865,6 +865,41 @@ base_red_excuse() {
 	[ "$base_red_verdict" = ALLOW ]
 }
 
+# TESTTIER1 (ompkit-88zln): an untouched tier2 file is named and queued for the release batch instead of running in
+# this per-push gate, so the gate stops paying for the heaviest measured files; tier0, every changed file and any
+# tier1 file stay in the selection (remote_select ships tier1 where a worker can take it). scripts/test-tiers.json is
+# regenerated from a main-role verdict record by `bun scripts/test-tiers.ts regenerate`, never edited by hand.
+# FRESH_GATE_TIERS=0 restores the untiered selection; a table that cannot be read says so and runs the full selection.
+tier_gate() {
+	[ "${FRESH_GATE_TIERS:-1}" = 1 ] || return 1
+	[ -s "$SCRIPT_DIR/test-tiers.json" ] || return 1
+	printf '%s\n' "$@" >"$WORK/tier-selected"
+	# shellcheck disable=SC2086
+	printf '%s\n' ${CHANGED:-} >"$WORK/tier-changed"
+	# Only the heavy list is read back: the gate keeps tier0, every changed file and the tier1 files (remote_select
+	# ships those), so its kept set is the original selection minus these names. Writing tier-local as well would
+	# suggest the caller runs the module's local list, which drops tier1 and would shrink coverage silently.
+	if ! bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/test-tiers.ts" select \
+		--files "$WORK/tier-selected" --changed "$WORK/tier-changed" --table "$SCRIPT_DIR/test-tiers.json" \
+		--out-heavy "$WORK/tier-heavy" >"$WORK/tier-selection.json" 2>"$WORK/tier-lines"; then
+		cat "$WORK/tier-lines" >&2
+		echo "FRESH-GATE: TIER-GATE: selection unavailable; running the full selection" >&2
+		return 1
+	fi
+	cat "$WORK/tier-lines" >&2
+	[ -s "$WORK/tier-heavy" ] || return 1
+	tier_heavy_names=" $(tr '\n' ' ' <"$WORK/tier-heavy") "
+	: >"$WORK/tier-kept"
+	for tier_name in "$@"; do
+		case "$tier_heavy_names" in
+			*" $tier_name "*) ;;
+			*) printf '%s\n' "$tier_name" >>"$WORK/tier-kept" ;;
+		esac
+	done
+	# shellcheck disable=SC2046
+	set -- $(cat "$WORK/tier-kept")
+}
+
 # run_affected_tests TEST...: run every selected test to completion on the exact-commit export, or
 # refuse. Nothing defers to CI: the old per-suite 25 s budget and --no-wait admission (heavy's
 # default sbh observer) turned every push on this host into a GREEN gate that ran 0 tests
@@ -873,6 +908,13 @@ base_red_excuse() {
 # admits on statfs (SAVEFIRST1), waits for a slot instead of skipping, and runs the suite at nice 10.
 run_affected_tests() {
 	(cd "$ARCHIVE_DIR" && bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/gate-disk-floor.ts" "$ARCHIVE_DIR") || return $?
+	# TESTTIER1 (ompkit-88zln): the tier filter runs before the counts are captured, so files, focused_selection,
+	# record_run and the VERDICT TESTED line describe exactly what this gate offered to run. An untouched tier2 file
+	# is named and queued below; it is never counted as selected or ran, and never reaches FRESH_GATE_PASSED_OUT.
+	if tier_gate "$@"; then
+		# shellcheck disable=SC2046
+		set -- $(cat "$WORK/tier-kept")
+	fi
 	files=$#
 	# NODOUBLEPASS1 (ompkit-bp50d): the exact selection, kept for the focused-passed report below.
 	focused_selection="$*"
