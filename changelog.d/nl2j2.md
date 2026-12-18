@@ -1,0 +1,5 @@
+### Added
+
+- New class `canvas_scene`: five items (`scene_field`, `scene_wheel`, `scene_hex`, `scene_cells`, `scene_orbit`) port the flywheel presentation's 420-point spring engine from source (dot-for-dot parity harnesses), render as a static rest SVG at t=4.2 plus a labelled list equivalent, and animate through a bundled canvas client that pauses when hidden and shows the still under reduced motion. `data.theme` recolours the scene through the theme slot without touching geometry. The v2 catalogue now carries 23 items across 6 classes.
+- `visuals.mjs` now routes `state_machine`, `timeline_rail`, `meter` and `diff` to the v1 instrument renderer: the v2 catalogue already advertised them with `v1_renderer`, but the standalone `site visual render` answered R34 for them. Tests cover all four.
+- The diagram box in `place()` sized non-row layouts from `maxRows` instead of the column count, so a six-node `state_ladder` chain drew past a 200-wide viewBox and an edgeless `contrast_pair` was 1288 wide; width now always comes from the column count and height from the longest column (tests assert 1320x76 for the chain and 200 wide for the pair).

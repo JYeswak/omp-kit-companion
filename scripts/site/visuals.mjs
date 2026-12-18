@@ -4,6 +4,7 @@
 // data renders byte-identical SVG across runs (the density floor is met by the labels, not by
 // decorative ink).
 import { renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+import { renderScene, SCENES } from './scenes/render.mjs';
 
 const ESC = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -43,8 +44,12 @@ function place(nodes, edges, direction) {
 		list.forEach((n, row) => positions.set(n.id, { x: d, y: row, node: n }));
 	}
 	const wide = direction === 'row';
-	const w = (wide ? cols.size : maxRows) * (T.node_w + T.gap_x) - T.gap_x + T.pad * 2;
-	const h = (wide ? maxRows : cols.size) * (T.node_h + T.gap_y) - T.gap_y + T.pad * 2 + (wide ? 28 : 0);
+	// Depth is the x axis and the row index is the y axis for every direction (see `at` below), so the width
+	// always comes from the column count and the height from the longest column. The earlier swap (maxRows for w
+	// when not wide) clipped a six-node chain in state_ladder to the first column and stretched an edgeless
+	// contrast_pair to 1288 px wide (fixed 2026-12-17, found wiring the lesson figures).
+	const w = cols.size * (T.node_w + T.gap_x) - T.gap_x + T.pad * 2;
+	const h = maxRows * (T.node_h + T.gap_y) - T.gap_y + T.pad * 2 + (wide ? 28 : 0);
 	const at = (p) => (wide
 		? { x: T.pad + p.x * (T.node_w + T.gap_x), y: T.pad + 28 + p.y * (T.node_h + T.gap_y) }
 		: { x: T.pad + p.x * (T.node_w + T.gap_x), y: T.pad + p.y * (T.node_h + T.gap_y) });
@@ -206,7 +211,10 @@ const DIAGRAMS = new Set(['arch_map', 'sequence_rail', 'state_ladder', 'contrast
 const EXHIBITS = new Set(['hero_flow', 'figure_flow']);
 const PLATES = new Set(['plate_section', 'plate_close']);
 
-const INSTRUMENTS = new Set(['compare_bars', 'ledger', 'xy_plot', 'console']);
+// Every instrument item the v2 catalogue advertises through the v1 renderer. state_machine, timeline_rail,
+// meter and diff were listed in the catalogue with v1_renderer but missing here, so the standalone verb
+// answered R34 for items the catalogue published (found 2026-12-17 while wiring lesson figures).
+const INSTRUMENTS = new Set(['compare_bars', 'ledger', 'xy_plot', 'console', 'state_machine', 'timeline_rail', 'meter', 'diff']);
 
 /**
  * The four advertised instrument items render through spec v1's own renderer: the v2 item's contract is the
@@ -238,6 +246,7 @@ function renderInstrumentItem(id, data) {
 
 /** The catalogue's single entry point: an item id plus its data, one of the five classes. */
 export function renderVisual(id, data) {
+	if (SCENES[id]) return renderScene(id, data);
 	if (EXHIBITS.has(id)) return renderExhibit(id, data);
 	if (PLATES.has(id)) return renderPlate(id, data);
 	if (DIAGRAMS.has(id)) return renderDiagram(id, data);
@@ -267,7 +276,7 @@ if (import.meta.main) {
 	const r = renderVisual(id, data);
 	if (!r.ok) { console.error(JSON.stringify(r)); process.exit(3); }
 	// Every interpolation goes through ESC: labels, titles and ids reach the page from data.
-	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@${version}"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="560" height="220" aria-hidden="true"></canvas><script>${r.script}</script>` : ''}</figure>\n`;
+	const html = `<!doctype html><meta charset="utf-8"><title>${ESC(id)}</title><figure data-visual="${ESC(id)}@${version}"><div class="fig-body">${r.svg}</div><figcaption>${ESC(r.title)}</figcaption><ul class="inst-fallback">${r.equivalent.rows.map((x) => `<li>${ESC(x)}</li>`).join('')}</ul>${r.script ? `<canvas id="${ESC(id)}-canvas" width="${Number(r.width) || 560}" height="${Number(r.height) || 220}"${r.width ? '' : ' aria-hidden="true"'}></canvas><script>${r.script}</script>` : ''}</figure>\n`;
 	if (outFlag >= 0) writeFileSync(rest[outFlag + 1], html);
 	console.log(JSON.stringify({ ok: true, id, primitives: r.primitives, labels: r.labels, equivalent_count: r.equivalent.count, height: r.height, bytes: html.length, out: outFlag >= 0 ? rest[outFlag + 1] : null }));
 }

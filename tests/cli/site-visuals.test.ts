@@ -145,3 +145,61 @@ describe("v2 instrument items render through the spec-v1 renderer", () => {
 		expect(linear.svg).not.toContain("log scale");
 	});
 });
+
+describe("canvas_scene items render through the scene renderer", () => {
+	const data = { title: "Six scarce nodes", caption: "rest", labels: ["one", "two", "three", "four"] };
+
+	test("an advertised scene renders a rest SVG, the equivalent list and a script under the budget", () => {
+		const r = renderVisual("scene_hex", data);
+		expect(r.ok).toBe(true);
+		expect(r.svg).toContain('role="img"');
+		expect(r.svg).toContain('aria-label="Six scarce nodes"');
+		expect(r.equivalent.count).toBe(4);
+		expect(r.primitives).toBeGreaterThanOrEqual(15);
+		expect(r.js_bytes).toBeLessThanOrEqual(65536);
+		expect(r.script).toContain("__ompSceneMount");
+	});
+
+	test("the theme slot recolours the rest SVG without changing its geometry", () => {
+		const a = renderVisual("scene_hex", data);
+		const b = renderVisual("scene_hex", { ...data, theme: { ink: "#123456" } });
+		expect(a.svg).not.toBe(b.svg);
+		expect(a.primitives).toBe(b.primitives);
+		expect(b.svg).toContain("#123456");
+	});
+
+	test("an unknown scene id is refused with the catalogue code", () => {
+		expect(renderVisual("scene_nowhere", data).code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+});
+
+describe("every catalogue item renders and the diagram box matches its layout", () => {
+	test("state_machine, timeline_rail, meter and diff render through renderVisual", () => {
+		const sm = renderVisual("state_machine", {
+			title: "four stages",
+			states: [{ label: "Draft", state: "none" }, { label: "Unit test", state: "verified", verdict: "pass" }, { label: "Tablet", state: "refused", verdict: "rework" }],
+			events: [{ from: "Draft", to: "Unit test", label: "pass", verdict: "pass" }, { from: "Unit test", to: "Tablet", label: "fails", verdict: "rework" }],
+		});
+		expect(sm.ok).toBe(true);
+		expect(sm.svg).toContain("<circle");
+		expect(renderVisual("timeline_rail", { events: [{ date: "Jan", label: "x", state: "none" }] }).ok).toBe(true);
+		expect(renderVisual("meter", { value: 75, target: 100, unit: "%", label: "named" }).ok).toBe(true);
+		expect(renderVisual("diff", { before: ["-a"], after: ["+b"] }).ok).toBe(true);
+	});
+
+	test("a six-node state_ladder chain sizes its box from the column count, not the row count", () => {
+		const nodes = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, label: `step ${i}` }));
+		const edges = nodes.slice(1).map((n, i) => ({ from: `n${i}`, to: n.id, label: `e${i}` }));
+		const r = renderVisual("state_ladder", { title: "chain", nodes, edges });
+		expect(r.ok).toBe(true);
+		expect(r.width).toBe(1320);
+		expect(r.height).toBe(76);
+	});
+
+	test("an edgeless contrast pair is one narrow column, not a 1288-wide box", () => {
+		const nodes = Array.from({ length: 8 }, (_, i) => ({ id: `n${i}`, label: `side ${i}` }));
+		const r = renderVisual("contrast_pair", { title: "pair", nodes, delta: { label: "delta", value: -3, unit: "%" } });
+		expect(r.ok).toBe(true);
+		expect(r.width).toBe(200);
+	});
+});
