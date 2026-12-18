@@ -519,3 +519,22 @@ Amendments preserve existing acceptance, external refs, parents and dependencies
 reapplying the same contributions adds nothing. Dry-run materializes all items
 under an isolated mission epic and retains declared live parent IDs as metadata;
 it does not certify those IDs exist in an apply tracker.
+
+## Admit work only through the plan gate
+
+`planning score --repo PATH --record` writes `.omp/plan-verdict.json`: the
+planning-score verdict bound to the plan bytes, the tracker graph bytes and
+the scorer identity that judged them. Without `--record` scoring stays
+read-only; `--fleet` refuses `--record`. When a repository has a
+`.omp/plan.toml`, `omp-kit pipeline run` evaluates this gate at fresh
+admission before any claim, path reservation or role spawn: the verdict must
+be a fresh PASS (`SCORE_FAIL` names every failing metric), the bead's
+`external_ref` must be `<mission>:<slug>` of a parsed plan slice, and
+`.omp/plan-reviews.jsonl` must record a review of that slice at the current
+plan revision whose reviewer is neither the plan's recorded author nor the
+admitting actor (DS-2). Anything missing, stale or self-reviewed ends
+`BLOCKED:plan-gate` naming the reasons; `PIPELINE_PLAN_GATE=shadow` records
+the would-be refusal and admits. Repositories without `.omp/plan.toml` are
+not configured and admit as before; running builds are never blocked
+retroactively. `planning convert --admit --actor NAME` applies the same
+DS-2 identity check to the inline `Planning-Review` record.

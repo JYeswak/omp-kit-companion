@@ -5899,7 +5899,7 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 	if (repoFlag !== undefined && (typeof repoFlag !== "string" || !repoFlag.trim()))
 		return refusal("INVALID_FLAG", "--repo requires a non-empty repository path", "Use omp-kit planning score --repo PATH or --fleet.");
 	const kitRoot = kitIdentity().release.root ?? resolve(import.meta.dir, "..");
-	return runPlanningScore({ kitRoot, ...(typeof repoFlag === "string" ? { repoPath: repoFlag } : {}), fleet: request.flags.has("--fleet"), cwd: process.cwd(), home: process.env.HOME });
+	return runPlanningScore({ kitRoot, ...(typeof repoFlag === "string" ? { repoPath: repoFlag } : {}), fleet: request.flags.has("--fleet"), cwd: process.cwd(), home: process.env.HOME, record: request.flags.has("--record") });
 }
 registerTernHandlers(registerCommandHandler);
 for (const subcommand of ["build", "query", "validate", "drift"]) registerCommandHandler(`tern-ref ${subcommand}`, ternRefCommand);
@@ -5910,13 +5910,16 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 	const dryRun = request.flags.has("--dry-run");
 	const apply = request.flags.has("--apply");
 	if (request.flags.has("--admit")) {
-		if (dryRun || apply || ["--db", "--actor", "--yes", "--amend-acceptance"].some(flag => request.flags.has(flag)))
-			return refusal("MODE_CONFLICT", "--admit is read-only and cannot be combined with conversion flags.", "Use only --admit --plan PATH --mission M --tracker-root DIR.");
+		if (dryRun || apply || ["--db", "--yes", "--amend-acceptance"].some(flag => request.flags.has(flag)))
+			return refusal("MODE_CONFLICT", "--admit is read-only and cannot be combined with conversion flags.", "Use only --admit --plan PATH --mission M --tracker-root DIR [--actor ACTOR].");
+		const actorFlag = request.flags.get("--actor");
+		if (request.flags.has("--actor") && (typeof actorFlag !== "string" || !actorFlag.trim()))
+			return refusal("INVALID_FLAG", "--actor requires a non-empty actor name.", "Pass the admitting actor name, or omit --actor to skip the self-admit identity check.");
 		const trackerRoot = request.flags.get("--tracker-root");
 		if (typeof planFlag !== "string" || !planFlag.trim() || typeof missionFlag !== "string" || !missionFlag.trim()
 			|| typeof trackerRoot !== "string" || !trackerRoot.trim())
 			return refusal("INVALID_FLAG", "--admit requires --plan, --mission and --tracker-root.", "Use --admit --plan PATH --mission M --tracker-root DIR.");
-		return runPlanningAdmission({ planPath: planFlag, mission: missionFlag, trackerRoot });
+		return runPlanningAdmission({ planPath: planFlag, mission: missionFlag, trackerRoot, ...(typeof actorFlag === "string" ? { actor: actorFlag } : {}) });
 	}
 	if (dryRun && apply)
 		return refusal("MODE_CONFLICT", "Choose exactly one of --dry-run or --apply.", "Use --dry-run with --db DIR or --apply with --tracker-root DIR.");
@@ -5928,7 +5931,7 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 		return refusal("INVALID_FLAG", "--mission requires a non-empty slug", "Use omp-kit planning convert --plan PATH --mission M with one explicit mode.");
 	const actor = request.flags.get("--actor");
 	if (request.flags.has("--actor") && !apply)
-		return refusal("INVALID_FLAG", "--actor is valid only with --apply.", "Dry-run writes use the synthetic planning-convert-dry-run actor, not a verified identity.");
+		return refusal("INVALID_FLAG", "--actor is valid only with --apply or --admit.", "Dry-run writes use the synthetic planning-convert-dry-run actor, not a verified identity; --admit accepts it as the admitting actor.");
 	if (apply) {
 		if (typeof actor !== "string" || !actor.trim())
 			return refusal("INVALID_FLAG", "--apply requires an explicit --actor for native audit attribution.", "Pass the actual writer name; this flag does not verify pane identity or authorize policy bypass.");
