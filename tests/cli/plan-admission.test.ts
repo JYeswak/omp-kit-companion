@@ -12,6 +12,13 @@ import type { MissionScore, PlanningScoreTuning } from "../../src/planning-score
 const { readPlanVerdict, scorerIdentity } = (await import(
 	process.env.PLANVERDICT_MODULE ?? "../../src/plan-verdict.ts"
 )) as typeof import("../../src/plan-verdict.ts");
+// Plant-aware module binding for the next-unit gate: scripts/plant-parent.sh
+// runs this test with PLANNEXT_MODULE pointing at the parent's copy (or a
+// nonexistent path: src/plan-next.ts is new in this change), so the planted
+// run exercises the parent code, not this tree.
+const { planNextUnit } = (await import(
+	process.env.PLANNEXT_MODULE ?? "../../src/plan-next.ts"
+)) as typeof import("../../src/plan-next.ts");
 
 afterAll(cleanupAllOwnedTmp);
 
@@ -155,4 +162,49 @@ test("PLANVERDICT1 treats unreadable plan as UNKNOWN", () => {
 	const result = readPlanVerdict({ ...base, planPath: join(f.root, "PLAN_gone.md") });
 	expect(result.admission).toBe("planning-only");
 	expect(result.reasons).toContain("PLAN_UNREADABLE");
+});
+
+test("PLANNEXT1 control", () => {
+	const planBytes = "# demo plan\n";
+	const graphBytes = '{"id":"b1"}\n';
+	const f = repo("next-control", planBytes, graphBytes);
+	const verdict = readPlanVerdict(input({ ...f, planBytes, graphBytes }));
+	expect(verdict.admission).toBe("build");
+	const decision = planNextUnit({ verdict, amendmentImpact: "none" });
+	expect(decision.proceed).toBe(true);
+	expect(decision.admission).toBe("build");
+	expect(decision.verdictStatus).toBe("PASS");
+	expect(decision.reasons).toEqual([]);
+	expect(decision.quiesce).toBeNull();
+});
+
+test("PLANNEXT1 planted", () => {
+	const planBytes = "# approved plan\n";
+	const graphBytes = '{"id":"b1"}\n';
+	const f = repo("next-planted", "# approved plan\nplus unreviewed edits\n", graphBytes);
+	const stale = readPlanVerdict(input({ ...f, planBytes, graphBytes }));
+	expect(stale.admission).toBe("planning-only");
+	const stopped = planNextUnit({ verdict: stale, amendmentImpact: "affected" });
+	expect(stopped.proceed).toBe(false);
+	expect(stopped.admission).toBe("planning-only");
+	expect(stopped.reasons).toContain("ADMISSION_NOT_BUILD");
+	expect(stopped.reasons).toContain("AMENDMENT_AFFECTED");
+	expect(stopped.quiesce).not.toBeNull();
+	expect(stopped.quiesce?.preserveEdits).toBe(true);
+	expect(stopped.quiesce?.preserveLeases).toBe(true);
+	expect(stopped.quiesce?.transferEvidence).toBe(true);
+	expect(stopped.quiesce?.explicitPause).toBe(true);
+	expect(stopped.quiesce?.forbidden).toEqual([
+		"destructive-kill",
+		"automatic-publication",
+		"observer-assignment",
+		"goal-rewrite",
+	]);
+	const g = repo("next-planted-build", planBytes, graphBytes);
+	const build = readPlanVerdict(input({ ...g, planBytes, graphBytes }));
+	expect(build.admission).toBe("build");
+	const unknown = planNextUnit({ verdict: build, amendmentImpact: "unknown" });
+	expect(unknown.proceed).toBe(false);
+	expect(unknown.quiesce).not.toBeNull();
+	expect(unknown.reasons).toContain("AMENDMENT_UNKNOWN");
 });
