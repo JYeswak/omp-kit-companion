@@ -13,7 +13,12 @@ import { makeHarness } from "./harness.ts";
 import type { Harness } from "./harness.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { evaluatePlanGate, recordPlanVerdict } from "../../src/plan-gate.ts";
-import { planSliceDigests, readPlanningAdmission } from "../../src/planning-convert.ts";
+import { planSliceDigests } from "../../src/planning-convert.ts";
+// Plant-aware module binding: scripts/plant-parent.sh sets PLANNING_CONVERT_MODULE to the parent's copy,
+// so the DS-2 identity arms are proven red without this change (the round-1 self-admit oracle).
+const { readPlanningAdmission } = (await import(
+	process.env["PLANNING_CONVERT_MODULE"] ?? "../../src/planning-convert.ts"
+)) as typeof import("../../src/planning-convert.ts");
 import { loadPlanningScoreConfig, runPlanningScore, type MissionScore, type PlanningScoreTuning } from "../../src/planning-score.ts";
 import { scorerIdentity } from "../../src/plan-verdict.ts";
 import { sha256Hex } from "../../src/self-replay-receipt.ts";
@@ -262,6 +267,17 @@ test("plan-gate evaluate: self-review, stale slice, stale graph, invalid verdict
 	expect(green.ok).toBe(true);
 	expect(green.reasons).toEqual([]);
 
+	// DEF-2 (verdict #182730): aliased seats compare by base identity (RoseSquirrel = RoseSquirrel-w1).
+	recordReview(h, { reviewer: "TestSeat-w1", author: "AuthorSeat" });
+	const aliasAdmit = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
+	expect(aliasAdmit.reasons).toContain("REVIEW_SELF_ADMIT");
+	recordReview(h, { reviewer: "AuthorSeat-builder-ompkit-23a46", author: "AuthorSeat" });
+	const aliasReview = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
+	expect(aliasReview.reasons).toContain("REVIEW_SELF_REVIEW");
+	recordReview(h, { reviewer: "ReviewerSeat-w2", author: "AuthorSeat" });
+	const aliasControl = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
+	expect(aliasControl.ok).toBe(true);
+
 	recordReview(h, { reviewer: "AuthorSeat", author: "AuthorSeat" });
 	const selfReview = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
 	expect(selfReview.ok).toBe(false);
@@ -335,6 +351,33 @@ test("plan-gate DS-2: a Planning-Review naming its own author as reviewer is ref
 	const result = readPlanningAdmission({ planPath, mission: "demo", trackerRoot: SCRATCH, actor: "RoseSquirrel" });
 	expect(result.verdict).toBe("FAIL");
 	expect(result.diagnostics.some((d) => d.code === "REVIEW_SELF_REVIEW")).toBe(true);
+});
+
+test("plan-gate DS-2: seat aliases (RoseSquirrel-w1, builder suffix, Board actor id) cannot launder self-admit or self-review", () => {
+	const aliasActor = reviewPlan("ds2-alias-actor", { ...ORACLE_REVIEW, reviewer: "PeachLeopard-w1", author: "RoseSquirrel" });
+	const selfActor = readPlanningAdmission({ planPath: aliasActor, mission: "demo", trackerRoot: SCRATCH, actor: "PeachLeopard" });
+	expect(selfActor.verdict).toBe("FAIL");
+	const admitDiagnostic = selfActor.diagnostics.find((d) => d.code === "REVIEW_SELF_ADMIT");
+	expect(admitDiagnostic).toBeDefined();
+	expect(admitDiagnostic?.message).toContain("PeachLeopard-w1");
+	expect(admitDiagnostic?.message).toContain("peachleopard");
+
+	// A Board actor id with a pod suffix resolves to the same base seat as the reviewer.
+	const boardActor = readPlanningAdmission({ planPath: aliasActor, mission: "demo", trackerRoot: SCRATCH, actor: "local:user:josh+peachleopard-builder-ompkit-54pd" });
+	expect(boardActor.diagnostics.some((d) => d.code === "REVIEW_SELF_ADMIT")).toBe(true);
+
+	const aliasAuthor = reviewPlan("ds2-alias-author", { ...ORACLE_REVIEW, reviewer: "RoseSquirrel-w1", author: "RoseSquirrel" });
+	const selfAuthor = readPlanningAdmission({ planPath: aliasAuthor, mission: "demo", trackerRoot: SCRATCH, actor: "PeachLeopard" });
+	expect(selfAuthor.verdict).toBe("FAIL");
+	const reviewDiagnostic = selfAuthor.diagnostics.find((d) => d.code === "REVIEW_SELF_REVIEW");
+	expect(reviewDiagnostic).toBeDefined();
+	expect(reviewDiagnostic?.message).toContain("RoseSquirrel-w1");
+	expect(reviewDiagnostic?.message).toContain("rosesquirrel");
+
+	// Control: different base seats pass the identity check even when both carry pod suffixes.
+	const controlPlan = reviewPlan("ds2-alias-control", { ...ORACLE_REVIEW, reviewer: "RoseSquirrel-w1", author: "TealPuma" });
+	const control = readPlanningAdmission({ planPath: controlPlan, mission: "demo", trackerRoot: SCRATCH, actor: "PeachLeopard-w2" });
+	expect(control.diagnostics.some((d) => d.code === "REVIEW_SELF_ADMIT" || d.code === "REVIEW_SELF_REVIEW")).toBe(false);
 });
 
 // ---------------------------------------------------------------------------------------------------

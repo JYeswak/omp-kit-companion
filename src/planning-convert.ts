@@ -1786,6 +1786,31 @@ function parseDeliveryDeclaration(value: unknown): DeliveryDeclaration | null {
 	return { kind: "release", integration, release, optional };
 }
 
+/**
+ * DS-2 / DEF-2: normalized base identity of a seat name. `RoseSquirrel-w1`,
+ * `RoseSquirrel-builder-ompkit-54pd` and Board actor ids
+ * `local:user:josh+peachleopard-builder-ompkit-54pd` all resolve to their base
+ * seat, so an aliased seat cannot review its own plan or admit its own review
+ * under a pod, pane, lab or wave suffix.
+ */
+export function seatIdentityBase(raw: string): string {
+	let name = raw.trim();
+	if (name === "") return "";
+	if (name.includes("+")) name = name.slice(name.lastIndexOf("+") + 1);
+	let previous: string;
+	do {
+		previous = name;
+		name = name.replace(/-(?:w\d+|builder(?:[-_][A-Za-z0-9._-]+)?|reviewer(?:[-_][A-Za-z0-9._-]+)?|verifier(?:[-_][A-Za-z0-9._-]+)?|pane\d*|pane[-_][A-Za-z0-9._-]+|lab\d*|lab[-_][A-Za-z0-9._-]+|wave\d+|wave[-_][A-Za-z0-9._-]+)$/i, "");
+	} while (name !== previous && name !== "");
+	return (name === "" ? raw.trim() : name).toLowerCase();
+}
+
+/** Whether two seat strings name the same base seat after alias normalization. */
+export function sameSeatIdentity(left: string, right: string): boolean {
+	const base = seatIdentityBase(left);
+	return base !== "" && base === seatIdentityBase(right);
+}
+
 function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration; reviewer: string; author: string | null } | AdmissionDiagnostic {
 	const invalid = { code: "REVIEW_INVALID", message: "Provide one Planning-Review record with reviewer, evidence, elapsed_minutes, budget_minutes, open_objections, marginal_value and delivery" };
 	if (lines.length !== 1) return invalid;
@@ -2093,12 +2118,14 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
 	const review = parseAdmissionReview(parsed.reviewLines);
 	if ("code" in review) return { verdict: "FAIL", diagnostics: [...diagnostics, review] };
-	// DS-2 (Board #182356): the reviewer is neither the admitting actor nor the recorded plan author.
+	// DS-2 / DEF-2 (Board #182356, verdict #182730): the reviewer is neither the admitting actor nor
+	// the recorded plan author, compared as normalized base seats so aliases (RoseSquirrel-w1,
+	// RoseSquirrel-builder-<slug>, Board actor ids) cannot launder a self-admit or self-review.
 	const admittingActor = options.actor?.trim() ?? "";
-	if (admittingActor !== "" && review.reviewer === admittingActor)
-		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_ADMIT", message: "The Planning-Review reviewer is the admitting actor; a different reviewer must review the plan" }] };
-	if (review.author !== null && review.reviewer === review.author)
-		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_REVIEW", message: "The Planning-Review reviewer is the recorded plan author; a non-author reviewer must review the plan" }] };
+	if (admittingActor !== "" && sameSeatIdentity(review.reviewer, admittingActor))
+		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_ADMIT", message: `the reviewer ${review.reviewer} is the admitting actor ${admittingActor} (base seat ${seatIdentityBase(review.reviewer)})` }] };
+	if (review.author !== null && sameSeatIdentity(review.reviewer, review.author))
+		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_REVIEW", message: `the reviewer ${review.reviewer} is the recorded plan author ${review.author} (base seat ${seatIdentityBase(review.reviewer)})` }] };
 	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
 	let reviewDigest: string;
 	try { reviewDigest = readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256; }

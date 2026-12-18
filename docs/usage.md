@@ -532,7 +532,9 @@ be a fresh PASS (`SCORE_FAIL` names every failing metric), the bead's
 `external_ref` must be `<mission>:<slug>` of a parsed plan slice, and
 `.omp/plan-reviews.jsonl` must record a review of that slice at the current
 plan revision whose reviewer is neither the plan's recorded author nor the
-admitting actor (DS-2). Anything missing, stale or self-reviewed ends
+admitting actor (DS-2); reviewer, author and admitting actor compare as base
+seats after stripping pod, pane, lab and wave suffixes, so `RoseSquirrel-w1`
+is the same seat as `RoseSquirrel`. Anything missing, stale or self-reviewed ends
 `BLOCKED:plan-gate` naming the reasons; `PIPELINE_PLAN_GATE=shadow` records
 the would-be refusal and admits. Repositories without `.omp/plan.toml` are
 not configured and admit as before; running builds are never blocked

@@ -20,7 +20,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
 import { readPlanVerdict, scorerIdentity } from "./plan-verdict.ts";
-import { planSliceDigests } from "./planning-convert.ts";
+import { planSliceDigests, sameSeatIdentity } from "./planning-convert.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
 import type { MissionScore, PlanningMetric, PlanningScoreTuning, PlanningStatus } from "./planning-score.ts";
 
@@ -284,7 +284,8 @@ export function evaluatePlanGate(input: PlanGateInput): PlanGateEvaluation {
 		}
 	}
 
-	// Non-author slice review at this revision (DS-2: reviewer is neither the author nor the admitting actor).
+	// Non-author slice review at this revision. DS-2 / DEF-2 (verdict #182730): reviewer, recorded
+	// author and admitting actor compare as normalized base seats (RoseSquirrel = RoseSquirrel-w1).
 	if (slug !== null && sliceSha !== null && planSha !== null) {
 		const candidates = readPlanReviewRecords(repoRoot).filter((record) => record.mission === mission && record.slug === slug);
 		if (candidates.length === 0) pushReason("REVIEW_MISSING");
@@ -292,11 +293,11 @@ export function evaluatePlanGate(input: PlanGateInput): PlanGateEvaluation {
 			const fresh = candidates.filter((record) => record.plan_revision === planSha && record.slice_sha256 === sliceSha);
 			if (fresh.length === 0) pushReason("REVIEW_STALE");
 			else {
-				const valid = fresh.filter((record) => record.reviewer !== "" && record.reviewer !== input.seat
-					&& (record.author === undefined || record.reviewer !== record.author));
+				const valid = fresh.filter((record) => record.reviewer !== "" && !sameSeatIdentity(record.reviewer, input.seat)
+					&& (record.author === undefined || !sameSeatIdentity(record.reviewer, record.author)));
 				if (valid.length === 0) {
-					const selfAdmit = fresh.some((record) => record.reviewer === input.seat);
-					const selfReview = fresh.some((record) => record.author !== undefined && record.reviewer === record.author);
+					const selfAdmit = fresh.some((record) => sameSeatIdentity(record.reviewer, input.seat));
+					const selfReview = fresh.some((record) => record.author !== undefined && sameSeatIdentity(record.reviewer, record.author));
 					if (selfAdmit) pushReason("REVIEW_SELF_ADMIT");
 					if (selfReview) pushReason("REVIEW_SELF_REVIEW");
 					if (!selfAdmit && !selfReview) pushReason("REVIEW_MISSING");
