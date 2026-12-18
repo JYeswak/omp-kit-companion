@@ -692,18 +692,21 @@ fi
 helper_python="$helper_scratch/bin/python3"
 [ -x "$helper_python" ] || helper_python=$(command -v python3)
 helper_out="$TMP/hermetic-sentinel-probe.out"
-if "$helper_python" - "$helper" "$helper_archive" "$helper_scratch" <<'PY' >"$helper_out" 2>&1
+if "$helper_python" - "$helper" "$helper_archive" "$helper_scratch" "$TMP" <<'PY' >"$helper_out" 2>&1
 import os
+import shlex
 import socket
 import subprocess
 import sys
 import threading
+import time
 
-helper, archive, scratch = sys.argv[1:]
+helper, archive, scratch, test_tmp = sys.argv[1:]
 python = os.path.join(scratch, "bin", "python3")
 if not os.path.isfile(python):
     python = sys.executable
 token = "synthetic-token-never-real"
+wait_s = float(os.environ.get("HERMETIC_PROBE_WAIT_S", "120"))
 fixture = """import os, socket, sys
 mode, expected_port, expected_token = sys.argv[1:]
 names = ("FLEET_GUARD_LIVE", "AGENT_MAIL_TOKEN", "HERMETIC_SENTINEL_PORT")
@@ -715,12 +718,15 @@ else:
     assert os.environ["AGENT_MAIL_TOKEN"] == expected_token
     port = int(os.environ["HERMETIC_SENTINEL_PORT"])
     assert port == int(expected_port)
-    with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
-        connection.sendall(b"x")
-    print("HERMETIC_SENTINEL_DIAL")
+    if mode == "never-dial":
+        print("HERMETIC_SENTINEL_DIAL")
+    else:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+            connection.sendall(b"x")
+        print("HERMETIC_SENTINEL_DIAL")
 """
 
-for mode, allow in (("scrubbed", False), ("control", True)):
+def run_probe(helper_path, mode, allow, deadline):
     server = socket.socket()
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     port = int(os.environ.get("KIT_TEST_LOOPBACK_PORT", "0"))
@@ -741,7 +747,7 @@ for mode, allow in (("scrubbed", False), ("control", True)):
                 seen.append(connection.recv(1))
             return
 
-    thread = threading.Thread(target=accept_one)
+    thread = threading.Thread(target=accept_one, daemon=True)
     thread.start()
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -754,18 +760,33 @@ for mode, allow in (("scrubbed", False), ("control", True)):
         "KIT_TEST_LOOPBACK_PORT": str(port),
     }
     command = [
-        "sh", helper, "--archive", archive, "--scratch", scratch,
+        "sh", helper_path, "--archive", archive, "--scratch", scratch,
         "--suite", "tests/cli/fixture_test.py",
     ]
     if allow:
         for name in ("FLEET_GUARD_LIVE", "AGENT_MAIL_TOKEN", "HERMETIC_SENTINEL_PORT"):
             command.extend(("--allow-env", name))
     command.extend(("--", python, "-c", fixture, mode, str(port), token))
-    result = subprocess.run(command, cwd=os.path.join(archive, "work"), env=env,
-                            text=True, capture_output=True)
-    stop.set()
-    thread.join(int(os.environ.get("HERMETIC_PROBE_WAIT_S", "120")))
-    server.close()
+    timed_out = False
+    result = None
+    try:
+        result = subprocess.run(command, cwd=os.path.join(archive, "work"), env=env,
+                                text=True, capture_output=True, timeout=deadline)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        stop.set()
+        thread.join(deadline)
+        thread_stuck = thread.is_alive()
+        server.close()
+    if thread_stuck:
+        raise AssertionError(f"{mode}: accept thread did not stop within {deadline}s")
+    return result, seen, timed_out
+
+def check_probe(helper_path, mode, allow, deadline):
+    result, seen, timed_out = run_probe(helper_path, mode, allow, deadline)
+    if timed_out:
+        raise AssertionError(f"{mode}: child did not return within {deadline}s")
     expected = 1 if allow else 0
     if (result.returncode != 0 or len(seen) != expected
             or (allow and b"x" not in seen)
@@ -778,13 +799,43 @@ for mode, allow in (("scrubbed", False), ("control", True)):
     if marker not in result.stdout:
         raise AssertionError(f"{mode}: missing {marker}: {result.stdout!r}")
     print(f"{marker} connections={len(seen)}", flush=True)
+
+for mode, allow in (("scrubbed", False), ("control", True)):
+    check_probe(helper, mode, allow, wait_s)
+
+try:
+    check_probe(helper, "never-dial", True, wait_s)
+except AssertionError as error:
+    if "never-dial: rc=0 connections=[]" not in str(error):
+        raise
+    print("HERMETIC_SENTINEL_NEVER_DIAL_CAUGHT", flush=True)
+else:
+    raise AssertionError("the sentinel control accepted a never-dialing child")
+
+hang_helper = os.path.join(test_tmp, "hermetic-hang-helper.sh")
+try:
+    with open(hang_helper, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexec " + shlex.quote(python) + " -c 'import time; time.sleep(30)'\n")
+    start = time.monotonic()
+    _result, _seen, timed_out = run_probe(hang_helper, "control", True, 1.0)
+    elapsed = time.monotonic() - start
+    if not timed_out or elapsed > 5.0:
+        raise AssertionError(f"never-returning helper was not bounded by the fallback deadline (timed_out={timed_out} elapsed={elapsed:.2f}s)")
+    print("HERMETIC_PROBE_DEADLINE_BOUNDED", flush=True)
+finally:
+    try:
+        os.unlink(hang_helper)
+    except FileNotFoundError:
+        pass
 PY
 then
 	if grep -F 'HERMETIC_SENTINEL_SCRUBBED connections=0' "$helper_out" >/dev/null \
-		&& grep -F 'HERMETIC_SENTINEL_DIAL connections=1' "$helper_out" >/dev/null; then
-		ok "a synthetic live-service sentinel is scrubbed with zero dials and connects only when declared"
+		&& grep -F 'HERMETIC_SENTINEL_DIAL connections=1' "$helper_out" >/dev/null \
+		&& grep -F 'HERMETIC_SENTINEL_NEVER_DIAL_CAUGHT' "$helper_out" >/dev/null \
+		&& grep -F 'HERMETIC_PROBE_DEADLINE_BOUNDED' "$helper_out" >/dev/null; then
+		ok "a synthetic live-service sentinel is scrubbed with zero dials and connects only when declared; planted never-dial child caught and fallback deadline bounded (HERMETIC_SENTINEL_NEVER_DIAL_CAUGHT HERMETIC_PROBE_DEADLINE_BOUNDED)"
 	else
-		not_ok "synthetic live-service sentinel control did not prove zero/one dials"; cat "$helper_out"
+		not_ok "synthetic live-service sentinel control did not prove zero/one dials, planted never-dial catch, and fallback deadline"; cat "$helper_out"
 	fi
 else
 	not_ok "synthetic live-service sentinel fixture failed"; cat "$helper_out"
