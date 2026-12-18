@@ -657,6 +657,9 @@ const LIVE_SERVICE_NAMESPACES = ["skillpick-v2"] as const;
  * fence carries that literal deny for the same state root (liveProducerPaths).
  */
 const LEGACY_LIVE_SERVICE_FILES = ["skillpick/query-log.jsonl"] as const;
+/** UPDATEGATECHURN2 (ompkit-7p23r): bounds receipt-archive credits only. Producer-namespace attribution is uncapped:
+ * two pre-push gate trees under gate-work are ~5,074 changed paths (measured 2026-12-18), and a silent 5,000-path
+ * cut turned the remainder into operator-file postcheck failures that rolled 0.2.219 back. */
 const MAX_LIVE_PRODUCER_PATHS = 5_000;
 
 // Seatbelt's regex reader needs a single escape layer and a leading character-class dash.
@@ -784,7 +787,6 @@ export function liveProducerPaths(before: WatchedSnapshot, after: WatchedSnapsho
 	for (const [path, value] of before.entries) if (after.entries.get(path) !== value) changed.add(path);
 	for (const path of after.entries.keys()) if (!before.entries.has(path)) changed.add(path);
 	for (const path of [...changed].sort()) {
-		if (attributed.size >= MAX_LIVE_PRODUCER_PATHS) break;
 		const namespace = coveredDirs.find(root => within(root, path)) ??
 			(coveredFiles.includes(path) || (legacyArchivesFenced && isNewReceiptArchive(path, stateRoot, physicalRoot, before, after)) ? path : undefined);
 		if (namespace === undefined) continue;
@@ -798,8 +800,16 @@ export function liveWriterAttribution(before: WatchedSnapshot, after: WatchedSna
 	exclude?: ReadonlySet<string>): ReadonlyMap<string, LiveWriterEvidence> {
 	const producers = liveProducerPaths(before, after, context);
 	const attributed = new Map(liveWriterPaths(before, after, context, exclude));
-	for (const [path, evidence] of producers)
-		if (!attributed.has(path) && !ambiguousIsolatedStatePath(path, before, after)) attributed.set(path, evidence);
+	for (const [path, evidence] of producers) {
+		if (attributed.has(path)) continue;
+		// UPDATEGATECHURN2: a symlink entry inside a fenced producer namespace (a tracked symlink in a gate-work tree)
+		// is unsafe by itself, yet the fence denies writes under the namespace, so the isolated test cannot create or
+		// replace the link; a write through it changes the target path, which stays watched. Attribute the link entry
+		// only when every ancestor below the state root is safe.
+		const entry = after.entries.get(path) ?? before.entries.get(path);
+		const fencedSymlink = entry?.startsWith("link:") === true && !ambiguousIsolatedStatePath(dirname(path), before, after);
+		if (fencedSymlink || !ambiguousIsolatedStatePath(path, before, after)) attributed.set(path, evidence);
+	}
 	return attributed;
 }
 
