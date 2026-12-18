@@ -568,11 +568,33 @@ function jsonDocument(out: string): object | null {
 	}
 	return null;
 }
+/**
+ * SELMATCH1 (ompkit-v8a2x): a box whose command filters by test name and whose filtered run matched
+ * nothing is a stale acceptance selector, not a behavioural failure. Bun prints
+ * `error: regex "X" matched 0 tests. Searched N file(s)`; unittest prints `Ran 0 tests`. Naming it at
+ * replay time is the difference between "the code is wrong" and "re-spec the box": five beads reached
+ * rework on 2026-12-18 for exactly this (ompkit-syw53, e7xq3.1, h3pto.43, 3ze6a, r7ke4).
+ * PLANT_SELECTOR_NOOP=1 is the planted negative: it disables the detection so the regression reddens.
+ */
+export function selectorMiss(command: string, out: string): string | null {
+	if (process.env.PLANT_SELECTOR_NOOP === "1") return null;
+	const filtered = /(?:^|\s)(?:-t|--test-name-pattern)(?:[=\s])/.test(command) || /(?:^|\s)-k(?:[=\s])/.test(command);
+	if (!filtered) return null;
+	const bun = /error: regex "([^"]+)" matched 0 tests/i.exec(out);
+	if (bun !== null) return `SELECTOR_MATCHED_NOTHING: the box's test filter ${JSON.stringify(bun[1])} matched no test (runner: "matched 0 tests") - re-spec the selector to a test this file has`;
+	if (/Ran 0 tests\b/.test(out)) {
+		const k = /(?:^|\s)-k[=\s]+("[^"]*"|'[^']*'|\S+)/.exec(command);
+		return `SELECTOR_MATCHED_NOTHING: the box's ${k === null ? "name filter" : `test filter ${k[1]}`} matched no test (runner: "Ran 0 tests") - re-spec the selector to a test this file has`;
+	}
+	return null;
+}
 /** A verdict cannot outlive incomplete execution or incomplete captured evidence. */
-export function judgeReplay(expected: string, result: Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated">, out: string): { pass: boolean; detail: string } {
+export function judgeReplay(expected: string, result: Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated">, out: string, command?: string): { pass: boolean; detail: string } {
 	if (result.truncated || result.total_truncated) return { pass: false, detail: `OUTPUT_LIMIT: capture exceeded ${REPLAY_STREAM_BYTES} bytes per stream; full output unavailable` };
 	if (result.rc === null || result.rc < 0 || result.timed_out || result.killed) return { pass: false, detail: `EXECUTION_INCOMPLETE: rc ${result.rc}, timed_out ${result.timed_out}, killed ${result.killed}` };
-	return judge(expected, result.rc, out);
+	const verdict = judge(expected, result.rc, out);
+	const miss = command === undefined ? null : selectorMiss(command, out);
+	return miss === null ? verdict : { pass: false, detail: miss };
 }
 /** Bounded child-output excerpt for a failed replay, so a future failure carries its own evidence. Passes keep the detail byte-identical. */
 const CHILD_HEAD = 1000;
@@ -1661,7 +1683,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			truncated: replay.truncated,
 			totalTruncated: replay.total_truncated,
 		};
-		const v = judgeReplay(expected, replay, out);
+		const v = judgeReplay(expected, replay, out, named);
 		let output: BoxReplay["output"];
 		let evidence = "";
 		const outputSha256 = createHash("sha256").update(replay.stdout).update(replay.stderr).digest("hex");
@@ -2200,7 +2222,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 			return { ...refuse("ENVIRONMENT", `${tag(box)} ${detail}`), replays };
 		}
 		const out = text(r.stdout) + text(r.stderr);
-		const v = judgeReplay(expected, r, out);
+		const v = judgeReplay(expected, r, out, command);
 		const excerpt = v.pass ? "" : childExcerpt(r.rc, r.timed_out, out);
 		const outputSha256 = createHash("sha256").update(r.stdout).update(r.stderr).digest("hex");
 		replays.push({ index: box.index, letter: box.letter, command, expected, rc: r.rc, pass: v.pass, detail: v.detail + excerpt, outputSha256 });

@@ -1,0 +1,1 @@
+- **verify:** an acceptance box whose test-name filter matches no test is now refused as `SELECTOR_MATCHED_NOTHING`, naming the stale selector, instead of being reported as a behavioural REWORK — five beads reached rework on 2026-12-18 for exactly this (SELMATCH1, ompkit-v8a2x).
