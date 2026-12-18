@@ -42,6 +42,7 @@ import { observeNativeLandPublication, type LandPublicationObservation, type Lan
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
+import { assessFrontend, dirTree, frontendBreakGlassInRecord, snapshotFrontend, type FrontendTree } from "./frontend-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts";
 
 export const PIPELINE_VERSION = 1;
@@ -253,6 +254,11 @@ export interface PipelineLedger {
 	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
 	 */
 	landTiming?: { waitMs: number; qualifyMs: number };
+	/**
+	 * FRONTENDGATE1 (ompkit-ljtuu6): the front-end gate's verdict the last time it ran (admission, land or
+	 * verify), with the exact build digest it bound and the break-glass decision id when one was honored.
+	 */
+	frontendGate?: { where: string; touched: string[]; buildDigest: string | null; breakGlass: string | null; detail: string; at: string };
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
 	landHadRefusal?: true;
@@ -1171,6 +1177,79 @@ export function boardTransient(text: string): boolean {
 	return /BOARD_UNAVAILABLE|BOARD_RESERVATION_UNRESOLVED/.test(text) && !/RESERVED_BY_OTHER|RESERVATION_CONFLICT|NOT_OWNER|not (?:the )?owner|HTTP 4\d\d/i.test(text);
 }
 
+/**
+ * FRONTENDGATE1 (ompkit-ljtuu6): a read-only tree over one revision, exact bytes for the JSON files the
+ * gate reads. Build-dir listing is not needed here: admission binds the sealed evidence's digests and the
+ * exact build digest is re-derived where the files can be read byte-exactly (land, and the verify worktree).
+ */
+async function gitFrontendTree(repo: string, rev: string, env: Env, timeoutS: number): Promise<FrontendTree> {
+	// Byte-exact reads: the build digest covers raw bytes, so a text decode would fingerprint a different build.
+	const bytes = async (args: string[]): Promise<Buffer | null> => {
+		const result = await run([bin(env, "PIPELINE_GIT", "git"), ...args], {
+			cwd: repo, env: noReplaceEnv(env), deadline_s: timeoutS, max_output_bytes: 64 << 20,
+		});
+		return result.rc === 0 && !result.timed_out && !result.truncated ? Buffer.from(result.stdout) : null;
+	};
+	return {
+		read: (path) => bytes(["show", `${rev}:${path}`]),
+		list: async (prefix) => {
+			const listing = await run([bin(env, "PIPELINE_GIT", "git"), "ls-tree", "-r", "-l", "-z", `${rev}^{tree}`, "--", `:(literal)${prefix}/`], {
+				cwd: repo, env: noReplaceEnv(env), deadline_s: timeoutS, max_output_bytes: 4 << 20,
+			});
+			if (listing.rc !== 0 || listing.timed_out || listing.truncated) return null;
+			const files: { path: string; bytes: Buffer }[] = [];
+			for (const row of new TextDecoder().decode(listing.stdout).split("\0")) {
+				if (row.length === 0) continue;
+				const meta = row.slice(0, row.indexOf("\t"));
+				const path = row.slice(row.indexOf("\t") + 1);
+				const fields = meta.split(/\s+/);
+				if (fields[1] !== "blob") return null; // a symlink or tree: refuse rather than digest a guess
+				const blob = await bytes(["cat-file", "blob", fields[2] as string]);
+				if (blob === null) return null;
+				files.push({ path: path.slice(prefix.length + 1), bytes: blob });
+			}
+			return files;
+		},
+	};
+}
+
+/** The bead's recorded break-glass id, if any: only a marker line carrying a Joshua decision id counts. */
+async function beadBreakGlass(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<string | null> {
+	try {
+		const shown = await sh([bin(env, "PIPELINE_BR", "br"), "show", ledger.bead, "--format", "json"], { env, timeoutS });
+		if (shown.rc !== 0) return null;
+		return frontendBreakGlassInRecord(JSON.parse(shown.stdout) as unknown);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * FRONTENDGATE1: refuse admission when declared front-end paths have not completed the
+ * frontend-foundations skill at the parent. Runs only when a declared path matches the repo's
+ * front-end globs (`.omp/frontend.toml`, or the skill's defaults), so non-front-end beads pay nothing.
+ */
+async function frontendAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<{ ok: true } | { ok: false; detail: string }> {
+	const tree = await gitFrontendTree(ledger.repo, ledger.parent, env, timeoutS);
+	const snapshot = await snapshotFrontend(tree);
+	const verdict = await assessFrontend(snapshot, ledger.paths, {
+		code: "frontend-gate",
+		where: `the parent ${ledger.parent.slice(0, 12)}`,
+		breakGlassDecision: await beadBreakGlass(env, ledger, timeoutS),
+	});
+	if (!verdict.ok) return { ok: false, detail: `${verdict.detail}; ${verdict.remediation}` };
+	if (!verdict.applies) return { ok: true };
+	ledger.frontendGate = {
+		where: `parent ${ledger.parent.slice(0, 12)}`, touched: verdict.touched,
+		buildDigest: verdict.buildDigest, breakGlass: verdict.breakGlass,
+		detail: verdict.breakGlass === null ? "admission bound the sealed front-end evidence" : `admission proceeded on break-glass ${verdict.breakGlass}`,
+		at: new Date().toISOString(),
+	};
+	event(ledger, verdict.breakGlass === null
+		? `frontend gate (admission): ${verdict.touched.join(", ")} bound to build ${String(verdict.buildDigest)}`
+		: `frontend gate (admission): ${verdict.touched.join(", ")} admitted on break-glass ${verdict.breakGlass}`);
+	return { ok: true };
+}
 async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
 	// The cap fits the host unless PIPELINE_MAX_AGENTS says otherwise (how-we-work §6, J-2026-12-09-10):
 	// a five-agent default on a two-core VPS oversubscribes, and on a 32-core Studio it wastes it. The basis
@@ -1236,6 +1315,9 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	// BUILDING/REVIEWING/LANDING ledgers never re-enter this branch, so running work is never blocked retroactively.
 	const planGate = await planAdmissionGate(ledger, env, opts.timeoutS);
 	if (!planGate.ok) return { ok: false, code: "plan-gate", detail: planGate.detail };
+	// FRONTENDGATE1: a front end that skipped the skill is refused before any claim, reserve or spawn.
+	const frontend = await frontendAdmissionGate(ledger, env, opts.timeoutS);
+	if (!frontend.ok) return { ok: false, code: "frontend-gate", detail: frontend.detail };
 	return { ok: true, code: "admit:ok", detail: `disk free ${space.free} bytes on ${space.mount ?? opts.resultDir}; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
 }
 
@@ -5108,6 +5190,35 @@ async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason:
 	event(ledger, moved.rc === 0 ? "moved to rework for the land rework" : `rework transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
 }
 
+/**
+ * FRONTENDGATE1: the verify station re-binds the candidate's build digest in the landed worktree,
+ * byte-exact, before any verifier model call. A front end that landed without sealed evidence, with
+ * stale digests, or a public/client surface with no owner approval never reaches the verifier.
+ */
+async function frontendVerifyGate(ledger: PipelineLedger, env: Env, checkout: string, landed: string, timeoutS: number): Promise<string | null> {
+	const diff = await runGit(env, checkout, ["diff", "--name-only", "--no-renames", ledger.parent, landed, "--"], timeoutS);
+	if (diff.rc !== 0 || diff.timedOut) return `the landed change's paths could not be read (rc ${String(diff.rc)}); the front-end gate cannot bind a build digest`;
+	const changed = diff.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+	const snapshot = await snapshotFrontend(dirTree(checkout));
+	const verdict = await assessFrontend(snapshot, changed.length === 0 ? ledger.paths : changed, {
+		code: "verify-frontend-gate",
+		where: `the landed change ${landed.slice(0, 12)}`,
+		breakGlassDecision: await beadBreakGlass(env, ledger, timeoutS),
+	});
+	if (!verdict.ok) return `${verdict.detail}; ${verdict.remediation}`;
+	if (!verdict.applies) return null;
+	ledger.frontendGate = {
+		where: `verify ${landed.slice(0, 12)}`, touched: verdict.touched,
+		buildDigest: verdict.buildDigest, breakGlass: verdict.breakGlass,
+		detail: verdict.breakGlass === null ? "verify re-bound the sealed front-end evidence" : `verify proceeded on break-glass ${verdict.breakGlass}`,
+		at: new Date().toISOString(),
+	};
+	event(ledger, verdict.breakGlass === null
+		? `frontend gate (verify): ${verdict.touched.join(", ")} re-bound to build ${String(verdict.buildDigest)} at ${landed.slice(0, 12)}`
+		: `frontend gate (verify): ${verdict.touched.join(", ")} verified on break-glass ${verdict.breakGlass}`);
+	return null;
+}
+
 async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance }): Promise<void> {
 	// A mount that went away since admission defers the verifier; the landed ledger resumes here when it is back.
 	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
@@ -5130,6 +5241,8 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	if (await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS) === "failed") {
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout ${checkoutPath} could not be wired to the source pre-push gate; a push from it would run no gate`);
 	}
+	const frontend = await frontendVerifyGate(ledger, env, checkoutPath, landed, opts.timeoutS);
+	if (frontend !== null) throw new PipelineRefusal("BLOCKED:verify-frontend-gate", frontend);
 	const spawn = await spawnRole(
 		ledger,
 		"verifier",

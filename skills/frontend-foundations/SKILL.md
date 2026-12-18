@@ -5,6 +5,8 @@ description: Use when building, changing or reviewing any web front end — page
 
 # Frontend foundations
 
+Every front end in every kit project goes through this skill; the conveyor and land refuse it otherwise.
+
 Decide first, then build. Every web front end must answer the same 30
 questions (F0–F29 in `references/foundations.md`) before it ships, and
 answer the owner questions those 30 do not ask (`questionsNotAsked`).
