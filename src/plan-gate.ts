@@ -15,6 +15,7 @@
  *
  * DS-2: the review's reviewer is neither the recorded plan author nor the admitting actor.
  */
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
@@ -121,7 +122,7 @@ export function recordPlanVerdict(input: {
 	};
 	const path = join(repoRoot, PLAN_VERDICT_RECORD_REL);
 	mkdirSync(dirname(path), { recursive: true });
-	const temp = `${path}.tmp-${String(process.pid)}`;
+	const temp = `${path}.tmp-${randomUUID()}`;
 	writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`);
 	renameSync(temp, path);
 	return record;
