@@ -29,6 +29,7 @@ import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError } from "./bead-packet.ts";
+import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
 import type { BeadPacketInput, PacketContext, PacketRole } from "./bead-packet.ts";
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
@@ -2087,7 +2088,6 @@ export function parseRoleUsage(stdout: string): RoleUsage {
 	return { calls, tokens, uncachedTokens: covered ? messages.uncached : null };
 }
 
-
 /** usage_limit_reached in the child's error output parks the bead; custody is released, partials kept. */
 function providerRefused(output: string): boolean {
 	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
@@ -2425,7 +2425,6 @@ function recordUsage(record: RoleRecord, file: RoleFile, stream: RoleUsage): voi
 	record.uncachedTokens = stream.uncachedTokens;
 }
 
-
 function sumTokens(ledger: PipelineLedger): number | null {
 	let total = 0;
 	let known = false;
@@ -2689,7 +2688,7 @@ const HEX64_WORST_CASE = "0".repeat(64);
 const OWNED_PATHS_READONLY_MAX_BYTES = 600;
 type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
 
-function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string): RolePacketInput {
+function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = []): RolePacketInput {
 	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
 	return {
 		bead: ledger.bead,
@@ -2702,6 +2701,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
 		plantedFailure: acceptance.plantedFailure,
 		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command naming a changed path or the test runner is what rework is made of${rework}`,
 		pitfalls: acceptance.pitfalls,
+		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
 		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
 	};
@@ -2809,7 +2809,7 @@ function packetErrorOutcome(error: PacketError): { state: PipelineState; detail:
 export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string): { state: PipelineState; detail: string } | null {
 	const reviewerView = { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath: `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, changedPaths: "CHANGED_PATHS:+99999 more (git diff --name-only)" };
 	const probes: [PacketRole, RolePacketInput][] = [
-		["builder", builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX))],
+		["builder", builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger)))],
 		["reviewer", reviewerPacketInput(ledger, acceptance, resultDir, reviewerView)],
 		["verifier", verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE)],
 	];
@@ -2851,10 +2851,12 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		throw new PipelineRefusal("NO_BUILDER_CHECKOUT", "admission left no builder checkout; cannot build");
 	}
 	await fragmentRequired(ledger, env, opts.timeoutS);
+	const readParent = (path: string): Promise<string | null> => runGit(env, checkout.path, ["cat-file", "-p", `${ledger.parent}:${path}`], opts.timeoutS).then((got) => (got.rc === 0 ? got.stdout : null));
+	const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
 	const spawn = await spawnRole(
 		ledger,
 		"builder",
-		builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason),
+		builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings),
 		env,
 		opts.timeoutS,
 		checkout.path,
@@ -3364,7 +3366,6 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	return { ok: true };
 }
 
-
 const ADMISSION_LETTERS = "abcdefghijklmnopqrstuvwxyz".split("");
 
 /**
@@ -3641,7 +3642,6 @@ async function secondReviewerStation(
  * The digest and the close comment list every box not `satisfied`, and close
  * requires all boxes `satisfied` or `not_applicable`.
  */
-
 
 function ensureBoxes(ledger: PipelineLedger, acceptance: BeadAcceptance): void {
 	for (const box of acceptance.boxes) {
@@ -3991,7 +3991,6 @@ async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, timeoutS:
 	ledger.checkouts = kept;
 	return remaining;
 }
-
 
 /** Times one land may re-parent the candidate onto a newer origin/main before the bead is blocked: main moved again after every rebase. */
 const MAX_REPARENTS = 3;
@@ -6459,8 +6458,9 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 					const formatProblem = await commitFormatProblem(ledger, env, timeoutS);
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
 					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
-					const problem = formatProblem ?? ratchetProblem ?? redProblem;
-					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : "control red-green proof";
+					const ceilingProblem = formatProblem === null && ratchetProblem === null && redProblem === null ? await moduleCeilingReworkReason({ parent: ledger.parent, candidate: ledger.shas.candidate, builderCwd: ledger.checkouts.find((entry) => entry.role === "builder")?.path ?? null, ownedPaths: ledger.paths, runGit: (cwd, args) => runGit(env, cwd, args, timeoutS) }) : null;
+					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? ceilingProblem;
+					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : "module size ceiling";
 					try {
 						if (problem === null) {
 							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
