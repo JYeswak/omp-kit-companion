@@ -59,6 +59,8 @@ export interface BeadPacketInput extends PacketContext {
 	targetSha?: string;
 	ownedPaths: string[];
 	excluded: string[];
+	/** CEILINGPACKET1: one sentence per owned file that exists at the parent over the 800-line cap, naming its parent line count as the ceiling; omitted when no owned file is over cap. */
+	moduleCeilings?: string[];
 	/** Literal acceptance commands, exactly as the verifier will replay them. */
 	acceptance: string[];
 	passingControl: string;
@@ -206,6 +208,12 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 	if (!input.output.resultFile.trim() || !input.output.resultFile.startsWith("/")) {
 		failInvalid("packet needs an absolute result file path");
 	}
+	const moduleCeilings = input.moduleCeilings ?? [];
+	for (const sentence of moduleCeilings) {
+		if (typeof sentence !== "string" || sentence.trim() === "" || Buffer.byteLength(sentence) > 512) {
+			failInvalid("packet ceiling sentences must be non-empty strings within 512 bytes");
+		}
+	}
 	const context: PacketContext = {};
 	for (const key of trimOrder) {
 		const text = input[key];
@@ -225,6 +233,7 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 		plantedFailure: elideRepeatedCommand(input.plantedFailure, input.acceptance),
 		gateContract: input.gateContract,
 		pitfalls: [...input.pitfalls],
+		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
 		output: { resultFile: input.output.resultFile, candidateSha: input.output.candidateSha },
 	};
 	// The scan covers the role's readable inputs only, never the packet's own
