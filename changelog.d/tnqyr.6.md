@@ -10,3 +10,4 @@
 - The CLI and its command table drop the `am` gate on save, the `am-retain` handler and every Agent Mail flag and scope row.
 - The `kit-agent-mail-guard` and `kit-mail-wake` extensions are deleted, `package.json` declares 16 extensions, README and the docs drop every Agent Mail instruction, and `tests/cli/noam2.test.ts` refuses a reintroduced executable call or storage-root instruction.
 - The fleet-guard bypass-variable message names the Board reservation guard instead of the retired Agent Mail guard.
+- The reservations suite drops the two tests of the deleted Agent Mail storage-root export, so tests/fleet-guard/reservations.test.ts runs green against the Board-backed reservations module.
