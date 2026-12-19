@@ -200,3 +200,13 @@ Without Playwright the browser rules report UNVERIFIED and the check exits 2, ne
   every foundation but never asks what the owner would ask next is not done;
   add the question to the bank (in `references/foundations.md`, from the
   owner's words) and answer it in `questionsNotAsked`.
+- **A headline is a claim the body pays off, never a caption or a question
+  (HEADLINECHECK1, 2026-12-19, ompkit-headlinecheck1-x0f32).** The negative
+  pattern, ported from the shipped Beyond the Prompt checker: "The button
+  looked ready. My iPad said otherwise." (an anecdote — a personal device as
+  prop, no claim, no stake) and "What makes a build ready to ship?" (a generic
+  interrogative any competitor's page also answers). The gate's `headline`
+  check (`scripts/check.mjs`, predicates in `scripts/headline.mjs`) refuses an
+  `<h1>` that is a question, names a device or vendor, carries no verb of
+  consequence, falls outside 12–110 characters, or is a single phrase; a page
+  is exempt only by a reasoned `headline.exempt` entry in the decisions file.

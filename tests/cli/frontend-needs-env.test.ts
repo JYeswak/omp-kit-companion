@@ -52,7 +52,10 @@ function decisions(overrides: Record<string, { argv: string[] }>): Record<string
 
 async function runCheck(dir: string, doc: unknown): Promise<{ status: number; err: string; out: string }> {
 	mkdirSync(join(dir, "dist"), { recursive: true });
-	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>needs-env</title><main>ok</main>");
+	// HEADLINECHECK1: a served page carries one passing headline, so the fixture's
+	// findings are its own; without one the headline check adds a finding the
+	// assertions below do not expect.
+	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>needs-env</title><h1>The build shipped the proof, and the gate kept it.</h1><main>ok</main>");
 	writeFileSync(join(dir, "frontend.foundations.json"), JSON.stringify(doc));
 	const out: string[] = [];
 	const err: string[] = [];
