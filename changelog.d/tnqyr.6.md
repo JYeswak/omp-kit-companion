@@ -2,3 +2,4 @@
 - The `mcp-agent-mail` integration and its health judge are removed; integration checks read the Board only.
 - The land FIX author notification is the checkout file alone; the `am mail send` call is gone.
 - `plane-tern` reads the live process `AGENT_NAME` (an unreadable identity is `UNKNOWN AGENT_NAME_UNREADABLE`), `project add` names come from the local roster, and `skill mine` no longer looks for an `am` binary.
+- Doctor drops the `agent_mail_guard` component and reports `MAIL_BACKEND_RETIRED` instead of a green `am`; reservation age and holder liveness read the Board.

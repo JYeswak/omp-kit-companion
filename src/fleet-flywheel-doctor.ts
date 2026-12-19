@@ -1,9 +1,8 @@
 // doctor --scope fleet: Agent Flywheel Kernel invariant 6 (no ringleader), the
 // "Communication purgatory" anti-pattern and stuck pending input, measured from
 // the live fleet. Read-only except flushPending with apply, which sends keys.
-import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Finding } from "./diagnostics.ts";
@@ -423,7 +422,7 @@ export function inspectCommunicationPurgatory(io: FleetIo): Finding[] {
 	const now = io.nowMs();
 	const since = now - PURGATORY_WINDOW_MS;
 	const sends = io.mailSends(since * 1000);
-	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Agent Mail store unavailable: ${sends}`, recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root (it holds storage.sqlite3)." }];
+	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Agent Mail store unavailable: ${sends}`, recommended_action: "Read mail activity from the local Board; the Agent Mail store is retired." }];
 	const rows: Finding[] = [];
 	let evaluated = 0;
 	for (const { repo, seat, count } of sends) {
@@ -489,7 +488,7 @@ function extractResultRef(text: string): { found: boolean; value: unknown } {
  */
 export function inspectRetainedEvidence(io: FleetIo): Finding[] {
 	const sends = io.mailSends((io.nowMs() - EVIDENCE_WINDOW_MS) * 1000);
-	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Agent Mail store unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root (it holds storage.sqlite3)." }];
+	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Agent Mail store unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Read mail activity from the local Board; the Agent Mail store is retired." }];
 	const repos = [...new Set(sends.map((row) => row.repo))].slice(0, EVIDENCE_MAX_REPOS);
 	const rows: Finding[] = [];
 	let verified = 0, citedChecked = 0, unreadable = 0;
@@ -567,18 +566,9 @@ export function liveFleetIo(env: NodeJS.ProcessEnv = process.env): FleetIo {
 		},
 		mtimeMs: (path) => { try { return statSync(path).mtimeMs; } catch { return null; } },
 		sleep: (ms) => Bun.sleepSync(ms),
-		mailSends: (sinceUs) => {
-			const root = env.AGENT_MAIL_STORAGE_ROOT;
-			if (!root) return "AGENT_MAIL_STORAGE_ROOT is unset";
-			const path = join(root, "storage.sqlite3");
-			if (!existsSync(path)) return `${path} does not exist`;
-			let db: Database | undefined;
-			try {
-				db = new Database(path, { readonly: true });
-				return db.query("SELECT p.human_key AS repo, a.name AS seat, COUNT(*) AS count FROM messages m JOIN agents a ON a.id = m.sender_id JOIN projects p ON p.id = m.project_id WHERE m.created_ts >= ? GROUP BY p.human_key, a.name").all(sinceUs) as MailSends[];
-			} catch (error) { return `${path} unreadable: ${error instanceof Error ? error.message : String(error)}`; }
-			finally { db?.close(); }
-		},
+		// NOAM2: the Agent Mail store is retired; there is no per-repo/per-seat send census on the
+		// Board yet, so this reports the mail census as unavailable rather than reading a dead store.
+		mailSends: () => "the Agent Mail store is retired and the Board exposes no per-repo send census",
 		readFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
 		git: (repo, args) => run("git", ["-C", repo, ...args]),
 		liveset: () => loadFleetLiveset(env),
