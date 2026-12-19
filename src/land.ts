@@ -23,7 +23,7 @@ import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
 import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts";
-import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts";
+import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts"; import { acceptanceTrackerDetail, landAcceptanceRefusal } from "./bead-acceptance-intake.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
@@ -2256,7 +2256,7 @@ async function commitOwnedPathsAndPublish(
 	repo: string,
 	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null }; bead?: string | null },
 ): Promise<CliResult> {
-	const { paths, message, owner, base } = input;
+	const { paths, message, owner, base } = input; const intake = landAcceptanceRefusal(repo, input.bead ?? null, message); if (intake !== null) return refused(intake.code, intake.message, intake.remediation);
 	const frontendGate = await frontendLandWorktreeRefusal(repo, base, paths, message, input.bead ?? null); if (frontendGate !== null) return refused(frontendGate.code, frontendGate.detail, frontendGate.remediation);
 	let checkPreflight = preparePushCheck(repo, base);
 	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
@@ -4184,7 +4184,7 @@ function landedReviewBinding(repo: string, sha: string): string {
 }
 
 function moveBeadToReview(repo: string, bead: string, comment: string, actor: string): TrackerBeadResult {
-	const refusal = (detail: string, reached: string | null): TrackerBeadResult => ({ bead, outcome: "refused", detail: previewText(detail, 300), reached });
+	const refusal = (detail: string, reached: string | null): TrackerBeadResult => ({ bead, outcome: "refused", detail: previewText(acceptanceTrackerDetail(repo, bead, detail), 300), reached });
 	const shown = trackerRun(repo, ["show", bead, "--json"]);
 	if (shown.rc !== 0) return refusal(`br show ${bead} failed (rc ${String(shown.rc)}): ${shown.err.trim() || "no output"}`, null);
 	let status: string;
