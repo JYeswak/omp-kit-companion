@@ -4,9 +4,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { record } from "./mcp-sources.ts";
 import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue } from "./planning-end-state.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
+import { PLANNING_PROCESS_VERSION, planningProcessVersionFailure } from "./planning-version.ts";
 import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
 import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts";
-
 export type PlanningStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
 export type PlanningMetric = { value: unknown; target: unknown; status: PlanningStatus; weight: number; evidence?: Record<string, unknown> };
 export type PlanningBead = Record<string, unknown>;
@@ -143,7 +143,6 @@ const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
 	".jsonl": true, ".tsv": true, ".xml": true, ".html": true, ".css": true, ".sql": true,
 	".csv": true, ".lock": true, ".plist": true, ".ini": true, ".patch": true,
 };
-
 function safePathStat(path: string): "missing" | "file" | "directory" | "unsafe" {
 	try {
 		const stat = lstatSync(path);
@@ -230,16 +229,13 @@ function isParked(bead: PlanningBead): boolean {
 	const status = stringValue(bead.status)?.toLowerCase();
 	return status === "parked" || status === "deferred" || hasIssueLabel(bead, "parked") || hasIssueLabel(bead, "deferred");
 }
-
 /** A git revision or range designator rather than a directory: HEAD, HEAD~2, HEAD^, a hex sha, @, @{upstream}. */
 const REVISION_QUALIFIER = /^(?:[0-9a-f]{4,40}|HEAD(?:[~^]\d*)*|@(?:\{[^}]*\})?)$/i;
-
 /** Real root dotfiles a bare token may name. Any other bare `.name` is command syntax (a jq or JSON
  *  field reference such as `.author`), not a file, so it must not count as a component. */
 const ROOT_BREADTH_FILES: Record<string, true> = {
 	".gitignore": true, ".gitattributes": true, ".editorconfig": true, ".npmrc": true, ".nvmrc": true, ".env": true,
 };
-
 function normalizedBreadthPath(raw: string): string | null {
 	const leading = "`'\"([{<";
 	const trailing = "`'\".,;:!?)]}>";
@@ -896,10 +892,13 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 		const baseConfig = parseConfigError(kitRoot, home);
 		const entries = options.fleet ? baseConfig.fleet : singleRepoEntry(options, baseConfig.fleet, home, kitRoot);
 		if (options.fleet && entries.length === 0) return notConfigured("planning score has no fleet repositories configured");
+		const versionTargets = options.fleet ? entries.map((entry) => ({ repo: expandPath(entry.path, home, kitRoot), override: entry.planConfig ?? null })) : [{ repo: resolve(options.repoPath ?? options.cwd ?? process.cwd()), override: options.planConfig ?? process.env.OMP_KIT_PLAN_CONFIG ?? null }];
+		const versionFailure = versionTargets.map((target) => planningProcessVersionFailure(target.repo, (repo) => loadPlanConfig(repo, target.override, home), (repo, planPath) => safeRead(join(repo, planPath), MAX_RECEIPT_BYTES))).find((failure) => failure !== null) ?? null;
+		if (versionFailure !== null) return versionFailure;
 		const nowEpochSeconds = Math.floor(Date.now() / 1000);
 		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds));
 		const overall = scorePlanningFleet(rows, baseConfig.tuning);
-		let recorded: { path: string; mission: string; status: PlanningStatus; plan_revision: string; graph_revision: string; scorer_id: string } | undefined;
+		let recorded: { path: string; mission: string; status: PlanningStatus; plan_revision: string; graph_revision: string; scorer_id: string; process_version: string } | undefined;
 		if (options.record === true) {
 			const recordRepo = resolve(options.repoPath ?? options.cwd ?? process.cwd());
 			const planConfig = loadPlanConfig(recordRepo, entries[0]?.planConfig ?? null, home);
@@ -911,20 +910,20 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 			const recordedConfig = loadPlanningScoreConfig(kitRoot, recordRepo, home);
 			const recordValue = recordPlanVerdict({
 				repoRoot: recordRepo, planPath: planConfig.planPath, trackerIssuesPath: join(".beads", "issues.jsonl"),
-				mission: planConfig.mission, score: missionRow, tuning: recordedConfig.tuning,
+				mission: planConfig.mission, score: missionRow, tuning: recordedConfig.tuning, processVersion: PLANNING_PROCESS_VERSION,
 			});
 			recorded = {
 				path: PLAN_VERDICT_RECORD_REL, mission: recordValue.mission, status: recordValue.status,
-				plan_revision: recordValue.plan_revision, graph_revision: recordValue.graph_revision, scorer_id: recordValue.scorer_id,
+				plan_revision: recordValue.plan_revision, graph_revision: recordValue.graph_revision, scorer_id: recordValue.scorer_id, process_version: recordValue.process_version ?? PLANNING_PROCESS_VERSION,
 			};
 		}
-		const jsonl = [...rows, overall].map(row => ({ ...row, purpose: SCORE_PURPOSE }));
+		const jsonl = [...rows, overall].map(row => ({ ...row, process_version: PLANNING_PROCESS_VERSION, purpose: SCORE_PURPOSE }));
 		const text = [...rows.map((row) => row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score === null ? "UNKNOWN" : row.weighted_score) + ")"),
 			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")",
 			...(recorded === undefined ? [] : [`recorded verdict: ${recorded.path} (mission ${recorded.mission}, status ${recorded.status})`]),
 			"Planning score is diagnostic only; it cannot admit a plan."].join("\n");
 		const code = overall.status === "FAIL" ? 1 : overall.status === "UNKNOWN" ? 3 : 0;
-		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, mission_count: rows.length, metrics: overall.metrics, ...(recorded === undefined ? {} : { record: recorded }), text }, jsonl,
+		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, process_version: PLANNING_PROCESS_VERSION, mission_count: rows.length, metrics: overall.metrics, ...(recorded === undefined ? {} : { record: recorded }), text }, jsonl,
 			commands: [options.fleet ? "omp-kit planning score --fleet" : "omp-kit planning score --repo PATH"], verification: "PERFORMED" };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);

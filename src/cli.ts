@@ -107,6 +107,7 @@ import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
+import { runPlanningProcessCompareCli } from "./planning-version.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
 import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
@@ -5946,7 +5947,6 @@ async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 			"Inspect the exact archive and audit receipt; no completed update is claimed.");
 	}
 }
-
 function planningScoreCommand(request: ParsedCommand): CliResult {
 	const repoFlag = request.flags.get("--repo");
 	if (repoFlag !== undefined && (typeof repoFlag !== "string" || !repoFlag.trim()))
@@ -5956,7 +5956,7 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 }
 registerTernHandlers(registerCommandHandler);
 for (const subcommand of ["build", "query", "validate", "drift"]) registerCommandHandler(`tern-ref ${subcommand}`, ternRefCommand);
-registerCommandHandler("planning score", planningScoreCommand);
+registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand);
 function planningConvertCommand(request: ParsedCommand): CliResult {
 	const planFlag = request.flags.get("--plan");
 	const missionFlag = request.flags.get("--mission");
