@@ -13,8 +13,8 @@
 #                 notarize, and prove with scripts/devid_release.py verify --execute, as sign-darwin-release.sh
 #                 does; the final index changes only the darwin digests.
 #   4. checksum   SHA256SUMS over release-index.json and the archives.
-#   4b. rule-gate the postcheck's ttsr coverage gate (every rule needs fire+quiet
-#                 fixtures) on the exact-commit source; refusal exits 4 before any release tag/draft.
+#   4b. rule-gate the postcheck's ttsr coverage gate (every rule needs fire+quiet fixtures) on the exact-commit source.
+#   4c. repro-gate cross-host repro check on the release artifact; REPRO_MISMATCH exits 4 before tag/draft (--dry-run skips it).
 #   --dry-run never creates a commit, tags, or writes to GitHub.
 #   5. tag        push the lightweight tag v<version> -> source (never forced, never re-tagged).
 #   6. draft      create the draft release with the notes from release-notes.sh and require GitHub's recorded
@@ -44,6 +44,7 @@
 # It exits 3 while that caller-owned commit is pending (requires the caller's own main checkout). --emergency-cut (EMERGENCYCUT1) lets one owner-signed permit (release-preflight.sh emergency) admit a count-only early cut; automatic cuts never pass it.
 # Environment:
 #   TMPDIR                             an owned scratch directory (required); the build tree is removed on exit
+#   OMP_KIT_REPRO_CHECK_CMD            test-only override for the pre-publish `omp-kit repro check` command
 #   OMP_KIT_REPO                       GitHub repository (default: JYeswak/omp-kit-companion)
 #   OMP_KIT_DEVID_SHA1                 codesigning identity SHA-1 (default: the unique Developer ID identity)
 #   OMP_KIT_NOTARY_PROFILE             notarytool profile in the signing keychain (default: omp-kit-notary)
@@ -1215,6 +1216,19 @@ if [ "$DRY_RUN" = 1 ]; then
 	receipt dry-run
 	exit 0
 fi
+# REPROXM1 (ompkit-hyrqf2.3): never tag or draft an artifact that differs between hosts.
+repro_out="$WORK/repro-check.json"; repro_rc=0
+read -r -a repro_cmd <<<"${OMP_KIT_REPRO_CHECK_CMD:-omp-kit repro check}"
+repro_artifact="mkdir -p repro-out && for p in ${SHIP[*]}; do sh scripts/package-release.sh --version $VERSION --platform \"\$p\" --out \"\$(pwd)/repro-out\" || exit 1; done"
+bounded 3600 "${repro_cmd[@]}" --artifact "$repro_artifact" --hosts studio,contabo-3 --json >"$repro_out" 2>"$WORK/repro-check.stderr" || repro_rc=$?
+repro_result=''
+if [ "$repro_rc" = 0 ]; then
+	repro_result="$(jq -r '(.data // .) | .result // empty' "$repro_out" 2>/dev/null)" || repro_result=''
+fi
+if [ "$repro_rc" != 0 ] || [ "$repro_result" != IDENTICAL ]; then
+	die "REPRO_MISMATCH: cross-host repro check did not report IDENTICAL (rc $repro_rc, result ${repro_result:-missing}); nothing was tagged, drafted or published"
+fi
+say "repro check IDENTICAL on studio,contabo-3"
 fi # normal release preparation
 
 # NEXTVERRACE1 (ompkit-9xe2j): the advance's commit gate outlasts the conveyor's landing interval, so hosted main is usually
@@ -1838,23 +1852,9 @@ fi
 if [ -n "$EMERGENCY_MARKER" ]; then
 	printf '\n\n%s\n' "$EMERGENCY_MARKER" >>"$WORK/release-notes.md"
 fi
-# DRAFTRESUME1: the draft body records the exact source it was built from, so the availability preflight can
-# tell this run's own draft from another process's draft for the same tag. It is the one machine-readable line
-# the resume path and release-preflight agree on.
+# DRAFTRESUME1: Release-Source binds the draft; a second draft is refused before the checkpoint copies DIST (rows from
+# WORK/releases.json are authoritative, so a refusal never overwrites the existing draft's resumable bytes).
 printf '\n\nRelease-Source: %s\n' "$SOURCE" >>"$WORK/release-notes.md"
-# DRAFTRESUME1: checkpoint the signed bytes before the draft exists, so an upload that dies on the first large
-# asset leaves a version that can be finished rather than rebuilt. A checkpoint failure refuses the draft: a
-# draft with no recoverable bytes is exactly the state this bead exists to remove.
-# DRAFTRESUME1 (review finding 3, both halves): a tag that already carries a draft must never get a SECOND draft
-# row, and the refusal must precede the checkpoint write. The availability preflight now admits this run's own
-# draft by tag binding, so a --source run that adopted the tag reaches this stage with a draft already present;
-# before the guard it went on to release create and produced two drafts for one tag. The ordering matters for a
-# second reason the first version of this guard got wrong: release_checkpoint_write copies DIST into the
-# checkpoint directory keyed by version-and-source, so refusing after it would overwrite the bytes the EXISTING
-# draft was built from and leave that draft unresumable with DIGEST_MISMATCH - the stranded version this bead
-# exists to remove. Reading rows is not a write and neither is refusing, so both stay above the copy.
-# The rows the availability preflight already fetched are the authority, not a second remote read: WORK/releases.json
-# holds every row the preflight just judged, so counting a draft row there costs nothing and cannot disagree with it.
 draft_rows=0
 if [ -s "$WORK/releases.json" ]; then
 	draft_rows="$(jq -r --arg t "v$VERSION" '[.[][] | select(.tag_name == $t and .draft == true)] | length' "$WORK/releases.json" 2>/dev/null)" || draft_rows=0

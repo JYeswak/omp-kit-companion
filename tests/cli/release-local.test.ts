@@ -150,14 +150,12 @@ else:
 		expect(record.subjects.map((row: { platform: string }) => row.platform)).toEqual(platforms);
 		for (const row of record.subjects) expect(row.archive_digest).toBe(baseAssets[row.archive]);
 		expect(readFileSync(summary, "utf8")).toContain("SPDX_BACKFILL_REQUIRED ");
-		// Required provenance failure: the old publisher refuses before publication, leaving the draft.
 		rmSync(join(work, "published"), { force: true }); writeFileSync(state, JSON.stringify(baseAssets)); rmSync(log, { force: true });
 		writeFileSync(receipt, JSON.stringify({ repo, version, assets: { ...baseAssets, ...siblingAssets, SHA256SUMS: "sha256:" + "0".repeat(64) } }));
 		const provenance = await runFixtureAsync(["/bin/bash", "-c", `${gate}\nlatest_flag="--latest=false"\n${attaches[1]}\n${intent}`], { cwd: work, env, floor_s: 30 });
 		expect(provenance.rc).not.toBe(0);
 		expect(existsSync(join(work, "published"))).toBe(false);
 		expect(existsSync(log) ? readFileSync(log, "utf8") : "").not.toContain("release edit ");
-		// Old publisher path with missing optional SPDX must fail before publication too.
 		writeFileSync(receipt, JSON.stringify({ repo, version, assets: { ...baseAssets, ...siblingAssets } }));
 		const legacy = await runFixtureAsync(["/bin/bash", "-c", `${gate}\nlatest_flag="--latest=false"\n${attaches[0]}\n${intent}`], { cwd: work, env, floor_s: 30 });
 		expect(legacy.rc).toBe(4);
@@ -179,7 +177,6 @@ test("the train's release.yml dispatches pass mode=ci-pipeline", () => {
 
 test("release-local.sh dry run never pushes or reaches a GitHub write", () => {
 	const script = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
-	// The dry-run branch may open with comment lines (a shellcheck directive for its `ls`) before its say.
 	const dryExit = script.search(/if \[ "\$DRY_RUN" = 1 \]; then\n(?:\t#[^\n]*\n)*\tsay "dry run/);
 	expect(dryExit).toBeGreaterThan(0);
 	for (const write of ["push --porcelain origin", "gh release create", "gh workflow run release.yml"])
@@ -272,14 +269,7 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
 	expect(mutant.slice(gate)).not.toContain('die "ttsr-harness --selftest failed');
 });
 
- // RELPENDINGLOOP1 (ompkit-1ra0d.183): a previous install's pending recovery receipt no longer refuses the
- // release outright. Preflight reuses the updater's own proof (`update --reconcile`, which re-verifies the
- // recorded postimage before clearing the receipt) and proceeds only on its RECONCILED verdict; an
- // unproven receipt keeps the RELPENDING1 refusal with no new refusal code. Same stubs as RELFAILFAST1; the
- // fixture HOME's default state root (XDG_STATE_HOME unset) is the one omp-kit update reads. The kit stub
- // emulates --reconcile: it clears the fixture pending file only when the postimages "verify" (no sentinel),
- // and refuses with the receipt intact when they do not (sentinel present). Never a real release: the stubbed
- // fetch fails.
+ // RELPENDINGLOOP1: preflight reconciles a proven pending receipt via `update --reconcile`; an unproven one keeps RELPENDING1. Never a real release: the stubbed fetch fails.
  test.skipIf(process.platform !== "darwin")("RELPENDINGLOOP1 preflight reconciles a proven pending receipt, refuses an unproven one", async () => {
  	const work = realpathSync(ownedTmp("relpending", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
  	const bin = join(work, "bin");
@@ -321,7 +311,6 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  	};
  	const receipt = JSON.stringify({ scope: "kit", identitySha256: "0".repeat(64), kitVersion: "0.2.88", ompVersion: null, channel: null, id, state: "PENDING" });
  	try {
- 		// Proven: the updater's proof verifies the postimage, so the release proceeds past the pending check.
  		writeFileSync(pending, receipt, { mode: 0o600 });
  		const proven = await attempt();
  		expect(proven.rc, proven.err).toBe(4);
@@ -333,7 +322,6 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  		expect(proven.gitCalled).toBe(true);
  		expect(proven.out).not.toContain("stage source");
  		expect(proven.out).not.toContain("stage build");
-		// The same reconcilable receipt is untouched when preparing, even with an explicit --install.
 		writeFileSync(pending, receipt, { mode: 0o600 });
 		const prepare = ["--prepare-only", "--handoff", join(work, "handoff")];
 		for (const flags of [prepare, [...prepare, "--install"]]) {
@@ -348,7 +336,6 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
 		expect(wake.err).toContain("--wake-installer requires --no-install on an actual publishing run");
 		expect(wake.kitCalled).toBe("");
 		expect(readFileSync(pending, "utf8")).toBe(receipt);
- 		// Planted: the proof does not verify, so the existing RELPENDING1 refusal fires and nothing is cleared.
  		writeFileSync(pending, receipt, { mode: 0o600 });
  		writeFileSync(join(work, "reconcile-refuse"), "refuse\n");
  		const held = await attempt();
@@ -362,7 +349,6 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  		expect(held.kitCalled).toContain(`update --reconcile ${id} --yes --json`);
  		expect(readFileSync(pending, "utf8")).toBe(receipt);
  		expect(held.ms).toBeLessThan(fixtureDeadlineS(10) * 1_000);
- 		// Planted: an unreadable receipt still refuses before any reconcile attempt, and says so.
  		rmSync(join(work, "reconcile-refuse"));
  		writeFileSync(pending, "{ truncated", { mode: 0o600 });
  		const unreadable = await attempt();
@@ -371,7 +357,6 @@ test("release-local runs the bundled TTSR selftest after coverage, and its remov
  		expect(unreadable.err).toContain("omp-kit update --reconcile <id> --yes");
  		expect(unreadable.gitCalled).toBe(false);
  		expect(unreadable.kitCalled).not.toContain("--reconcile");
- 		// Control: no pending receipt; preflight passes the check and reaches its next step (the stubbed fetch).
  		rmSync(pending);
  		const clear = await attempt();
  		expect(clear.rc, clear.err).toBe(4);
@@ -654,8 +639,7 @@ for (const failure of ["none", "http", "bytes"] as const) {
 				if (name.endsWith(".tar.gz")) {
 					archives.add(name);
 					if (archives.size === 3) releaseDownloads();
-					// A serial implementation cannot pass this control. No timing assertion
-					// or arbitrary sleep: all three archive requests must coexist.
+					// A serial implementation cannot pass this control: all three archive requests must coexist.
 					if (failure === "none") await allArchivesStarted;
 				}
 				if (failure === "http" && name === broken) return new Response("missing", { status: 404 });
@@ -761,13 +745,11 @@ test("local-attest rejects an unbound published base before GitHub access", () =
 	expect(output).not.toContain("unexpected GitHub access");
 });
 
-// CHANGELOGCATCHUP1 (ompkit-fp72.120.16.231): releases cut without a promote get their notes back one tag at a time,
-// from each tag's own bytes, and a refused install no longer skips the next-version advance.
+// CHANGELOGCATCHUP1: releases cut without a promote get notes back one tag at a time from each tag's own bytes.
 test("CHANGELOGCATCHUP1 catch-up gives each tag its own section, holding exactly its own fragments at cut-time bytes", () => {
 	const { work, env, repo, git } = catchUpRepo("catchup-sections");
 	mkdirSync(join(repo, "changelog.d"), { recursive: true });
 	const fragment = (name: string, text: string) => writeFileSync(join(repo, "changelog.d", name), text);
-	// Each release is a commit on main with its own committer date; release-local pushes lightweight tags.
 	const release = (version: string, date: string) => {
 		writeFileSync(join(repo, "package.json"), catchUpPackage(version));
 		git(repo, ["add", "-A"]);
@@ -787,9 +769,7 @@ test("CHANGELOGCATCHUP1 catch-up gives each tag its own section, holding exactly
 		release("1.0.2", "2026-01-03");
 		fragment("c.md", "### Removed\n\n- C one.\n");
 		release("1.0.3", "2026-01-05");
-		// After the last cut: an edit to a shipped fragment and a new fragment are committed; a peer's edit is not.
 		fragment("a.md", "- A one, edited after its cut.\n- A two, appended for 1.0.2.\n");
-		// Planted (fp72.120.16.214, 46804c8e7f): a continuation line of an entry shipped in 1.0.2, rewritten in place.
 		fragment("b.md", "### Fixed\n\n- B one.\n  - B detail, rewritten after the 1.0.3 cut.\n");
 		fragment("later.md", "- Landed after 1.0.3.\n");
 		git(repo, ["add", "-A"]); git(repo, ["commit", "-qm", "later work"]);
@@ -846,14 +826,11 @@ test("CHANGELOGCATCHUP1 catch-up gives each tag its own section, holding exactly
 		expect(stdout).toContain("CATCHUP version=1.0.2 date=2026-01-03");
 		expect(stdout).toContain("fragments=2 new_fragments=1 extended_fragments=1 entries=2");
 		expect(stdout).toContain(`CATCHUP_TOTAL head=${head} versions=3 sections=3 entries=5 folded_fragments=4 folded_absent_at_head=1 delete=1 keep=3 package_version=1.0.3->1.0.4`);
-		// Only git objects were read and nothing in the checkout changed.
 		expect(readFileSync(join(repo, "changelog.d/c.md"), "utf8")).toBe(peerC);
 		expect(readFileSync(join(repo, "CHANGELOG.md"), "utf8")).toContain("## [Unreleased]\n\n## [1.0.0]");
 		expect(git(repo, ["status", "--porcelain"])).toBe("M changelog.d/c.md\n?? changelog.d/peer.md");
-		// A report-only run writes nothing; a second run never overwrites the first output.
 		expect(catchUp("--base-tag", "v1.0.0", "--through-tag", "v1.0.3").rc).toBe(0);
 		expect(catchUp("--base-tag", "v1.0.0", "--through-tag", "v1.0.3", "--output", out).rc).not.toBe(0);
-		// Planted: a base that is not the CHANGELOG's newest section would re-promote released notes; refused.
 		const rebase = catchUp("--base-tag", "v1.0.1", "--through-tag", "v1.0.3");
 		expect(rebase.rc).not.toBe(0);
 		expect(new TextDecoder().decode(rebase.stderr)).toContain("must end at ## [1.0.1] (its newest released section is 1.0.0)");
@@ -871,22 +848,15 @@ for (const scenario of ["advance-ok", "advance-failed", "install-partial"] as co
 		publishEvidence(f);
 		const prefix = join(work, "kit"), installMark = join(work, "installed");
 		const trace = join(work, "hooks-ran");
-		// The cutter is the module under test: plant-parent.sh points RELEASE_LOCAL_MODULE at the parent's script.
 		for (const name of ["pysafe.py", "kitlib_io.py"])
 			cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
 		cpSync(process.env.RELEASE_LOCAL_MODULE ?? join(ROOT, "scripts", "release-local.sh"), join(repo, "scripts", "release-local.sh"));
-		// Bootstrap a fixture pre-commit hook in every fresh clone, then let real Git run it for the real stock
-		// metadata commit. The advance is published as its own pull request (ADVANCEPR1), so no clone pushes and
-		// the pre-push installer has nothing to install. No hooks are copied from the caller.
 		const hookFile = join(work, "pre-commit");
 		writeFileSync(hookFile, `#!/bin/sh\ngit rev-parse HEAD >>${JSON.stringify(trace)}\n`);
 		chmodSync(hookFile, 0o755);
 		writeFileSync(join(repo, "scripts/install-commit-msg-bead.sh"), `#!/bin/sh\ncp -p ${JSON.stringify(hookFile)} "$1/.git/hooks/pre-commit"\n`);
 		writeFileSync(join(repo, "scripts/install-pre-push-gate.sh"), "#!/bin/sh\nexit 0\n");
-		// ADVANCEPR1: the advance opens its own pull request through RELEASE_PR_CMD, but only once the install has
-		// started: the advance must neither wait for the install to finish nor block it, and it never pushes main.
-		// advance-failed refuses the PR once; the published release must still install. The stub logs the checkout
-		// it ran in and that checkout's HEAD, which is the exact commit the PR carries.
+		// ADVANCEPR1: the advance opens its PR through RELEASE_PR_CMD only once install starts; the stub logs checkout and HEAD.
 		const prLog = join(work, "pr.log");
 		const prStub = join(work, "pr-stub");
 		writeFileSync(prStub, `#!/bin/sh
@@ -962,8 +932,6 @@ if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"; else receipt r
 		expect(receiptPath, stderr).toBeDefined();
 		const receipt = JSON.parse(readFileSync(receiptPath!, "utf8"));
 		if (scenario === "advance-failed") {
-			// The PR open refuses once: the advance is reported as its own failure (exit 5, never retried), the
-			// next-version commit never reaches main and the published release still installs.
 			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 5)");
 			expect(stderr).toContain("NEXT_VERSION_PR_REFUSED");
 			expect(stderr).not.toContain("advance deadlocked with install");
@@ -972,15 +940,12 @@ if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"; else receipt r
 			expect(showMain(f, "CHANGELOG.md")).not.toContain("## [1.2.4]");
 			expect(receipt).toMatchObject({ phase: "advance", version: "1.2.4", source_sha: source, advanced: false, advance_rc: 5, next_version: null, advance_sha: null, failure_code: "NEXT_VERSION_PR_REFUSED", installed: true });
 		} else {
-			// ADVANCEPR1: the advance ends pending on its own PR (exit 3) and never pushes main, so the release
-			// installs against the unmoved main and the receipt records the pending step, not a landed advance.
 			expect(stderr).toContain("NEXT_VERSION_PR_PENDING https://example.invalid/pr/1");
 			expect(stderr).toContain("ADVANCE_FAILED: v1.2.4 (rc 3)");
 			expect(stderr).not.toContain("advance deadlocked with install");
 			expect(originMain(f)).toBe(before);
 			expect([pkg.version, pkg.omp.version]).toEqual(["1.2.4", "1.2.4"]);
 			expect(showMain(f, "CHANGELOG.md")).not.toContain("## [1.2.4]");
-			// Exactly one PR for the advance commit, opened from a throwaway worktree, never the fixture repository.
 			const calls = readFileSync(prLog, "utf8").split("\n").filter(Boolean);
 			expect(calls).toHaveLength(1);
 			const [where, head, args] = calls[0]!.split("\t") as [string, string, string];
@@ -992,8 +957,7 @@ if [ "$INSTALLED" = 1 ]; then receipt installed "$URL" "$RUN_ID"; else receipt r
 	}, fixtureDeadlineS(90) * 1_000);
 }
 
-// ADVANCEREF1 (ompkit-fp72.120.16.235): the next-version advance promotes the fragments' SOURCE bytes. A fragment changed
-// after the cut keeps only what it gained (v0.2.90: 774u.50.1 rewritten in b55c98c0dc), and an unchanged one is deleted.
+// ADVANCEREF1: the advance promotes SOURCE's fragment bytes; an unchanged one is deleted.
 test("ADVANCEREF1 the advance promotes SOURCE's fragment bytes and keeps only post-cut entries", () => {
 	const { work, env, repo, git } = catchUpRepo("advanceref");
 	const origin = join(work, "origin.git");
@@ -1003,7 +967,6 @@ test("ADVANCEREF1 the advance promotes SOURCE's fragment bytes and keeps only po
 		for (const dir of ["scripts", "changelog.d"]) mkdirSync(join(repo, dir), { recursive: true });
 		for (const name of ["release-notes.sh", "release-notes.ts", "stamp-release-line.sh", "kitlib-tmp.sh"]) cpSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
 		writeFileSync(join(repo, "README.md"), legacyReleaseReadme("1.2.4"));
-		// Planted (e1aec02f60): companion's .gitattributes marks package.json export-subst, so an archive expands this field.
 		writeFileSync(join(repo, ".gitattributes"), "package.json export-subst\n");
 		writeFileSync(join(repo, "package.json"), catchUpPackage("1.2.4").replace('"name": "fixture",', '"name": "fixture",\n  "source_revision": "$Format:%H$",'));
 		writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n### Changed\n\n- Base release.\n");
@@ -1014,7 +977,6 @@ test("ADVANCEREF1 the advance promotes SOURCE's fragment bytes and keeps only po
 		git(repo, ["push", "-q", "origin", "main"]);
 		const source = git(repo, ["rev-parse", "HEAD"]);
 		git(repo, ["tag", "v1.2.4"]); git(repo, ["push", "-q", "origin", "v1.2.4"]);
-		// Landed between the cut and the advance: a continuation line rewritten in place, and one new bullet.
 		writeFileSync(join(repo, "changelog.d/edited.md"), "### Changed\n\n- Shipped text.\n  - Shipped detail, rewritten after the cut.\n- Also shipped.\n- Added after the cut.\n");
 		git(repo, ["add", "."]); git(repo, ["commit", "-qm", "post-cut edit"]); git(repo, ["push", "-q", "origin", "main"]);
 		const fixture = join(work, "advance.sh");
@@ -1032,12 +994,10 @@ advance_next_version
 		const show = (path: string) => git(origin, ["show", `refs/heads/main:${path}`]);
 		expect(JSON.parse(show("package.json")).version).toBe("1.2.5");
 		expect(show("package.json")).toContain('"source_revision": "$Format:%H$",');
-		// [1.2.4] holds exactly the shipped text.
 		const changelog = show("CHANGELOG.md");
 		const section = changelog.slice(changelog.indexOf("## [1.2.4] - "), changelog.indexOf("## [1.2.3]"));
 		expect(section.slice(section.indexOf("\n"))).toBe("\n\n### Changed\n\n- Shipped text.\n  - Shipped detail.\n- Also shipped.\n\n### Fixed\n\n- Unchanged since the cut.\n\n");
 		expect(changelog).not.toContain("after the cut");
-		// The unchanged fragment is deleted; the changed one keeps its heading and only its post-cut entries.
 		expect(git(origin, ["ls-tree", "-r", "--name-only", "refs/heads/main", "--", "changelog.d"])).toBe("changelog.d/edited.md");
 		expect(show("changelog.d/edited.md")).toBe("### Changed\n\n- Shipped text.\n  - Shipped detail, rewritten after the cut.\n- Added after the cut.");
 		expect(git(repo, ["status", "--porcelain"])).toBe("");
@@ -1086,20 +1046,17 @@ ${handoffHelpers}
 ${handoffEnv}
 if handoff_check "$HANDOFF_DIR"; then echo "ACCEPTED"; else echo "REFUSED:$HANDOFF_REFUSAL"; fi`, "releaseprep-check", work], { cwd: ROOT, env, floor_s: 30 }).stdout);
 		expect(check()).toContain("ACCEPTED");
-		// Planted: a changed package byte.
 		const pkg = join(work, "handoff/omp-kit-v0.2.99-linux-arm64-gnu.tar.gz");
 		const original = readFileSync(pkg);
 		writeFileSync(pkg, Buffer.concat([original, Buffer.from("tampered\n")]));
 		expect(check()).toContain("REFUSED:linux-arm64-gnu package digest differs");
 		writeFileSync(pkg, original);
 		expect(check()).toContain("ACCEPTED");
-		// Planted: a changed rule file.
 		const rulePath = join(work, "handoff/rule-gate.json");
 		const rule = readFileSync(rulePath);
 		writeFileSync(rulePath, '{"status":"PASS","counts":{"changed":true}}\n');
 		expect(check()).toContain("REFUSED:rule-gate.json digest differs");
 		writeFileSync(rulePath, rule);
-		// Planted: a rule gate that is not PASS, with every digest kept consistent.
 		const failGate = '{"status":"FAIL","failures":["planted"]}\n';
 		writeFileSync(rulePath, failGate);
 		const digest = createHash("sha256").update(failGate).digest("hex");
@@ -1108,7 +1065,6 @@ if handoff_check "$HANDOFF_DIR"; then echo "ACCEPTED"; else echo "REFUSED:$HANDO
 		expect(check()).toContain("REFUSED:rule gate is not PASS");
 		writeFileSync(rulePath, rule);
 		writeFileSync(identityPath, JSON.stringify(identity));
-		// Planted: a changed base tag.
 		writeFileSync(identityPath, JSON.stringify({ ...identity, base_tag: "v0.2.101" }));
 		expect(check()).toContain("REFUSED:base tag changed");
 		writeFileSync(identityPath, JSON.stringify(identity));
@@ -1136,7 +1092,6 @@ ROOT="$WORK/root"; REPO=fixture/release; PREPARE_ONLY=${prepareOnly}; SOURCE=${s
 ${body}`, "releaseprep-gate", work], { cwd: ROOT, env, floor_s: 30 });
 		const decoded = (result: { stdout: Uint8Array; stderr: Uint8Array }) => decode(result.stdout) + decode(result.stderr);
 
-		// Pending hosted CI: a preparation starts, and records the pending state instead of dying.
 		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
 		const pending = run(1, `${handoffCiGate}
 echo "AFTER_GATE CI_STATE=$CI_STATE"`);
@@ -1144,20 +1099,16 @@ echo "AFTER_GATE CI_STATE=$CI_STATE"`);
 		expect(decoded(pending)).toContain("prepare-only: hosted CI");
 		expect(decoded(pending)).toContain("AFTER_GATE CI_STATE=pending");
 
-		// A denied CI is never admitted, not even for a preparation.
 		stub('printf "CI_NOT_GREEN sha=%s run=1 status=completed conclusion=failure\\n" "$3"; exit 1', "MISS");
 		const denied = run(1, handoffCiGate);
 		expect(denied.rc).toBe(4);
 		expect(decoded(denied)).toContain("CI_NOT_GREEN");
 
-		// The publishing path is unchanged: a pending CI cannot be the basis of a real cut.
 		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
 		const normalPending = run(0, handoffCiGate);
 		expect(normalPending.rc).toBe(4);
 		expect(decoded(normalPending)).toContain("CI_NOT_GREEN");
 
-		// A pending main-role verdict is tolerated only for a preparation; the publishing path still refuses it,
-		// so a handoff that claims a PASS the live gate does not prove can never be consumed.
 		stub('printf "CI_GREEN sha=%s run=1 conclusion=success\\n" "$3"; exit 0', "MISS");
 		const prepareVerdict = run(1, handoffVerdict);
 		expect(prepareVerdict.rc, decoded(prepareVerdict)).toBe(0);
@@ -1207,4 +1158,53 @@ echo "REACHED_SIGN"`;
 		for (const platform of packageTargets) expect(existsSync(join(work, "handoff", `omp-kit-v0.2.99-${platform}.tar.gz`))).toBe(true);
 		expect(readFileSync(join(work, "handoff/release-notes.md"), "utf8")).toBe("notes for fixture\n");
 	} finally { rmSync(work, { recursive: true, force: true }); }
+}, fixtureDeadlineS(60) * 1_000);
+
+test("REPROXM1-release release cut refuses to publish on REPRO_MISMATCH and publishes IDENTICAL", () => {
+	const script = readFileSync(process.env.RELEASE_LOCAL_SCRIPT ?? join(ROOT, "scripts/release-local.sh"), "utf8");
+	const from = script.indexOf("# ----------------------------------------------------------------- 4b. rule gate");
+	const to = script.indexOf("# -------------------------------------------------------------------------------------------------- 7. attest", from), cut = script.slice(from, to);
+	expect(from, "rule-gate marker").toBeGreaterThan(-1); expect(to).toBeGreaterThan(from);
+	const run = (mode: "mismatch-json" | "nonzero" | "identical") => {
+		const work = realpathSync(ownedTmp(`reproxm1-release-${mode}`, { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
+		try {
+			const bin = join(work, "bin"), root = join(work, "root"), dist = join(work, "dist"), assets = join(work, "assets"), source = "a".repeat(40), version = "0.0.0";
+			for (const dir of [bin, root, dist, assets, join(work, "state"), join(root, "scripts")]) mkdirSync(dir, { recursive: true });
+			const put = (name: string, body: string) => { const path = join(bin, name); writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); return path; };
+			const repro = put("repro-stub", `printf '%s\\n' "$*" >>"$FIXTURE_REPRO_LOG"; case "$FIXTURE_REPRO_MODE" in mismatch-json) printf '{"ok":false,"data":{"result":"REPRO_MISMATCH","class":"REPRO_MISMATCH"}}\\n' ;; nonzero) echo boom >&2; exit 7 ;; identical) printf '{"ok":true,"data":{"result":"IDENTICAL"}}\\n' ;; esac`);
+			put("git", `printf '%s\\n' "$*" >>"$FIXTURE_GIT_LOG"; case " $* " in *" ls-remote --tags origin "*) exit 0 ;; *" push --porcelain origin "*) : >"$FIXTURE_PUSHED"; exit 0 ;; *" fetch --quiet origin "*) exit 0 ;; *) exit 97 ;; esac`);
+			put("gh", `printf '%s\\n' "$*" >>"$FIXTURE_GH_LOG"; case "$1 $2" in
+ "api repos/fixture/release/git/ref/tags/v$FIXTURE_VERSION") printf '{"object":{"type":"commit","sha":"%s"}}\\n' "$FIXTURE_SOURCE" ;;
+ "release create") : ;; "release upload") cp "$4" "$FIXTURE_ASSETS/$(basename "$4")" ;;
+ "release view") printf '{"isDraft":true,"assets":['; sep=''; for f in "$FIXTURE_ASSETS"/*; do [ -e "$f" ] || continue; printf '%s{"name":"%s","digest":"sha256:%s"}' "$sep" "$(basename "$f")" "$(shasum -a 256 "$f" | cut -d' ' -f1)"; sep=,; done; printf ']}\\n' ;;
+ *) echo "unexpected gh $*" >&2; exit 97 ;; esac`);
+			for (const name of ["release-preflight.sh", "release-train.sh"]) writeFileSync(join(root, "scripts", name), "#!/bin/sh\nexit 0\n");
+			for (const name of ["SHA256SUMS","release-index.json","omp-kit-v0.0.0-darwin-arm64-none.tar.gz","omp-kit-v0.0.0-linux-arm64-gnu.tar.gz","omp-kit-v0.0.0-linux-x64-gnu.tar.gz"]) writeFileSync(join(dist, name), `fixture bytes for ${name}\n`);
+			writeFileSync(join(work, "rule-gate.json"), '{"status":"PASS","counts":{}}\n'); writeFileSync(join(work, "release-notes.md"), "Fixture notes\n");
+			const fixture = join(work, "cut.sh"), ghLog = join(work, "gh.log"), reproLog = join(work, "repro.log");
+			writeFileSync(fixture, `${stagePrelude}
+ROOT="$WORK/root"; SOURCE=${source}; BASE_TAG=v0.0.0; SHIP=(darwin-arm64-none linux-arm64-gnu linux-x64-gnu)
+ADVANCE_ONLY=0; RESUME_FROM_DRAFT=0; RESUME_FROM_TAG=0; DRY_RUN=0; PREPARE_ONLY=0; EMERGENCY=0; INSTALL=0; USED_HANDOFF=1
+STARTED=$(date +%s); NOTARY_ID=''; TAG_PUSH_SECONDS=''; PUSH_STARTED=''; INSTALLED=0; RELEASED_AT=''; NOTARY_ROUNDTRIP_SECONDS=''; HOTFIX_DECISION=''; EMERGENCY_MARKER=''; FLOOR_OUT=''; URL=''; RUN_ID=''
+if [ "$ADVANCE_ONLY" = 0 ]; then
+if [ "\${RESUME_FROM_DRAFT:-0}" = 0 ]; then
+${cut}
+echo PUBLISHED_FIXTURE
+`);
+			const env = { ...process.env, HOME: work, TMPDIR: work, XDG_STATE_HOME: join(work, "state"), PATH: `${bin}:${process.env.PATH ?? ""}`, FIXTURE_VERSION: version, FIXTURE_SOURCE: source,
+				FIXTURE_ASSETS: assets, FIXTURE_GH_LOG: ghLog, FIXTURE_GIT_LOG: join(work, "git.log"), FIXTURE_PUSHED: join(work, "pushed"), FIXTURE_REPRO_LOG: reproLog, FIXTURE_REPRO_MODE: mode, OMP_KIT_REPRO_CHECK_CMD: repro };
+			const result = runFixture(["bash", fixture, work], { cwd: work, env, floor_s: 30 });
+			return { rc: result.rc, out: new TextDecoder().decode(result.stdout), err: new TextDecoder().decode(result.stderr), gh: existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "",
+				pushed: existsSync(join(work, "pushed")), repro: existsSync(reproLog) ? readFileSync(reproLog, "utf8") : "" };
+		} finally { rmSync(work, { recursive: true, force: true }); }
+	};
+	for (const mode of ["mismatch-json", "nonzero"] as const) {
+		const refused = run(mode);
+		expect(refused.rc, refused.out + refused.err).toBe(4); expect(refused.err).toContain("REPRO_MISMATCH"); expect(refused.pushed).toBe(false); expect(refused.gh).toBe("");
+		expect(refused.out).not.toContain("PUBLISHED_FIXTURE");
+	}
+	const control = run("identical");
+	expect(control.rc, control.out + control.err).toBe(0); expect(control.err).not.toContain("REPRO_MISMATCH"); expect(control.pushed).toBe(true);
+	expect(control.gh).toContain("release create"); expect(control.gh).toContain("release upload");
+	expect(control.repro).toContain("--hosts studio,contabo-3 --json"); expect(control.out).toContain("repro check IDENTICAL");
 }, fixtureDeadlineS(60) * 1_000);
