@@ -6,7 +6,7 @@ import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
-import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts";
+import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts"; import { REPRO_COMMANDS } from "./repro-check.ts";
 export type Flag = {
 	readonly aliases?: readonly string[];
 	readonly dataSchema?: DataSchema;
@@ -959,7 +959,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 			{ name: "--out", value: "DIR", description: "Directory receiving rounds.jsonl; created when missing" },
 		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundModesData },
 		PLANNING_SKILLS_SUBCOMMAND], runnable: false },
-	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
+	...REPRO_COMMANDS, { name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [
 			{ name: "--project", value: "PATH", description: "Project root to validate; defaults to the current directory" },
 		], example: "omp-kit mission validate --json", runnable: false, dataSchema: missionData },
