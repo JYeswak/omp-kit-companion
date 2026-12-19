@@ -375,7 +375,7 @@ if [ "$n" = 1 ]; then
   git -C "$repo" update-ref refs/heads/verify-landed "$t3" || exit 9
 ${reviewedLine}
   published=$(git -C "$rb" diff --full-index --binary "$tip2" "$t3" | shasum -a 256 | cut -d" " -f1)
-  patchid=$(git -C "$build" diff --full-index --binary "${h.parent}" "$cand" | git -C "$build" patch-id --stable | cut -d" " -f1)
+  patchid=$(git -C "$build" diff --full-index --binary "${h.parent}" "$cand" | git -C "$build" patch-id --verbatim | cut -d" " -f1)
   printf '{"ok":true,"meta":{"schema_version":"1","verification":"PERFORMED"},"data":{"overall":"PUSHED","pushed_sha":"%s","candidate_sha":"%s","exact_parent_rebase":{"attempts":1,"root_candidate":"%s","candidate":"%s","base":"%s","range_diff":"IDENTICAL","commits":1,"reviewed_diff_sha256":"%s","published_diff_sha256":"%s","patch_id":"%s","reviewed_patch_id":"%s","published_patch_id":"%s"},"exact_parent_receipt":{"old_sha":"%s","new_sha":"%s","reviewed_diff_sha256":"%s","published_diff_sha256":"%s","patch_id":"%s","reviewed_patch_id":"%s","published_patch_id":"%s","gate":{"verdict":"PASS"},"retest":{"status":"PASS"},"retest_status":"PASS"}}}' "$t3" "$cand" "$cand" "$t3" "$tip2" "$reviewed" "$published" "$patchid" "$patchid" "$patchid" "$cand" "$t3" "$reviewed" "$published" "$patchid" "$patchid" "$patchid"
   exit 0
 fi
@@ -438,7 +438,7 @@ describe("second review stale parent", () => {
 		expect(ledger.reparents.length).toBe(0);
 		const verdicts = gateHistory(h, bead).filter((row) => row["provider"] === `reviewer:TestSeat-second-reviewer-${bead}` && row["passed"] === true && row["to_status"] === "closed");
 		expect(verdicts.length).toBe(1);
-		// The bead comment records the old/new sha, stable patch-id and re-test result of the carried re-parent.
+		// The bead comment records the old/new sha, verbatim patch-id and re-test result of the carried re-parent.
 		const brLog = readFileSync(join(h.dir, "br.log"), "utf8");
 		expect(brLog).toContain(`re-parent old=${ledger.shas.candidate} new=${ledger.shas.landed} patch-id=`);
 		expect(brLog).toContain("re-test=PASS");

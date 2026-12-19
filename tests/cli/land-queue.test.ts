@@ -66,7 +66,7 @@ type QueueData = {
 		reviewed_patch_id: string; published_patch_id: string; patch_id: string;
 		inherited_trunk_paths: string[];
 		retest: { status: string; selected: string[]; ran: number; failed: number; rc: number | null; detail: string } | null;
-		gate: { verdict: string; carried_from_sha: string; verified_on_successor: boolean };
+		gate: { verdict: string; carried_from_sha: string; verified_on_successor: boolean; ran_on_successor?: boolean; reused?: boolean; verification?: string };
 		approval_carried: boolean;
 	};
 };
@@ -99,26 +99,26 @@ test("queue-lands-clean: a single-commit candidate whose parent is an ancestor l
 		});
 		expect(data.exact_parent_queue?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
 		expect(data.exact_parent_queue?.inherited_trunk_paths).toEqual([]);
-		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "PASS", failed: 0 });
+		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "UNRUN", ran: 0, failed: 0 });
 		expect(data.exact_parent_rebase).toMatchObject({ root_candidate: setup.reviewed, candidate: published, base: tip, range_diff: "IDENTICAL", commits: 1, patch_id: data.exact_parent_queue?.patch_id });
 		const receipt = data.exact_parent_receipt;
 		expect(receipt).toMatchObject({
 			old_sha: setup.reviewed, new_sha: published, new_parent: tip,
 			patch_id: data.exact_parent_queue?.patch_id, inherited_trunk_paths: [],
-			gate: { verdict: "PASS", carried_from_sha: setup.reviewed, verified_on_successor: true },
+			gate: { verdict: "PASS", carried_from_sha: setup.reviewed, verified_on_successor: false, ran_on_successor: true, reused: false, verification: "full-gate" },
 			approval_carried: true,
 		});
-		expect(receipt?.retest).toMatchObject({ status: "PASS", failed: 0 });
+		expect(receipt?.retest).toMatchObject({ status: "UNRUN", ran: 0, failed: 0 });
 		expect(readFileSync(gateLog, "utf8")).toContain(published);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
-	// The paired proof: an unrelated trunk change to a reviewed path is legitimate context, lands, and is re-tested.
-	inheritedTrunkChangeCarried();
+	// A trunk change to a reviewed path is refused by name; the merged tree was never reviewed.
+	inheritedTrunkChangeRefused();
 });
 
-/** A trunk change outside the reviewed hunk is legitimate context: stable patch-id matches and the re-test runs. */
-function inheritedTrunkChangeCarried(): void {
+/** A trunk change to a reviewed path must be refused rather than merged under the old approval. */
+function inheritedTrunkChangeRefused(): void {
 	const setup = exactParentSetup();
 	// The reviewed commit also appends to a file that exists at its parent.
 	git(setup.work, ["switch", "-q", "reviewed"]);
@@ -134,22 +134,36 @@ function inheritedTrunkChangeCarried(): void {
 	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
 	try {
 		const run = queueRun(setup, setup.reviewed, digest);
-		expect(run.status, JSON.stringify(run.body)).toBe(0);
-		const data = run.body.data as QueueData;
-		expect(data.overall).toBe("PUSHED");
-		expect(data.pushed_sha).not.toBe(setup.reviewed);
-		expect(remoteHead(setup.work)).toBe(data.pushed_sha);
-		expect(data.exact_parent_queue?.inherited_trunk_paths).toContain("scripts/pre-push-gate.sh");
-		expect(data.exact_parent_receipt?.inherited_trunk_paths).toContain("scripts/pre-push-gate.sh");
-		expect(data.exact_parent_receipt?.retest).toMatchObject({ status: "PASS", failed: 0 });
-		expect(data.exact_parent_receipt?.patch_id).toBe(data.exact_parent_queue?.patch_id);
-		const published = git(setup.work, ["show", `${data.pushed_sha}:scripts/pre-push-gate.sh`]);
-		expect(published).toContain("# peer note");
-		expect(published).toContain("# reviewed note");
+		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_QUEUE_INHERITED_TRUNK_CHANGE");
+		expect(remoteHead(setup.work)).toBe(tip);
+		expectUnpublished(setup, setup.reviewed);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
 }
+
+test("ci-scoped exact-parent holds a re-parent whose trunk changed a reviewed path for its own review and CI", () => {
+	const setup = exactParentSetup();
+	git(setup.work, ["switch", "-q", "reviewed"]);
+	const file = join(setup.work, "scripts", "pre-push-gate.sh");
+	writeFileSync(file, `${readFileSync(file, "utf8")}# reviewed note\n`);
+	git(setup.work, ["add", "--", "scripts/pre-push-gate.sh"]);
+	git(setup.work, ["commit", "--amend", "--no-edit"]);
+	setup.reviewed = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	const tip = advanceOrigin(setup, "scripts/pre-push-gate.sh", (target) => writeFileSync(target, `# peer note\n${readFileSync(target, "utf8")}`));
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
+	try {
+		const run = exactParentRun(setup, setup.reviewed);
+		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW");
+		expect(remoteHead(setup.work)).toBe(tip);
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
 
 test("queue-refuses-a-different-patch: an approved digest that is not this diff is refused by name", () => {
 	const setup = exactParentSetup();
@@ -206,8 +220,8 @@ test("one-at-a-time: a second queue admission during a gate run is refused by na
 	}
 });
 
-test("queue-inherited-trunk-change: a patch-preserving trunk change to a reviewed path is carried and re-tested", () => {
-	inheritedTrunkChangeCarried();
+test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused by name", () => {
+	inheritedTrunkChangeRefused();
 });
 
 test("planted: a red selected-test re-test on the re-parented tree refuses without publishing", () => {
