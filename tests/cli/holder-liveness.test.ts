@@ -1,18 +1,14 @@
-// STALEDEF1 (ompkit-f9dun): holder liveness for stale-claim reclaim. A holder is live
-// when it sits in a live seat (Tern block or tmux pane bound in the Agent Mail identity
-// registry), has genuine Agent Mail activity within 24 h, or holds a live reservation.
-// Planted negatives: an expired/released reservation, 25 h old mail and a dead Tern block
-// never make a holder live; any unreadable source turns DEAD into UNKNOWN.
+// STALEDEF1 / NOAM2 (ompkit-tnqyr.6): holder liveness for stale-claim reclaim. A holder is
+// live when it sits in a live seat (a Tern block's foreground process or a tmux pane's
+// process tree carries AGENT_NAME) or holds an unexpired Board reservation in the project
+// channel res/<project>. Planted negatives: an expired reservation, an unreadable source,
+// a stale Agent Mail identity file, and a live session named by mail activity alone never
+// authorize a wrong DEAD; any unreadable source turns DEAD into UNKNOWN.
 import { afterAll, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	agentMailStorageRoot, HOLDER_LIVE_WINDOW_MS, holderVerdict, liveTernBlockKeys, readLivenessSources,
-	readMailLiveness, sanitizePaneKey, seatNames, tmuxPaneKeys,
-} from "../../src/holder-liveness.ts";
-import type { LivenessSources } from "../../src/holder-liveness.ts";
+import { holderVerdict, liveTernBlockKeys, readLivenessSourcesAsync, sanitizePaneKey, tmuxPaneEntries, tmuxPaneKeys } from "../../src/holder-liveness.ts";
+import type { AsyncLivenessProbe, CommandResult, LivenessSources } from "../../src/holder-liveness.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 
 const HOUR = 3600_000;
@@ -21,35 +17,37 @@ const base = ownedTmp("holder-liveness").path;
 
 function ok<T>(value: T) { return { ok: true as const, value }; }
 const sources = (over: Partial<LivenessSources> = {}): LivenessSources => ({
-	seats: ok(new Set<string>()), mail: ok(new Map<string, number>()), reservations: ok(new Set<string>()), ...over,
+	seats: ok(new Set<string>()), reservations: ok(new Map<string, number>()), ...over,
 });
 
-test("verdict: no seat, no mail, no reservation with every source readable is DEAD", () => {
+test("verdict: no seat, no reservation with every source readable is DEAD", () => {
 	expect(holderVerdict("DeadOne", sources(), NOW).liveness).toBe("DEAD");
 });
 
 test("verdict: each source alone makes a holder LIVE, matched case-insensitively", () => {
 	expect(holderVerdict("SeatOne", sources({ seats: ok(new Set(["seatone"])) }), NOW).liveness).toBe("LIVE");
-	expect(holderVerdict("MailOne", sources({ mail: ok(new Map([["mailone", NOW - 23 * HOUR]])) }), NOW).liveness).toBe("LIVE");
-	expect(holderVerdict("HoldOne", sources({ reservations: ok(new Set(["holdone"])) }), NOW).liveness).toBe("LIVE");
+	expect(holderVerdict("HoldOne", sources({ reservations: ok(new Map([["holdone", NOW + HOUR]])) }), NOW).liveness).toBe("LIVE");
 });
 
-test("planted: mail older than the 24 h window does not make a holder live", () => {
-	const verdict = holderVerdict("MailOne", sources({ mail: ok(new Map([["mailone", NOW - HOLDER_LIVE_WINDOW_MS - HOUR]])) }), NOW);
+test("planted: an expired reservation does not make a holder live", () => {
+	const verdict = holderVerdict("HoldOne", sources({ reservations: ok(new Map([["holdone", NOW - HOUR]])) }), NOW);
 	expect(verdict.liveness).toBe("DEAD");
 });
 
 test("planted: an unreadable source turns DEAD into UNKNOWN naming the source, never DEAD", () => {
-	const verdict = holderVerdict("DeadOne", sources({ seats: { ok: false, why: "tern inspect exited 1" } }), NOW);
-	expect(verdict.liveness).toBe("UNKNOWN");
-	expect(verdict.evidence.join(" ")).toContain("tern inspect exited 1");
-	const mail = holderVerdict("DeadOne", sources({ mail: { ok: false, why: "no store" }, reservations: { ok: false, why: "no store" } }), NOW);
-	expect(mail.liveness).toBe("UNKNOWN");
+	const seats = holderVerdict("DeadOne", sources({ seats: { ok: false, why: "tern inspect exited 1" } }), NOW);
+	expect(seats.liveness).toBe("UNKNOWN");
+	expect(seats.evidence.join(" ")).toContain("tern inspect exited 1");
+	const reservations = holderVerdict("DeadOne", sources({ reservations: { ok: false, why: "Board down" } }), NOW);
+	expect(reservations.liveness).toBe("UNKNOWN");
+	expect(reservations.evidence.join(" ")).toContain("Board down");
 });
 
 test("verdict: live evidence wins over an unreadable sibling source", () => {
-	const verdict = holderVerdict("SeatOne", sources({ seats: ok(new Set(["seatone"])), mail: { ok: false, why: "no store" } }), NOW);
-	expect(verdict.liveness).toBe("LIVE");
+	const seat = holderVerdict("SeatOne", sources({ seats: ok(new Set(["seatone"])), reservations: { ok: false, why: "Board down" } }), NOW);
+	expect(seat.liveness).toBe("LIVE");
+	const reservation = holderVerdict("HoldOne", sources({ seats: { ok: false, why: "tern down" }, reservations: ok(new Map([["holdone", NOW + HOUR]])) }), NOW);
+	expect(reservation.liveness).toBe("LIVE");
 });
 
 const TERN = JSON.stringify({
@@ -67,8 +65,10 @@ test("planted: tern failure or unparseable output is unreadable, never an empty 
 	expect(liveTernBlockKeys({ code: 0, stdout: "{}", stderr: "" }).ok).toBe(false);
 });
 
-test("tmux: panes give composite and bare keys; no server is an empty, readable inventory", () => {
+test("tmux: panes give composite and bare keys and their process id; no server is an empty, readable inventory", () => {
 	expect(tmuxPaneKeys({ code: 0, stdout: "%7\tfleet:1:2\n", stderr: "" })).toEqual({ ok: true, value: ["fleet-1-2", "7"] });
+	expect(tmuxPaneKeys({ code: 0, stdout: "%7\tfleet:1:2\t555\n", stderr: "" })).toEqual({ ok: true, value: ["fleet-1-2", "7"] });
+	expect(tmuxPaneEntries({ code: 0, stdout: "%7\tfleet:1:2\t555\n", stderr: "" })).toEqual({ ok: true, value: [{ keys: ["fleet-1-2", "7"], pid: 555 }] });
 	expect(tmuxPaneKeys({ code: 1, stdout: "", stderr: "no server running on /x/default" })).toEqual({ ok: true, value: [] });
 	expect(tmuxPaneKeys({ code: 1, stdout: "", stderr: "error connecting to /x/default (No such file or directory)" })).toEqual({ ok: true, value: [] });
 	expect(tmuxPaneKeys({ code: 1, stdout: "", stderr: "permission denied" }).ok).toBe(false);
@@ -76,88 +76,89 @@ test("tmux: panes give composite and bare keys; no server is an empty, readable 
 	expect(sanitizePaneKey("a b:c")).toBe("a_b-c");
 });
 
-test("seat names: identity files of live keys in any project folder, plain or JSON", () => {
-	const root = ownedTmp("identity", { root: base }).path;
-	mkdirSync(join(root, "aaaaaaaaaaaa"));
-	mkdirSync(join(root, "bbbbbbbbbbbb"));
-	writeFileSync(join(root, "aaaaaaaaaaaa", "tern-11"), "SeatOne\n");
-	writeFileSync(join(root, "bbbbbbbbbbbb", "fleet-1-2"), JSON.stringify({ name: "PaneOne" }));
-	writeFileSync(join(root, "bbbbbbbbbbbb", "tern-99"), "DeadSeat\n");
-	const names = seatNames(root, ["tern-11", "fleet-1-2"]);
-	expect(names.ok && [...names.value].sort()).toEqual(["paneone", "seatone"]);
-	expect(seatNames(join(base, "absent"), ["tern-11"]).ok).toBe(false);
+const TERN_PROCESS = JSON.stringify({
+	pane: 11,
+	foreground: { pid: 123, name: "omp", argv: ["omp", "--profile", "claude"], cwd: "/repo" },
 });
+const PS_SEAT = "Wed Oct 28 10:21:56 2026 omp --profile claude AGENT_NAME=SeatOne\n";
+const NO_TMUX: CommandResult = { code: 1, stdout: "", stderr: "no server running on /x/default" };
 
-function mailStore(dir: string): string {
-	mkdirSync(dir, { recursive: true });
-	const db = new Database(join(dir, "storage.sqlite3"));
-	db.exec("CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT, last_active_ts INTEGER)");
-	db.exec("CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER, created_ts INTEGER)");
-	db.exec("CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT, read_ts INTEGER, ack_ts INTEGER)");
-	db.exec("CREATE TABLE file_reservations(id INTEGER PRIMARY KEY, project_id INTEGER, agent_id INTEGER, path_pattern TEXT, exclusive INTEGER, created_ts INTEGER, expires_ts INTEGER, released_ts INTEGER)");
-	const us = (ms: number) => ms * 1000;
-	const agents = ["Sender", "Reader", "Holder", "OldMail", "Expired", "Released", "Touched", "Registered"];
-	agents.forEach((name, i) => db.prepare("INSERT INTO agents VALUES (?,?,?,?)").run(i + 1, 1, name, us(NOW - HOUR)));
-	db.prepare("INSERT INTO messages VALUES (?,?,?,?)").run(1, 1, 1, us(NOW - 2 * HOUR));
-	db.prepare("INSERT INTO messages VALUES (?,?,?,?)").run(2, 1, 4, us(NOW - 30 * HOUR));
-	db.prepare("INSERT INTO message_recipients VALUES (?,?,?,?,?)").run(2, 2, "to", us(NOW - 3 * HOUR), null);
-	db.prepare("INSERT INTO file_reservations VALUES (?,?,?,?,?,?,?,?)").run(1, 1, 3, "a", 1, us(NOW - 30 * HOUR), us(NOW + HOUR), null);
-	db.prepare("INSERT INTO file_reservations VALUES (?,?,?,?,?,?,?,?)").run(2, 1, 5, "b", 1, us(NOW - 30 * HOUR), us(NOW - HOUR), null);
-	db.prepare("INSERT INTO file_reservations VALUES (?,?,?,?,?,?,?,?)").run(3, 1, 6, "c", 1, us(NOW - 30 * HOUR), us(NOW + HOUR), us(NOW - 29 * HOUR));
-	db.prepare("INSERT INTO file_reservations VALUES (?,?,?,?,?,?,?,?)").run(4, 1, 7, "d", 1, us(NOW - 5 * HOUR), us(NOW - 4 * HOUR), us(NOW - 4 * HOUR));
-	db.close();
-	return dir;
+function probe(over: {
+	home?: string;
+	ternInspect?: CommandResult;
+	ternProcess?: CommandResult;
+	tmux?: CommandResult;
+	ps?: (argv: readonly string[]) => CommandResult;
+	holds?: readonly { holder: string; until: number }[];
+	boardError?: string;
+} = {}): AsyncLivenessProbe {
+	return {
+		home: over.home ?? base,
+		env: { TERN_PANE: "11" },
+		board: {
+			attestedOpen: async () => {
+				if (over.boardError !== undefined) throw new Error(over.boardError);
+				return over.holds ?? [];
+			},
+		},
+		run: async argv => {
+			if (argv[0] === "tern" && argv[1] === "inspect") return over.ternInspect ?? { code: 0, stdout: TERN, stderr: "" };
+			if (argv[0] === "tern" && argv[1] === "process") return over.ternProcess ?? { code: 0, stdout: TERN_PROCESS, stderr: "" };
+			if (argv[0] === "tmux") return over.tmux ?? NO_TMUX;
+			if (over.ps !== undefined) return over.ps(argv);
+			return { code: 0, stdout: PS_SEAT, stderr: "" };
+		},
+	};
 }
 
-test("mail: genuine sends, reads, acks and reservation grants within 24 h; last_active_ts alone never counts", () => {
-	const root = mailStore(join(base, "mail-1"));
-	const read = readMailLiveness(root, NOW);
-	expect(read.mail.ok).toBe(true);
-	if (!read.mail.ok || !read.reservations.ok) throw new Error("unreadable");
-	expect(read.mail.value.get("sender")).toBe(NOW - 2 * HOUR);
-	expect(read.mail.value.get("reader")).toBe(NOW - 3 * HOUR);
-	expect(read.mail.value.get("touched")).toBe(NOW - 5 * HOUR);
-	expect(read.mail.value.has("oldmail")).toBe(false);
-	expect(read.mail.value.has("registered")).toBe(false);
-	expect([...read.reservations.value]).toEqual(["holder"]);
-});
-
-test("planted: a missing store or unset root is unreadable for both mail and reservations", () => {
-	const missing = readMailLiveness(join(base, "no-store"), NOW);
-	expect(missing.mail.ok || missing.reservations.ok).toBe(false);
-	const unset = readMailLiveness(null, NOW);
-	expect(unset.mail.ok || unset.reservations.ok).toBe(false);
-});
-
-test("storage root: env first, then the Agent Mail config.env keys, else null", () => {
-	const home = ownedTmp("home", { root: base }).path;
-	expect(agentMailStorageRoot({ AGENT_MAIL_STORAGE_ROOT: "/env/root" }, home)).toBe("/env/root");
-	expect(agentMailStorageRoot({}, home)).toBeNull();
-	mkdirSync(join(home, ".config", "mcp-agent-mail"), { recursive: true });
-	writeFileSync(join(home, ".config", "mcp-agent-mail", "config.env"), "HTTP_PORT=1\nSTORAGE_ROOT=~/store-b\nAGENT_MAIL_STORAGE_ROOT=\"~/store-a\"\n");
-	expect(agentMailStorageRoot({}, home)).toBe(join(home, "store-a"));
-	writeFileSync(join(home, ".config", "mcp-agent-mail", "config.env"), "# STORAGE_ROOT=/commented\nexport STORAGE_ROOT=/plain/root\n");
-	expect(agentMailStorageRoot({}, home)).toBe("/plain/root");
-});
-
-test("sources: one probe reads seats, mail and reservations together", () => {
-	const home = ownedTmp("home", { root: base }).path;
-	const folder = join(home, ".config", "agent-mail", "identity", "cccccccccccc");
-	mkdirSync(folder, { recursive: true });
-	writeFileSync(join(folder, "tern-11"), "SeatOne\n");
-	const root = mailStore(join(base, "mail-2"));
-	const read = readLivenessSources({
-		home, env: { AGENT_MAIL_STORAGE_ROOT: root, TERN_PANE: "11" },
-		run: argv => argv[0] === "tern" ? { code: 0, stdout: TERN, stderr: "" } : { code: 1, stdout: "", stderr: "no server running" },
-	}, NOW);
+test("sources: one probe reads seat names from live processes and reservations from the Board", async () => {
+	const seenProjects: string[] = [];
+	const p = probe({ holds: [{ holder: "Holder", until: NOW + HOUR }, { holder: "Expired", until: NOW - HOUR }, { holder: "SeatOne", until: NOW + HOUR }] });
+	const originalBoard = p.board!;
+	p.board = { attestedOpen: async project => { seenProjects.push(project); return originalBoard.attestedOpen(project); } };
+	const read = await readLivenessSourcesAsync(p, NOW, "/repo");
+	expect(seenProjects).toEqual(["/repo"]);
 	expect(holderVerdict("SeatOne", read, NOW).liveness).toBe("LIVE");
 	expect(holderVerdict("Holder", read, NOW).liveness).toBe("LIVE");
 	expect(holderVerdict("Expired", read, NOW).liveness).toBe("DEAD");
-	const noTern = readLivenessSources({
-		home, env: { AGENT_MAIL_STORAGE_ROOT: root },
-		run: () => ({ code: null, stdout: "", stderr: "spawn tern ENOENT" }),
-	}, NOW);
-	expect(holderVerdict("Expired", noTern, NOW).liveness).toBe("UNKNOWN");
+	expect(read.reservations.ok && read.reservations.value.has("expired")).toBe(false);
+});
+
+test("planted: a retired Agent Mail identity file does not name a live seat", async () => {
+	const home = ownedTmp("home", { root: base }).path;
+	const folder = join(home, ".config", "agent-mail", "identity", "cccccccccccc");
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, "tern-11"), "DeadSeat\n");
+	const read = await readLivenessSourcesAsync(probe({ home }), NOW, "/repo");
+	expect(holderVerdict("SeatOne", read, NOW).liveness).toBe("LIVE");
+	expect(holderVerdict("DeadSeat", read, NOW).liveness).toBe("DEAD");
+});
+
+test("tmux: a pane's descendant agent process contributes its AGENT_NAME", async () => {
+	const read = await readLivenessSourcesAsync(probe({
+		tmux: { code: 0, stdout: "%7\tfleet:1:2\t555\n", stderr: "" },
+		ps: argv => {
+			if (argv.includes("-ax")) return { code: 0, stdout: "555 1\n556 555\n", stderr: "" };
+			if (argv.includes("123")) return { code: 0, stdout: PS_SEAT, stderr: "" };
+			if (argv.includes("555")) return { code: 0, stdout: "/bin/zsh -l\n", stderr: "" };
+			if (argv.includes("556")) return { code: 0, stdout: "omp --profile claude AGENT_NAME=PaneOne\n", stderr: "" };
+			return { code: 1, stdout: "", stderr: "unexpected ps" };
+		},
+	}), NOW, "/repo");
+	expect(read.seats.ok && [...read.seats.value].sort()).toEqual(["paneone", "seatone"]);
+});
+
+test("planted: an unreadable tern process or Board turns a dead holder UNKNOWN", async () => {
+	const ternDown = await readLivenessSourcesAsync(probe({ ternProcess: { code: 1, stdout: "", stderr: "process unsupported" } }), NOW, "/repo");
+	expect(ternDown.seats.ok).toBe(false);
+	expect(holderVerdict("DeadOne", ternDown, NOW).liveness).toBe("UNKNOWN");
+	expect(holderVerdict("DeadOne", ternDown, NOW).evidence.join(" ")).toContain("process unsupported");
+	const boardDown = await readLivenessSourcesAsync(probe({ boardError: "Board refused" }), NOW, "/repo");
+	expect(boardDown.reservations.ok).toBe(false);
+	expect(holderVerdict("DeadOne", boardDown, NOW).liveness).toBe("UNKNOWN");
+	expect(holderVerdict("DeadOne", boardDown, NOW).evidence.join(" ")).toContain("Board refused");
+	const noTern = await readLivenessSourcesAsync(probe({ ternInspect: { code: 1, stdout: "", stderr: "daemon down" } }), NOW, "/repo");
+	expect(holderVerdict("DeadOne", noTern, NOW).liveness).toBe("UNKNOWN");
 });
 
 afterAll(() => cleanupAllOwnedTmp());
