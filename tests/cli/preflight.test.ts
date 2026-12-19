@@ -92,7 +92,11 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	mkdirSync(bin, { recursive: true });
 	const bead = { id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-25T00:00:00Z", labels: ["human-gate"],
 		acceptance_criteria: "- [x] [a] [landed] one\n- [ ] [b] [landed] two\n- [ ] three untagged\n" };
-	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"}]' ;; esac\n`);
+	// WIPLIMIT1 (ompkit-5kon1) raised the per-seat limit from 1 to 5 (J-2026-12-04-10): the fake
+	// list holds five beads so the sixth claim is still refused with SEAT_BUSY naming all five.
+	// The old assertion (SEAT_BUSY with three held) pinned the retired limit of 1; the defect this
+	// guards is a sixth distinct claim admitted, so the boundary is pinned from both sides below.
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"},{"id":"kit-11"}]' ;; esac\n`);
 	chmodSync(join(bin, "br"), 0o755);
 	const config = join(base, "empty-fleet-watch.json");
 	writeFileSync(config, JSON.stringify({ sessions: [] }));
@@ -108,6 +112,12 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	expect(review.findings.map(f => f.code)).toEqual(expect.arrayContaining(["NOT_IN_PROGRESS", "AC_PHASE_UNTAGGED"]));
 	const claim = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
 	expect(claim.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN", "SEAT_BUSY"]);
+	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-7");
+	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-11");
+	// Boundary control: four held beads admit the fifth claim (no SEAT_BUSY; the other findings stay).
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"}]' ;; esac\n`);
+	const fifth = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
+	expect(fifth.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN"]);
 	// planted: a br that cannot answer is UNJUDGED, never ok
 	writeFileSync(join(bin, "br"), "#!/bin/sh\necho 'Error: Issue not found' >&2\nexit 3\n");
 	const gone = await preflightBead("claim", base, "kit-404", { env });
@@ -767,6 +777,7 @@ esac
 	expect(findings.map(f => f.code).sort()).toEqual(["BEAD_TRAILER", "FRAGMENT", "SELFTEST_FAILED"]);
 	expect(findings.find(f => f.code === "SELFTEST_FAILED")?.detail).toContain("red in pinned tree");
 }, fixtureDeadlineS(45) * 1000);
+
 
 
 test("RETIREGUARD1 flat claims ignore train configuration, retain actual custody and human gates", async () => {
