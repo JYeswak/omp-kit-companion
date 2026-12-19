@@ -250,11 +250,11 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
 	const { plan, staged } = await (stagedArchive ??= stagePackageArchive());
 	expect(staged.files).toContain("skills/jeff-planning-enhanced/SKILL.md");
-	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md")))
-		.toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
+	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md"))).toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
+	const vendoredMeasure = join("skills", "frontend-foundations", "vendor", "extract-taste", "measure.mjs");
+	expect(staged.files).toContain(vendoredMeasure); expect(readFileSync(join(staged.root, vendoredMeasure))).toEqual(readFileSync(join(output, "archived-source", vendoredMeasure)));
 	expect(staged.files).toContain("config/planning-score.toml");
-	expect(readFileSync(join(staged.root, "config", "planning-score.toml")))
-		.toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
+	expect(readFileSync(join(staged.root, "config", "planning-score.toml"))).toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
 	const shippedRule = readFileSync(join(staged.root, "rules", "kit-close-needs-evidence.md"));
 	const generatedRuleManifest = readFileSync(join(staged.root, "MANIFEST.tsv"), "utf8");
 	const ruleRow = generatedRuleManifest.split("\n").find(row => row.startsWith("kit-close-needs-evidence\t"));
