@@ -28,9 +28,18 @@ const decoder = new TextDecoder();
 /** AUTHORVERIFY1: the production bead reader — one `br show <bead> --json` on the named tracker. */
 async function readBeadFacts(bead: string, project: string, env: Record<string, string>): Promise<BeadFacts | null> {
 	// The caller-selected tracker read carries the environment's own --db binding (BRINITPIN1), so a bare `br show`
-	// never inherits a database the caller did not name.
+	// never inherits a database the caller did not name. `PIPELINE_BR` names the binary, so an in-test fixture
+	// tracker is what runs here and a `br` resolved against an unnamed database in the cwd never does.
+	//
+	// BEADREADNOLOCK1: a reviewer's approval read must not sit in the DB write-lock queue for its whole deadline.
+	// A bare `br show` waits on `.write.lock`; under fleet load three such reads each blocked 30 s on 2026-12-19.
+	// Only the WAIT is bounded. The data source deliberately stays the tracker's own read path: this record decides
+	// whether an approval binds, so it must not be answered from an exported JSONL that can lag a write. The flag
+	// trails the subcommand because a fixture tracker dispatches on `$1`/`$2` and would read a leading flag as the
+	// subcommand, returning nothing (that is how the front-of-command form broke the FRONTENDGATE1 control).
+	const brBin = env.PIPELINE_BR && env.PIPELINE_BR.trim() !== "" ? env.PIPELINE_BR : "br";
 	const dbArgs = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
-	const shown = await run(["br", "show", bead, "--json", ...dbArgs], { cwd: project, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
+	const shown = await run([brBin, "show", bead, "--json", ...dbArgs, "--lock-timeout", "5000"], { cwd: project, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
 	if (shown.rc !== 0 || shown.timed_out || shown.killed) return null;
 	let doc: unknown;
 	try { doc = JSON.parse(decoder.decode(shown.stdout)); } catch { return null; }
