@@ -494,14 +494,14 @@ async function run(): Promise<void> {
 	try { lstatSync(output); fail("RELEASE_ARCHIVE_EXISTS"); } catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const directory = mkdtempSync(join(out, "kit-package-"));
-	const compileTmp = mkdtempSync(join(out, "kit-compile-"));
+	const ruleManifest = packageRuleManifest(root, out);
+	const directory = mkdtempSync(join(root, ".tmp-kit-package-")); // tempsafe: Bun embeds compile argument paths; a child under the source root gives identical relative paths on every host.
+	const compileTmp = mkdtempSync(join(root, ".tmp-kit-compile-")); // tempsafe: the compile child is paired with the source-root child and removed in the finally block.
 	try {
-		const ruleManifest = packageRuleManifest(root, out);
 		const binary = join(directory, RELEASE_BINARY_NAME);
 		mkdirSync(dirname(binary), { recursive: true, mode: 0o700 });
 		const build = Bun.spawnSync([process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
-			"--no-compile-autoload-bunfig", `--target=${platformTargets[key]}`, join(root, "src/cli.ts"), `--outfile=${binary}`], {
+			"--no-compile-autoload-bunfig", `--target=${platformTargets[key]}`, join("..", "src", "cli.ts"), `--outfile=${RELEASE_BINARY_NAME}`], {
 			// Bun's cross-target compiler stages a runtime image in TMPDIR. Keep
 			// that scratch tree separate from cwd: when both are the package
 			// directory, Bun attempts to copy its scratch image onto itself.
@@ -689,8 +689,7 @@ export function releaseComponents(sourceRoot: string, lockfile?: string): Compon
 type SpdxInput = { version: string; key: string; filename: string; archiveSha: string; bunVersion: string; binarySha: string; files: { path: string; sha256: string }[]; components: Component[] };
 /** SPDX 2.3 from sealed archive bytes and the builder's embedded component inventory. */
 export function spdxSbom(input: SpdxInput) {
-	const iso = new Date().toISOString();
-	const created = `${iso.slice(0, 19)}Z`;
+	const created = `${(process.env.SOURCE_DATE_EPOCH !== undefined && /^\d+$/.test(process.env.SOURCE_DATE_EPOCH) && Number.isSafeInteger(Number(process.env.SOURCE_DATE_EPOCH)) ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000) : new Date()).toISOString().slice(0, 19)}Z`;
 	const fileEntries = input.files.map((file, index) => ({
 		fileName: file.path,
 		SPDXID: `SPDXRef-File-${index + 1}`,

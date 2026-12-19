@@ -88,3 +88,15 @@ test("archive SBOM uses the packaged builder inventory, binds final archive byte
 	const missing = await new Bun.Archive({ "bin/omp-kit": "binary fixture" }).bytes();
 	await expect(sbomFromArchive(missing, input.filename)).rejects.toThrow("SBOM_INVENTORY_MISSING");
 });
+
+test("SBOM creation time is the source date epoch when the build supplies one", () => {
+	const previous = process.env.SOURCE_DATE_EPOCH;
+	try {
+		process.env.SOURCE_DATE_EPOCH = "1700000000";
+		const document = spdxSbom({ ...input, components: releaseComponents(root) });
+		expect(document.creationInfo.created).toBe("2023-11-14T22:13:20Z");
+	} finally {
+		if (previous === undefined) delete process.env.SOURCE_DATE_EPOCH;
+		else process.env.SOURCE_DATE_EPOCH = previous;
+	}
+});
