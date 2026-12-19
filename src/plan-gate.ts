@@ -41,6 +41,8 @@ export type PlanVerdictRecord = {
 	graph_revision: string;
 	/** scorerIdentity() of the tuning that produced the verdict. */
 	scorer_id: string;
+	/** Planning-process version the plan was scored under. */
+	process_version?: string;
 	recorded_at: string;
 };
 
@@ -104,6 +106,7 @@ export function recordPlanVerdict(input: {
 	mission: string;
 	score: MissionScore;
 	tuning: PlanningScoreTuning;
+	processVersion?: string;
 	recordedAt?: string;
 }): PlanVerdictRecord {
 	const repoRoot = resolve(input.repoRoot);
@@ -118,6 +121,7 @@ export function recordPlanVerdict(input: {
 		plan_revision: sha256Hex(planBytes),
 		graph_revision: sha256Hex(graphBytes),
 		scorer_id: scorerIdentity(input.tuning),
+		...(input.processVersion === undefined ? {} : { process_version: input.processVersion }),
 		recorded_at: input.recordedAt ?? new Date().toISOString(),
 	};
 	const path = join(repoRoot, PLAN_VERDICT_RECORD_REL);
@@ -144,7 +148,7 @@ export function readPlanVerdictRecord(repoRoot: string): { ok: true; record: Pla
 		return { ok: false, reason: "VERDICT_INVALID", detail: `${PLAN_VERDICT_RECORD_REL} is not valid JSON` };
 	}
 	if (!record(value)) return { ok: false, reason: "VERDICT_INVALID", detail: `${PLAN_VERDICT_RECORD_REL} is not an object` };
-	const { schema, mission, status, weighted_score, metrics, plan_revision, graph_revision, scorer_id, recorded_at } = value;
+	const { schema, mission, status, weighted_score, metrics, plan_revision, graph_revision, scorer_id, process_version, recorded_at } = value;
 	const metricsValid = record(metrics) && Object.values(metrics).every((metric) => record(metric) && typeof metric.status === "string"
 		&& PLANNING_STATUSES.includes(metric.status as PlanningStatus));
 	if (schema !== 1 || typeof mission !== "string" || !mission.trim()
@@ -154,13 +158,14 @@ export function readPlanVerdictRecord(repoRoot: string): { ok: true; record: Pla
 		|| typeof plan_revision !== "string" || !HEX64.test(plan_revision)
 		|| typeof graph_revision !== "string" || !HEX64.test(graph_revision)
 		|| typeof scorer_id !== "string" || !scorer_id.trim()
+		|| (process_version !== undefined && (typeof process_version !== "string" || !process_version.trim()))
 		|| typeof recorded_at !== "string" || !recorded_at.trim())
 		return { ok: false, reason: "VERDICT_INVALID", detail: `${PLAN_VERDICT_RECORD_REL} does not match the plan-verdict record schema` };
 	return {
 		ok: true,
 		record: {
 			schema: 1, mission: mission.trim(), status: status as PlanningStatus, weighted_score: weighted_score as number | null,
-			metrics: metrics as Record<string, PlanningMetric>, plan_revision, graph_revision, scorer_id, recorded_at,
+			metrics: metrics as Record<string, PlanningMetric>, plan_revision, graph_revision, scorer_id, ...(process_version === undefined ? {} : { process_version }), recorded_at,
 		},
 	};
 }
