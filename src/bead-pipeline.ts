@@ -22,31 +22,27 @@ import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
-import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason } from "./pipeline-andon.ts";
-import type { StopOutcome } from "./pipeline-andon.ts";
+import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
-import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError } from "./bead-packet.ts";
+import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
 import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
 import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage, writeRoleSchemaFile, type RoleSpawnSpec } from "./role-output-schema.ts";
-export { buildRoleSpawnArgv };
-export type { RoleSpawnSpec };
-import type { BeadPacketInput, PacketContext, PacketRole } from "./bead-packet.ts";
+export { buildRoleSpawnArgv, type RoleSpawnSpec };
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
-import { PIPELINE_LAND_ENV, readBreakGlassRows } from "./land.ts";
-import type { BreakGlassRow } from "./land.ts";
+import { PIPELINE_LAND_ENV, readBreakGlassRows, type BreakGlassRow } from "./land.ts";
 import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
-import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem } from "./high-risk-review.ts";
-import type { SecondReviewChain } from "./high-risk-review.ts";
+import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
+import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts";
 
 export const PIPELINE_VERSION = 1;
@@ -260,6 +256,7 @@ export interface PipelineLedger {
 	 * qualifying inside it (the `omp-kit land` calls). Absent until the land station runs.
 	 */
 	landTiming?: { waitMs: number; qualifyMs: number };
+	frontendGate?: FrontendGateRecord;
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
 	landHadRefusal?: true;
@@ -1243,6 +1240,7 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	// BUILDING/REVIEWING/LANDING ledgers never re-enter this branch, so running work is never blocked retroactively.
 	const planGate = await planAdmissionGate(ledger, env, opts.timeoutS);
 	if (!planGate.ok) return { ok: false, code: "plan-gate", detail: planGate.detail };
+	const frontendGate = await frontendAdmissionGate(ledger, env, opts.timeoutS); if (!frontendGate.ok) return { ok: false, code: "frontend-gate", detail: frontendGate.detail };
 	return { ok: true, code: "admit:ok", detail: `disk free ${space.free} bytes on ${space.mount ?? opts.resultDir}; load ${load1} on ${ncpu} cores; ${active} agent(s) in flight` };
 }
 
@@ -5111,6 +5109,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	if (await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS) === "failed") {
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout ${checkoutPath} could not be wired to the source pre-push gate; a push from it would run no gate`);
 	}
+	const frontendGate = await frontendVerifyGate(ledger, env, checkoutPath, landed, opts.timeoutS); if (frontendGate !== null) throw new PipelineRefusal("BLOCKED:verify-frontend-gate", frontendGate);
 	const spawn = await spawnRole(
 		ledger,
 		"verifier",
