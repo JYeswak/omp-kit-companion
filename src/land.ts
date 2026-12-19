@@ -19,8 +19,7 @@ import {
 	type GateVerdictKey,
 } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { convergePublishedTip, convergeRepository } from "./converge.ts";
-import type { ConvergeResult } from "./converge.ts";
+import { convergePublishedTip, convergeRepository, type ConvergeResult } from "./converge.ts";
 import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
@@ -31,6 +30,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
@@ -39,8 +39,6 @@ import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
-
-
 type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
 type LandpipeTouched = { path: string; status: string };
 
@@ -852,7 +850,6 @@ function fullSuiteError(verdict: "FAIL" | "UNRUN"): { code: string; message: str
 		? { code: "LAND_FULL_SUITE_FAILED", message: "The complete declared suite failed against the exact candidate archive", remediation: "Repair the candidate and retry; the failed tree is cached RED and was not published." }
 		: { code: "LAND_FULL_SUITE_UNRUN", message: "The complete declared suite did not produce complete PASS evidence for the exact candidate archive", remediation: "Restore the suite runner or resolve its timeout/incomplete evidence, then retry; no publication was authorized." };
 }
-
 
 const LAND_PUBLICATION_REF = "refs/heads/main";
 // CONVERGEWAIT1: a peer's land holds the converge lock through its own pushed hook chain; 7 CFS lands in
@@ -2252,9 +2249,10 @@ async function publishQualifiedCandidate(
  * same contract as Git's native --only transaction. */
 async function commitOwnedPathsAndPublish(
 	repo: string,
-	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null } },
+	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null }; bead?: string | null },
 ): Promise<CliResult> {
 	const { paths, message, owner, base } = input;
+	const frontendGate = await frontendLandWorktreeRefusal(repo, base, paths, message, input.bead ?? null); if (frontendGate !== null) return refused(frontendGate.code, frontendGate.detail, frontendGate.remediation);
 	let checkPreflight = preparePushCheck(repo, base);
 	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 		const checkDiff = git(repo, ["diff", "--quiet", "HEAD", "--", `:(literal)${PUSH_CHECK_PATH}`]);
@@ -2392,7 +2390,6 @@ async function commitOwnedPathsAndPublish(
 		gateStartedAt,
 	});
 }
-
 
 // LANDPIPE1 (ompkit-1ra0d.218): `land --checkout NAME --bead ID --review auto`
 // closes the build -> land loop without the lead in it. One act: replay the
@@ -2799,13 +2796,14 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	const authored = await checkoutAuthoredMessage(repo, authoredCheckout, reviewedMessage, head.out.trim());
 	const landedMessage = authored.message;
 	const result = await commitOwnedPathsAndPublish(repo, {
-		paths, message: landedMessage, owner: granted.owner, base: head.out.trim(),
+		paths, message: landedMessage, owner: granted.owner, base: head.out.trim(), bead,
 		keepCheckout: request.flags.has("--keep-checkout"), namedCheckout: checkoutName, patchFile: null,
 		spawnEnv: landpipeEnv(),
 	});
 	const data = result.data as Record<string, unknown>;
 	const overall = (result.data as { overall?: string } | null)?.overall;
 	if (overall !== "PUSHED") {
+		if (result.errors?.[0]?.code === "LAND_FRONTEND_GATE") return result;
 		const prior = Array.isArray(result.errors) ? result.errors.map((entry) => `${entry.code}: ${entry.message}`) : [];
 		const refusedResult = failRoute([`refused land: ${prior.join("; ") || "publication was not verified"}`], author, "COMMIT_GATE_REFUSED");
 		return { ...refusedResult, data: { ...refusedResult.data, authored_on: authored.authoredOn } };
@@ -3939,6 +3937,7 @@ async function prepareExactParentAttempt(
 	if ("error" in owner) return owner.error;
 	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
 	if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
+	const frontendRefusal = await frontendLandRefusal(repo, candidate, paths, body.out); if (frontendRefusal !== null) return refused(frontendRefusal.code, frontendRefusal.detail, frontendRefusal.remediation);
 	const qualifiedBlobs: Record<string, WorktreeBlob> = {};
 	for (const path of paths) {
 		const entry = treeBlob(repo, candidate, path);
@@ -4437,6 +4436,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 			const qualifiedBlobs: Record<string, WorktreeBlob> = {};
 			for (const path of paths) qualifiedBlobs[path] = hashWorktreeBlob(repo, path);
 			const checkoutFlag = request.flags.get("--checkout");
+			const frontendGate = await frontendLandRefusal(repo, stranded.candidate, paths, stranded.message); if (frontendGate !== null) return refused(frontendGate.code, frontendGate.detail, frontendGate.remediation);
 			// LANDTIPEVENTS1: the publication gate starts here, so its timer starts here.
 			return publishQualifiedCandidate(repo, {
 				candidate: stranded.candidate, base: stranded.base, paths, owner: owner.owner, message: stranded.message,
