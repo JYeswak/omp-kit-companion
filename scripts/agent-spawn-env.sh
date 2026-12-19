@@ -1,18 +1,16 @@
 #!/bin/sh
-# Project an already-registered native caller into the br shim at pane startup.
-# Registration belongs to the native owner; this helper never registers,
-# adopts aliases, rewrites identities or changes leases.
+# Project an identified native caller into the br shim at pane startup.
+# This helper never registers, adopts aliases, rewrites identities or changes
+# leases. The pane root process environment is the identity proof: its
+# AGENT_NAME token (read from /bin/ps eww, never printed) must equal --agent.
 #   projection=$(scripts/agent-spawn-env.sh --agent NAME) && eval "$projection"
 # With FLEET_MAIL_BACKEND=board the projection also exports BOARD_URL (config
 # key [board] url in the fleet overlay, default http://127.0.0.1:4178/api/board)
 # and BOARD_PROFILE (the seat's Agent Mail name) for the Board CLI; unset or am
 # leaves the projection unchanged. --board-env prints only those exports, with
 # no pane proof: the seat's own name is still required.
-# Only the supported AM v1 canonical verified-live binding qualifies. Native
-# resolution runs in macOS's built-in read-only sandbox: AM 0.3.36's nominally
-# read-only CLI otherwise adopts dead aliases. Without this boundary, refuse.
-# The actual tmux socket/pane/process ancestry and project must agree before
-# any shim is installed. Other carriers or weak evidence remain unsupported.
+# The actual tmux socket/pane/process ancestry, process start and project must
+# agree before any shim is installed. Other carriers remain unsupported.
 set -u
 
 fail() {
@@ -40,7 +38,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 if [ -z "$AGENT" ]; then
-	fail "a pane identity is required (--agent NAME from Agent Mail registration)"
+	fail "a pane identity is required (--agent NAME)"
 fi
 nl='
 '
@@ -201,50 +199,64 @@ process = native(["ps", "-p", str(root_pid), "-o", "uid=,lstart="]).strip()
 uid_start = process.split(maxsplit=1)
 if len(uid_start) != 2 or uid_start[0] != str(os.geteuid()):
     refuse("ACTOR_CALLER_MISMATCH")
-# The native resolver may adopt a dead record before returning adopted-dead.
-# Denying writes in the child is essential: checking its tag afterwards is
-# too late, and a second unrestricted read would report the adopted alias live.
-if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
-    refuse("ACTOR_READ_BOUNDARY_UNSUPPORTED")
-read_policy = (
-    '(version 1)(allow default)(deny file-write*)(deny network*)'
-    # Native tmux probes use Stdio::null for stderr. The discard device is
-    # not persistent state; identity/tracker writes remain denied.
-    '(allow file-write-data (literal "/dev/null"))'
-    '(allow network-outbound (remote unix-socket (literal (param "TMUX_SOCKET"))))'
-)
-try:
-    proof = json.loads(native([
-        "/usr/bin/sandbox-exec", "-D", "TMUX_SOCKET=" + socket, "-p", read_policy,
-        "am", "agents", "resolve-pane", "--project", str(project), "--json",
-    ]))
-except (ValueError, TypeError):
+
+
+def parse_process_env(text: str, command: str) -> tuple[str, str | None] | None:
+    line = text.strip()
+    lstart: list[str] = []
+    at = 0
+    while len(lstart) < 5:
+        while at < len(line) and line[at] == " ":
+            at += 1
+        if at >= len(line):
+            return None
+        end = line.find(" ", at)
+        stop = len(line) if end < 0 else end
+        lstart.append(line[at:stop])
+        at = stop
+    while at < len(line) and line[at] == " ":
+        at += 1
+    if not line.startswith(command, at):
+        return None
+    at += len(command)
+    if at < len(line) and line[at] != " ":
+        return None
+    agent_name: str | None = None
+    agent_name_seen = False
+    for field in line[at:].split(" "):
+        if not field.startswith("AGENT_NAME="):
+            continue
+        if agent_name_seen:
+            return None
+        agent_name_seen = True
+        value = field[len("AGENT_NAME="):]
+        agent_name = value if value else None
+    return " ".join(lstart), agent_name
+
+
+process_text = native([
+    "/bin/ps", "eww", "-p", str(root_pid), "-o", "lstart=", "-o", "command=",
+])
+process_command = native(["/bin/ps", "-p", str(root_pid), "-o", "command="]).rstrip("\n")
+if not process_command:
     refuse("ACTOR_SOURCE_UNAVAILABLE")
-if not isinstance(proof, dict):
+parsed = parse_process_env(process_text, process_command)
+if parsed is None or parsed[1] is None:
     refuse("ACTOR_SOURCE_UNAVAILABLE")
-if (proof.get("schema_version") != "am.agents.resolve-pane.v1"
-        or proof.get("source") != "canonical"
-        or proof.get("binding") != "verified-live"):
-    refuse("ACTOR_SOURCE_UNSUPPORTED")
-if proof.get("agent_name") != agent:
+if parsed[1] != agent:
     refuse("ACTOR_MISMATCH")
-if proof.get("project_key") != str(project):
-    refuse("ACTOR_PROJECT_MISMATCH")
-if proof.get("pane_id") != f"{before[0]}:{before[1]}:{before[2]}":
-    refuse("ACTOR_CALLER_MISMATCH")
 after = frame()
 if (before != after or not own_ancestor(root_pid)
         or process != native(["ps", "-p", str(root_pid), "-o", "uid=,lstart="]).strip()):
     refuse("ACTOR_CALLER_REBOUND")
 provenance = {
-    "schema_version": proof["schema_version"], "source": proof["source"],
-    "binding": proof["binding"], "project": str(project),
-    "pane": pane, "socket": socket, "pane_pid": root_pid,
-    "process_start": uid_start[1], "process_start_source": "ps-lstart-seconds",
-    "resolution_boundary": "darwin-sandbox-exec-read-only",
+    "schema_version": "omp-kit.agent-spawn-env.v2",
+    "source": "process-env", "binding": "caller-process-env",
+    "project": str(project), "pane": pane, "socket": socket,
+    "pane_pid": root_pid, "process_start": uid_start[1],
+    "process_start_source": "ps-lstart-seconds",
 }
-# Preserve native evidence strength: the seconds marker is not a claim of
-# microsecond PID-reuse protection or of an authenticated alias transition.
+# The seconds lstart marker is not a claim of microsecond PID-reuse protection.
 print(f"export AGENT_NAME={shlex.quote(agent)}")
 print(f'export PATH={shlex.quote(bindir)}:"$PATH"')
 print("# native actor source: " + json.dumps(provenance, ensure_ascii=True, sort_keys=True))
