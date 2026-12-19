@@ -51,6 +51,25 @@ omp-kit planning convert --plan PLAN.md --mission core8 --admit --tracker-root .
 `--admit` creates the tracker records. Run it only after the dry run is clean
 and the plan's acceptance boxes are concrete.
 
+## 4a. Stop a converged round or polish an epic
+
+`planning round --close N` counts N comparisons (N+1 snapshots): it prints
+`CONTINUE` after one quiet round and `STOP` only after two consecutive rounds
+that change under 5% of the plan's lines or only wording.
+
+```sh
+omp-kit planning round --close 2 --out var/agent-tmp/plan-rounds --json
+```
+
+`planning round --beads EPIC` uses the same fresh-round pattern over an epic's
+existing beads. It refuses a rewrite that drops any of the five `GOAL`/`NATIVE`/
+`EXISTING`/`DECISION`/`BEST` lines before writing, and it never changes the
+bead count.
+
+```sh
+omp-kit planning round --beads EPIC --json
+```
+
 ## 5. Pick the next action
 
 ```sh
