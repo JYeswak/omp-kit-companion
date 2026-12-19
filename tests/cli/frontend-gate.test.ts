@@ -66,7 +66,7 @@ function digestOf(html: string): string {
 
 /** A repo whose served build is one committed file, with decisions (story) and sealed evidence for the current bytes. */
 function admittedRepo(root: string, opts: { story?: unknown | false } = {}): { buildDigest: string; criteriaDigest: string } {
-	const html = "<!doctype html><title>one</title>\n";
+	const html = "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>one</title>\n";
 	write(root, "dist/index.html", html);
 	const doc = foundations(opts);
 	write(root, "frontend.foundations.json", doc);
@@ -86,7 +86,7 @@ function gitIn(cwd: string, args: string[]): string {
 
 /** Commit the btp-hero-shaped decisions file (all 30 foundations and questions, no story block) with valid digests. */
 function commitNoStoryCandidate(setup: ExactParentSetup, branch: string): string {
-	const html = "<!doctype html><title>decorative hero</title>\n";
+	const html = "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>decorative hero</title>\n";
 	const doc = foundations({ story: false });
 	gitIn(setup.work, ["switch", "-q", "-c", branch, setup.base]);
 	write(setup.work, "dist/index.html", html);
@@ -166,7 +166,7 @@ test("control admits: complete decisions with a story block and sealed evidence 
 	expect(unrelated.ok).toBe(true);
 	if (unrelated.ok) expect(unrelated.applies).toBe(false);
 	// The same bead shape in a fixture whose parent carries a valid decisions file is admitted by the conveyor.
-	const html = "<!doctype html><title>control</title>\n";
+	const html = "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>control</title>\n";
 	const doc = foundations();
 	const files = {
 		"dist/index.html": html,
@@ -217,7 +217,7 @@ test("land refuses: the btp-hero da03d29556 decisions file (no story block) is r
 test("digest: the module equals the real checker, and land and verify refuse stale digests and unapproved public surfaces", async () => {
 	// Digest oracle: our build and criteria digests equal what the real checker seals.
 	const root = ownedTmp("fg-digest").path;
-	const html = "<!doctype html><title>served</title>\n";
+	const html = "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>served</title>\n";
 	write(root, "dist/index.html", html);
 	write(root, "dist/assets/app.js", "console.log('front end');\n");
 	const doc = foundations();
@@ -238,7 +238,7 @@ test("digest: the module equals the real checker, and land and verify refuse sta
 	// Land: a moved build and an edited decisions file refuse against the sealed digests.
 	const landRoot = ownedTmp("fg-digest-land").path;
 	admittedRepo(landRoot);
-	write(landRoot, "dist/index.html", "<!doctype html><title>two</title>\n");
+	write(landRoot, "dist/index.html", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>two</title>\n");
 	const moved = await assessFrontendLand(await snapshotFrontend(dirTree(landRoot)), ["site/index.html"], { where: "the candidate c0ffee" });
 	expect(moved.ok).toBe(false);
 	if (!moved.ok) {
@@ -316,20 +316,20 @@ test("digest: the module equals the real checker, and land and verify refuse sta
 		return gitIn(setup.work, ["rev-parse", "HEAD"]);
 	};
 	const ledger: FrontendGateLedger = { bead: "ompkit-ljtuu6", repo: setup.work, parent: setup.base, paths: ["site/index.html"], events: [] };
-	const stale = commitVerify("verify-stale", "<!doctype html><title>new</title>\n", "<!doctype html><title>old</title>\n");
+	const stale = commitVerify("verify-stale", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>new</title>\n", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>old</title>\n");
 	const verifyRefusal = await frontendVerifyGate(ledger, env, setup.work, stale, fixtureDeadlineS(60));
 	expect(verifyRefusal).not.toBeNull();
 	expect(String(verifyRefusal)).toContain("build");
-	const valid = commitVerify("verify-valid", "<!doctype html><title>same</title>\n", "<!doctype html><title>same</title>\n");
+	const valid = commitVerify("verify-valid", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>same</title>\n", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>same</title>\n");
 	expect(await frontendVerifyGate(ledger, env, setup.work, valid, fixtureDeadlineS(60))).toBeNull();
 	expect(ledger.frontendGate?.buildDigest ?? "").toMatch(/^sha256:/);
 	// Verify enforces owner approval for a public/client surface too, not only land.
 	const publicLedger: FrontendGateLedger = { bead: "ompkit-ljtuu6", repo: setup.work, parent: setup.base, paths: ["site/index.html"], events: [] };
-	const publicNo = commitVerify("verify-public-none", "<!doctype html><title>pub</title>\n", "<!doctype html><title>pub</title>\n", { surface: "public" });
+	const publicNo = commitVerify("verify-public-none", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>pub</title>\n", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>pub</title>\n", { surface: "public" });
 	const publicRefusal = await frontendVerifyGate(publicLedger, env, setup.work, publicNo, fixtureDeadlineS(60));
 	expect(publicRefusal).not.toBeNull();
 	expect(String(publicRefusal)).toContain("approval");
-	const publicOk = commitVerify("verify-public-approved", "<!doctype html><title>pub2</title>\n", "<!doctype html><title>pub2</title>\n", { surface: "public", approval: "exact" });
+	const publicOk = commitVerify("verify-public-approved", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>pub2</title>\n", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>pub2</title>\n", { surface: "public", approval: "exact" });
 	expect(await frontendVerifyGate(publicLedger, env, setup.work, publicOk, fixtureDeadlineS(60))).toBeNull();
 }, fixtureDeadlineS(240) * 1000);
 
@@ -370,7 +370,7 @@ test("break-glass: only a Joshua decision id recorded on the bead bypasses, and 
 		{ amDir: target.fakeBin, gitEnv: { ...target.env, PIPELINE_BR: fakeBr } });
 	const frontendCommit = (target: ExactParentSetup, branch: string, title: string, marker = true): string => {
 		gitIn(target.work, ["switch", "-q", "-c", branch, target.base]);
-		write(target.work, "site/index.html", `<!doctype html><title>${title}</title>\n`);
+		write(target.work, "site/index.html", `<!doctype html><h1>The work got easy. The proof became the work.</h1><title>${title}</title>\n`);
 		gitIn(target.work, ["add", "--", "site/index.html"]);
 		gitIn(target.work, ["commit", "-q", "-m", `feat(site): ${title} [test]\n\n${marker ? "Frontend-Gate-Break-Glass: J-2026-12-18-03\n" : ""}Bead: ompkit-ljtuu6`]);
 		const sha = gitIn(target.work, ["rev-parse", "HEAD"]);
@@ -428,7 +428,7 @@ test("wiring: the predicate lives in src/frontend-gate.ts, call sites are one-li
 	// The shared predicate refuses a real candidate at the land seam.
 	const setup = exactParentSetup();
 	gitIn(setup.work, ["switch", "-q", "-c", "frontend-wiring", setup.base]);
-	write(setup.work, "site/index.html", "<!doctype html><title>wiring</title>\n");
+	write(setup.work, "site/index.html", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>wiring</title>\n");
 	gitIn(setup.work, ["add", "--", "site/index.html"]);
 	gitIn(setup.work, ["commit", "-q", "-m", "feat(site): wiring [test]\n\nBead: ompkit-ljtuu6"]);
 	const sha = gitIn(setup.work, ["rev-parse", "HEAD"]);
@@ -441,7 +441,7 @@ test("wiring: the predicate lives in src/frontend-gate.ts, call sites are one-li
 	expect(JSON.stringify(landResult.body)).toContain("site/index.html");
 	// The legacy --paths route routes through commitOwnedPathsAndPublish and refuses before minting a commit.
 	const headBefore = gitIn(setup.work, ["rev-parse", "HEAD"]);
-	write(setup.work, "site/index.html", "<!doctype html><title>paths route</title>\n");
+	write(setup.work, "site/index.html", "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>paths route</title>\n");
 	const pathsLand = command(setup.work, ["--paths", "site/index.html", "--message", "feat(site): paths route [test]\n\nBead: ompkit-ljtuu6", "--apply", "--yes"],
 		[{ agent: "DarkFern", path: "site/index.html", exclusive: true, remaining_seconds: 3600 }],
 		{ amDir: setup.fakeBin, gitEnv: setup.env });

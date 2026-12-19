@@ -44,7 +44,7 @@ const decisions = (storyValue?: unknown) => {
 async function runCheck(doc: unknown): Promise<{ status: number; err: string; out: string }> {
 	const dir = ownedTmp("frontend-story").path;
 	mkdirSync(join(dir, "dist"), { recursive: true });
-	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>story</title><main>ok</main>");
+	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>story</title><h1>Ready means someone else can check it.</h1><main>ok</main>");
 	writeFileSync(join(dir, "frontend.foundations.json"), JSON.stringify(doc));
 	const out: string[] = [];
 	const err: string[] = [];

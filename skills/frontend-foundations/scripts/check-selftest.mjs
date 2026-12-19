@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, join } from "node:path";
+import { headlineProblemsForHtml } from "./headline.mjs";
 
 export async function selftestFrontend(flags, { cwd, reference, renderer, kit, node, run, out, err, fixtures }) {
 const fileFlag = (name) => flags.has(name) ? resolve(cwd, flags.get(name)) : null;
@@ -98,7 +99,7 @@ function decisionsDoc(dir, overrides) {
 }
 function writeProject(dir, doc, buildFiles) {
   mkdirSync(join(dir, "build"), { recursive: true });
-  const files = buildFiles || { "index.html": "<h1>ship</h1>\n" };
+  const files = buildFiles || { "index.html": "<h1>Ready means someone else can check it.</h1>\n" };
   for (const name of Object.keys(files)) {
     writeFileSync(join(dir, "build", name), files[name]);
   }
@@ -233,6 +234,65 @@ async function storyGate() {
   }
 }
 
+async function headlineGate() {
+  const page = (body) => "<!doctype html><html><body>" + body + "</body></html>\n";
+  const negatives = [
+    ["headline-anecdote", page("<h1>The button looked ready. My iPad said otherwise.</h1>"),
+      ["names a device or vendor (iPad); a prop is not a reader's stake", "has no verb of consequence; a caption is not a headline"]],
+    ["headline-question", page("<h1>What makes a build ready to ship?</h1>"),
+      ["is a question; state the claim the page proves", "is a single phrase; a headline needs a turn (two clauses or a colon)"]],
+    ["headline-two-h1", page("<h1>The work got easy. The proof became the work.</h1><h1>Ready means someone else can check it.</h1>"),
+      ["2 <h1> elements, need exactly 1"]],
+    ["headline-label", page("<h1>Ready.</h1>"), ["has no verb of consequence; a caption is not a headline"]],
+    ["headline-overlength", page("<h1>" + "Making it was easy and proving it was ready took the year. ".repeat(2) + "</h1>"), ["outside 12..110"]],
+    ["headline-weak", page("<h1>The build seemed fine</h1>"), ["has no verb of consequence; a caption is not a headline"]],
+    ["headline-device", page("<h1>Our Vercel proved the build was ready and fast.</h1>"), ["names a device or vendor (Vercel); a prop is not a reader's stake"]],
+  ];
+  for (const [name, html, wants] of negatives) {
+    const problems = headlineProblemsForHtml(html, "index.html").join("\n");
+    count++;
+    if (wants.every((want) => problems.includes(want))) pass(name, "headline predicate");
+    else fail(name, "every predicate named", "problems=" + problems);
+  }
+  for (const [name, body] of [
+    ["headline-journey-pass", "<h1>The work got easy. The proof became the work.</h1>"],
+    ["headline-tech-pass", "<h1>Ready means someone else can check it.</h1>"],
+  ]) {
+    const problems = headlineProblemsForHtml(page(body), "index.html");
+    count++;
+    if (problems.length === 0) ok(name, "replacement headline passes");
+    else fail(name, "no headline problems", problems.join("\n"));
+  }
+  // One live gate fixture proves check.mjs wires the headline check into the build verdict.
+  {
+    const dir = mkTemp("headline-gate");
+    try {
+      const inPath = writeProject(dir, decisionsDoc(dir, {}), {
+        "index.html": page("<h1>What makes a build ready to ship?</h1>"),
+      });
+      const r = await runCheck(["--in", inPath, "--foundations", MD], dir);
+      count++;
+      if (r.status !== 0 && r.stderr.includes("headline:   - is a question; state the claim the page proves")) {
+        pass("headline-gate", "a built caption fails the frontend gate");
+      } else {
+        fail("headline-gate", "rc!=0 naming the headline question predicate", "rc=" + r.status + "\n" + r.stderr);
+      }
+    } finally {
+      rmTemp(dir);
+    }
+  }
+  count++;
+  const near = "<h1" + " a".repeat(100000) + ">" + "<h1" + " b".repeat(100000);
+  const started = performance.now();
+  const nearProblems = headlineProblemsForHtml("<!doctype html><body>" + near + "</body>", "near-miss.html");
+  const elapsed = performance.now() - started;
+  if (nearProblems.length > 0 && elapsed < 1000) {
+    ok("headline-near-miss", "200 KB near miss refused in " + elapsed.toFixed(0) + " ms (< 1000 ms)");
+  } else {
+    fail("headline-near-miss", "near miss refused in < 1000 ms", "problems=" + nearProblems.length + " ms=" + elapsed.toFixed(0));
+  }
+}
+
 async function failedExit() {
   const dir = mkTemp("failedexit");
   try {
@@ -307,7 +367,7 @@ async function staleBuild() {
       fail("stale-build", "seal step rc 0", "rc=" + r0.status + "\n" + r0.stderr);
       return;
     }
-    writeFileSync(join(dir, "build", "index.html"), "<h1>changed</h1>\n");
+    writeFileSync(join(dir, "build", "index.html"), "<h1>The proof became the work.</h1>\n");
     count++;
     const r = await runCheck(["--in", inPath, "--foundations", MD, "--evidence", evPath], dir);
     if (r.status !== 0 && /evidence stale: build digest mismatch/.test(r.stderr)) {
@@ -487,7 +547,7 @@ if (approvalDecisionsOnly) {
 } else {
   for (const test of [positive, missingId, extraId, emptyObject, undecided, questionsNotAsked, failedExit,
     forgedExit, staleBuild, wrongApproval, needsJudge, overlayAbsent, malformed,
-    wrongOutputAndCriteria, approvalDecisions, storyGate]) {
+    wrongOutputAndCriteria, approvalDecisions, storyGate, headlineGate]) {
     await test();
   }
 }

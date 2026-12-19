@@ -244,8 +244,8 @@ A question with no answer at design time is written into `questionsNotAsked` as 
 ## F18 — Voice and copy
 - **Decides:** how the surface sounds.
 - **Questions:** Tone? Label rules? Microcopy? Empty/error copy? Jargon rules? Claim rules?
-- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss.
-- **Verifies:** voice score gate (banned words + approved claims, CI).
+- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss; the headline is a claim the body pays off, never a caption or a question.
+- **Verifies:** voice score gate (banned words + approved claims, CI) + the `headline` check on every built `<h1>` (exactly one `<h1>`; not a question; no device or vendor; a verb of consequence; 12–110 characters; two clauses or a colon).
 - **Reference:** GOV.UK voice/content: https://www.gov.uk/guidance/content-design ; Shopify Polaris voice: https://polaris.shopify.com/content/voice-and-tone
 - **Layer:** doctrine (voice).
 
