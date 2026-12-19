@@ -4,6 +4,241 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.222] - 2026-12-19
+
+### Added
+
+- **Every pipeline role spawn carries the native output-schema contract.**
+  The driver writes the role's result JSON schema beside its prompt and
+  overlay and spawns with `--output-schema <schema> --output-schema-mode
+  strict`. A role whose yield violates the schema exits 4 with no
+  schema-valid result, and the run parks on `PARKED:role-schema-refusal`
+  (`ROLE_SCHEMA_REFUSAL`) with custody released and partials kept, instead
+  of hand-parsing the yield into an unusable result file (`ROLE_FAILED`).
+  `buildRoleSpawnArgv` and its spec live in `src/role-output-schema.ts`
+  (re-exported from `src/bead-pipeline.ts`, which shrinks by a dozen
+  lines); the spec's `schemaFile` stays optional so schema-less spawns keep
+  today's argv. Operator floor: the flags require an omp that lists
+  `--output-schema` in its headless help; an older omp refuses the unknown
+  flags at spawn time as a visible `ROLE_FAILED`, never a silent pass.
+- Bead: ompkit-5197gm.1
+- **Seats now read their own request inbox and publish one seat record (`extensions/kit-seat.ts`).**
+  The extension watches `$TERN_PANE`-keyed request files, claims each atomically, and acts only on
+  its own session bound to `(repo, session_id, session_file, pane_id)`: a stale-session request is
+  refused as `STALE_SESSION`, a reused pane as `PANE_REUSED`, and a child session never consumes
+  the parent inbox. Each request gets a typed receipt (`accepted`, `delivered`, `refused`,
+  `retrying`, `reconciled`); delivery is confirmed only after `turn_start`/`agent_start` or
+  `mode_changed`, `busy` refusals retry until the session settles, and a claim left across a crash
+  reconciles as `UNKNOWN_NOT_REPLAYED` without replay. Headless seats answer mode requests with
+  `SEAT_NOT_TUI`, and a goal observed paused through `goal_updated` (`state.enabled === false` /
+  `goal.status === "paused"`) or a `goal_paused` mode state refuses goal enter/resume with
+  `JOSHUA_PAUSED_GOAL`; request reads are capped at 256 KiB.
+- Release packaging now bundles `extensions/kit-seat.ts`, so the extension load gate resolves its `src/type-guards.ts` import inside the package instead of failing the `darwin-arm64-none` build with `EXTENSION_LOAD_FAILED`; the packaging contract is asserted from the exported `BUNDLE_ERRORS` map. Bead: ompkit-5197gm.5.
+- Bead: ompkit-5197gm.5
+- **Seat goals arm through omp's native session-mode API instead of pane typing (NATIVEMODES1).**
+  New `extensions/kit-session-modes.ts` transport `armSeatGoal` calls
+  `ctx.sessionModes.set({ mode: "goal", action: "enter" | "resume", objective,
+  tokenBudget })` and records the typed result (`ok`, `changed`, `state`, or
+  the refusal code `busy` / `conflict` / `disabled` / `invalid_request`), so a
+  seat with a held draft is armed without touching the draft and a refusal is
+  never reported as delivered. `docs/native-surfaces.md` maps every kit paste
+  path (goal arming, idle nudge, parked-seat wake, self-restart resume,
+  upgrade notice) to its native surface with ADOPT / EXTEND / BUILD, and the
+  `omp-native` skill carries the plan, goal and loop mode map.
+- Bead: ompkit-df90aq
+- **`omp-kit tick` and `omp-kit loop` are the installed chief-loop entrypoints.**
+  The CEO tick and learning loop used to run only as scripts below one seat's private
+  skill checkout (15,864 skill-path invocations in 420 sessions/24 h). `tick run|report|prove|selftest`
+  evaluates the chief's signals from state-dir probes with missing producers surfacing UNKNOWN
+  (never green) and reports measured/unmeasured/malformed wins with lesson level and
+  convert candidates from the wins ledger; `loop --contract|--check|--write|--prompt|--check-prompts`
+  generates the learning contract from the installed tick and checks role prompts carry its
+  pointer (newest version wins, one same-directory `inherit:` hop allowed, legacy marker
+  accepted during migration). Neither verb reads or shells out to a private skill path, so both
+  work from any directory. `scripts/chief/` ships the migrated cadence: a single-flight
+  `tick-timer.sh`, a launchd template with `@...@` placeholders, and the old→new cutover map.
+  README: tick/loop share one Command-reference row and nine description cells were condensed
+  (wording only, no grammar change) to stay under the staged-readme S1-bytes ceiling.
+- Bead: ompkit-ey4i2.9
+- **Planning kickoff refuses a plan with no `## Tests` table or a row missing
+  why/how/gate/kill evidence (`TESTS_TABLE_MISSING` /
+  `TESTS_ROW_INCOMPLETE`).** `src/planning-tests.ts` adds a pure
+  `parseTestsTable`/`checkTestsTable` pair (one row per behaviour with columns
+  what, why, how, gate, kill evidence); `checkKickoff`/`runPlanningKickoff`
+  accept `{ requireTestsTable: true }` and fold the Tests verdict into
+  `overall`, `data.tests` and errors without changing the default gate.
+- Bead: ompkit-i1p0zd.1
+- **`ovnfs-reaper` service job**: hourly lockedRun job that runs the operator's `ovnfsReaper` argv
+  (the ovnfs checkout reaper) through the stable Developer-ID launcher, so launchd's removable-volume
+  grant applies; `omp-kit service install ovnfs-reaper` renders the stable launcher and
+  `service run ovnfs-reaper`. Unconfigured until `ovnfsReaper: {argv, cwd}` is set in
+  `fleet-watch.json` (OVNFSREAPSVC1, ompkit-km3iv6).
+- **Story before pixels: `frontend-foundations` starts with the page's story and the gate refuses a decisions file without one.**
+  `SKILL.md` workflow opens at step 0 (Joshua, 2026-12-18, J-2026-12-18-27): write `story` in
+  `frontend.foundations.json` before any foundation, token or render — one `thesis`, 3-7 ordered `beats`,
+  each with `finding`, `evidence`, `turningPoint`, `cost` and `visual`. `references/foundations.md` carries
+  the owner question bank Q13 (what should the reader believe after ten seconds, which finding proves it,
+  and what did it cost to learn). `check.mjs` refuses a decisions file whose `story` block is missing, has
+  a blank thesis, fewer or more than 3-7 beats, or a beat without `evidence` and `visual`, naming the
+  field and Q13; the selftest fixture gains a complete story spine and two story negatives. `init.mjs`
+  now merges into an existing `frontend.foundations.json` (keeping its `story` and choices) instead
+  of refusing, so step 0's story survives step 1.
+- Bead: ompkit-l4x8rk
+- **frontend gate:** the conveyor's admission now refuses `BLOCKED:frontend-gate` a change whose declared paths are front-end files (the repo's own `.omp/frontend.toml` globs, or the skill defaults: html/css/scss/tsx/jsx/vue/svelte/astro sources, `site/**`, `web/**`, `app/**/page.*`) when the parent has not completed the frontend-foundations skill. The refusal names the missing step: the `story` block (thesis and 3-7 beats from STORYFIRST1), the `questionsNotAsked` pass, the undecided foundation id, the sealed `omp-kit frontend check` evidence, the build digest, or the owner approval (ompkit-ljtuu6).
+- **frontend gate:** every publishing route (`--exact-parent`, `--paths`, `--patch`, `--review/--bead`, and the adopted stranded tip) refuses a front-end change without the decisions evidence, and `--exact-parent` plus the pipeline's verify station bind the candidate's served build to the exact `sha256` the checker seals in `frontend.evidence.json`, recomputed from the candidate's committed build directory byte-for-byte (the same algorithm as `skills/frontend-foundations/scripts/check.mjs`). Stale evidence, a moving build, or an edited decisions file refuse `LAND_FRONTEND_GATE` / `BLOCKED:verify-frontend-gate`.
+- **frontend gate:** a public or client surface (`.omp/frontend.toml` `surface`) lands and verifies only with an owner approval record naming the exact `buildDigest` and `criteriaDigest`; an unrecognized surface value is refused (never defaulted to private). Break-glass is honored only for a Joshua decision id (`Frontend-Gate-Break-Glass: J-YYYY-MM-DD-NN`) recorded on the bead record, and the ledger records the id that was used; a commit-message marker not recorded on the bead is refused.
+- **frontend gate:** `frontend.evidence.json` and `frontend.approval.json` are file-based and unauthenticated; their trust boundary matches the format `omp-kit frontend check` writes and reads.
+- `skills/frontend-foundations/SKILL.md` now opens by stating that every front end goes through the skill and the conveyor and land refuse it otherwise.
+- **review: an approval binds the acceptance and the change, so `land` closes its own bead
+  (AUTHORVERIFY1, `ompkit-az30ri`).** `omp-kit review approve <bead> --export <sha>` records the
+  reviewer, the acceptance digest and the change identity in the kit state dir; `omp-kit verify`
+  recomputes both at the close and refuses `ACCEPTANCE_CHANGED_SINCE_APPROVAL`,
+  `APPROVAL_BY_AUTHOR`, `APPROVAL_BINDS_OTHER_DIFF` (a tree-identical re-parent is admitted) and
+  `GATE_APPROVAL_REQUIRED` for test, oracle, gate or authority changes. A close of a bead with no
+  record is refused `APPROVAL_MISSING` with the reviewer's exact command as its remedy, whatever the
+  actor; a stale record refuses every actor.
+- **land closes its own bead.** After `land` publishes, the kit runs verify at the published sha and
+  closes the bead its `Bead:` trailer names, reporting `published but not closed: <code>` when verify
+  refuses; `[v]` judgement boxes and `[live]`/`[after]` readbacks still require a non-author.
+- **PLANTEST1 acceptance witness: `tests/cli/planning-tests.test.ts`.**
+  Covers the `## Tests` table gate end to end through
+  `PLANNING_KICKOFF_MODULE` (missing table, incomplete row, valid table, and
+  the `runPlanningKickoff` refusal), so the planted-parent replay fails
+  without the wiring and passes with it.
+- **`jeff-planning-enhanced` carries steps 3b and 3c.** The kit skill now names
+  the skills-mapping rule (J-2026-12-18-46) and the plan Tests table with its
+  technique picker and oracle-gates gate ladder (J-2026-12-18-50).
+- Bead: ompkit-hvvlfx
+- **`omp-kit planning round --close N --out DIR` decides the planning stop rule in code.** It reads the round plan
+  snapshots under `--out` (the `rounds.jsonl` rows, or `round_<n>.md` copies beside it), computes the line-level
+  change between consecutive rounds, and prints `STOP` only after two consecutive rounds changed under 5% of the
+  plan's lines or changed wording alone; one quiet round, or any later noisy round, prints `CONTINUE`. A model never
+  decides the verdict.
+- **`omp-kit planning round --beads EPIC` polishes an epic's beads in place through `br`.** Every rewrite is
+  validated before any write: a bead whose rewrite drops one of the five prior-art lines (`GOAL`, `NATIVE`,
+  `EXISTING`, `DECISION`, `BEST`) refuses the whole pass, and the epic's bead count never changes.
+- Bead: ompkit-tpbxb
+
+### Changed
+
+- fix(load): pin the Tern probe env in load-doctor units so the test is green identically on seats and CI (LOADENV1 ompkit-loadenv1-07trj)
+- `collectTernPanes` takes an optional env (default `process.env`, so production behavior is unchanged) and the LOADSEAT1 unit drives discovery through it with ambient `TERN_PANE` forced, so the regression fires everywhere instead of only on seats.
+- The module under test loads through `LOAD_DOCTOR_MODULE` so the planted box replays the file against the parent tree.
+- docs(planning): land the stamped planning standard BAR v1 (`docs/planning/BAR@v1-64eabaf7.md`, sha256 `64eabaf7…737bd`, 27,388 bytes, byte-identical to the stamped file) with `docs/planning/BAR.md` as the current-version pointer and the PLANVERSION1 change rule (J-2026-12-18-53, `ompkit-20flav`).
+- feat(planning): version the planning process as `planning-process@v1` (`docs/planning/process@v1.json`), print `process_version` from `planning score`, record it in `.omp/plan-verdict.json`, and add `planning process compare --current vN --candidate vN+1` refusing a candidate that drops a planted-defect catch or adds false refusals (`ompkit-20flav`).
+- fix(planning): reject malformed process markers, validate fleet process versions, require matching battery shapes, and leave the v1 battery evidence explicitly UNVERIFIED until a runner exists (`ompkit-20flav`).
+- **planning score and convert enforce pinned-revision citations for load-bearing claims (BAR row 2).**
+  `planning score` adds the `claim_citations` metric and `planning convert --dry-run` / `--admit` report
+  citation findings (`CITATION_MISSING`, `CITATION_UNRESOLVED`, `TARGET_MARKED_FACT`, `TARGET_UNMARKED`)
+  naming the exact claim and unresolvable file or range. The detector is deliberately narrow so ordinary
+  plan prose does not fail: an explicit `FACT:` marker (or bracketed/bold FACT) always marks a
+  load-bearing claim; otherwise a sentence is load-bearing only when it carries an artifact reference
+  (a path-shaped token with `/` or a recognized file extension, or a backticked command) **and** a
+  present-tense state predicate (ships, exists, is defined, has, uses, ...); a bare `x.y.z` version is
+  not an artifact reference. Explicit `HYPOTHESIS:`, `OPEN:` or `TARGET:`
+  marks a target statement and needs no citation; a future-tense sentence (`will`, `shall`, `going to`,
+  `plans to`, `eventually`) about an artifact must carry one of those target markers, never `FACT:`.
+  A citation resolves only as `path:line` / `path:start-end` within the repository and file bounds
+  (committed symlinks are followed, then containment is re-asserted against the real root and target),
+  a commit sha (checked with `git rev-parse` when `<root>/.git` exists, else a 7-40 hex sha shape), a
+  tracker id or tracker link, a command + output + ISO date, or a sha256/hash digest; a bare path
+  mention is checked for existence only, so a missing file fails as `CITATION_UNRESOLVED`. Flag
+  operands (`--content payload.json`) and bare version tokens are not file citations. Fenced blocks
+  other than `text`/`markdown` are skipped. Empty or missing plan text is not a new failure; malformed
+  input returns a structured finding and never throws. Configs without `claim_citations` weights or
+  targets still validate, and existing convert/score behavior is unchanged for plans with no findings.
+  New logic lives in `src/planning-cite.ts` with net-zero line changes in the over-cap planning modules.
+- Bead: ompkit-31lxl7
+- **Live seat state now comes from the `kit-seat` record, and the plane no longer parses session journals (`src/plane-tern.ts`).**
+  Observation and identity join read the `kit-seat` record for idle/busy verdicts and goal state, failing closed as `UNKNOWN`
+  when the record is missing, stale, mismatched or invalid. Offline liveness is read through the installed `omp session lease`
+  CLI, and the journal parser moved to `src/session-journal.ts` for the remaining proof and usage readers. A goal whose mode
+  entry is older than the last 600 journal lines is still reported from the seat record.
+- Bead: ompkit-5197gm.6
+- LSOFTRUNC1: the scratch reaper's system-wide lsof census now raises its output cap to the 64 MiB file cap (`maxOutputBytes` on the runner, set by `takeLsofPipeSnapshot`) instead of the 8 MiB default that truncated this host's 8.93 MiB census into a null snapshot and a 30-minute TIMEOUT; other runner uses keep the 8 MiB default.
+- load: LOADENV1 names its changelog fragment after the bead slug (PR #982)
+- **A reservation now ends with the run that took it, and stale holds are visible.** `omp-kit reserve`
+  records the grant time and the owning process (an incarnation of `process.ppid`, the process that ran
+  omp-kit, the same caller pid `scratch use` records) in the hold's Board labels. Every read enforces both:
+  a hold past its `until`, or one whose owning process is provably gone, is neither listed by
+  `omp-kit reservations` nor counted as a conflict by `reserve`, `release` or the staged-path hook, so a
+  run that blocked or crashed no longer holds a file until its lease runs out. A hold with no readable
+  owner keeps blocking (fail closed), and a hold that ends this way is reported under `ended` with its
+  owner's pid instead of vanishing silently.
+- `omp-kit reservations --stale MINUTES` adds a census of every open hold older than the limit, each with
+  owner, path and age in minutes (oldest first); a hold taken before this change has no recorded grant time
+  and is never reported as stale. `--stale` cannot combine with `--check-staged`, and a limit that is not a
+  whole number of minutes is refused as `STALE_LIMIT_INVALID`.
+- The reservation liveness, ended-hold and census logic lives in `src/fleet-guard/reservation-owner.ts`;
+  `src/fleet-guard/board-reservations.ts`, `src/cli.ts` and `src/commands.ts` stay at their parent line counts.
+- Bead: ompkit-i3s6g
+- fix(cache-retain): canonicalize lsof paths against symlinked roots and use the shared load-scaled liveness window, so an open log under `/var` -> `/private/var` is retained and a loaded host is not falsely `UNVERIFIED`.
+- GRAPHHYGIENE1: `omp-kit graph hygiene --repo PATH --json` reports per goal label the loose open beads (no dependency edge, no plan: label), assignments stale for 24 h (not in_progress, no live reservation, no commit naming the bead), and bv's top pick per goal with claimability; `--repair --yes` releases only the stale assignments and comments the prior assignee, never touching in_progress, reserved or committed beads.
+- GUARDHOLDSEEN1: one holder-identity rule (`src/fleet-guard/holder.ts`, case- and space-insensitive) for the git commit guard's reservation classification and the write-tool hot-path hold matching, so a seat's own live exclusive Board hold is never read as another holder's; `reservationGaps` takes an injectable Board reader so custody classification is unit-testable.
+- `omp-kit land --exact-parent` (and `--queue`) carries a recorded approval and gate verdict across a re-parent only when `git range-diff` reports the single pair as `=` and `git patch-id --verbatim` still matches the reviewed patch. The successor's merged tree is re-tested with the tests selected for its changed paths: every selected test must run and pass; a red re-test refuses, while an empty/unrun selection runs the full gate. A reviewed path changed on trunk, a changed hunk, or a conflict still refuses by name, and a PR-CI-scoped successor whose patch is not byte-identical stops with `LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW`. A re-parent receipt records the old/new SHA, parents, reviewed and published diff digests, verbatim patch-id, inherited trunk paths, re-test state and gate verdict; the pipeline's bead comment (and a break-glass land's) records the old/new SHA, patch-id and re-test result, and the conveyor's `pr-land-unverified` / `SECOND_REVIEW_STALE` checks accept the same receipt-bound reviewed diff digest.
+- Follow-up hardening: an empty selected-test re-test runs the full gate; CI-scoped successors without a byte-identical patch or with inherited trunk paths hold for their own review and CI; queue inherited paths refuse; patch identity is `--verbatim` and range-diff equality is required; a held successor records its own parent in the identity; the LANDAUTHCOMPOSE fixture expects the successor full-gate call when no selected tests exist; a patch that changes its own tests re-tests those files instead of the whole affected closure; the pipeline routes `LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW` to parent-moved rework, the receipt's carry flag reflects the final attempt, and a red re-test is never accepted merely because a full gate ran; the land.ts fix stays inside the module-size ceiling.
+- Bead: ompkit-z6yym
+
+### Fixed
+
+- The skill-topology SessionStart gate no longer hardcodes the operator's home
+  directory. Gate and hook paths resolve at call time from
+  `SKILL_TOPOLOGY_GATE_PATH` / `SKILL_TOPOLOGY_HOOK_PATH` when configured,
+  otherwise from `$HOME/.local/bin/<command>`, falling back to the bare command
+  name when no HOME is set. A synthetic HOME picks up its own gate, and a
+  missing gate still surfaces as the existing named SessionStart advisory.
+- **Planning convert refuses a plan that yields zero items and zero unparseable blocks.**
+  A whole legacy-shaped plan (plain `###` headings with WHAT/WHY/ACCEPTANCE but no fenced
+  ` ```text ` block) used to convert to nothing with an empty FINDINGS report. `runPlanningConvert`
+  now reports a typed `NO_PLAN_ITEMS` item finding naming that executable items must sit inside a
+  fenced ` ```text ` block and marks the report `overall: REFUSED` (nonzero exit), in both
+  dry-run and apply paths.
+- Bead: ompkit-9esala
+- **site render carries no host identity, byte-identical across seats.**
+  Removed the `<meta name="rendered-by">` tag (it embedded `AGENT_NAME`)
+  from `scripts/site/render.mjs`, so `renderSite(content)` returns
+  identical bytes regardless of `AGENT_NAME`, `HOSTNAME`, `USER`, `HOME`,
+  `TZ` or locale. `tests/cli/site-render.test.ts` (`REPROXM1-render`)
+  renders the same content under two different host-identity
+  environments (plus one fully unset) and asserts byte-identical output
+  with no `rendered-by` marker and neither seat name; the test reads the
+  module through `SITE_RENDER_MODULE` so `plant-parent.sh` can replay it
+  against the parent renderer, where it fails by assertion.
+- **fleet-guard: raw scratch allocators are refused before they create an unowned directory.** `mkdir`,
+  `mktemp -d`, `tar` extraction (`-C`), `unzip -d`, and `cp`/`mv` destinations under `var/agent-tmp/` now judge
+  the first scratch child with the existing `.owner` check: an owned directory admits, while a missing `.owner`
+  refuses with the SCRATCHNEW1 message naming `omp-kit scratch new --label <x> --json`. Paths outside the
+  scratch root are unchanged.
+- **Known scope limits:** `gmkdir`, `install -d`, `rsync`, and computed `cd` destinations are not covered by
+  this allocator extractor and keep their existing behavior.
+- **Template-less `mktemp -d -p var/agent-tmp` and `--tmpdir=var/agent-tmp`:** the scratch-root directory itself
+  now reaches the ownership guard, so an unowned root refuses with SCRATCHNEW1 instead of a generic allocator error.
+  The acceptance is folded into the existing predicate on the same line, so the module stays at its parent line ceiling.
+- Bead: ompkit-qmdtp
+- **A raw `wrangler pages deploy` (or `wrangler deploy`) is refused before it runs in any project that carries `frontend.foundations.json`, and the refusal names `omp-kit site publish` as the only deploy path.**
+  Deploying around the kit skipped the owner-approved story, the picked direction, every review of the exact
+  page, and the site and frontend checks that `omp-kit site publish` requires. Projects without the file and
+  non-deploy wrangler commands (dev, login, list, `--version`, `--dry-run`) are unchanged. A break-glass needs
+  a `Frontend-Gate-Break-Glass: J-YYYY-MM-DD-NN` line recorded on the bead the seat owns.
+- Bead: ompkit-r1brg5
+- **Install postcheck: the release cutter's own lease file no longer fails an install.** `<stateRoot>/release-cutter.lock`
+  (written by `scripts/release-local.sh` while a cut is in flight) joins the fenced kit producer namespaces, so an
+  isolated install postcheck attributes its writes instead of ending `KIT_POSTCHECK_FAILED` and rolling the install
+  back (measured: the 0.2.221 install, receipt `2b145cbf`). (POSTCHECKCUTTER1, ompkit-r3d55h)
+- **`omp-kit project add` mints seat names natively, with no Agent Mail call.** Names are deterministic and unique against the existing roster and the Board's actors, a requested `--model` pin is still written to the roster entry, roster names are reused on resume, and undo no longer calls Agent Mail (`ompkit-tnqyr.6.2`).
+- Keep `src/project-add.ts` and `tests/cli/project-add.test.ts` at their parent module-size ceilings by moving the native mint helpers and NOAMADD1 cases into dedicated files.
+- **The release now ships the source license beside the five flywheel scene ports.** The ports derive from agentic_coding_flywheel_setup under the MIT License with the OpenAI/Anthropic Rider; `scripts/site/scenes/LICENSE` carries the full text unmodified, every derived scene file names `./LICENSE` in its header, and the client bundle embedded by every rendered page starts with a legal comment holding the full license text.
+- Bead: ompkit-vkpv0g
+- `omp-kit scratch plan` no longer degrades every row to a SKIP on a loaded host: the per-directory tree preview budget now adds the interpreter start-up it actually measured, instead of assuming a fixed 750 ms covers it. When a preview still runs out of time, one bounded retry asks for twice what the timed-out spawn consumed and keeps that larger budget for the rest of the plan, so sizes and the REAP/LIVE/QUARANTINE verdicts that depend on them survive load spikes. The entry and depth caps and the plan's 25 s headroom are unchanged.
+- Bead: ompkit-ykpf7u
+- **autocut: every external preflight call is time-bounded.** `product_beads` (and `cadence`) now run
+  under `run_bounded --timeout ${AUTOCUT_PREFLIGHT_TIMEOUT_S:-1800}` like `verdict` and `ci` already
+  did, so a stuck `release-notes.ts product-beads` is killed after the bound and logged as
+  `autocut: product_beads preflight timed out after Ns` with the candidate skipped as
+  `product-bead-floor` instead of wedging the hourly cut. A fast stub still selects its candidate
+  unchanged. Covered by `tests/cli/autocut-preflight-bound.test.ts` (planted 60s sleep vs instant stub).
+- Bead: ompkit-z6l1s6
+
 ## [0.2.221] - 2026-12-19
 
 ### Added
