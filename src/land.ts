@@ -13,11 +13,8 @@ import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
 import { preflightCatchUp, stagePatchNewPaths } from "./converge.ts";
-import {
-	VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest,
-	readGateVerdict as readLandGateVerdict, runtimeDigest, selectionDigest, writeGateVerdict,
-	type GateVerdictKey,
-} from "./land-gate-verdict.ts";
+import { VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest, readGateVerdict as readLandGateVerdict,
+	runtimeDigest, selectionDigest, writeGateVerdict, type GateVerdictKey } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { convergePublishedTip, convergeRepository, type ConvergeResult } from "./converge.ts";
 import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
@@ -32,6 +29,7 @@ import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStal
 import { releaseRoot } from "./paths.ts";
 import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
+import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
@@ -39,7 +37,7 @@ import { normalizeStart } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
-type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean };
+export type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean; subcommand?: string; deadlineMs?: number };
 type LandpipeTouched = { path: string; status: string };
 
 function gitEnvironment(reflogAction?: string): Record<string, string> {
@@ -53,14 +51,21 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	return env;
 }
 
-function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
+export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
+	let skip = 0; while (args[skip] === "-c") skip += 2;
 	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
-	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
+	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out, subcommand: args[skip] ?? "", deadlineMs: timeoutMs };
+}
+
+/** LANDCHECKOUTSILENT1: land's own bookkeeping switch in its private exact-parent checkout runs with hooks disabled. */
+export function hookfreeSwitchSync(checkout: string, candidate: string, timeoutMs = 30_000): GitResult {
+	return git(checkout, ["-c", "core.hooksPath=/dev/null", "switch", "-q", "-C", "main", candidate], undefined, timeoutMs);
 }
 
 /** Git's own first stderr line for a refusal, scrubbed then bounded (previewText scrubs first, so a token
  * crossing the bound never leaks its prefix); "no git output" when it printed nothing. */
 export function landGitDetail(result: GitResult): string {
+	if (result.timedOut) return formatSwitchTimeout(result);
 	const line = result.err.split("\n").map(text => text.trim()).find(text => text !== "") ?? "";
 	return line === "" ? `git exited ${String(result.code)} with no output` : previewText(line, 300);
 }
@@ -4015,24 +4020,19 @@ async function publishExactParentAttempt(
 		// ovnfs may copy Git's in-flight ref lock files along with actual refs.
 		// Check the new checkout before its first Git write, inside normal release custody.
 		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir, checkout, name, git: runners.git });
-		const switched = inherited.ok ? git(checkout, ["switch", "-q", "-C", "main", candidate]) : null;
+		const switched = inherited.ok ? hookfreeSwitchSync(checkout, candidate) : null;
 		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
 		timing.checkout_construct = performance.now() - checkoutStarted;
 		if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
-			const detail = !inherited.ok ? `could not verify the provenance of ${inherited.lock}` :
-				switched !== null ? landGitDetail(switched) : "private Git directory unavailable";
-			early = {
-				head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${detail}`,
-				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${detail}`, "Nothing was published. Inspect the refused lock without deleting a canonical Git lock."),
-			};
+			const detail = !inherited.ok ? `could not verify the provenance of ${inherited.lock}` : switched !== null ? landGitDetail(switched) : "private Git directory unavailable";
+			early = { head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${detail}`,
+				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${detail}`, checkoutSwitchRemediation(inherited.ok, switched)) };
 		} else {
 			const publicationStarted = performance.now();
 			try {
-				result = await publishQualifiedCandidate(repo, {
-					candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
+				result = await publishQualifiedCandidate(repo, { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
 					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt, admissionDeadlineAt, ...(service.witness ? { service } : {}),
-				}, deferTipEvent);
+					gateStartedAt, admissionDeadlineAt, ...(service.witness ? { service } : {}) }, deferTipEvent);
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,

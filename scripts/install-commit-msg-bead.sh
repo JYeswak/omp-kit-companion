@@ -876,8 +876,8 @@ fi
 input=""
 case "$kind" in
 	pre-push | reference-transaction | post-rewrite)
-		input=$(mktemp "${TMPDIR:-/tmp}/kit-mirror-input.XXXXXX") || exit 1
-		cat > "$input" || exit 1
+		input=$(mktemp "${TMPDIR:-/tmp}/kit-mirror-input.XXXXXX" 2>/dev/null) || { printf '%s: REFUSED at step input-capture-scratch of the %s dispatcher: cannot stage the transaction input (check TMPDIR); no member ran\n' "$kind" "$kind" >&2; exit 1; }
+		cat > "$input" 2>/dev/null || { printf '%s: REFUSED at step input-capture of the %s dispatcher: cannot read the transaction lines on stdin; no member ran\n' "$kind" "$kind" >&2; exit 1; }
 		;;
 esac
 rc=0
