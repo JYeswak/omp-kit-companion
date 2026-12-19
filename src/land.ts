@@ -2403,8 +2403,8 @@ async function commitOwnedPathsAndPublish(
 // so this is an independent session, never a non-author review), record the
 // verdict as review trailers, reserve the touched paths, then land through the
 // single publisher (commitOwnedPathsAndPublish). A FIX verdict or a refused
-// land routes its findings to the checkout's author (checkout file, plus
-// best-effort `am mail send` to the author seat), never to the lead. No new
+// land routes its findings to the checkout's author (a checkout file), never
+// to the lead. No new
 // refusal codes: every failure reuses an existing code. The non-author gate
 // stays `omp-kit verify` at close.
 const LANDPIPE_PROMPT_BYTES = 128 * 1024;
@@ -2412,7 +2412,7 @@ const LANDPIPE_DIFF_BYTES = 96 * 1024;
 const LANDPIPE_REVIEW_DEADLINE_S = 300;
 const LANDPIPE_RESERVE_DEADLINE_S = 30;
 const LANDPIPE_COPY_BYTES = 4 * 1024 * 1024;
-const LANDPIPE_MAIL_BYTES = 32 * 1024;
+const LANDPIPE_FINDINGS_BYTES = 32 * 1024;
 const LANDPIPE_BOX_DEADLINE_S = 900;
 const LANDPIPE_BOX_BYTES = 4 * 1024 * 1024;
 
@@ -2675,22 +2675,14 @@ function landpipeForeignHolders(repo: string, seat: string, paths: string[]): { 
 	return { blockers };
 }
 
-/** Route FIX findings to the author: always a checkout file, plus best-effort mail to the author seat. Never the lead. */
-function landpipeRouteToAuthor(repo: string, checkout: string, seat: string, author: string | null, bead: string, subject: string, findings: string[]): { routed: string[]; text: string } {
+/** Route FIX findings to the author as a checkout file. Never the lead. */
+function landpipeRouteToAuthor(checkout: string, author: string | null, bead: string, findings: string[]): { routed: string[]; text: string } {
 	const routed: string[] = [];
 	const body = [`# Land review: ${bead}`, ``, `Verdict: FIX`, `Bead: ${bead}`, ``, ...findings.map((finding) => `- ${finding}`), ``].join("\n");
 	try {
-		writeFileSync(join(checkout, `land-review-${bead}.md`), body.slice(0, LANDPIPE_MAIL_BYTES));
+		writeFileSync(join(checkout, `land-review-${bead}.md`), body.slice(0, LANDPIPE_FINDINGS_BYTES));
 		routed.push("checkout-file");
-	} catch { /* mail below still routes */ }
-	if (author !== null) {
-		try {
-			const mail = kitlibRunSync(["am", "mail", "send", "--project", repo, "--from", seat, "--to", author,
-				"--subject", subject.slice(0, 200), "--body", body.slice(0, LANDPIPE_MAIL_BYTES)],
-				{ cwd: repo, deadline_s: LANDPIPE_RESERVE_DEADLINE_S, max_output_bytes: 64 * 1024, env: landpipeEnv() });
-			if (!mail.timed_out && !mail.killed && mail.rc === 0) routed.push("mail");
-		} catch { /* checkout file already routes */ }
-	}
+	} catch { /* nothing else routes */ }
 	const text = routed.length > 0
 		? `FIX findings routed to the author (${author ?? "unknown"}) via ${routed.join(" + ")}; nothing landed.`
 		: `FIX findings could not be routed (author ${author ?? "unknown"}); nothing landed.`;
@@ -2718,7 +2710,7 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	const checkoutDir = deps.checkoutDir(repo, checkoutName);
 	if (checkoutDir === null) return refused("LAND_PATH_UNAVAILABLE", `Unknown checkout: ${checkoutName}`, "Name a checkout from `ovnfs ls`; nothing was published.");
 	const failRoute = (findings: string[], author: string | null, code = "COMMIT_GATE_REFUSED") => {
-		const routed = landpipeRouteToAuthor(repo, checkoutDir, seat, author, bead, `LANDPIPE1 FIX for ${bead}`, findings);
+		const routed = landpipeRouteToAuthor(checkoutDir, author, bead, findings);
 		return {
 			code: 1,
 			data: {
@@ -2742,7 +2734,7 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	if (!beadRead.ok) return failRoute([beadRead.finding], null);
 	const author = beadRead.author;
 	const replay = landpipeReplayAcceptance(checkoutDir, beadRead.acceptance);
-	if (!replay.ok) return failRoute([...replay.findings, `replay log:\n${replay.log}`.slice(0, LANDPIPE_MAIL_BYTES)], author);
+	if (!replay.ok) return failRoute([...replay.findings, `replay log:\n${replay.log}`.slice(0, LANDPIPE_FINDINGS_BYTES)], author);
 	const diff = landpipeDiff(repo, checkoutDir, seen.touched);
 	const prompt = [
 		`You are an independent review session for bead ${bead}. The lead is out of the loop: your verdict lands or returns the change.`,
