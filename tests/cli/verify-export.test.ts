@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { mapRepoPaths, type VerifyResult } from "../../src/verify.ts";
@@ -22,6 +23,40 @@ afterAll(() => {
 	if (callerStateHome === undefined) delete process.env.XDG_STATE_HOME;
 	else process.env.XDG_STATE_HOME = callerStateHome;
 	scratch.cleanup();
+});
+
+test("DESIGNGATE1 native verify replays the exact export but cannot close UI without an independent screenshot and a current receipt", async () => {
+	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
+	const decisions = { story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
+		[`F${i}`, { choice: "default", verifier: { argv: ["true"] } }])) };
+	const { dir, sha } = await repo("verify-ui-evidence", {
+		"../cfs.frontend.foundations.json": JSON.stringify(decisions),
+		"../.gitignore": "/dist/\n/var/\n",
+	}, true);
+	const screenshot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJj0AAAAASUVORK5CYII=", "base64");
+	const digest = "sha256:" + createHash("sha256").update(screenshot).digest("hex");
+	mkdirSync(join(dir, "dist", "screenshots"), { recursive: true });
+	writeFileSync(join(dir, "dist", "screenshots", "desktop.png"), screenshot);
+	const tracker = (d: string) => fakeBr({ ...inReview("- [ ] [a] [build] `sh scripts/t.sh` -> prints 16 pass"), labels: ["ui"] }, {
+		comments: [{ id: 1, author: "DesignReviewer", text: `VERIFIED [a] export ${sha} screenshot ${d}`, created_at: "2026-11-29T00:00:00Z" }],
+	});
+	const attempt = (env: Record<string, string>) => verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", lesson: "exact export", env });
+	const missing = tracker(digest);
+	const refused = await attempt(missing.env);
+	expect(refused.code, refused.log).toBe("PENDING");
+	expect(refused.replays.map(r => r.pass)).toEqual([true]);
+	expect(refused.log).toContain("DESIGNGATE1");
+	expect(missing.acts()).toEqual([]);
+	await sh([process.execPath, cliPath, "frontend", "check"], dir);
+	const foreign = tracker("sha256:" + "a".repeat(64));
+	const mismatched = await attempt(foreign.env);
+	expect(mismatched.code, mismatched.log).toBe("PENDING");
+	expect(mismatched.log).toContain("must name");
+	expect(foreign.acts()).toEqual([]);
+	const matching = tracker(digest);
+	const verified = await attempt(matching.env);
+	expect(verified.code, verified.log).toBe("CLOSED");
+	expect(matching.state().status).toBe("closed");
 });
 
 test("VERIFYENV1 product: caller tracker selectors and agent-bin entries never reach replay; clean control is unchanged", async () => {

@@ -44,7 +44,9 @@ import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts";
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
+import { jsonDocument } from "./output-json.ts";
 import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import { checkTrackerDesignClose, isUiLabelList } from "./frontend-looks.ts";
 import { closeGate } from "./approval-binding.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -647,24 +649,6 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 		return { pass: out.includes(needle), detail: `output ${out.includes(needle) ? "contains" : "lacks"} ${JSON.stringify(needle)}` };
 	}
 	return { pass: out.includes(e), detail: `output ${out.includes(e) ? "contains" : "lacks"} ${JSON.stringify(e)}` };
-}
-/** The JSON object or array in command output: the whole text, else the first line-start `{`/`[` that parses through the end. */
-function jsonDocument(out: string): object | null {
-	const parse = (candidate: string): object | null => {
-		try {
-			const value: unknown = JSON.parse(candidate);
-			return value !== null && typeof value === "object" ? value : null;
-		} catch { return null; }
-	};
-	const whole = parse(out.trim());
-	if (whole !== null) return whole;
-	const lines = out.split(/\r?\n/);
-	for (let i = 0; i < lines.length; i++) {
-		if (!/^\s*[{[]/.test(lines[i]!)) continue;
-		const found = parse(lines.slice(i).join("\n"));
-		if (found !== null) return found;
-	}
-	return null;
 }
 /**
  * SELMATCH1 (ompkit-v8a2x): a box whose command filters by test name and whose filtered run matched
@@ -1800,6 +1784,15 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		requiredJudgementPending = `required build judgement remains pending: ${pending}`;
 		return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays, log: log.concat(`pending: ${pending} build judgement remains on the parent; it cannot be replayed or deferred as rollout debt`).join("\n"), acts });
 	}
+	if (!selfReplay && isUiLabelList(row.labels)) {
+		const design = await checkTrackerDesignClose(input.repo, row.id, { cwd: trackerCwd, env }, exportCommit ?? input.exportSha);
+		if (!design.ok) {
+			requiredJudgementPending = `DESIGNGATE1: ${design.reason}; no close or acceptance write ran`;
+			return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays, log: log.concat(requiredJudgementPending).join("\n"), acts });
+		}
+		log.push(`DESIGNGATE1: frontend evidence verified on export ${design.sha}; screenshot ${design.screenshot}`);
+		env.OMP_KIT_DESIGN_PROJECT = input.repo;
+	}
 	// VACUOUSBOX2 (ompkit-2yhml): a `planted:` witness that passes identically
 	// at the parent and the landed commit proves nothing, so the close is
 	// refused with VACUOUS_WITNESS and nothing moves in the tracker. Only
@@ -2403,6 +2396,12 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 			? ["br", "comments", "add", parent.id, `REWORK ${parent.id}: live readback failed ${failed.map(f => `${tag(f)} ${f.detail}`).join("; ")}\n${log.join("\n")}`, "--actor", input.actor]
 			: ["br", "reopen", parent.id, "--reason", `REWORK ${parent.id}: live readback ${child.id} failed ${failed.map(f => `${tag(f)} ${f.detail}`).join("; ")}\n${log.join("\n")}`, "--actor", input.actor]);
 	} else {
+		if (isUiLabelList(child.labels)) {
+			const design = await checkTrackerDesignClose(input.repo, child.id, { cwd: trackerCwd, env });
+			if (!design.ok) return { ...refuse("PENDING", `DESIGNGATE1: ${design.reason}; no close or acceptance write ran`), replays };
+			log.push(`DESIGNGATE1: frontend evidence verified on export ${design.sha}; screenshot ${design.screenshot}`);
+			env.OMP_KIT_DESIGN_PROJECT = input.repo;
+		}
 		const ticks = toRun.map(b => b.item);
 		if (ticks.length > 0) acts.push(["br", "update", child.id, "--check-acceptance", ticks.join(","), "--actor", input.actor]);
 		// VERIFYGATE1-readback: same skip as the export path; the open -> closed edge of a gateless
