@@ -66,8 +66,13 @@ export function executableAgentMailCalls(source: string, extension = ".ts"): str
 	if (/\bcallAgentMail\s*\(/.test(code)) calls.push("callAgentMail()");
 	if (/\bfindOnPath\s*\(\s*["']am["']/.test(code)) calls.push("findOnPath(am)");
 	if (/\[\s*["'`]am["'`]\s*,/.test(code)) calls.push("am argv");
+	// NOAM2 review follow-up: an argv array whose "am" sits mid-array before an Agent Mail
+	// subcommand (scripts/agent-spawn-env.sh wrote `…, "am", "agents", "resolve-pane"`).
+	if (/["'`]am["'`]\s*,\s*["'`](?:agents|mail|file_reservations|inbox-events|robot|acks)\b/.test(code)) calls.push("am argv");
 	if (/\b(?:paneArgs|command)\s*\(\s*["']am["']\s*,/.test(code)) calls.push("am adapter");
-	if (/(?:^|\n)\s*(?:exec\s+)?am\s+(?:agents|mail|file_reservations|inbox-events|robot|acks)\b/m.test(code)) {
+	// NOAM2 review follow-up: a command substitution `$(am …)` or a backtick substitution is an
+	// invocation too (scripts/br-shim.sh wrote `conflict_out=$(am file_reservations conflicts …)`).
+	if (/(?:^|[\n;|&(`]|\$\()\s*(?:exec\s+)?am\s+(?:agents|mail|file_reservations|inbox-events|robot|acks)\b/m.test(code)) {
 		calls.push("am shell invocation");
 	}
 	if (/\bam_run\s*\(|["']--am-bin["']/.test(code)) calls.push("Agent Mail executable adapter");
@@ -110,6 +115,16 @@ test("NOAM2 rejects am argv, adapters, shell invocations, replay and the MCP hea
 	expect(executableAgentMailCalls('parser.add_argument("--am-bin", default="am"); am_run(["mail"]);', ".py")).toContain("Agent Mail executable adapter");
 	expect(executableAgentMailCalls('const tool = "mcp__mcp_agent_mail__health_check";')).toContain("Agent Mail MCP adapter");
 	expect(executableAgentMailCalls('const url = process.env.AGENTMAIL_HTTP_URL ?? "http://127.0.0.1:8765/api";')).toContain("Agent Mail loopback endpoint");
+	// Review follow-up plants: the two shapes the first probe missed.
+	expect(executableAgentMailCalls('conflict_out=$(am file_reservations conflicts "$tracker_project" .beads/issues.jsonl 2>&1)\n', ".sh")).toContain("am shell invocation");
+	expect(executableAgentMailCalls('rows=$(am file_reservations list "$tracker_project")\n', ".sh")).toContain("am shell invocation");
+	const spawnProof = 'proof = json.loads(native(["/usr/bin/sandbox-exec", "-p", policy, "am", "agents", "resolve-pane", "--project", str(project), "--json"]))';
+	expect(executableAgentMailCalls(spawnProof, ".py")).toContain("am argv");
+});
+
+// Inert tool-name lists are not invocations: a fixture naming the retired binary beside other tools is allowed.
+test("NOAM2 allows an inert tool-name list", () => {
+	expect(executableAgentMailCalls('for (const name of ["br", "am", "ntm", "tmux"]) {}')).toEqual([]);
 });
 
 // Comments-only history is allowed: a commented call or a retired name in a comment never fires.
