@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { inspectOmpSessions, parsePsProcesses, parseTmuxPanes, sessionProfile, type SessionInstall, type SessionProcess } from "../../src/session-doctor.ts";
+import { classifyTernDaemon, KEYCHAIN_UNLOCK_REMEDY, type TernDaemonProbe } from "../../src/tern-daemon-doctor.ts";
 
 const components = (agents: number): SessionInstall[] => [
 	{ label: "OMP package", path: "/omp/package", version: "18.5.0", installed_at_epoch_ms: 1000 },
@@ -52,6 +53,57 @@ test("NTMPROF1: profile flag is extracted and missing profiles are flagged", () 
 	expect(sessionProfile("/bin/omp --profile codex")).toBe("codex");
 	expect(sessionProfile("omp -p")).toBeNull();
 	expect(sessionProfile("omp --model opus")).toBeNull();
+});
+
+// TERNDAEMON1 (ompkit-0ecw3r): process tree of 2026-12-19, daemon 49974 under `tern remote serve` 47010, doctor in a pane.
+const daemonRows = (daemonParent: number) => [
+	{ pid: 47010, ppid: 1, command: "/Applications/Tern.app/Contents/MacOS/tern remote serve --user --state-dir /fixture/Tern" },
+	{ pid: 49974, ppid: daemonParent, command: "/Applications/Tern.app/Contents/MacOS/tern daemon --socket /fixture/Tern/daemon.sock" },
+	{ pid: 50001, ppid: 49974, command: "/bin/zsh -l" },
+	{ pid: 50002, ppid: 50001, command: "bun omp-kit doctor --scope sessions --json" },
+];
+const LOCKED = { rc: 36, text: "security: SecKeychainCopySettings /fixture/login.keychain-db: User interaction is not allowed." };
+const UNLOCKED = { rc: 0, text: "Keychain \"/fixture/login.keychain-db\" no-timeout" };
+const probe = (over: Partial<TernDaemonProbe>): TernDaemonProbe => ({ rows: daemonRows(47010), caller_pid: 50002, caller_session: "Background", keychain: LOCKED, ...over });
+
+test("TERNDAEMON1-planted: Background-session daemon from the remote service with a locked keychain is FAIL with the unlock remedy", () => {
+	const report = classifyTernDaemon(probe({}));
+	expect(report.verdict).toBe("FAIL");
+	expect(report.started_by).toBe("remote-service");
+	expect(report.daemon_session).toBe("Background");
+	expect(report.caller_in_daemon).toBe(true);
+	expect(report.keychain).toBe("locked");
+	expect(report.remedy).toBe(KEYCHAIN_UNLOCK_REMEDY);
+	const doctor = inspectOmpSessions({ processes: [], panes: [], components: components(2500), now_epoch_ms: 4000, tern_daemon: probe({}) });
+	expect(doctor.overall).toBe("REPORT");
+	expect(doctor.tern_daemon?.verdict).toBe("FAIL");
+	expect(doctor.text).toContain("verdict=FAIL pid=49974 started_by=remote-service session=Background keychain=locked");
+	expect(doctor.text).toContain("security unlock-keychain");
+});
+
+test("TERNDAEMON1-control: an unlocked keychain is WARN, and a pane of an Aqua-session daemon is OK", () => {
+	const unlocked = classifyTernDaemon(probe({ keychain: UNLOCKED }));
+	expect(unlocked.verdict).toBe("WARN");
+	expect(unlocked.reason).toContain("locks again after a reboot");
+	const aqua = classifyTernDaemon(probe({ rows: daemonRows(1), caller_session: "Aqua", keychain: UNLOCKED }));
+	expect(aqua.verdict).toBe("OK");
+	expect(aqua.started_by).toBe("launchd");
+	expect(aqua.daemon_session).toBe("Aqua");
+	expect(aqua.remedy).toBeNull();
+	// An Aqua caller outside the daemon cannot see the daemon session's keychain: WARN, never FAIL or OK.
+	const outside = classifyTernDaemon(probe({ caller_pid: 999, caller_session: "Aqua", keychain: UNLOCKED }));
+	expect(outside.verdict).toBe("WARN");
+	expect(outside.caller_in_daemon).toBe(false);
+	expect(inspectOmpSessions({ processes: [], panes: [], components: components(2500), now_epoch_ms: 4000 }).tern_daemon).toBeUndefined();
+});
+
+test("TERNDAEMON1-absent: no daemon process, or a launchd daemon seen from outside, is UNVERIFIED and never OK", () => {
+	const none = classifyTernDaemon(probe({ rows: [{ pid: 50002, ppid: 1, command: "bun omp-kit doctor" }, { pid: 7, ppid: 1, command: "/Applications/Tern.app/Contents/MacOS/tern daemon stop" }] }));
+	expect(none.verdict).toBe("UNVERIFIED");
+	expect(none.daemon_pid).toBeNull();
+	const unseen = classifyTernDaemon(probe({ rows: daemonRows(1), caller_pid: 999, caller_session: "Aqua" }));
+	expect(unseen.verdict).toBe("UNVERIFIED");
+	expect(unseen.daemon_session).toBeNull();
 });
 
 test("NTMPROF1: pane without --profile carries the default-profile reason and text", () => {
