@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PresentationResult } from "./output.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules } from "./planning-labs.ts";
+import { checkPlantedSeal, SEAL_PREFIX } from "./planning-seal.ts";
 
 /** Disposition statuses a finding may carry; anything else counts as undispositioned. */
 export const DISP_STATUS: Record<string, true> = { fixed: true, accepted: true, rejected: true };
@@ -164,7 +165,15 @@ function parseJsonl(text: string): Record<string, unknown>[] | string {
 	return rows;
 }
 
-export type PlanningReviewsOptions = { plan: string; findings: string; dispositions: string; table?: boolean; cwd: string };
+export type PlanningReviewsOptions = {
+	plan: string;
+	findings: string;
+	dispositions: string;
+	table?: boolean;
+	cwd: string;
+	/** Rounds directory whose artifacts carry the BAR J4 planted-defect seal; absent means no seal check. */
+	sealRounds?: string;
+};
 
 /** Check that every plan-review finding has a disposition with evidence and that criticals were verified elsewhere. */
 export function runPlanningReviews(options: PlanningReviewsOptions): PresentationResult {
@@ -183,7 +192,10 @@ export function runPlanningReviews(options: PlanningReviewsOptions): Presentatio
 	if (typeof disps === "string") return refusal("REVIEWS_JSONL_INVALID", `${dispositionsPath}: ${disps}`, "Every non-blank line of a findings or dispositions file must be one JSON object.");
 	const typedFindings = findings as ReviewFinding[];
 	const typedDisps = disps as ReviewDisposition[];
-	const errors = checkReviews(planText, typedFindings, typedDisps);
+	const sealErrors = options.sealRounds
+		? checkPlantedSeal({ roundsDir: resolve(options.cwd, options.sealRounds), findings: findingsPath, findingsRows: typedFindings })
+		: [];
+	const errors = [...checkReviews(planText, typedFindings, typedDisps), ...sealErrors];
 	const table = options.table ? reviewsTable(typedFindings, typedDisps) : null;
 	const critical = typedFindings.filter((f) => f.severity === "critical").length;
 	const lines = errors.length
@@ -192,8 +204,22 @@ export function runPlanningReviews(options: PlanningReviewsOptions): Presentatio
 	const text = table ? `${lines.join("\n")}\n\n${table.trimEnd()}` : lines.join("\n");
 	return {
 		code: errors.length ? 1 : 0,
-		data: { kind: "planning-reviews", overall: errors.length ? "FINDINGS" : "PASS", plan: planPath, findings: typedFindings.length, dispositions: typedDisps.length, errors, table, text },
-		errors: errors.map((error) => ({ code: "REVIEWS_FINDING", message: error, remediation: "Fix the findings or dispositions files, or rebuild the generated reviews-table block with --table." })),
+		data: {
+			kind: "planning-reviews",
+			overall: errors.length ? "FINDINGS" : "PASS",
+			plan: planPath,
+			findings: typedFindings.length,
+			dispositions: typedDisps.length,
+			errors,
+			table,
+			text,
+			seal: { checked: options.sealRounds !== undefined, errors: sealErrors },
+		},
+		errors: errors.map((error) =>
+			error.startsWith(SEAL_PREFIX)
+				? { code: "REVIEWS_SEAL_FINDING", message: error, remediation: "Record the planted menu's sha256 and timestamp before findings are filed, keep the sealed copy under sealed/, and move the menu out of the reviewers' output folder." }
+				: { code: "REVIEWS_FINDING", message: error, remediation: "Fix the findings or dispositions files, or rebuild the generated reviews-table block with --table." },
+		),
 		verification: "PERFORMED",
 	};
 }

@@ -6035,21 +6035,21 @@ registerCommandHandler("planning kickoff", planningKickoffCommand);
 function planningReviewsCommand(request: ParsedCommand): CliResult {
 	const plan = request.flags.get("--plan");
 	const findings = request.flags.get("--findings");
-	const dispositions = request.flags.get("--dispositions");
+	const dispositions = request.flags.get("--dispositions"); const sealRounds = request.flags.get("--seal-rounds");
 	if (typeof plan !== "string" || !plan.trim())
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
 	if (typeof findings !== "string" || !findings.trim())
 		return refusal("INVALID_FLAG", "--findings requires a non-empty JSONL path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
 	if (typeof dispositions !== "string" || !dispositions.trim())
 		return refusal("INVALID_FLAG", "--dispositions requires a non-empty JSONL path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
-	return runPlanningReviews({ plan, findings, dispositions, table: request.flags.has("--table"), cwd: process.cwd() });
+	return runPlanningReviews({ plan, findings, dispositions, table: request.flags.has("--table"), sealRounds: typeof sealRounds === "string" && sealRounds.trim() ? sealRounds : undefined, cwd: process.cwd() });
 }
 registerCommandHandler("planning reviews", planningReviewsCommand);
 async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> {
 	const plan = request.flags.get("--plan");
 	const mission = request.flags.get("--mission");
 	const reviewerModel = request.flags.get("--reviewer-model");
-	const out = request.flags.get("--out"); const modeResult = planningRoundModesCommand(request, { cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); if (modeResult !== null) return modeResult;
+	const out = request.flags.get("--out"); const plantedMenu = request.flags.get("--planted-menu"); const modeResult = planningRoundModesCommand(request, { cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); if (modeResult !== null) return modeResult;
 	if (typeof plan !== "string" || !plan.trim())
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof mission !== "string" || !mission.trim())
@@ -6058,7 +6058,7 @@ async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> 
 		return refusal("INVALID_FLAG", "--reviewer-model requires a non-empty model", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof out !== "string" || !out.trim())
 		return refusal("INVALID_FLAG", "--out requires a non-empty directory", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
-	const result = await runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); writeRoundSnapshot(result, plan, out); return result;
+	const result = await runPlanningRound({ plan, mission, reviewerModel, outDir: out, plantedMenu: typeof plantedMenu === "string" && plantedMenu.trim() ? plantedMenu : undefined, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); writeRoundSnapshot(result, plan, out); return result;
 }
 registerCommandHandler("planning round", planningRoundCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {
