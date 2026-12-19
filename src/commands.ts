@@ -552,7 +552,7 @@ const scratchReleaseData: DataSchema = { type: "object", required: ["overall", "
 } };
 const reservationData: DataSchema = { type: "object", required: ["overall"], properties: {
 	overall: { enum: ["OK", "CHANGED", "REFUSED", "UNVERIFIED"] }, channel: { type: "string" },
-	granted: { type: "array" }, conflicts: { type: "array" }, released: { type: "number" }, holds: { type: "array" }, refused: { type: "array" }, snapshot_age_s: { type: ["number", "null"] },
+	granted: { type: "array" }, conflicts: { type: "array" }, released: { type: "number" }, holds: { type: "array" }, refused: { type: "array" }, snapshot_age_s: { type: ["number", "null"] }, ended: { type: "array" }, stale: { type: "array" }, stale_limit_minutes: { type: "number" },
 } };
 const scratchUseData: DataSchema = { type: "object", required: ["overall", "action", "dir", "users"], properties: {
 	overall: { enum: ["CHANGED"] }, action: { enum: ["USER_REGISTERED", "USER_REMOVED"] }, dir: { type: "string" },
@@ -1535,9 +1535,9 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		{ name: "--all", description: "Release every reservation this seat holds (in place of globs)" },
 		{ name: "--project", value: "PATH", description: "Project checkout (default: the current git root)" },
 	], example: "omp-kit release --all --json", runnable: false, mutation: true, dataSchema: reservationData },
-	{ name: "reservations", description: "List open Board reservations for a project; --check-staged refuses (exit 1) staged paths another holder reserved, for the pre-commit member", usage: "reservations [--project PATH] [--check-staged] [--json]", flags: [
-		{ name: "--project", value: "PATH", description: "Project checkout (default: the current git root)" },
-		{ name: "--check-staged", description: "Judge staged paths against other holders' reservations; fail-closed last-good cache when the Board is down" },
+	{ name: "reservations", description: "List open Board reservations for a project; --check-staged refuses (exit 1) staged paths another holder reserved, for the pre-commit member; --stale also lists holds older than N minutes", usage: "reservations [--project PATH] [--check-staged] [--stale MINUTES] [--json]", flags: [
+		{ name: "--project", value: "PATH", description: "Project checkout (default: the current git root)" }, { name: "--check-staged", description: "Judge staged paths against other holders' reservations; fail-closed last-good cache when the Board is down" },
+		{ name: "--stale", value: "MINUTES", description: "Also list every open hold older than MINUTES, with owner, path and age; a hold whose owning process has ended is reported under ended instead of holds" },
 	], example: "omp-kit reservations --json", runnable: false, dataSchema: reservationData },
 	{ name: "scratch",
 		description: `Release finished owned task scratch; reap dead owned sessions, quarantine released or idle unowned entries, delete expired quarantine. Unowned-active rule: ${UNOWNED_ACTIVE_RULE}. Plan and apply JSON include per-row sizes, per-root/per-verdict totals, malformed-owner counts and the exact policy; apply also includes a reaper receipt.`,
