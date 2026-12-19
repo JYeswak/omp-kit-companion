@@ -107,7 +107,7 @@ import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
-import { runPlanningRound } from "./planning-round.ts";
+import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
@@ -6049,7 +6049,7 @@ async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> 
 	const plan = request.flags.get("--plan");
 	const mission = request.flags.get("--mission");
 	const reviewerModel = request.flags.get("--reviewer-model");
-	const out = request.flags.get("--out");
+	const out = request.flags.get("--out"); const modeResult = planningRoundModesCommand(request, { cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); if (modeResult !== null) return modeResult;
 	if (typeof plan !== "string" || !plan.trim())
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof mission !== "string" || !mission.trim())
@@ -6058,7 +6058,7 @@ async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> 
 		return refusal("INVALID_FLAG", "--reviewer-model requires a non-empty model", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof out !== "string" || !out.trim())
 		return refusal("INVALID_FLAG", "--out requires a non-empty directory", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
-	return runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") });
+	const result = await runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); writeRoundSnapshot(result, plan, out); return result;
 }
 registerCommandHandler("planning round", planningRoundCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {

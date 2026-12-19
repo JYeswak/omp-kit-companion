@@ -6,7 +6,7 @@ import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
-import { SKILLS_COMMAND } from "./skills-cli.ts";
+import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts";
 
 export type Flag = {
 	readonly aliases?: readonly string[];
@@ -952,12 +952,12 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--dispositions", value: "PATH", description: "Dispositions JSONL, one disposition object per line" },
 			{ name: "--table", description: "Print the reviews table rebuilt from the findings and dispositions files" },
 		], example: "omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json", runnable: false, dataSchema: planningReviewsData },
-		{ name: "round", description: "Run one fresh review round in a scratch holding only the plan copy and the README copy, then append the round row", usage: "planning round --plan PATH --mission M --reviewer-model MODEL --out DIR [--json]", flags: [
+		{ name: "round", description: "Run one fresh review round in a scratch holding only the plan copy and the README copy, then append the round row", usage: "planning round --plan PATH --mission M --reviewer-model MODEL --out DIR [--json]", flags: [...PLANNING_CLOSE_FLAGS,
 			{ name: "--plan", value: "PATH", description: "Plan Markdown to review; copied into the fresh scratch and never modified" },
 			{ name: "--mission", value: "M", description: "Mission slug this round reviews" },
 			{ name: "--reviewer-model", value: "MODEL", description: "Reviewer model for the fresh session" },
 			{ name: "--out", value: "DIR", description: "Directory receiving rounds.jsonl; created when missing" },
-		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundData },
+		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundModesData },
 	], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [
