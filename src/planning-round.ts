@@ -5,6 +5,7 @@ import { buildRoleSpawnArgv, parseRoleUsage, readSeatDefaultModel, resolveRoleMo
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
 import { labOf } from "./planning-labs.ts";
+import { sealPlantedMenu } from "./planning-seal.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import type { PresentationResult } from "./output.ts";
 
@@ -21,6 +22,8 @@ export type PlanningRoundOptions = {
   cwd?: string;
   kitRoot?: string;
   timeoutS?: number;
+  /** Planted-defect menu; its sha256 and the seal instant are recorded before any reviewer runs. */
+  plantedMenu?: string;
   /** Test-only scratch override: when set, this directory is used as the review scratch instead of a fresh owned one. */
   scratchDir?: string;
   ompBin?: string;
@@ -209,6 +212,14 @@ export async function runPlanningRound(
     return refusal("README_UNREADABLE", `Cannot read the repo README at ${readmeAbs}`, "Run from the repository root so its README.md is beside the plan.");
   }
   const planSha = sha256Hex(planBytes);
+  // BAR J4: record the planted menu's identity and instant before the reviewer runs,
+  // so the seal predates every finding the reviewer files.
+  let plantedSeal: { planted_menu_name: string; planted_menu_sha256: string; planted_menu_recorded_at: string } | null = null;
+  if (options.plantedMenu?.trim()) {
+    const sealed = sealPlantedMenu(resolve(cwd, options.plantedMenu));
+    if (typeof sealed === "string") return refusal("PLANTED_MENU_UNREADABLE", sealed, "Pass --planted-menu a readable planted-defect menu file.");
+    plantedSeal = sealed;
+  }
 
   const env = envRecord();
   const seat = (env["AGENT_NAME"] ?? "").trim() || "planning-round";
@@ -327,7 +338,7 @@ export async function runPlanningRound(
   }
 
   const findings = countFindings(reply);
-  const row = { round, lab, model, fresh: true, findings, plan_sha256_before: planSha };
+  const row = { round, lab, model, fresh: true, findings, plan_sha256_before: planSha, ...(plantedSeal ?? {}) };
   try {
     writeFileSync(roundsPath, `${JSON.stringify(row)}\n`, { flag: "a" });
   } catch {
@@ -348,6 +359,7 @@ export async function runPlanningRound(
       fresh: true,
       findings,
       plan_sha256_before: planSha,
+      ...(plantedSeal ?? {}),
       reran,
       out: roundsPath,
       text,
