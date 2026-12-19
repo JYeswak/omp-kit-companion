@@ -349,7 +349,9 @@ if mode == "--caller":
     caller_driver(sys.argv[3], sys.argv[4])
     sys.exit(0)
 
-work = root / "var" / "agent-tmp" / f"agent-spawn-test.{os.getpid()}"
+# A short work name: the private Unix socket below must fit sun_path (104 bytes on macOS), and the
+# gate exports the tree under a long archive path (var/agent-tmp/<suites>/<archive>/tree).
+work = root / "var" / "agent-tmp" / f"a{os.getpid()}"
 work.mkdir(parents=True)
 (work / ".owner").write_text(
     f"pid={os.getpid()}\nlabel=agent-spawn-test\nrepo={root}\n"
