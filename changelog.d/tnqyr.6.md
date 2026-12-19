@@ -9,3 +9,4 @@
 - `scripts/review-route.py` reads Board actors and records routing with `br comments` only.
 - The CLI and its command table drop the `am` gate on save, the `am-retain` handler and every Agent Mail flag and scope row.
 - The `kit-agent-mail-guard` and `kit-mail-wake` extensions are deleted, `package.json` declares 16 extensions, README and the docs drop every Agent Mail instruction, and `tests/cli/noam2.test.ts` refuses a reintroduced executable call or storage-root instruction.
+- The fleet-guard bypass-variable message names the Board reservation guard instead of the retired Agent Mail guard.
