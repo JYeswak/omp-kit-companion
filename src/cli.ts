@@ -117,7 +117,7 @@ import { closeQueue, landingCommits, readDrainStore, resolveProjectDb, staleClai
 import { chooseGraderNext, formatGraderSelection, graderUnavailableSources, type GraderCandidate, type QueueObservation } from "./grader-next.ts";
 import { realGradableCandidates } from "./grader-next-sources/gradable.ts";
 import { ccGapCandidates } from "./grader-next-sources/cc-gaps.ts";
-import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./holder-liveness.ts";
+import { defaultLivenessProbe, holderVerdict, readLivenessSourcesAsync } from "./holder-liveness.ts";
 import { checkInfraCandidate, diffInfraPins, loadGate, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
 import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPins, installedDependents, planUpgrade, verifyDependents } from "./infra-upgrade.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
@@ -6250,7 +6250,7 @@ function drainCloseQueueCommand(request: ParsedCommand): CliResult {
 	return { code: 0, data: { overall: "OK", rows }, verification: "PERFORMED" };
 }
 registerCommandHandler("drain close-queue", drainCloseQueueCommand);
-function drainStaleClaimsCommand(request: ParsedCommand): CliResult {
+async function drainStaleClaimsCommand(request: ParsedCommand): Promise<CliResult> {
 	const project = drainFlag(request.flags.get("--project"));
 	let db = drainFlag(request.flags.get("--db"));
 	if (db !== null && project !== null) return refusal("INVALID_FLAG", "--db and --project cannot be used together", "Use --db PATH or --project DIR, not both.");
@@ -6263,7 +6263,7 @@ function drainStaleClaimsCommand(request: ParsedCommand): CliResult {
 	try { store = readDrainStore(resolve(db)); }
 	catch { return refusal("UNREADABLE_DB", `cannot read tracker database at ${db}`, "Point --db at a readable beads.db."); }
 	const now = Date.now();
-	const sources = readLivenessSources(defaultLivenessProbe(), now);
+	const sources = await readLivenessSourcesAsync(defaultLivenessProbe(), now, project !== null ? resolve(project) : dirname(dirname(resolve(db))));
 	const rows = staleClaims(store.issues, store.comments, now, holder => holderVerdict(holder, sources, now));
 	const liveness_sources = Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, source.ok ? "READ" : `UNREADABLE: ${source.why}`]));
 	return { code: 0, data: { overall: "OK", rows, liveness_sources }, verification: "PERFORMED" };
