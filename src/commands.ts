@@ -4,7 +4,7 @@ import { PROFILE_RECIPE_KINDS } from "./profile-recipes.ts";
 import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts";
 import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
-import { MILESTONE_COMMAND } from "./milestone.ts";
+import { MILESTONE_COMMAND } from "./milestone.ts"; import { REPRO_COMMAND } from "./repro-check.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
 import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts";
 
@@ -672,7 +672,7 @@ const lessonsDoctorData: DataSchema = { type: "object",
 
 export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 	TOOLS_COMMAND,
-	SKILLS_COMMAND,
+	SKILLS_COMMAND, REPRO_COMMAND,
 	{ name: "frontend", description: "Verify the 30 frontend foundations against the project build", usage: "frontend check [FLAGS]", flags: [],
 		example: "omp-kit frontend check", runnable: false, subcommands: [
 			{ name: "check", description: "Run this project's trusted verifier commands and bind their results to the build and decisions", usage: "frontend check [FLAGS]", flags: [

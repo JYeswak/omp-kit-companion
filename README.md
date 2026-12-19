@@ -60,7 +60,7 @@ ls rules/*.md | wc -l
 bun scripts/rule-class.ts rules/*.md
 ```
 
-The pack includes reminders and tripwires. `rs-unsafe-added-router` was retired in ompkit-gpx61.5; the pack no longer ships a router class.
+The pack includes reminders and tripwires; it ships no router class.
 Use `omp-kit doctor --scope rules` to check discovery.
 Tripwires cover unverified completion, unevidenced closes, `--no-verify`,
 secrets, config mutation, copied runtime facts, skips, and Actions polling.
@@ -224,9 +224,9 @@ Undelivered messages are retained: `PENDING_SUBMIT`, `NOT_DELIVERED`,
 
 ### Reviewed installed-template imports
 
-The import gate uses Node and TypeScript to reject dangling imports and parser
-failures. Installed templates need a reviewed digest-bound mapping, not an
-exemption. See [commit import hooks](docs/commit-imports.md) for activation and verification.
+The import gate rejects dangling imports and parser failures; installed
+templates need a reviewed digest-bound mapping, not an exemption. See
+[commit import hooks](docs/commit-imports.md) for activation and verification.
 
 ### Service jobs and kit updates
 
@@ -238,14 +238,12 @@ Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 Install previews a diff first, keeps a backup, and retires installed definitions.
 
 Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
-The job appends tracker notes without changing existing descriptions. New refusal
-codes appear in its run receipt; it sends no notifications.
-
-`loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
-ledger was unavailable or truncated. Inactivity is diagnostic only: the job
-does not file or update retirement tickets. Review controls by consequence,
-exposure, overlap and paired evidence (both the blocked case and its allowed
-counterpart), under the previously effective policy.
+It appends tracker notes without changing descriptions, reports quiet refusal
+codes in `quietCodes` (with a finding if the ledger was unavailable or
+truncated), and sends no notifications. Inactivity is diagnostic only: it files
+no retirement tickets. Review controls by consequence, exposure, overlap and
+paired evidence (both the blocked case and its allowed counterpart), under the
+previously effective policy.
 
 ```sh
 omp-kit service list --json
@@ -381,9 +379,8 @@ bun src/cli.ts --help
 omp plugin link "$PWD" && omp plugin list
 ```
 
-A source checkout reports `kit` and `manifest` as `FAIL` because it is not a
-verified release (see [Limitations](#limitations)). Contributor checks are in
-[AGENTS.md](AGENTS.md).
+A source checkout reports `kit` and `manifest` as `FAIL` (not a verified
+release; see [Limitations](#limitations)). Contributor checks are in [AGENTS.md](AGENTS.md).
 
 ## How it works
 
@@ -527,6 +524,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit next` | `next --role worker\|director [--repo PATH] [--agent NAME] [--full-facts]` | Read-only next action and skills; summaries by default | `omp-kit next --role worker --json` |
 | `omp-kit grader next` | `grader next [--repo PATH] [--agent NAME]` | Select one prioritized grader action; unavailable sources read UNKNOWN, never empty | `OMP_KIT_GRADE_WAVE=/path/to/grade_wave.py omp-kit grader next --repo . --json` |
 | `omp-kit rch` | `rch lease --slots N --plan -- COMMAND` | Native remote-build plan; needs native `rch` on PATH with parseable `status --json` (else `rch_status_unavailable`; no binary is `RCH_UNAVAILABLE`) | `omp-kit rch lease --slots 2 --plan -- cargo test --locked -j 2` |
+| `omp-kit repro` | `repro check --artifact CMD --hosts HOST,HOST` | Build the exact commit here and via `rch` on every other host; exit 0 only on byte identity, and a mismatch names the first differing file and byte (`REPRO_MISMATCH`, exit 1) | `omp-kit repro check --artifact CMD --hosts studio,contabo-3 --json` |
 | `omp-kit converge` | `converge --repo PATH [--apply] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...` | Report shared-main convergence (`--apply`/`--push` lead-only); preserves peer work, refuses owner conflicts, never force-pushes | `omp-kit converge --repo . --json` |
 | `omp-kit land` | `land --paths PATH...\|land --patch FILE\|land --exact-parent SHA\|land --checkout NAME --bead ID --review auto -m MSG --apply --yes` | Lead integrates a committed checkout via [push check](docs/land.md); review auto: acceptance replay, independent-session review, integration reservations, land | `omp-kit help land` |
 | `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT` | Drive beads as code with zero lead turns; cancel ends a run for good | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
@@ -574,7 +572,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `apply policy` | Per-profile TTSR keys via native `omp config set`, with profile backup and read-back; `--profiles NAMES\|all`, `--include-default`. The apply writes a reversal receipt; `undo` restores the values | `omp-kit apply policy --plan --json` |
 | `apply extensions` | Install portable defaults into selected profiles; `--fleet` selects the external-tool fleet integrations instead | `omp-kit apply extensions --plan --profiles all --json` |
 | `apply plugin` | Link the kit plugin package into profiles (`--store` is the kit root holding `package.json`, `rules/`, `extensions/`); bare form plans the default profile, else `--profiles all --include-default` | `omp-kit apply plugin --plan --profiles all --include-default --json` |
-| `apply mcp` | Import MCP servers from claude, cursor, codex, project or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`): seed the file in the example, then `--from` it | `echo '{"mcpServers":{"x":{"command":"true"}}}' > "$HOME/.cache/mcp.json" && omp-kit apply mcp --from "$HOME/.cache/mcp.json" --servers all --profiles all --plan --json` |
+| `apply mcp` | Import MCP servers from claude, cursor, codex, project or a JSON `mcpServers` file into profiles' `mcp.json`. A fresh HOME has no source (`SOURCE_UNAVAILABLE`); the example seeds one | `echo '{"mcpServers":{"x":{"command":"true"}}}' > "$HOME/.cache/mcp.json" && omp-kit apply mcp --from "$HOME/.cache/mcp.json" --servers all --profiles all --plan --json` |
 | `activation opt-out` | Record an opt-out with a reason; empty reasons are refused and nothing is written | `omp-kit activation opt-out --item service:kit-update --reason 'no launchd' --json` |
 | `repair --scope rules` / `policy` / `extensions` / `skills` / `repo-index` | Reversible repair (`skills` saves the local `jeff-planning-enhanced` SKILL.md under `<state>/backups/<receipt id>/` before overwriting it; `omp-kit undo RUN_ID` restores it; `github` unsupported: `UNSUPPORTED_REPAIR_SCOPE`; `repo-index`: foreign index/remote) | `omp-kit repair --scope policy --plan --json` |
 | `repair --scope state` | Restore the private state root to mode 0700, nothing else | `omp-kit repair --scope state --plan --json` |
@@ -589,7 +587,7 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `infra check` | Run the ladder with a candidate binary first on PATH: `PASS`, `FAIL`, `INCONCLUSIVE`; refuses above 1.5x cores unless `--wait` or `--force` | `omp-kit infra check --tool bun --candidate X.Y.Z --binary /abs/bun --json` |
 | `infra promote` | Certify a checked candidate into the pin file (`--human --apply --yes`) | `omp-kit infra promote --tool bun --candidate X.Y.Z --binary /abs/bun --human --apply --yes` |
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
-| `scratch new` / `plan` / `release DIR` / `apply` | A finished session's scratch can be reaped while its parent seat still runs. It stops counting toward the seat cap only when the session ended and no open files, live or unverified users, holds or untransferred evidence keep it. Retirement rechecks open files and hard links before deleting. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
+| `scratch new` / `plan` / `release DIR` / `apply` | Reap a finished session's scratch while its parent runs; it stops counting toward the seat cap only when the session ended and no open files, live or unverified users, holds or untransferred evidence keep it. Retirement rechecks open files and hard links. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
 | `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes for manual use; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
 | `planning convert` | Markdown to beads: rehearse with `--db`, write with `--apply --tracker-root DIR --actor ACTOR`, or read with `--admit`; needs `br`. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
 | `planning prompt` | Print one pinned prompt (blend, refine, polish) after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |

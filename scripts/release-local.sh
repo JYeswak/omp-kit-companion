@@ -1179,8 +1179,8 @@ bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.
 	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
 fi
 say "rule selftest PASS"
-# End the resume skip: receipt() and the dry run below run on every path.
-fi
+# End the resume skip: receipt(), the 4c repro gate and the dry run below run on every path.
+fi; stage repro; sh "$SRC/scripts/release-repro-gate.sh" "$VERSION" "$SOURCE" "$ROOT" "$WORK" "$SRC" "${SHIP[0]}" || die "repro gate refused; nothing was tagged or published"
 
 receipt() {
 	local phase=$1 url=${2:-} run_id=${3:-}
