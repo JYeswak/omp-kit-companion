@@ -11,6 +11,7 @@ import { RELEASE_DATA_FILES } from "../src/release-assets.ts";
 import { authorizeSourceAct } from "../src/source-authority.ts";
 import { record } from "../src/tern/model.ts";
 import { parseMap, SHIPPED_ROOTS } from "./check-flywheel-invariants.ts";
+import { BUN_LIBRARIES, bunComponentVersion } from "./bun-components.ts";
 const root = resolve(import.meta.dir, "..");
 const platformTargets: Record<string, string> = {
 	"darwin-arm64-none": "bun-darwin-arm64",
@@ -488,7 +489,7 @@ async function run(): Promise<void> {
 		fail(`JUDGING_FILES_FAILED: ${new TextDecoder().decode(judging.stderr)}`);
 	const judgingFiles = new TextDecoder().decode(judging.stdout).trim().split("\n");
 	await checkInstallerBootstrap(root);
-	const components = releaseComponents(root);
+	const components = releaseComponents(root, undefined, key);
 	const filename = `omp-kit-v${version}-${key}.tar.gz`;
 	const output = join(out, filename);
 	try { lstatSync(output); fail("RELEASE_ARCHIVE_EXISTS"); } catch (error) {
@@ -633,12 +634,7 @@ async function run(): Promise<void> {
 }
 type Component = { name: string; version: string; parent: "bun" | "binary"; purl?: string };
 
-/** Bun's native library revisions, not its Node/V8/OpenSSL compatibility version aliases. */
-const BUN_LIBRARIES = ["boringssl", "llhttp", "libarchive", "mimalloc", "picohttpparser",
-	"uwebsockets", "webkit", "zlib", "tinycc", "lolhtml", "ares", "libdeflate",
-	"usockets", "lshpack", "zstd", "icu", "sqlite"];
-
-export function releaseComponents(sourceRoot: string, lockfile?: string): Component[] {
+export function releaseComponents(sourceRoot: string, lockfile?: string, target?: string): Component[] {
 	const components: Component[] = [];
 	const lockPath = lockfile ?? join(sourceRoot, "bun.lock");
 	// Older dependency-free trees can omit the lock. When one is present or
@@ -677,7 +673,7 @@ export function releaseComponents(sourceRoot: string, lockfile?: string): Compon
 		visit(lock.workspaces[""].dependencies);
 	}
 	for (const name of BUN_LIBRARIES) {
-		const version = process.versions[name];
+		const version = bunComponentVersion(name, target);
 		if (version) components.push({ name, version, parent: "bun" });
 	}
 	const catalog: unknown = JSON.parse(readFileSync(join(sourceRoot, "src/tern/catalog.json"), "utf8"));

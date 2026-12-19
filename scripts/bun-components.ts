@@ -1,0 +1,22 @@
+/** Bun's native library revisions, not its Node/V8/OpenSSL compatibility version aliases. */
+export const BUN_LIBRARIES = ["boringssl", "llhttp", "libarchive", "mimalloc", "picohttpparser",
+	"uwebsockets", "webkit", "zlib", "tinycc", "lolhtml", "ares", "libdeflate",
+	"usockets", "lshpack", "zstd", "icu", "sqlite"];
+
+/** Component revisions embedded in each target's Bun runtime, measured from the
+ * native build. A cross-target build must describe the target binary, not the
+ * compiler's host libraries (Bun 1.4.5 on darwin uses icu 78.1/sqlite 3.54.0;
+ * on linux icu 78.3/sqlite 3.54.1). */
+const TARGET_VERSIONS: Record<string, Record<string, Record<string, string>>> = {
+	"1.4.5": {
+		darwin: { icu: "78.1", sqlite: "3.54.0" },
+		linux: { icu: "78.3", sqlite: "3.54.1" },
+	},
+};
+
+/** The revision reported for a target compiled by this host. */
+export function bunComponentVersion(name: string, target?: string): string | undefined {
+	const host = process.versions[name];
+	if (target === undefined || target.startsWith(`${process.platform}-`)) return host;
+	return TARGET_VERSIONS[Bun.version]?.[target.split("-")[0]!]?.[name] ?? host;
+}

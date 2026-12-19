@@ -89,6 +89,15 @@ test("archive SBOM uses the packaged builder inventory, binds final archive byte
 	await expect(sbomFromArchive(missing, input.filename)).rejects.toThrow("SBOM_INVENTORY_MISSING");
 });
 
+test("cross-target SBOM components use the target runtime versions", () => {
+	const linux = releaseComponents(root, undefined, "linux-x64-gnu");
+	const darwin = releaseComponents(root, undefined, "darwin-arm64-none");
+	expect(linux.find(component => component.name === "sqlite")?.version).toBe("3.54.1");
+	expect(linux.find(component => component.name === "icu")?.version).toBe("78.3");
+	expect(darwin.find(component => component.name === "sqlite")?.version).toBe("3.54.0");
+	expect(darwin.find(component => component.name === "icu")?.version).toBe("78.1");
+});
+
 test("SBOM creation time is the source date epoch when the build supplies one", () => {
 	const previous = process.env.SOURCE_DATE_EPOCH;
 	try {
