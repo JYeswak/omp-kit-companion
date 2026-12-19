@@ -9,7 +9,10 @@
 //                             generator; a page rendered by an older generator also differs, so a
 //                             non-zero number is a prompt to regenerate and re-measure, not proof
 //                             that a human edited the file
-//   first_pass_yield          pages green on the rule set, no repair cycle
+//   first_pass_yield          pages green on the static rule set, no repair cycle. A rule the
+//                             browser tier could not measure is reported as unverified, never as a
+//                             failure: counting "playwright is absent here" as a failed page made a
+//                             clean cohort read 0% and hid the coverage gap inside the yield.
 //   time_to_first_green       from the agent's report.json when present, else null
 //   decision_findings_per_site from review.json when present (non-author read), else null
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
@@ -43,7 +46,10 @@ for (const group of readdirSync(root)) {
       group, brief,
       hand_edited: fresh === null ? null : fresh !== shipped,
       check: `${res.passed}/${res.total}`,
-      green: res.ok,
+      // A static rule that failed is a failed page; a rule the browser tier could not measure is
+      // coverage, counted separately, so the yield never mixes "not measured" with "failed".
+      green: res.failed.every((f) => f.unverified === true),
+      unverified: res.failed.filter((f) => f.unverified === true).length,
       refusal,
       minutes: typeof report.minutes === 'number' ? report.minutes : null,
       // A time is only a measurement when the harness clock produced it. An agent's own "10" is an
@@ -61,6 +67,7 @@ const selfReportedTime = done.filter((r) => r.minutes !== null && r.time_measure
 const withReview = done.filter((r) => r.decision_findings !== null);
 const metrics = {
   sites: done.length,
+  browser_unverified_sites: done.filter((r) => r.unverified > 0).length,
   decisions_open: done.filter((r) => r.refusal && !r.green).length,
   hand_fixes_per_site: done.length ? done.filter((r) => r.hand_edited === true).length / done.length : null,
   first_pass_yield: done.length ? done.filter((r) => r.green && r.hand_edited === false).length / done.length : null,
@@ -72,8 +79,9 @@ const timeCoverage = {
   self_reported_sites: selfReportedTime.length,
   self_reported_values: selfReportedTime.map((r) => ({ group: r.group, brief: r.brief, minutes: r.minutes })),
 };
+// Every target is a count or a rate; the browser coverage is reported beside them, never as a pass.
 const targets = {
-  decisions_open: 0, hand_fixes_per_site: 0, first_pass_yield: 0.9, time_to_first_green_minutes: 10, decision_findings_per_site: 0,
+  decisions_open: 0, hand_fixes_per_site: 0, browser_unverified_sites: 0, first_pass_yield: 0.9, time_to_first_green_minutes: 10, decision_findings_per_site: 0,
 };
 const unmeasured = Object.entries(metrics).filter(([, v]) => v === null).map(([k]) => k);
 const verdict = unmeasured.length === 0 && Object.entries(targets).every(([k, t]) => {
