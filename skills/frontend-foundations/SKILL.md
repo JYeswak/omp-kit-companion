@@ -111,6 +111,20 @@ resolves inside the skill.
 8. **Show the owner the rendered page, never words.** Screenshots or the
    live page beside the picked direction and the reference picture.
    Reviews judge pixels.
+9. **Credit every tool the page tells the reader to use (Joshua, 2026-12-18,
+   J-2026-12-18-42).** The page's story data carries one `install` item per
+   tool, skill or method it recommends: `{command_or_path, author,
+   source_url, license}` with license `"open-source <SPDX id>"`, `"paid"` or
+   `"ours"`. A skill from Jeffrey Emanuel's JSM library (`jsm list --json`
+   `is_jeffreys: true`) also carries `paid_service_url:
+   "https://jeffreys-skills.md"`, and his tools name him as author. The
+   renderer owns the credits section: it emits the framing sentence and one
+   credited line per item, and it refuses content that authors a
+   `id="credits"` section by hand. `site render` and `site check --story`
+   refuse a bare-string install, a missing author or source, an invalid
+   license, or a JSM skill without his paid service; `frontend check` runs
+   the same contract on `install` in `frontend.foundations.json`.
+   No page ships that hides whose work it teaches.
 
 **Passing the checks is a floor, never approval (Joshua, 2026-12-18,
 J-2026-12-18-36).** `site check` and `site score` measure structure, counts and
@@ -210,3 +224,8 @@ Without Playwright the browser rules report UNVERIFIED and the check exits 2, ne
   `<h1>` that is a question, names a device or vendor, carries no verb of
   consequence, falls outside 12–110 characters, or is a single phrase; a page
   is exempt only by a reasoned `headline.exempt` entry in the decisions file.
+- **Credit is a gate, not a footnote (CREDIT1, J-2026-12-18-42).** No page
+  tells a reader to use a third-party tool or skill without naming its author
+  and source, and a JSM-library skill names Jeffrey Emanuel's paid service.
+  Do not hand-write a credits section; declare `install` and let the renderer
+  emit it.

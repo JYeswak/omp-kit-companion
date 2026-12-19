@@ -36,15 +36,11 @@ Fleet guards, services and the update channel are opt-in.
 
 ### Why use omp-kit
 
-| Need | What omp-kit does |
-|---|---|
-| Know a rule fires | `omp-kit test` runs every authored case through the installed OMP matcher (G1 registration, G2 payload, G3 prefixes); `--full` adds the isolated live stage (G4) |
-| Change profiles safely | `apply rules\|policy\|extensions\|plugin\|mcp` print a plan; `--apply --yes` writes, records a receipt, and reads each changed key back |
-| Reverse a change | `omp-kit undo RUN_ID --yes` restores one receipt and refuses if a file changed since |
-| See what is broken | `omp-kit doctor --scope NAME` covers installed components and measured push latency |
-| Keep agents in bounds | `fleet-guard`, `kit-save-guard`, `kit-flywheel-guard`, `kit-agent-mail-guard`, `kit-guard-optin`, `kit-callback` extensions |
-| Stay current | `kit-update` and `tool-update` track published releases |
-| Script it | Every command takes `--json` and returns one envelope; `omp-kit schema --json` describes it |
+`omp-kit test` proves every authored rule fires through the installed OMP matcher; `apply` prints a
+plan, writes only with `--apply --yes`, records a receipt and reads each changed key back; `undo`
+restores one receipt and refuses a file changed since; `doctor --scope NAME` measures what is
+installed; `kit-update` and `tool-update` follow published releases; every command takes `--json`
+and `omp-kit schema --json` describes it.
 
 ## Features
 
@@ -720,6 +716,13 @@ Moved to [docs/faq.md](docs/faq.md).
 Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment; the maintainer may implement a change independently after review. Never post session logs, local paths, credentials or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
 
 Maintained by [JYeswak](https://github.com/JYeswak).
+
+## Credits
+
+Almost every tool the kit drives is **Jeffrey Emanuel's** ([Dicklesworthstone](https://github.com/Dicklesworthstone))
+work; his skill library, **JSM**, is a paid service at <https://jeffreys-skills.md>, and his planning
+method is the basis of `skills/jeff-planning-enhanced`. The kit itself runs on `bun` (Oven), `git` and
+`curl`. Every external tool, its author, its license and where to get it: [docs/credits.md](docs/credits.md).
 
 ## License
 
