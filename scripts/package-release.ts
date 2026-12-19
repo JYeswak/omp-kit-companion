@@ -11,7 +11,7 @@ import { RELEASE_DATA_FILES } from "../src/release-assets.ts";
 import { authorizeSourceAct } from "../src/source-authority.ts";
 import { record } from "../src/tern/model.ts";
 import { parseMap, SHIPPED_ROOTS } from "./check-flywheel-invariants.ts";
-import { BUN_LIBRARIES, bunComponentVersion } from "./bun-components.ts";
+import { BUN_LIBRARIES, bunComponentVersion, gzipRelease } from "./bun-components.ts";
 const root = resolve(import.meta.dir, "..");
 const platformTargets: Record<string, string> = {
 	"darwin-arm64-none": "bun-darwin-arm64",
@@ -597,7 +597,7 @@ async function run(): Promise<void> {
 		} finally { closeSync(fd); }
 		const gzipDraft = `${draft}.gz`;
 		const gzipFd = openSync(gzipDraft, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-		try { writeAll(gzipFd, Bun.gzipSync(readFileSync(draft), { level: 6 })); fsyncSync(gzipFd); } finally { closeSync(gzipFd); }
+		try { writeAll(gzipFd, gzipRelease(readFileSync(draft))); fsyncSync(gzipFd); } finally { closeSync(gzipFd); }
 		// Publishing via hard link cannot overwrite an existing candidate, even if another build raced us.
 		linkSync(gzipDraft, output);
 		unlinkSync(gzipDraft);

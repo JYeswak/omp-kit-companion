@@ -20,3 +20,11 @@ export function bunComponentVersion(name: string, target?: string): string | und
 	if (target === undefined || target.startsWith(`${process.platform}-`)) return host;
 	return TARGET_VERSIONS[Bun.version]?.[target.split("-")[0]!]?.[name] ?? host;
 }
+
+/** Bun zlib output with the gzip OS byte normalized: host gzip set 0x13 on
+ * darwin and 0x03 on linux, which changed only byte 9 of the archive. */
+export function gzipRelease(bytes: Uint8Array): Uint8Array {
+	const gzip = Bun.gzipSync(bytes, { level: 6 });
+	gzip[9] = 0;
+	return gzip;
+}
