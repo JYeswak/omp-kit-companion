@@ -6,3 +6,4 @@
 - The `am-retain` job, its environment passthrough and the load-watch Agent Mail probe are removed from the service layer.
 - The Agent Mail replay script, the storage-root gate scripts and their tests are deleted; disk admission no longer lists them.
 - `kit-inbox-wake` wakes on the Board alone: the `am` backend, the `amRead` argv and the legacy cursor poll are gone, replaced by the resolved state.
+- `scripts/review-route.py` reads Board actors and records routing with `br comments` only.
