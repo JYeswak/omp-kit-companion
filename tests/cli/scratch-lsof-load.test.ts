@@ -351,3 +351,31 @@ test("LSOFLOAD1: expiry makes a fresh staged observation after an FD is opened d
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);
+
+test("LSOFTRUNC1: a census larger than the 8 MiB runner default is captured complete through the raised census cap", () => {
+	const name = `/${"x".repeat(9 * 1024 * 1024)}`;
+	const census = `p22\nn${name}\n`;
+	const caps: Array<number | undefined> = [];
+	const run: ScratchRunner = (argv, opts) => {
+		expect(argv).toEqual(["lsof", "-nP", "-Fn"]);
+		caps.push(opts?.maxOutputBytes);
+		const cap = opts?.maxOutputBytes ?? 8 * 1024 * 1024;
+		return census.length > cap
+			? { code: null, stdout: "", stderr: "", truncated: true }
+			: { code: 0, stdout: census, stderr: "" };
+	};
+	let why = "";
+	const snapshot = takeLsofSnapshot(run, undefined, (value) => { why = value; });
+	expect(why).toBe("");
+	expect(snapshot?.has(name)).toBe(true);
+	expect(caps).toEqual([64 * 1024 * 1024]);
+});
+
+test("LSOFTRUNC1_PLANTED: without the raised census cap the same census truncates at the 8 MiB default and the snapshot is null", () => {
+	// Pre-fix, takeLsofPipeSnapshot passed no maxOutputBytes, so this is the census call as it behaved then:
+	// the 8 MiB default truncated the 8.93 MiB stream and the snapshot silently returned null.
+	const legacyRunner: ScratchRunner = () => ({ code: null, stdout: "", stderr: "", truncated: true });
+	let why = "";
+	expect(takeLsofSnapshot(legacyRunner, undefined, (value) => { why = value; })).toBeNull();
+	expect(why).toBe(`lsof-output-truncated rc=null stderr=${JSON.stringify("")}`);
+});
