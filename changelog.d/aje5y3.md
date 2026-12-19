@@ -1,0 +1,1 @@
+- Release qualification gives the test-role tool probe a 30-second shared deadline, so a loaded Studio no longer reports RELEASE_ROLE_DRIFT when `npm` or `tsc` starts slowly.

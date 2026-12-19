@@ -5,6 +5,8 @@
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/git-env-fixtures.sh"
 set -u
 KITREPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+FULL_SUITE_REMOTE=0
+export FULL_SUITE_REMOTE
 # shellcheck source=scripts/kitlib-shimpath.sh
 . "$KITREPO/scripts/kitlib-shimpath.sh"
 kitlib_drop_agent_bin release-verdict-reuse-test
@@ -40,6 +42,14 @@ origin="$TMP/shared-origin.git"
 second="$TMP/release-second"
 store="$TMP/shared-verdicts"
 mkdir -p "$seed/scripts" "$seed/tests/cli" "$seed/.github/workflows" "$origin" "$TMP/fake-bin" "$TMP/home"
+# scripts/fixed-env.sh only prepends the account-local test role when it exists
+# under HOME. The fixture overrides HOME, so mirror the real active role there;
+# otherwise the verdict falls through to whatever node is on the caller PATH.
+real_role="${HOME:-}/.local/share/omp-kit/test-role/active"
+if [ -d "$real_role/bin" ]; then
+	mkdir -p "$TMP/home/.local/share/omp-kit/test-role"
+	ln -s "$real_role" "$TMP/home/.local/share/omp-kit/test-role/active"
+fi
 git -C "$seed" init -q --template= -b main
 git -C "$seed" config user.email t@example.invalid
 git -C "$seed" config user.name t
@@ -57,7 +67,10 @@ cat >"$seed/scripts/fresh-gate.sh" <<'EOF'
 case "${1:-}" in --test-workers) printf "1\n" ;; *) exit 0 ;; esac
 EOF
 chmod +x "$seed/scripts/fresh-gate.sh"
-printf '#!/bin/sh\nprintf "shared fixture suite ran\\n"\n' >"$seed/tests/cli/shared.test.sh"
+cat >"$seed/tests/cli/operator-snapshot.test.ts" <<'EOF'
+import { test, expect } from "bun:test";
+test("shared fixture suite ran", () => { expect(1).toBe(1); });
+EOF
 printf '%s\n' 'package.json export-subst' >"$seed/.gitattributes"
 cat >"$seed/package.json" <<'EOF'
 {"version":"0.2.83","source_revision":"$Format:%H$","omp":{"version":"0.2.83"}}
@@ -109,6 +122,11 @@ cat >"$TMP/fake-bin/gh" <<'EOF'
 case "${1:-}" in auth) exit 0 ;; api) printf '[[{"tag_name":"v0.2.82","draft":false,"prerelease":false}]]\n' ;; *) exit 2 ;; esac
 EOF
 chmod +x "$TMP/fake-bin/uname" "$TMP/fake-bin/timeout" "$TMP/fake-bin/gh"
+cat >"$TMP/fake-bin/docker" <<'EOF'
+#!/bin/sh
+case "$1" in image) exit 0 ;; *) exit 1 ;; esac
+EOF
+chmod +x "$TMP/fake-bin/docker"
 
 if env PATH="$TMP/fake-bin:$PATH" HOME="$TMP/home" TMPDIR="$TMP" \
 	FULL_SUITE_TIMEOUT_SECS=120 FULL_SUITE_SHELL_JOBS=1 FULL_SUITE_VERDICT_CACHE_DIR="$store" \
@@ -183,8 +201,11 @@ done
 
 # A real different tree cannot inherit PASS. A genuine cached FAIL must
 # retain the runner's refusal rather than being promoted to the warm PASS path.
-printf '#!/bin/sh\nexit 1\n' >"$second/tests/cli/shared.test.sh"
-git -C "$second" add -- tests/cli/shared.test.sh
+cat >"$second/tests/cli/operator-snapshot.test.ts" <<'EOF'
+import { test, expect } from "bun:test";
+test("planted failing candidate", () => { expect(1).toBe(0); });
+EOF
+git -C "$second" add -- tests/cli/operator-snapshot.test.ts
 git -C "$second" -c user.email=t@example.invalid -c user.name=t commit -qm '[test] planted failing candidate'
 failed_sha=$(git -C "$second" rev-parse HEAD)
 failed_tree=$(git -C "$second" rev-parse 'HEAD^{tree}')

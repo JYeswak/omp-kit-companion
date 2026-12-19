@@ -68,7 +68,7 @@ READY_REFUSED = 26
 MIN_FREE_KIB = 3 << 20
 MIN_AVAILABLE_KIB = 1536 << 10
 NO_WORKER = 3
-PROBE_DEADLINE_S = 10
+PROBE_DEADLINE_S = 30
 TRANSFER_DEADLINE_S = 300
 SHARD_RECOVERY_S = 30
 SHARD_MIN_WORKER_S = 10
@@ -105,9 +105,9 @@ if check:
         print("not set up for this tree's CI pins (run scripts/suite-worker-setup.sh)", file=sys.stderr)
         sys.exit(26)
 
-deadline = time.monotonic() + 5
+deadline = time.monotonic() + 30
 
-# ROLEPROBESTATUS1: one shared five-second budget, but every failure keeps its own cause. Before this,
+# ROLEPROBESTATUS1: one shared thirty-second budget, but every failure keeps its own cause. Before this,
 # a missing tool, a hung child, an exhausted budget, a nonzero exit and unparseable output all read as
 # "missing or unverified", which is a false permanent-drift claim for a deadline that merely expired.
 OK = "OK"
