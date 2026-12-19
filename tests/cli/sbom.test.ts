@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { releaseComponents, spdxSbom, sbomFromArchive } from "../../scripts/package-release.ts";
+import { gzipRelease } from "../../scripts/bun-components.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -87,4 +88,32 @@ test("archive SBOM uses the packaged builder inventory, binds final archive byte
 	expect(document.packages[0]?.checksums?.[0]?.checksumValue).toBe(new Bun.CryptoHasher("sha256").update(archive).digest("hex"));
 	const missing = await new Bun.Archive({ "bin/omp-kit": "binary fixture" }).bytes();
 	await expect(sbomFromArchive(missing, input.filename)).rejects.toThrow("SBOM_INVENTORY_MISSING");
+});
+
+test("release gzip normalizes the OS byte across hosts", () => {
+	const archive = gzipRelease(new TextEncoder().encode("release bytes"));
+	expect(archive[0]).toBe(0x1f);
+	expect(archive[1]).toBe(0x8b);
+	expect(archive[9]).toBe(0);
+});
+
+test("cross-target SBOM components use the target runtime versions", () => {
+	const linux = releaseComponents(root, undefined, "linux-x64-gnu");
+	const darwin = releaseComponents(root, undefined, "darwin-arm64-none");
+	expect(linux.find(component => component.name === "sqlite")?.version).toBe("3.54.1");
+	expect(linux.find(component => component.name === "icu")?.version).toBe("78.3");
+	expect(darwin.find(component => component.name === "sqlite")?.version).toBe("3.54.0");
+	expect(darwin.find(component => component.name === "icu")?.version).toBe("78.1");
+});
+
+test("SBOM creation time is the source date epoch when the build supplies one", () => {
+	const previous = process.env.SOURCE_DATE_EPOCH;
+	try {
+		process.env.SOURCE_DATE_EPOCH = "1700000000";
+		const document = spdxSbom({ ...input, components: releaseComponents(root) });
+		expect(document.creationInfo.created).toBe("2023-11-14T22:13:20Z");
+	} finally {
+		if (previous === undefined) delete process.env.SOURCE_DATE_EPOCH;
+		else process.env.SOURCE_DATE_EPOCH = previous;
+	}
 });
