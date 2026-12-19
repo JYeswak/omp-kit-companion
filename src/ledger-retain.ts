@@ -26,10 +26,10 @@
  * would archive, else writes a fresh `-N` name — rotation never refuses
  * forever on a name collision.
  *
- * Out of scope: mail-wake.jsonl is NOT rotated. Both its appenders
- * (extensions/kit-mail-wake.ts, extensions/kit-inbox-wake.ts) write with bare
- * `appendFileSync`, so the writer lock cannot serialize them without changing
- * both notice paths; at 14 MB live it buys nothing today. scratch-reap-log.jsonl
+ * Out of scope: mail-wake.jsonl is NOT rotated. Its appender
+ * (extensions/kit-inbox-wake.ts; kit-mail-wake.ts was deleted with Agent Mail) writes with bare
+ * `appendFileSync`, so the writer lock cannot serialize it without changing
+ * the notice path; at 14 MB live it buys nothing today. scratch-reap-log.jsonl
  * self-rotates to `.1` (mine reads base plus `.1`), and bash-corpus.jsonl has
  * no producer or reader anywhere in the repo but stays in the rotation set as
  * evidence-only. Archived rows leave mine's coverage (mine reads the live
