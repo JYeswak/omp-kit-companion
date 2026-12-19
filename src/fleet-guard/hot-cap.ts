@@ -1,7 +1,9 @@
 /** hot-cap.ts — RES1 (ompkit-wodi): hard cap on exclusive reservation TTL.
  *
- * Fleet-guard refusal for file_reservation_paths(exclusive, ttl>N) and
- * renew_file_reservations whose paths are listed in the repo's .omp/hot-paths.
+ * Fleet-guard refusal for exclusive reservations with a ttl above the cap and
+ * their renewals (the legacy `file_reservation_paths`/`renew_file_reservations`
+ * tool names and `omp-kit reservations` writes alike) whose paths are listed in
+ * the repo's .omp/hot-paths.
  * Default cap 30 minutes; renewals are capped the same way so holds cannot be
  * extended past the cap without a release. Non-hot paths are unaffected.
  */
