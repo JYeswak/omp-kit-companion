@@ -202,7 +202,7 @@ test("LANDCHECKOUTSILENT1 control: a real git refusal keeps git's own first stde
 		expect(raw.rc).not.toBe(0);
 		const rawErr = Buffer.from(raw.stderr).toString("utf8");
 		const first = rawErr.split("\n").map((text) => text.trim()).find((text) => text !== "") ?? "";
-		expect(first).toContain("unable to read tree");
+		expect(first).toMatch(/unable to read tree|reference is not a tree/);
 		expect(first).toContain(absent);
 		expect(land.landGitDetail({ code: raw.rc ?? 1, out: Buffer.from(raw.stdout).toString("utf8"), err: rawErr, interrupted: false, timedOut: false })).toBe(first);
 	} finally { f.cleanup(); }

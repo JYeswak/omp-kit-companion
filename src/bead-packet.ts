@@ -137,7 +137,7 @@ function truncateContext(text: string, maxBytes: number): string {
 }
 
 const descriptionHeading = /^ {0,3}(?:#{1,6}\s+)?(?:\*\*)?(WHAT|WHY|FIX|SCOPE|SAFETY|NON-GOALS|PITFALLS)(?:\*\*)?\s*(?::(?:\*\*)?\s*(.*))?$/i;
-const otherHeading = /^ {0,3}(?:#{1,6}\s+\S|(?:\*\*)?[A-Z][A-Z0-9_ -]{0,30}:(?:\s|$)|paths:)/;
+const otherHeading = /^ {0,3}(?:#{1,6}\s+\S|(?:\*\*)?[A-Z][A-Z0-9_ -]{0,30}:(?:\s|$)|(?:paths|plant-parent):)/;
 
 /** Read named fields only. Quoted forbidden commands are examples, not role inputs. */
 export function packetContextFromDescription(description: string): PacketContext & { pitfalls: string[] } {
