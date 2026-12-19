@@ -76,8 +76,10 @@ export async function seedJob(root: string, input: { id: string; pid?: number; p
 
 // Slot-logic tests pin the heavy-specific load seam so the
 // slot behavior under test, not ambient runner load, decides the outcome.
-// The LOAD1 gate itself stays covered by the machineLoadBlockReason tests.
-export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5" };
+// The admission predicate itself stays covered by the machineLoadBlockReason
+// and admission-cpu tests. ADMITFIX1 (ompkit-yqqzg): the CPU leg is pinned
+// idle here too, so a busy host cannot refuse slot-logic fixtures.
+export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5", OMP_KIT_CPU_BUSY_FAKE: "0.1" };
 
 // Integration suites drive real child processes (slot handoff, signal
 // delivery); fake timers cannot stand in, so coordination waits poll the job

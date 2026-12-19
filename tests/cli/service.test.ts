@@ -1104,7 +1104,7 @@ function cli(args: string[], home: string, extraEnv: Record<string, string> = {}
   const env: Record<string, string | undefined> = {
     ...process.env, HOME: home, XDG_STATE_HOME: extraEnv.XDG_STATE_HOME ?? join(home, ".local", "state"),
     // Fixture-owned admission (load, launcher table) and OMP metadata; production observers remain independently tested.
-    OMP_KIT_LOAD_OVERRIDE: "0/1", ...extraEnv,
+    OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", ...extraEnv,
     PATH: `${LAUNCHER_TABLE}:${cliOmpBin(home)}:${extraEnv.PATH ?? process.env.PATH ?? ""}`,
   };
   for (const key of ["OMP", "OMP_BIN", "OMP_PATH", "OMP_SRC"]) delete env[key];
@@ -1869,7 +1869,7 @@ test("REAP1 concurrent actual service invocation cannot enter a blocked scratch 
     `exec '${realPs.replaceAll("'", "'\\''")}' "$@"`,
     "",
   ].join("\n"), { mode: 0o700 });
-  const extraEnv = { OMP_KIT_SCRATCH_ROOTS: root, TMPDIR: home, OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "1200", PATH: `${bin}:${LAUNCHER_TABLE}:${process.env.PATH ?? ""}` };
+  const extraEnv = { OMP_KIT_SCRATCH_ROOTS: root, TMPDIR: home, OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "1200", PATH: `${bin}:${LAUNCHER_TABLE}:${process.env.PATH ?? ""}` };
   // A separate CLI process exercises the real platform deadline; parent fake timers cannot drive it.
   const jobs = join(home, ".local", "state", "omp-kit", "jobs");
   mkdirSync(jobs, { recursive: true, mode: 0o700 });

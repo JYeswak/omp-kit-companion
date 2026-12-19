@@ -3,6 +3,9 @@
   "version": "0.2.224",
   "source_revision": "$Format:%H$",
   "description": "Tested stream-triggered rules and a guarded CLI for an existing OMP installation",
+  "scripts": {
+    "test": "bun test -t"
+  },
   "devDependencies": {
     "@types/bun": "1.4.4",
     "typescript": "5.9.3"
