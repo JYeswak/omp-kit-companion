@@ -38,9 +38,9 @@ if [ -z "${AGENT_NAME:-}" ]; then
 fi
 read_bead() {
 	if [ -n "$DB" ]; then
-		br --db "$DB" show "$BEAD" --json 2>/dev/null
+		"${BR_REAL:-br}" --db "$DB" show "$BEAD" --json 2>/dev/null
 	else
-		br show "$BEAD" --json 2>/dev/null
+		"${BR_REAL:-br}" show "$BEAD" --json 2>/dev/null
 	fi
 }
 # field NAME: print one bead field ('' when absent) from $info
@@ -89,6 +89,47 @@ updated_at2=$(field updated_at) || fail "cannot parse bead $BEAD"
 if [ "$assignee2" != "$assignee" ] || [ "$updated_at2" != "$updated_at" ]; then
 	refuse "claim on $BEAD changed during the check (assignee $assignee->$assignee2 / updated_at $updated_at->$updated_at2); re-run"
 fi
+
+# DESIGNGATE1: read the native label, then share the Kit's read-only evidence
+# consumer. Never let a reason string or an alternate checker supply a PASS.
+publication_base=""
+if [ "$SUB" != "update" ]; then
+	design_scope=$(printf '%s' "$info" | python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from pysafe import OK, read_stdin
+status, raw, truncated = read_stdin(timeout=3, cap_bytes=4 * 1024 * 1024)
+if status != OK or truncated:
+    sys.exit(1)
+row = json.loads(raw)
+row = row[0] if isinstance(row, list) and len(row) == 1 else row
+labels = row.get("labels", [])
+if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+    sys.exit(1)
+print("ui" if any(label in ("ui", "frontend") for label in labels) else "other")
+' "$(dirname "$0")") || refuse "DESIGNGATE1 cannot read the tracker labels for $BEAD"
+	if [ "$design_scope" = ui ]; then
+		design_root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd) || refuse "DESIGNGATE1 cannot resolve the Kit release"
+		if [ -f "$design_root/src/cli.ts" ] && command -v bun >/dev/null 2>&1; then
+			set -- bun run --no-env-file --config=/dev/null "$design_root/src/cli.ts"
+		elif [ -x "$design_root/bin/omp-kit" ]; then
+			set -- "$design_root/bin/omp-kit"
+		else
+			refuse "DESIGNGATE1 cannot load the Kit's frontend evidence reader"
+		fi
+		BEADS_DB="${DB:-${BEADS_DB:-}}" python3 -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from kitlib_run import run
+result = run(sys.argv[2:], deadline_s=20, env=dict(os.environ), max_output_bytes=65536)
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
+sys.exit(0 if result.rc == 0 and not (result.timed_out or result.killed or result.truncated) else 4)
+' "$design_root/scripts" "$@" preflight close "$BEAD" --design-only --reason "$REASON" ||
+			refuse "DESIGNGATE1 frontend or design verification evidence was refused for $BEAD"
+		publication_base=${OMP_KIT_DESIGN_PROJECT:-}
+	fi
+fi
 # PUBLISHGATE1 (ompkit-idun5): close cannot accept an unpublished commit.
 # HANDOFFUNPUB1 (ompkit-1ra0d.157): --sub update is a builder-to-director
 # handoff to in_review, not a publication claim. It admits a cited commit
@@ -98,7 +139,7 @@ fi
 # Missing or unresolvable citations fail closed on both paths.
 if [ "$SUB" = "close" ] || [ "$SUB" = "update" ]; then
 	publication_helper=$(dirname "$0")/br-update-lint.py
-	cited=$("$publication_helper" publication-citations "$SUB" "$(pwd -P)" "$REASON") ||
+	cited=$("$publication_helper" publication-citations "$SUB" "${publication_base:-$(pwd -P)}" "$REASON") ||
 		refuse "NOT_PUBLISHED UNKNOWN transition citation could not be parsed; publish with git_converge.py --push"
 	if [ -n "$cited" ]; then
 		publication_tab=$(printf '\t')
