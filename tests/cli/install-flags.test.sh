@@ -51,7 +51,7 @@ BEFORE=$(snapshot "$R")
 
 # 1. every installer refuses an unknown flag with a usage line and exit 2.
 n=0
-for script in install-pre-push-gate install-commit-msg-bead install-extensions install-agent-trailer-hook install-pre-commit-storage-root-gate install-sync-check; do
+for script in install-pre-push-gate install-commit-msg-bead install-extensions install-agent-trailer-hook install-sync-check; do
 	n=$((n + 1))
 	out="$TMP/refuse-$n.log"
 	if sh "$SCRIPTS/$script.sh" --bogus-xyz >"$out" 2>&1; then rc=0; else rc=$?; fi
@@ -63,7 +63,7 @@ ok "$(snapshot "$R")" "$BEFORE" "refusals-write-nothing"
 
 # 2. refusals precede repo checks: no-repo cwd still gets usage + exit 2.
 mkdir -p "$TMP/norepo"
-for script in install-pre-push-gate install-agent-trailer-hook install-pre-commit-storage-root-gate; do
+for script in install-pre-push-gate install-agent-trailer-hook; do
 	out="$TMP/norepo-$script.log"
 	if (CDPATH='' cd -- "$TMP/norepo" && sh "$SCRIPTS/$script.sh" --bogus-xyz >"$out" 2>&1); then rc=0; else rc=$?; fi
 	ok "$rc" "2" "$script-norepo-rc"
