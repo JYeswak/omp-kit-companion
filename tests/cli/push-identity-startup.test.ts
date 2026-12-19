@@ -90,15 +90,17 @@ test("PUSHIDENTITY_REGISTERED: a registered seat resolves and the gate admits th
 		expect(agent.rc).toBe(0);
 		expect(decoder.decode(agent.stdout)).toBe("seat=PushSeat1\n");
 
-		// A single pane binding resolves when AGENT_NAME is absent.
+		// The legacy pane identity store is retired from this hook (NOAM2): a binding on
+		// disk without AGENT_NAME still refuses; the seat-identity extension exports
+		// AGENT_NAME at session load, and children inherit it.
 		const home = join(scratch.path, "home");
 		fixtureHome(home, { projA: { 7: '{"name":"PaneSeat7"}' } });
 		const pane = await runFixtureAsync(["sh", checker], {
 			cwd: scratch.path,
 			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
 		});
-		expect(pane.rc).toBe(0);
-		expect(decoder.decode(pane.stdout)).toBe("seat=PaneSeat7\n");
+		expect(pane.rc).toBe(3);
+		expect(decoder.decode(pane.stderr)).toContain("AGENT_NAME is unset");
 
 		// End to end: the identity stage greens and the gate proceeds past it.
 		const env = scratchEnv(scratch.path, home, { AGENT_NAME: "GateSeat1" });
@@ -114,7 +116,7 @@ test("PUSHIDENTITY_REGISTERED: a registered seat resolves and the gate admits th
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-test("PUSHIDENTITY1: a hyphenated fleet seat (Name-wN) resolves at step 1 and from a pane binding", async () => {
+test("PUSHIDENTITY1: a hyphenated fleet seat (Name-wN) resolves at step 1", async () => {
 	const scratch = ownedTmp("pushid-hyphen-seat", { bead: "ompkit-a5wrc" });
 	try {
 		const agent = await runFixtureAsync(["sh", checker], {
@@ -123,15 +125,6 @@ test("PUSHIDENTITY1: a hyphenated fleet seat (Name-wN) resolves at step 1 and fr
 		});
 		expect(agent.rc).toBe(0);
 		expect(decoder.decode(agent.stdout)).toBe("seat=RoseSquirrel-w1\n");
-
-		const home = join(scratch.path, "home");
-		fixtureHome(home, { projA: { 7: '{"name":"RoseSquirrel-w1"}' } });
-		const pane = await runFixtureAsync(["sh", checker], {
-			cwd: scratch.path,
-			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
-		});
-		expect(pane.rc).toBe(0);
-		expect(decoder.decode(pane.stdout)).toBe("seat=RoseSquirrel-w1\n");
 	} finally {
 		scratch.cleanup();
 	}
@@ -148,14 +141,6 @@ test("PUSHIDENTITY1 planted: separator-only and edge separators stay malformed",
 			expect(res.rc, bad).toBe(3);
 			expect(decoder.decode(res.stderr), bad).toContain("not a seat name");
 		}
-		const home = join(scratch.path, "home");
-		fixtureHome(home, { projA: { 7: '{"name":"lead-"}' } });
-		const pane = await runFixtureAsync(["sh", checker], {
-			cwd: scratch.path,
-			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
-		});
-		expect(pane.rc).toBe(3);
-		expect(decoder.decode(pane.stderr)).toContain("not a readable seat binding");
 	} finally {
 		scratch.cleanup();
 	}
@@ -170,40 +155,6 @@ test("PUSHIDENTITY planted: a malformed AGENT_NAME is refused naming the seat-na
 		});
 		expect(res.rc).toBe(3);
 		expect(decoder.decode(res.stderr)).toContain("not a seat name");
-	} finally {
-		scratch.cleanup();
-	}
-});
-
-test("PUSHIDENTITY planted: two pane bindings refuse naming both seats", async () => {
-	const scratch = ownedTmp("pushid-conflict", { bead: "ompkit-fp72.135.3.75" });
-	try {
-		const home = join(scratch.path, "home");
-		fixtureHome(home, { projA: { 7: '{"name":"PaneSeat7"}' }, projB: { 7: "LegacySeat" } });
-		const res = await runFixtureAsync(["sh", checker], {
-			cwd: scratch.path,
-			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "7" },
-		});
-		expect(res.rc).toBe(3);
-		const err = decoder.decode(res.stderr);
-		expect(err).toContain("PaneSeat7");
-		expect(err).toContain("LegacySeat");
-	} finally {
-		scratch.cleanup();
-	}
-});
-
-test("PUSHIDENTITY planted: a pane with no binding refuses naming the pane", async () => {
-	const scratch = ownedTmp("pushid-no-binding", { bead: "ompkit-fp72.135.3.75" });
-	try {
-		const home = join(scratch.path, "home");
-		fixtureHome(home, { projA: { 7: '{"name":"PaneSeat7"}' } });
-		const res = await runFixtureAsync(["sh", checker], {
-			cwd: scratch.path,
-			env: { PATH: BASE_ENV.PATH, HOME: home, TERN_PANE: "9" },
-		});
-		expect(res.rc).toBe(3);
-		expect(decoder.decode(res.stderr)).toContain("no identity file names tern-9");
 	} finally {
 		scratch.cleanup();
 	}

@@ -11,7 +11,9 @@ const ROOT = resolve(import.meta.dir, "../..");
 const SOURCE_ROOTS = ["src", "scripts", "extensions"] as const;
 
 /** A lexed view of a source file with comments blanked; strings are kept, so a call in a string is
- *  judged like any other token (agent bash commands carry real invocations inside string literals). */
+ *  judged like any other token (agent bash commands carry real invocations inside string literals).
+ *  Template literals are tracked with their `${…}` expressions as one code position, so a `/*` in a
+ *  template's text (a glob suffix such as `${rel}/*`) never opens a phantom block comment. */
 function withoutComments(source: string, extension: string): string {
 	const hasSlash = [".ts", ".mjs", ".js", ".tsx", ".cjs"].includes(extension);
 	const hasHash = extension === ".sh" || extension === ".py";
@@ -19,39 +21,79 @@ function withoutComments(source: string, extension: string): string {
 	let out = "";
 	let index = 0;
 	let copied = 0;
-	let quote = "";
-	let escaped = false;
-	let escInQuote = true;
+	const blank = (from: number, to: number): void => {
+		out += source.slice(copied, from) + source.slice(from, to).replace(/[^\r\n]/g, " ");
+		copied = to;
+	};
+	/** Template state: `text` inside the literal, `expr` inside one `${…}` with its brace depth. */
+	const stack: Array<{ kind: "text" } | { kind: "expr"; depth: number }> = [];
+	const skipString = (start: number): number => {
+		const quote = extension === ".py" && source.startsWith(source[start]!.repeat(3), start) ? source[start]!.repeat(3) : source[start]!;
+		const escapeWorks = extension !== ".sh" || quote !== "'" || source[start - 1] === "$";
+		let cursor = start + quote.length;
+		while (cursor < source.length) {
+			if (escapeWorks && source[cursor] === "\\") { cursor += 2; continue; }
+			if (source.startsWith(quote, cursor)) return cursor + quote.length;
+			cursor++;
+		}
+		return source.length;
+	};
 	while (index < source.length) {
 		const ch = source[index]!;
-		if (quote !== "") {
-			if (escaped) { escaped = false; index++; continue; }
-			if (ch === "\\" && escInQuote) { escaped = true; index++; continue; }
-			if (source.startsWith(quote, index)) { index += quote.length; quote = ""; escInQuote = true; continue; }
+		const top = stack[stack.length - 1];
+		if (top?.kind === "text") {
+			if (ch === "\\") { index += 2; continue; }
+			if (ch === "`") { stack.pop(); index++; continue; }
+			if (ch === "$" && source[index + 1] === "{") { stack.push({ kind: "expr", depth: 1 }); index += 2; continue; }
 			index++;
 			continue;
 		}
-		if (ch === "'" || ch === '"' || (extension === ".sh" && ch === "`")) {
-			quote = extension === ".py" && source.startsWith(ch.repeat(3), index) ? ch.repeat(3) : ch;
-			escInQuote = extension !== ".sh" || ch !== "'" || source[index - 1] === "$";
-			index += quote.length;
-			continue;
+		if (top?.kind === "expr") {
+			if (ch === "{") { top.depth++; index++; continue; }
+			if (ch === "}") { top.depth--; if (top.depth === 0) stack.pop(); index++; continue; }
 		}
 		if (hasSlash && ch === "/" && source[index + 1] === "/" && source[index - 1] !== "\\") {
 			let end = source.indexOf("\n", index + 2); if (end < 0) end = source.length;
-			out += source.slice(copied, index) + source.slice(index, end).replace(/[^\r\n]/g, " ");
-			copied = end; index = end; continue;
+			blank(index, end); index = end; continue;
 		}
 		if (hasSlash && ch === "/" && source[index + 1] === "*") {
 			let end = source.indexOf("*/", index + 2); end = end < 0 ? source.length : end + 2;
-			out += source.slice(copied, index) + source.slice(index, end).replace(/[^\r\n]/g, " ");
-			copied = end; index = end; continue;
+			blank(index, end); index = end; continue;
+		}
+		if (ch === "`") {
+			stack.push({ kind: "text" }); index++; continue;
+		}
+		if (ch === "'" || ch === '"') {
+			index = skipString(index);
+			continue;
+		}
+		// A regex literal (`/`…`/` in expression position) may hold a backtick or a quote (e.g. `/`([^`]+)`/`).
+		// After a value (identifier, number, `)`, `]`, quote) a `/` divides, so only the token before it selects.
+		if (hasSlash && ch === "/" && source[index + 1] !== "/" && source[index + 1] !== "*"
+			&& /(?:^|[=(:,!&|?{};+\-*%<>~^]|=>|\breturn|\bcase|\btypeof|\bvoid|\bin|\bof|\bdelete|\bnew|\bthrow|\belse|\bdo)\s*$/
+				.test(out + source.slice(copied, index))) {
+			let cursor = index + 1;
+			let inClass = false;
+			let closed = false;
+			while (cursor < source.length) {
+				const c = source[cursor]!;
+				if (c === "\n") break;
+				if (c === "\\") { cursor += 2; continue; }
+				if (c === "[") inClass = true;
+				else if (c === "]") inClass = false;
+				else if (c === "/" && !inClass) { closed = true; cursor++; break; }
+				cursor++;
+			}
+			if (closed) {
+				while (cursor < source.length && /[a-z]/.test(source[cursor]!)) cursor++;
+				index = cursor;
+				continue;
+			}
 		}
 		if (ch === "#" && ((index === 0 && source.startsWith("#!")) ||
 			(hasHash && /^[\t \r]*$/.test(source.slice(source.lastIndexOf("\n", index - 1) + 1, index))))) {
 			let end = source.indexOf("\n", index + 1); if (end < 0) end = source.length;
-			out += source.slice(copied, index) + source.slice(index, end).replace(/[^\r\n]/g, " ");
-			copied = end; index = end; continue;
+			blank(index, end); index = end; continue;
 		}
 		index++;
 	}
@@ -118,6 +160,9 @@ test("NOAM2 rejects am argv, adapters, shell invocations, replay and the MCP hea
 	// Review follow-up plants: the two shapes the first probe missed.
 	expect(executableAgentMailCalls('conflict_out=$(am file_reservations conflicts "$tracker_project" .beads/issues.jsonl 2>&1)\n', ".sh")).toContain("am shell invocation");
 	expect(executableAgentMailCalls('rows=$(am file_reservations list "$tracker_project")\n', ".sh")).toContain("am shell invocation");
+	// NOAM2 review follow-up: a template literal holding `/*` (a glob suffix such as `${rel}/*`)
+	// must not blind the lexer; the old scanner saw a comment opener there and blanked the file tail.
+	expect(executableAgentMailCalls('const glob = `${entry.rel}/*`;\nconst argv = ["am", "mail", "send"];\n')).toContain("am argv");
 	const spawnProof = 'proof = json.loads(native(["/usr/bin/sandbox-exec", "-p", policy, "am", "agents", "resolve-pane", "--project", str(project), "--json"]))';
 	expect(executableAgentMailCalls(spawnProof, ".py")).toContain("am argv");
 });

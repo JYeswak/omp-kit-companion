@@ -1,7 +1,7 @@
 #!/bin/sh
 # identity-uniqueness-check.sh — ID1 pane identity uniqueness
 # (ompkit-rc-epic-land-fix-release-dogfood-rz5.108).
-# Agent Mail keeps one identity file per pane; doctor reads those files plus
+# The legacy pane-identity store keeps one file per pane; doctor reads those files plus
 # the live tmux panes and flags: a live pane with no identity file, an
 # identity file whose pane is no longer live (stale, e.g. a dead agent's
 # name), and two live panes resolving to one name. Prints findings as
@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 if [ -z "$DIR" ]; then
-	fail "--identity-dir is required (Agent Mail identity/<project-hash> dir)"
+	fail "--identity-dir is required (legacy pane-identity dir, identity/<project-hash>)"
 fi
 if [ ! -d "$DIR" ]; then
 	fail "identity dir missing: $DIR"
