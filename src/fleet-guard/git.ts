@@ -525,7 +525,7 @@ function bypassVariable(inspection: ShellInspection): string | undefined {
 }
 
 function bypassReason(name: string): string {
-	return `fleet-guard BYPASS_ENV: this call sets ${name}, which switches the Board reservation guard off; agent tool calls may not set AGENT_MAIL_BYPASS or AGENT_MAIL_GUARD_MODE. Reserve the paths you commit instead (omp-kit reservations reserve <path> --reason <bead> --exclusive) and land with git commit --only -- <reserved paths>; no files were changed.`;
+	return `fleet-guard BYPASS_ENV: this call sets ${name}, which switches the Board reservation guard off; agent tool calls may not set AGENT_MAIL_BYPASS or AGENT_MAIL_GUARD_MODE. Reserve the paths you commit instead (omp-kit reserve <path> --reason <bead>) and land with git commit --only -- <reserved paths>; no files were changed.`;
 }
 
 /** BYPASSENV1 alone, as the conformance corpus dispatches it; `check` applies the same predicate first in its chain. */
