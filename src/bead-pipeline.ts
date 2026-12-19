@@ -2959,7 +2959,6 @@ async function checkBuilderOutput(
 	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "full-index candidate diff could not be read for review binding");
 	return { sha: candidate, diff: sha256Hex(fullDiff.stdout) };
 }
-
 /** One acceptance box in verify's grammar: a command and the outcome the box states for it, judged by verify's own `judge`. */
 export interface AcceptanceBox {
 	label: string;
@@ -2971,7 +2970,8 @@ export interface AcceptanceBox {
 	/** The box's own body text (BEADLINTONE1), kept so a refusal can print a corrected box in the author's words. */
 	body?: string;
 }
-
+const BOX_PHASE = new WeakMap<AcceptanceBox, string | null>(); export interface PlantParentDecl { path: string; symbol: string } const PLANT_PARENT_LINE = /^\s*plant-parent\s*:\s*(\S+)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+\[[^\]]*\])?\s*$/im;
+export function parsePlantParent(description: string): PlantParentDecl | null { const match = PLANT_PARENT_LINE.exec(description); return match === null ? null : { path: match[1]!, symbol: match[2]! }; }
 export interface BeadAcceptance extends PacketContext {
 	commands: string[];
 	passingControl: string;
@@ -2979,7 +2979,6 @@ export interface BeadAcceptance extends PacketContext {
 	pitfalls: string[];
 	boxes: AcceptanceBox[];
 }
-
 export interface BeadFields {
 	acceptance: BeadAcceptance;
 	paths: string[];
@@ -3006,22 +3005,19 @@ export interface BeadFields {
 	/**
 	 * Files an acceptance box names that the declared paths miss and the bead must create (absent at the parent); the
 	 * driver records them when it reads the bead with `resolveParent`, and `admissibility` refuses naming them.
-	 * ADMITDEFECT1.
+	 * ADMITDEFECT1. ADMITPLANT1 adds plantParentDecl (null = none declared, undefined = not judged) and plantParentProblem.
 	 */
-	newPaths?: string[];
+	newPaths?: string[]; plantParentDecl?: PlantParentDecl | null; plantParentProblem?: string | null;
 }
-
 /** A `[live]` box and its 1-based checklist item number (what `br update --check-acceptance` ticks). */
 export interface LiveBox extends AcceptanceBox {
 	item: number;
  }
-
 function asText(value: unknown): string {
 	if (typeof value === "string") return value;
 	if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string").join("\n");
 	return "";
 }
-
 /**
  * Acceptance boxes, read by verify's own grammar (src/verify.ts parseBoxes,
  * unreplayableReason, commandOf, expectedOf): `- [ ] [a] [build] <obligation>: `cmd` -> <expected>`.
@@ -3053,12 +3049,11 @@ export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; li
 		}
 		const word = HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase();
 		const parsed: AcceptanceBox = { label, cmd, expected, body: box.body };
-		if (word === "control" || word === "planted") parsed.role = word;
+		if (word === "control" || word === "planted") parsed.role = word; BOX_PHASE.set(parsed, box.phase ?? null);
 		boxes.push(parsed);
 	}
 	return { boxes, live, unreplayable };
 }
-
 /**
  * The `[live]` boxes of an acceptance text, by verify's own grammar: a box with a runnable command and a stated outcome
  * is a replayable live box; any other (`no-command`, a malformed outcome clause) is named in `unrunnable` and makes the
@@ -3312,7 +3307,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
-		externalRef,
+		externalRef, plantParentDecl: parsePlantParent(description),
 		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: liveParsed.boxes,
 		liveUnrunnable: liveParsed.unrunnable,
@@ -3352,9 +3347,14 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	if (uncovered.length > 0) {
 		return { ok: false, reason: `acceptance names files the declared paths miss: ${uncovered.join(", ")}; add ${uncovered.length === 1 ? "it" : "them"} to the bead's \`paths:\` line` };
 	}
-	return { ok: true };
+	const hasBuildBox = fields.acceptance.boxes.some((box) => BOX_PHASE.get(box) === "build"); if (hasBuildBox && fields.plantParentDecl === null) return { ok: false, reason: "no plant-parent line: add `plant-parent: <file> <symbol>` to the description naming the parent module and the symbol the planted negative proves absent (for example `plant-parent: src/bead-pipeline.ts admissibility [a]`)" }; if (hasBuildBox && fields.plantParentDecl !== undefined && fields.plantParentProblem) return { ok: false, reason: fields.plantParentProblem }; return { ok: true };
 }
 
+export async function plantedParentProblemAtParent(env: Env, repo: string, declaration: PlantParentDecl | null | undefined, boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string | null> {
+	if (declaration === null || declaration === undefined || parent === null || !boxes.some((box) => BOX_PHASE.get(box) === "build")) return null; const path0 = declaration.path.replace(/^\.\//, ""), short = parent.slice(0, 12); if (path0 === "" || path0.startsWith("/") || path0.split("/").includes("..")) return `plant-parent line names ${JSON.stringify(declaration.path)}, which is not a repo-relative path; name the parent module as a repository path (for example src/bead-pipeline.ts)`;
+	const atParent = await runGit(env, repo, ["cat-file", "-t", `${parent}:${path0}`], timeoutS); const atKind = atParent.stdout.trim(); if (atParent.rc !== 0 || atKind !== "blob") return `plant-parent line names ${path0}, which the parent ${short} does not hold as a file (${atKind === "" ? "absent" : atKind}); name a module the parent tree already has and the symbol inside it`; const shown = await runGit(env, repo, ["show", `${parent}:${path0}`], timeoutS); if (shown.rc !== 0) return `plant-parent line names ${path0}, which could not be read at parent ${short}`;
+	const wordAt = (word: string): boolean => { for (let at = shown.stdout.indexOf(word); at !== -1; at = shown.stdout.indexOf(word, at + 1)) if (!/[\w$]/.test(at === 0 ? "" : shown.stdout[at - 1]!) && !/[\w$]/.test(shown.stdout[at + word.length] ?? "")) return true; return false; }; const missing = declaration.symbol.split(".").find((part) => !wordAt(part)); return missing === undefined ? null : `plant-parent line names symbol ${declaration.symbol}, which ${path0} at parent ${short} does not hold; name the symbol the planted negative proves absent at the parent`;
+}
 const ADMISSION_LETTERS = "abcdefghijklmnopqrstuvwxyz".split("");
 
 /**
@@ -6249,7 +6249,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
 		// `--paths` widens what the run owns, exactly as it does for the ledger below and at land.
-		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS);
+		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(env, opts.repo, fields.plantParentDecl, fields.acceptance.boxes, parent, timeoutS);
 		const admiss = admissibility(fields);
 		const roles = ["builder", "reviewer", "verifier"] as const;
 		const config = opts.requireDistinctReviewLab || roles.some(role => roleModelOverride(role, opts, env) === undefined)
@@ -7398,7 +7398,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 					continue;
 				}
 				unreadable.delete(id);
-				fields.newPaths = await acceptanceUncoveredAtParent(base.env, repo, id, fields.paths, fields.acceptance.boxes, parent, base.timeoutS);
+				fields.newPaths = await acceptanceUncoveredAtParent(base.env, repo, id, fields.paths, fields.acceptance.boxes, parent, base.timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(base.env, repo, fields.plantParentDecl, fields.acceptance.boxes, parent, base.timeoutS);
 				const admiss = admissibility(fields);
 				if (!admiss.ok) {
 					needsSpec.set(id, admiss.reason);

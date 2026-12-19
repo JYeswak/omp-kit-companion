@@ -31,7 +31,7 @@ export interface Harness {
 	env: Record<string, string>;
 	logPath: (name: string) => string;
 	beadFile: (bead: string) => string;
-	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string }) => void;
+	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string; plantParent?: string | null }) => void;
 	setReady: (ids: string[]) => void;
 	request: (sub: string, flags: Record<string, string | true>) => ParsedCommand;
 	run: (sub: string, flags: Record<string, string | true>, extraEnv?: Record<string, string>) => Promise<{ code: number; data: Record<string, unknown> }>;
@@ -111,9 +111,11 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 	const logPath = (name: string): string => join(dir, `${name}.log`);
 	const beadFile = (bead: string): string => join(dir, `br-${bead}.json`);
 
-	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string } = {}): void => {
+	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string; plantParent?: string | null } = {}): void => {
 		const boxes = opts.boxes ?? HOUSE_BOXES;
 		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? `work.txt src/work.txt tests/work.test.txt changelog.d/${bead.split("-").at(-1)}.md`}\n`;
+		// ADMITPLANT1: a build bead declares its parent module and symbol; the parent c1 holds work.txt with `one`.
+		const plantLine = opts.plantParent === null ? "" : `\nplant-parent: ${opts.plantParent ?? "work.txt one"}`;
 		const live = opts.live === true ? "- [ ] [z] [live] live proof: `true` -> rc 0\n" : "";
 		writeFileSync(
 			beadFile(bead),
@@ -124,7 +126,7 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 					status: opts.status ?? "open",
 					assignee: opts.assignee ?? null,
 					acceptance_criteria: `${boxes.join("\n")}\n${live}`,
-					description: `WHAT: test bead ${bead}\n${pathsLine}`,
+					description: `WHAT: test bead ${bead}${plantLine}\n${pathsLine}`,
 				},
 			]),
 		);
