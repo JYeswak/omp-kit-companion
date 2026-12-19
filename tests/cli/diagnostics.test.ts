@@ -17,7 +17,7 @@ import type { OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { ompFingerprint, recordTestReceipt } from "../../src/omp-watch.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { snapshotWatched } from "../../src/operator-snapshot.ts";
-import { runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { runFixture, runFixtureAsync, withoutMailEnv } from "./fixture-process.ts";
 import { run } from "../../src/kitlib/run.ts";
 
 const decoder = new TextDecoder();
@@ -31,7 +31,7 @@ function ownedFixture(label: string): string {
 	return owned.path;
 }
 const hash = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
-const environmentKeys = ["PATH", "HOME", "BUN_INSTALL", "OMP_KIT_OMP_SRC_CACHE", "OMP_KIT_OMP_SRC_FETCH", "OMP_PATH", "OMP_BIN", "OMP", "OMP_SRC"] as const;
+const environmentKeys = ["PATH", "HOME", "BUN_INSTALL", "OMP_KIT_OMP_SRC_CACHE", "OMP_KIT_OMP_SRC_FETCH", "OMP_PATH", "OMP_BIN", "OMP", "OMP_SRC", "BOARD_URL", "BOARD_TOKEN", "BOARD_PROFILE", "AGENT_NAME", "FLEET_MAIL_BACKEND", "OMP_KIT_BOARD_CLI"] as const;
 async function withEnvironment<T>(environment: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
 	const previous: Record<string, string | undefined> = {};
 	for (const key of environmentKeys) {
@@ -247,7 +247,7 @@ test("scope filtering proves launcher-only probing with no unscoped log while th
 test("CLI scopes and bare presence inventory keep explicit unperformed evidence", () => {
 	const f = fixture(); installOmp(f);
 	const cli = join(import.meta.dir, "../../src/cli.ts");
-	const env = { ...process.env, HOME: f.home, PATH: `${dirname(f.ompPath)}:/usr/bin:/bin`, XDG_STATE_HOME: join(f.base, "state") };
+	const env = { ...withoutMailEnv(process.env), HOME: f.home, PATH: `${dirname(f.ompPath)}:/usr/bin:/bin`, XDG_STATE_HOME: join(f.base, "state") };
 	const launcherLog = join(f.base, "bun-omp-argv.txt");
 	for (const args of [["doctor", "--scope", "omp"], ["doctor", "--scope", "profile"], ["status"], []]) {
 		rmSync(launcherLog, { force: true });
@@ -367,7 +367,7 @@ test("DOCTORDEGRADED1: doctor CLI rules scope accepts a fresh HOME plugin and re
 	const rules = JSON.stringify(names.map(name => ({ name, path: join(installed, "rules", `${name}.md`) })));
 	const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 	writeFileSync(f.ompPath, `#!/bin/sh\ncase "$1" in\n--version) printf 'omp/18.4.0\\n';;\nplugin) printf '%s\\n' ${quote(plugin)};;\nttsr) printf '%s\\n' ${quote(rules)};;\n*) exit 91;;\nesac\n`);
-	const env = { ...process.env, HOME: f.home, PATH: `${dirname(f.ompPath)}:/usr/bin:/bin`, BUN_INSTALL: f.bunRoot, XDG_STATE_HOME: join(f.base, "state") };
+	const env = { ...withoutMailEnv(process.env), HOME: f.home, PATH: `${dirname(f.ompPath)}:/usr/bin:/bin`, BUN_INSTALL: f.bunRoot, XDG_STATE_HOME: join(f.base, "state") };
 	const argv = [process.execPath, join(root, "src/cli.ts"), "doctor", "--scope", "rules", "--json"];
 	const healthy = runFixture(argv, { cwd: f.project, env });
 	expect(healthy.rc, decoder.decode(healthy.stderr)).toBe(0);
