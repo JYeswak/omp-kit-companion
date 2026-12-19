@@ -81,7 +81,9 @@ export function realNextAdapters(): Adapters {
 			const ahead = Number(text.trim()); if (!text.trim() || !Number.isSafeInteger(ahead) || ahead < 0) throw Error(); return { ahead };
 		}),
 		changes: changeSetAdapter(),
-		acks: async c => c.agent ? command("am", x => ["acks", "pending", x.repo, x.agent!])(c) : unknown("am acks pending", "agent identity not supplied"),
+		// NOAM2: Agent Mail is retired and the Board exposes no `acks pending` read, so owed
+		// acknowledgements cannot be inventoried; report it unknown rather than calling a dead CLI.
+		acks: async c => c.agent ? unknown("Board pending acks", "the Board exposes no pending-ack read yet") : unknown("Board pending acks", "agent identity not supplied"),
 		scratch: command("omp-kit", () => ["scratch", "plan", "--json"]),
 		pulse: unsafeScript("fleet-pulse.sh"), sitrep: unsafeScript("sitrep.sh"),
 	};

@@ -6,13 +6,12 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { checkService, checkServiceLinux, KNOWN_JOBS, plistPath, renderLaunchdPlist, renderSystemdUnits } from "../../src/service.ts";
 
 // The botcn class (ompkit-botcn, J-2026-11-23-01): a hand-set job variable survives a service install from a shell that does not
-// carry it. The probe target, the Agent Mail RSS ceiling and the kit-update poll config already do; these are the other two the
-// renderer reads from the installing shell: the am-retain storage root and the ci-poller repo scope.
+// carry it. The probe target and the kit-update poll config already do; this is the other one the renderer reads from the
+// installing shell: the ci-poller repo scope.
 afterAll(cleanupAllOwnedTmp);
-const ROOT_KEY = "AGENT_MAIL_STORAGE_ROOT";
 const REPOS_KEY = "OMP_KIT_CI_REPOS";
 const KIT_KEYS = ["OMP_KIT_UPDATE_ENABLED", "OMP_KIT_UPDATE_POLL", "OMP_KIT_UPDATE_REPO", "OMP_KIT_UPDATE_INDEX", "OMP_KIT_UPDATE_ARCHIVE", "OMP_KIT_UPDATE_VERSION", "OMP_KIT_UPDATE_SOURCE_TAG"] as const;
-const saved = new Map([ROOT_KEY, REPOS_KEY, ...KIT_KEYS].map(key => [key, process.env[key]]));
+const saved = new Map([REPOS_KEY, ...KIT_KEYS].map(key => [key, process.env[key]]));
 afterEach(() => {
 	for (const [key, value] of saved) {
 		if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -20,14 +19,13 @@ afterEach(() => {
 });
 
 const LAUNCHER = "/fixture/bin/omp-kit";
-const amRetain = KNOWN_JOBS["am-retain"]!;
 const ciPoller = KNOWN_JOBS["ci-poller"]!;
-const render = (home: string, job = amRetain) => renderLaunchdPlist(home, job, LAUNCHER, null).text;
+const render = (home: string, job = ciPoller) => renderLaunchdPlist(home, job, LAUNCHER, null).text;
 const freshHome = () => ownedTmp("service-env-keep").path;
 function setEnv(key: string, value: string | undefined) {
 	if (value === undefined) delete process.env[key]; else process.env[key] = value;
 }
-function install(home: string, job: typeof amRetain, text: string) {
+function install(home: string, job: typeof ciPoller, text: string) {
 	const path = plistPath(home, job.label);
 	mkdirSync(join(path, ".."), { recursive: true });
 	writeFileSync(path, text);
@@ -41,38 +39,6 @@ function valueOf(text: string, key: string): string | null {
 	const end = rest.indexOf("</string>");
 	return start < 0 || end < start ? null : rest.slice(start + "<string>".length, end);
 }
-
-test("botcn: a re-render of am-retain from a shell without AGENT_MAIL_STORAGE_ROOT keeps the installed root", () => {
-	const home = freshHome();
-	setEnv(ROOT_KEY, "/fixture/mail-root");
-	install(home, amRetain, render(home));
-	expect(valueOf(render(home), ROOT_KEY)).toBe("/fixture/mail-root");
-	setEnv(ROOT_KEY, undefined);
-	expect(valueOf(render(home), ROOT_KEY)).toBe("/fixture/mail-root");
-});
-
-test("botcn control: an explicit new storage root replaces the installed one and an empty string clears it", () => {
-	const home = freshHome();
-	setEnv(ROOT_KEY, "/fixture/mail-root");
-	install(home, amRetain, render(home));
-	setEnv(ROOT_KEY, "/fixture/other-root");
-	expect(valueOf(render(home), ROOT_KEY)).toBe("/fixture/other-root");
-	setEnv(ROOT_KEY, "");
-	expect(valueOf(render(home), ROOT_KEY)).toBeNull();
-});
-
-test("botcn planted: no root anywhere renders none, other jobs never get one, an explicit relative path is refused and an unusable installed one is dropped", () => {
-	const home = freshHome();
-	setEnv(ROOT_KEY, undefined);
-	expect(valueOf(render(home), ROOT_KEY)).toBeNull();
-	setEnv(ROOT_KEY, "/fixture/mail-root");
-	expect(render(home, ciPoller)).not.toContain(ROOT_KEY);
-	setEnv(ROOT_KEY, "relative/root");
-	expect(() => render(home)).toThrow("AM_RETAIN_ROOT_INVALID");
-	setEnv(ROOT_KEY, undefined);
-	install(home, amRetain, render(home).replace("<key>OMP_KIT_JOB</key>", `<key>${ROOT_KEY}</key>\n\t\t<string>relative/root</string>\n\t\t<key>OMP_KIT_JOB</key>`));
-	expect(valueOf(render(home), ROOT_KEY)).toBeNull();
-});
 
 test("botcn: a re-render of ci-poller from a shell without OMP_KIT_CI_REPOS keeps the installed scope", () => {
 	const home = freshHome();
@@ -145,9 +111,9 @@ test("botcn control: an installed and loaded kit-update with static config passe
 test("botcn planted: other jobs never report kit-update-config and an unloaded stripped job does not fail it", () => {
 	const home = freshHome();
 	for (const key of KIT_KEYS) setEnv(key, undefined);
-	const other = checkService({ home, job: amRetain, launcher: LAUNCHER, watch: null,
-		rendered: render(home), installed: { path: plistPath(home, amRetain.label), text: render(home) },
-		print: { loaded: true, path: plistPath(home, amRetain.label), state: "running", pid: 1, runs: 1, lastExit: 0 } });
+	const other = checkService({ home, job: ciPoller, launcher: LAUNCHER, watch: null,
+		rendered: render(home), installed: { path: plistPath(home, ciPoller.label), text: render(home) },
+		print: { loaded: true, path: plistPath(home, ciPoller.label), state: "running", pid: 1, runs: 1, lastExit: 0 } });
 	expect(other.some(check => check.id === "kit-update-config")).toBe(false);
 	const stripped = render(home, kitUpdate);
 	install(home, kitUpdate, stripped);
