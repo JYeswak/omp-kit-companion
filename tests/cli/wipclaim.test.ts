@@ -2,6 +2,8 @@
 // `n > 0` — so a seat holding one bead could not pick up a second disjoint piece of work. The chief decision
 // (AGENTS.md rule 9, make it impossible in code) is a limit of three enforced at claim time, read from the
 // project's policy so each project can set it, with the chief tick's WIP_OVER page as the backstop only.
+// WIPLIMIT1 (ompkit-5kon1, J-2026-12-04-10) raises the default to five, one per background lane; the policy and
+// override controls below are unchanged, and the boundary tests pin the new default from both sides.
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,21 +31,6 @@ function fakeTracker(name: string, held: string[], target?: { status: string; as
 }
 
 const codes = (findings: { code: string; blocking?: boolean }[]): string[] => findings.filter(f => f.blocking !== false).map(f => f.code).sort();
-
-test("WIPCLAIM1 control: the fourth claim is refused and names the three the seat holds", async () => {
-	const { repo, env } = fakeTracker("fourth", ["kit-7", "kit-8", "kit-9"]);
-	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env });
-	expect(codes(out.findings)).toContain("SEAT_BUSY");
-	const busy = out.findings.find(f => f.code === "SEAT_BUSY");
-	expect(busy?.detail).toContain("kit-7, kit-8, kit-9");
-	expect(busy?.detail).toContain("limit 3");
-});
-
-test("WIPCLAIM1 control: two held beads leave room, so the third claim is admitted", async () => {
-	const { repo, env } = fakeTracker("room", ["kit-7", "kit-8"]);
-	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env });
-	expect(codes(out.findings)).not.toContain("SEAT_BUSY");
-});
 
 test("WIPCLAIM1 control: the limit comes from the project policy when it sets one", async () => {
 	const { repo, env } = fakeTracker("policy", ["kit-7", "kit-8"]);

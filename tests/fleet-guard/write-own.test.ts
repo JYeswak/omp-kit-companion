@@ -347,3 +347,24 @@ describe("PRIVATECHECKOUT1 (ompkit-1ra0d.75): a private object-borrowing checkou
 		expect(readFileSync(join(repo, "scripts", "x.py"), "utf8")).toBe("print('canonical')\n");
 	}, fixtureDeadlineS(30) * 1_000);
 });
+
+describe("WIPLIMIT1 (ompkit-5kon1): the write refusal names the covering bead", () => {
+	test("a foreign hold carrying a bead label refuses naming the bead; an unlabeled hold keeps the legacy text", async () => {
+		const labeled = { ...holds("Seat"), all_active: [{ agent: "Peer", path: "scripts/x.py", exclusive: true, remaining_seconds: 3600, bead: "bead-A" }] };
+		await withAm(labeled, "ok", "Seat", async () => {
+			const held = await write("scripts/x.py");
+			expect(held?.block).toBe(true);
+			expect(held?.reason).toContain("WRITE_OWN_UNRESERVED");
+			expect(held?.reason).toContain("Peer");
+			expect(held?.reason).toContain("for bead bead-A");
+		});
+		const legacy = { ...holds("Seat"), all_active: [{ agent: "Peer", path: "scripts/x.py", exclusive: true, remaining_seconds: 3600 }] };
+		await withAm(legacy, "ok", "Seat", async () => {
+			const held = await write("scripts/x.py");
+			expect(held?.block).toBe(true);
+			expect(held?.reason).toContain("WRITE_OWN_UNRESERVED");
+			expect(held?.reason).toContain("Peer");
+			expect(held?.reason).not.toContain("for bead ");
+		});
+	});
+});

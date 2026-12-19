@@ -238,11 +238,13 @@ describe("GUARDHOLDSEEN1 reservation holder identity", () => {
 	});
 
 	test("GUARDHOLDSEEN1 planted: another holder's live hold is foreign and covers nothing", () => {
+		// WIPLIMIT1 (ompkit-5kon1) adds the bead label to foreign holds; an unlabeled hold reads as "".
+		// Original assertion unchanged: the hold is foreign and covers nothing.
 		expect(reservationGaps("/repo", [PATH], "ProbeSeatTwo", reader([hold("ProbeSeat")]))).toEqual({
 			kind: "checked",
 			agent: "ProbeSeatTwo",
 			uncovered: [PATH],
-			foreign: [{ path: PATH, holder: "ProbeSeat" }],
+			foreign: [{ path: PATH, holder: "ProbeSeat", bead: "" }],
 		});
 	});
 

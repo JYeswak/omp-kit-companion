@@ -501,8 +501,8 @@ function heldBead(root: string, seat: string): string | undefined {
 }
 
 /** Refusal naming the live foreign holder: two writers on one file is the one hazard that keeps a write refused. */
-function heldRefusal(root: string, agent: string, entry: Judged, holder: string, shown: (entry: Judged) => string): FleetGuardBlock {
-	return refuse("WRITE_OWN_UNRESERVED", `${entry.candidate.spelled} is ${shown(entry)} in the canonical checkout ${root}, which ${holder} holds under a live exclusive Board reservation; ask ${holder} to release or hand it over. ${agent} holds no live exclusive reservation covering it, so the write is refused; no files were changed. ${EXPORT_ROUTE}`);
+function heldRefusal(root: string, agent: string, entry: Judged, holder: string, shown: (entry: Judged) => string, bead = ""): FleetGuardBlock {
+	return refuse("WRITE_OWN_UNRESERVED", `${entry.candidate.spelled} is ${shown(entry)} in the canonical checkout ${root}, which ${holder} holds under a live exclusive Board reservation${bead ? ` for bead ${bead}` : ""}; ask ${holder} to release or hand it over. ${agent} holds no live exclusive reservation covering it, so the write is refused; no files were changed. ${EXPORT_ROUTE}`);
 }
 
 /** WRITEOWNCHILD1 (b): reserve the free paths for the seat itself, exclusive, at the kit's reservation TTL. The
@@ -620,13 +620,14 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 			// verdict (an unknown spawn name already reads as zero holds at the read).
 			const own = reservationGaps(root, gaps.uncovered, context.childAgentName);
 			if (own.kind === "checked") {
-				const holders = new Map<string, string>();
+				const holders = new Map<string, { holder: string; bead: string }>();
 				// The child's own hold is cover, never a foreign hold, though the seat's read lists it among everyone's.
 				const others = (entry: { holder: string }): boolean => entry.holder !== context.childAgentName;
 				for (const entry of [...gaps.foreign, ...own.foreign].filter(others))
-					if (gaps.uncovered.includes(entry.path) && !holders.has(entry.path)) holders.set(entry.path, entry.holder);
+					if (gaps.uncovered.includes(entry.path) && !holders.has(entry.path)) holders.set(entry.path, { holder: entry.holder, bead: entry.bead });
 				const stopped = judged.find((entry) => holders.has(entry.probe));
-				if (stopped !== undefined) return heldRefusal(root, gaps.agent, stopped, holders.get(stopped.probe) ?? "another agent", shown);
+				const covering = stopped === undefined ? undefined : holders.get(stopped.probe);
+				if (stopped !== undefined) return heldRefusal(root, gaps.agent, stopped, covering?.holder ?? "another agent", shown, covering?.bead ?? "");
 				const still = new Set(own.uncovered);
 				gaps = { kind: "checked", agent: gaps.agent, uncovered: own.uncovered,
 					foreign: [...gaps.foreign, ...own.foreign].filter(others).filter((entry) => still.has(entry.path)) };
@@ -639,8 +640,8 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 		const stopped = judged.find((entry) => uncovered.includes(entry.probe)
 			&& foreign.some((other) => other.path === entry.probe));
 		if (stopped !== undefined) {
-			const holder = foreign.find((entry) => entry.path === stopped.probe)?.holder ?? "another agent";
-			return heldRefusal(root, gaps.agent, stopped, holder, shown);
+			const covering = foreign.find((entry) => entry.path === stopped.probe);
+			return heldRefusal(root, gaps.agent, stopped, covering?.holder ?? "another agent", shown, covering?.bead ?? "");
 		}
 		const missing = judged.find((entry) => uncovered.includes(entry.probe));
 		if (!missing) continue;
@@ -671,8 +672,8 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 		const stillOpen = verify.kind === "checked" ? verify.uncovered : freeProbes;
 		if (stillOpen.length > 0) {
 			const entry = freeEntries.find((candidate) => stillOpen.includes(candidate.probe)) ?? missing;
-			const holder = verify.kind === "checked" ? verify.foreign.find((other) => other.path === entry.probe)?.holder : undefined;
-			if (holder !== undefined) return heldRefusal(root, gaps.agent, entry, holder, shown);
+			const covering = verify.kind === "checked" ? verify.foreign.find((other) => other.path === entry.probe) : undefined;
+			if (covering !== undefined) return heldRefusal(root, gaps.agent, entry, covering.holder, shown, covering.bead);
 			const short = grant.status === "short" ? ` the grant covered [${free.filter((path) => !grant.missing.includes(path)).join(", ")}] but not ${grant.missing.join(",")}` : "";
 			return refuse("WRITE_OWN_UNRESERVED", `${entry.candidate.spelled} is ${shown(entry)} in the canonical checkout ${root}, and ${gaps.agent} holds no live exclusive Board reservation covering it. The guard's automatic reserve did not take${short}; reserve it first: \`am file_reservations reserve ${quote(root)} ${quote(gaps.agent)} ${quote(shown(entry))} --exclusive --reason <bead>\`, ${EXPORT_ROUTE}`);
 		}
