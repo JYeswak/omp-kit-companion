@@ -27,7 +27,7 @@ const story = (overrides: Record<string, unknown> = {}) => ({
 const foundations = () => {
 	const f: Record<string, unknown> = {};
 	for (let n = 0; n <= 29; n++) {
-		f[`F${n}`] = { choice: "default", verifier: { argv: [process.execPath, "-e", "process.exit(0)"], timeoutMs: fixtureDeadlineS(10) * 1000 } };
+		f[`F${n}`] = { choice: "default", verifier: { argv: [process.execPath, "-e", "process.exit(0)"], timeoutMs: Math.ceil(fixtureDeadlineS(10) * 1000) } };
 	}
 	return f;
 };
