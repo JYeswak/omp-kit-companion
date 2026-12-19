@@ -4,9 +4,9 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, w
 import { delimiter, join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { liveReadback, verifyBead } from "../../src/verify.ts";
+import { liveReadback } from "../../src/verify.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, tracker as nativeTracker, trackerEnv } from "./verify-fixture.ts";
+import { verifyFixture, brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, tracker as nativeTracker, trackerEnv } from "./verify-fixture.ts";
 
 jest.setTimeout(fixtureDeadlineS(15) * 1_000);
 const scratch = ownedTmp("verify-cross-repo-test", process.env.GRADE_WAVE_SCRATCH === undefined
@@ -77,7 +77,7 @@ test("VERIFYXREPO1 happy path: a bead in tracker A closes against an export comm
 	const tracker = fakeBr(inReview(ACCEPTANCE));
 	const other = fakeBr({ ...inReview(ACCEPTANCE), id: "kit-9" });
 	const routed = routedTrackerEnv(trackerDir, tracker, other);
-	const res = await verifyBead({ bead: "kit-1", exportSha: code.sha, repo: code.dir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: code.sha, repo: code.dir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => r.pass)).toEqual([true]);
 	expect(tracker.state("kit-1").status).toBe("closed");
@@ -101,7 +101,7 @@ test("VERIFYXREPO1 planted: an export SHA absent from repo B is refused UNKNOWN 
 	const tracker = fakeBr(inReview(ACCEPTANCE));
 	const other = fakeBr({ ...inReview(ACCEPTANCE), id: "kit-9" });
 	const routed = routedTrackerEnv(trackerDir, tracker, other);
-	const res = await verifyBead({ bead: "kit-1", exportSha: foreign.sha, repo: code.dir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: foreign.sha, repo: code.dir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
 	expect(res.code).toBe("UNKNOWN");
 	expect(res.log).toContain("does not resolve");
 	expect(res.replays).toEqual([]);
@@ -118,10 +118,10 @@ test("VERIFYXREPO1 mutant: swapped tracker/export refs fail; each side resolves 
 	const other = fakeBr({ ...inReview(ACCEPTANCE), id: "kit-9" });
 	const routed = routedTrackerEnv(trackerDir, tracker, other);
 	// Tracker ref swapped onto the export repo: kit-1 is not in B's tracker.
-	const swappedTracker = await verifyBead({ bead: "kit-1", exportSha: code.sha, repo: code.dir, trackerRepo: code.dir, actor: "Peer", env: routed.env });
+	const swappedTracker = await verifyFixture({ bead: "kit-1", exportSha: code.sha, repo: code.dir, trackerRepo: code.dir, actor: "Peer", env: routed.env });
 	expect(swappedTracker.code).toBe("NOT_IN_REVIEW");
 	// Export ref swapped onto the tracker dir: no git repo there resolves the SHA.
-	const swappedExport = await verifyBead({ bead: "kit-1", exportSha: code.sha, repo: trackerDir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
+	const swappedExport = await verifyFixture({ bead: "kit-1", exportSha: code.sha, repo: trackerDir, trackerRepo: trackerDir, actor: "Peer", env: routed.env });
 	expect(swappedExport.code).toBe("UNKNOWN");
 	expect(tracker.state("kit-1").status).toBe("in_review");
 });

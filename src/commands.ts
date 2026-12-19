@@ -1267,22 +1267,22 @@ export const COMMANDS: readonly Command[] = [
 		{ name: "--metamorphic", description: "Report metamorphic relation breaks over authored cases through the G2 matcher path; exits 1 on any break" },
 		{ name: "--baseline", value: "ABS_JSON", description: "Repeat only: absolute repeat receipt for Fisher comparison" },
 	], example: "omp-kit test --rules /absolute/rules --cases /absolute/cases.tsv --live-fixture /absolute/live.json --json", runnable: false, dataSchema: testData },
-	{ name: "review", description: "Compare authored rules or reduce a public-synthetic native false fire", usage: "review rules|reduce", flags: [], subcommands: [
+	{ name: "review", description: "Compare authored rules or reduce a public-synthetic native false fire", usage: "review rules|reduce|approve", flags: [], subcommands: [
 		{ name: "rules", description: "Observe both rule versions on the frozen union of authored witnesses",
 			usage: "review rules --incumbent-rules ABS_DIR --incumbent-cases ABS_FILE --candidate-rules ABS_DIR --candidate-cases ABS_FILE", flags: [
-				{ name: "--incumbent-rules", value: "ABS_DIR", description: "Read-only incumbent rule directory" },
-				{ name: "--incumbent-cases", value: "ABS_FILE", description: "Incumbent authored TSV; its witnesses cannot be erased by the candidate" },
-				{ name: "--candidate-rules", value: "ABS_DIR", description: "Read-only candidate rule directory" },
-				{ name: "--candidate-cases", value: "ABS_FILE", description: "Candidate authored TSV in the existing seven-column format" },
-			], example: "omp-kit review rules --incumbent-rules /old/rules --incumbent-cases /old/cases.tsv --candidate-rules /new/rules --candidate-cases /new/cases.tsv --json",
-			runnable: false, dataSchema: ruleReviewData },
+				{ name: "--incumbent-rules", value: "ABS_DIR", description: "Read-only incumbent rule directory" }, { name: "--incumbent-cases", value: "ABS_FILE", description: "Incumbent authored TSV; its witnesses cannot be erased by the candidate" },
+				{ name: "--candidate-rules", value: "ABS_DIR", description: "Read-only candidate rule directory" }, { name: "--candidate-cases", value: "ABS_FILE", description: "Candidate authored TSV in the existing seven-column format" },
+			], example: "omp-kit review rules --incumbent-rules /old/rules --incumbent-cases /old/cases.tsv --candidate-rules /new/rules --candidate-cases /new/cases.tsv --json", runnable: false, dataSchema: ruleReviewData },
 		{ name: "reduce", description: "Minimize a reproduced public-synthetic quiet G2/G3 false-fire without weakening its benign context",
 			usage: "review reduce --rules ABS_DIR --fixture ABS_JSON [--replay-only]", flags: [
 				{ name: "--rules", value: "ABS_DIR", description: "Read-only absolute external rule directory" },
-				{ name: "--fixture", value: "ABS_JSON", description: "Strict false-fire-fixture/v1 public-synthetic witness" },
-				{ name: "--replay-only", description: "Reobserve the existing witness without reducing or exporting on a miss" },
-			], example: "omp-kit review reduce --rules /absolute/rules --fixture /absolute/fixture.json --json",
-			runnable: false, dataSchema: falseFireData },
+				{ name: "--fixture", value: "ABS_JSON", description: "Strict false-fire-fixture/v1 public-synthetic witness" }, { name: "--replay-only", description: "Reobserve the existing witness without reducing or exporting on a miss" },
+			], example: "omp-kit review reduce --rules /absolute/rules --fixture /absolute/fixture.json --json", runnable: false, dataSchema: falseFireData },
+		{ name: "approve", description: "Record a non-author review approval binding the acceptance and the change",
+			usage: "review approve BEAD --export SHA [--project PATH] [--actor NAME] [--approve-classes LIST]", flags: [
+				{ name: "--export", value: "SHA", description: "The exact export commit the land step names; the record binds its tree and patch digest" }, { name: "--project", value: "PATH", description: "Tracker holding the bead; defaults to the current directory" },
+				{ name: "--actor", value: "NAME", description: "Reviewing seat; defaults to AGENT_NAME, and is refused when it equals the bead assignee" }, { name: "--approve-classes", value: "LIST", description: "Comma list of every class the change touches, from test,oracle,gate,authority" },
+			], example: "omp-kit review approve ompkit-x --export <full-sha> --approve-classes test --json", runnable: false },
 	], example: "omp-kit help review rules", runnable: true },
 	{ name: "update", description: "Preview or guardedly update the kit; OMP updates are managed externally", usage: "update [--plan|--apply] --version X.Y.Z --index PATH --archive PATH [--retry-held X.Y.Z] | update --reconcile RECEIPT --yes | update status", flags: [
 		...planApply,

@@ -7,15 +7,17 @@ import type * as VerifyModule from "../../src/verify.ts";
 // The module path is runtime-selected so an F04 acceptance box can point this file at the PARENT's
 // verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
 // without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
-const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes, verifyBead } =
+const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes } =
 	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
+// AUTHORVERIFY1: the raw verb is kept for the record-less refusal cases; verifyFixture adds the reviewer's record.
+const { verifyBead } = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts") as typeof VerifyModule;
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
+import { approveFixture, verifyFixture, brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
 // This bounds fixture Git initialization/publication and verification subprocesses, not a product
 // latency contract. The floor is 30 s: measured 2026-12-10, a 15 s floor with the factor at 1 (the
 // 1-minute load average was still cold when this file registered) let REPLAYBR1 AC1 fail at
@@ -310,7 +312,7 @@ test("withdraw: unproven parent restoration leaves its live child active and pre
 	const br = fakeBr(inReview(acceptance), {
 		extraBeads: [{ ...fixtureEpic, id: "ompkit-kup44" }], failOn: "close kit-1", refusalAcceptance: peerAcceptance,
 	});
-	const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(result.code).toBe("ACT_FAILED");
 	expect(result.rollback?.status).toBe("STATE_UNPROVEN");
 	expect(br.state().acceptance_criteria).toBe(peerAcceptance);
@@ -323,7 +325,7 @@ test("withdraw: the atomic creation receipt cannot adopt a later peer change as 
 	const br = fakeBr(inReview(acceptance), {
 		extraBeads: [{ ...fixtureEpic, id: "ompkit-kup44" }], failOn: "close kit-1", childEditAfterCreate: "peer adopted the child immediately",
 	});
-	const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(result.code).toBe("ACT_FAILED");
 	expect(result.rollback?.status).toBe("STATE_UNPROVEN");
 	expect(br.state(result.child).status).toBe("open");
@@ -335,7 +337,7 @@ test("withdraw: the atomic creation receipt cannot adopt a later peer change as 
 test("verify closes a bead whose boxes name commands with expected outcomes: replays on the export, ticks, gate, close with the command log; family disclosed", async () => {
 	const { dir, sha } = await repo("good");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [landed] `sh scripts/t.sh` expect: prints 0 fail\n- [ ] [v] [live] Verification: a non-author replays."), { extraBeads: [{ ...fixtureEpic, id: "ompkit-kup44" }] });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "same (claude)" });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "same (claude)" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true]]);
 	const outputSha256 = createHash("sha256").update(" 16 pass\n 0 fail\n").digest("hex");
@@ -382,7 +384,7 @@ test("F04: status-only prefixes cannot hide assertion-looking output suffixes", 
 	const { dir, sha } = await repo("status-suffix", { "json.sh": "#!/bin/sh\nprintf '{}\\n'\n" });
 	for (const suffix of ["JSON output must match", "config_valid=true"]) {
 		const br = fakeBr(inReview(`- [ ] [a] [build] \`sh scripts/json.sh\` -> exit 0; ${suffix}`));
-		const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+		const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 		expect(result.code, suffix).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 		expect(result.replays, suffix).toEqual([]);
 		expect(result.log, suffix).toContain("not followed by");
@@ -401,7 +403,7 @@ test.each(["status: NOT PUBLISHED", "state: waiting for review", "Bindings: rc=0
 		expect(judge("rc 0", 0, "").pass).toBe(true);
 		expect(expectedOf(body)).toBeNull();
 		const br = fakeBr(inReview(`- [ ] [a] [build] ${body}`));
-		const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+		const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 		expect(result.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 		expect(result.replays).toEqual([]);
 		expect(result.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
@@ -421,7 +423,7 @@ test("F04 WITNESS pass-only on failed exit", () => {
 test("F04: real shell grep absence is an explicit status-and-output contract", async () => {
 	const { dir, sha } = await repo("grep-absence", { "absence.txt": "present\n" });
 	const br = fakeBr(inReview("- [ ] [a] [build] `grep -c missing scripts/absence.txt` -> rc 1 and prints 0"));
-	const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(result.code).toBe("CLOSED");
 	expect(result.replays[0]?.rc).toBe(1);
 	expect(result.replays[0]?.pass).toBe(true);
@@ -492,7 +494,7 @@ test("VERIFYDEDUP1: runs each distinct replay command once and judges every box 
 test("planted: a dotted bead id proceeds past scratch allocation with the exact bead identity preserved (constant label, unchanged metadata)", async () => {
 	const { dir, sha } = await repo("dotted");
 	const br = fakeBr({ ...inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"), id: "kit-1.2" });
-	const res = await verifyBead({ bead: "kit-1.2", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1.2", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(res.log).toContain("exported " + sha);
@@ -504,7 +506,7 @@ test("planted: an unresolvable bead names the unmet tracker prerequisite and wri
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(bin, "br"), "#!/bin/sh\nprintf 'ISSUE_NOT_FOUND' >&2\nexit 3\n");
 	chmodSync(join(bin, "br"), 0o755);
-	const res = await verifyBead({ bead: "kit-9.9", exportSha: sha, repo: dir, actor: "Peer", env: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
+	const res = await verifyFixture({ bead: "kit-9.9", exportSha: sha, repo: dir, actor: "Peer", env: { PATH: `${bin}:${process.env.PATH ?? ""}` } });
 	expect(res.code).toBe("NOT_IN_REVIEW");
 	expect(res.replays).toEqual([]);
 	expect(res.acts).toEqual([]);
@@ -512,19 +514,25 @@ test("planted: an unresolvable bead names the unmet tracker prerequisite and wri
 	expect(res.log).toContain("unmet prerequisite");
 });
 
-test("planted: the author's own seat is refused NON_AUTHOR_REQUIRED and nothing is run", async () => {
+test("planted: the author's close without a recorded approval is refused APPROVAL_MISSING and nothing is written", async () => {
 	const { dir, sha } = await repo("self");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: br.env });
-	expect(res.code).toBe("NON_AUTHOR_REQUIRED");
-	expect(res.replays).toEqual([]);
+	// AUTHORVERIFY1: identity is no longer the boundary; the reviewer's record is. With no record the author (and any
+	// other typed seat) is refused APPROVAL_MISSING at the close, and no tracker act runs.
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: { ...br.env, XDG_STATE_HOME: join(dir, "state") } });
+	expect(res.code).toBe("APPROVAL_MISSING");
+	// The refusal is at the close: the tick plan is reported, nothing executes and the bead keeps its status.
 	expect(br.acts()).toEqual([]);
+	expect(br.state("kit-1").status).toBe("in_review");
+	// The same author's close is admitted once a non-author's approval binds this acceptance and export.
+	const approved = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: br.env });
+	expect(approved.code).toBe("CLOSED");
 });
 
 test("planted: a box naming no command is ACCEPTANCE_NOT_REPLAYABLE and the bead is sent back to intake, not closed", async () => {
 	const { dir, sha } = await repo("noreplay");
 	const br = fakeBr(inReview("- [ ] [a] [landed] the feature works and the UI looks right\n- [ ] [b] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[a] names no command");
 	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
@@ -534,7 +542,7 @@ test("planted: a box naming no command is ACCEPTANCE_NOT_REPLAYABLE and the bead
 test("planted: a box whose command fails sets REWORK naming the box; exit 0 with the wrong output also fails (named outcome beats exit code)", async () => {
 	const { dir, sha } = await repo("rework");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [landed] `sh scripts/bad.sh` -> prints PASS\n- [ ] [c] [landed] `sh scripts/t.sh` -> 99 pass"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("REWORK");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", false], ["c", false]]);
 	const acts = br.acts();
@@ -544,7 +552,7 @@ test("planted: a box whose command fails sets REWORK naming the box; exit 0 with
 test("planted: a box whose first backticked span is not followed by -> or expect: is ACCEPTANCE_NOT_REPLAYABLE and never runs (quoted obligation text)", async () => {
 	const { dir, sha } = await repo("exitonly");
 	const br = fakeBr(inReview("- [ ] [a] [landed] the seat runs `br update <id> --status in_review` after `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.replays).toEqual([]);
 	expect(res.log).toContain("[a] first backticked span \"br update <id> --status in_review\" is not followed by -> <expected> or expect: <expected>");
@@ -554,7 +562,7 @@ test("planted: a box whose first backticked span is not followed by -> or expect
 test("planted: a box with -> in its obligation text before the command is ACCEPTANCE_NOT_REPLAYABLE and never runs (arrow-before-command)", async () => {
 	const { dir, sha } = await repo("arrowfirst");
 	const br = fakeBr(inReview("- [ ] [a] [landed] status open -> in_review is recorded `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.replays).toEqual([]);
 	expect(res.log).toContain("[a] has -> before its first backticked span \"sh scripts/t.sh\"");
@@ -577,7 +585,7 @@ test("VERIFYTMP1 a git-reading box gets the same verdict whatever repository enc
 		process.env.TMPDIR = tmp;
 		delete process.env.GRADE_WAVE_SCRATCH;
 		try {
-			const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+			const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 			return { pass: res.replays.map(r => r.pass), log: res.log };
 		} finally {
 			if (saved.tmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved.tmp;
@@ -625,7 +633,7 @@ test("legacy lettered boxes keep their meaning and untagged prose stays out", ()
 test("planted: an unsupported tag is named and fails closed, never silently dropped", async () => {
 	const { dir, sha } = await repo("badphase");
 	const br = fakeBr(inReview("- [ ] [zzz] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [build] [a] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] unsupported phase [zzz]");
 	expect(res.log).toContain("[2] unsupported phase [build a]");
@@ -636,7 +644,7 @@ test("planted: an unsupported tag is named and fails closed, never silently drop
 test("planted: a commandless phase-only box is named and fails closed", async () => {
 	const { dir, sha } = await repo("nocommand");
 	const br = fakeBr(inReview("- [ ] [build] prose names no command"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] names no command");
 });
@@ -646,7 +654,7 @@ test("planted: a refusal names the indexed box and leaves the tracker's bead and
 	const bead = inReview(ac);
 	const { dir, sha } = await repo("untouched");
 	const br = fakeBr(bead);
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] names no command");
 	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
@@ -657,7 +665,7 @@ test("planted: a refusal names the indexed box and leaves the tracker's bead and
 test("phase-only boxes replay their literal command and are judged by the named outcome", async () => {
 	const { dir, sha } = await repo("phaseonly");
 	const br = fakeBr(inReview("- [ ] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [x] [build] `sh scripts/t.sh` expect: prints 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.index, r.letter, r.pass])).toEqual([[1, null, true], [2, null, true]]);
 	const acts = br.acts();
@@ -669,7 +677,7 @@ test("phase-only boxes replay their literal command and are judged by the named 
 test("live and after items are not executed and never passed; with an executed box passing they defer to the LIVEREADBACK child (CLOSEPASS1)", async () => {
 	const { dir, sha } = await repo("pending");
 	const br = fakeBr({ ...inReview("- [ ] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [a] [live] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [after] `sh scripts/t.sh` -> 16 pass 0 fail"), parent: fixtureEpic.id }, { extraBeads: [fixtureEpic] });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.index, r.letter, r.pass])).toEqual([[1, null, true], [2, "a", null], [3, null, null]]);
 	expect(res.log).toContain("[a] PENDING live phase prerequisite unmet; not executed");
@@ -683,7 +691,7 @@ test("live and after items are not executed and never passed; with an executed b
 test("a failed phase-only expectation stays REWORK even when the command exits 0", async () => {
 	const { dir, sha } = await repo("phaseonlyrework");
 	const br = fakeBr(inReview("- [ ] [build] `sh scripts/t.sh` -> 99 pass"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("REWORK");
 	expect(res.replays.map(r => [r.index, r.pass])).toEqual([[1, false]]);
 });
@@ -691,7 +699,7 @@ test("a failed phase-only expectation stays REWORK even when the command exits 0
 test("[v] verification notes stay skipped even when they carry a phase", async () => {
 	const { dir, sha } = await repo("vskip");
 	const br = fakeBr({ ...inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [v] [live] Verification: a non-author replays the original command."), parent: fixtureEpic.id }, { extraBeads: [fixtureEpic] });
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("CLOSED");
 	expect(res.replays.map(r => [r.index, r.letter, r.pass])).toEqual([[1, "a", true]]);
 });
@@ -699,7 +707,7 @@ test("[v] verification notes stay skipped even when they carry a phase", async (
 test("planted: an unknown export sha fails closed as UNKNOWN with no replays and no acts", async () => {
 	const { dir } = await repo("badexport");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: "deadbeef".repeat(5).slice(0, 40), repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: "deadbeef".repeat(5).slice(0, 40), repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("UNKNOWN");
 	expect(res.replays).toEqual([]);
 	expect(res.acts).toEqual([]);
@@ -774,7 +782,7 @@ test("REPLAYBR1 AC1: intended tracker reads admitted while exact code export rep
 	await shapeBead(t, id, ac);
 	const before = snap(t);
 	const beforeHash = stateHash(t);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, dryRun: true, family: "same (bun)", lesson: "replay-barrier fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, dryRun: true, family: "same (bun)", lesson: "replay-barrier fixture" });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true], ["d", true]]);
 	expect(res.log).toContain("exported " + sha);
@@ -792,7 +800,7 @@ test("REPLAYBR1 AC2: ordinary, env-stripped and inherited writes refused with th
 	const before = snap(t);
 	const beforeHash = stateHash(t);
 	const beforeShow = (await brun(["show", id, "--json"], t.dir, envT)).out;
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, dryRun: true, family: "same (bun)", lesson: "replay-barrier fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: envT, dryRun: true, family: "same (bun)", lesson: "replay-barrier fixture" });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true], ["d", true], ["e", true], ["f", true]]);
 	expect(res.log).toContain("READONLY_TRACKER");
@@ -816,7 +824,7 @@ test("REPLAYBR1 owned tracker init leaves its nearest ancestor tracker unchanged
 	const previous = process.env.GRADE_WAVE_SCRATCH;
 	process.env.GRADE_WAVE_SCRATCH = parent.dir;
 	try {
-		const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: trackerEnv(t), dryRun: true, family: "same (bun)", lesson: "owned-init fixture" });
+		const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: trackerEnv(t), dryRun: true, family: "same (bun)", lesson: "owned-init fixture" });
 		expect(res.code).toBe("DRY_RUN");
 		expect(res.replays.map(replay => [replay.letter, replay.pass])).toEqual([["a", true]]);
 		expect(parent.snapshot()).toEqual(before);
@@ -834,7 +842,7 @@ test("VERIFYENV1: missing linked OMP identity preserves review state and accepta
 	const ac = "- [ ] [a] [build] `bun test '" + runtimeTest + "' -t 'linked OMP plugin'` -> 1 pass 0 fail";
 	const id = await shapedBead(t, "linked runtime environment", ac);
 	const before = await row(t, id);
-	const res = await verifyBead({
+	const res = await verifyFixture({
 		bead: id, exportSha: sha, repo: cdir, actor: "Peer", lesson: "environment classification fixture",
 		env: { ...trackerEnv(t), OMP_BIN: join(base, "missing-omp-launcher") },
 	});
@@ -848,7 +856,7 @@ test("VERIFYENV1: missing linked OMP identity preserves review state and accepta
 	expect(res.acts).toEqual([]);
 	// A broken ambient override alone cannot turn an unrelated product failure into an environment refusal.
 	const broken = await shapedBead(t, "actual assertion failure", "- [ ] [a] [build] `bun -e 'import { strict as assert } from \"node:assert\"; assert.equal(2 + 2, 5)'` -> prints PASS");
-	const failed = await verifyBead({
+	const failed = await verifyFixture({
 		bead: broken, exportSha: sha, repo: cdir, actor: "Peer", lesson: "assertion classification fixture",
 		env: { ...trackerEnv(t), OMP_BIN: join(base, "missing-omp-launcher") },
 	});
@@ -857,7 +865,7 @@ test("VERIFYENV1: missing linked OMP identity preserves review state and accepta
 	expect(failed.log).toContain("AssertionError");
 	// A command can report both a missing environment prerequisite and a real assertion defect.
 	const mixed = await shapedBead(t, "environment and assertion failure", "- [ ] [a] [build] `bun test '" + runtimeTest + "' -t 'linked OMP plugin'; bun -e 'import { strict as assert } from \"node:assert\"; assert.equal(2 + 2, 5)'` -> prints PASS");
-	const mixedFailure = await verifyBead({
+	const mixedFailure = await verifyFixture({
 		bead: mixed, exportSha: sha, repo: cdir, actor: "Peer", lesson: "mixed failure fixture",
 		env: { ...trackerEnv(t), OMP_BIN: join(base, "missing-omp-launcher") },
 	});
@@ -898,7 +906,7 @@ test("VERIFYSCRATCH1: a replay's fixture tracker under $GRADE_WAVE_SCRATCH is ad
 	].join("\n");
 	const id = await shapedBead(t, "verify scratch probe", ac);
 	const beforeHash = stateHash(t);
-	const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: trackerEnv(t), dryRun: true, family: "same (bun)", lesson: "scratch boundary fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: trackerEnv(t), dryRun: true, family: "same (bun)", lesson: "scratch boundary fixture" });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass, r.detail.split(";")[0]])).toEqual([
 		["a", true, "output contains \"FIXTURE_OK\""],
@@ -961,7 +969,7 @@ test("CLOSEPASS1: two passing [build] boxes and an unticked [live] box close und
 	expect(refused.out).toContain("unchecked item(s) remain");
 	const epic = await createBead(t, "closepass epic");
 	const id = await reviewBead(t, "closepass parent", ac, epic);
-	const res = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "close-policy fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "close-policy fixture" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.acts.flat()).not.toContain("--force");
 	const parent = await row(t, id);
@@ -975,7 +983,7 @@ test("CLOSEPASS1: two passing [build] boxes and an unticked [live] box close und
 	expect(child.dependencies).toContainEqual(expect.objectContaining({ id, dependency_type: "related" }));
 	expect((await row(t, epic)).status).toBe("open");
 	const allLive = await reviewBead(t, "closepass all live", live);
-	const pending = await verifyBead({ bead: allLive, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "pending-phase fixture" });
+	const pending = await verifyFixture({ bead: allLive, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "pending-phase fixture" });
 	expect(pending.code).toBe("PENDING");
 	expect(pending.child).toBeUndefined();
 	expect(pending.acts).toEqual([]);
@@ -995,7 +1003,7 @@ test("READBACKREUSE1: a retry reuses the open LIVEREADBACK child an earlier fail
 		"-t", "task", "-l", LIVE_READBACK_LABEL, "--parent", epic, "--deps", `related:${id}`, "--acceptance-criteria", live,
 		"--description", `WHAT: read back the boxes omp-kit verify deferred when it closed ${id} on export ${code.sha}: live proof.`,
 	]);
-	const res = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "reuse fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "reuse fixture" });
 	expect(res.code, res.log).toBe("CLOSED");
 	expect(res.child).toBe(left);
 	expect(JSON.stringify(await row(t, id))).toContain(`deferred [c] to ${left} (LIVEREADBACK`);
@@ -1019,7 +1027,7 @@ test("VERIFYSCRATCH1.exportroot: the export carries var/agent-tmp (gitignored, s
 		"- [ ] [b] [build] KITLIB_TMP_ROOT names that dir: `python3 -c 'import os; print(os.path.isdir(os.environ[\"KITLIB_TMP_ROOT\"]), os.environ[\"KITLIB_TMP_ROOT\"].endswith(\"/export/var/agent-tmp\"))'` -> prints True True",
 		`- [ ] [c] [build] planted: without the dir the same call fails: \`rmdir var/agent-tmp && ${scratch}\` -> rc 1 and prints NotADirectoryError`,
 	].join("\n")));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true]]);
 	expect(br.acts()).toEqual([]);
@@ -1064,6 +1072,8 @@ test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused befor
 		"update", id, "--status", "in_review", "--transition-comment", "fixture author handoff", "--actor", "Author",
 	], t.dir, env);
 	expect(handoff.rc, handoff.out).toBe(0);
+	// AUTHORVERIFY1: the closing program needs the reviewer's recorded approval for this acceptance and export.
+	approveFixture(id, acceptance, code.dir, unpublished);
 	const passed = await invoke();
 	const result = JSON.parse(new TextDecoder().decode(passed.stdout));
 	expect(passed.rc, new TextDecoder().decode(passed.stderr)).toBe(0);
@@ -1092,7 +1102,7 @@ const result = await run(${JSON.stringify(["bun", cliPath, "verify", nested, "--
 	cwd: ${JSON.stringify(dir)}, env: process.env as Record<string, string>, deadline_s: 30,
 });
 const body = JSON.parse(new TextDecoder().decode(result.stdout));
-assert.equal(body.data.overall, "NON_AUTHOR_REQUIRED", JSON.stringify(body));
+assert.equal(body.data.overall, "DRY_RUN", JSON.stringify(body));
 `);
 		const live = await shapedBead(t, "live nested verifier", "- [ ] [a] [live] `bun scripts/actor-probe.ts` -> rc 0");
 		const opened = await brun(["update", live, "--uncheck-acceptance", "1", "--assignee", "Author", "--actor", FIXTURE_AGENT], t.dir, trackerEnv(t));

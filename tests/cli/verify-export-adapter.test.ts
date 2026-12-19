@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
+import { verifyFixture, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 import type { verifyBead as VerifyBead } from "../../src/verify.ts";
 
 // The specifier is runtime-selected: the planted box sets VERIFY_MODULE to the parent commit's verify.ts.
@@ -56,7 +56,7 @@ const BOXES = [
 test("VERIFYGITLESS1: verify's replay sees HEAD~1 and the adapter's source-checkout fallback in a detached clone of its own", async () => {
 	const { dir, sha } = await twoCommitRepo("export-adapter");
 	const br = fakeBr(inReview(BOXES));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(res.code, res.log).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true], ["d", true]]);
 	expect(res.log).toContain(`exported ${sha} to `);
@@ -77,7 +77,7 @@ test("VERIFYGITLESS1: a repo that names an ovnfs source puts the export under th
 	const canonical = await sourceRepo(dir, "canonical-source");
 	await sh(["git", "config", "--local", "ovnfs.source", canonical], dir);
 	const br = fakeBr(inReview(PARENT_BOX));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(res.code, res.log).toBe("DRY_RUN");
 	expect(res.replays.map(r => r.pass)).toEqual([true]);
 	expect(res.log).toContain(`${canonical}/var/agent-tmp/`);
@@ -90,7 +90,7 @@ test("VERIFYGITLESS1: a global ovnfs.source, and a local one that is not a git t
 	const global = join(dir, "..", "global-gitconfig");
 	writeFileSync(global, `[ovnfs]\n\tsource = ${globalSource}\n`);
 	const br = fakeBr(inReview(PARENT_BOX));
-	const viaGlobal = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, GIT_CONFIG_GLOBAL: global }, trackerRepo: br.trackerRepo, dryRun: true });
+	const viaGlobal = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, GIT_CONFIG_GLOBAL: global }, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(viaGlobal.code, viaGlobal.log).toBe("DRY_RUN");
 	expect(viaGlobal.log).toContain(`${dir}/var/agent-tmp/`);
 	expect(viaGlobal.log).not.toContain(globalSource);
@@ -101,7 +101,7 @@ test("VERIFYGITLESS1: a global ovnfs.source, and a local one that is not a git t
 	mkdirSync(plain, { recursive: true });
 	for (const bad of [notTop, plain, "relative/path"]) {
 		await sh(["git", "config", "--local", "ovnfs.source", bad], dir);
-		const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+		const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 		expect(res.code, res.log).toBe("DRY_RUN");
 		expect(res.log).toContain(`${dir}/var/agent-tmp/`);
 	}
@@ -118,7 +118,7 @@ test("VERIFYGITLESS1: the export has no remote, so a box's push fails and neithe
 		"- [ ] [b] [build] the export has no remote: `test -z \"$(git remote)\" && echo no-remote` -> prints no-remote",
 		`- [ ] [c] [build] origin/main is still readable: \`git rev-parse refs/remotes/origin/main\` -> prints ${originMain}`,
 	].join("\n")));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(res.code, res.log).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true]]);
 	expect(await refs()).toEqual(before);

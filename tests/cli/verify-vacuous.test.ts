@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
-import { fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { readFileSync } from "node:fs";
 
@@ -187,6 +187,7 @@ test("VACUOUSBOX2 wiring: a witness that fails at the parent with an assertion s
 	if (typeof witnessVerifyBead !== "function") return;
 	const { dir, bound } = await twoCommitRepo("discriminating-wire", { flag: "marker\n" });
 	const br = fakeBr(inReview("- [ ] [b] [build] planted: the flag exists `sh scripts/check.sh` -> rc 0"));
+	approveFixture("kit-1", "- [ ] [b] [build] planted: the flag exists `sh scripts/check.sh` -> rc 0", dir, bound);
 	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.log).toContain("DISCRIMINATING");

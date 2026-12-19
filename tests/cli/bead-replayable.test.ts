@@ -7,7 +7,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { verifyBead } from "../../src/verify.ts";
+import { parseBoxes, verifyBead } from "../../src/verify.ts";
+import { changeIdentity, writeApproval } from "../../src/approval-binding.ts";
+import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 
@@ -218,11 +220,21 @@ async function verifyRefuses(acceptance: string, repo: { dir: string; sha: strin
 	mkdirSync(beads);
 	const database = join(beads, "beads.db");
 	writeFileSync(database, "");
+	// AUTHORVERIFY1 (ompkit-az30ri): every close now rests on the reviewer's recorded approval, so the fixture
+	// records one for this bead's acceptance and the export, in a fixture-owned state dir.
+	const fixtureEnv = { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, BR_REAL: br, BEADS_DB: database, BEADS_DIR: beads, XDG_STATE_HOME: join(dir, "kit-state") } as Record<string, string>;
+	const identity = changeIdentity(repo.dir, repo.sha, fixtureEnv);
+	if (identity === null) throw new Error("fixture identity unreadable");
+	writeApproval(fixtureEnv, {
+		schema: 1, bead: "kit-1", export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+		acceptance_sha256: acceptanceDigest(parseBoxes(acceptance)), approved_classes: [...identity.classes],
+		reviewer: "Reviewer", time: "2026-10-26T00:00:00.000Z",
+	});
 	// Native preflight prefers BR_REAL; verify's later show uses PATH. Bind both
 	// readers to this same fixture without discarding runtime identity or trust.
 	const res = await verifyBead({
 		bead: "kit-1", exportSha: repo.sha, repo: repo.dir, actor: "Peer", dryRun: true, lesson: "replayability fixture",
-		env: { PATH: `${dir}:${process.env.PATH ?? ""}`, BR_REAL: br, BEADS_DB: database, BEADS_DIR: beads },
+		env: fixtureEnv,
 	});
 	if (!["ACCEPTANCE_NOT_REPLAYABLE", "DRY_RUN", "PENDING"].includes(res.code)) {
 		throw new Error(`fixture verify returned ${res.code} for ${JSON.stringify(acceptance)}:\n${res.log}`);

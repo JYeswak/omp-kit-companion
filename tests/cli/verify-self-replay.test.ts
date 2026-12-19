@@ -88,7 +88,8 @@ test("SELFREPLAY1: plain verify of the same in_progress bead by the author is st
 	const { dir, sha } = await repo("selfreplay-no-close");
 	const br = fakeBr(inProgress(PASSING));
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: br.env });
-	expect(res.code).toBe("NON_AUTHOR_REQUIRED");
+	// AUTHORVERIFY1: the author's plain close of an unapproved bead is refused before any replay, now naming the binding.
+	expect(res.code).toBe("APPROVAL_MISSING");
 	expect(br.acts().filter(a => /\bclose\b/.test(a))).toEqual([]);
 });
 
