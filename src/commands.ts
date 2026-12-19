@@ -27,6 +27,7 @@ export type DataSchema = {
 	readonly required: readonly string[];
 	readonly properties: Readonly<Record<string, unknown>>;
 	readonly allOf?: readonly Readonly<Record<string, unknown>>[];
+	readonly anyOf?: readonly Readonly<Record<string, unknown>>[];
 };
 
 const textData: DataSchema = { type: "object", required: ["text"], properties: { text: { type: "string" } } };
@@ -243,7 +244,24 @@ const planningRoundData: DataSchema = { type: "object", required: ["kind", "over
 	findings: { type: "number" }, plan_sha256_before: { type: "string" }, reran: { type: "boolean" },
 	out: { type: "string" }, text: { type: "string" },
 } };
-const planningConvertData: DataSchema = { type: "object", required: ["kind", "overall", "mission", "plan_path", "db_dir", "candidate_blocks", "items_parsed", "beads_created", "total_beads_created", "created_items", "create_failures", "dependency_edges", "dependency_failures", "dependency_cycles", "uncovered_what_letters", "unparseable_blocks", "item_findings", "br_lint_exit_code", "br_lint_finding_count", "br_lint_clean", "br_lint_parse_error", "br_lint_stdout", "br_lint_stderr", "br_cycle_exit_code", "br_cycle_count", "br_cycle_clean", "br_cycle_parse_error", "br_cycle_stdout", "planning_score_bead_metrics", "text"], properties: {
+const planningCloseData: DataSchema = { type: "object", required: ["kind", "overall", "verdict", "rounds", "requested_rounds", "text"], properties: {
+	kind: { enum: ["planning-close"] }, overall: { enum: ["STOP", "CONTINUE", "REFUSED"] },
+	verdict: { enum: ["STOP", "CONTINUE"] }, rounds: { type: "number" }, requested_rounds: { type: "number" },
+	changes: { type: "array", items: { type: "number" } }, wording_only: { type: "array", items: { type: "boolean" } },
+	quiet_rounds: { type: "number" }, out: { type: "string" }, text: { type: "string" },
+} };
+const planningBeadsData: DataSchema = { type: "object", required: ["kind", "overall", "epic", "beads", "text"], properties: {
+	kind: { enum: ["planning-beads"] }, overall: { enum: ["OK", "PARTIAL", "REFUSED", "UNKNOWN"] },
+	epic: { type: "string" }, beads: { type: "number" }, count_after: { type: "number" },
+	updated: { type: "array", items: { type: "string" } },
+	refused: { type: "array", items: { type: "object", required: ["id", "dropped"], properties: { id: { type: "string" }, dropped: { type: "array", items: { type: "string" } } } } },
+	text: { type: "string" },
+} };
+/** One command, three run modes: the envelope admits whichever mode's schema the result satisfies. */
+const planningRoundModesData: DataSchema = { type: "object", required: [], properties: {},
+	anyOf: [planningRoundData, planningCloseData, planningBeadsData, REFUSAL_DATA_SCHEMA],
+};
+const planningConvertData: DataSchema = { type: "object", required: ["kind","overall","mission","plan_path","db_dir","candidate_blocks","items_parsed","beads_created","total_beads_created","created_items","create_failures","dependency_edges","dependency_failures","dependency_cycles","uncovered_what_letters","unparseable_blocks","item_findings","br_lint_exit_code","br_lint_finding_count","br_lint_clean","br_lint_parse_error","br_lint_stdout","br_lint_stderr","br_cycle_exit_code","br_cycle_count","br_cycle_clean","br_cycle_parse_error","br_cycle_stdout","planning_score_bead_metrics","text"], properties: {
 	kind: { enum: ["planning-convert"] }, overall: { enum: ["CLEAN", "FINDINGS", "REFUSED", "UNAVAILABLE"] },
 	mission: { type: "string" }, plan_path: { type: "string" }, db_dir: { type: "string" }, database_path: { type: "string" }, db_refusal: { type: "string" },
 	actor: { type: "string" },
@@ -959,7 +977,7 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--out", value: "DIR", description: "Directory receiving rounds.jsonl; created when missing" },
 			{ name: "--close", value: "N", description: "Stop rule in code: read the last N round snapshots in --out and print STOP only after two consecutive rounds under 5% line change (or wording-only), else CONTINUE" },
 			{ name: "--beads", value: "EPIC", description: "Polish every bead under EPIC through br; refuses a rewrite that drops the five prior-art lines and never creates or deletes beads" },
-		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundData },
+		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundModesData },
 	], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { runFixtureAsync } from "./fixture-process.ts";
 import type * as PlanningCloseModule from "../../src/planning-close.ts";
 
 // Runtime-selected on purpose: scripts/plant-parent.sh points CLOSE_MODULE at the
@@ -89,6 +90,17 @@ test("wording-only rounds count as quiet even when every line's words change", (
   expect(mod.closeVerdict([prior, next, prior.replace("small", "lean")]).verdict).toBe("STOP");
 });
 
+test("beadRows accepts the real br list object shape and an unwrapped array", () => {
+  const rows = [
+    { id: "demo.1", parent: "demo", description: "GOAL: x" },
+    { id: "other.1", parent: "other", description: "" },
+  ];
+  expect(mod.beadRows({ issues: rows }).map((bead) => bead.id)).toEqual(["demo.1", "other.1"]);
+  expect(mod.beadRows(rows).map((bead) => bead.id)).toEqual(["demo.1", "other.1"]);
+  expect(mod.beadRows(null)).toEqual([]);
+  expect(mod.beadRows({ issues: "not an array" })).toEqual([]);
+});
+
 test("runPlanningRoundClose reads the snapshots under --out and never stops on one round", () => {
   const dir = workDir("out");
   try {
@@ -112,9 +124,12 @@ test("runPlanningRoundClose reads the snapshots under --out and never stops on o
       { round: 2, plan: quietTwo },
       { round: 3, plan: planText(100, 2, "quiet-two") },
     ].map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
-    const stopResult = mod.runPlanningRoundClose({ outDir: dir, rounds: 3 });
+    // --close N counts comparisons: N=2 needs three snapshots, and two quiet comparisons are STOP.
+    const stopResult = mod.runPlanningRoundClose({ outDir: dir, rounds: 2 });
     expect((stopResult.data as Record<string, unknown>)["verdict"]).toBe("STOP");
     expect((stopResult.data as Record<string, unknown>)["quiet_rounds"]).toBe(2);
+    const shortWindow = mod.runPlanningRoundClose({ outDir: dir, rounds: 3 });
+    expect((shortWindow.data as Record<string, unknown>)["verdict"]).toBe("CONTINUE");
 
     // A single quiet round never prints STOP: the run needs two in a row.
     const single = mod.runPlanningRoundClose({ outDir: dir, rounds: 2 }, { readSnapshots: () => [{ round: 1, plan: quietOne }, { round: 2, plan: quietTwo }] });
@@ -195,6 +210,64 @@ test("runPlanningRoundBeads only reads the epic's beads and refuses an epic with
   const result = await mod.runPlanningRoundBeads({ epic: "empty" }, { listBeads: async () => [], promptText: () => "p" });
   expect(result.code).toBe(3);
   expect(result.errors?.[0]?.code).toBe("EPIC_HAS_NO_BEADS");
+});
+
+test("the real producer shape works: metadata-only rows plus round_<n>.md snapshots", () => {
+  const dir = workDir("producer");
+  try {
+    const rows = [
+      { round: 1, lab: "anthropic", model: "m", fresh: true, findings: 7, plan_sha256_before: "a" },
+      { round: 2, lab: "anthropic", model: "m", fresh: true, findings: 3, plan_sha256_before: "b" },
+      { round: 3, lab: "anthropic", model: "m", fresh: true, findings: 1, plan_sha256_before: "c" },
+    ];
+    writeFileSync(join(dir, "rounds.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8");
+    writeFileSync(join(dir, "round_1.md"), planText(100, 0, "base"), "utf8");
+    writeFileSync(join(dir, "round_2.md"), planText(100, 1, "quiet"), "utf8");
+    writeFileSync(join(dir, "round_3.md"), planText(100, 2, "quiet-two"), "utf8");
+    expect(mod.readRoundSnapshots(dir).map((snapshot) => snapshot.round)).toEqual([1, 2, 3]);
+    const result = mod.runPlanningRoundClose({ outDir: dir, rounds: 2 });
+    expect((result.data as Record<string, unknown>)["verdict"]).toBe("STOP");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unverifiable post-write count is UNKNOWN, never OK or count unchanged", async () => {
+  const bead = { id: "demo.1", parent: "demo", description: fiveLines("count check") };
+  const result = await mod.runPlanningRoundBeads({ epic: "demo" }, {
+    promptText: () => "POLISH",
+    listBeads: async () => [bead],
+    rewrite: async (target) => target.description.replace("keep", "hold"),
+    updateBead: async () => {},
+    recallCount: async () => {
+      throw new Error("tracker read failed");
+    },
+  });
+  expect(result.code).not.toBe(0);
+  expect((result.data as Record<string, unknown>)["overall"]).toBe("UNKNOWN");
+  expect(result.errors?.[0]?.code).toBe("COUNT_VERIFICATION_UNKNOWN");
+});
+
+test("the CLI accepts --beads EPIC without --out and only close demands --out", async () => {
+  const dir = workDir("cli");
+  try {
+    const cli = resolve(repoRoot, "src", "cli.ts");
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, TMPDIR: dir, LC_ALL: "C", GIT_CEILING_DIRECTORIES: dir };
+    const noOut = await runFixtureAsync(["bun", cli, "planning", "round", "--beads", "demo", "--json"], {
+      cwd: dir, env, floor_s: 20, label: "planning-close-beads",
+    });
+    const output = new TextDecoder().decode(noOut.stdout) + new TextDecoder().decode(noOut.stderr);
+    expect(output).not.toContain("--out requires");
+    expect(output).toContain("TRACKER_READ_UNAVAILABLE");
+
+    const closeNoOut = await runFixtureAsync(["bun", cli, "planning", "round", "--close", "2", "--json"], {
+      cwd: dir, env, floor_s: 20, label: "planning-close-close",
+    });
+    const closeOutput = new TextDecoder().decode(closeNoOut.stdout) + new TextDecoder().decode(closeNoOut.stderr);
+    expect(closeOutput).toContain("--close requires --out");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("planted: the rounds file is read as written, never guessed from a missing snapshot", () => {

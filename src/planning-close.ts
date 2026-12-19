@@ -19,7 +19,6 @@ import { join, resolve } from "node:path";
 import {
 	buildRoleSpawnArgv,
 	parseRoleUsage,
-	readSeatDefaultModel,
 	resolveRoleModel,
 	roleOverlayYaml,
 } from "./bead-pipeline.ts";
@@ -40,7 +39,8 @@ export type FiveLineField = (typeof FIVE_LINE_FIELDS)[number];
 const ROUNDS_FILE = "rounds.jsonl";
 const BR_DEADLINE_S = 60;
 const SPEND_DEADLINE_S = 300;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+/** One tracker page larger than this is refused as an incomplete read, never reported as a clean failure. */
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 type Refusal = PresentationResult;
 
@@ -87,7 +87,8 @@ export function lineChangeRatio(previous: string, next: string): number {
 	const total = Math.max(a.length, b.length);
 	if (total === 0) return 0;
 	const changed = a.length + b.length - 2 * commonLineCount(a, b);
-	return changed / total;
+	// A full rewrite of equal-length plans is one whole change, never more.
+	return Math.min(1, changed / total);
 }
 
 /**
@@ -203,14 +204,14 @@ export type PlanningCloseOptions = { outDir: string; rounds: number; cwd?: strin
 export type PlanningCloseDeps = { readSnapshots?: (outDir: string) => RoundSnapshot[] };
 
 /**
- * `planning round --close N`: the last N snapshots under --out decide the
- * verdict. Fewer than two snapshots in the window is CONTINUE by construction,
- * because the stop rule needs two consecutive quiet rounds.
+ * `planning round --close N`: N counts comparisons, so the last N+1 snapshots
+ * under --out decide the verdict. An incomplete window is CONTINUE by
+ * construction, because the stop rule needs two consecutive quiet rounds.
  */
 export function runPlanningRoundClose(options: PlanningCloseOptions, deps: PlanningCloseDeps = {}): Refusal {
 	const rounds = options.rounds;
 	if (!Number.isInteger(rounds) || rounds < QUIET_ROUNDS)
-		return refuse("INVALID_FLAG", `--close needs a whole number of rounds, at least ${QUIET_ROUNDS}`, `Use omp-kit planning round --close ${QUIET_ROUNDS} --out DIR.`);
+		return refuse("INVALID_FLAG", `--close needs a whole number of comparisons, at least ${QUIET_ROUNDS}`, `Use omp-kit planning round --close ${QUIET_ROUNDS} --out DIR.`);
 	const cwd = options.cwd ?? process.cwd();
 	const outFlag = options.outDir.trim();
 	if (!outFlag) return refuse("INVALID_FLAG", "--out requires a non-empty directory", "Pass --out the directory holding rounds.jsonl.");
@@ -219,17 +220,19 @@ export function runPlanningRoundClose(options: PlanningCloseOptions, deps: Plann
 		return refuse("ROUNDS_UNREADABLE", `No rounds directory at ${outAbs}`, "Pass --out the directory the review rounds wrote; no verdict is invented.");
 
 	const snapshots = (deps.readSnapshots ?? readRoundSnapshots)(outAbs);
-	const window = snapshots.slice(-rounds);
+	const window = snapshots.slice(-(rounds + 1));
 	const verdict = closeVerdict(window.map((snapshot) => snapshot.plan));
-	const text = window.length < rounds
-		? `CONTINUE: only ${window.length} of ${rounds} requested round(s) have a plan snapshot; ${verdict.text}`
-		: verdict.text;
+	const complete = window.length >= rounds + 1;
+	const finalVerdict = complete ? verdict.verdict : "CONTINUE";
+	const text = complete
+		? verdict.text
+		: `CONTINUE: ${Math.max(0, window.length - 1)} of ${rounds} requested comparison(s) have snapshots in ${outAbs}; ${verdict.text}`;
 	return {
 		code: 0,
 		data: {
 			kind: "planning-close",
-			overall: verdict.verdict,
-			verdict: verdict.verdict,
+			overall: finalVerdict,
+			verdict: finalVerdict,
 			rounds: window.length,
 			requested_rounds: rounds,
 			changes: verdict.changes,
@@ -292,10 +295,15 @@ function envRecord(): Record<string, string> {
 	return out;
 }
 
-function beadRows(value: unknown): BeadRef[] {
-	if (!Array.isArray(value)) return [];
+/** `br list --json` returns `{issues:[...]}`; an already-unwrapped array is accepted for fixtures. */
+export function beadRows(value: unknown): BeadRef[] {
+	const list = Array.isArray(value)
+		? value
+		: typeof value === "object" && value !== null && Array.isArray((value as Record<string, unknown>)["issues"])
+			? ((value as Record<string, unknown>)["issues"] as unknown[])
+			: [];
 	const beads: BeadRef[] = [];
-	for (const row of value) {
+	for (const row of list) {
 		if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
 		const record = row as Record<string, unknown>;
 		if (typeof record["id"] !== "string") continue;
@@ -317,9 +325,12 @@ async function realListBeads(epic: string, cwd: string): Promise<BeadRef[]> {
 	const result = await run(brArgv(cwd, ["list", "--status", "all", "--limit", "0", "--json"]), {
 		cwd, env: envRecord(), deadline_s: BR_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES,
 	});
-	if (result.rc !== 0 || result.timed_out || result.truncated) throw new Error(`br list failed (rc ${String(result.rc)})`);
+	if (result.timed_out) throw new Error("br list timed out before the tracker read finished");
+	if (result.truncated) throw new Error(`br list output exceeded the ${MAX_OUTPUT_BYTES}-byte bounded read, so the epic's beads are incomplete`);
+	if (result.rc !== 0) throw new Error(`br list failed (rc ${String(result.rc)})`);
 	const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout));
-	return beadRows(parsed).filter((bead) => bead.parent === epic || bead.id === epic || bead.id.startsWith(`${epic}.`));
+	// The epic is the parent, never one of its beads: only children are polished.
+	return beadRows(parsed).filter((bead) => bead.parent === epic || bead.id.startsWith(`${epic}.`));
 }
 
 async function realUpdateBead(id: string, description: string, cwd: string, actor: string): Promise<void> {
@@ -441,11 +452,17 @@ export async function runPlanningRoundBeads(
 		};
 	}
 
-	let countAfter = countBefore;
+	let countAfter: number;
 	try {
 		countAfter = await (deps.recallCount ?? realRecallCount)(epic, cwd);
-	} catch {
-		countAfter = countBefore;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			code: 1,
+			data: { kind: "planning-beads", overall: "UNKNOWN", epic, beads: countBefore, updated, refused: [], text: `wrote ${updated.length} bead(s) but could not verify the epic's bead count: ${message}` },
+			errors: [{ code: "COUNT_VERIFICATION_UNKNOWN", message, remediation: "Re-read the tracker with `br list --json`; the writes landed but their count effect is unverified." }],
+			verification: "UNVERIFIED",
+		};
 	}
 	if (countAfter !== countBefore) {
 		return {
@@ -468,12 +485,12 @@ export async function runPlanningRoundBeads(
 export function makePolishRewrite(options: { reviewerModel: string; cwd: string; env?: NodeJS.ProcessEnv; kitRoot?: string; ompBin?: string; timeoutS?: number }): (bead: BeadRef, prompt: string) => Promise<string> {
 	const env = options.env ?? process.env;
 	const seat = (env["AGENT_NAME"] ?? "").trim() || "planning-close";
-	const model = resolveRoleModel("reviewer", { reviewerModel: options.reviewerModel }, env, seat);
-	readSeatDefaultModel(seat, env);
-	void options.kitRoot;
 	const ompBin = options.ompBin ?? env["PLANNING_ROUND_OMP"] ?? env["PIPELINE_OMP"] ?? "omp";
 	const timeoutS = options.timeoutS ?? SPEND_DEADLINE_S;
 	return async (bead: BeadRef, prompt: string): Promise<string> => {
+		// No hidden flag: an explicit --reviewer-model, then the pipeline/role env, then the seat profile's default;
+		// resolveRoleModel names the missing choice instead of the loop spawning with an invented provider.
+		const model = resolveRoleModel("reviewer", { reviewerModel: options.reviewerModel.trim() || undefined }, env, seat);
 		const scratch = ownedTmp("planning-beads");
 		try {
 			const promptFile = join(scratch.path, "prompt.md");
