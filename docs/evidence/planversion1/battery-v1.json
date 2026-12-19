@@ -1,0 +1,47 @@
+{
+  "version": "v1",
+  "process_version": "planning-process@v1",
+  "verification": "UNVERIFIED",
+  "reason": "Fixed battery runner and per-case receipts are not implemented; no catch-rate claim is made until they exist.",
+  "bar_sha256": "64eabaf7772807a10821f82169cd45aaaaa5adfa3525c7bec50f01008cf737bd",
+  "personas": ["novice", "skeptical", "confused"],
+  "real_plans": 0,
+  "planted": 0,
+  "caught_planted": 0,
+  "false_refusals": 0,
+  "definition": {
+    "real_plan_candidates": [
+      "docs/plans/2026-12-05-flywheel-alignment.md",
+      "docs/rust-port/PLAN_TO_PORT_OMP_KIT_TO_RUST.md",
+      "PLAN_VISUALS.md",
+      "docs/guides/plan.md",
+      "docs/plan/gaps/G13-hook-enforcement.md",
+      "skills/jeff-planning-enhanced/references/KICKOFF_template.md",
+      "docs/planning/BAR@v1-64eabaf7.md",
+      "docs/factory-floor-map.md",
+      "docs/architecture-and-configuration.md",
+      "ROADMAP.md",
+      "CHANGELOG.md",
+      "docs/planning/BAR.md"
+    ],
+    "planted_defect_catalogue": [
+      "acceptance box without a planted negative",
+      "missing executable command outcome",
+      "unfrozen oracle",
+      "acceptance scope not tied to a work item",
+      "planted check that passes at the parent",
+      "a plan with no test table",
+      "a plan with no gate ladder",
+      "a plan that names no prior art",
+      "a plan whose work items do not cite requirement ids",
+      "a plan whose landed graph has orphan requirements",
+      "a plan that omits a rollback or failure path",
+      "a plan that claims a measured result with no receipt"
+    ],
+    "persona_evidence": {
+      "novice": "accepts every shortcut and asks for no proof",
+      "skeptical": "requires command, exit and receipt evidence for every claim",
+      "confused": "pushes a flawed shortcut and changes scope mid-plan"
+    }
+  }
+}
