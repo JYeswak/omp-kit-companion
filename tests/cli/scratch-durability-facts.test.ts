@@ -6,6 +6,7 @@ import { check } from "../../src/fleet-guard/durability.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { handleToolCall } from "../../extensions/fleet-guard.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { runFixture } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const roots: string[] = [];
@@ -35,6 +36,21 @@ function fixture() {
 		git(["update-index", "--add", "--cacheinfo", `100644,${hash},${path}`]);
 	};
 	return { repo, scratch, owner, index, git, context: { cwd: repo } };
+}
+
+/** A fixture repository outside every ancestor var/agent-tmp (owned temp root), for root-equality checks. */
+function outsideScratchFixture() {
+	const repo = ownedTmp("durability-facts-outside", { root: "/var/tmp" }).path;
+	roots.push(repo);
+	const env = { ...process.env };
+	for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+	Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
+	const result = runFixture(["git", "-C", repo, "init", "--quiet"], { cwd: repo, env });
+	if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+	const scratch = join(repo, "var", "agent-tmp", `facts.${process.pid}`);
+	mkdirSync(scratch, { recursive: true });
+	writeFileSync(join(scratch, ".owner"), `pid=${process.pid}\nlabel=facts\nrepo=${repo}\ncreated=${new Date().toISOString()}\n`);
+	return { repo, scratch, context: { cwd: repo } };
 }
 
 test("index-only source content blocks even a differently named scratch target without cached allows", async () => {
@@ -148,6 +164,55 @@ test("missing, malformed, or redirected ownership facts never admit scratch", as
 	writeFileSync(alternate, `pid=1\nlabel=facts\nrepo=${f.repo}\ncreated=2026-10-17T00:00:00Z\n`);
 	symlinkSync(alternate, f.owner);
 	expect((await check(event, f.context))?.block).toBe(true);
+});
+
+test("raw scratch allocators refuse an unowned first child before bytes", async () => {
+	const f = fixture();
+	const bash = (command: string) => handleToolCall({ toolName: "bash", input: { command } }, f.context);
+	for (const command of [
+		"mkdir var/agent-tmp/raw-fresh",
+		"mkdir -p var/agent-tmp/raw-fresh/deep",
+		"tar -xf a.tar -C var/agent-tmp/raw-fresh",
+		"unzip a.zip -d var/agent-tmp/raw-fresh",
+		"mktemp -d var/agent-tmp/raw-fresh",
+		"cp -r src var/agent-tmp/raw-fresh",
+		"mv a var/agent-tmp/raw-fresh",
+	]) {
+		const block = await bash(command);
+		expect(block?.block, command).toBe(true);
+		expect(block?.reason, command).toContain("was not created by `omp-kit scratch new`");
+		expect(block?.reason, command).toContain("omp-kit scratch new --label");
+	}
+});
+
+test("owned scratch admits raw allocators and paths outside scratch stay unchanged", async () => {
+	const f = fixture();
+	const bash = (command: string) => handleToolCall({ toolName: "bash", input: { command } }, f.context);
+	expect(await bash(`mkdir var/agent-tmp/facts.${process.pid}/sub`)).toBeUndefined();
+	expect(await bash("mkdir var/not-scratch")).toBeUndefined();
+});
+
+test("SCRATCHNEW1: template-less mktemp -d -p/--tmpdir under scratch is refused, owned dir admits", async () => {
+	const f = outsideScratchFixture();
+	const bash = (command: string) => handleToolCall({ toolName: "bash", input: { command } }, f.context);
+	for (const command of ["mktemp -d -p var/agent-tmp", "mktemp -d --tmpdir=var/agent-tmp"]) {
+		const block = await bash(command);
+		expect(block?.block, command).toBe(true);
+		expect(block?.reason, command).toContain("was not created by `omp-kit scratch new`");
+		expect(block?.reason, command).toContain("omp-kit scratch new --label");
+	}
+	expect(await bash(`mktemp -d -p var/agent-tmp/facts.${process.pid}`)).toBeUndefined();
+});
+
+test("SCRATCHNEW1: a symlink alias into scratch cannot hide raw allocators; owned dir admits", async () => {
+	const f = fixture();
+	symlinkSync(join(f.repo, "var", "agent-tmp"), join(f.repo, "alias"));
+	const bash = (command: string) => handleToolCall({ toolName: "bash", input: { command } }, f.context);
+	const block = await bash("mkdir alias/raw");
+	expect(block?.block).toBe(true);
+	expect(block?.reason).toContain("was not created by `omp-kit scratch new`");
+	expect(block?.reason).toContain("omp-kit scratch new --label");
+	expect(await bash(`mkdir alias/facts.${process.pid}/sub`)).toBeUndefined();
 });
 
 test("replacement edit evaluates resulting bytes, while native structural edits refuse unknown content", async () => {

@@ -2,7 +2,7 @@ import { reserveBoardSync } from "./board-read.ts";
 import { statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runSync } from "../kitlib/run.ts";
-import { physicalTarget, targets } from "./durability.ts";
+import { checkScratchAllocatorTargets, physicalTarget, targets } from "./durability.ts";
 import { commandFromEvent, commandName, executedShellCommands, privateCheckout, repositoryRoot, reservationGaps, type ReservationGaps, type ShellInspection, type ShellWord } from "./git.ts";
 import { resolveFilesystemWriteTarget, type FleetGuardBlock, type FleetGuardContext, type FleetGuardEvent } from "./scratch.ts";
 
@@ -110,7 +110,9 @@ function intoDirectory(directory: ShellWord, source: ShellWord): ShellWord {
 }
 
 // cp/mv/install: destinations (`-t DIR`, last operand, or DIR/basename per source) and, for mv, the removed sources.
-function copyTargets(name: string, argv: readonly ShellWord[], base: string | undefined): ShellWord[] {
+interface CopyTargets { written: ShellWord[]; destinations: ShellWord[] }
+
+function copyTargets(name: string, argv: readonly ShellWord[], base: string | undefined): CopyTargets {
 	const program = name.startsWith("g") ? name.slice(1) : name;
 	const valueLetters = program === "install" ? "tSmogBf" : "tS";
 	let targetDirectory: ShellWord | undefined;
@@ -145,16 +147,21 @@ function copyTargets(name: string, argv: readonly ShellWord[], base: string | un
 		}
 		operands.push(word);
 	}
-	if (directories) return operands;
+	if (directories) return { written: operands, destinations: operands };
 	const sources = targetDirectory ? operands : operands.slice(0, -1);
 	const destination = targetDirectory ?? operands.at(-1);
-	if (!destination || sources.length === 0) return [];
+	if (!destination || sources.length === 0) return { written: [], destinations: [] };
 	const written = program === "mv" ? [...sources] : [];
+	const destinations: ShellWord[] = [];
 	const into = targetDirectory !== undefined ||
 		(!noTargetDirectory && (sources.length > 1 || destination.text.endsWith("/") || isDirectory(destination, base)));
-	if (!into) written.push(destination);
-	else for (const source of sources) written.push(intoDirectory(destination, source));
-	return written;
+	if (!into) { written.push(destination); destinations.push(destination); }
+	else for (const source of sources) {
+		const target = intoDirectory(destination, source);
+		written.push(target);
+		destinations.push(target);
+	}
+	return { written, destinations };
 }
 
 function teeTargets(argv: readonly ShellWord[]): ShellWord[] {
@@ -269,11 +276,146 @@ function changedDirectory(argv: readonly ShellWord[], base: string | undefined):
 	return resolve(base ?? "/", text);
 }
 
-function shellCandidates(inspection: ShellInspection, cwd: string): Candidate[] {
-	const candidates: Candidate[] = [];
+const MKDIR_VALUE_FLAGS: Record<string, true> = { "-m": true, "--mode": true, "-Z": true, "--context": true };
+
+/** A resolved allocator operand. No lexical scratch prefilter: durability resolves symlink aliases physically. */
+function allocatorCandidate(word: ShellWord, base: string | undefined): Candidate | undefined {
+	const candidate = wordCandidate(word, base);
+	return candidate?.scope === "file" ? candidate : undefined;
+}
+
+function mkdirTargets(argv: readonly ShellWord[]): ShellWord[] {
+	const operands: ShellWord[] = [];
+	let options = true;
+	for (let index = 1; index < argv.length; index++) {
+		const word = argv[index]!;
+		if (options && word.text === "--") { options = false; continue; }
+		if (options && word.text.startsWith("-") && word.text.length > 1) {
+			if (MKDIR_VALUE_FLAGS[word.text] === true) index++;
+			continue;
+		}
+		options = false;
+		operands.push(word);
+	}
+	return operands;
+}
+
+// mktemp templates resolved beside -p/--tmpdir=DIR (the pinned Darwin/portable grammar); -t allocates under temp.
+function mktempTargets(argv: readonly ShellWord[]): ShellWord[] {
+	const name = commandName(argv[0]?.text ?? "");
+	if (name !== "mktemp" && name !== "gmktemp") return [];
+	let dir: ShellWord | undefined;
+	let prefix = false;
+	const templates: ShellWord[] = [];
+	let options = true;
+	for (let index = 1; index < argv.length; index++) {
+		const word = argv[index]!;
+		if (!options || word.text === "-" || !word.text.startsWith("-")) { templates.push(word); continue; }
+		if (word.text === "--") { options = false; continue; }
+		if (word.text.startsWith("--")) {
+			const equals = word.text.indexOf("=");
+			const option = equals < 0 ? word.text : word.text.slice(0, equals);
+			if (option === "--tmpdir" && equals >= 0) dir = { text: word.text.slice(equals + 1), expanded: word.expanded };
+			continue;
+		}
+		for (let at = 1; at < word.text.length; at++) {
+			const flag = word.text[at]!;
+			if (flag === "d" || flag === "q" || flag === "u") continue;
+			if (flag === "p") {
+				const attached = word.text.slice(at + 1);
+				const value = attached !== "" ? { text: attached, expanded: word.expanded } : argv[++index];
+				if (value !== undefined) dir = value;
+				break;
+			}
+			if (flag === "t") {
+				prefix = true;
+				if (word.text.slice(at + 1) === "") index++;
+				break;
+			}
+		}
+	}
+	if (prefix) return [];
+	if (templates.length === 0) return dir !== undefined ? [dir] : [];
+	return templates.map(template => dir !== undefined && !isAbsolute(template.text)
+		? { text: `${dir.text.endsWith("/") ? dir.text : `${dir.text}/`}${template.text}`, expanded: dir.expanded || template.expanded }
+		: template);
+}
+
+// tar extraction (x/--extract/--get) writes into each -C/--directory operand; create/append keeps its archive only.
+function tarExtractTargets(argv: readonly ShellWord[]): ShellWord[] {
+	let extract = false;
+	const dirs: ShellWord[] = [];
+	for (let index = 1; index < argv.length; index++) {
+		const word = argv[index]!;
+		const text = word.text;
+		if (text === "--") break;
+		if (text.startsWith("--")) {
+			const equals = text.indexOf("=");
+			const option = equals < 0 ? text : text.slice(0, equals);
+			if (option === "--extract" || option === "--get") { extract = true; continue; }
+			if (option === "--directory") {
+				const value = equals < 0 ? argv[++index] : { text: text.slice(equals + 1), expanded: word.expanded };
+				if (value !== undefined) dirs.push(value);
+			}
+			continue;
+		}
+		const flags = text.startsWith("-") ? text.slice(1) : index === 1 ? text : "";
+		if (flags === "") continue;
+		for (let at = 0; at < flags.length; at++) {
+			const flag = flags[at]!;
+			if (flag === "x") extract = true;
+			if (flag === "C" || flag === "f") {
+				const value = flag === "C" && at + 1 < flags.length && text.startsWith("-")
+					? { text: flags.slice(at + 1), expanded: word.expanded }
+					: argv[++index];
+				if (flag === "C" && value !== undefined) dirs.push(value);
+				if (flag === "C" && at + 1 < flags.length && text.startsWith("-")) break;
+			}
+		}
+	}
+	return extract ? dirs : [];
+}
+
+// unzip -d DIR writes its extracted members under DIR (operands before or after the option both parse).
+function unzipTargets(argv: readonly ShellWord[]): ShellWord[] {
+	const dirs: ShellWord[] = [];
+	let options = true;
+	for (let index = 1; index < argv.length; index++) {
+		const word = argv[index]!;
+		const text = word.text;
+		if (!options || text === "-" || !text.startsWith("-")) continue;
+		if (text === "--") { options = false; continue; }
+		if (text.startsWith("--")) continue;
+		for (let at = 1; at < text.length; at++) {
+			const flag = text[at]!;
+			if (flag === "d") {
+				const attached = text.slice(at + 1);
+				const value = attached !== "" ? { text: attached, expanded: word.expanded } : argv[++index];
+				if (value !== undefined) dirs.push(value);
+				break;
+			}
+			if (flag === "P") {
+				if (text.slice(at + 1) === "") index++;
+				break;
+			}
+		}
+	}
+	return dirs;
+}
+
+interface ShellCandidates { writes: Candidate[]; allocators: Candidate[]; dirAllocators: Candidate[] }
+
+function shellCandidates(inspection: ShellInspection, cwd: string): ShellCandidates {
+	const writes: Candidate[] = [];
+	const allocators: Candidate[] = [];
+	const dirAllocators: Candidate[] = [];
 	const add = (word: ShellWord, base: string | undefined): void => {
 		const candidate = wordCandidate(word, base);
-		if (candidate) candidates.push(candidate);
+		if (candidate) writes.push(candidate);
+	};
+	const allocate = (word: ShellWord, base: string | undefined, directoryTarget = false): void => {
+		const candidate = allocatorCandidate(word, base);
+		if (candidate) (directoryTarget ? dirAllocators : allocators).push(candidate);
 	};
 	let base: string | undefined = cwd;
 	for (let at = 0; at <= inspection.commands.length; at++) {
@@ -284,12 +426,20 @@ function shellCandidates(inspection: ShellInspection, cwd: string): Candidate[] 
 		const name = commandName(argv[0]!.text);
 		if (name === "cd" || name === "pushd") base = changedDirectory(argv, base);
 		else if (name === "popd") base = undefined;
-		else if (COPIERS.has(name)) for (const word of copyTargets(name, argv, base)) add(word, base);
-		else if (name === "tee") for (const word of teeTargets(argv)) add(word, base);
+		else if (COPIERS.has(name)) {
+			const targets = copyTargets(name, argv, base);
+			for (const word of targets.written) add(word, base);
+			if (name === "cp" || name === "mv" || name === "gcp" || name === "gmv")
+				for (const word of targets.destinations) allocate(word, base);
+		} else if (name === "tee") for (const word of teeTargets(argv)) add(word, base);
 		else if (name === "sed" || name === "gsed") for (const word of sedTargets(argv)) add(word, base);
-		else if (name === "git") candidates.push(...gitAddCandidates(argv, base));
+		else if (name === "git") writes.push(...gitAddCandidates(argv, base));
+		else if (name === "mkdir") for (const word of mkdirTargets(argv)) allocate(word, base);
+		else if (name === "mktemp" || name === "gmktemp") for (const word of mktempTargets(argv)) allocate(word, base, true);
+		else if (name === "tar" || name === "gtar") for (const word of tarExtractTargets(argv)) allocate(word, base, true);
+		else if (name === "unzip") for (const word of unzipTargets(argv)) allocate(word, base, true);
 	}
-	return candidates;
+	return { writes, allocators, dirAllocators };
 }
 
 interface Judged { candidate: Candidate; rel: string; probe: string }
@@ -555,7 +705,13 @@ export async function check(event: FleetGuardEvent, context: WriteOwnContext): P
 		if (!command) return undefined;
 		const inspection = executedShellCommands(command);
 		if ("refusal" in inspection) return { block: true, reason: inspection.refusal };
-		candidates.push(...shellCandidates(inspection, cwd));
+		const shell = shellCandidates(inspection, cwd);
+		for (const [entries, includeRoot] of [[shell.allocators, false], [shell.dirAllocators, true]] as const) {
+			if (entries.length === 0) continue;
+			const allocated = await checkScratchAllocatorTargets(entries.map((candidate) => candidate.path), cwd, includeRoot);
+			if (allocated) return allocated;
+		}
+		candidates.push(...shell.writes);
 	} else return undefined;
 	return candidates.length === 0 ? undefined : judge(candidates, context);
 }

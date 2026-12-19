@@ -823,7 +823,7 @@ const HOST_MKTEMP: "darwin" | "portable" = process.platform === "darwin" ? "darw
 function repoLocalScratch(target: string, cwd: string, home: string): boolean {
 	if (forbiddenTarget(target, home, cwd) !== null) return false;
 	for (let dir = cwd; dirname(dir) !== dir; dir = dirname(dir)) {
-		if (target.startsWith(`${join(dir, "var", "agent-tmp")}/`)) return true;
+		if (target === join(dir, "var", "agent-tmp") || target.startsWith(`${join(dir, "var", "agent-tmp")}/`)) return true;
 	}
 	return false;
 }
@@ -869,7 +869,7 @@ function checkTempAllocation(argv: readonly ShellWord[], cwd: string, home: stri
 		}
 	}
 	if (prefix) return refuse("uses -t, which allocates under the per-user system temp directory");
-	if (templates.length === 0) return refuse("names no template, so it allocates under the system temp directory");
+	if (templates.length === 0 && (!tmpdir || tmpdir.expanded || tmpdir.text === "" || !repoLocalScratch(resolve(cwd, tmpdir.text), cwd, home))) return refuse("names no template, so it allocates under the system temp directory");
 	if (tmpdir === null || tmpdir?.text === "") return refuse("takes its directory from TMPDIR, which the guard does not resolve");
 	if (tmpdir?.expanded) return refuse(`takes its directory from the computed value ${tmpdir.text}`);
 	const base = tmpdir ? resolve(cwd, tmpdir.text) : cwd;

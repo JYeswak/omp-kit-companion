@@ -131,31 +131,18 @@ test("an opted-in repository gets owned scratch and filesystem refusals", async 
 	expect(quiet?.input).toMatchObject({ path: join(repoRoot, "var", "agent-tmp", `omp.${pid}`, "x") });
 });
 
-test("TMPREWRITE1-adopt: an admitted mkdir lets the session adopt the ownerless dir, and session end releases it", async () => {
+test("SCRATCHNEW1: a raw mkdir into scratch is refused before creating an ownerless dir", async () => {
 	const pi = fakePi();
 	const { cwd, pid } = fixture();
-	const released: string[] = [];
-	const seatEnd: SeatEndDeps = { startOf: () => "Mon Oct  5 13:27:00 2026", release: (dir) => {
-		released.push(dir);
-		return { ok: true, changed: true, dir, reason: "released", ownerPid: pid };
-	} };
-	await seated(pi, { cwd, pid, env: { AGENT_NAME: "AdoptFlow" }, seatEnd });
+	await seated(pi, { cwd, pid, env: { AGENT_NAME: "AdoptFlow" } });
 	const handler = pi.handlers[0]!;
 	const ctx = { cwd, sessionManager: { getSessionId: () => SESSION } };
-	// an admitted mkdir records the session-created top.
-	expect(await handler({ toolName: "bash", input: { command: "mkdir -p var/agent-tmp/hand.9" } }, ctx)).toBeUndefined();
-	// the tool creates the dir; the first write then adopts the ownerless dir the session just made.
-	mkdirSync(join(cwd, "var", "agent-tmp", "hand.9"));
-	const completed = await handler({ toolName: "write", input: { path: "var/agent-tmp/hand.9/out.json", content: "flow\n" } }, ctx);
-	expect(completed?.additionalContext).toContain("AUTO_COMPLETED: adopted ownerless scratch dir");
-	const owner = readFileSync(join(cwd, "var", "agent-tmp", "hand.9", ".owner"), "utf8");
-	expect(owner).toContain("agent=AdoptFlow\n");
-	expect(owner).toContain("bin=throwaway\n");
-	expect(parseOwnerFile(owner)).toMatchObject({ agent: "AdoptFlow", session: SESSION });
-	// session end releases the seat dir and the adopted dir with the same mechanism.
-	await pi.shutdowns[0]!({}, { sessionManager: { getSessionId: () => SESSION } });
-	expect(released).toContain(join(cwd, "var", "agent-tmp", `omp.${pid}`));
-	expect(released).toContain(join(cwd, "var", "agent-tmp", "hand.9"));
+	// raw allocators no longer create ownerless scratch dirs for later adoption.
+	const refused = await handler({ toolName: "bash", input: { command: "mkdir -p var/agent-tmp/hand.9" } }, ctx);
+	expect(refused?.block).toBe(true);
+	expect(refused?.reason).toContain("was not created by `omp-kit scratch new`");
+	expect(refused?.reason).toContain("omp-kit scratch new --label");
+	expect(existsSync(join(cwd, "var", "agent-tmp", "hand.9"))).toBe(false);
 });
 
 const SESSION = "01a15012-af9e-7628-bee6-496084668412";
@@ -410,6 +397,9 @@ test.each(["directory-missing", "marker-missing"])("stock marker absence (%s) pe
 // cwd without the fleet opt-in, where the guard registered only the plutil check. System temp is refused everywhere.
 test.each([["stock repository", (): string => fixture(false).cwd], ["opted-in repository", (): string => fixture().cwd]] as const)("TMPWRITE1: %s sessions refuse system-temp writes and admit owned scratch", async (_label, make) => {
 	const cwd = make();
+	const ownedDir = join(cwd, "var", "agent-tmp", "owned");
+	mkdirSync(ownedDir, { recursive: true });
+	writeScratchOwner(ownedDir, { pid: process.pid, label: "omp", repo: cwd, created: new Date().toISOString() });
 	const pi = fakePi();
 	await seated(pi, { cwd, pid: process.pid });
 	const judge = async (command: string, callingCwd = cwd): Promise<string | undefined> => {
@@ -426,8 +416,8 @@ test.each([["stock repository", (): string => fixture(false).cwd], ["opted-in re
 	// A subagent whose own cwd is system temp cannot clone into it either.
 	expect(await judge("git clone https://example.invalid/r.git", "/tmp")).toBeDefined();
 	// Quiet controls: owned scratch, reads of system temp, the remedy itself.
-	for (const command of ["mkdir -p var/agent-tmp/x && echo hi > var/agent-tmp/x/f", "cat /tmp/x", "cp /tmp/a var/agent-tmp/b",
-		"omp-kit scratch new --label probe --json", "git clone /tmp/src var/agent-tmp/clone"])
+	const owned = "var/agent-tmp/owned";
+	for (const command of [`mkdir -p ${owned}/x && echo hi > ${owned}/x/f`,"cat /tmp/x",`cp /tmp/a ${owned}/b`,"omp-kit scratch new --label probe --json",`git clone /tmp/src ${owned}/clone`])
 		expect(await judge(command), command).toBeUndefined();
 });
 
