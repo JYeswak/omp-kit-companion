@@ -7,7 +7,6 @@ import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
 import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts";
-
 export type Flag = {
 	readonly aliases?: readonly string[];
 	readonly dataSchema?: DataSchema;
@@ -21,7 +20,6 @@ export type Flag = {
 	/** Root-only flags are discoverable globally, never advertised in scoped help. */
 	readonly standalone?: boolean;
 };
-
 export type DataSchema = {
 	readonly type: "object";
 	readonly required: readonly string[];
@@ -220,12 +218,13 @@ const planningScoreData: DataSchema = { type: "object", required: ["kind", "stat
 	kind: { enum: ["mission", "overall"] }, repo: { type: "string" }, mission: { type: "string" },
 	status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] }, weighted_score: { type: ["number", "null"] },
 	metrics: { type: "object" }, repositories: { type: "array" }, mission_count: { type: "number" },
-	purpose: { enum: ["diagnostics-only"] },
+	purpose: { enum: ["diagnostics-only"] }, process_version: { type: ["string", "null"] },
 	record: { type: "object", properties: {
 		path: { type: "string" }, mission: { type: "string" }, status: { enum: ["PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE"] },
-		plan_revision: { type: "string" }, graph_revision: { type: "string" }, scorer_id: { type: "string" },
+		plan_revision: { type: "string" }, graph_revision: { type: "string" }, scorer_id: { type: "string" }, process_version: { type: "string" },
 	} },
 } };
+const planningProcessCompareData: DataSchema = { type: "object", required: ["kind", "decision"], properties: { kind: { enum: ["planning-process-compare"] }, purpose: { enum: ["diagnostics-only"] }, decision: { enum: ["KEEP_CANDIDATE", "KEEP_CURRENT", "REFUSED", "UNAVAILABLE"] }, current: { type: ["object", "string"] }, candidate: { type: ["object", "string"] }, text: { type: "string" } } };
 const planningKickoffData: DataSchema = { type: "object", required: ["kind", "overall", "file", "sections", "text"], properties: {
 	kind: { enum: ["planning-kickoff"] }, overall: { enum: ["PASS", "FAIL"] }, file: { type: "string" }, text: { type: "string" },
 	sections: { type: "array", items: { type: "object", required: ["name", "status", "heading", "line"], properties: {
@@ -919,12 +918,13 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Report planning diagnostics, convert plans, run one fresh review round, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|convert|round|kickoff|prompt|reviews", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+	{ name: "planning", description: "Report planning diagnostics, compare process versions, convert plans, run one fresh review round, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|process|convert|round|kickoff|prompt|reviews", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; --record saves the bound verdict the conveyor plan gate reads and never grants launch admission by itself", usage: "planning score [--repo PATH] [--fleet] [--record] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
 			{ name: "--record", description: "With --repo: write .omp/plan-verdict.json binding the verdict to the plan and tracker graph revisions; refused with --fleet" },
 		], example: "omp-kit planning score --fleet --json", runnable: false, dataSchema: planningScoreData },
+		{ name: "process", description: "Compare planning-process versions on the fixed battery; keep the current version on regression", usage: "planning process compare --current vN --candidate vN+1 [--battery DIR] [--json]", argument: "compare", flags: [{ name: "--current", value: "vN", description: "Current planning-process version" }, { name: "--candidate", value: "vN+1", description: "Candidate planning-process version" }, { name: "--battery", value: "DIR", description: "Battery results directory; default docs/evidence/planversion1" }], example: "omp-kit planning process compare --current v1 --candidate v2 --json", runnable: false, dataSchema: planningProcessCompareData },
 		{ name: "convert", description: "Convert a fenced Markdown plan or assess its landed native graph", usage: "planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]", flags: [
 			{ name: "--admit", description: "Read-only native graph and revision binding; optional --actor refuses a reviewer equal to the admitting actor or recorded author; does not execute acceptance or grant authority" },
 			{ name: "--plan", value: "PATH", description: "Read the planning document; never modify it" },
