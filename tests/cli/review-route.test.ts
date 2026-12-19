@@ -56,7 +56,6 @@ async function fixture(agents: string[]) {
 	mkdirSync(repo); mkdirSync(bin);
 	const backend = nativeBr();
 	symlinkSync(backend, join(bin, "br"));
-	const mailLog = join(dir, "mail.log");
 	const env: Record<string, string> = {
 		HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
 		PATH: `${bin}:${process.env.PATH ?? ""}`, AGENT_NAME: BUILDER, BR_REAL: backend,
@@ -65,7 +64,6 @@ async function fixture(agents: string[]) {
 		OMP_KIT_FLEET_ROSTER: join(dir, "roster.json"),
 		REVIEW_ROUTE_SESSION: "fx",
 		AM_FIXTURE_AGENTS: JSON.stringify(agents),
-		AM_MAIL_LOG: mailLog,
 	};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string" && !(key in env)) env[key] = value;
 	for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "BEADS_DB", "BD_DB", "BD_DATABASE", "BEADS_JSONL", "GRADE_WAVE_SCRATCH"]) delete env[key];
@@ -90,15 +88,17 @@ async function fixture(agents: string[]) {
 	writeFileSync(join(repo, "payload.txt"), "preserved\n");
 	writeFileSync(join(repo, "tests/replay.sh"), "#!/bin/sh\n[ -f payload.txt ]\n", { mode: 0o755 });
 	writeFileSync(join(dir, "roster.json"), JSON.stringify(ROSTER));
-// Only the agent registry and mail transport are fixture adapters. Guard,
-// publication checks, tracker database and the resulting transition are real.
+// Only the Board actor registry is a fixture adapter. Guard, publication checks, tracker database and the
+// resulting transition are real. `am` stays only as the br shim's retired-reservation stub.
 	writeFileSync(join(bin, "am"), `#!${process.execPath}
-const fs = require("node:fs");
 const a = process.argv.slice(2);
 if (a[0] === "agents" && a[1] === "show") console.log(JSON.stringify({name:process.env.AGENT_NAME}));
-else if (a[0] === "agents" && a[1] === "list") console.log(process.env.AM_FIXTURE_AGENTS || "[]");
 else if (a[0] === "file_reservations" && a[1] === "conflicts") console.log("No conflicts detected.");
-else if (a[0] === "mail" && a[1] === "send") { fs.appendFileSync(process.env.AM_MAIL_LOG, a.join("\\n") + "\\n---\\n"); console.log("sent"); }
+else process.exit(9);
+`, { mode: 0o755 });
+	writeFileSync(join(bin, "vb"), `#!${process.execPath}
+const a = process.argv.slice(2);
+if (a[0] === "actors") console.log(process.env.AM_FIXTURE_AGENTS || "[]");
 else process.exit(9);
 `, { mode: 0o755 });
 	// NOAM2: br-shim reads reservations from the Board through omp-kit; the fixture answers with no holds.
@@ -136,15 +136,11 @@ else console.log(JSON.stringify({ status: "OK", overall: "OK" }));
 	});
 	// LANDPIPE1: the in_review admission requires the bead author's Lesson (verify's LESSON_MISSING predicate), so the handoff carries one.
 	const reason = `DONE ${repo}@${published}: native fixture qualification\nLesson: a handoff names its reviewer`;
-	return { dir, repo, origin, published, env, git, br, state, comments, shim, reason, mailLog };
+	return { dir, repo, origin, published, env, git, br, state, comments, shim, reason };
 }
 
 function output(result: RunResult): string {
 	return decoder.decode(result.stdout) + decoder.decode(result.stderr);
-}
-
-function mailSent(logPath: string): string {
-	try { return readFileSync(logPath, "utf8"); } catch { return ""; }
 }
 
 test("REVIEWROUTE review entry assigns a live non-author seat and wakes it with the exact verify command", async () => {
@@ -161,8 +157,6 @@ test("REVIEWROUTE review entry assigns a live non-author seat and wakes it with 
 	const expected = `omp-kit verify rr-main --export ${f.published} --project ${f.repo} --actor FxPeerOther --family anthropic`;
 	const texts = await f.comments("rr-main");
 	expect(texts.some(text => text.includes(`REVIEWROUTE FxPeerOther: ${expected}`))).toBe(true);
-	const mail = mailSent(f.mailLog);
-	expect(mail.includes("FxPeerOther") && mail.includes(expected)).toBe(true);
 }, TEST_BUDGET_MS);
 
 test("REVIEWROUTE planted author-as-reviewer negative: the least-loaded author is never chosen", async () => {
@@ -182,7 +176,6 @@ test("REVIEWROUTE planted author-as-reviewer negative: the least-loaded author i
 	const routed = texts.filter(text => text.startsWith("REVIEWROUTE FxPeerSame:"));
 	expect(routed.length).toBe(1);
 	expect(texts.some(text => text.includes(`REVIEWROUTE ${AUTHOR}:`))).toBe(false);
-	expect(mailSent(f.mailLog).includes(`--to\n${AUTHOR}\n`)).toBe(false);
 }, TEST_BUDGET_MS);
 
 test("REVIEWROUTE planted out-of-project negative: a foreign live seat is never chosen", async () => {
@@ -198,7 +191,6 @@ test("REVIEWROUTE planted out-of-project negative: a foreign live seat is never 
 	const texts = await f.comments("rr-main");
 	expect(texts.some(text => text.startsWith("REVIEWROUTE FxPeerSame:"))).toBe(true);
 	expect(texts.some(text => text.includes("REVIEWROUTE FxForeign"))).toBe(false);
-	expect(mailSent(f.mailLog).includes("FxForeign")).toBe(false);
 }, TEST_BUDGET_MS);
 
 test("REVIEWROUTE no eligible seat routes pending to the observer and keeps the handoff", async () => {
@@ -208,6 +200,4 @@ test("REVIEWROUTE no eligible seat routes pending to the observer and keeps the 
 	expect(await f.state("rr-main")).toBe("in_review");
 	const texts = await f.comments("rr-main");
 	expect(texts.some(text => text.includes("REVIEWROUTE PENDING rr-main"))).toBe(true);
-	const mail = mailSent(f.mailLog);
-	expect(mail.includes("FxObserver") && mail.includes("PENDING")).toBe(true);
 }, TEST_BUDGET_MS);
