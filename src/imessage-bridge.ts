@@ -89,7 +89,7 @@ export interface BridgeConfig {
 	/**
 	 * IMSGLIVE1: optional Tern seat routing. When pane is `tern:<id>`,
 	 * cwd is the seat's working directory for the Tern send and project
-	 * is its Agent Mail identity project for resolve-pane.
+	 * is the project key its seat identity resolves under.
 	 */
 	cwd?: string;
 	project?: string;
