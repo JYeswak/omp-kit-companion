@@ -1,0 +1,1 @@
+- A live `hero_flow` exhibit whose canvas refuses a 2d context now keeps its static SVG rest state visible instead of throwing and rendering blank (CANVASNULLCTX1 ompkit-x7bg4x).

@@ -305,6 +305,33 @@ function mountExhibit(item: ExhibitFigure, opts: { reducedMotion?: boolean; hidd
 }
 
 describe("HEROFLOWLIVE1 hero_flow is a real live exhibit", () => {
+	test("CANVASNULLCTX1 a refused 2d context returns before hiding the rest SVG, and a normal context still mounts", () => {
+		const html = renderSite(exhibitPage([exhibitSection()])) as string;
+		// renderSite imports the working-tree visuals.mjs directly, so the script under test comes from
+		// the env-selected module (`visualsPath`) and the planted-parent box replays against the parent.
+		const script = renderVisual("hero_flow", exhibitData()).script;
+		// A browser that refuses canvas context creation (resource exhaustion, disabled canvas, quota)
+		// returns null from getContext('2d'): the script must return before any visibility change, so
+		// the static rest SVG stays the visible state and nothing throws on the missing context.
+		const [refused] = exhibitFigures(html);
+		refused.script = script;
+		expect(refused.canvas.hidden).toBe(true);
+		refused.canvas.getContext = () => null;
+		expect(() => mountExhibit(refused)).not.toThrow();
+		expect(refused.canvas.hidden).toBe(true);
+		expect(refused.svg?.style.display).toBeUndefined();
+		expect(refused.drawn).toHaveLength(0);
+
+		// The normal 2d path is unchanged: the canvas mounts, the rest SVG is hidden, the frames draw.
+		const [normal] = exhibitFigures(html);
+		normal.script = script;
+		const { timers } = mountExhibit(normal);
+		expect(normal.canvas.hidden).toBe(false);
+		expect(normal.svg?.style.display).toBe("none");
+		expect(normal.drawn.length).toBeGreaterThan(0);
+		expect(timers).toHaveLength(1);
+	});
+
 	test("HEROFLOWLIVE1 the script draws each frame on the canvas and exposes play/pause/step", () => {
 		const r = renderVisual("hero_flow", exhibitData());
 		expect(r.ok).toBe(true);

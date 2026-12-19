@@ -131,7 +131,7 @@ export function renderExhibit(id, data) {
 	const script = `(function(){
 var D=${payload},i=${frames.length - 1},timer=null,sc=document.currentScript,host=sc&&sc.closest?sc.closest('figure'):null;
 if(!host)return;var c=host.querySelector('canvas'),W=${w},H=${h};
-if(!c||!c.getContext)return;var x=c.getContext('2d');c.hidden=false;
+if(!c||!c.getContext)return;var x=c.getContext('2d');if(!x)return;c.hidden=false;
 var rest=host.querySelector('.fig-body svg');if(rest)rest.style.display='none';
 var reduced=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
 var cs=getComputedStyle(document.documentElement),ink=cs.getPropertyValue('--accent-soft')||'#5b6472',txt=cs.getPropertyValue('--text')||'#e8ecf4';
