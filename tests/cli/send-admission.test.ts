@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { proveSend, type SendExec } from "../../src/send.ts";
 import type { AdmissionInput } from "../../src/actuator-admission.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { seatSendFixture } from "./seat-send-fixture.ts";
 
 // ompkit-bj08.5: pause/custody negatives through the real send branch.
 
@@ -18,22 +19,14 @@ delete testEnv.TMUX;
 
 const noWait = async (_ms: number) => {};
 
-function countingPane(): { exec: SendExec; calls: string[][]; sends: number } {
+function countingPane(): { exec: SendExec; calls: string[][] } {
 	const calls: string[][] = [];
-	let sends = 0;
-	let lastText = "";
 	return {
 		calls,
-		get sends() { return sends; },
 		exec: {
 			run(argv: string[]) {
 				calls.push([...argv]);
-				if (argv[0] === "ntm") {
-					sends++;
-					lastText = argv[argv.length - 1] ?? "";
-					return { code: 0, out: "sent" };
-				}
-				return { code: 0, out: lastText };
+				return { code: 0, out: "" };
 			},
 		},
 	};
@@ -70,9 +63,10 @@ test("[b] planted: paused authority refuses through real proveSend with zero eff
 });
 
 test("[b] admitted send proceeds through the real branch", async () => {
-	const pane = countingPane();
-	const result = await proveSend({ session: "s", pane: "%1", message: "hello", dropDir: dropDir(), exec: pane.exec, env: testEnv, pollMs: 1, deadlineMs: 50, wait: noWait, admission: snapshot("ACTIVE") });
+	const f = await seatSendFixture({ scratch });
+	const result = await f.prove({ message: "hello", admission: snapshot("ACTIVE") });
 	expect(result.status).toBe("OK");
 	expect(result.sends).toBe(1);
-	expect(pane.calls.length).toBeGreaterThan(0);
+	expect(f.h.sent).toHaveLength(1);
+	expect(f.calls.some((argv) => argv[0] === "ntm" || argv.includes("send-keys") || argv.includes("paste"))).toBe(false);
 });
