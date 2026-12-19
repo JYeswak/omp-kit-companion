@@ -8,7 +8,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:pa
 import { YAML } from "bun";
 import { observeOmpLauncherVersion, observeOmpManagers, resolveOmpIdentity } from "./paths.ts";
 import { readDrainStore, staleClaims } from "./drain.ts";
-import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./holder-liveness.ts";
+import { defaultLivenessProbe, holderVerdict, readLivenessSourcesAsync } from "./holder-liveness.ts";
 import { scoreFlywheel } from "./flywheel-score.ts";
 import type { Grade } from "./flywheel-score.ts";
 import { scanDerivedText, shouldScanFile } from "./derived-check.ts";
@@ -861,9 +861,9 @@ export interface MailBackendDeps {
 	whoami(profile: string, client: BoardClient): { rc: number | null; timedOut: boolean; stdout: string } | null;
 }
 export function inspectMailBackend(deps: MailBackendDeps): Finding {
-	const backend = deps.env.FLEET_MAIL_BACKEND ?? DEFAULT_MAIL_BACKEND;
-	// NOAM2: Agent Mail is retired (J-2026-11-24-09); the Board is the only mail backend, so a
-	// request for `am` is a dead route reported unavailable, never OK from an env value alone.
+	const backend = deps.env.FLEET_MAIL_BACKEND ?? "";
+	if (backend === "") return finding("mail_backend", "UNVERIFIED", "no mail backend is configured; the Board is the only backend", "Set FLEET_MAIL_BACKEND=board to have doctor verify the Board identity.", { backend, reason_code: "MAIL_BACKEND_UNSET", proof: "NO_BACKEND" });
+	// NOAM2: Agent Mail is retired (J-2026-11-24-09); the Board is the only mail backend.
 	if (backend === "am")
 		return finding("mail_backend", "FAIL", "MAIL_BACKEND_RETIRED: FLEET_MAIL_BACKEND requests Agent Mail, which is retired",
 			"Unset FLEET_MAIL_BACKEND or set it to board; the Board is the only mail backend.", { backend, reason_code: "MAIL_BACKEND_RETIRED", proof: "RETIRED" });
@@ -1102,7 +1102,7 @@ export function inspectPaneIdentity(deps: PaneIdentityDeps): Finding {
 		status === "OK" ? `Every live pane resolves to exactly one verified identity (${checked}/${panes.length} checked)` :
 		shared.length ? `One identity resolves on multiple live panes: ${shared.map((row) => `${row.name} (${row.panes.join(", ")})`).join("; ")}` :
 		`Pane identity gaps (${unchecked}/${panes.length} unchecked): ${noFile.length ? `${noFile.length} live pane(s) without an identity file` : ""}${(noFile.length && (unverified.length || stale.length)) ? "; " : ""}${unverified.length ? `${unverified.length} pane(s) with unverified bindings: ${unverified.map((row) => `${row.pane}->${row.name} (${row.reason})`).join("; ")}` : ""}${((noFile.length || unverified.length) && stale.length) ? "; " : ""}${stale.length ? `idle registration(s) with no live pane: ${stale.map((row) => row.name).join(", ")}` : ""}`,
-		"Register each pane with native Agent Mail, then project its verified own-caller identity with agent-spawn-env.sh; resolve collisions before trusting writes.",
+		"Give each pane its own AGENT_NAME (Tern or tmux), then project its verified own-caller identity with agent-spawn-env.sh; resolve collisions before trusting writes.",
 		{ project: deps.project ?? null, live_panes: panes.length, checked_panes: checked, unchecked_panes: unchecked, no_file_panes: noFile, shared, stale, unverified, seats: [...seats].sort(), seat_rows, reservations: reservations === null ? "unavailable" : reservations.length });
 }
 
@@ -1799,7 +1799,7 @@ function inspectBeadBreadth(project: string, kitRoot: string, home: string): Fin
 	return finding("bead_breadth", status, reason, recommendation, evidence);
 }
 /** DRAIN1 (ompkit-kdbz.1): stale in-progress claims from the tracker's beads.db. Read-only. */
-function inspectDrainStaleClaims(project: string): Finding {
+async function inspectDrainStaleClaims(project: string): Promise<Finding> {
 	const dir = resolve(project);
 	const localDb = join(dir, ".beads", "beads.db");
 	const envDb = process.env.BEADS_DB;
@@ -1812,7 +1812,7 @@ function inspectDrainStaleClaims(project: string): Finding {
 	try {
 		const store = readDrainStore(beadsDb);
 		const now = Date.now();
-		const sources = readLivenessSources(defaultLivenessProbe(), now);
+		const sources = await readLivenessSourcesAsync(defaultLivenessProbe(), now, dir);
 		rows = staleClaims(store.issues, store.comments, now, holder => holderVerdict(holder, sources, now));
 	} catch {
 		return finding("beads", "UNVERIFIED", "Tracker database cannot be read; stale claims were not checked",
@@ -2398,7 +2398,7 @@ export async function diagnose(input: DiagnoseInput): Promise<Finding[]> {
 	if (input.scope === "beads" && input.project) rows.push(inspectBeadAcceptance(resolve(input.project)));
 	if (input.scope === "beads" && input.project) rows.push(inspectBeadDuplicates(resolve(input.project)));
 	if (input.scope === "beads" && input.project) rows.push(inspectBeadBreadth(resolve(input.project), root, home));
-	if (input.scope === "beads" && input.project) rows.push(inspectDrainStaleClaims(resolve(input.project)));
+	if (input.scope === "beads" && input.project) rows.push(await inspectDrainStaleClaims(resolve(input.project)));
 	if (input.scope === "identity" && input.project) rows.push(inspectPaneIdentity(defaultPaneIdentity(resolve(input.project))));
 	if (input.scope === "flywheel" && input.project) rows.push(...inspectFlywheelScope(resolve(input.project)));
 	if (input.scope === "derived" && input.project) rows.push(...inspectDerivedScope(resolve(input.project)));

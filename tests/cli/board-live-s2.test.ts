@@ -100,10 +100,11 @@ test("BOARDLIVE1-S6 doctor checks the default Board, with AGENT_NAME as a profil
 	expect(resolved.evidence).toMatchObject({ backend: "board", profile: SEAT, proof: "BOARD_WHOAMI" });
 });
 
-test("BOARDLIVE1-S6 explicit am still has no Board dependency; unknown mail backends fail", () => {
+// NOAM2 (ompkit-tnqyr.6): Agent Mail is retired, so an explicit am backend now fails closed.
+test("BOARDLIVE1-S6 explicit am fails closed as retired; unknown mail backends fail", () => {
 	const am = inspectMailBackend(defaultMailBackend({ FLEET_MAIL_BACKEND: "am" }));
-	expect(am.status).toBe("OK");
-	expect(am.evidence).toMatchObject({ backend: "am", proof: "ENV_ONLY" });
+	expect(am.status).toBe("FAIL");
+	expect(am.evidence).toMatchObject({ backend: "am", reason_code: "MAIL_BACKEND_RETIRED" });
 	const unknown = inspectMailBackend(defaultMailBackend({ FLEET_MAIL_BACKEND: "mattermost" }));
 	expect(unknown.status).toBe("FAIL");
 	expect(unknown.evidence?.reason_code).toBe("MAIL_BACKEND_UNKNOWN");

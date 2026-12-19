@@ -193,9 +193,9 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	if (object(git) && typeof git.ahead === "number" && git.ahead > 0) add("publish",
 		`${git.ahead} local commits ahead of origin/main; inspect the stack and submit only an exact, owned candidate through the normal PR and land gates`,
 		facts.git.source, [`git -C ${quote(context.repo)} log --oneline origin/main..HEAD`]);
-	const acks = value("acks");
-	if (facts.acks.status === "KNOWN" && !Array.isArray(acks)) reject("acks");
-	if (Array.isArray(acks) && acks.length) add("inbox", `${acks.length} pending acknowledgements; act on each ask before acknowledging`, facts.acks.source, [`am acks pending ${quote(context.repo)} ${quote(context.agent ?? "")}`]);
+	// NOAM2: the acks fact stays UNKNOWN until the Board exposes a pending-ack read;
+	// no retired-mailbox action is printed for a retired CLI.
+	if (facts.acks.status === "KNOWN" && !Array.isArray(value("acks"))) reject("acks");
 	const scratch = value("scratch");
 	if (facts.scratch.status === "KNOWN") {
 		if (!object(scratch) || !object(scratch.data) || !Array.isArray(scratch.data.sessions)) reject("scratch");
