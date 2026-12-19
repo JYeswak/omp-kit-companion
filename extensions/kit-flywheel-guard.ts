@@ -11,8 +11,7 @@ import type { HolderVerdict } from "../src/holder-liveness.ts";
 import { gateFromReason, observeNativeToolModel, recordGateEvent, trackerAct, type NativeToolAttribution } from "./gate-events";
 import { recordNativeToolAttempt, type NativeToolAttemptInput } from "../src/native-tool-attempts.ts";
 import { parseCommit, planAutocomplete, reservationProjectKey } from "./commit-autocomplete";
-import { renderEnvelope } from "../src/kitlib/findings.ts";
-import { wipLimitForTracker } from "../src/kitlib/wip-limit.ts";
+import { renderEnvelope } from "../src/kitlib/findings.ts"; import { wipLimitForTracker } from "../src/kitlib/wip-limit.ts";
 import { agentMailStorageRoot } from "../src/holder-liveness.ts";
 import { projectAgentBrShimPath } from "../src/gate-plane.ts";
 import { captureMineReplay } from "../src/mine-replay.ts";
@@ -1791,16 +1790,11 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 			class: "tool_read_failure", bead: request.ids[0] ?? null, actor,
 			next: `the guard could not list active claims for ${actor}; restore the native lookup before claiming another bead`,
 		});
-		// WIPLIMIT1 (ompkit-5kon1): the guard honors the same WIP limit as the claim
-		// admission (policy `wip_limit:`, OMP_KIT_WIP_LIMIT, default 5). Only the
-		// (limit+1)th distinct holding is refused, naming every held bead; a seat with
-		// room holds as many beads as the limit allows. Rework counts toward the limit.
-		const limit = await wipLimitForTracker(bound.db ?? bound.cwd, deps.env);
+		// WIPLIMIT1 (ompkit-5kon1): refuse only the (limit+1)th distinct holding; rework counts toward the limit.
 		const others = held.rows.filter(row => !request.ids.some(wanted => wanted.toLowerCase() === row.id.toLowerCase()));
-		if (others.length >= limit) return refuseClaim({
-			class: "unsafe_custody", bead: request.ids[0] ?? null, actor,
-			next: `${actor} already holds ${others.length} in_progress bead(s) (limit ${limit}): ${others.slice(0, 8).map(row => row.id).join(", ")}; release one (br update <id> --status open --assignee "" --if-unchanged <updated_at>) or land it before claiming another implementation`,
-		});
+		const limit = await wipLimitForTracker(bound.db ?? bound.cwd, deps.env);
+		if (others.length >= limit) return refuseClaim({ class: "unsafe_custody", bead: request.ids[0] ?? null, actor,
+			next: `${actor} already holds ${others.length} in_progress bead(s) (limit ${limit}): ${others.slice(0, 8).map(row => row.id).join(", ")}; release one (br update <id> --status open --assignee "" --if-unchanged <updated_at>) or land it before claiming another implementation` });
 	}
 	return undefined;
 }

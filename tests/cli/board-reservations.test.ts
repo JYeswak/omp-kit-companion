@@ -560,9 +560,7 @@ for (const verb of ["reserve", "release"] as const) {
 				const page = await (await fetch(url, init)).json();
 				return Response.json({ tasks: page.tasks, cursor: after });
 			});
-			// A bead-shaped release reason would scope the release (WIPLIMIT1); the recheck tests need the
-			// legacy unscoped release, so the dummy reason carries a space for the release verb.
-			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: verb === "release" ? "release fixture" : "fixture" }, make("a", trace.doFetch));
+			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: verb === "release" ? "release fixture" : "fixture" }, make("a", trace.doFetch)); // space keeps the release unscoped (WIPLIMIT1)
 			expect(result).toMatchObject({ code: 1, data: { overall: "UNVERIFIED" },
 				error: { message: expect.stringContaining("BOARD_INVENTORY_INCOMPLETE") } });
 			expect(result.data).not.toHaveProperty("released");
@@ -586,9 +584,7 @@ for (const verb of ["reserve", "release"] as const) {
 				if (isReadyRecheck(url)) lapse.state = "canceled"; // an outside actor changed this row after inventory
 				return undefined;
 			});
-			// A bead-shaped release reason would scope the release (WIPLIMIT1); the recheck tests need the
-			// legacy unscoped release, so the dummy reason carries a space for the release verb.
-			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: verb === "release" ? "release fixture" : "fixture" }, make("a", trace.doFetch));
+			const result = await runReservation({ verb, project: "omp-kit", holder: "SeatA", globs: [target], reason: verb === "release" ? "release fixture" : "fixture" }, make("a", trace.doFetch)); // space keeps the release unscoped (WIPLIMIT1)
 			expect(trace.gets).toEqual(["claimed:first", "ready:first", `ready:${lapse.id === 1 ? "first" : lapse.id - 1}`,
 				...(verb === "reserve" ? ["claimed:first"] : [])]);
 			expect(trace.posts).toEqual(verb === "reserve" ? ["/api/board/tasks"] : []);
