@@ -124,7 +124,7 @@ import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, may
 import { acknowledgeTernPending, proveSend, proveTernCliSend, routeSendTarget, ternSendSeat, ternSteerQueued } from "./send.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
-import { auditReservationAge } from "./reservation-age.ts";
+import { auditBoardReservationAge } from "./reservation-age-board.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
 import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 import { readKitLoad } from "./kit-load-receipt.ts";
@@ -151,7 +151,6 @@ import { createImsgRunner, findImsgBin, notifyBlocked, pollBridge, probeSelfChat
 import { loadFleetWatchConfig } from "./fleet-watch.ts";
 import { looksSecret } from "./mcp-sources.ts";
 import { formatNext, next } from "./next.ts";
-import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts";
 import { retainFleetCaches } from "./cache-retain.ts";
 import { beadsMigrateCommand } from "./beads-migrate.ts";
 import { cleanClosesCommand } from "./clean-closes.ts";
@@ -270,7 +269,6 @@ export function registerCommandHandler(path: string, handler: CommandHandler): v
 
 /** oq1h.6: grammar paths whose handler shells out to a native binary, with the binaries probed on PATH. Drain verbs read a beads tracker and emit br reclaim commands, so they gate on the tracker CLI. */
 const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
-	"save": ["am"],
 	"send": ["ntm", "tmux"],
 	"rch lease": ["rch"],
 	"fleet flush-pending": ["tmux"],
@@ -290,7 +288,6 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 };
 
 const TOOL_UNAVAILABLE_CODES: Record<string, string> = {
-	"am": "AGENT_MAIL_UNAVAILABLE",
 	"ntm": "NTM_UNAVAILABLE",
 	"tmux": "TMUX_UNAVAILABLE",
 	"imsg": "IMSG_UNAVAILABLE",
@@ -899,23 +896,23 @@ async function ruleCalibrationDoctor(request: ParsedCommand): Promise<CliResult>
 	}
 }
 
-/** CYCLE1: report exclusive Agent Mail holds older than the configured limit. */
-function inspectReservationAge(request: ParsedCommand): Finding {
-	const archiveRoot = process.env.AGENT_MAIL_STORAGE_ROOT;
-	if (!archiveRoot) return { component: "reservations", status: "UNVERIFIED",
-		reason: "AGENT_MAIL_STORAGE_ROOT is unset; reservation holds cannot be read",
-		recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root." };
+/** CYCLE1: report exclusive Board holds older than the configured limit. Agent Mail is retired, so an
+ * unreachable Board is UNVERIFIED; there is no retired-archive fallback. */
+async function inspectReservationAge(request: ParsedCommand): Promise<Finding> {
 	const project = typeof request.flags.get("--project") === "string" ? String(request.flags.get("--project")) : process.cwd();
 	const hotPaths = readHotPaths(project);
-	const report = auditReservationAge({ archiveRoot, projectKey: project, ...(hotPaths.length ? { hotPaths } : {}) });
+	const report = await auditBoardReservationAge({ projectKey: project, ...(hotPaths.length ? { hotPaths } : {}) });
+	if (!report.available) return { component: "reservations", status: "UNVERIFIED",
+		reason: `the Board reservation store could not be read: ${report.why}`,
+		recommended_action: "Check the local Board answers and the seat has a token; never infer reservation state from a retired store." };
 	const scope = hotPaths.length ? ` on hot paths (${hotPaths.join(", ")})` : "";
 	if (report.overdue.length === 0) return { component: "reservations", status: "OK",
-		reason: `No exclusive hold older than ${report.limit_minutes} min${scope} (${report.checked} checked)`,
+		reason: `No exclusive Board hold older than ${report.limit_minutes} min${scope} (${report.checked} checked)`,
 		recommended_action: "No action required.",
-		evidence: { checked: report.checked, unreadable: report.unreadable, limit_minutes: report.limit_minutes, hot_paths: hotPaths } };
+		evidence: { checked: report.checked, limit_minutes: report.limit_minutes, hot_paths: hotPaths } };
 	const worst = report.overdue[0]!;
 	return { component: "reservations", status: "FAIL",
-		reason: `${report.overdue.length} exclusive hold(s) older than ${report.limit_minutes} min${scope}; oldest ${worst.path_pattern} by ${worst.agent_name} at ${worst.age_minutes} min (${worst.bead || "no bead named"})`,
+		reason: `${report.overdue.length} exclusive hold(s) older than ${report.limit_minutes} min${scope}; oldest ${worst.path} by ${worst.holder} at ${worst.age_minutes} min`,
 		recommended_action: "Land or release the overdue hold; a hold past the push is a stop sign.",
 		evidence: { checked: report.checked, overdue: report.overdue, hot_paths: hotPaths } };
 }
@@ -1051,7 +1048,7 @@ async function diagnosticInventory(request: ParsedCommand): Promise<CliResult> {
 		} else if (scope === "land") {
 			findings = [landDoctorFinding(diagnosticProject)];
 		} else if (scope === "reservations") {
-			findings = [inspectReservationAge(request)];
+			findings = [await inspectReservationAge(request)];
 		} else if (scope === "github") {
 			findings = [githubFinding(await probeGithubCapabilities({ foreignRepo: "can1357/oh-my-pi", ownedRepo: "JYeswak/omp-kit-companion" }))];
 		} else if (scope === "mission") {
@@ -4098,36 +4095,6 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const overall = result.status === "FAILED" ? "FINDINGS" : result.status === "REFUSED" ? "REFUSED" : "OK";
 			return { code: result.status === "FAILED" || result.status === "REFUSED" ? 1 : 0, data: { overall, job: job.name, ...result }, verification: "UNVERIFIED" };
 		}
-		if (job.name === "am-retain") {
-			const started = new Date().toISOString();
-			const recordPath = join(jobsDir, "am-retain.log.jsonl");
-			try {
-				const storageRoot = agentMailRetentionRoot(process.env.AGENT_MAIL_STORAGE_ROOT);
-				if (storageRoot === null) {
-					return refusal("AM_RETAIN_ROOT_REQUIRED", "Agent Mail retention has no explicitly selected storage root",
-						"Set AGENT_MAIL_STORAGE_ROOT when installing or running am-retain; read am doctor locks --json for Agent Mail's storage_root.");
-				}
-				const retention = retainAgentMailRotations(storageRoot, recordPath);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 0,
-					omp_version: null, status: "OK", retention };
-				if (!recordJobReceipt(home, job.name, receipt)) {
-					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name, record_path: recordPath },
-						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Retention completed but its job receipt could not be written",
-							remediation: "Read the durable deletion journal before retrying; do not infer that nothing was removed." }], verification: "UNVERIFIED" };
-				}
-				return { code: 0, data: { overall: "OK", job: job.name,
-					status: retention.removed.length ? "CHANGED" : "UNCHANGED", ...retention,
-					receipt_path: jobReceiptPath(home, job.name) }, verification: "UNVERIFIED" };
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1,
-					omp_version: null, status: "FAILED", record_path: recordPath, message };
-				const receiptWritten = recordJobReceipt(home, job.name, receipt);
-				return { code: 1, data: { overall: "FINDINGS", job: job.name, record_path: recordPath, receipt_written: receiptWritten },
-					errors: [{ code: "AM_RETAIN_FAILED", message,
-						remediation: "Inspect the selected store and deletion journal; unsafe paths and unrecorded deletions are refused." }], verification: "UNVERIFIED" };
-			} finally { lock.release(); }
-		}
 		if (job.name === "session-retain") {
 			const started = new Date().toISOString();
 			const recordPath = join(jobsDir, "session-retain.log.jsonl");
@@ -5682,39 +5649,11 @@ function liveRespawnDeps(): RespawnDeps {
 			}
 			return out;
 		},
-		resolveAgent: (paneId: string) => {
-			try {
-				const run = Bun.spawnSync(["am", "agents", "resolve-pane", "--project", process.cwd(), "--pane", paneId, "--json"], { stdout: "pipe", stderr: "pipe" });
-				if (run.exitCode !== 0) return null;
-				const parsed: unknown = JSON.parse(run.stdout.toString());
-				if (typeof parsed !== "object" || parsed === null || !("agent_name" in parsed)) return null;
-				const name: unknown = parsed.agent_name;
-				return typeof name === "string" && name.length > 0 ? name : null;
-			} catch {
-				return null;
-			}
-		},
-		exclusiveHolds: (agent: string) => {
-			try {
-				const run = Bun.spawnSync(["am", "file_reservations", "active", process.cwd(), "--format", "json"], { stdout: "pipe", stderr: "pipe" });
-				if (run.exitCode !== 0) return [];
-				const rows: unknown = JSON.parse(run.stdout.toString());
-				if (!Array.isArray(rows)) return [];
-				const holds: string[] = [];
-				for (const row of rows) {
-					if (typeof row !== "object" || row === null || !("agent" in row) || !("paths" in row) || !("exclusive" in row)) continue;
-					if (row.agent !== agent || row.exclusive !== true) continue;
-					const paths: unknown = row.paths;
-					if (!Array.isArray(paths)) continue;
-					for (const path of paths) {
-						if (typeof path === "string") holds.push(path);
-					}
-				}
-				return holds;
-			} catch {
-				return [];
-			}
-		},
+		// NOAM2: Agent Mail is retired, so there is no per-pane name source here. An unreadable
+		// identity returns null, which makes respawn refuse (SKIP-HOLDS) rather than respawn blind.
+		resolveAgent: () => null,
+		// Unreachable while resolveAgent is null (respawn refuses first); kept so the seam stays total.
+		exclusiveHolds: () => [],
 	};
 }
 
