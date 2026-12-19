@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { inspectOmpSessions, parsePsProcesses, parseTmuxPanes, sessionProfile, type SessionInstall, type SessionProcess } from "../../src/session-doctor.ts";
 import { classifyTernDaemon, KEYCHAIN_UNLOCK_REMEDY, type TernDaemonProbe } from "../../src/tern-daemon-doctor.ts";
+import type * as SessionDoctor from "../../src/session-doctor.ts";
 
 const components = (agents: number): SessionInstall[] => [
 	{ label: "OMP package", path: "/omp/package", version: "18.5.0", installed_at_epoch_ms: 1000 },
@@ -66,7 +67,13 @@ const LOCKED = { rc: 36, text: "security: SecKeychainCopySettings /fixture/login
 const UNLOCKED = { rc: 0, text: "Keychain \"/fixture/login.keychain-db\" no-timeout" };
 const probe = (over: Partial<TernDaemonProbe>): TernDaemonProbe => ({ rows: daemonRows(47010), caller_pid: 50002, caller_session: "Background", keychain: LOCKED, ...over });
 
-test("TERNDAEMON1-planted: Background-session daemon from the remote service with a locked keychain is FAIL with the unlock remedy", () => {
+// The planted case loads the session doctor through SESSION_DOCTOR_MODULE so
+// `sh scripts/plant-parent.sh src/session-doctor.ts SESSION_DOCTOR_MODULE -- ...`
+// replays it against the pre-change module, where no tern_daemon is reported.
+test("TERNDAEMON1-planted: Background-session daemon from the remote service with a locked keychain is FAIL with the unlock remedy", async () => {
+	// Runtime-selected module (SESSION_DOCTOR_MODULE), so a static import cannot serve the parent plant.
+	// globalThis: this file's process() fixture helper shadows the Node global.
+	const { inspectOmpSessions: inspect } = await import(globalThis.process.env.SESSION_DOCTOR_MODULE ?? "../../src/session-doctor.ts") as typeof SessionDoctor;
 	const report = classifyTernDaemon(probe({}));
 	expect(report.verdict).toBe("FAIL");
 	expect(report.started_by).toBe("remote-service");
@@ -74,7 +81,7 @@ test("TERNDAEMON1-planted: Background-session daemon from the remote service wit
 	expect(report.caller_in_daemon).toBe(true);
 	expect(report.keychain).toBe("locked");
 	expect(report.remedy).toBe(KEYCHAIN_UNLOCK_REMEDY);
-	const doctor = inspectOmpSessions({ processes: [], panes: [], components: components(2500), now_epoch_ms: 4000, tern_daemon: probe({}) });
+	const doctor = inspect({ processes: [], panes: [], components: components(2500), now_epoch_ms: 4000, tern_daemon: probe({}) });
 	expect(doctor.overall).toBe("REPORT");
 	expect(doctor.tern_daemon?.verdict).toBe("FAIL");
 	expect(doctor.text).toContain("verdict=FAIL pid=49974 started_by=remote-service session=Background keychain=locked");
