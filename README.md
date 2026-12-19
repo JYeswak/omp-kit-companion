@@ -15,7 +15,7 @@
 [Latest release](https://github.com/JYeswak/omp-kit-companion/releases/latest)
 <!-- kit-release:end -->
 
-A tested rule pack, 17 extensions, seven skills, and a guarded CLI for an
+A tested rule pack, 16 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
 Install the newest release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+
@@ -42,7 +42,7 @@ Fleet guards, services and the update channel are opt-in.
 | Change profiles safely | `apply rules\|policy\|extensions\|plugin\|mcp` print a plan; `--apply --yes` writes, records a receipt, and reads each changed key back |
 | Reverse a change | `omp-kit undo RUN_ID --yes` restores one receipt and refuses if a file changed since |
 | See what is broken | `omp-kit doctor --scope NAME` covers installed components and measured push latency |
-| Keep agents in bounds | `fleet-guard`, `kit-save-guard`, `kit-flywheel-guard`, `kit-agent-mail-guard`, `kit-guard-optin`, `kit-callback` extensions |
+| Keep agents in bounds | `fleet-guard`, `kit-save-guard`, `kit-flywheel-guard`, `kit-guard-optin`, `kit-callback` extensions |
 | Stay current | `kit-update` and `tool-update` track published releases |
 | Script it | Every command takes `--json` and returns one envelope; `omp-kit schema --json` describes it |
 
@@ -124,7 +124,7 @@ CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/om
 
 ### Guard extensions
 
-The repo is an OMP plugin. `package.json` declares 17 extensions; guards include:
+The repo is an OMP plugin. `package.json` declares 16 extensions; guards include:
 
 | Extension | Hooks | Behavior |
 |---|---|---|
@@ -133,9 +133,8 @@ The repo is an OMP plugin. `package.json` declares 17 extensions; guards include
 | `fleet-guard.ts` | `tool_call` | Always refuses in-place `plutil` and system-temp writes. Opt-in: home writes, source copies, branches/worktrees, writes without exclusive reservations, mail-guard bypasses and overlong reservations |
 | `kit-save-guard.ts` | session and tool hooks | Opt-in only: tracks session writes, reprompts at most twice for unsaved work, then warns. Never commits, stashes or pushes |
 | `kit-flywheel-guard.ts` | session and native tool hooks | Re-reads held work; refuses self-closes and stranded work; records causal model/provider and bounded native attempts |
-| `kit-agent-mail-guard.ts` | `tool_call`, `tool_result` | Opt-in: refuses mail not sent as the seat, off-list subjects, untyped `ack_required`, long or secret bodies, bulk reads |
 | `kit-composer-state.ts` | session and turn hooks | Opt-in: publishes draft presence, never text, for reloads and arms |
-| `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail by default; `FLEET_MAIL_BACKEND=am` opts out |
+| `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail |
 | `kit-callback.ts` | `agent_end` | Sends worker `DONE`/`BLOCKED` lines to the coordinator via `ntm send`; never blocks |
 | `secret-output-guard.ts` | `tool_call`, `tool_execution_end` | Redacts secret-shaped output; preserves safe metadata byte-identical |
 
@@ -231,7 +230,7 @@ exemption. See [commit import hooks](docs/commit-imports.md) for activation and 
 
 Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 `load-watch`, `ci-poller`, `fleet-flush`, `imessage-bridge`; 300 s:
-`kit-update`, `close-pass`; hourly: `claude-save`, [`am-retain`](docs/service-contract.md#agent-mail-retention),
+`kit-update`, `close-pass`; hourly: `claude-save`,
 `session-retain`, `cache-retain`, `autocut`; 6 h: `scratch-reaper`,
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `cc-retain`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
 Install previews a diff first, keeps a backup, and retires installed definitions.
@@ -617,15 +616,15 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `--scope browsers` | Browser processes and leftover automation clones | |
 | `--scope services` | launchd jobs: running, idle, failing, path mismatch; `--services FILE` checks a required-jobs list | |
 | `--scope regex-tools` | Regex engineering tools on PATH | |
-| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
+| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME` | |
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
 | `--scope dicklesworthstone` | Installed agent tools (`ntm`, `br`, `caam`, ...) behind their latest release | |
 | `--scope beads` | Acceptance criteria kept in their dedicated field | `omp-kit doctor --scope beads --project PATH` |
-| `--scope reservations` | Exclusive Agent Mail holds past the age limit | `omp-kit doctor --scope reservations --project PATH` |
+| `--scope reservations` | Exclusive Board holds past the age limit | `omp-kit doctor --scope reservations --project PATH` |
 | `--scope identity` | Pane identities that are missing, shared, or stale | `omp-kit doctor --scope identity --project PATH` |
 | `--scope flywheel` | Fleet practice grades from git and the tracker (`BEADS_DB`) | `omp-kit doctor --scope flywheel --project PATH` |
-| `--scope fleet` | Live panes and Agent Mail: `DIRECTOR_DOING_WORK`, `COMMUNICATION_PURGATORY`, frozen turns, stale steering | |
+| `--scope fleet` | Live panes: `DIRECTOR_DOING_WORK`, `COMMUNICATION_PURGATORY`, frozen turns, stale steering | |
 | `--scope ownership` | Records with no live or tracked owner | |
 | `--scope derived` | Literal facts in config files that a probe should replace | `omp-kit doctor --scope derived --project PATH` |
 | `--scope layout` | Deviations from the standard repo layout | `omp-kit doctor --scope layout --project PATH` |
@@ -705,8 +704,8 @@ Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
   and archive; only the `kit-update` poll follows new releases, and it needs
   `gh`.
 - **Several doctor scopes need context:** `mcp`, `memory` and `context` need
-  `--profile`; `reservations` and `fleet` need `AGENT_MAIL_STORAGE_ROOT`; and
-  `flywheel` needs a tracker database.
+  `--profile`; `reservations` and `fleet` need a live Board; and `flywheel`
+  needs a tracker database.
 
 What was tried and did not work is in [NEGATIVE_EVIDENCE.md](NEGATIVE_EVIDENCE.md);
 what is planned is in [ROADMAP.md](ROADMAP.md).
