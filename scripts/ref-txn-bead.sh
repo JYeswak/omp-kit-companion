@@ -32,10 +32,10 @@ if [ -f "$HERE/bead-verdict.sh" ]; then
 fi
 rc=0
 MSG=""
-TXN=$(cat) || exit 4
+TXN=$(cat 2>/dev/null) || { printf 'ref-txn-bead: REFUSED at step input-capture of the reference-transaction chain: could not read the transaction lines on stdin; refusing the update\n' >&2; exit 4; }
 
 history_operation() { # true when a history operation's owner record holds the index
-	gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || return 1
+	gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || { printf 'ref-txn-bead: REFUSED at step git-dir of the reference-transaction chain: cannot resolve the git dir; refusing the update\n' >&2; return 1; }
 	[ -f "$gitdir/index.lock" ] && [ ! -L "$gitdir/index.lock" ] || return 1
 	[ "$(dd if="$gitdir/index.lock" bs=1 count=1 2>/dev/null)" = "{" ]
 }
@@ -74,14 +74,19 @@ while read -r old new ref; do
 			# shellcheck source=scripts/kitlib-tmp.sh
 			. "$HERE/kitlib-tmp.sh"
 			msg_dir='' # assigned by kitlib_tmp via eval
-			kitlib_tmp msg_dir ref-txn-bead || exit 4
+			kitlib_tmp msg_dir ref-txn-bead 2>/dev/null || { printf 'ref-txn-bead: REFUSED at step kitlib-tmp-scratch of the reference-transaction chain: cannot create the message scratch dir (check KITLIB_TMP_ROOT/TMPDIR); refusing the update\n' >&2; exit 4; }
 			MSG=$msg_dir/msg
 		fi
 		if command -v bead_verdict_lookup >/dev/null 2>&1 && bead_verdict_lookup "$(git rev-parse --show-toplevel 2>/dev/null)" "$sha" 2>/dev/null; then
 			continue
 		fi
-		if ! git log --format=%B -n 1 "$sha" > "$MSG" 2>/dev/null; then
+		if ! commit_msg=$(git log --format=%B -n 1 "$sha" 2>/dev/null); then
 			printf 'ref-txn-bead: cannot read commit %s; refusing the update\n' "$sha" >&2
+			rc=4
+			continue
+		fi
+		if ! printf '%s\n' "$commit_msg" > "$MSG" 2>/dev/null; then
+			printf 'ref-txn-bead: REFUSED at step message-file of the reference-transaction chain: cannot stage the message of commit %s; refusing the update\n' "$sha" >&2
 			rc=4
 			continue
 		fi
