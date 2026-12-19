@@ -1,0 +1,5 @@
+- fix(admission): key heavy admission on measured CPU saturation with a load1 hard bound (ADMITFIX1 ompkit-yqqzg)
+- `heavy`, conveyor spawn and service runs admit while host CPU is at least 20% idle (per-core tick deltas over a short sample, so short-lived processes count) and refuse at load1 >= 120 whatever the CPU reading; load1 80 alone no longer refuses.
+- The refusal names both readings and keeps exit 75 for genuine saturation; the no-CPU-reading fallback keeps the old 2.5x rule fail-closed.
+- `bun run test -- admission-load` and `bun run test -- admission-refusal-text` select the acceptance tests by name (new `test` script forwards to `bun test -t`).
+- fix(heavy): `max_wait_s` now bounds waiting for admission, not the caller's own admission work, so a loaded host's first attempt (ps ledger reads, disk verdict, CPU sample) no longer refuses a free slot with 75 (WAITBUDGET1 ompkit-yqqzg). A zero budget still never starts, and the spawn-heavy heavy.test.ts rows and its `afterAll` sweep carry load-scaled deadlines instead of Bun's 5 s default.

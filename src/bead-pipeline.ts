@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
+import { loadBlockReason, sampleCpuBusy } from "./kitlib/load.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -55,6 +56,9 @@ export const DEFAULT_MAX_AGENTS = 5;
 // PIPELINE_REVIEWER_TIMEOUT_S, PIPELINE_VERIFIER_TIMEOUT_S and --timeout-s override it unchanged.
 export const DEFAULT_TIMEOUT_S = 2400;
 export const DEFAULT_DISK_NEED_BYTES = 10 * 1024 * 1024 * 1024;
+// ADMITFIX1 (ompkit-yqqzg): kept for import compatibility; the spawn leg below
+// now refuses through the shared kitlib/load.ts predicate (CPU saturation with
+// a load1 hard outer bound), not this factor.
 export const LOAD_FACTOR = 2.5;
 
 export type TerminalState =
@@ -1210,8 +1214,9 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	}
 	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
 	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
-	if (Number.isFinite(load1) && Number.isFinite(ncpu) && ncpu > 0 && load1 >= LOAD_FACTOR * ncpu) {
-		return { ok: false, code: "admit:load", detail: `load ${load1} at or above ${LOAD_FACTOR}x${ncpu} cores; refusing to spawn`, defer: true };
+	const loadReason = loadBlockReason(load1, ncpu, sampleCpuBusy());
+	if (loadReason !== null) {
+		return { ok: false, code: "admit:load", detail: `${loadReason}; refusing to spawn`, defer: true };
 	}
 	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
 	if (!mount.ok) {
