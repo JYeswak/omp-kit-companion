@@ -1452,8 +1452,7 @@ export const COMMANDS: readonly Command[] = [
 			},
 		} },
 		{ name: "clean-closes", description: "Count beads closed cleanly since a date; every close that fails a clause (no-evidence, no-verifier, unpinned, vacuous, reopened) is named in its own bucket", usage: "beads clean-closes --since DATE [--project PATH] [--json]", flags: [
-			{ name: "--since", value: "DATE", description: "Window start: YYYY-MM-DD (UTC day start) or a full instant; required" },
-			{ name: "--project", value: "PATH", description: "Tracker root (default: cwd)" },
+			{ name: "--since", value: "DATE", description: "Window start: YYYY-MM-DD (UTC day start) or a full instant; required" }, { name: "--project", value: "PATH", description: "Tracker root (default: cwd)" },
 		], example: "omp-kit beads clean-closes --since 2026-12-17 --json", runnable: false, dataSchema: cleanClosesData },
 	], example: "omp-kit beads migrate --actor Reviewer --json", dataSchema: REFUSAL_DATA_SCHEMA },
 	{ name: "intake", description: "Record one request from Joshua, resolve the receiving seat's role, print DO or ROUTE <bead> -> <seat>", usage: "intake --from joshua --text TEXT --seat SEAT [--kind rule|work]", flags: [
@@ -1629,6 +1628,7 @@ export const COMMANDS: readonly Command[] = [
 	{ name: "robot-docs", description: "Agent guidance from the live command grammar", usage: "robot-docs guide", flags: [], subcommands: [
 		{ name: "guide", description: "Safe automation guidance", usage: "robot-docs guide", flags: [], example: "omp-kit robot-docs guide", runnable: true, dataSchema: textData },
 	], example: "omp-kit robot-docs guide", runnable: true },
+	{ name: "graph", description: "Report loose beads and stale assignments per goal and release only the stale ones", usage: "graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]", flags: [], subcommands: [{ name: "hygiene", description: "One hygiene report per goal label, then one repair pass", flags: [{ name: "--repo", value: "PATH", description: "Tracker root (default: cwd)" }, { name: "--repair", description: "Release stale assignments; requires --yes" }, { name: "--yes", description: "Confirm the repair" }, { name: "--actor", value: "NAME", description: "Release actor (default: AGENT_NAME)" }], example: "omp-kit graph hygiene --repo . --json", runnable: false }], example: "omp-kit graph hygiene --json" },
 ];
 
 export function findCommand(name: string, children: readonly Command[] = COMMANDS): Command | undefined {
