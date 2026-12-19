@@ -1,0 +1,3 @@
+- fix(load): pin the Tern probe env in load-doctor units so the test is green identically on seats and CI (LOADENV1 ompkit-loadenv1-07trj)
+- `collectTernPanes` takes an optional env (default `process.env`, so production behavior is unchanged) and the LOADSEAT1 unit drives discovery through it with ambient `TERN_PANE` forced, so the regression fires everywhere instead of only on seats.
+- The module under test loads through `LOAD_DOCTOR_MODULE` so the planted box replays the file against the parent tree.

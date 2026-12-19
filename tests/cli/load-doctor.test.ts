@@ -2,7 +2,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
-import { censusLoad, loadAlert, measureCpuMs, parseDiskIops, parseMemoryPressure, parsePsSnapshot, parseTmuxSnapshot, writeCensus } from "../../src/load-doctor.ts";
+// LOADENV1 (ompkit-loadenv1-07trj): the module under test loads through
+// LOAD_DOCTOR_MODULE so plant-parent.sh can replay this file against the parent tree.
+const LOAD_DOCTOR_MODULE = process.env.LOAD_DOCTOR_MODULE ?? "../../src/load-doctor.ts";
+const { censusLoad, loadAlert, measureCpuMs, parseDiskIops, parseMemoryPressure, parsePsSnapshot, parseTmuxSnapshot, writeCensus } = await import(LOAD_DOCTOR_MODULE);
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { configure, entry, fixture, forgeHealthyStatfs, heavyEnv } from "./heavy-fixtures.ts";
@@ -26,10 +29,18 @@ test("maps process ancestry to pane and ledger job", () => {
 });
 
 test("LOADSEAT1: attributes Tern descendants to the nearest verified AGENT_NAME, not shared cwd or a reused PID", () => {
+	// Pinned discovery env: ambient TERN_PANE/TERN_WINDOW_KEY must not change this
+	// verdict (on a Tern seat the unpinned probe takes the unscoped path and finds
+	// nothing). Forced here so the regression fires on CI too, not only on seats.
+	const savedPane = process.env.TERN_PANE;
+	const savedKey = process.env.TERN_WINDOW_KEY;
+	process.env.TERN_PANE = "999";
+	process.env.TERN_WINDOW_KEY = "9";
+	try {
 	const start = "Sun Oct  4 00:00:00 2026";
 	const processes = parsePsSnapshot(`10 1 0 10 ${start} /bin/omp\n20 10 10 100 ${start} /bin/omp\n21 20 75 100 ${start} bun worker\n30 1 60 100 ${start} /bin/omp\n99 1 30 100 ${start} another-worker`);
 	const input = { processes: processes.map(row => ({ ...row, cwd: "/checkout" })), jobs: [], machine: {} };
-	const report = censusLoad({ ...input, ternProbe: (argv) => {
+	const report = censusLoad({ ...input, ternEnv: {}, ternProbe: (argv) => {
 		if (argv[1] === "inspect") return JSON.stringify({ clients: [{ kind: "window", window: "2", identity: { hops: [{ method: "local" }] } }],
 			panes: argv[2] === "--window" && argv[3] === "2" ? [10, 20, 30].map(pane => ({ pane, omp_session_file: `/sessions/${pane}.jsonl` })) : [] });
 		if (argv[1] === "process" && argv[2] === "--window" && argv[3] === "2")
@@ -46,6 +57,10 @@ test("LOADSEAT1: attributes Tern descendants to the nearest verified AGENT_NAME,
 	expect(report.processes.find(row => row.pid === 99)?.owner).toBe("unattributed");
 	// The same sample without Tern discovery has only the legacy tmux fallback.
 	expect(censusLoad({ ...input, panes: [] }).consumers).toEqual([]);
+	} finally {
+		if (savedPane === undefined) delete process.env.TERN_PANE; else process.env.TERN_PANE = savedPane;
+		if (savedKey === undefined) delete process.env.TERN_WINDOW_KEY; else process.env.TERN_WINDOW_KEY = savedKey;
+	}
 });
 
 test("LOADSEAT1: a settled detached verdict is listed while it runs and releases its heavy row after exit", async () => {
