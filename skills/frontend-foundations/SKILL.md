@@ -198,3 +198,16 @@ Without Playwright the browser rules report UNVERIFIED and the check exits 2, ne
   every foundation but never asks what the owner would ask next is not done;
   add the question to the bank (in `references/foundations.md`, from the
   owner's words) and answer it in `questionsNotAsked`.
+
+## Negative patterns
+
+- **Negative pattern — *anecdote as headline*.** Symptoms: a personal incident
+  in the first sentence, a device/browser/brand as a prop, no finite verb of
+  consequence, no claim a reader could disagree with, or a leading
+  *What/Why/How* question. A headline carries the page's thesis as one claim
+  the body pays off, in two clauses or a colon, with a verb of consequence; a
+  question belongs in the section that answers it. `omp-kit frontend check`
+  enforces this mechanically on every built HTML `<h1>`: a question, a named
+  device or vendor, no verb of consequence, a length outside 12–110
+  characters, a single phrase, or a page with other than one `<h1>` fails the
+  `headline` check.

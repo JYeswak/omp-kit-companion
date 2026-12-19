@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { createHash } from "node:crypto";
 import { resolve, dirname, join, relative } from "node:path";
 import { constants } from "node:os";
+import { headlineProblemsForHtml } from "./headline.mjs";
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_BUILD_FILES = 20000;
@@ -50,9 +51,12 @@ function canonicalIds(md, source) {
 
 // Never silently omit unreadable directories, symlinks or special files: a
 // served file outside this tree would otherwise escape the build binding.
-function digestBuildDir(buildDirAbs) {
+// The headline check reads each served HTML file's own bytes here, while the
+// digest is computed, so a finding is bound to the exact build it judged.
+function digestBuildDir(buildDirAbs, checkHeadline = false) {
   try {
     const files = [];
+    const headlineProblems = [];
     let total = 0;
     const walk = (dirAbs) => {
       for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
@@ -72,11 +76,14 @@ function digestBuildDir(buildDirAbs) {
     const hash = createHash("sha256");
     for (const file of files) {
       const bytes = readFileSync(file.full);
+      if (checkHeadline && /\.html$/i.test(file.path)) {
+        headlineProblems.push(...headlineProblemsForHtml(bytes.toString("utf8"), file.path));
+      }
       hash.update(file.path + "\0" + bytes.length + "\0");
       hash.update(bytes);
       hash.update("\0");
     }
-    return { digest: "sha256:" + hash.digest("hex"), files: files.length };
+    return { digest: "sha256:" + hash.digest("hex"), files: files.length, headlineProblems };
   } catch (error) {
     return { error: String(error.message || error) };
   }
@@ -264,7 +271,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
     if (!existsSync(buildAbs) || !statSync(buildAbs).isDirectory()) {
       problems.push("build: directory missing at " + buildAbs);
     } else {
-      const bd = digestBuildDir(buildAbs);
+      const bd = digestBuildDir(buildAbs, true);
       if (bd.error) {
         problems.push("build: " + bd.error);
       } else if (bd.files === 0) {
@@ -272,6 +279,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       } else {
         buildDigest = bd.digest;
         buildFiles = bd.files;
+        problems.push(...bd.headlineProblems);
       }
     }
   }
