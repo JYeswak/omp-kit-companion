@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { renderSite } from './render.mjs';
 import { runChecks } from './check.mjs';
+import { creditsSection } from '../../skills/frontend-foundations/scripts/credits.mjs';
 
 const here = dirname(new URL(import.meta.url).pathname);
 // The control page is rendered from the checked-in fixture, so the suite runs anywhere.
@@ -83,6 +84,66 @@ for (const [code, mutate] of MUTATIONS) {
   rows.push({ mutation: code, expected: code, fired: hit ? 'FIRED' : 'MISSED: ' + res.failed.map((f) => f.code).join(',') });
 }
 
-for (const r of [...rows, ...tokenRows]) console.log(`${r.fired.startsWith('FIRED') || r.fired === 'PASS' ? 'ok  ' : 'FAIL'}  ${r.mutation.padEnd(34)} ${r.fired}`);
-console.log(JSON.stringify({ ok: bad + tokenBad === 0, mutations: MUTATIONS.length + TOKEN_MUTATIONS.length, page_mutations: MUTATIONS.length, token_mutations: TOKEN_MUTATIONS.length, base_passed: `${base.passed}/${base.total}` }));
-process.exit(bad + tokenBad ? 1 : 0);
+// Credit negatives (CREDIT1): a story whose install items are bare strings, lack an author or a
+// source, misname a license, or send a reader to a JSM-library skill without Jeffrey Emanuel's
+// paid service must each fire its own code; the fully credited story and its page must pass.
+const credited = (overrides = {}) => ({
+  install: [
+    { command_or_path: 'brew install dicklesworthstone/tap/ntm', author: 'Jeffrey Emanuel (Dicklesworthstone)', source_url: 'https://github.com/Dicklesworthstone/ntm', license: 'open-source LicenseRef-MIT-OpenAI-Anthropic-Rider' },
+    { command_or_path: '/skill brass-tacks', author: 'Sam Saffron', source_url: 'https://github.com/SamSaffron/brass', license: 'open-source MIT' },
+  ],
+  ...overrides,
+});
+const jsmIndex = new Set(['jeff-planning-enhanced', 'beads-br']);
+// The control page is the fixture page with the renderer's own credits section, so every markup
+// rule still holds and the only variable is the credit contract.
+const creditPage = (story) => renderSite({ site: { title: 'Credit probe page' }, sections: story.sections ?? [{ archetype: 'opener', eyebrow: 'chapter', h2: 'A page that names its sources', lede: 'Every tool named here carries its author.' }], install: story.install });
+const withCredits = (story) => good.replace('</main>', creditsSection(story.install) + '\n</main>');
+const CREDIT_MUTATIONS = [
+  ['CREDIT_MISSING', () => ({ install: ['brew install dicklesworthstone/tap/ntm'] })],
+  ['CREDIT_MISSING', () => credited({ install: [{ command_or_path: 'ntm', source_url: 'https://github.com/Dicklesworthstone/ntm', license: 'open-source MIT' }] })],
+  ['CREDIT_MISSING', () => credited({ install: [{ command_or_path: 'ntm', author: 'Jeffrey Emanuel (Dicklesworthstone)', license: 'open-source MIT' }] })],
+  ['CREDIT_LICENSE_INVALID', () => credited({ install: [{ command_or_path: 'ntm', author: 'Jeffrey Emanuel (Dicklesworthstone)', source_url: 'https://github.com/Dicklesworthstone/ntm', license: 'MIT-ish' }] })],
+  ['CREDIT_LICENSE_INVALID', () => credited({ install: [{ command_or_path: 'ntm', author: 'Jeffrey Emanuel (Dicklesworthstone)', source_url: 'https://github.com/Dicklesworthstone/ntm', license: 'ours' }] })],
+  ['CREDIT_PAID_SERVICE_MISSING', () => credited({ install: [{ command_or_path: '/skill jeff-planning-enhanced', author: 'Jeffrey Emanuel (Dicklesworthstone)', source_url: 'https://jeffreys-skills.md', license: 'paid' }] })],
+];
+const creditRows = [];
+let creditBad = 0;
+const control = credited();
+const controlPage = withCredits(control);
+const controlRes = runChecks(controlPage, undefined, { story: control, jsm: jsmIndex });
+creditRows.push({ mutation: 'CONTROL (credited story)', expected: '—', fired: controlRes.ok ? 'PASS' : 'FAIL: ' + controlRes.failed.map((f) => f.code) });
+if (!controlRes.ok) creditBad++;
+for (const [code, make] of CREDIT_MUTATIONS) {
+  const story = make();
+  const res = runChecks(controlPage, undefined, { story, jsm: jsmIndex });
+  const hit = res.failed.some((f) => f.code === code);
+  if (!hit) creditBad++;
+  creditRows.push({ mutation: 'credit → ' + code, expected: code, fired: hit ? 'FIRED' : 'MISSED: ' + res.failed.map((f) => f.code).join(',') });
+}
+// The page itself: a credits section that omits a source, and a page with none at all.
+const omitted = controlPage.replaceAll('https://github.com/SamSaffron/brass', 'https://example.invalid/brass');
+const omittedRes = runChecks(omitted, undefined, { story: control, jsm: jsmIndex });
+const omittedHit = omittedRes.failed.some((f) => f.code === 'CREDIT_PAGE_OMITS_AUTHOR');
+if (!omittedHit) creditBad++;
+creditRows.push({ mutation: 'credit → page omits source', expected: 'CREDIT_PAGE_OMITS_AUTHOR', fired: omittedHit ? 'FIRED' : 'MISSED: ' + omittedRes.failed.map((f) => f.code).join(',') });
+const noSection = controlPage.replace(/<section class="credits"[\s\S]*?<\/section>/, '');
+const noSectionRes = runChecks(noSection, undefined, { story: control, jsm: jsmIndex });
+const noSectionHit = noSectionRes.failed.some((f) => f.code === 'CREDIT_NO_SECTION');
+if (!noSectionHit) creditBad++;
+creditRows.push({ mutation: 'credit → page has no section', expected: 'CREDIT_NO_SECTION', fired: noSectionHit ? 'FIRED' : 'MISSED: ' + noSectionRes.failed.map((f) => f.code).join(',') });
+// And the renderer refuses a content-authored credits section at all, and emits the section (with
+// every credit line) for a fully credited story.
+let reservedHit = false;
+try { creditPage({ install: control.install, sections: [{ archetype: 'opener', id: 'credits', eyebrow: 'e', h2: 'h', lede: 'l' }] }); }
+catch (e) { reservedHit = e && e.code === 'CREDIT_SECTION_RESERVED'; }
+if (!reservedHit) creditBad++;
+creditRows.push({ mutation: 'credit → content authors credits', expected: 'CREDIT_SECTION_RESERVED', fired: reservedHit ? 'FIRED' : 'MISSED' });
+const rendered = creditPage(control);
+const renderedOk = rendered.includes('id="credits"') && control.install.every((i) => rendered.includes(i.author) && rendered.includes(i.source_url) && rendered.includes(i.license));
+if (!renderedOk) creditBad++;
+creditRows.push({ mutation: 'credit → render emits credits', expected: 'PASS', fired: renderedOk ? 'PASS' : 'MISSING CREDIT LINES' });
+
+for (const r of [...rows, ...tokenRows, ...creditRows]) console.log(`${r.fired.startsWith('FIRED') || r.fired === 'PASS' ? 'ok  ' : 'FAIL'}  ${r.mutation.padEnd(34)} ${r.fired}`);
+console.log(JSON.stringify({ ok: bad + tokenBad + creditBad === 0, mutations: MUTATIONS.length + TOKEN_MUTATIONS.length + CREDIT_MUTATIONS.length + 3, page_mutations: MUTATIONS.length, token_mutations: TOKEN_MUTATIONS.length, credit_mutations: CREDIT_MUTATIONS.length + 3, base_passed: `${base.passed}/${base.total}` }));
+process.exit(bad + tokenBad + creditBad ? 1 : 0);

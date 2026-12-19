@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { createHash } from "node:crypto";
 import { resolve, dirname, join, relative } from "node:path";
 import { constants } from "node:os";
+import { checkCredits, loadJsmIndex } from "./credits.mjs";
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_BUILD_FILES = 20000;
@@ -255,6 +256,12 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       }
     });
   }
+  // Credit before ship (CREDIT1, J-2026-12-18-42): a public page that tells readers to use a
+  // third-party tool names its author, its source and its license, and a JSM-library skill names
+  // Jeffrey Emanuel's paid service. The install list lives in the decisions file so the gate reads
+  // the same claims the page renders.
+  const credits = checkCredits(doc, { jsm: loadJsmIndex() });
+  for (const finding of credits.findings) problems.push("credits: " + finding.code + ": " + finding.path + ": " + finding.detail);
   let buildDigest = null;
   let buildFiles = 0;
   if (!buildDirGiven || buildDirGiven.length === 0) {

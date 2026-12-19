@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
+import { checkCredits, creditsSection, loadJsmIndex } from '../../skills/frontend-foundations/scripts/credits.mjs';
 import { renderVisual } from './visuals.mjs';
 
 /** Each figure gets its own instance id (hero_flow-1, hero_flow-2, ...) so a page can carry two of the
@@ -256,6 +257,19 @@ function renderSite(content) {
   // word 'placeholder' was the only thing catching an unfilled scaffold (2026-12-17).
   const unfilled = JSON.stringify(content).match(/__[a-z][a-z0-9 ]*__/i);
   if (unfilled) refuse('R23_LOREM_OR_PLACEHOLDER', `content still carries an unfilled slot '${unfilled[0]}'`);
+  // CREDIT1: the page tells readers which third-party tools to use, so the content names each
+  // item's author, source and license before anything is drawn, and the renderer owns the credits
+  // section: a content-authored one is refused so a hand-written list cannot omit an author.
+  const install = content.install === undefined ? [] : content.install;
+  if (!Array.isArray(install)) refuse('CREDIT_MISSING', 'content.install must be an array of {command_or_path, author, source_url, license}');
+  if ((content.sections || []).some((s) => s && s.id === 'credits')) {
+    refuse('CREDIT_SECTION_RESERVED', 'a section id="credits" is renderer-owned; declare content.install and the renderer emits the credits with every author');
+  }
+  const credits = checkCredits({ install }, { jsm: loadJsmIndex() });
+  if (!credits.ok) {
+    const first = credits.findings[0];
+    refuse(first.code, `${first.path}: ${first.detail}`);
+  }
   const body = (content.sections || []).map((s) => {
     const fn = SECTION[s.archetype];
     if (!fn) refuse('R18_UNKNOWN_TOKEN', `unknown archetype '${s.archetype}'`);
@@ -263,6 +277,7 @@ function renderSite(content) {
     return s.id ? html.replace('<section ', `<section id="${esc(s.id)}" `) : html;
   }).join('\n');
   if (!body) refuse('R22_SECTION_NO_ARTIFACT', 'no sections');
+  const creditsHtml = install.length ? creditsSection(install) : '';
 
   const rootVars = [
     ['ink', tokens.surface.ink.value], ['panel', tokens.surface.panel.value], ['raise', tokens.surface.raise.value],
@@ -322,6 +337,13 @@ th{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:u
 caption{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);text-align:left;padding-bottom:.5em}
 .mono{font-family:var(--mono);white-space:nowrap}
 .fig-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
+.credits{padding-block-end:clamp(2rem,5vh,4rem)}
+.credit-list{list-style:none;margin:0;padding:0;max-width:var(--measure)}
+.credit-line{padding-block:.45em;border-bottom:1px solid var(--line);color:var(--soft);overflow-wrap:anywhere}
+.credit-line code{font-family:var(--mono);font-size:.78rem;color:var(--text)}
+.credit-license{font-family:var(--mono);font-size:.72rem;letter-spacing:.04em;color:var(--muted)}
+.credit-source{text-decoration:none;border-bottom:1px solid var(--line)}
+.credit-paid{font-family:var(--mono);font-size:.72rem;color:var(--accent)}
 figure{margin:0}
 figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
@@ -353,6 +375,7 @@ ${INSTRUMENT_CSS}
 <header><p class="kicker">${esc(content.site.mast || '')}</p></header>
 <main>
 ${body}
+${creditsHtml}
 </main>
 <footer>Built from spec ${esc(grammar.spec_version)}; every value resolves to a token.</footer>
 </body>
