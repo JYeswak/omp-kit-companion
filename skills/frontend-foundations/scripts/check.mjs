@@ -228,6 +228,33 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       }
     });
   }
+  // Story before pixels (STORYFIRST1, J-2026-12-18-27): the decisions file states the page's story
+  // before any foundation, token or render — one thesis and 3-7 ordered beats, each carrying what
+  // changed, its evidence, the turning point, its cost and the visual that shows it operating.
+  const story = doc && doc.story;
+  if (!story || typeof story !== "object" || Array.isArray(story)) {
+    problems.push("story: required — write the page's story first: one thesis and 3-7 beats, each with finding, evidence, turningPoint, cost and visual (references/foundations.md: Q13)");
+  } else {
+    const thesis = typeof story.thesis === "string" ? story.thesis.trim() : "";
+    if (!thesis) problems.push("story.thesis: required — the sentence the reader should believe after ten seconds (references/foundations.md: Q13)");
+    const beats = Array.isArray(story.beats) ? story.beats : [];
+    if (beats.length < 3 || beats.length > 7) problems.push("story.beats: needs 3-7 ordered beats (has " + beats.length + ") (references/foundations.md: Q13)");
+    const reasons = {
+      finding: "what changed",
+      evidence: "source file and field or ledger id, and the value",
+      turningPoint: "the decision that caused it, in the owner's own words where they exist",
+      cost: "what it cost or saved",
+      visual: "what the reader sees operating, never a count on its own",
+    };
+    beats.forEach((entry, index) => {
+      const beat = entry && typeof entry === "object" ? entry : {};
+      for (const field of Object.keys(reasons)) {
+        if (typeof beat[field] !== "string" || !beat[field].trim()) {
+          problems.push("story.beats[" + index + "]." + field + ": required — " + reasons[field] + " (references/foundations.md: Q13)");
+        }
+      }
+    });
+  }
   let buildDigest = null;
   let buildFiles = 0;
   if (!buildDirGiven || buildDirGiven.length === 0) {

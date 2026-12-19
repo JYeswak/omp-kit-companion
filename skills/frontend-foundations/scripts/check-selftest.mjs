@@ -83,6 +83,16 @@ function decisionsDoc(dir, overrides) {
     generatedBy: "check-selftest",
     buildDir: "build",
     questionsNotAsked: [{ question: "What would the owner ask that F0-F29 do not?", answer: "selftest: nothing beyond the 30" }],
+    story: {
+      thesis: "The verified share rose from a guess to 75% of changes.",
+      beats: [1, 2, 3].map((n) => ({
+        finding: "the verified share changed in month " + n,
+        evidence: "selftest fixture field " + n,
+        turningPoint: "the owner asked for the work to be checked",
+        cost: "one week of rework",
+        visual: "a stepper across the months that changes the share",
+      })),
+    },
     foundations,
   };
 }
@@ -203,6 +213,26 @@ async function questionsNotAsked() {
     }
   }
 }
+async function storyGate() {
+  for (const [name, mutate, want] of [
+    ["story-missing", (doc) => { delete doc.story; }, /story: required/],
+    ["story-beat-evidence", (doc) => { doc.story.beats[1].evidence = " "; }, /story\.beats\[1\]\.evidence: required/],
+  ]) {
+    const dir = mkTemp(name);
+    try {
+      const doc = decisionsDoc(dir, {});
+      mutate(doc);
+      const inPath = writeProject(dir, doc);
+      const r = await runCheck(["--in", inPath, "--foundations", MD], dir);
+      count++;
+      if (r.status !== 0 && want.test(r.stderr)) pass(name, "story gate");
+      else fail(name, "rc!=0 naming the story field", "rc=" + r.status + "\n" + r.stderr);
+    } finally {
+      rmTemp(dir);
+    }
+  }
+}
+
 async function failedExit() {
   const dir = mkTemp("failedexit");
   try {
@@ -457,7 +487,7 @@ if (approvalDecisionsOnly) {
 } else {
   for (const test of [positive, missingId, extraId, emptyObject, undecided, questionsNotAsked, failedExit,
     forgedExit, staleBuild, wrongApproval, needsJudge, overlayAbsent, malformed,
-    wrongOutputAndCriteria, approvalDecisions]) {
+    wrongOutputAndCriteria, approvalDecisions, storyGate]) {
     await test();
   }
 }

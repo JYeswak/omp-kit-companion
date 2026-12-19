@@ -20,9 +20,18 @@ const inPath = resolve(process.cwd(), opt("--in", join(here, "../references/foun
 const outPath = resolve(process.cwd(), opt("--out", "frontend.foundations.json"));
 const buildDir = opt("--build-dir", "dist");
 
+let existing = null;
 if (existsSync(outPath) && !force) {
-  console.error("refusing: " + outPath + " exists (pass --force to overwrite)");
-  process.exit(1);
+  try {
+    existing = JSON.parse(readFileSync(outPath, "utf8"));
+  } catch {
+    console.error("refusing: " + outPath + " exists and is not valid JSON (pass --force to overwrite)");
+    process.exit(1);
+  }
+  if (existing === null || typeof existing !== "object" || Array.isArray(existing)) {
+    console.error("refusing: " + outPath + " exists and is not a JSON object (pass --force to overwrite)");
+    process.exit(1);
+  }
 }
 
 let md;
@@ -87,5 +96,14 @@ const doc = {
   ],
   foundations,
 };
-writeFileSync(outPath, JSON.stringify(doc, null, 2) + "\n");
-console.log("wrote " + outPath + " (" + rows.length + " foundations, all default; " + judges + " NEEDS_JUDGE, " + (rows.length - judges) + " verifier commands to implement, buildDir " + buildDir + "; answer questionsNotAsked before the check passes)");
+if (existing !== null) {
+  // Step 0 writes the story (and maybe choices) before init runs: merge, never replace.
+  const kept = existing.foundations && typeof existing.foundations === "object" && !Array.isArray(existing.foundations)
+    ? existing.foundations : {};
+  const merged = { ...doc, ...existing, buildDir: existing.buildDir ?? buildDir, foundations: { ...foundations, ...kept } };
+  writeFileSync(outPath, JSON.stringify(merged, null, 2) + "\n");
+  console.log("merged " + outPath + " (kept existing story, choices and notes; added any missing foundations)");
+} else {
+  writeFileSync(outPath, JSON.stringify(doc, null, 2) + "\n");
+  console.log("wrote " + outPath + " (" + rows.length + " foundations, all default; " + judges + " NEEDS_JUDGE, " + (rows.length - judges) + " verifier commands to implement, buildDir " + buildDir + "; answer questionsNotAsked before the check passes)");
+}
