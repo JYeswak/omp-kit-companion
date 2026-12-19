@@ -6,7 +6,63 @@ import { delimiter, dirname, join } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
+import { changeIdentity, writeApproval } from "../../src/approval-binding.ts";
+import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
+import { parseBoxes, verifyBead } from "../../src/verify.ts";
+import type { VerifyInput, VerifyResult } from "../../src/verify.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+/**
+ * AUTHORVERIFY1 (ompkit-az30ri): a close now rests on the reviewer's recorded approval, so a verifier fixture that
+ * expects CLOSED records one for the bead's acceptance and the export's change identity. The record lands in the
+ * fixture-owned state dir installFixtureIdentity bound (XDG_STATE_HOME), never the caller's.
+ */
+export function approveFixture(bead: string, acceptance: string, repoDir: string, sha: string, reviewer = "Reviewer"): void {
+	const env = process.env as Record<string, string>;
+	const identity = changeIdentity(repoDir, sha, env);
+	if (identity === null) throw new Error(`approveFixture: cannot read ${sha} in ${repoDir}`);
+	const written = writeApproval(env, {
+		schema: 1, bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+		acceptance_sha256: acceptanceDigest(parseBoxes(acceptance)), approved_classes: [...identity.classes],
+		reviewer, time: new Date().toISOString(),
+	});
+	if (written === null) throw new Error("approveFixture: the fixture state dir is unusable");
+}
+
+let wrapperState: string | undefined;
+
+/**
+ * AUTHORVERIFY1: `verifyBead` for a fixture that expects a close. Reads the bead's acceptance from the fake tracker the
+ * test bound, records the reviewer's approval for this export in a fixture state dir, then runs the real verify — the
+ * fixture models the review that happened before the close instead of a production seam.
+ */
+export async function verifyFixture(input: VerifyInput): Promise<VerifyResult> {
+	const env: Record<string, string> = { ...(input.env ?? {}) };
+	// A dry run and a self-replay never close, so they write no approval (and read no change identity: a diff read on a
+	// blobless partial-clone fixture lazily fetches the very blob the export refusal tests need missing).
+	if (input.dryRun === true || input.selfReplay === true) return verifyBead({ ...input, env });
+	// Prefer the suite's own state root so the attempt ledger and the approval record the verify call wrote are the
+	// ones the test reads back through process.env; a suite with no fixture identity gets one owned directory.
+	if (env.XDG_STATE_HOME === undefined || env.XDG_STATE_HOME === "") env.XDG_STATE_HOME = process.env.XDG_STATE_HOME && process.env.XDG_STATE_HOME !== "" ? process.env.XDG_STATE_HOME : (wrapperState ??= ownedTmp("verify-fixture-state").path);
+	const bin = env.BR_REAL ?? "br";
+	const shown = await run([bin, "show", input.bead, "--json"], { cwd: input.trackerRepo ?? input.repo, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...env } as Record<string, string> });
+	if (shown.rc === 0) {
+		try {
+			const doc: unknown = JSON.parse(new TextDecoder().decode(shown.stdout));
+			const row = (Array.isArray(doc) ? doc[0] : doc) as Record<string, unknown> | null;
+			const acceptance = row !== null && typeof row === "object" && typeof row.acceptance_criteria === "string" ? row.acceptance_criteria : "";
+			if (acceptance !== "") {
+				const identity = changeIdentity(input.repo, input.exportSha, { ...process.env, ...env } as Record<string, string>);
+				if (identity !== null) writeApproval({ ...process.env, ...env } as Record<string, string>, {
+					schema: 1, bead: input.bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+					acceptance_sha256: acceptanceDigest(parseBoxes(acceptance)), approved_classes: [...identity.classes],
+					reviewer: "Reviewer", time: new Date().toISOString(),
+				});
+			}
+		} catch { /* an unreadable fixture row leaves the close to refuse */ }
+	}
+	return verifyBead({ ...input, env });
+}
 
 // Bun can reuse this module after another test file cleans its owned directories.
 // Cached repo and tracker paths are valid only for the suite that created them.
@@ -242,7 +298,7 @@ if (a[0] === "create") process.stdout.write('{"id":"kit-1.1"}');
 `);
 	chmodSync(join(bin, "br"), 0o755);
 	return {
-		env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+		env: { PATH: `${bin}:${process.env.PATH ?? ""}`, XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? "" },
 		trackerRepo: home,
 		acts: () => { try { return readFileSync(log, "utf8").split("\x1e").filter(Boolean); } catch { return []; } },
 		state: (id = String(bead.id)) => {

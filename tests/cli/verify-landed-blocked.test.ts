@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, sh, tracker, trackerEnv } from "./verify-fixture.ts";
+import { verifyFixture, brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, sh, tracker, trackerEnv } from "./verify-fixture.ts";
 import type { verifyBead as VerifyBead } from "../../src/verify.ts";
 
 // The specifier is runtime-selected: the planted box sets VERIFY_MODULE to the parent commit's verify.ts.
@@ -18,7 +18,7 @@ const withStatus = (status: string, extra: Record<string, unknown> = {}) => ({ .
 test("VERIFYBLOCKED1: a blocked bead whose export is on origin/main and whose boxes replay green closes through verify", async () => {
 	const { dir, sha } = await repo("landed-blocked");
 	const br = fakeBr(withStatus("blocked"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("CLOSED");
 	expect(br.state().status).toBe("closed");
 	const close = br.acts().find(act => act.startsWith("close "));
@@ -32,7 +32,7 @@ test("VERIFYBLOCKED1: a blocked bead whose export is on origin/main and whose bo
 test("VERIFYBLOCKED1: an in_progress bead on origin/main closes the same way", async () => {
 	const { dir, sha } = await repo("landed-in-progress");
 	const br = fakeBr(withStatus("in_progress"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("CLOSED");
 	expect(br.state().status).toBe("closed");
 });
@@ -40,7 +40,7 @@ test("VERIFYBLOCKED1: an in_progress bead on origin/main closes the same way", a
 test("VERIFYBLOCKED1: an open dependency edge is reported in the close, never a refusal", async () => {
 	const { dir, sha } = await repo("landed-blocked-dep");
 	const br = fakeBr(withStatus("blocked", { dependencies: [{ id: "kit-9", dependency_type: "blocks", status: "open" }] }));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("CLOSED");
 	expect(br.acts().find(act => act.startsWith("close "))).toContain("--force");
 	expect(res.log).toContain("open dependency edge reported, not a refusal: kit-9");
@@ -52,7 +52,7 @@ test("VERIFYBLOCKED1: a blocked bead whose export sha is not on origin/main is s
 	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "unpublished [test]"], dir);
 	const unlanded = (await sh(["git", "rev-parse", "HEAD"], dir)).trim();
 	const br = fakeBr(withStatus("blocked"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: unlanded, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: unlanded, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("NOT_IN_REVIEW");
 	expect(res.replays).toEqual([]);
 	expect(br.acts()).toEqual([]);
@@ -88,7 +88,7 @@ for (const [status, withOpenDependency] of [["blocked", false], ["blocked", true
 		const t = await tracker(join(dir, ".."), `landed-real-${status}-${withOpenDependency}`);
 		writeFileSync(join(t.dir, ".beads", "policy.yaml"), POLICY);
 		const id = await realBead(t, status, withOpenDependency);
-		const res = await verifyBead({ bead: id, exportSha: sha, repo: dir, trackerRepo: t.dir, actor: "Peer", env: trackerEnv(t), lesson: "landed-blocked fixture" });
+		const res = await verifyFixture({ bead: id, exportSha: sha, repo: dir, trackerRepo: t.dir, actor: "Peer", env: trackerEnv(t), lesson: "landed-blocked fixture" });
 		expect(res.code, res.log).toBe("CLOSED");
 		const closed = await row(t, id);
 		expect(closed.status).toBe("closed");
@@ -99,7 +99,7 @@ for (const [status, withOpenDependency] of [["blocked", false], ["blocked", true
 test("VERIFYBLOCKED1: a landed bead in a status other than open, blocked, in_progress or in_review is still refused", async () => {
 	const { dir, sha } = await repo("landed-rework");
 	const br = fakeBr(withStatus("rework"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("NOT_IN_REVIEW");
 	expect(br.acts()).toEqual([]);
 });
@@ -107,7 +107,7 @@ test("VERIFYBLOCKED1: a landed bead in a status other than open, blocked, in_pro
 test("VERIFYBLOCKED1: a landed blocked bead whose box fails replay is sent to rework, never closed", async () => {
 	const { dir, sha } = await repo("landed-blocked-red");
 	const br = fakeBr(withStatus("blocked", { acceptance_criteria: "- [ ] [a] [landed] `sh scripts/bad.sh` -> 0 fail" }));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("REWORK");
 	expect(br.state().status).toBe("rework");
 });

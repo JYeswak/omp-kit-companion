@@ -2,6 +2,7 @@
 import { runReservation } from "./board-reservations-cli.ts";
 import { pipelineCommand } from "./bead-pipeline.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
+import { reviewApproveCommand } from "./approval-command.ts";
 import { sliceVerify } from "./slice-verify.ts";
 import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject, verifySweep } from "./verify.ts";
 import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-close.ts";
@@ -24,7 +25,8 @@ import { run as runBounded, runSync as runBoundedSync, type RunResult } from "./
 import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
-import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard, landCommand } from "./land.ts";
+import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard } from "./land.ts";
+import { landCommandWithClose } from "./land-close.ts";
 import { pushCheckCommand } from "./push-check.ts";
 import { prOpenCommand } from "./pr.ts";
 import { ovnfsLandCommand } from "./ovnfs-land.ts";
@@ -1449,7 +1451,6 @@ function activationOptOutCommand(request: ParsedCommand): CliResult {
 	}
 }
 
-
 async function privateMemoryAudit(request: ParsedCommand): Promise<CliResult> {
 	if (!request.flags.has("--yes"))
 		return refusal("CONSENT_REQUIRED", "Private memory audit needs separate explicit consent; no store was inspected",
@@ -1661,7 +1662,7 @@ async function explainCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("explain", explainCommand);
 registerCommandHandler("undo", receiptCommand);
-registerCommandHandler("land", landCommand);
+registerCommandHandler("land", landCommandWithClose);
 registerCommandHandler("push-check", pushCheckCommand);
 registerCommandHandler("pr open", prOpenCommand);
 registerCommandHandler("ovnfs-land", ovnfsLandCommand);
@@ -2756,7 +2757,6 @@ async function mutantsCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 }
 
-
 async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 	for (const flag of ["--full", "--record", "--capabilities", "--rules", "--cases", "--live-fixture", "--project"]) {
 		if (request.flags.has(flag)) {
@@ -3097,6 +3097,7 @@ async function reviewReduceCommand(request: ParsedCommand): Promise<CliResult> {
 }
 
 registerCommandHandler("review reduce", reviewReduceCommand);
+registerCommandHandler("review approve", reviewApproveCommand);
 /**
  * SVCSKIP1 (ompkit-h3pto.44): the kit's own jobs answer exit 4 when an attempt DEFERS (SKIPPED-OVERLAP with the
  * holder pid, SKIPPED-LOAD above the load ceiling) and never wrote a mutation. Reading that as a failed body is
@@ -6383,7 +6384,6 @@ async function graderNextCommand(request: ParsedCommand): Promise<CliResult> {
 	};
 }
 registerCommandHandler("grader next", graderNextCommand);
-
 
 registerCommandHandler("update", updateCommand);
 registerCommandHandler("update status", updateStatusCommand);
