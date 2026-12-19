@@ -3279,7 +3279,7 @@ function beadRow(doc: unknown): Record<string, unknown> {
 export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields> {
 	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000"], { env, timeoutS });
 	if (show.rc !== 0) {
-		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
+		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${(show.stderr.trim() || show.stdout).slice(0, 200)}`);
 	}
 	let doc: unknown;
 	try {
