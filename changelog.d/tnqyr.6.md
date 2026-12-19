@@ -13,3 +13,4 @@
 - The reservations suite drops the two tests of the deleted Agent Mail storage-root export, so tests/fleet-guard/reservations.test.ts runs green against the Board-backed reservations module.
 - `br-shim` reads Board reservations instead of `am file_reservations`, and the gate-plane fixture no longer fakes an `am` binary.
 - `agent-spawn-env.sh` proves the pane identity from the process environment (`ps eww` `AGENT_NAME`) instead of `am agents resolve-pane`.
+- Holder liveness reads live seats and Board reservations only; the Agent Mail store, its mail activity and its identity directory no longer participate.
