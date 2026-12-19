@@ -76,10 +76,12 @@ test("scratch plan times out one slow tree without dropping its neighboring cont
 		let capturedTimeout: boolean | undefined;
 		const plan = planScratch(w.home, w.deps, { treeMs, measureRun: (argv, opts) => {
 			if (!argv.includes(slow)) return runSync(argv, opts);
-			// One leaf process: if it survives the timeout it execs the real measurement.
+			// One leaf process costing twice whatever budget it is handed: the per-tree budget carries the
+			// measured start-up allowance (SCRATCHPLANBUDGET1), so a fixed multiple of treeMs would stop
+			// exceeding it on a loaded host. If it survives the timeout it execs the real measurement.
 			const child = runSync(["python3", "-IB", "-c",
 				"import os,sys,time; time.sleep(float(sys.argv[1])); os.execvp(sys.argv[2],sys.argv[2:])",
-				String(treeMs / 500), ...argv], opts);
+				String(2 * (opts?.deadline_s ?? treeMs / 1000)), ...argv], opts);
 			capturedTimeout = child.timed_out;
 			return child;
 		} });
