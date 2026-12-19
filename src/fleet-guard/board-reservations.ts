@@ -13,6 +13,7 @@ import { isLoopbackBoardUrl, kitBoardLocalDir } from "../board-events.ts";
 import { runSync } from "../kitlib/run.ts";
 import { listExistingOvnfsCheckouts } from "../ovnfs-checkouts.ts";
 import { reservationPatternCovers } from "./reservations.ts"; import { holdFacts, liveHolds, ownerLabels, reservingOwner, type EndedHold } from "./reservation-owner.ts"; import type { Incarnation } from "../kitlib/proc.ts";
+import { beadConflictsFor, beadOfReason, holdBead } from "./bead-holds.ts";
 
 const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
@@ -186,8 +187,8 @@ export interface BoardResConfig {
 	overlaps?: (a: string, b: string) => boolean;
 }
 
-/** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place; `granted_ms` and `owner` are the grant time and owning process its Board labels record (RESLEASE1). */
-export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; granted_ms?: number; owner?: Incarnation }
+/** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place; `granted_ms` and `owner` are the grant time and owning process its Board labels record (RESLEASE1); `bead` is the bead the hold belongs to (WIPLIMIT1). */
+export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; granted_ms?: number; owner?: Incarnation; bead: string }
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
 export interface LandGrant extends Grant {
 	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */
@@ -249,9 +250,9 @@ function decodeTask(value: unknown, state: TaskState, now: number): { row: TaskR
 	// That row is a lapse to cancel or skip, not a corrupt inventory; a claimed row with a live lease is not ready.
 	const lapsed = state === "ready" && task.state === "claimed" && claimExpiry(object(task.claim)?.until) <= now;
 	if (task.state !== state && !lapsed) return undefined;
-	const { path, holder, exclusive } = labels;
-	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1")) return undefined;
-	return { row: { id, path, holder, exclusive: exclusive === "1" }, task, labels };
+	const { path, holder, exclusive, bead } = labels;
+	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1") || (bead !== undefined && typeof bead !== "string")) return undefined;
+	return { row: { id, path, holder, exclusive: exclusive === "1", bead: typeof bead === "string" ? bead : "" }, task, labels };
 }
 
 function claimExpiry(value: unknown): number {
@@ -452,10 +453,6 @@ export class BoardReservations {
 		throw new ReservationUnresolved(channel, id, token.epoch);
 	}
 
-	private conflictsFor(holds: readonly Hold[], holder: string, path: string): Hold[] {
-		return holds.filter((h) => h.holder !== holder && h.exclusive && this.overlaps(h.path, path));
-	}
-
 	private pendingPath(profile: string): string { return join(this.stateDir, profile + ".pending.json"); }
 
 	/**
@@ -552,6 +549,7 @@ export class BoardReservations {
 		const empty = (conflicts: Hold[] = []): LandGrant => ({ granted: [], conflicts, async release() {} });
 		if (!paths.length) return empty();
 		const holderLabel = holder.slice(0, LABEL_MAX);
+		const bead = beadOfReason(reason);
 		interface Slot { path: string; qpath: string; labelPath: string; own?: Hold; granted?: Hold; refused: Hold[] }
 		interface Created { slot: Slot; id: string; tok: Token; until: number }
 
@@ -570,7 +568,7 @@ export class BoardReservations {
 		for (const slot of slots) {
 			if (firstOf.has(slot.labelPath)) continue;
 			firstOf.set(slot.labelPath, slot);
-			slot.refused = this.conflictsFor(initial.holds, holder, slot.qpath);
+			slot.refused = beadConflictsFor(initial.holds, holder, slot.qpath, bead, atomic, (a, b) => this.overlaps(a, b));
 			if (slot.refused.length) continue;
 			if (atomic) {
 				const own = initial.holds.find((h) => h.holder === holderLabel && h.exclusive && reservationPatternCovers(h.path, slot.qpath));
@@ -579,8 +577,9 @@ export class BoardReservations {
 				continue;
 			}
 			// A1: the holder's own unexpired hold with a saved token is the hold: extend it in place, never create a second.
+			// A same-seat hold for a different bead never reuses here (refused above); an unlabeled hold still renews in place.
 			slot.own = initial.holds.find((h) => {
-				if (h.holder !== holderLabel || h.path !== slot.labelPath || !h.exclusive) return false;
+				if (h.holder !== holderLabel || h.path !== slot.labelPath || !h.exclusive || (bead !== "" && holdBead(h) !== "" && holdBead(h) !== bead)) return false;
 				const saved = tokens[h.id];
 				return typeof epochs.get(h.id) === "number" && saved?.epoch === epochs.get(h.id) && typeof saved.token === "string" && saved.token.length > 0;
 			});
@@ -615,7 +614,7 @@ export class BoardReservations {
 		let failure: { error: unknown } | undefined;
 		try {
 			for (const slot of work) {
-				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1", ...ownerLabels(owner, this.now()) };
+				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1", ...ownerLabels(owner, this.now()), ...(bead ? { bead } : {}) };
 				const own = slot.own;
 				if (own) {
 					const saved = tokens[own.id]!;
@@ -716,7 +715,7 @@ export class BoardReservations {
 				throw outcome(error);
 			}
 			if (atomic) {
-				const conflicts = [...firstOf.values()].flatMap((slot) => this.conflictsFor(current.holds, holder, slot.qpath));
+				const conflicts = [...firstOf.values()].flatMap((slot) => beadConflictsFor(current.holds, holder, slot.qpath, bead, atomic, (a, b) => this.overlaps(a, b)));
 				if (conflicts.length || failure) {
 					for (const claim of created) await end(claim, "land reservation did not acquire every path");
 					if (failure || unconfirmed.length) throw outcome();
@@ -726,7 +725,7 @@ export class BoardReservations {
 			const ended = new Set<string>();
 			for (const claim of created) {
 				const { slot, id } = claim;
-				const beaten = this.conflictsFor(current.holds, holder, slot.qpath).filter((h) => compareIds(h.id, id) < 0);
+				const beaten = beadConflictsFor(current.holds, holder, slot.qpath, bead, atomic, (a, b) => this.overlaps(a, b)).filter((h) => compareIds(h.id, id) < 0);
 				if (beaten.length) {
 					if (await end(claim, "lost race")) ended.add(id);
 					slot.refused = beaten;
@@ -798,8 +797,10 @@ export class BoardReservations {
 	 * Complete active holds and cancel lapsed tasks for this holder and path scope. A hold with no saved
 	 * proof (a tokenless duplicate) never stops the rest: every hold that can be proved is completed first,
 	 * then the tokenless ones are reported by id. A transport failure of the pre-write reads is retried.
+	 * WIPLIMIT1 (ompkit-5kon1): a non-empty `bead` scopes the release to holds carrying that label;
+	 * unlabeled holds are never touched by a bead-scoped release.
 	 */
-	async release(project: ReservationProject, holder: string, paths: readonly string[] = []): Promise<number> {
+	async release(project: ReservationProject, holder: string, paths: readonly string[] = [], bead = ""): Promise<number> {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
 		const globs = scopedGlobs(scope, paths);
@@ -827,7 +828,7 @@ export class BoardReservations {
 		const selected: Array<{ id: string; proof: Token }> = [];
 		const unproven: string[] = [];
 		for (const h of snapshot.holds) {
-			if (h.holder !== holder || (globs.length && !globs.some((p) => this.overlaps(h.path, p)))) continue;
+			if (h.holder !== holder || (globs.length && !globs.some((p) => this.overlaps(h.path, p))) || (bead !== "" && holdBead(h) !== bead)) continue;
 			const token = object(tokens?.[h.id]);
 			const epoch = epochs.get(h.id);
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch <= 0 ||
@@ -858,8 +859,7 @@ export class BoardReservations {
 		}
 		try {
 			for (const t of ready) {
-				if (t.holder !== holderLabel) continue;
-				if (globs.length && !globs.some((p) => this.overlaps(t.path, p))) continue;
+				if (t.holder !== holderLabel || (globs.length && !globs.some((p) => this.overlaps(t.path, p))) || (bead !== "" && holdBead(t) !== bead)) continue;
 				if (await this.cancelReady(channel, profile, label, t, "released after lapse")) {
 					n++;
 					this.saveToken(profile, t.id, undefined);
@@ -890,8 +890,8 @@ export class BoardReservations {
 		return this.listOpen(project, ended);
 	}
 
-	private verdict(holds: readonly Hold[], holder: string, path: string) {
-		const conflicts = this.conflictsFor(holds, holder, path);
+	private verdict(holds: readonly Hold[], holder: string, path: string, bead = "") {
+		const conflicts = beadConflictsFor(holds, holder, path, bead, false, (a, b) => this.overlaps(a, b));
 		const covered = conflicts.length === 0 && holds.some((h) => h.holder === holder && h.exclusive && reservationPatternCovers(h.path, path));
 		return { covered, conflicts };
 	}

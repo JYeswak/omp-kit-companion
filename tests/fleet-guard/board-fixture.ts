@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
 import { run } from "../../src/kitlib/run.ts";
 
-export interface BoardRow { agent: string; path: string; exclusive?: boolean; remaining_seconds?: number }
+export interface BoardRow { agent: string; path: string; exclusive?: boolean; remaining_seconds?: number; bead?: string }
 interface Reply { my_reservations?: BoardRow[]; all_active?: BoardRow[] }
 
 const LIFETIME_S = 3000;
@@ -44,7 +44,7 @@ function seedFile(name: string): string {
 }
 
 function writeSeed(name: string, rows: BoardRow[]): void {
-	writeFileSync(seedFile(name), JSON.stringify(rows.map((row) => ({ id: seedId++, path: row.path, holder: row.agent, exclusive: row.exclusive !== false, until: Date.now() + (row.remaining_seconds ?? 3600) * 1000 }))));
+	writeFileSync(seedFile(name), JSON.stringify(rows.map((row) => ({ id: seedId++, path: row.path, holder: row.agent, exclusive: row.exclusive !== false, until: Date.now() + (row.remaining_seconds ?? 3600) * 1000, ...(row.bead ? { bead: row.bead } : {}) }))));
 }
 
 /**
