@@ -3664,8 +3664,8 @@ async function landExactParentBody(
 				break;
 			}
 			const carryGate = gatedCandidate !== null && gatedCandidate === candidate && inheritedPaths.length === 0 && retest.status === "PASS" && retest.ran > 0;
-			if (carryGate) { gatedCandidate = rebased.candidate; gateWasCarried = true; }
-			else process.stderr.write(`LAND_REPARENT_FULL_GATE: ${rebased.candidate.slice(0, 12)} did not carry its gate (${retest.status}, ran ${String(retest.ran)}, ${String(inheritedPaths.length)} inherited path(s)); running the full gate on the successor.\n`);
+			gateWasCarried = carryGate;
+			if (carryGate) gatedCandidate = rebased.candidate; else process.stderr.write(`LAND_REPARENT_FULL_GATE: ${rebased.candidate.slice(0, 12)} did not carry its gate (${retest.status}, ran ${String(retest.ran)}, ${String(inheritedPaths.length)} inherited path(s)); running the full gate on the successor.\n`);
 			flags = new Map(flags).set("--exact-parent", rebased.candidate);
 			carriedGate = carryGate ? { candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id } : undefined;
 		}

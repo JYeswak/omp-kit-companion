@@ -307,9 +307,10 @@ export function cleanMergeQueueReparent(envelope: unknown, approved: string, lan
 		const fullGateRan = gateReused === false && gateRanOnSuccessor;
 		if ("retest" in receipt && receipt.retest !== null) {
 			if (typeof receipt.retest !== "object" || Array.isArray(receipt.retest) || !("status" in receipt.retest) || typeof receipt.retest.status !== "string") return null;
-			if (receipt.retest.status !== "PASS" && !fullGateRan) return null;
+			// A full gate proves the successor, but it never retroactively makes a red selected-test re-test acceptable.
+			if (receipt.retest.status !== "PASS" && !(fullGateRan && receipt.retest.status === "UNRUN")) return null;
 		}
-		if ("retest_status" in receipt && receipt.retest_status !== "PASS" && !fullGateRan) return null;
+		if ("retest_status" in receipt && receipt.retest_status !== "PASS" && !(fullGateRan && receipt.retest_status === "UNRUN")) return null;
 	}
 	if (!reviewedDigestBound) return null;
 	return { base: rebase.base };
