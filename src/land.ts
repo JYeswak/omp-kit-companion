@@ -3103,16 +3103,13 @@ type AdmissionTimeout = { step: "parent_policy" | "parent_export" } | {
 	child_elapsed_ms: number;
 	parent_cleanup_ms: number;
 };
-
 function admissionDeadlineRefused(candidate: string, progress: AdmissionTimeout): CliResult {
 	const outcome = refused("LAND_PUBLICATION_REFUSED", `Bounded admission did not finish for ${candidate} within the admission budget`, "Inspect the timed-out admission check before retrying. No candidate was published.");
 	return { ...outcome, data: { ...outcome.data, admission_timeout: progress } };
 }
-
 function admissionRemaining(deadlineAt: number): number {
 	return Math.max(0, (deadlineAt - performance.now()) / 1000);
 }
-
 /**
  * LANDGATE2: the gate that judges an exact-parent candidate is the PARENT's (fresh origin/main, already landed and
  * trusted), run from an owned export of that tree. The canonical working tree's copy is not trustworthy: it can be a stale
@@ -3151,7 +3148,6 @@ async function exportParentGate(repo: string, base: string, deadlineAt?: number)
 		return { cwd: tree, cleanup };
 	} catch { cleanup(); return null; }
 }
-
 /**
  * A repository that ships scripts/fresh-gate.sh gets that gate run on the exact candidate (it judges the commit's
  * own archive) before anything is created or pushed, and publishes only on its `FRESH-GATE: GREEN commit=<sha>`
@@ -3199,7 +3195,6 @@ function landGateVerdictKey(repo: string, candidate: string, base: string): Gate
 		hostClass: `${process.platform}/${process.arch}/ncpu-${String(cpus().length)}`,
 	};
 }
-
 /** The advisory witness is the parent gate's retained metadata, never the capsule's log or replay. */
 function admissionCapsuleLog(repo: string, candidate: string, base: string, detail: string | undefined, lines: string[], deadlineAt: number): string | null {
 	const stage = detail?.match(/^FRESH-GATE: RED: required admission check ([a-z][a-z-]{0,31}) refused the candidate$/)?.[1];
@@ -3234,7 +3229,19 @@ function landGateVerdictStore(repo: string): string | null {
 	const dir = git(repo, ["rev-parse", "--absolute-git-dir"]);
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
 }
-
+/** LANDPUBENV1 (ompkit-h2nju): name the gate member that refused, and its code when the member printed one; the
+ * generic "affected tests did not pass" summary is not the cause. The member's own output is scanned only up to
+ * the next member/step/terminal line, so a later member's code is never attributed to this one; null names none. */
+export function gateRefusalMember(lines: readonly string[]): { member: string; code: string | null } | null {
+	const at = lines.findIndex((line) => /^staged-members: \S+ REFUSED$/.test(line));
+	let member = at >= 0 ? (/^staged-members: (\S+) REFUSED$/.exec(lines[at]!)?.[1] ?? null) : null;
+	const after = at >= 0 ? lines.slice(at + 1) : [];
+	const stop = after.findIndex((line) => /^staged-members: /.test(line) || /^RED [a-z][a-z0-9-]* producer_rc=\d+$/.test(line) || /^FRESH-GATE: /.test(line));
+	const code = (stop < 0 ? after : after.slice(0, stop)).map((line) => /"code"\s*:\s*"([A-Z][A-Z0-9_]{2,})"/.exec(line)?.[1] ?? /(?:^|[\s:"'(])([A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]{2,})+)(?=$|[\s:"',)])/.exec(line)?.[1]).find((hit) => hit !== undefined) ?? null;
+	if (member === null) member = lines.map((line) => /^staged-members: REFUSED: (\S+)/.exec(line)).find((hit) => hit !== null)?.[1] ?? null;
+	if (member === null) member = lines.map((line) => /^RED ([a-z][a-z0-9-]*) producer_rc=\d+$/.exec(line)).find((hit) => hit !== null)?.[1] ?? null;
+	return member === null ? null : { member, code };
+}
 export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
@@ -3308,6 +3315,7 @@ export async function exactParentCandidateGate(
 		});
 	}
 	const lines = `${stdout}\n${decoder.decode(run.stderr)}`.split("\n");
+	const refusalMember = gateRefusalMember(lines), memberText = refusalMember === null ? "" : `refused by ${refusalMember.member}${refusalMember.code === null ? "" : `: ${refusalMember.code}`}`;
 	if (deadlineAt !== undefined) {
 		const terminal = lines.filter((line) => /^FRESH-GATE: (?:ADMISSION|GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
 		if (run.rc === 0 && !run.killed && !run.truncated && !run.total_truncated &&
@@ -3317,7 +3325,7 @@ export async function exactParentCandidateGate(
 			? admissionCapsuleLog(repo, candidate, base, detail, lines, deadlineAt)
 			: null;
 		return refused("LAND_PUBLICATION_REFUSED",
-			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}`,
+			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}${memberText === "" ? "" : `; ${memberText}`}`,
 			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`);
 	}
 	const read = readGateVerdict({
@@ -3347,9 +3355,9 @@ export async function exactParentCandidateGate(
 	if (verdict.startsWith("FRESH-GATE: UNQUALIFIED"))
 		return refused("LAND_FRESH_GATE_UNQUALIFIED", `The exact candidate ${candidate} was not qualified by scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate when the host is quieter (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; the gate judged no assertion, so the change was not judged and the bead's rework is not charged.");
 	const named = read.failing.length === 0 ? "" : `; failing: ${read.failing.slice(0, 8).join(", ")}${read.failing.length > 8 ? ` (+${String(read.failing.length - 8)} more)` : ""}`;
-	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
+	const verdictText = refusalMember !== null && /affected tests did not pass/i.test(verdict) ? memberText : `${previewText(verdict, 300)}${memberText === "" ? "" : `; ${memberText}`}`;
+	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${verdictText}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
-
 export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };
 type ExactParentGitRun = { rc: number; out: string; interrupted?: boolean };
 type ExactParentOvnfsRun = { rc: number; out?: string; timed_out?: boolean; killed?: boolean };
@@ -3357,7 +3365,6 @@ export type ExactParentReleaseRunners = {
 	git: (cwd: string, args: string[]) => ExactParentGitRun;
 	ovnfs: (args: string[]) => ExactParentOvnfsRun | Promise<ExactParentOvnfsRun>;
 };
-
 /**
  * LANDLEAK1 (ompkit-6nwl2): release the private exact-parent checkout a land run created, or keep it and say
  * why. Removal fires only on positive evidence that the candidate survives elsewhere: a canonical ref still
@@ -3376,7 +3383,6 @@ export function pruneCandidatePin(repo: string, candidate: string): boolean {
 	if (git(repo, ["merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]).code !== 0) return false;
 	return git(repo, ["update-ref", "-d", pin]).code === 0;
 }
-
 export async function releaseExactParentCheckout(input: {
 	repo: string; candidate: string; name: string; checkout: string; runners: ExactParentReleaseRunners;
 }): Promise<ExactParentCheckoutRelease> {
@@ -3411,27 +3417,21 @@ export async function releaseExactParentCheckout(input: {
 		return keep(`the checkout could not be released: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-
 /**
  * Exact-parent callers serialize publication and ref custody after their first immutable admission.
  * The kernel owns exclusion; the separate holder record is diagnostic, never proof of a free lock.
  */
 export const LAND_TIP_LOCK_WAIT_MS = 240_000;
-
 export interface LandTipLock {
 	release: () => void;
 }
-
 type LandTipHolder = { pid?: number; token?: string; owner?: string; since?: string };
-
 function readLandTipHolder(path: string): LandTipHolder {
 	try { return (JSON.parse(readFileSync(path, "utf8")) as LandTipHolder | null) ?? {}; } catch { return {}; }
 }
-
 function landTipLockUnavailable(detail: string): { refusal: CliResult } {
 	return { refusal: refused("LAND_TIP_LOCK_UNAVAILABLE", detail, "Repair the repository's tip lock storage and retry; nothing was published.") };
 }
-
 export async function acquireLandTipLock(
 	repo: string, owner: string, waitMs: number = LAND_TIP_LOCK_WAIT_MS,
 ): Promise<LandTipLock | { refusal: CliResult }> {
