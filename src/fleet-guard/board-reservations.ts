@@ -12,7 +12,7 @@ import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { isLoopbackBoardUrl, kitBoardLocalDir } from "../board-events.ts";
 import { runSync } from "../kitlib/run.ts";
 import { listExistingOvnfsCheckouts } from "../ovnfs-checkouts.ts";
-import { reservationPatternCovers } from "./reservations.ts";
+import { reservationPatternCovers } from "./reservations.ts"; import { holdFacts, liveHolds, ownerLabels, reservingOwner, type EndedHold } from "./reservation-owner.ts"; import type { Incarnation } from "../kitlib/proc.ts";
 
 const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
@@ -186,8 +186,8 @@ export interface BoardResConfig {
 	overlaps?: (a: string, b: string) => boolean;
 }
 
-/** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place. */
-export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true }
+/** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place; `granted_ms` and `owner` are the grant time and owning process its Board labels record (RESLEASE1). */
+export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; granted_ms?: number; owner?: Incarnation }
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
 export interface LandGrant extends Grant {
 	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */
@@ -238,7 +238,7 @@ function budgetExpired(budget: InventoryBudget): boolean {
 	return budget.signal.aborted || performance.now() >= budget.deadline;
 }
 
-function decodeTask(value: unknown, state: TaskState, now: number): { row: TaskRow; task: Record<string, unknown> } | undefined {
+function decodeTask(value: unknown, state: TaskState, now: number): { row: TaskRow; task: Record<string, unknown>; labels: Record<string, unknown> } | undefined {
 	const outer = object(value);
 	const message = object(outer?.message ?? outer);
 	const task = object(message?.task ?? outer?.task);
@@ -251,7 +251,7 @@ function decodeTask(value: unknown, state: TaskState, now: number): { row: TaskR
 	if (task.state !== state && !lapsed) return undefined;
 	const { path, holder, exclusive } = labels;
 	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1")) return undefined;
-	return { row: { id, path, holder, exclusive: exclusive === "1" }, task };
+	return { row: { id, path, holder, exclusive: exclusive === "1" }, task, labels };
 }
 
 function claimExpiry(value: unknown): number {
@@ -329,9 +329,9 @@ export class BoardReservations {
 	}
 
 	/** Open claimed holds in the project channel (lease unexpired). Throws on incomplete inventory. */
-	async listOpen(project: ReservationProject): Promise<Hold[]> {
+	async listOpen(project: ReservationProject, ended?: EndedHold[]): Promise<Hold[]> {
 		const scope = await resolveBoardScope(project);
-		const snapshot = await this.scanClaimed(scope.channel, inventoryBudget());
+		const snapshot = await this.scanClaimed(scope.channel, inventoryBudget(), undefined, ended);
 		this.publishSnapshot(scope.channel, snapshot);
 		return scope.key ? snapshot.holds.filter((h) => h.path.startsWith(scope.key + "/")) : snapshot.holds;
 	}
@@ -370,7 +370,7 @@ export class BoardReservations {
 
 	private async inventory<T extends TaskRow>(
 		channel: string, profile: string, state: TaskState, budget: InventoryBudget,
-		decode: (row: TaskRow, task: Record<string, unknown>) => T | undefined, label?: string,
+		decode: (row: TaskRow, task: Record<string, unknown>, labels: Record<string, unknown>) => T | undefined, label?: string,
 	): Promise<T[]> {
 		const rows: T[] = [];
 		let after: string | undefined;
@@ -381,7 +381,7 @@ export class BoardReservations {
 				const parsed = decodeTask(value, state, this.now());
 				if (!parsed || (last !== undefined && compareIds(parsed.row.id, last) <= 0)) throw incomplete("invalid or repeated task row");
 				last = parsed.row.id;
-				const row = decode(parsed.row, parsed.task);
+				const row = decode(parsed.row, parsed.task, parsed.labels);
 				if (!row) throw incomplete("invalid claim expiry");
 				rows.push(row);
 			}
@@ -391,14 +391,14 @@ export class BoardReservations {
 		}
 	}
 
-	private async scanClaimed(channel: string, budget: InventoryBudget, epochs?: Map<string, unknown>): Promise<CompleteSnapshot> {
-		const holds = await this.inventory(channel, "reservations", "claimed", budget, (row, task) => {
+	private async scanClaimed(channel: string, budget: InventoryBudget, epochs?: Map<string, unknown>, ended?: EndedHold[]): Promise<CompleteSnapshot> {
+		const holds = await this.inventory(channel, "reservations", "claimed", budget, (row, task, labels) => {
 			const until = claimExpiry(object(task.claim)?.until);
 			epochs?.set(row.id, task.epoch);
-			return Number.isFinite(until) ? { ...row, until } : undefined;
+			return Number.isFinite(until) ? { ...row, until, ...holdFacts(labels) } : undefined;
 		});
 		const at = this.now();
-		return { schema: COMPLETE_SNAPSHOT_SCHEMA, at, holds: holds.filter((h) => h.until > at) };
+		return { schema: COMPLETE_SNAPSHOT_SCHEMA, at, holds: liveHolds(holds, at, ended) };
 	}
 
 	private readyTasks(channel: string, profile: string, label: string | undefined, budget: InventoryBudget): Promise<TaskRow[]> {
@@ -547,7 +547,7 @@ export class BoardReservations {
 	private async reserveClaims(project: ReservationProject, holder: string, paths: readonly string[], ttlS: number, reason: string, atomic: boolean): Promise<LandGrant> {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
-		const profile = boardProfile(holder);
+		const profile = boardProfile(holder); const owner = reservingOwner();
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
 		const empty = (conflicts: Hold[] = []): LandGrant => ({ granted: [], conflicts, async release() {} });
 		if (!paths.length) return empty();
@@ -615,7 +615,7 @@ export class BoardReservations {
 		let failure: { error: unknown } | undefined;
 		try {
 			for (const slot of work) {
-				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1" };
+				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1", ...ownerLabels(owner, this.now()) };
 				const own = slot.own;
 				if (own) {
 					const saved = tokens[own.id]!;
@@ -884,10 +884,10 @@ export class BoardReservations {
 	 * Attested read: the Board answered GET /me 200 and the res/<project> listing succeeded.
 	 * Throws otherwise; callers fail closed and may cite snapshotAgeS (the snapshot never admits).
 	 */
-	async attestedOpen(project: ReservationProject): Promise<Hold[]> {
+	async attestedOpen(project: ReservationProject, ended?: EndedHold[]): Promise<Hold[]> {
 		const me = await this.api("GET", "/me", "reservations");
 		if (me.status !== 200) throw new Error("Board /me HTTP " + me.status);
-		return this.listOpen(project);
+		return this.listOpen(project, ended);
 	}
 
 	private verdict(holds: readonly Hold[], holder: string, path: string) {
