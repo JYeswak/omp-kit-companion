@@ -52,7 +52,7 @@ function decisions(overrides: Record<string, { argv: string[] }>): Record<string
 
 async function runCheck(dir: string, doc: unknown): Promise<{ status: number; err: string; out: string }> {
 	mkdirSync(join(dir, "dist"), { recursive: true });
-	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>needs-env</title><main>ok</main>");
+	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><h1>The work got easy. The proof became the work.</h1><title>needs-env</title><main>ok</main>");
 	writeFileSync(join(dir, "frontend.foundations.json"), JSON.stringify(doc));
 	const out: string[] = [];
 	const err: string[] = [];

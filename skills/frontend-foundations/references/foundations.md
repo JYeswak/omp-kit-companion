@@ -225,11 +225,6 @@ A question with no answer at design time is written into `questionsNotAsked` as 
 - **A skipped check never prints PASS.** A runner that reports after every callback reports a skipped one as a
   pass, so a missing fixture or an absent browser turns the gate green. Skip must be its own verdict, counted and
   printed; prove the gate with a planted negative in the same run that the passing control runs.
-- **An audit names its build, its browser and its host** (2026-12-14). Record the digest of the exact build the
-  runs were taken on and have the verifier recompute it from the build, never copy it from another record. Record
-  the browser binary and Lighthouse's `benchmarkIndex` per sample: two builds measured back to back both blocked
-  ~300 ms whenever `benchmarkIndex` fell to 1,100-1,300 on a loaded host and 0 ms above 2,000. Judge the median of
-  several samples taken above a host floor, and call a page with no clean sample unmeasurable, not passed or failed.
 - **Reference:** web.dev Core Web Vitals: https://web.dev/articles/vital-thresholds ; web.dev INP: https://web.dev/articles/inp
 - **Layer:** gate.
 
@@ -244,8 +239,8 @@ A question with no answer at design time is written into `questionsNotAsked` as 
 ## F18 — Voice and copy
 - **Decides:** how the surface sounds.
 - **Questions:** Tone? Label rules? Microcopy? Empty/error copy? Jargon rules? Claim rules?
-- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss.
-- **Verifies:** voice score gate (banned words + approved claims, CI).
+- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss; the headline is a claim the body pays off, never a caption or a question.
+- **Verifies:** voice score gate (banned words + approved claims, CI) + the `headline` check on every built `<h1>` (exactly one `<h1>`; not a question; no device or vendor; a verb of consequence; 12–110 characters; two clauses or a colon).
 - **Reference:** GOV.UK voice/content: https://www.gov.uk/guidance/content-design ; Shopify Polaris voice: https://polaris.shopify.com/content/voice-and-tone
 - **Layer:** doctrine (voice).
 
@@ -286,25 +281,6 @@ A question with no answer at design time is written into `questionsNotAsked` as 
 - **Questions:** Rendered checks? Visual regression? Glance test? Critic bar? a11y audit? Perf budget? Real devices? Owner accept?
 - **Default:** rendered screenshot review (never words-about-design) → critic ≥7.0 with no criterion <6.0 → owner accept/reject naming criteria; frontend quality gate `--strict` blocks deploys; the rejected-screen calibration set must always score below the bar.
 - **Verifies:** self-enforcing — the gate script + critic calibration fixtures.
-- **A verifier that always raises is a note, not a gate** (2026-12-14). A real 30-foundation run reported nine
-  verifier failures; every one was an assertion pinned to a layout or a feature that had since changed — a
-  limitation moved onto the claim card, a calculator removed, "unknown" printed as "no data", and three probes
-  that ended in `raise ValueError("… not yet measured")`. None was a defect in the page. Four rules follow:
-  1. **Bind a measurement to the artifact.** A performance verifier reads a committed audit (`perf-audit.json`)
-     that carries the build digest it was taken on, recomputes that digest from the build, and refuses an audit
-     from another build. "Measured once" is not "this build meets the budget".
-  2. **Require the intent, not the layout.** "Each claim shows its status, date, limit and proof" survives a
-     redesign; "those four strings are inside `#claim-<id>`" does not. Accept the words a page actually uses
-     ("no data" and "unknown" are the same disclosure).
-  3. **A human requirement belongs in the `judge` field.** Owner sign-off, a physical device, a named host: the
-     gate reports those as open (`NEEDS_JUDGE`) instead of failing a verifier forever. A gate that can never pass
-     teaches the team to ignore it.
-  4. **A falsifier is a test, not a sentence.** Any sentence on the page or in a method block that says a build
-     stops or a check refuses names the planted negative that proves it, and that negative runs where the publish
-     runs. Measured: a method block claimed a per-month comparison that did not exist, and a findings record called
-     it fixed; it became true only when four planted editions (a month +1, a month hidden as no data, a named month
-     changed, seven closes moved between months with every total unchanged) were each refused on every publish.
-  Measured: 9 failures + 16 judged → 0 failures + 18 judged, exit still 1 until a person signs the human half.
 - **Reference:** calibrated critic rubric + rejected-screen calibration set (the proof loop: rendered pixels, scored, accepted).
 - **Layer:** gate.
 
