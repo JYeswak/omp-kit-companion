@@ -590,8 +590,8 @@ target tracker unchanged; actual assertion failures still become `REWORK`.
 | `planning convert` | Markdown to beads: rehearse with `--db`, write with `--apply --tracker-root DIR --actor ACTOR`, or read with `--admit`; needs `br`. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
 | `planning prompt` | Print one pinned prompt (blend, refine, polish) after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |
 | `planning kickoff check` | Check a kickoff document (template: `skills/jeff-planning-enhanced/references/KICKOFF_template.md`) has content under What it is, Who uses it, End state and Constraints. Presence only; exits 1 on gaps. | `omp-kit planning kickoff check --file KICKOFF.md --json` |
-| `planning reviews` | Check every finding has a disposition with evidence, criticals are verified by another lab, and the generated reviews-table block matches the files; `--table` prints it. | `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json` |
-| `planning round` | Fresh round. | `omp-kit planning round --plan P --mission M --reviewer-model R --out D` |
+| `planning reviews` | Check every finding has a disposition with evidence, criticals are verified elsewhere, and the reviews table matches; `--table` prints it; `--seal-rounds DIR` checks the planted-defect seal. | `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json` |
+| `planning round` | Fresh round; `--planted-menu PATH` seals the planted menu in the round row first. | `omp-kit planning round --plan P --mission M --reviewer-model R --out D` |
 | `review reduce` | Minimize a public-synthetic false fire without weakening its benign context | `omp-kit review reduce --rules /abs/rules --fixture /abs/fixture.json --json` |
 
 ### Doctor scopes
