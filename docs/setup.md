@@ -8,6 +8,11 @@ Every external tool the kit uses: whether it is required, what kit feature it
 enables, how to install it on macOS and Linux, the command that verifies it,
 and what the kit does when it is absent.
 
+Every tool below is third-party. Almost all of them are **Jeffrey Emanuel's**
+([Dicklesworthstone](https://github.com/Dicklesworthstone)) work. [Credits](credits.md)
+names each author and where to get it, and his skill library (JSM) is a paid service at
+<https://jeffreys-skills.md>.
+
 This table is test-pinned: `tests/cli/setup-tools.test.ts` fails when
 `omp-kit doctor --scope dicklesworthstone --json` probes a tool with no row
 here, so the two cannot drift. The doctor's probe list is the registry in

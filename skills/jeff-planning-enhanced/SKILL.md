@@ -1,15 +1,28 @@
 ---
 name: jeff-planning-enhanced
 description: "Use for any planning in the fleet: turning an idea or mission into a markdown plan, reviewing the plan, converting it to beads, polishing beads, and scoring how a repo plans. Triggers: 'plan this', 'make a plan', 'plan to beads', 'polish beads', 'planning round', 'review the plan', 'are we converged', 'planning score', 'Jeff planning', '85% rule'. The fleet's one planning protocol (v2, 2026-10-05), built from Jeffrey Emanuel's official skills and scored by `omp-kit planning score`."
-license: MIT
+license: "paid sources; redistribution pending owner decision (config/credits/derived.json)"
 distribution: subscribers
+credit_author: "Jeffrey Emanuel (Dicklesworthstone)"
+credit_source_url: "https://jeffreys-skills.md"
+credit_paid_service_url: "https://jeffreys-skills.md"
 ---
 
 # Fleet planning protocol (v2)
 
+<!--
+Credit (CREDIT1, J-2026-12-18-42). Source: Jeffrey Emanuel (Dicklesworthstone), his published
+planning skills (planning-workflow, beads-workflow, multi-agent-swarm-workflow, vibing-with-ntm,
+reality-check-for-project, beads-compliance-and-completion-verification) from JSM, his paid skill
+library: https://jeffreys-skills.md — subscribe there for his originals. Those skills are distributed
+to subscribers, so the license here is his, not MIT: the redistribution status of his text is a pending
+owner decision, recorded in config/credits/derived.json. The additions marked [fleet] are this kit's
+own. Do not present this protocol as our invention.
+-->
+
 > 2026-11-24 (J-2026-11-24-09; native CLI 2026-11-28): Agent Mail is retired. Use the local Board: `vb post`, `vb reply`, `vb read --mentions`, `vb read --by me`, `vb wait`, and `vb tasks` (skill `fleet-board`); file reservations move to `omp-kit reserve` once BOARDLIVE1-S4 installs. The Agent Mail wording in this file is the old text, kept for history.
 
-One protocol for every repo in the fleet. It is Jeffrey Emanuel's method as he publishes it, plus a short list of fleet additions, each marked **[fleet]** with the reason. Every step leaves a commit the scorer can read, so we can measure whether a repo plans this way and tune the thresholds in one file.
+One protocol for every repo in the fleet. It is Jeffrey Emanuel's method as he publishes it — his originals are a paid library at [jeffreys-skills.md](https://jeffreys-skills.md) — plus a short list of fleet additions, each marked **[fleet]** with the reason. Every step leaves a commit the scorer can read, so we can measure whether a repo plans this way and tune the thresholds in one file.
 
 **Sources (Jeff's own, read 2026-10-05):** official skills `planning-workflow` v7, `beads-workflow` v5, `multi-agent-swarm-workflow` v3, `vibing-with-ntm` v20, `reality-check-for-project` v4, `beads-compliance-and-completion-verification` v21; his slb planning transcript (`jeff-corpus/slb/CLEANED_UP_INITIAL_PROMPTS.md`); his essay on overprompting (`jeffrey_emanuel_personal_site`); his X posts 2026-09-26 to 10-05. Evidence and measurements: `omp-test/var/agent-tmp/planning-retro/jeff-*.md`.
 

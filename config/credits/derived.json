@@ -1,0 +1,49 @@
+{
+ "schema": "credits.derived/v1",
+ "measured": "2026-12-19",
+ "method": "grep for Emanuel|Dicklesworthstone across shipped roots, then read each hit; the owner decision is quoted by its ledger id",
+ "files": [
+  {
+   "file": "skills/jeff-planning-enhanced/SKILL.md",
+   "author": "Jeffrey Emanuel (Dicklesworthstone)",
+   "source_url": "https://jeffreys-skills.md",
+   "license": "paid",
+   "paid_service_url": "https://jeffreys-skills.md",
+   "redistribution": "pending-owner-decision",
+   "owner_decision": "J-2026-12-18-42 (credit required) and J-2026-12-18-16 (the protocol stays)",
+   "note": "The body is his published planning method (planning-workflow, beads-workflow, multi-agent-swarm-workflow, vibing-with-ntm, reality-check-for-project, beads-compliance-and-completion-verification) plus [fleet] additions we wrote. Those sources are JSM skills, distributed to subscribers (distribution: subscribers), so public redistribution of his text is a license question Joshua decides; until he does, the header names the source and the paid service and this row stays pending. If the decision is no, the body is replaced by an install pointer to https://jeffreys-skills.md and the [fleet] additions move to their own file."
+  },
+  {
+   "file": "scripts/site/scenes",
+   "author": "Jeffrey Emanuel (Dicklesworthstone)",
+   "source_url": "https://github.com/Dicklesworthstone/frankenterm",
+   "license": "open-source LicenseRef-MIT-OpenAI-Anthropic-Rider",
+   "license_file": "scripts/site/scenes/LICENSE",
+   "redistribution": "allowed",
+   "owner_decision": "J-2026-12-18-42 (credit required)",
+   "note": "The scene modules and the client bundle are ported from his frankenterm scenes. His license permits redistribution and requires the rider to travel unmodified; scripts/site/scenes/LICENSE carries it and every derived file names it."
+  },
+  {
+   "file": "skills/frontend-foundations/reference/franken/frankentui.json",
+   "kind": "measurement",
+   "author": "Jeffrey Emanuel (Dicklesworthstone)",
+   "source_url": "https://frankentui.com",
+   "license": "paid",
+   "paid_service_url": "https://jeffreys-skills.md",
+   "redistribution": "allowed",
+   "owner_decision": "J-2026-12-18-42 (credit required)",
+   "note": "A measurement record of a public site's accessibility tree and CSS sheets, not his source code: numbers and hrefs we measured ourselves. Its root carries a credit object so the subject is never presented as ours."
+  },
+  {
+   "file": "skills/frontend-foundations/reference/franken/frankenchemistry.json",
+   "kind": "measurement",
+   "author": "Jeffrey Emanuel (Dicklesworthstone)",
+   "source_url": "https://frankenchemistry.com",
+   "license": "paid",
+   "paid_service_url": "https://jeffreys-skills.md",
+   "redistribution": "allowed",
+   "owner_decision": "J-2026-12-18-42 (credit required)",
+   "note": "The same measurement record for the second reference site; the root carries the credit object."
+  }
+ ]
+}

@@ -84,22 +84,43 @@ export async function siteRenderCommand(request: ParsedCommand): Promise<CliResu
 
 export async function siteCheckCommand(request: ParsedCommand): Promise<CliResult> {
 	const [page] = positionals(request);
-	if (!page) return refusal("SITE_ARGS", "site check needs <page.html>", "omp-kit site check out.html");
-	const res = await bun([join(siteDir(), "check.mjs"), page, ...(request.flags.has("--browser") ? ["--browser"] : [])]);
+	const story = typeof request.flags.get("--story") === "string" ? String(request.flags.get("--story")) : null;
+	if (!page) return refusal("SITE_ARGS", "site check needs <page.html>", "omp-kit site check out.html --story lessons.json");
+	const args = [join(siteDir(), "check.mjs"), page, ...(story ? ["--story", story] : []), ...(request.flags.has("--browser") ? ["--browser"] : [])];
+	const res = await bun(args);
 	const parsed = asRecord(res.stdout);
 	if (typeof parsed.ok !== "boolean") {
 		return { code: 2, data: { overall: "ERROR", code: "SITE_CHECK_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
 	}
 	const ok = parsed.ok === true;
 	const failed = Array.isArray(parsed.failed) ? parsed.failed : [];
+	const target = page ?? story ?? "(story)";
 	return {
 		code: ok ? 0 : 1,
 		data: { overall: ok ? "OK" : "FINDINGS",
-			text: ok ? `${String(parsed.passed)}/${String(parsed.total)} rules pass on ${page}` : `${failed.length} rules fail: ${failedCodes(failed).join(", ")}`,
+			text: ok ? `${String(parsed.passed)}/${String(parsed.total)} rules pass on ${target}` : `${failed.length} rules fail: ${failedCodes(failed).join(", ")}`,
 			failed, passed: typeof parsed.passed === "number" ? parsed.passed : null, total: typeof parsed.total === "number" ? parsed.total : null,
-			code: ok ? null : "SITE_CHECK_FINDINGS" },
+			// The first failing rule is the code, so a refusal names CREDIT_MISSING rather than a generic summary.
+			code: ok ? null : (failedCodes(failed)[0] ?? "SITE_CHECK_FINDINGS") },
 		verification: "PERFORMED",
 	};
+}
+
+/** CREDIT1: the story data alone, before a page exists. `site check` proves the page and its story
+ *  together; this verb refuses a lessons.json whose install items lose their author, source or license. */
+export async function siteCreditsCommand(request: ParsedCommand): Promise<CliResult> {
+	const [story] = positionals(request);
+	if (!story) return refusal("SITE_ARGS", "site credits needs <lessons.json>", "omp-kit site credits lessons.json");
+	const res = await bun([join(siteDir(), "check.mjs"), "--story", story]);
+	const parsed = asRecord(res.stdout);
+	if (typeof parsed.ok !== "boolean") {
+		return { code: 2, data: { overall: "ERROR", code: "SITE_CREDITS_UNPARSABLE", text: res.stderr.trim() || res.stdout }, verification: "NOT_RUN" };
+	}
+	const ok = parsed.ok === true;
+	const failed = Array.isArray(parsed.failed) ? parsed.failed : [];
+	return { code: ok ? 0 : 1, data: { overall: ok ? "OK" : "FINDINGS",
+		text: ok ? `every install item in ${story} names its author, source and license` : `${failed.length} credit rule(s) fail: ${failedCodes(failed).join(", ")}`,
+		failed, code: ok ? null : (failedCodes(failed)[0] ?? "SITE_CREDITS_FINDINGS") }, verification: "PERFORMED" };
 }
 
 export async function siteMetricsCommand(request: ParsedCommand): Promise<CliResult> {
@@ -258,9 +279,10 @@ export const siteCommand: Command = {
 	runnable: false,
 	subcommands: [
 		{ name: "render", description: "Fill the spec-v1 grammar from content; refuse a slot the content cannot fill", usage: "site render <content.json> <out.html>", argument: "CONTENT OUT", maxArguments: 2, flags: [], example: "omp-kit site render content.json out.html", runnable: false, dataSchema: baseSchema },
-		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page", usage: "site check <page.html> [--browser]", argument: "PAGE", maxArguments: 1, flags: [
+		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page, plus the credit rules against the story data", usage: "site check [<page.html>] [--story <lessons.json>] [--browser]", argument: "PAGE", maxArguments: 1, flags: [
 			{ name: "--browser", description: "Also measure the four rules that need a browser (overflow at 200%, faces, fold, reduced motion); reports UNVERIFIED without Playwright" },
-		], example: "omp-kit site check --browser out.html", runnable: false, dataSchema: baseSchema },
+		], example: "omp-kit site check out.html --story lessons.json", runnable: false, dataSchema: baseSchema },
+		{ name: "credits", description: "Check a story's install items: author, source and license on every one, and Jeffrey Emanuel's paid service on a JSM-library skill", usage: "site credits <lessons.json>", argument: "STORY", maxArguments: 1, flags: [], example: "omp-kit site credits lessons.json", runnable: false, dataSchema: baseSchema },
 		{ name: "new", description: "Scaffold one archetype's content.json, the story spine and the decisions file: every required slot, the catalogue ids, one focal visual and the absent-visual fallback, one section named by its beat", usage: "site new <archetype> [--out <file>] [--foundations <file>] [--beat <n>] [--beats <n>] [--story <file>]", argument: "ARCHETYPE", maxArguments: 1, flags: [
 			{ name: "--out", value: "FILE", description: "Where to write the scaffold, default <archetype>.content.json" },
 			{ name: "--foundations", value: "FILE", description: "Decisions file to create or merge, default frontend.foundations.json beside --out" },

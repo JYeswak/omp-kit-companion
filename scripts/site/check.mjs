@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { GAP_TOKENS, GAP_WORDS, deriveGapStatus, readBeadRecords } from './render.mjs';
+import { checkCredits, loadJsmIndex } from '../../skills/frontend-foundations/scripts/credits.mjs';
 
 const here = dirname(new URL(import.meta.url).pathname);
 const SPEC_DIR = resolve(process.argv.includes('--spec')
@@ -454,6 +455,19 @@ export async function withBrowserTier(file, res) {
   return { ok: res.failed.length === 0 && failed.length === 0, passed: results.filter((r) => r.ok).length, total: results.length, failed: [...res.failed, ...failed], results };
 }
 
+/**
+ * The credit rules (CREDIT1): a story's install items name their author, source and license, a
+ * JSM-library skill names Jeffrey Emanuel's paid service, and the rendered page shows the same
+ * credit next to every install line. Run beside the markup rules; `story` is the parsed story data,
+ * `page` the rendered bytes (null when only the data is checked).
+ */
+export function runCreditChecks(story, { jsm = loadJsmIndex(), page = null } = {}) {
+  if (!story) return { ok: true, results: [], failed: [] };
+  const { findings } = checkCredits(story, { jsm, page });
+  const results = findings.map((f) => ({ code: f.code, ok: false, detail: `${f.path}: ${f.detail}` }));
+  return { ok: results.length === 0, results, failed: results };
+}
+
 export function runChecks(html, tk = tokens, opts = {}) {
   const results = checks.map(({ code, fn }) => {
     try { const r = fn(html, tk); return { code, ok: !!r.ok, detail: r.detail }; }
@@ -467,19 +481,31 @@ export function runChecks(html, tk = tokens, opts = {}) {
       results.push({ code, ok: hits.length === 0, detail: hits.map((f) => f.detail) });
     }
   }
+  // Credit findings append to the markup results, so `site check` reports one list and one verdict.
+  results.push(...runCreditChecks(opts.story ?? null, { jsm: opts.jsm ?? loadJsmIndex(), page: opts.page ?? html }).results);
   const failed = results.filter((r) => !r.ok);
   return { ok: failed.length === 0, passed: results.length - failed.length, total: results.length, failed, results };
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const file = args.find((a) => !a.startsWith('--'));
-  if (!file) { console.error('usage: check.mjs <page.html> [--browser]'); process.exit(2); }
-  const html = readFileSync(file, 'utf8');
-  const ids = [...new Set(gapBlocks(html).map((b) => gapAttr(b.attrs, 'data-gap-bead')).filter(Boolean))];
+  const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+  const skip = new Set(['--story', '--jsm-index', '--spec']);
+  const file = args.find((a, i) => !a.startsWith('--') && !skip.has(args[i - 1]));
+  const storyPath = flag('--story');
+  if (!file && !storyPath) { console.error('usage: check.mjs <page.html> [--story story.json] [--jsm-index file] [--browser]'); process.exit(2); }
+  const html = file ? readFileSync(file, 'utf8') : '';
+  const story = storyPath ? JSON.parse(readFileSync(storyPath, 'utf8')) : null;
+  const jsmIndex = flag('--jsm-index');
+  // With no page, only the credit rules apply: the markup rules measure bytes that do not exist yet.
+  const jsm = jsmIndex ? loadJsmIndex(jsmIndex) : loadJsmIndex();
+  const ids = file ? [...new Set(gapBlocks(html).map((b) => gapAttr(b.attrs, 'data-gap-bead')).filter(Boolean))] : [];
   const records = await readBeadRecords(ids);
-  let res = runChecks(html, tokens, { readBead: (id) => (records.has(id) ? records.get(id) : null) });
-  if (args.includes('--browser')) res = await withBrowserTier(file, res);
+  const readBead = (id) => (records.has(id) ? records.get(id) : null);
+  let res = file
+    ? runChecks(html, tokens, { readBead, story, jsm, page: html })
+    : (() => { const credit = runCreditChecks(story, { jsm, page: null }); return { ...credit, passed: 0, total: credit.results.length }; })();
+  if (file && args.includes('--browser')) res = await withBrowserTier(file, res);
   console.log(JSON.stringify(res, null, 1));
   const unverified = res.failed.some((f) => f.unverified);
   process.exit(res.ok ? 0 : unverified ? 2 : 1);

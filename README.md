@@ -60,12 +60,11 @@ ls rules/*.md | wc -l
 bun scripts/rule-class.ts rules/*.md
 ```
 
-The pack includes reminders and tripwires. `rs-unsafe-added-router` was retired in ompkit-gpx61.5; the pack no longer ships a router class.
 Use `omp-kit doctor --scope rules` to check discovery.
 Tripwires cover unverified completion, unevidenced closes, `--no-verify`,
 secrets, config mutation, copied runtime facts, skips, and Actions polling.
 Reminders cover pipe exits, silenced filter stderr, force pushes, pattern kills,
-and embedded JS regex flags. Retirements: `retired/REASONS.tsv`.
+and embedded JS regex flags.
 
 ```sh
 omp-kit test --json                       # bundled pack, G1-G3
@@ -720,6 +719,11 @@ Moved to [docs/faq.md](docs/faq.md).
 Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment; the maintainer may implement a change independently after review. Never post session logs, local paths, credentials or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
 
 Maintained by [JYeswak](https://github.com/JYeswak).
+
+## Credits
+
+**Jeffrey Emanuel** ([Dicklesworthstone](https://github.com/Dicklesworthstone)) wrote the tools and skills; **JSM** is his paid service at <https://jeffreys-skills.md>. `bun` (Oven), `git` and
+`curl` run the kit; authors: [docs/credits.md](docs/credits.md).
 
 ## License
 
