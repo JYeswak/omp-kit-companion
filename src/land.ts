@@ -3232,6 +3232,37 @@ function landGateVerdictStore(repo: string): string | null {
 	return dir.code === 0 ? gateVerdictDir(dir.out.trim()) : null;
 }
 
+/**
+ * LANDPUBENV1 (ompkit-h2nju): name the gate member that refused, and its code when the member printed one.
+ * The gate's summary line can be generic ("affected tests did not pass"), which sends the next seat to re-run
+ * tests that were never the problem; the member lines it printed just above are the actionable cause. The
+ * member's own output is scanned only between its REFUSED line and the next member/step/terminal line, so a
+ * later member's code is never attributed to this one. Returns null when the output names no member.
+ */
+export function gateRefusalMember(lines: readonly string[]): { member: string; code: string | null } | null {
+	const refused = lines.findIndex((line) => /^staged-members: \S+ REFUSED$/.test(line));
+	let member: string | null = null;
+	let code: string | null = null;
+	if (refused >= 0) {
+		member = /^staged-members: (\S+) REFUSED$/.exec(lines[refused]!)?.[1] ?? null;
+		for (const line of lines.slice(refused + 1)) {
+			if (/^staged-members: /.test(line) || /^RED [a-z][a-z0-9-]* producer_rc=\d+$/.test(line) || /^FRESH-GATE: /.test(line)) break;
+			const hit = /"code"\s*:\s*"([A-Z][A-Z0-9_]{2,})"/.exec(line)
+				?? /(?:^|[\s:"'(])([A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]{2,})+)(?=$|[\s:"',)])/.exec(line);
+			if (hit?.[1] !== undefined) { code = hit[1]; break; }
+		}
+	}
+	if (member === null) {
+		const listed = lines.map((line) => /^staged-members: REFUSED: (\S+)/.exec(line)).find((hit) => hit !== null);
+		member = listed?.[1] ?? null;
+	}
+	if (member === null) {
+		const red = lines.map((line) => /^RED ([a-z][a-z0-9-]*) producer_rc=\d+$/.exec(line)).find((hit) => hit !== null);
+		member = red?.[1] ?? null;
+	}
+	return member === null ? null : { member, code };
+}
+
 export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
@@ -3305,6 +3336,9 @@ export async function exactParentCandidateGate(
 		});
 	}
 	const lines = `${stdout}\n${decoder.decode(run.stderr)}`.split("\n");
+	// LANDPUBENV1: the member that refused is the cause; a generic test summary above it is not.
+	const refusalMember = gateRefusalMember(lines);
+	const memberText = refusalMember === null ? "" : `refused by ${refusalMember.member}${refusalMember.code === null ? "" : `: ${refusalMember.code}`}`;
 	if (deadlineAt !== undefined) {
 		const terminal = lines.filter((line) => /^FRESH-GATE: (?:ADMISSION|GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
 		if (run.rc === 0 && !run.killed && !run.truncated && !run.total_truncated &&
@@ -3314,7 +3348,7 @@ export async function exactParentCandidateGate(
 			? admissionCapsuleLog(repo, candidate, base, detail, lines, deadlineAt)
 			: null;
 		return refused("LAND_PUBLICATION_REFUSED",
-			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}`,
+			`The parent did not admit ${candidate}: ${detail === undefined ? "no authentic admission terminal" : previewText(detail, 300)}${memberText === "" ? "" : `; ${memberText}`}`,
 			`${log === null ? "Fix the named required check or restore the parent gate producer." : `Inspect the retained admission log at ${log}. Repair the named required check.`} Nothing was created or published.`);
 	}
 	const read = readGateVerdict({
@@ -3344,7 +3378,12 @@ export async function exactParentCandidateGate(
 	if (verdict.startsWith("FRESH-GATE: UNQUALIFIED"))
 		return refused("LAND_FRESH_GATE_UNQUALIFIED", `The exact candidate ${candidate} was not qualified by scripts/fresh-gate.sh: ${previewText(verdict, 300)}`, "Rerun the gate when the host is quieter (scripts/fresh-gate.sh --commit SHA) and retry the same candidate; the gate judged no assertion, so the change was not judged and the bead's rework is not charged.");
 	const named = read.failing.length === 0 ? "" : `; failing: ${read.failing.slice(0, 8).join(", ")}${read.failing.length > 8 ? ` (+${String(read.failing.length - 8)} more)` : ""}`;
-	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${previewText(verdict, 300)}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
+	// LANDPUBENV1: a member refusal is reported as the member and its code, never as "affected tests did not
+	// pass" - the tests were not what refused. A verdict that already names the member keeps its own wording.
+	const verdictText = refusalMember !== null && /affected tests did not pass/i.test(verdict)
+		? memberText
+		: `${previewText(verdict, 300)}${refusalMember === null ? "" : `; ${memberText}`}`;
+	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${verdictText}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
 
 export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };
