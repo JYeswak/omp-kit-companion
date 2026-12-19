@@ -80,7 +80,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/site/fixtures/content.btp.json",
 ];
 export const PACKAGE_FILES = files;
-const BUNDLE_ERRORS: Record<string, string | undefined> = {
+export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",
 	"extensions/install-ancestor-prefix.ts": "INSTALL_ANCESTOR_PREFIX_BUNDLE_FAILED",
@@ -96,6 +96,7 @@ const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/kit-agent-mail-guard.ts": "AGENT_MAIL_GUARD_BUNDLE_FAILED",
 	// UNSAVEDAGE1: the turn-end checkpoint imports src/kitlib/tmp.ts; shipped raw it would resolve outside the package.
 	"extensions/kit-save-guard.ts": "SAVE_GUARD_BUNDLE_FAILED",
+	"extensions/kit-seat.ts": "KIT_SEAT_BUNDLE_FAILED",
 	"extensions/slb-guard-fail-closed.ts": "SLB_GUARD_BUNDLE_FAILED",
 	"extensions/skill-search.ts": "SKILL_SEARCH_BUNDLE_FAILED",
 	// UPGRADEHOLD1: the notice reads the fleet upgrade hold through src/upgrade-hold.ts, which the kit-update job shares; shipped raw it would resolve outside the package.
@@ -459,7 +460,6 @@ export async function checkPackagedScriptDependencies(stagedRoot: string): Promi
 	}
 	return failures;
 }
-
 
 /** Never publish a standalone installer whose generated runner predates canonical source. */
 export async function checkInstallerBootstrap(sourceRoot: string): Promise<void> {
