@@ -1,1 +1,0 @@
-- VERDICTOVERALL1: test envelopes now report overall PASS when producers and judged diagnostics pass while declared unprovable diagnostics such as effective_profile are listed beside the verdict; the release reader requires PASS with only known unprovable entries.

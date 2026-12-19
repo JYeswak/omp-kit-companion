@@ -4,6 +4,196 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.221] - 2026-12-19
+
+### Added
+
+- **`omp-kit site publish <dist> --project <pages-project> [--preview]` is the only deploy path for a kit site.**
+  It refuses before any `wrangler` call unless, for the exact page digest, the owner-approved story digest matches
+  the `story` block in `frontend.foundations.json`, the owner picked one of 2–4 rendered directions, every site
+  review receipt for that digest is a valid pass (any fail or `HOLD` refuses and names the review) with truth,
+  composition and accessibility passes present, and `site check` and `frontend check` pass. Only then does
+  `wrangler pages deploy` run, recording the exact dist and page digests.
+- **`omp-kit site score` says "floors met" and never "PASS".** The score measures counts and sizes, not quality.
+- Bead: ompkit-1qm5qw
+- `omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR` runs one fresh review round: copies the plan and the repo README into a fresh scratch, spawns one reviewer session with the pinned refine prompt, extracts the reviewer text from the `omp -p --mode json` event stream and counts bulleted or numbered list items as findings, reruns once with the overshoot sentence when under 25, and appends the round row to `rounds.jsonl`.
+- **planning convert dry-run reports beads over one product file.**
+  The convert report now carries `beads_over_one_product_file` (one `{slug,
+  line, product_files}` entry per executable non-epic plan item naming more
+  than one product file in its WHAT, WHY, NO-CLAIM or ACCEPTANCE text) and the
+  human text gains a `Beads over one product file:` section, so plans split
+  before conversion. Tests and `changelog.d`/`ROADMAP.md` bookkeeping never
+  count; overall and exit code are unchanged. Pure helper
+  `productFileWidthReport` backs the report.
+- **`jeff-planning-enhanced` names the planning commands and the stamped bar.** The
+  skill now carries a Planning commands list (`score`, `convert`, `round`, `kickoff`,
+  `prompt`, `reviews`) and the stamped planning bar (BAR.md, 2026-12-18: 9 consensus
+  rows + J2-J6), plus the J-2026-12-18-25 one-product-file-per-bead rule.
+- Bead: ompkit-uucij3
+- **`omp-kit site render` dispatches spec-v2 catalogue visuals from the hero and instrument_section slots.**
+  `checkInstrumentSlot` sends a named id (or `id@version`) that is a spec-v2 catalogue item (hero_flow,
+  figure_flow, diagram_set, canvas_scene, plate) through `scripts/site/visuals.mjs` and emits the full
+  `<figure>` with `data-visual`, `data-instrument`, the data digest, the `inst-fallback` accessible
+  equivalent and the canvas/script layer; spec-v1 instrument ids keep their own contract path. A live
+  canvas is named (`role="img" aria-label`) instead of `aria-hidden`, so R41 does not read an informative
+  exhibit as hidden. `omp-kit site new hero` now scaffolds focal `hero_flow@1` with a hero_flow instrument
+  (two frames, eight labelled items, three controls) instead of the supported, unadvertised `state_machine@2`.
+- Bead: ompkit-wkbp6d
+
+### Changed
+
+- POSTCHECKQUEUE1 (ompkit-3isy.2): the hand-fed lane queues are live state during a kit-update postcheck. `~/.local/state/omp-kit/triage/queue-HOT.txt`, `queue-HOT2.txt`, `queue-COLD.txt`, `queue-COLD2.txt` and `queue-REMOTE.txt` are written by the chief (append) and `lane-queue.sh` (pop) while the lane layer is live (docs/conveyor-stopgaps.md, docs/factory-floor-map.md P1). A postcheck taken during a cut flagged one of them as a protected operator change and ended PARTIAL. `operator-snapshot.ts` now carries `LANE_QUEUE_PRODUCERS`: an explicit mapping of those five exact state-root paths to their declared producers (`chief`, `lane-queue.sh`), and only those exact paths anchor at themselves as live state. `triage/` as a directory, an unregistered sibling (`queue-UNKNOWN.txt`), a nested path, a suffix look-alike (`queue-HOT.txt.bak`) and a top-level look-alike stay watched and still fail the postcheck.
+- Limit stated, not implied: a queue file is a plain bead-id list, so the kit cannot verify which process wrote it. The exemption is exact-path plus declared producer; a write by an unknown producer to one of the five registered paths is indistinguishable from its producer and is not caught by the postcheck. Retiring the hand-fed queues is SERVEON1 (ompkit-fzkta).
+- LOOPCLOSEBR1 (ompkit-69hrx): loop-close ran `br` without the kit-standard `--no-auto-import --no-auto-flush` (every other kit caller passes them) at a fixed 60 s deadline; under tracker contention three br calls were stopped at that deadline (rc -9 / rc -143) and the learning-loop service exited 1. `loopCloseBrArgv` now builds `br --no-auto-import --no-auto-flush <verb> ... [--db PATH]` for every loop-close call, asserted by tests/cli/loop-close-br.test.ts.
+- A checkout the conveyor creates now runs the source repository's pre-push gate: `wireCheckoutHooks` points the checkout's `core.hooksPath` at the installed hooks after `ovnfs new` and once the checkout is visible (builder, parent, replay, pr, verifier, and the retained snapshot-recovery checkout), so a hand push from a checkout is judged exactly as one from the canonical repo (CHECKOUTHOOKS1). Git runs only an executable hook, so a source whose pre-push is not executable is left unwired, and a wiring failure refuses instead of silently leaving the checkout ungated.
+- `scripts/checkout-hook-probe.sh` reports whether one checkout is gated (`GATED`, rc 0) or not (`UNGATED`, rc 1) for an executable pre-push, `--expect-missing` proves the probe reddens on a hookless checkout, and an unreadable hooks directory is a probe error (rc 2), never a GATED.
+- VERDICTOVERALL1: test envelopes now report overall PASS when producers and judged diagnostics pass while declared unprovable diagnostics such as effective_profile are listed beside the verdict; the release reader requires PASS with only known unprovable entries.
+- Every published land runs the cheap read-only release probes (version, signing, attestation) against the landed SHA and stores the row beside the suite, so cut-time surprises surface at land time with the landing author named.
+- gate: a new pre-commit member `57-omp-kit-staged-module-size` (`scripts/check-staged-module-size.sh` with `scripts/module-size-check.ts`) refuses staged source modules above the 800-line cap and refuses any growth on modules already over the cap at HEAD (their parent line count is the ceiling); both files ship in the installed hook chain and the packaged release (MODULESIZE1, ompkit-g3ex2n).
+- **verify:** an acceptance box whose test-name filter matches no test is now refused as `SELECTOR_MATCHED_NOTHING`, naming the stale selector, instead of being reported as a behavioural REWORK — five beads reached rework on 2026-12-18 for exactly this (SELMATCH1, ompkit-v8a2x).
+- Rework (#185992): the SELECTOR_MATCHED_NOTHING detail now quotes the command's test file and the file's real test names (bounded list of 8, bun `test("...")` and unittest `def test_...`, read under the replay root passed by both judgeReplay call sites), so the re-spec is copy-paste; a file that cannot be read is named without inventing names.
+- **`omp-kit site score` judges the hero as an object the reader can operate, not as ink.**
+  `summarize` now computes `hero_is_live_object` from the extractor's own records: the largest visual by
+  area must be an informative svg/canvas (not hidden, not `role="presentation"`) with live state (canvas
+  context, js, SMIL or a CSS animation; a hover transition does not count), at least one control (the
+  extractor's control count inside the visual's figure/section, or a button/input/select/textarea
+  overlapping the visual box on both axes - a header nav link in its vertical band is not a control),
+  and a complete accessible equivalent (table/details/data link/list). The extractor now records a
+  `controls` count per svg/canvas and `left`/`role` on each interactive, and separates `motion.animation`
+  from a transition-only `motion.css`. `scoreExtracts`
+  adds that floor axis and drops `svg_median_primitives` as a pass condition, so a bigger static chart or
+  a decorative animation cannot move the score. Measured negatives: today's BTP-shaped static hero and a
+  large decorative static SVG fail; a FrankenChemistry-shaped live canvas hero passes.
+- Bead: ompkit-vnhh82
+- **planning score checks the finished end state and its visual.** `planning score` now reads the
+  configured plan file text in `scoreMission` (only when the plan exists inside the repo, bounded like
+  other reads) and scores two diagnostics-only metrics: `plan_end_state` passes when the plan carries a
+  markdown `End state` section with a non-empty present-tense body (future-tense markers such as
+  `will`, `shall` or `going to` fail it), and `plan_end_state_visual` passes when that section carries
+  an end-state visual (a markdown image, a fenced `mermaid`/`svg` block, or a link to an `.svg`,
+  `.png`, `.jpg`, `.jpeg` or `.webp` diagram asset). Absent or unreadable plan text reports UNKNOWN,
+  never PASS or FAIL; both metrics cite Jeffrey Emanuel's reference plan
+  `frankensqlite/docs/planning/COMPREHENSIVE_SPEC_FOR_FRANKENSQLITE_V1.md` in evidence. Snapshots
+  that predate the new `planText` field keep the prior metric set, and configs without the new
+  targets/weights still validate. New end-state scoring and shared pure helpers live in
+  `src/planning-end-state.ts` so `src/planning-score.ts` stays at its parent line count.
+- Bead: ompkit-wiwghk
+
+### Fixed
+
+- **verify: a `planted:` witness that passes identically at the parent and the
+  landed commit is refused `VACUOUS_WITNESS`.** Only `[build]` boxes starting
+  with `planted:` are witnesses; `control:` boxes, unchanged-neighbour checks
+  and `[landed]`/`[live]`/`[after]` boxes are never replayed at the parent. A
+  witness that already runs against the parent (`scripts/plant-parent.sh`, a
+  `.plant-parent.`/`.plant-absent.` copy path, or `PLANT_PARENT`) is judged
+  from its bound receipt — the export replay's own rc and output — and only an
+  observed assertion failure there discriminates; intent alone never does. Any
+  other passing witness is replayed once against an export of the landed
+  commit's first parent and must differ there. An unreadable parent, a setup
+  error with no assertion, or an incomplete run is `UNJUDGED`: the close is
+  blocked with no tracker act, never a pass. A bead with no planted witness is
+  not refused by this gate.
+- Bead: ompkit-2yhml
+- **The pre-push fresh gate judges its 180 s ceiling in compute-equivalent time under load instead of fixed wall.**
+  `judge_budget` compared `elapsed - tests - queued` against a fixed 180 s of wall clock, so a gate that did
+  its work was refused whenever fleet load inflated its wall: on 2026-12-18 candidate `ac2d116c62` ran 377
+  tests GREEN in 531 s of wall under load1 63.5-82.2 and was refused for queue, not work. The ceiling now
+  scales with the measured admission load: when the start/end load1 average is above one per CPU, the verdict
+  judges `judged * ncpu / avg_load1` (the same file-budget `qualified-wall+cpu-equivalent` clock the per-file
+  budget already uses) and both the RED refusal and the GREEN line record `judged_basis` with the `load_start`
+  and `load_end` samples. A compute-equivalent overage still refuses; a quiet host keeps the fixed wall
+  ceiling. Covered by `tests/cli/fresh-gate-deadline.test.ts`, which replays the incident samples
+  (`[63.5, 89.3, 89.7]` to `[64.3, 76.3, 82.2]`) as GREEN where the old wall clock was RED.
+- Bead: ompkit-3nzwu
+- **The builder packet carries every owned over-cap file's parent line ceiling, and the driver refuses a candidate that grows one before any reviewer spawns.**
+  MODULESIZE1 (`ompkit-g3ex2n`) refused staged modules that grew past their 800-line parent ceiling only at
+  the land fresh gate, after full review spend: two conveyor candidates were refused there (FRONTENDGATE1
+  `ompkit-ljtuu6`, GRILLREADY1 `ompkit-grillready-owpvfo`) because nothing in the builder packet or admission
+  told the builders the ceilings. The builder packet now lists one sentence per owned judged file that exists
+  at the parent over 800 lines (`src/module-ceilings.ts`, mirrored on the `MODULESIZE1` wording and judged
+  extensions), the pre-spend budget probe sizes the worst case, and the first station after the build refuses
+  a grown ceiling with the file, parent and candidate counts (`module size ceiling refused before review`)
+  before any reviewer spawns. Net-zero and shrunk files, under-cap growth and unjudged paths are untouched,
+  and `src/bead-pipeline.ts` stays at its 7894-line parent ceiling.
+- Bead: ompkit-5sa9ln
+- **The plan gate resolves the kit root from the installed binary instead of the virtual `/$bunfs` path.**
+  `planAdmissionGate` resolved its scorer config with `resolve(import.meta.dir, "..")`, which under a
+  compiled release points at `/$bunfs/...` where `config/planning-score.toml` does not exist, so every
+  configured repo refused with `SCORER_UNAVAILABLE`. The gate now uses `resolvePipelineKitRoot`: the
+  `PIPELINE_KIT_ROOT` override still wins, a bundled (`/$bunfs`) run resolves through
+  `releaseRoot(process.execPath)` (`<prefix>/releases/<version>`), and a source run keeps the
+  `import.meta.dir` layout.
+- Bead: ompkit-aw0oi
+- **The fleet guard refuses the blocking ask tool in the chief seat.**
+  The chief called the blocking `ask` tool and froze its pane for hours waiting on Joshua
+  (~9 h on 2026-12-13, ~7.5 h on 2026-12-18); a skill line added after the first freeze did not
+  prevent the second. The guard now refuses `ask` from the roster's chief seat with
+  `CHIEF_NO_BLOCKING_ASK` and names the non-blocking route (a `decisions` task with effect,
+  recommendation, default and deadline, the question in the chat reply, keep ticking). Other
+  seats and background agents are unaffected, and there is no bypass flag.
+- Bead: ompkit-dtbokv
+- **Scratch reaper no longer follows symlinks into blocked mounts (REAPSYMLINK1).** Root discovery,
+  quarantine dir discovery and candidate enumeration check `lstat`-based symlink guards (new
+  `src/scratch-symlink-guards.ts`) and blocked-mount prefixes before any `stat`/`realpath`/`readdir`
+  on a path, so a launchd worker can no longer block in `openat` on a mount the probes marked
+  blocked. Real directories scan identically; a symlinked scratch entry still reports
+  `session-is-symlink SKIP`.
+- Bead: ompkit-jfh5rv
+- **The chief can ask again mid-grill once Joshua records a grill-ready marker.**
+  `CHIEFNOASK1` refused the blocking `ask` tool for the chief seat unconditionally, which
+  kept the freeze protection but also froze the 16:53 grill follow-up. The guard now consults
+  a recorded per-session grill-ready marker (`src/grill-ready.ts`): with a marker for that
+  session the chief's ask is allowed through, without it the refusal stands. The extension
+  also shapes the tool list at session start and on every turn (`getActiveTools` /
+  `setActiveTools`), hiding `ask` from the chief-seat model without a marker and restoring it
+  with one; the refusal stays the backstop when shaping is unavailable. Other seats and
+  background agents are unaffected.
+- Bead: ompkit-grillready-owpvfo
+- `site render`: instrument-class catalogue figures (`compare_bars@2`, `state_machine@2`, `timeline_rail@2`, `console@2`, `meter@2`, `xy_plot@2`, `ledger@2`, `diff@2`) used in a `claim.figure` or `gallery` now render through the instrument renderer. Extracting an `<svg>` from the instrument html dropped its `.inst` stylesheet scope (the chart drew unstyled) and emptied the four instruments that are not SVG.
+- `site render`: a canvas in a figure is sized by CSS like the rest svg (`figure canvas{max-width:100%;height:auto}`); at 390 px the 640 px canvas made the page 656 px wide. Diagram figures carry `.fig-diagram` and are hidden below 40rem, where the readable `.inst-fallback` list is shown instead of a 1320-unit drawing shrunk to a 3.5 px-labelled strip.
+- `renderDiagram`'s accessible equivalent names the node labels, not their ids (`New session`, not `n2`), and drops the `(pending)` state word that reached readers on small screens.
+- `R41_ROLE_ARIA_MISMATCH` judges the visual elements of a figure rather than the whole block: a decorative `aria-hidden` drawing beside the named visual does not make an informative figure hidden.
+- `contrast_pair` keeps its delta label inside the viewBox (it was drawn below the bottom edge and clipped), and `timeline_rail` gives its list an `aria-label`.
+- The extractor accepts any `.inst-fallback` element as the accessible equivalent: the meter's fallback is a `<p>` (one sentence), the rest are lists, and matching only `ul/ol` scored it missing.
+- Declared `R_DENSITY_UNDER_FLOOR` in `refusals.json`: the visual renderer already returned the code, but without a declaration `render.mjs` threw `undeclared refusal` and crashed instead of refusing an under-dense item (found on a three-node `sequence_rail`).
+- A release still publishes its verified archives and index when optional SPDX generation or attestation is unavailable; the exact missing subjects and failure are recorded as a typed `SPDX_BACKFILL_REQUIRED` obligation.
+- `release_reuse.py spdx-backfill` verifies a previously published immutable release's source tag, archive/SPDX digests and signed SPDX predicates, writes an idempotent verified receipt, and refuses wrong subjects without writes.
+- Release retention now runs after a successful update even when refreshing a foreign repo hook reports a failure; the hook failure stays `FINDINGS` and its repo is untouched.
+- An unreadable `.pinned` release list refuses retention with `KIT_RETENTION_PINNED_UNREADABLE` instead of treating pins as absent; active, running, pinned and protected rollback releases survive.
+- **`hero_flow@1` is a real live exhibit instead of a static final frame with a dead script.**
+  `renderExhibit` now returns the declared play/pause/step controls and a bounded script that takes the
+  canvas 2d context, clears and redraws the current frame (bars, labels and values read from the same
+  frames the SVG rest state shows), and wires the `[data-exhibit][data-exhibit-control]` buttons. Autoplay
+  is off under `prefers-reduced-motion` and whenever the tab is hidden, the final-frame SVG stays the rest
+  state (the canvas starts `hidden` and is unhidden only after a context exists), and the script stays
+  within the item's `js_budget_bytes`. The JSON payload is written into the inline script with every
+  script-sensitive character escaped (`<`, `>`, `&`, U+2028, U+2029), so a frame or item label containing
+  `</script>` cannot close the element. Once the canvas mounts the script hides the rest SVG, so the two
+  never show together. The script addresses the figure around its own tag (`document.currentScript`), and
+  the page layer gives each figure its own instance id (`hero_flow-1`, `hero_flow-2`, ...) for the canvas
+  and controls, so two exhibits on one page do not collide; the canvas-scene bootstrap uses the same
+  figure scope.
+- Bead: ompkit-r6z60v
+- **kit-goal-keepalive stops rearming after a read-only turn.**
+  `continuationVerdict` treated any `agent_end` tool call as work and cleared the `continued` latch, so four
+  seats reported idle goal continuations with no new work: a turn of successful reads (`br show`, `git status`),
+  varying cursors/logs and pending-only todos rearmed, and the next idle turn sent another continuation. The
+  verdict now rearms only on a successful tracker/git-visible effect: a successful `write`/`edit` result, or a
+  successful `bash` result whose matched call runs `br close`/`update`/`create` or `git commit`/`push`/`merge`.
+  Bare calls, successful reads, changing cursors/logs, arbitrary output and `todo`/`read` successes stay quiet
+  and leave the latch untouched. Board wakes still resume through the unchanged `input` path, and the 30-minute
+  idle heartbeat is untouched.
+- Bead: ompkit-t859v.1
+- **Planning convert accepts a present but empty `depends-on:` field as zero dependencies.**
+  A plan author who wrote the natural valueless spelling for no dependencies was refused with
+  `required field depends-on: is missing or empty`, costing a rebuild on one line. The required-field
+  check now passes when the field is present even if empty (`parseDelimited` already yields `[]` for it),
+  while an absent `depends-on:` field keeps the existing refusal. `relates:`, `remove-depends-on:` and all
+  other field validation are unchanged.
+- Bead: ompkit-tzd2f5
+- `omp-kit update status` (and every update path that asserts a rollback hold) no longer refuses on a historical degenerate `RESTORED` activation receipt whose postimage version is strictly older than the installed release: the hold scan skips such receipts before validation. Degenerate or mixed-prefix receipts at or above the installed version still fail closed with `KIT_UPDATE_HOLD_INVALID`, as does every receipt when the installed version cannot be read.
+
 ## [0.2.220] - 2026-12-18
 
 ### Changed
