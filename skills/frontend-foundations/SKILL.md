@@ -40,6 +40,7 @@ resolves inside the skill.
    `judge` note where only human judgment counts (owner accept, UNVERIFIED
    pipeline). Fill in every override before building. The file also names
    `buildDir`: the served build directory the results bind to.
+   Use `<look>.frontend.foundations.json` when a directory serves named looks.
    **Ask what questions we are not asking.** Before accepting the 30 as the
    whole set, list what the owner and the paying user would ask that F0–F29
    do not (Joshua, 2026-12-17: "we need our frontend foundations asking the
@@ -79,9 +80,11 @@ resolves inside the skill.
    instruction, and only what was asked.
 6. **Run every verifier through the gate — never by hand.** Implement each
    `verifiers/<ID>.mjs` as an executable that exits 0/1 with deterministic
-   stdout, then run `omp-kit frontend check` in the project. This executes
-   trusted commands from `frontend.foundations.json`: review those commands
-   before running a checker from an untrusted checkout. The gate runs every
+   stdout, then run `omp-kit frontend check` in the decisions directory. It
+   auto-selects a sole look; use `--look NAME` to pick one or `--all` to
+   explicitly check every look when several exist.
+   This executes trusted commands from `frontend.foundations.json`: review
+   those commands before running a checker from an untrusted checkout. The gate runs every
    verifier itself (argv, bounded time, no shell), records the real exit
    plus a hash of the real output, and binds the results to
    two digests: the build digest (sorted paths + contents of `buildDir`)
@@ -89,8 +92,9 @@ resolves inside the skill.
    foundation passes only on its own verifier's run — recorded exits,
    saved-output snippets and legacy `evidence` fields are never trusted —
    and the run also refuses a `questionsNotAsked` pass that is missing or
-   unanswered. Every run writes `frontend.evidence.json` beside the decisions file
-   (`--write-evidence <file>` chooses another output). Presenting it
+   unanswered. A run writes `frontend.evidence.json` beside the default decisions file,
+   or `<look>.frontend.evidence.json` for a named look
+   (`--write-evidence <file>` overrides one look's output). Presenting it
    later with `--evidence <file>` refuses anything whose build or criteria
    digest no longer matches and re-runs all verifiers against its claims.
    Keep evidence and approval outside `buildDir`; the gate refuses inputs
@@ -107,8 +111,19 @@ resolves inside the skill.
    cryptographic signature; a trusted owner must author it after reviewing
    the rendered build. The gate never creates approval records.
 8. **Show the owner the rendered page, never words.** Screenshots or the
-   live page beside the picked direction and the reference picture.
-   Reviews judge pixels.
+    live page beside the picked direction and the reference picture.
+    Reviews judge pixels.
+    **2026-12-02 (J-2026-12-02-15):** Track design work with one UI bead per
+    look. The design judge is not a gate until it fails a planted broken page.
+    Q99 means side-by-side visual comparison against the reference sites
+    Joshua picked; neither lint nor a cheap judge can stand in for it.
+    Before claiming readiness or closing, pass every look on the exact build.
+    For a UI close, check every look in the clean checkout of the export
+    (`--all` for multiple looks) and keep its per-look evidence files. The
+    independent design `VERIFIED` record must name `screenshot sha256:<digest>`
+    of the actual image the reviewer opened, stored under `screenshots/` inside
+    a verified `buildDir`. Include `look <name>` in the record for a directory
+    with multiple looks.
 
 **Passing the checks is a floor, never approval (Joshua, 2026-12-18,
 J-2026-12-18-36).** `site check` and `site score` measure structure, counts and

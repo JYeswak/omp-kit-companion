@@ -13,7 +13,7 @@
 // source); an empty object therefore fails with 30 named missing ids.
 // The Kit frontend check command supplies its bounded process runner and the
 // installed reference path. The checker itself does not start processes.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, dirname, join, relative } from "node:path";
 import { constants } from "node:os";
@@ -21,6 +21,116 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_BUILD_FILES = 20000;
 const MAX_BUILD_BYTES = 256 * 1024 * 1024;
+const CRITERIA = "frontend.foundations.json";
+const NAMED_SUFFIX = "." + CRITERIA;
+const LOOK = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const SCREENSHOT = /\.(?:png|jpe?g|webp)$/i;
+
+function foundLooks(dir) {
+  return readdirSync(dir).filter(name => name === CRITERIA ||
+    (name.endsWith(NAMED_SUFFIX) && LOOK.test(name.slice(0, -NAMED_SUFFIX.length)))).sort();
+}
+
+export function hasFrontendLooks(dir) {
+  try { return foundLooks(dir).length > 0; }
+  catch { return false; }
+}
+
+function evidenceName(name) {
+  const prefix = name.endsWith(NAMED_SUFFIX) ? name.slice(0, -CRITERIA.length) : "";
+  return prefix + "frontend.evidence.json";
+}
+
+// A caller's --export or an ancestor HEAD above a git archive is not
+// provenance. Bind only a real, clean worktree; ordinary checks can still
+// report their build result without qualifying for an export close.
+async function cleanCommit(cwd, run, requested = null) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !name.startsWith("GIT_") || name === "GIT_CEILING_DIRECTORIES"));
+  const git = async (args) => {
+    const r = await run(["git", "--no-optional-locks", ...args], { cwd, env, deadline_s: 3, max_output_bytes: 1024 * 1024 });
+    return r.rc === 0 && !r.killed && !r.timed_out && !r.truncated && !r.total_truncated
+      ? Buffer.from(r.stdout).toString("utf8") : null;
+  };
+  try {
+    const root = (await git(["rev-parse", "--show-toplevel"]))?.trim();
+    if (!root) return null;
+    const subpath = relative(root, realpathSync(cwd));
+    if (subpath.split(/[\\/]/).some(part => part === "agent-tmp")) return null;
+    const head = (await git(["rev-parse", "--verify", "HEAD^{commit}"]))?.trim();
+    if (!COMMIT.test(head ?? "")) return null;
+    if (requested !== null) {
+      if (!/^[0-9a-f]{7,64}$/.test(requested) ||
+          (await git(["rev-parse", "--verify", requested + "^{commit}"]))?.trim() !== head) return null;
+    }
+    const state = await git(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none", "-z"]);
+    if (state === null || state.split("\0").some(entry => entry !== "" &&
+      (!entry.startsWith("?? ") || !/^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.)?frontend\.evidence\.json$/.test(entry.slice(3).split("/").at(-1))))) return null;
+    return head;
+  } catch {
+    return null;
+  }
+}
+
+// Re-read the existing evidence and its current inputs, never run a
+// project-controlled verifier from a close or assistant-message hook.
+export async function readPassingFrontend(cwd, run, exportSha = null) {
+  const commit = await cleanCommit(cwd, run, exportSha);
+  if (!commit || (exportSha !== null && !commit.startsWith(exportSha))) {
+    return { refusal: "source tree is not clean at the recorded export commit" };
+  }
+  try {
+    const looks = foundLooks(cwd);
+    if (looks.length === 0) return { refusal: "no frontend decisions files found in " + cwd };
+    const screenshots = new Map();
+    for (const name of looks) {
+      const criteria = join(cwd, name);
+      const path = join(cwd, evidenceName(name));
+      if (!existsSync(path)) return { refusal: "missing passing frontend evidence for " + name };
+      const inputs = [lstatSync(criteria), lstatSync(path)];
+      if (inputs.some(info => !info.isFile() || info.size > MAX_OUTPUT_BYTES)) {
+        return { refusal: "non-regular or oversized decisions or evidence for " + name };
+      }
+      const bytes = readFileSync(criteria);
+      const doc = JSON.parse(bytes.toString("utf8"));
+      const receipt = JSON.parse(readFileSync(path, "utf8"));
+      if (receipt?.version !== 1 || receipt.check !== "frontend-foundations check.mjs" ||
+          receipt.decisionsFile !== name ||
+          receipt.projectDir !== realpathSync(cwd) ||
+          receipt.overall !== "VERIFIED" || receipt.sourceCommit !== commit ||
+          receipt.criteriaDigest !== sha256Hex(bytes) || receipt.buildDir !== doc.buildDir) {
+        return { refusal: "no passing exact-export evidence for " + name };
+      }
+      const results = receipt.results;
+      const complete = results && Object.keys(results).length === 30 && Array.from({ length: 30 }, (_, i) => results["F" + i]).every(result =>
+        result?.kind === "verifier" ? result.exit === 0 && !result.timedOut && !result.refusal &&
+          /^sha256:[0-9a-f]{64}$/.test(result.outputSha256) :
+          result?.kind === "judge" && result.status === "NEEDS_JUDGE" &&
+          typeof receipt.approver === "string" && receipt.approver.trim() !== "");
+      if (!complete) return { refusal: "no complete passing verifier evidence for " + name };
+      const build = resolve(cwd, doc.buildDir);
+      const inside = relative(realpathSync(cwd), realpathSync(build));
+      if (!inside || inside === ".." || inside.startsWith("../") || inside.startsWith("..\\") ||
+          realpathSync(build) !== join(realpathSync(cwd), relative(cwd, build))) {
+        return { refusal: "unbound build directory for " + name };
+      }
+      const current = digestBuildDir(build, exportSha !== null);
+      if (!current.digest || current.digest !== receipt.buildDigest || current.files !== receipt.buildFiles) {
+        return { refusal: "stale or unreadable build for " + name };
+      }
+      if (!Array.isArray(receipt.screenshotDigests) ||
+          (exportSha !== null && JSON.stringify(current.screenshots) !== JSON.stringify(receipt.screenshotDigests))) {
+        return { refusal: "stale screenshot inventory for " + name };
+      }
+      screenshots.set(name === CRITERIA ? "<default>" : name.slice(0, -NAMED_SUFFIX.length), new Set(current.screenshots));
+    }
+    if (await cleanCommit(cwd, run) !== commit) return { refusal: "source changed while reading frontend evidence" };
+    return { screenshots };
+  } catch {
+    return { refusal: "missing or unreadable frontend decisions, evidence or build in " + cwd };
+  }
+}
 
 function sha256Hex(bytes) {
   return "sha256:" + createHash("sha256").update(bytes).digest("hex");
@@ -50,7 +160,7 @@ function canonicalIds(md, source) {
 
 // Never silently omit unreadable directories, symlinks or special files: a
 // served file outside this tree would otherwise escape the build binding.
-function digestBuildDir(buildDirAbs) {
+function digestBuildDir(buildDirAbs, includeScreenshots = false) {
   try {
     const files = [];
     let total = 0;
@@ -70,13 +180,21 @@ function digestBuildDir(buildDirAbs) {
     walk(buildDirAbs);
     files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     const hash = createHash("sha256");
+    const screenshots = [];
     for (const file of files) {
       const bytes = readFileSync(file.full);
       hash.update(file.path + "\0" + bytes.length + "\0");
       hash.update(bytes);
       hash.update("\0");
+      // Only captures in the build's screenshot inventory qualify, not ordinary image assets.
+      if (includeScreenshots && file.path.startsWith("screenshots/") && SCREENSHOT.test(file.path)) {
+        const png = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+        const webp = bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+        if (png || jpeg || webp) screenshots.push(sha256Hex(bytes));
+      }
     }
-    return { digest: "sha256:" + hash.digest("hex"), files: files.length };
+    return { digest: "sha256:" + hash.digest("hex"), files: files.length, screenshots };
   } catch (error) {
     return { error: String(error.message || error) };
   }
@@ -181,9 +299,55 @@ async function evaluate(doc, ctx, run, judgesApproved) {
   return { problems, results };
 }
 
-export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
+export async function checkFrontend(flags, options) {
+  const { cwd, err } = options;
+  const look = flags.get("--look");
+  const all = flags.has("--all");
+  if ((look !== undefined && (typeof look !== "string" || !LOOK.test(look) || flags.has("--in") || all)) ||
+      (all && flags.has("--in"))) {
+    err("--look requires a look name (letters, numbers, _ or -); use only one of --look, --in or --all");
+    return 1;
+  }
+  let files;
+  try {
+    files = flags.has("--in") ? [flags.get("--in")] : look !== undefined ? [look + NAMED_SUFFIX] : foundLooks(cwd);
+  } catch {
+    err("cannot list frontend decisions in " + cwd);
+    return 1;
+  }
+  if (files.length === 0) {
+    err("no frontend.foundations.json or named look found in " + cwd + " (run init.mjs first)");
+    return 1;
+  }
+  if (files.length > 1 && !all) {
+    err("multiple frontend looks: " + files.join(", ") + "; select --look NAME, --in PATH or verify all explicitly with --all");
+    return 1;
+  }
+  if (files.length > 1 && ["--approval", "--evidence", "--write-evidence"].some(name => flags.has(name))) {
+    err("explicit approval and evidence paths require one look; use --look or --in");
+    return 1;
+  }
+  let status = 0;
+  for (const name of files) {
+    const one = new Map(flags);
+    if (files.length > 1 && flags.has("--require-approval")) {
+      one.set("--approval", evidenceName(name).replace(/\.evidence\.json$/, ".approval.json"));
+    }
+    const prefix = files.length > 1 ? name + ": " : "";
+    try {
+      const rc = await checkLook(one, { ...options, inPath: resolve(cwd, name),
+        out: text => options.out(prefix + text), err: text => err(prefix + text) });
+      if (rc !== 0) status = 1;
+    } catch (error) {
+      err(prefix + String(error.message || error));
+      status = 1;
+    }
+  }
+  return status;
+}
+
+async function checkLook(flags, { cwd, reference, run, out, err, inPath, writeEvidence }) {
   const opt = (name, dflt) => flags.get(name) ?? dflt;
-  const inPath = resolve(cwd, opt("--in", "frontend.foundations.json"));
   const mdPath = resolve(cwd, opt("--foundations", reference));
   const decisionsName = relative(cwd, inPath) || inPath;
 
@@ -211,6 +375,8 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   const criteriaDigest = sha256Hex(docBytes);
   const projectDir = dirname(inPath);
   const buildDirGiven = doc && typeof doc.buildDir === "string" ? doc.buildDir : null;
+  const sourceBefore = flags.has("--foundations") || flags.has("--evidence") || flags.has("--write-evidence")
+    ? null : await cleanCommit(projectDir, run);
   const problems = [];
   // The 30 are a floor: the owner's questions-not-asked pass is recorded
   // beside them and cannot be skipped (references/foundations.md).
@@ -257,6 +423,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   }
   let buildDigest = null;
   let buildFiles = 0;
+  let screenshotDigests = [];
   if (!buildDirGiven || buildDirGiven.length === 0) {
     problems.push("build: decisions file names no build directory (add buildDir; results bind to the served build)");
   } else {
@@ -264,7 +431,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
     if (!existsSync(buildAbs) || !statSync(buildAbs).isDirectory()) {
       problems.push("build: directory missing at " + buildAbs);
     } else {
-      const bd = digestBuildDir(buildAbs);
+      const bd = digestBuildDir(buildAbs, sourceBefore !== null);
       if (bd.error) {
         problems.push("build: " + bd.error);
       } else if (bd.files === 0) {
@@ -272,6 +439,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       } else {
         buildDigest = bd.digest;
         buildFiles = bd.files;
+        screenshotDigests = bd.screenshots;
       }
     }
   }
@@ -416,7 +584,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   }
 
   const judged = Object.keys(live.results).filter((id) => live.results[id].kind === "judge").sort();
-  const writePath = opt("--write-evidence", evidencePath === null ? join(projectDir, "frontend.evidence.json") : null);
+  const writePath = opt("--write-evidence", evidencePath === null ? join(projectDir, evidenceName(relative(projectDir, inPath))) : null);
   if (writePath !== null && inputsStable && !evidenceStale) {
     const outAbs = resolve(cwd, writePath);
     const buildRelative = buildDirGiven ? relative(resolve(projectDir, buildDirGiven), outAbs) : "..";
@@ -430,9 +598,16 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       err("refusing: --evidence and --write-evidence name the same file");
       return 1;
     }
+    const sourceCommit = sourceBefore && await cleanCommit(projectDir, run) === sourceBefore ? sourceBefore : null;
     const sealed = {
       version: 1,
       check: "frontend-foundations check.mjs",
+      overall: problems.length === 0 ? "VERIFIED" : "REFUSED",
+      sourceCommit,
+      decisionsFile: relative(projectDir, inPath),
+      projectDir: realpathSync(projectDir),
+      screenshotDigests,
+      ...(approvalOk ? { approver } : {}),
       buildDir: buildDirGiven,
       buildDigest,
       criteriaDigest,
@@ -441,7 +616,8 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       results: live.results,
     };
     try {
-      writeFileSync(outAbs, JSON.stringify(sealed, null, 2) + "\n");
+      if (writeEvidence) writeEvidence(outAbs, JSON.stringify(sealed, null, 2) + "\n");
+      else writeFileSync(outAbs, JSON.stringify(sealed, null, 2) + "\n");
     } catch {
       err("cannot write " + writePath);
       return 1;

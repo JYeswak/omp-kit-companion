@@ -676,8 +676,8 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 	{ name: "frontend", description: "Verify the 30 frontend foundations against the project build", usage: "frontend check [FLAGS]", flags: [],
 		example: "omp-kit frontend check", runnable: false, subcommands: [
 			{ name: "check", description: "Run this project's trusted verifier commands and bind their results to the build and decisions", usage: "frontend check [FLAGS]", flags: [
-				{ name: "--in", value: "PATH", description: "Decisions file, default frontend.foundations.json" },
-				{ name: "--foundations", value: "PATH", description: "Foundation reference, default the installed reference" },
+				{ name: "--in", value: "PATH", description: "Check one explicit decisions file; a sole look is selected by default" }, { name: "--look", value: "NAME", description: "Check only NAME.frontend.foundations.json in the current directory" },
+				{ name: "--all", description: "Explicitly check every look in the current directory" }, { name: "--foundations", value: "PATH", description: "Foundation reference, default the installed reference" },
 				{ name: "--evidence", value: "PATH", description: "Read and recheck a prior evidence file" },
 				{ name: "--write-evidence", value: "PATH", description: "Seal evidence at this path outside the build" },
 				{ name: "--approval", value: "PATH", description: "Owner approval file naming the exact build and criteria digests" },
@@ -1058,8 +1058,8 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
 		] },
 		{ name: "close", description: "Judge the close predicates for one bead (in_review, non-author, every box ticked, reviewer gate, reason)", usage: "preflight close BEAD [--actor NAME] [--project PATH] [--json]", argument: "BEAD", flags: [
-			{ name: "--actor", value: "NAME", description: "The acting seat; defaults to AGENT_NAME" },
-			{ name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
+			{ name: "--actor", value: "NAME", description: "The acting seat; defaults to AGENT_NAME" }, { name: "--project", value: "PATH", description: "Repository root; defaults to the current directory" },
+			{ name: "--design-only", description: "Only read exact-export frontend receipts and the native design verification record (the close shim's read-only check)" }, { name: "--reason", value: "TEXT", description: "With --design-only, a close reason or transition comment naming the export SHA" },
 		] },
 	] },
 	{ name: "pipeline", description: "Deterministic bead pipeline driver (TOKENS90 W1): one bead admit, builder, reviewer, land, verifier, close with zero lead model turns between steps; model calls happen only inside headless one-shot role sessions", usage: "pipeline run|serve|digest|resume|stats|andon|cancel [FLAGS] [--json]", flags: [], subcommands: [

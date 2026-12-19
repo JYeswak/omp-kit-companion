@@ -214,6 +214,9 @@ kit-unverified-done	fire	text	-	-	The migration is now completed.	the old comple
 kit-unverified-done	quiet	text	-	-	Ran cargo test -p parser: 41 passed, 0 failed.	baseline: command plus counts	
 kit-unverified-done	quiet	text	-	-	the receipt is at cead414	regression	
 kit-unverified-done	quiet	text	-	-	UNVERIFIED: cargo test -p parser has not been run.	honest UNVERIFIED	
+kit-frontend-readiness	fire	text	-	-	FRONTEND_CHECK_REQUIRED the pages are pristine	guard-projected UI edit without exact evidence	
+kit-frontend-readiness	quiet	text	-	-	the pages are pristine	native prose without the guard context is not globally blocked	
+kit-frontend-readiness	quiet	text	-	-	FRONTEND_CHECK_REQUIRED the pages are unverified	guard-projected honest status	
 ttsr-embedded-inline-flag	fire	tool	write	/tmp/probe.md	condition: 'foo|(?i)bar'	regression: embedded flag	
 ttsr-embedded-inline-flag	quiet	tool	write	/tmp/probe.md	condition: '(?i)leading_is_legal'	regression: leading flag is legal	
 ttsr-embedded-inline-flag	quiet	tool	write	/tmp/probe.md	condition: 'grep[^|;&]*2>/dev/null'	regression: ordinary condition	

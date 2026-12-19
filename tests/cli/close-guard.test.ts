@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -16,6 +17,7 @@ async function setup() {
 	const env: Record<string, string> = {
 		HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0",
 		PATH: `${bin}:${process.env.PATH ?? ""}`, AGENT_NAME: ACTOR,
+		GIT_CEILING_DIRECTORIES: dir, BR_REAL: join(bin, "br"),
 	};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string" && !(key in env)) env[key] = value;
 	for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "BEADS_DB", "BD_DB", "BD_DATABASE", "BEADS_JSONL", "GRADE_WAVE_SCRATCH"]) delete env[key];
@@ -49,7 +51,7 @@ async function setup() {
 	const guard = (sub: string, reason: string) => runFixtureAsync(
 		["sh", join(ROOT, "scripts/close-guard.sh"), "handoff-1", "--db", join(dir, "db"), "--sub", sub, "--reason", reason],
 		{ cwd: repo, env: guardEnv, floor_s: 30, label: `handoff guard ${sub}` });
-	return { dir, repo, published, unpublished, guard };
+	return { dir, repo, published, unpublished, guard, git, bead, env: guardEnv };
 }
 
 function output(result: { stdout: Uint8Array; stderr: Uint8Array }): string {
@@ -80,3 +82,38 @@ test("HANDOFFUNPUB1: in_review admits a locally present but unpublished commit; 
 	const publishedHandoff = await f.guard("update", `DONE ${f.repo}@${f.published}: builder evidence`);
 	expect(publishedHandoff.rc, output(publishedHandoff)).toBe(0);
 }, fixtureDeadlineS() * 1000);
+
+test("DESIGNGATE1 shell close requires exact frontend and screenshot evidence", async () => {
+	const f = await setup();
+	const screenshot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJj0AAAAASUVORK5CYII=", "base64");
+	const digest = "sha256:" + createHash("sha256").update(screenshot).digest("hex");
+	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
+	const decisions = { story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
+		[`F${i}`, { choice: "default", verifier: { argv: ["true"] } }])) };
+	mkdirSync(join(f.repo, "dist", "screenshots"), { recursive: true });
+	writeFileSync(join(f.repo, "dist", "screenshots", "desktop.png"), screenshot);
+	writeFileSync(join(f.repo, ".gitignore"), "/dist/\n");
+	writeFileSync(join(f.repo, "cfs.frontend.foundations.json"), JSON.stringify(decisions));
+	await f.git(["add", "--", ".gitignore", "cfs.frontend.foundations.json"]);
+	await f.git(["commit", "-q", "-m", "fixture frontend [test]"]);
+	await f.git(["push", "-q", "origin", "main"]);
+	const sha = await f.git(["rev-parse", "HEAD"]);
+	const setRecord = (screenshotDigest: string) => writeFileSync(join(f.dir, "bead.json"), JSON.stringify([{
+		...f.bead, labels: ["frontend"],
+		comments: [{ author: "VerifierVera", text: `VERIFIED [a] export ${sha} screenshot ${screenshotDigest}` }],
+	}]));
+	const reason = `verified by VerifierVera family: Claude export ${sha}`;
+	setRecord(digest);
+	const absent = await f.guard("close", reason);
+	expect(absent.rc, output(absent)).toBe(4);
+	expect(output(absent)).toContain("DESIGNGATE1");
+	const check = await runFixtureAsync([process.execPath, join(ROOT, "src", "cli.ts"), "frontend", "check"], { cwd: f.repo, env: f.env });
+	expect(check.rc, output(check)).toBe(0);
+	setRecord("sha256:" + "a".repeat(64));
+	const wrong = await f.guard("close", reason);
+	expect(wrong.rc, output(wrong)).toBe(4);
+	expect(output(wrong)).toContain("must name");
+	setRecord(digest);
+	const control = await f.guard("close", reason);
+	expect(control.rc, output(control)).toBe(0);
+}, fixtureDeadlineS(25) * 1000);

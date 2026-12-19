@@ -78,6 +78,13 @@ page digest, and only a green gate reaches `wrangler pages deploy`.
 `omp-kit site score` reports counts and sizes, not quality: its output says
 "floors met" and never "PASS".
 
+Front-end looks and close proof: `omp-kit frontend check --look <name>` checks
+one named look (`<look>.frontend.foundations.json`) and `omp-kit frontend check
+--all` checks every look found in the project. A UI bead closes only with a
+passing frontend-check receipt for each look; `omp-kit preflight close
+--design-only --reason <text>` runs that close proof without publishing and
+records the reason.
+
 ## First-verification evidence
 
 `omp-kit verify BEAD --export SHA` records original author claim/model,

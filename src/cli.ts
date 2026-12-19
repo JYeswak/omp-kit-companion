@@ -162,6 +162,7 @@ import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./to
 import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManualCommand } from "./skills-cli.ts";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
 import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-selftest.mjs";
+import { designOnlyClosePreflight, frontendEvidenceWrite } from "./native-close.ts";
 
 const SCHEMA_VERSION = "1";
 const PROOF_CLASSES = ["G1 registration", "G2 payload", "G3 prefixes", "G4 isolated live", "installed files", "project shadow", "effective profile"] as const;
@@ -660,6 +661,7 @@ async function frontendCheckCommand({ flags }: ParsedCommand): Promise<CliResult
 	const options = {
 		cwd: process.cwd(), reference: join(skill, "references", "foundations.md"), run: runBounded,
 		out: (text: string) => { messages.push(text); }, err: (text: string) => { findings.push(text); },
+		writeEvidence: frontendEvidenceWrite,
 	};
 	let status: number;
 	if (selftest) {
@@ -1448,7 +1450,6 @@ function activationOptOutCommand(request: ParsedCommand): CliResult {
 			`Opt-out refused (${message}); nothing was written`, "Fix the named input and retry; a corrupt record is never appended to.");
 	}
 }
-
 
 async function privateMemoryAudit(request: ParsedCommand): Promise<CliResult> {
 	if (!request.flags.has("--yes"))
@@ -2756,7 +2757,6 @@ async function mutantsCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 }
 
-
 async function integrationsCommand(request: ParsedCommand): Promise<CliResult> {
 	for (const flag of ["--full", "--record", "--capabilities", "--rules", "--cases", "--live-fixture", "--project"]) {
 		if (request.flags.has(flag)) {
@@ -2992,7 +2992,6 @@ async function fastTestCommand(request: ParsedCommand): Promise<CliResult> {
 	if (external) return externalTestCommand(request);
 	const full = request.flags.has("--full");
 	const identity = kitIdentity();
-
 
 	const home = process.env.HOME;
 	if (!identity.release.root || !home || !isAbsolute(home))
@@ -4538,7 +4537,6 @@ function installedTestRoleVersions(pins: InfraPins): Record<string, string | nul
 	const rows = observed as Record<string, unknown>;
 	return Object.fromEntries(Object.keys(pins.tools).map((tool) => [tool, typeof rows[tool] === "string" ? rows[tool] : null]));
 }
-
 
 /** TOOL1: pin, check, promote and undo the toolchain the gates run on. */
 async function infraCommand(request: ParsedCommand): Promise<CliResult> {
@@ -6241,6 +6239,8 @@ for (const act of ["claim", "in-review", "close"] as const) {
 		if (!request.argument) return refusal("MISSING_ARGUMENT", "A bead id is required", `Use omp-kit preflight ${act} BEAD.`);
 		const actor = request.flags.get("--actor");
 		if (actor !== undefined && (typeof actor !== "string" || !actor.trim())) return refusal("INVALID_FLAG", "--actor requires a name", "Pass --actor NAME.");
+		if (act === "close" && request.flags.has("--design-only")) return designOnlyClosePreflight(request, repo);
+		if (request.flags.has("--reason")) return refusal("INVALID_FLAG", "--reason is only for --design-only.", "Use preflight close --design-only --reason TEXT.");
 		return preflightResult(await preflightBead(act, repo, request.argument, { actor: typeof actor === "string" ? actor : undefined }));
 	});
 }
