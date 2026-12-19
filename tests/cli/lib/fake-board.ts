@@ -41,10 +41,10 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 					let seedPath = seedFile(channel);
 					try { readFileSync(seedPath); } catch { seedPath = seedFile("__default"); } // a channel without its own seed reads the default
 					try {
-						const holds = JSON.parse(readFileSync(seedPath, "utf8")) as { id: number; path: string; holder: string; exclusive: boolean; until: number; reads?: number }[];
+						const holds = JSON.parse(readFileSync(seedPath, "utf8")) as { id: number; path: string; holder: string; exclusive: boolean; until: number; reads?: number; bead?: string }[];
 						// reads: the hold is visible to that many listings only (a custody lapse between two reads).
 						for (const h of holds) if (h.reads !== undefined) seedReads.set(h.id, (seedReads.get(h.id) ?? 0) + 1);
-						seeded = holds.filter((h) => h.reads === undefined || (seedReads.get(h.id) ?? 0) <= h.reads).map((h) => ({ id: h.id, channel, labels: { path: h.path, holder: h.holder, exclusive: h.exclusive ? "1" : "0" }, state: "claimed", epoch: 1, token: "seed", until: h.until }));
+						seeded = holds.filter((h) => h.reads === undefined || (seedReads.get(h.id) ?? 0) <= h.reads).map((h) => ({ id: h.id, channel, labels: { path: h.path, holder: h.holder, exclusive: h.exclusive ? "1" : "0", ...(h.bead ? { bead: h.bead } : {}) }, state: "claimed", epoch: 1, token: "seed", until: h.until }));
 					} catch { /* no seed file: no seeded holds */ }
 				}
 				const rows = [...tasks, ...seeded].filter((t) => t.channel === channel && t.state === state && t.id > after &&

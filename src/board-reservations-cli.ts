@@ -1,7 +1,7 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
 import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
-import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
+import { beadOfReason, BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
 import type { Hold } from "./fleet-guard/board-reservations.ts";
 
 export interface ReservationRequest {
@@ -53,10 +53,12 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 			const grant = await board.reserve(project, holder, req.globs, req.ttl ?? 3600, req.reason);
 			const refused = grant.conflicts.length > 0 && grant.granted.length < req.globs.length;
 			return { code: refused ? 1 : 0, data: { overall: refused ? "REFUSED" : "CHANGED", channel, granted: grant.granted, conflicts: grant.conflicts },
-				...(refused ? { error: { code: "RESERVATION_CONFLICT", message: `held by ${[...new Set(grant.conflicts.map((h) => h.holder))].join(", ")}`, remediation: "Wait, or ask the holder to release; granted paths (if any) stay held until released." } } : {}) };
+				...(refused ? { error: { code: "RESERVATION_CONFLICT", message: grant.conflicts.map((h) => `${h.path} is held by ${h.holder}${h.bead ? ` (bead ${h.bead})` : ""}`).join("; "), remediation: "Wait, or ask the holder to release; granted paths (if any) stay held until released." } } : {}) };
 		}
 		if (req.verb === "release") {
-			const released = await board.release(project, holder, req.globs);
+			// WIPLIMIT1: `release --reason BEAD` completes only that bead's holds; without a bead reason
+			// every hold in scope is released, exactly as before.
+			const released = await board.release(project, holder, req.globs, req.reason === undefined ? "" : beadOfReason(req.reason));
 			return { code: 0, data: { overall: released > 0 ? "CHANGED" : "UNCHANGED", channel, released } };
 		}
 		if (req.checkStaged) {
@@ -65,7 +67,7 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 			const verdicts = await board.checkMany(project, holder, paths);
 			for (const [index, path] of paths.entries()) {
 				const conflicts = verdicts[index]!.conflicts;
-				if (conflicts.length) refused.push({ path, holders: [...new Set(conflicts.map((h: Hold) => h.holder))] });
+				if (conflicts.length) refused.push({ path, holders: [...new Set(conflicts.map((h: Hold) => h.holder + (h.bead ? ` (bead ${h.bead})` : "")))] });
 			}
 			return { code: refused.length ? 1 : 0, data: { overall: refused.length ? "REFUSED" : "OK", channel, refused },
 				...(refused.length ? { error: { code: "RESERVED_BY_OTHER", message: refused.map((r) => `${r.path} held by ${r.holders.join(", ")}`).join("; "), remediation: "Unstage those paths or wait for the holder to release." } } : {}) };

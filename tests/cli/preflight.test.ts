@@ -92,7 +92,11 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	mkdirSync(bin, { recursive: true });
 	const bead = { id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-25T00:00:00Z", labels: ["human-gate"],
 		acceptance_criteria: "- [x] [a] [landed] one\n- [ ] [b] [landed] two\n- [ ] three untagged\n" };
-	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"}]' ;; esac\n`);
+	// WIPLIMIT1 (ompkit-5kon1) raised the per-seat limit from 1 to 5 (J-2026-12-04-10): the fake
+	// list holds five beads so the sixth claim is still refused with SEAT_BUSY naming all five.
+	// The old assertion (SEAT_BUSY with three held) pinned the retired limit of 1; the defect this
+	// guards is a sixth distinct claim admitted, so the boundary is pinned from both sides below.
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"},{"id":"kit-11"}]' ;; esac\n`);
 	chmodSync(join(bin, "br"), 0o755);
 	const config = join(base, "empty-fleet-watch.json");
 	writeFileSync(config, JSON.stringify({ sessions: [] }));
@@ -108,6 +112,12 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	expect(review.findings.map(f => f.code)).toEqual(expect.arrayContaining(["NOT_IN_PROGRESS", "AC_PHASE_UNTAGGED"]));
 	const claim = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
 	expect(claim.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN", "SEAT_BUSY"]);
+	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-7");
+	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-11");
+	// Boundary control: four held beads admit the fifth claim (no SEAT_BUSY; the other findings stay).
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"}]' ;; esac\n`);
+	const fifth = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
+	expect(fifth.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN"]);
 	// planted: a br that cannot answer is UNJUDGED, never ok
 	writeFileSync(join(bin, "br"), "#!/bin/sh\necho 'Error: Issue not found' >&2\nexit 3\n");
 	const gone = await preflightBead("claim", base, "kit-404", { env });
@@ -768,6 +778,49 @@ esac
 	expect(findings.find(f => f.code === "SELFTEST_FAILED")?.detail).toContain("red in pinned tree");
 }, fixtureDeadlineS(45) * 1000);
 
+
+import type * as PreflightModule from "../../src/preflight.ts";
+// Dynamic import so the planted-negative run can point PREFLIGHT_MODULE at the
+// parent commit's copy of src/preflight.ts (box [b]); the static import above
+// keeps every other test on the candidate. Static import cannot work here
+// because the module specifier is runtime-selected by the plant harness.
+const { preflightBead: preflightBeadUnderTest } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts") as PreflightModule;
+
+test("WIPLIMIT1 a seat holds 5 beads and the 6th is refused naming the five; rework counts; reclaim admitted", async () => {
+	const repo = await repoWithChain("wiplimit");
+	// OMP_KIT_WIP_LIMIT: "" neutralizes any ambient override so the test pins the
+	// code default (5) rather than the ambient environment.
+	const env = { OMP_KIT_WIP_LIMIT: "" };
+	const open = { id: "kit-wip", status: "open", assignee: "", updated_at: "2026-12-19T00:00:00Z", labels: [] as string[], acceptance_criteria: "- [x] [a] [build] done\n" };
+	const active = { id: "kit-wip", status: "rework", assignee: "Seat", updated_at: "2026-12-19T00:00:00Z", labels: [] as string[], acceptance_criteria: "- [x] [a] [build] done\n" };
+	const heldRow = (id: string, status: string) => ({ id, status, assignee: "Seat", updated_at: "2026-12-19T00:00:00Z" });
+	const readFor = (shown: Record<string, unknown>, heldIds: [string, string][]) => async (args: string[]): Promise<unknown> => {
+		if (args[0] === "show") return [shown];
+		if (args[0] === "list") return heldIds.map(([id, status]) => heldRow(id, status));
+		throw new Error(`unexpected tracker read: ${args.join(" ")}`);
+	};
+	// Four held (three in_progress plus one rework): the 5th claim is admitted.
+	const admitted = await preflightBeadUnderTest("claim", repo, open.id, { actor: "Seat", env, read: readFor(open, [["h1", "in_progress"], ["h2", "in_progress"], ["h3", "in_progress"], ["h4", "rework"]]) });
+	expect(admitted.findings.filter(f => f.blocking).map(f => f.code)).toEqual([]);
+	expect(admitted.ok, renderEnvelope(admitted)).toBe(true);
+	// Five held: the 6th is refused SEAT_BUSY naming all five and the limit.
+	const refused = await preflightBeadUnderTest("claim", repo, open.id, { actor: "Seat", env, read: readFor(open, [["h1", "in_progress"], ["h2", "in_progress"], ["h3", "in_progress"], ["h4", "rework"], ["h5", "in_progress"]]) });
+	expect(refused.ok).toBe(false);
+	const busy = refused.findings.filter(f => f.blocking).map(f => f.code);
+	expect(busy).toContain("SEAT_BUSY");
+	const detail = refused.findings.find(f => f.code === "SEAT_BUSY")?.detail ?? "";
+	for (const id of ["h1", "h2", "h3", "h4", "h5"]) expect(detail).toContain(id);
+	expect(detail).toContain("limit 5");
+	// Rework counts toward the limit: five rework holds refuse the 6th too.
+	const reworkRefused = await preflightBeadUnderTest("claim", repo, open.id, { actor: "Seat", env, read: readFor(open, [["r1", "rework"], ["r2", "rework"], ["r3", "rework"], ["r4", "rework"], ["r5", "rework"]]) });
+	expect(reworkRefused.ok).toBe(false);
+	expect(reworkRefused.findings.filter(f => f.blocking).map(f => f.code)).toContain("SEAT_BUSY");
+	// Reclaim: the target itself is never a new holding, so the seat's own rework bead
+	// plus four others is still room.
+	const reclaim = await preflightBeadUnderTest("claim", repo, active.id, { actor: "Seat", env, read: readFor(active, [["kit-wip", "rework"], ["h1", "in_progress"], ["h2", "rework"], ["h3", "in_progress"], ["h4", "in_progress"]]) });
+	expect(reclaim.findings.filter(f => f.blocking).map(f => f.code)).toEqual([]);
+	expect(reclaim.ok, renderEnvelope(reclaim)).toBe(true);
+});
 
 test("RETIREGUARD1 flat claims ignore train configuration, retain actual custody and human gates", async () => {
 	const env = { OMP_KIT_FLEET_WATCH_CONFIG: join(base, "unreadable-cut.json") };
