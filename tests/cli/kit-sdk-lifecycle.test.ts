@@ -35,29 +35,45 @@ const { getBundledModel } = await load('@oh-my-pi/pi-catalog/models');
 const { initializeExtensions } = await load('@oh-my-pi/pi-coding-agent/modes/runtime-init');
 const { AsyncJobManager } = await import(pathToFileURL(join(sdk, 'src/async/job-manager.ts')).href);
 const model = getBundledModel('openai', 'gpt-4o-mini');
-const state = { root, kit, home, cwd, variant, callbacks: [], ends: [], reads: [], contexts: [], toolExecutions: 0, providerHeld: Promise.withResolvers(), responseRelease: Promise.withResolvers(), paused: Promise.withResolvers(), terminal: Promise.withResolvers() };
+const state = { root, kit, home, cwd, variant, board: null, callbacks: [], ends: [], contexts: [], providerHeld: Promise.withResolvers(), responseRelease: Promise.withResolvers(), paused: Promise.withResolvers(), terminal: Promise.withResolvers() };
 Reflect.set(globalThis, Symbol.for('omp-kit.sdk-lifecycle.control'), state);
+// Loopback Board: the inbox wake's only transport. The first after=c0 poll delivers
+// 101 at once; the after=c1 poll waits for the native provider to be busy so 102
+// queues mid-stream; later polls are empty. Mentions reads mirror the feed.
+const boardActorId = 'local:user:SdkLifecycle';
+const boardFeed = [
+ { cursor: 'c1', type: 'message.posted', actor: { id: 'local:user:someone', handle: 'FixtureSender' }, message: { id: '101', channel: 'fleet', text: 'QUESTION first' } },
+ { cursor: 'c2', type: 'message.posted', actor: { id: 'local:user:someone', handle: 'FixtureSender' }, message: { id: '102', channel: 'fleet', text: 'QUESTION second' } },
+];
+const boardServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: async (req) => {
+ const url = new URL(req.url);
+ const json = (doc) => new Response(JSON.stringify(doc), { headers: { 'content-type': 'application/json' } });
+ if (url.pathname.endsWith('/me')) return json({ actor: boardActorId });
+ if (url.pathname.endsWith('/tasks')) return json({ tasks: [] });
+ if (url.pathname.endsWith('/events')) {
+  if (url.searchParams.get('last') === '1') return json({ events: [], cursor: 'c0' });
+  const after = url.searchParams.get('after') || 'c0';
+  if (after === 'c1') await state.providerHeld.promise;
+  const fresh = after === 'c0' ? boardFeed.slice(0, 1) : after === 'c1' ? boardFeed.slice(1) : [];
+  return json({ events: fresh, cursor: fresh.length > 0 ? fresh[fresh.length - 1].cursor : after });
+ }
+ return new Response('not found', { status: 404 });
+}});
+state.board = { url: 'http://127.0.0.1:' + boardServer.port + '/api/board', token: 'fixture' };
 const wrapper = join(root, 'extension.ts');
 writeFileSync(wrapper, \`
-import inbox, { cursorPath } from \${JSON.stringify(join(kit, 'extensions/kit-inbox-wake.ts'))};
+import inbox from \${JSON.stringify(join(kit, 'extensions/kit-inbox-wake.ts'))};
 import composer from \${JSON.stringify(join(kit, 'extensions/kit-composer-state.ts'))};
 import keepalive from \${JSON.stringify(join(kit, 'extensions/kit-goal-keepalive.ts'))};
 import activity from \${JSON.stringify(join(kit, 'extensions/kit-model-activity.ts'))};
-import guard from \${JSON.stringify(join(kit, 'extensions/kit-agent-mail-guard.ts'))};
 import callback, { dispatchAgentCallback } from \${JSON.stringify(join(kit, 'extensions/kit-callback.ts'))};
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { type } from \${JSON.stringify(Bun.resolveSync('@oh-my-pi/omptype', sdk))};
 export default async function lifecycle(pi) {
  const s = Reflect.get(globalThis, Symbol.for('omp-kit.sdk-lifecycle.control'));
- const env = { AGENT_NAME: 'SdkLifecycle', AGENT_MAIL_PROJECT: s.cwd };
- const cursor = cursorPath(s.home, env.AGENT_NAME, s.cwd);
- mkdirSync(dirname(cursor), { recursive: true });
- writeFileSync(cursor, JSON.stringify({ schema: 1, cursor: 0, delivered: [] }));
+ const env = { AGENT_NAME: 'SdkLifecycle', AGENT_MAIL_PROJECT: s.cwd, BOARD_COALESCE_MS: '0' };
  await composer(pi, { home: s.home, env: { ...env, OMP_KIT_COMPOSER_STATE: 'on' } });
  await activity(pi, { stateRoot: s.root + '/activity', env });
  await keepalive(pi, { env, cwd: s.cwd });
- await guard(pi, { home: s.home, env });
+ await inbox(pi, { home: s.home, env, policyOn: async () => true, boardClient: s.board, boardWaitS: 1 });
  callback(pi);
  pi.on('agent_end', async event => {
   const e = s.variant === 'terminal-mutant' ? { ...event, willContinue: false } : event;
@@ -65,19 +81,8 @@ export default async function lifecycle(pi) {
    readConfig: () => ({ sessions: [{ workerPanes: ['owned-worker'], coordinatorPane: 'owned-owner', coordinatorSession: 'fixture' }] }),
    send: (_session, _pane, text) => { s.callbacks.push(text); } });
  });
- const read = async (_agent, _project, after) => {
-  s.reads.push(after);
-  if (s.reads.length === 1) return { events: [{ cursor: 1, message_id: 101, kind: 'to', subject: 'QUESTION first', from: 'FixtureSender' }], next_cursor: 1, tail_cursor: 3 };
-  if (s.reads.length === 2) {
-   await s.providerHeld.promise;
-   return { events: [{ cursor: 2, message_id: 101, kind: 'to', subject: 'QUESTION duplicate', from: 'FixtureSender' }, { cursor: 3, message_id: 102, kind: 'to', subject: 'QUESTION second', from: 'FixtureSender' }], next_cursor: 3, tail_cursor: 3 };
-  }
-  return { events: [], next_cursor: after, tail_cursor: after };
- };
- // Two real instances share the on-disk cursor, as a reload does; transport alone is controlled.
- for (let n = 0; n < 2; n++) await inbox(pi, { home: s.home, env, backend: 'am', policyOn: async () => true, read });
- pi.registerTool({ name: 'mcp__mcp_agent_mail_fetch_inbox_product', label: 'owned forbidden bulk read', description: 'Must be refused before execution', parameters: type({}),
-  async execute() { s.toolExecutions++; throw new Error('guard allowed an irreversible bulk read'); } });
+ // One Board wake per poll: the loopback Board above delivers 101, then 102
+ // once the native provider is busy, so the second wake queues mid-stream.
  pi.on('agent_end', event => {
   s.ends.push({ willContinue: event.willContinue === true, awaiting: event.awaitingAsyncWork === true });
   if (event.awaitingAsyncWork) s.paused.resolve();
@@ -119,15 +124,13 @@ try {
   await options.onPayload({ fixture: 'sdk-lifecycle', ordinal }, m, options.signal);
   if (ordinal === 1) { state.providerHeld.resolve(); await state.responseRelease.promise; }
   await options.onResponse({ status: 200, headers: {}, requestId: String(ordinal) }, m, options.signal);
-  const tool = ordinal === 1;
-  const content = tool ? [{ type: 'toolCall', id: 'owned-bulk-read', name: 'mcp__mcp_agent_mail_fetch_inbox_product', arguments: {} }] : [{ type: 'text', text: 'DONE owned lifecycle control' }];
-  const message = { role: 'assistant', content, api: m.api, provider: m.provider, model: m.id, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: tool ? 'toolUse' : 'stop', timestamp: Date.now() };
+  const content = [{ type: 'text', text: 'DONE owned lifecycle control' }];
+  const message = { role: 'assistant', content, api: m.api, provider: m.provider, model: m.id, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: Date.now() };
   const stream = new AssistantMessageEventStream();
   stream.push({ type: 'start', partial: message });
   stream.push({ type: 'done', reason: message.stopReason, message });
   return stream;
  };
- await session.setActiveToolsByName(['mcp__mcp_agent_mail_fetch_inbox_product']);
  const manager = AsyncJobManager.instance();
  assert(manager, 'native root job manager absent');
  const ownerId = session.extensionRunner.createContext().agent.id;
@@ -150,15 +153,12 @@ try {
  assert.equal(composer.chars, 'owned unsent draft'.length, 'native composer lost draft identity');
  assert.equal(session.extensionRunner.getUIContext().getEditorText(), 'owned unsent draft');
  assert.equal(JSON.stringify(session.getGoalModeState()), goalBefore, 'native pause resumed or created a goal');
- assert.equal(state.toolExecutions, 0, 'native SDK bypassed the Kit bulk-read guard');
- const toolResults = session.agent.state.messages.filter(message => message.role === 'toolResult');
- assert(toolResults.some(message => JSON.stringify(message.content).includes('AM_BULK_READ')), 'native guarded tool result did not reach the model context');
  const wakes = session.agent.state.messages.filter(message => message.role === 'custom' && message.customType === 'kit-inbox-wake');
  assert.equal(wakes.length, 2, 'native queued wakes lost delivery or duplicated a source message');
  assert.equal(wakes.filter(message => message.content.includes('#101')).length, 1);
  assert.equal(wakes.filter(message => message.content.includes('#102')).length, 1);
  const ledger = readFileSync(join(home, '.local/state/omp-kit/mail-wake.jsonl'), 'utf8').trim().split('\\n').map(JSON.parse);
- assert.deepEqual(ledger.map(row => row.message_id), [101, 102], 'wake cursor dedup changed across native callbacks');
+ assert.deepEqual(ledger.map(row => row.message_id), ['101', '102'], 'wake cursor dedup changed across native callbacks');
  jobRelease.resolve('OWNED_NATIVE_JOB_COMPLETED');
  await manager.getJob(jobId).promise;
  await manager.drainDeliveries();
@@ -177,10 +177,11 @@ try {
  assert.deepEqual(opens.map(row => row.identity.segment_id), settled.map(row => row.identity.segment_id), 'native lifecycle lost or duplicated a turn settlement');
  assert.deepEqual(errors, [], 'native SDK runtime/send failed');
  unsubscribe();
- console.log('SDKLIFECYCLE_RESULT', JSON.stringify({ variant, paused, nativeEvents, extensionEnds: state.ends, reads: state.reads, callbacks: state.callbacks.length, messages: wakes.length, activityEvents: journal.records.length, sdk: realpathSync(sdk), sdkVersion: JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8')).version, sdkSha256: createHash('sha256').update(readFileSync(join(sdk, 'src/session/agent-session.ts'))).digest('hex') }));
+ console.log('SDKLIFECYCLE_RESULT', JSON.stringify({ variant, paused, nativeEvents, extensionEnds: state.ends, callbacks: state.callbacks.length, messages: wakes.length, activityEvents: journal.records.length, sdk: realpathSync(sdk), sdkVersion: JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8')).version, sdkSha256: createHash('sha256').update(readFileSync(join(sdk, 'src/session/agent-session.ts'))).digest('hex') }));
 } finally {
  state.responseRelease.resolve();
  jobRelease.resolve('OWNED_CLEANUP');
+ boardServer.stop();
  if (session) { await session.abort(); await session.dispose(); }
  await authStorage.close();
 }
