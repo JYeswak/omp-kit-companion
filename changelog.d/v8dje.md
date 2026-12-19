@@ -1,1 +1,0 @@
-- GUARDHOLDSEEN1: one holder-identity rule (`src/fleet-guard/holder.ts`, case- and space-insensitive) for the git commit guard's reservation classification and the write-tool hot-path hold matching, so a seat's own live exclusive Board hold is never read as another holder's; `reservationGaps` takes an injectable Board reader so custody classification is unit-testable.
