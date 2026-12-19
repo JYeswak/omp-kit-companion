@@ -25,12 +25,12 @@
  * than a missed notice, and the sentinel's own start-time comparison still queues the seat.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readUpgradeHold } from "../src/upgrade-hold.ts";
 import { isRecord } from "../src/type-guards.ts";
-import { kitActivation, loadedKitBundle, publishKitLoad, retireKitLoad } from "../src/kit-load-receipt.ts";
+import { kitActivation, loadedKitBundle, publishKitLoad, readKitLoad, retireKitLoad, type KitLoadReceipt } from "../src/kit-load-receipt.ts";
 import { seatProfile } from "../src/plugin-release.ts";
 
 export const UPGRADE_NOTICE = "UPGRADE_NOTICE";
@@ -226,6 +226,97 @@ export function pluginLinkVersion(target: string, read: (path: string) => string
 		const version = parsed.version;
 		return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : null;
 	} catch { return null; }
+}
+
+/**
+ * UPDATECLOSE1 (ompkit-2pkp1): the kit release evidence one seat row carries. `linked` is the profile's plugin link,
+ * `loaded` the release the seat's own process proved it loaded, `active` the release the stable kit binary activates.
+ * A link or a process timestamp is not load: only a receipt that still binds this journal and live incarnation is
+ * loaded, so an absent, retired or prior-incarnation receipt is UNKNOWN and never CURRENT. Read-only.
+ */
+export interface SeatKitRelease {
+	profile: string;
+	linked: string | null;
+	loaded: string | null;
+	active: string | null;
+	verdict: "CURRENT" | "STALE" | "UNKNOWN";
+	reason: string | null;
+	pid: number | null;
+	activationId: string | null;
+	/** The owned restart path a STALE seat needs; null when no restart is implied. */
+	restart: string | null;
+}
+
+/** The fleet's owned restart for a stale seat: never a raw kill (J-2026-10-18-11). */
+export const SEAT_KIT_RESTART = "restart this seat through the owned restart path (fleet-restart: respawn_seat --interrupt --reload --resume-goal), never a raw kill";
+
+const KIT_RELEASE_TARGET = /\/releases\/(\d+\.\d+\.\d+)\/bin\/omp-kit$/;
+const KIT_LOAD_RECEIPT = /^kit-load\.(\d{1,9})\.json$/;
+const KIT_LOAD_RECEIPT_MAX_BYTES = 8192;
+const KIT_LOAD_RECEIPTS_MAX = 512;
+
+/** The release the stable kit binary activates; null when the link is absent or names no release. */
+export function activeKitRelease(home: string, readlink: (path: string) => string = readlinkSync): string | null {
+	try {
+		return KIT_RELEASE_TARGET.exec(readlink(join(home, ".local", "opt", "omp-kit", "bin", "omp-kit")))?.[1] ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/** Pids whose receipt names this journal. A routing hint only: readKitLoad still decides whether the receipt binds. */
+function kitLoadPids(home: string, journal: string): number[] {
+	let names: string[];
+	try {
+		names = readdirSync(join(home, ".local", "state", "omp-kit", "composer"));
+	} catch {
+		return [];
+	}
+	let wanted: string;
+	try {
+		wanted = realpathSync(journal);
+	} catch {
+		return [];
+	}
+	const pids: number[] = [];
+	for (const name of names.slice(0, KIT_LOAD_RECEIPTS_MAX)) {
+		const pid = KIT_LOAD_RECEIPT.exec(name)?.[1];
+		if (pid === undefined) continue;
+		try {
+			const path = join(home, ".local", "state", "omp-kit", "composer", name);
+			const stat = lstatSync(path);
+			if (!stat.isFile() || stat.size === 0 || stat.size > KIT_LOAD_RECEIPT_MAX_BYTES) continue;
+			const row: unknown = JSON.parse(readFileSync(path, "utf8"));
+			if (isRecord(row) && row.pid === Number(pid) && row.sessionFile === wanted) pids.push(Number(pid));
+		} catch { /* an unreadable receipt binds nothing; readKitLoad refuses it too */ }
+	}
+	return pids;
+}
+
+/** The receipt that still binds this seat's journal and live process incarnation, or null. */
+export function loadedKitReceipt(home: string, journal: string): KitLoadReceipt | null {
+	for (const pid of kitLoadPids(home, journal)) {
+		const receipt = readKitLoad(home, pid, journal);
+		if (receipt !== null) return receipt;
+	}
+	return null;
+}
+
+/** One seat's kit release evidence. `journal` is the seat's own session file; null when the pane has none. */
+export function seatKitRelease(home: string, journal: string | null): SeatKitRelease {
+	const profile = journal === null ? "default" : seatProfile(journal);
+	const active = activeKitRelease(home);
+	let linked: string | null = null;
+	try {
+		linked = pluginLinkVersion(readlinkSync(profilePath(home, profile)), defaultReadFile);
+	} catch { /* no link for this profile: reported as no linked release */ }
+	const receipt = journal === null ? null : loadedKitReceipt(home, journal);
+	const base = { profile, linked, loaded: receipt?.version ?? null, active, pid: receipt?.pid ?? null, activationId: receipt?.activationId ?? null };
+	if (active === null) return { ...base, verdict: "UNKNOWN", reason: "the stable kit binary names no release", restart: null };
+	if (receipt === null) return { ...base, verdict: "UNKNOWN", reason: "no current kit activation receipt binds this seat's journal and process", restart: null };
+	if (receipt.version !== active) return { ...base, verdict: "STALE", reason: `loaded ${receipt.version}, active ${active}`, restart: SEAT_KIT_RESTART };
+	if (linked !== active) return { ...base, verdict: "STALE", reason: `profile ${profile} links ${linked ?? "no release"}, active ${active}`, restart: SEAT_KIT_RESTART };
+	return { ...base, verdict: "CURRENT", reason: null, restart: null };
 }
 
 /** Filesystem-safe per-seat marker key: session ids carry slashes, so they hash. */

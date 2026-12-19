@@ -13,6 +13,7 @@ import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
+import { seatKitRelease, type SeatKitRelease } from "../extensions/kit-upgrade-notice.ts";
 import { inspectTernWindowAsync } from "./tern-window.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
@@ -1753,6 +1754,7 @@ export interface ProjectSeatStatus {
 	/** Timestamp of the pause record when goalPaused, else null. */
 	goalPausedAt: string | null;
 	wake: { outcome: string; at: string | null };
+	kit: SeatKitRelease; // UPDATECLOSE1: linked vs loaded vs active; absent or prior-incarnation proof is never CURRENT.
 }
 
 export interface ProjectStatusResult {
@@ -1997,13 +1999,11 @@ function statusJournal(file: string | null, sources: ProjectStatusSource[], io: 
 	return state;
 }
 
-async function statusSeat(entry: StatusEntry, frame: StatusFrame, slot: StatusSlot,
-	row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): Promise<ProjectSeatStatus> {
+async function statusSeat(entry: StatusEntry, frame: StatusFrame, slot: StatusSlot, row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): Promise<ProjectSeatStatus> {
 	const name = await statusSeatName(entry, frame, slot.id);
 	const alive = row === undefined || (!("exited" in row) && typeof row.live !== "boolean") ? null : row.exited == null && row.live !== false;
 	const file = row !== undefined && row.exited == null && typeof row.omp_session_file === "string" && isAbsolute(row.omp_session_file) ? row.omp_session_file : null;
-	return { role: slot.role, pane: `tern:${slot.id}`, name: name.name, named: name.name !== null, nameError: name.error,
-		alive, ...statusJournal(file, sources, frame.io), wake: { outcome: "no wake recorded", at: null } };
+	return { role: slot.role, pane: `tern:${slot.id}`, name: name.name, named: name.name !== null, nameError: name.error, alive, ...statusJournal(file, sources, frame.io), wake: { outcome: "no wake recorded", at: null }, kit: seatKitRelease(frame.env.HOME ?? "", file) };
 }
 
 function statusCountValue(parsed: unknown): number | null {
