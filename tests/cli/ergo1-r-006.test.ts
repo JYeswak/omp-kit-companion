@@ -73,7 +73,7 @@ async function heavyExit(fakeLoad1: string) {
  try {
   const child = await run([process.execPath, entry, "heavy", "--disk-observer", "statfs", "--no-wait", "--max-runtime", "5", "--", process.execPath, "-e", "process.exit(42)"], {
    cwd: tmp.path, env: { ...process.env, HOME: tmp.path, XDG_CONFIG_HOME: join(tmp.path, "config"), XDG_STATE_HOME: join(tmp.path, "state"),
-    OMP_KIT_HEAVY_FAKE_LOAD1: fakeLoad1, GITHUB_ACTIONS: "" },
+    OMP_KIT_HEAVY_FAKE_LOAD1: fakeLoad1, OMP_KIT_CPU_BUSY_FAKE: "0.1", GITHUB_ACTIONS: "" },
    deadline_s: fixtureDeadlineS(15),
   });
   return { rc: child.rc, stdout: new TextDecoder().decode(child.stdout) };

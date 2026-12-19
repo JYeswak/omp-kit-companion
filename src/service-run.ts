@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { loadGate } from "./infra.ts";
+import { loadBlockReason, sampleCpuBusy } from "./kitlib/load.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
@@ -367,6 +367,9 @@ export function observeServiceLaunchers(run: (args: readonly string[]) => { code
 	return { launchers };
 }
 
+// ADMITFIX1 (ompkit-yqqzg): kept for import compatibility (service-run.test.ts);
+// the gate below now refuses through the shared kitlib/load.ts predicate
+// (CPU saturation with a load1 hard outer bound), not this factor.
 export const LOAD_GATE_FACTOR = 2.5;
 export const SKIPPED_LOAD_EXIT = 4;
 
@@ -382,16 +385,17 @@ export type RunLoadGate =
 export const LOAD_GATE_EXEMPT_JOBS: Readonly<Record<string, true>> = { "load-watch": true };
 
 /**
- * SVC1 load gate: a service run starts only when the 1-minute load is at or
- * under 2.5x cores. Binds the contract's threshold (distinct from TOOL1's
- * 1.5x ladder gate) and shapes the skip verdict the run handler reports.
+ * SVC1 load gate (ADMITFIX1 ompkit-yqqzg): a service run starts while the host
+ * CPU is at least 20% idle, whatever the thread-count load1 says, and never at
+ * or above the load1 hard outer bound. Shapes the skip verdict the run handler
+ * reports. Tests pin the CPU leg with OMP_KIT_CPU_BUSY_FAKE.
  */
-export function gateRunLoad(load1: number, ncpu: number, job?: string): RunLoadGate {
+export function gateRunLoad(load1: number, ncpu: number, job?: string, cpuBusy: number = sampleCpuBusy()): RunLoadGate {
 	if (job !== undefined && LOAD_GATE_EXEMPT_JOBS[job] === true) return { proceed: true };
-	const gate = loadGate(load1, ncpu, LOAD_GATE_FACTOR);
-	if (gate.ok) return { proceed: true };
+	const reason = loadBlockReason(load1, ncpu, cpuBusy);
+	if (reason === null) return { proceed: true };
 	return { proceed: false, status: "SKIPPED-LOAD", exit: SKIPPED_LOAD_EXIT,
-		detail: `SKIPPED-LOAD: ${gate.reason} No work was done; retry when quiet.` };
+		detail: `SKIPPED-LOAD: ${reason} No work was done; retry when quiet.` };
 }
 
 /**

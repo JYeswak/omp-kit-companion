@@ -442,6 +442,7 @@ exit 0
 		PIPELINE_DISK_NEED_BYTES: "1",
 		PIPELINE_FAKE_LOAD1: "0.5",
 		PIPELINE_FAKE_NCPU: "4",
+		OMP_KIT_CPU_BUSY_FAKE: "0.1",
 		PIPELINE_SBH_ADAPTER: "0",
 		PIPELINE_BV: "/nonexistent/bv-shim",
 		OMP_KIT_PR_CI_SCOPE: "not-applicable",
