@@ -136,7 +136,6 @@ RECLAIM_PATHS = (
     'src/cache-retain.ts',
     'src/session-retain.ts',
     'src/ledger-retain.ts',
-    'src/am-retain.ts',
     'src/omp-watch.ts',
     'src/fleet-watch.ts',
 )

@@ -4,3 +4,4 @@
 - `plane-tern` reads the live process `AGENT_NAME` (an unreadable identity is `UNKNOWN AGENT_NAME_UNREADABLE`), `project add` names come from the local roster, and `skill mine` no longer looks for an `am` binary.
 - Doctor drops the `agent_mail_guard` component and reports `MAIL_BACKEND_RETIRED` instead of a green `am`; reservation age and holder liveness read the Board.
 - The `am-retain` job, its environment passthrough and the load-watch Agent Mail probe are removed from the service layer.
+- The Agent Mail replay script, the storage-root gate scripts and their tests are deleted; disk admission no longer lists them.
