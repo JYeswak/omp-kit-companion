@@ -8,10 +8,10 @@ import { admitActuator } from "./actuator-admission.ts";
 import type { AdmissionInput } from "./actuator-admission.ts";
 import { paneRunsShell, refuseShellPayload } from "./send-payload-guard.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
-import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView,
-	resolveDaemonSocket, resolveTernWindow, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, ternPaneId } from "./plane-tern.ts";
+import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, resolveDaemonSocket, resolveTernWindow, ternPaneId } from "./plane-tern.ts";
+import { parseSessionView, readSessionView, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, type SessionJournalView } from "./session-journal.ts";
 import { inspectTernWindow, ternWindowCommand, type WindowInspect } from "./tern-window.ts";
-import type { SessionJournalView, TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
+import type { TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
 import { gateFleetWake, livesetProject, loadFleetLiveset, tmuxLivesetTarget } from "./fleet-liveset.ts";
@@ -1597,7 +1597,7 @@ export async function deliverToTernSeat(input: {
 		|| journal.lastMessageRole !== "assistant")) {
 		return fail("ELIGIBILITY_UNSETTLED", unsettled);
 	}
-	if (journal.sessionId !== ob.sessionUuid) return fail("SEAT_REBOUND", "journal session differs from the bound runtime; zero sends");
+	if (journal.sessionId !== ob.sessionUuid || journal.cwd !== ob.cwd) return fail(journal.sessionId !== ob.sessionUuid ? "SEAT_REBOUND" : "PLANE_SEAT_UNBOUND", journal.sessionId !== ob.sessionUuid ? "journal session differs from the bound runtime; zero sends" : "journal cwd differs from the bound runtime; zero sends");
 	if (payloadKind.kind === "slash") {
 		return fail("SLASH_UNPROVABLE", "slash control has no journal proof contract (only /goal set BODY does); zero sends");
 	}

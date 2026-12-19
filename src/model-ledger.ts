@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { opendirSync, realpathSync, type Dir } from "node:fs";
 import { join, resolve } from "node:path";
 import { readJsonl, type ReadResult } from "./kitlib/jsonl.ts";
-import { parseSessionJournalTail, readSessionTail } from "./plane-tern.ts";
+import { parseSessionJournalTail, readSessionTail } from "./session-journal.ts";
 import { inspectModelActivity } from "./model-activity.ts";
 import { inspectVerifyLedger, type OriginalClaimEvidence } from "./verify-ledger.ts";
 import { inspectModelWeek } from "./work-doctor.ts";
