@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import type { PresentationResult } from "./output.ts";
-import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts";
+import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts"; import { checkPlanCitations, emptyPlanCitationReport, type PlanCitationReport } from "./planning-cite.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
@@ -144,7 +144,7 @@ type ConvertReport = {
 	br_cycle_error: string | null;
 	br_list_exit_code: number | null;
 	br_list_error: string | null;
-	planning_score_bead_metrics: PlanningBeadMetrics;
+	planning_score_bead_metrics: PlanningBeadMetrics; claim_citations: PlanCitationReport;
 	beads_over_one_product_file: ProductFileWidthEntry[];
 	database_path?: string;
 	db_refusal?: string;
@@ -998,7 +998,7 @@ function reportText(data: ConvertReport): string {
 	lines.push("", "Item findings:");
 	if (!data.item_findings.length) lines.push("(none)");
 	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "") + " " + finding.code + ": " + finding.message);
-	lines.push("", "Beads over one product file:");
+	lines.push("", "Claim citations:"); const claim = data.claim_citations ?? emptyPlanCitationReport(); if (!claim.findings.length) lines.push("(none)"); else for (const finding of claim.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); lines.push("", "Beads over one product file:");
 	const widthEntries = data.beads_over_one_product_file ?? [];
 	if (!widthEntries.length) lines.push("(none)");
 	else for (const entry of widthEntries) lines.push("- " + entry.slug + " (line " + entry.line + "): " + entry.product_files.join(", "));
@@ -1079,7 +1079,7 @@ function baseReport(planPath: string, mission: string, dbDir: string): ConvertRe
 		br_cycle_stdout: "", br_cycle_stderr: "", br_cycle_error: null,
 		br_list_exit_code: null, br_list_error: null,
 		planning_score_bead_metrics: { median_description_chars: null, planning_score_median_chars: null, acceptance_share: null, deps_per_bead: null, mission_beads: null },
-		beads_over_one_product_file: [],
+		beads_over_one_product_file: [], claim_citations: emptyPlanCitationReport(),
 	};
 }
 
@@ -1686,7 +1686,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		initial.item_findings = [{ code: "PLAN_READ_FAILED", message: error instanceof Error ? error.message : String(error) }];
 		return finish(initial, 1);
 	}
-	const parsed = parsePlan(source);
+	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd });
 	const items = parsed.items;
 	const findings = itemFindings(items, mission);
 	const coverage = coverageFindings(items);
@@ -1698,7 +1698,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		item_findings: findings,
 		uncovered_what_letters: coverage,
 		dependency_cycles: graph.cycles,
-		beads_over_one_product_file: productFileWidthReport(source),
+		beads_over_one_product_file: productFileWidthReport(source), claim_citations: citationReport,
 	});
 	if (!items.length && !parsed.unparseable.length) {
 		initial.item_findings = [...findings, { code: "NO_PLAN_ITEMS", message: "no executable plan items found: executable items must sit inside a fenced ```text block" }];
@@ -1861,7 +1861,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	});
 	const clean = parsed.unparseable.length === 0 && findings.length === 0 && coverage.length === 0 && graph.cycles.length === 0 &&
 		createFailures.length === 0 && created.length === items.length && dependencyFailures.length === 0 &&
-		lintClean === true && cycleClean === true && listed?.exit_code === 0 && !listed.error && nativeList.error === null;
+		lintClean === true && cycleClean === true && listed?.exit_code === 0 && !listed.error && nativeList.error === null && citationReport.findings.length === 0;
 	initial.overall = clean ? "CLEAN" : "FINDINGS";
 	return finish(initial, clean ? 0 : 1);
 }
@@ -2202,15 +2202,15 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	const deadline = performance.now() + Math.min(options.deadlineMs ?? BR_TIMEOUT_MS, BR_TIMEOUT_MS);
 	if (!isSlug(mission)) return { verdict: "FAIL", diagnostics: [{ code: "INVALID_MISSION", message: "--mission must be a lowercase slug" }] };
 	const readPlan = () => readLocalArtifact(planPath, { allowedRoot: options.allowedRoot ? cwd : planDir, maxBytes: MAX_PLAN_BYTES });
-	let plan;
+	let plan; let source = "";
 	let parsed;
 	try {
 		plan = readPlan();
-		parsed = parsePlan(new TextDecoder("utf-8", { fatal: true }).decode(plan.bytes));
+		source = new TextDecoder("utf-8", { fatal: true }).decode(plan.bytes); parsed = parsePlan(source);
 	} catch (error) {
 		return unknown("PLAN_READ_FAILED", String(error));
 	}
-	try { checkAdmissionPlan(parsed, mission, diagnostics); }
+	try { checkAdmissionPlan(parsed, mission, diagnostics); for (const item of checkPlanCitations(source, { root: cwd }).findings) diagnostics.push({ code: item.code, line: item.line, message: item.message }); }
 	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
 	const review = parseAdmissionReview(parsed.reviewLines);
 	if ("code" in review) return { verdict: "FAIL", diagnostics: [...diagnostics, review] };

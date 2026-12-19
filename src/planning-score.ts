@@ -5,7 +5,7 @@ import { record } from "./mcp-sources.ts";
 import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue } from "./planning-end-state.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
 import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
-import type { PresentationResult } from "./output.ts";
+import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts";
 
 export type PlanningStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
 export type PlanningMetric = { value: unknown; target: unknown; status: PlanningStatus; weight: number; evidence?: Record<string, unknown> };
@@ -135,7 +135,7 @@ const MAX_RECEIPT_BYTES = 1_048_576;
 const PLAN_CONFIG_REL = join(".omp", "plan.toml");
 const DEFAULT_PLAN_MISSION = "plan";
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
-const SCORE_METRIC_NAMES = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "bead_self_contained", "bead_breadth", "plan_to_code_hours", "plan_ship_ratio_7d", "main_green", "plan_end_state", "plan_end_state_visual"] as const;
+const SCORE_METRIC_NAMES = ["plan_present","plan_rounds","plan_last_diff","converted_once","coverage_checks","polish_rounds","polish_last_changed","bead_self_contained","bead_breadth","plan_to_code_hours","plan_ship_ratio_7d","main_green","plan_end_state","plan_end_state_visual","claim_citations"] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
 const CODE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".mjs", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue"]);
 const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
@@ -715,7 +715,7 @@ export function scorePlanningSnapshot(snapshot: PlanningScoreSnapshot, tuning: P
 	else { scorePlanPresence(snapshot, target, put); scoreHistoryMetrics(snapshot, target, put); scorePlanToCode(snapshot, target, put); }
 	scoreBeadQuality(snapshot, target, put);
 	scoreBeadBreadth(snapshot, target, put);
-	scoreEndStateMetrics(snapshot, target, put);
+	scoreEndStateMetrics(snapshot, target, put); scoreClaimCitations(snapshot, target, put);
 	const planShip = planShipRatio(snapshot, tuning);
 	put("plan_ship_ratio_7d", planShip.value, "<= " + String(target("plan_ship_ratio_7d", 2)), planShip.status, planShip.evidence);
 	const ci = localMainGreenOrHosted(snapshot.ci);
@@ -940,7 +940,7 @@ function singleRepoEntry(options: PlanningScoreOptions, fleet: readonly FleetRep
 		...(planConfig ? { planConfig: expandPath(planConfig, home, options.cwd ?? process.cwd()) } : {}) }];
 }
 function targetForMetric(name: string, tuning: PlanningScoreTuning): unknown {
-	if (name === "plan_end_state" || name === "plan_end_state_visual") return tuning.targets[name] ?? true;
+	if (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations") return tuning.targets[name] ?? true;
 	if (name === "bead_self_contained") return beadQualityBounds((key, fallback) => tuning.targets[key] ?? fallback);
 	if (name === "bead_breadth") return {
 		max_files: tuning.targets.bead_breadth_max_files ?? 5,
@@ -1235,11 +1235,11 @@ function validateTuning(raw: Record<string, unknown>): PlanningScoreTuning | nul
 	for (const key of requiredTargets) if (numberValue(targets[key]) === null) return null;
 	if (!positiveInteger(targets.bead_breadth_max_files) || !positiveInteger(targets.bead_breadth_max_components)) return null;
 	for (const name of SCORE_METRIC_NAMES) {
-		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual")) continue;
+		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations")) continue;
 		if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
 	}
 	if (typeof targets.plan_present !== "boolean" || typeof targets.main_green !== "boolean") return null;
-	for (const name of ["plan_end_state", "plan_end_state_visual"] as const) if (targets[name] !== undefined && typeof targets[name] !== "boolean") return null;
+	for (const name of ["plan_end_state", "plan_end_state_visual", "claim_citations"] as const) if (targets[name] !== undefined && typeof targets[name] !== "boolean") return null;
 	return { targets: targets as Record<string, number | boolean>, weights: weights as Record<string, number> };
 }
 function readFleetConfig(kitRoot: string, home: string): { raw: Record<string, unknown>; tuning: PlanningScoreTuning; fleet: FleetRepo[]; planDefault: string } | null {
