@@ -1,7 +1,7 @@
 import { UNOWNED_ACTIVE_RULE } from "./scratch.ts";
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE } from "./brief.ts";
 import { PROFILE_RECIPE_KINDS } from "./profile-recipes.ts";
-import { TERN_COMMAND } from "./tern/registry.ts";
+import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts";
 import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
@@ -670,7 +670,7 @@ const lessonsDoctorData: DataSchema = { type: "object",
 		text: { type: "string" },
 	} };
 
-export const COMMANDS: readonly Command[] = [
+export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 	TOOLS_COMMAND,
 	SKILLS_COMMAND,
 	{ name: "frontend", description: "Verify the 30 frontend foundations against the project build", usage: "frontend check [FLAGS]", flags: [],

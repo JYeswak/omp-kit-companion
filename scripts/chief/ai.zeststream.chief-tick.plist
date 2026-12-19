@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ai.zeststream.chief-tick — TICKLOOPNATIVE1 (ompkit-ey4i2.9).
+  Scheduled chief tick through the installed kit (no private skill checkout).
+  Template: render the @...@ placeholders, write the result to
+  ~/Library/LaunchAgents/ai.zeststream.chief-tick.plist, then
+  `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.zeststream.chief-tick.plist`.
+  @TIMER@ is the installed scripts/chief/tick-timer.sh path (rendered at install time).
+  Configure CEO_STATE_DIR (or CHIEF_STATE_DIR) and CHIEF_PROMPT_DIR in
+  EnvironmentVariables below. The timer script is single-flight.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.zeststream.chief-tick</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>@TIMER@</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@WORK_DIR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CEO_STATE_DIR</key>
+    <string>@STATE_DIR@</string>
+    <key>CHIEF_PROMPT_DIR</key>
+    <string>@PROMPT_DIR@</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+</dict>
+</plist>

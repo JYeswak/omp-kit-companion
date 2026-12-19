@@ -156,7 +156,7 @@ import { beadsMigrateCommand } from "./beads-migrate.ts";
 import { cleanClosesCommand } from "./clean-closes.ts";
 import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
-import { toolsVerifyCommand } from "./tools-manifest.ts";
+import { toolsVerifyCommand } from "./tools-manifest.ts"; import { loopCommand, tickCommand } from "./tick-loop.ts";
 import { toolsCatalogCommand } from "./tool-catalog.ts";
 import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./tool-update.ts";
 import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManualCommand } from "./skills-cli.ts";
@@ -227,7 +227,7 @@ registerCommandHandler("disk-admit", (request) => {
 	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
 });
 registerCommandHandler("writewatch census", writewatchCommand);
-registerCommandHandler("writewatch coverage", writewatchCommand);
+registerCommandHandler("writewatch coverage", writewatchCommand); registerCommandHandler("tick run", tickCommand); registerCommandHandler("tick report", tickCommand); registerCommandHandler("tick prove", tickCommand); registerCommandHandler("tick selftest", tickCommand); registerCommandHandler("loop", loopCommand);
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools catalog", toolsCatalogCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);

@@ -23,7 +23,7 @@ const platformTargets: Record<string, string> = {
 	"aarch64-unknown-linux-gnu": "bun-linux-arm64",
 	"x86_64-unknown-linux-gnu": "bun-linux-x64",
 };
-const roots = new Set(["rules", "rules-fleet", "retired", "cases", "policy", "extensions", "examples", "checkers", "config", "skills", "plugins/omp-kit-tern"]);
+const roots = new Set(["rules", "rules-fleet", "retired", "cases", "policy", "extensions", "examples", "checkers", "config", "scripts/chief", "skills", "plugins/omp-kit-tern"]);
 for (const file of RELEASE_DATA_FILES) {
 	const directory = dirname(file);
 	if (directory !== ".") roots.add(directory);
