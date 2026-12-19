@@ -29,7 +29,7 @@ export interface TernSeatBinding {
 	pane: string;
 	windowKey: string;
 	cwd: string;
-	/** Caller Agent Mail project key; never inferred from the target pane cwd. */
+	/** Caller project key retained by addressable callers; the retired Agent Mail store is never read. */
 	identityProject?: string;
 	/** Older fleet-watch snapshot; fresh per-send runtime proof is authoritative. */
 	previousBinding?: TernRuntimeBinding | null;
@@ -884,7 +884,7 @@ export async function observeTernSeat(seat: TernSeatBinding, io: TernObserverIo 
 	return unknownObservation("OBSERVATION_UNAVAILABLE");
 }
 
-/** Validate the exact Agent Mail recipient and current runtime incarnation for a Tern seat. */
+/** Validate the live recipient name and current runtime incarnation for a Tern seat. */
 export async function identifyTernSeat(seat: TernSeatBinding, io: TernObserverIo = defaultTernIo(),
 	opts: TernObserveOptions = {}): Promise<TernIdentityResult> {
 	const window = resolveTernWindow(seat, io, opts.env);
@@ -911,37 +911,14 @@ export async function identifyTernSeat(seat: TernSeatBinding, io: TernObserverIo
 		}
 		return { status: "UNKNOWN", reason, agent: null, binding: null, cwdOk: false, runtimeBinding: null };
 	}
-	const paneId = ternPaneId(seat.pane)!;
-	// WAKEWINDOW1-R: macOS `ps eww` omits another process's environment, so a live target's AGENT_NAME is often
-	// unreadable (null). The exact pane+project Agent Mail row then names the seat, never upgraded to runtime-verified;
-	// a readable AGENT_NAME must still agree with it.
+	// NOAM2: Agent Mail is retired and the Board exposes no per-pane name registry. The live target's
+	// AGENT_NAME is the only runtime-evidenced name; if `ps eww` cannot show it (macOS omits another
+	// process's environment), the identity stays UNKNOWN rather than reading a retired store.
 	const targetAgent = observation.fg?.agentName ?? null;
-	if (typeof seat.identityProject !== "string" || !isAbsolute(seat.identityProject)) {
-		return { status: "REFUSED", code: "PLANE_SEAT_UNBOUND",
-			reason: "caller Agent Mail project is unavailable", agent: null, binding: null,
-			cwdOk: false, runtimeBinding: observation.runtimeBinding };
+	if (targetAgent === null) {
+		return { status: "UNKNOWN", reason: "AGENT_NAME_UNREADABLE", agent: null, binding: null,
+			cwdOk: false, runtimeBinding: null };
 	}
-	const projectKey = resolve(seat.identityProject);
-	const resolution = runCommand(io, ["am", "agents", "resolve-pane", "--project", projectKey,
-		"--pane", `tern:${paneId}`, "--json"], "agent_resolution");
-	if ("error" in resolution) return { status: "REFUSED", code: "PLANE_SEAT_UNBOUND", reason: "Agent Mail identity did not resolve",
-		agent: null, binding: null, cwdOk: false, runtimeBinding: observation.runtimeBinding };
-	const row = objectValue(resolution.value);
-	if (!row || typeof row.agent_name !== "string" || !row.agent_name
-		|| row.pane_id !== `tern:${paneId}` || row.project_key !== projectKey
-		|| (row.binding !== "verified-live" && row.binding !== "legacy-unverified")) {
-		return { status: "REFUSED", code: "PLANE_SEAT_UNBOUND",
-			reason: "Agent Mail identity does not bind this exact Tern pane and project",
-			agent: null, binding: typeof row?.binding === "string" ? row.binding : null, cwdOk: false,
-			runtimeBinding: observation.runtimeBinding };
-	}
-	// The exact pane and project resolved; a different target runtime name is a rebound, not an absent seat.
-	if (targetAgent !== null && row.agent_name !== targetAgent) {
-		return { status: "REFUSED", code: "SEAT_REBOUND",
-			reason: "Target AGENT_NAME differs from the resolved Agent Mail identity", agent: null,
-			binding: row.binding, cwdOk: false, runtimeBinding: observation.runtimeBinding };
-	}
-	const binding = row.binding === "legacy-unverified" && targetAgent !== null ? "runtime-verified" : row.binding;
-	return { status: "IDENTIFIED", agent: row.agent_name, binding, cwdOk: true,
+	return { status: "IDENTIFIED", agent: targetAgent, binding: "runtime-verified", cwdOk: true,
 		runtimeBinding: observation.runtimeBinding! };
 }

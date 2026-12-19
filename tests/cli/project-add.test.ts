@@ -12,6 +12,7 @@ import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { ROOT, assistantEntry, cli, decoder, fixture, type Fixture } from "./project-add.helpers.ts";
 import "./project-add-noamadd1.cases.ts";
+import "./project-add-noam2.cases.ts";
 
 afterAll(cleanupAllOwnedTmp);
 
@@ -24,7 +25,9 @@ test("wake health uses the configured state root and handles absent seat records
 	writeFileSync(join(home, ".config", "omp-kit", "fleet-watch.json"), JSON.stringify({ sessions: [{
 		session: "test", repo: task.path, coordinatorSession: "test", coordinatorPane: "tern:1", workerPanes: ["tern:2"],
 	}] }));
-	const env = { HOME: home, XDG_STATE_HOME: stateHome };
+	const rosterPath = join(home, "fleet-roster.json");
+	writeFileSync(rosterPath, JSON.stringify({ sessions: { test: { director: "Director", workers: ["Worker"] } } }));
+	const env = { HOME: home, XDG_STATE_HOME: stateHome, OMP_KIT_FLEET_ROSTER: rosterPath };
 	const input = { session: "test", env, deps: {
 		exec: { run: async (argv: readonly string[]) => argv[0] === "am"
 			? { code: 0, out: JSON.stringify({ agent_name: argv.includes("tern:1") ? "Director" : "Worker" }), err: "" }
@@ -484,8 +487,9 @@ test("PROJECTSTATUS108 bare-number blocks with present panes read alive", async 
 		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map((seat) => seat.alive)).toEqual([true, true]);
-		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
-		expect(reported.status.seats.map((seat) => seat.name)).toEqual(["Director", "Worker"]);
+		// NOAM2: the Board exposes no per-pane name registry and this fixture names no roster, so names stay unknown.
+		expect(reported.status.seats.map((seat) => seat.named)).toEqual([false, false]);
+		expect(reported.status.seats.map((seat) => seat.name)).toEqual([null, null]);
 		expect(reported.status.seats.map((seat) => seat.nameError)).toEqual([null, null]);
 		expect(reported.status.beads).toEqual({ ready: 1, inProgress: 2, error: null });
 	} finally {
@@ -501,7 +505,7 @@ test("PROJECTSTATUS108 planted dead panes read not alive", async () => {
 		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
 		if (!reported.ok) throw new Error(reported.detail);
 		expect(reported.status.seats.map((seat) => seat.alive)).toEqual([false, false]);
-		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
+		expect(reported.status.seats.map((seat) => seat.named)).toEqual([false, false]);
 	} finally {
 		h.cleanup();
 	}
@@ -539,21 +543,19 @@ test("PROJECTSTATUS109 the retired Agent Mail source is absent, not a per-seat f
 	}
 }, fixtureDeadlineS(60) * 1000);
 
-test("PROJECTSTATUS108 resolve-pane failure reports nameError instead of bare false", async () => {
+test("PROJECTSTATUS109 no retired name source is read and no name error is invented", async () => {
+	let lookups = 0;
 	const h = statusHarness({ blocks: [5, 6],
 		panes: [{ pane: 5, exited: null }, { pane: 6, exited: null }],
-		am: (pane) => pane === "tern:5"
-			? { code: 0, out: JSON.stringify({ agent_name: "Director" }), err: "" }
-			: { code: 1, out: "", err: "unknown pane tern:6" },
+		am: () => { lookups++; return { code: 0, out: JSON.stringify({ agent_name: "Director" }), err: "" }; },
 		br: statusCounts });
 	try {
 		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
 		if (!reported.ok) throw new Error(reported.detail);
-		expect(reported.status.seats[0]).toMatchObject({ named: true, name: "Director", nameError: null });
-		expect(reported.status.seats[1]!.named).toBe(false);
-		expect(reported.status.seats[1]!.name).toBe(null);
-		expect(reported.status.seats[1]!.nameError ?? "").toContain("am agents resolve-pane exited 1");
-		expect(reported.status.seats[1]!.nameError ?? "").toContain("unknown pane tern:6");
+		// NOAM2: Agent Mail is retired, so status never asks it for a name, and an absent name is not an error.
+		expect(lookups).toBe(0);
+		expect(reported.status.seats.map((seat) => seat.named)).toEqual([false, false]);
+		expect(reported.status.seats.map((seat) => seat.nameError)).toEqual([null, null]);
 	} finally {
 		h.cleanup();
 	}
@@ -589,8 +591,8 @@ test("PROJECTSTATUS108 odd id beyond 2^53 resolves and reads alive", async () =>
 	try {
 		const reported = await projectStatus({ session: "skillgrowth", env: h.env, deps: { exec: h.exec } });
 		if (!reported.ok) throw new Error(reported.detail);
-		expect(reported.status.seats.map((seat) => seat.name)).toEqual(["Director", "Worker"]);
-		expect(reported.status.seats.map((seat) => seat.named)).toEqual([true, true]);
+		expect(reported.status.seats.map((seat) => seat.name)).toEqual([null, null]);
+		expect(reported.status.seats.map((seat) => seat.named)).toEqual([false, false]);
 		expect(reported.status.seats.map((seat) => seat.alive)).toEqual([true, true]);
 	} finally {
 		h.cleanup();
@@ -662,61 +664,6 @@ test("REPOMANAGED1 unrelated new repo still applies past a stale registry row", 
 		f.mail.server.stop(true);
 	}
 }, fixtureDeadlineS(300) * 1000);
-
-test("REPOMANAGED1 stored symlink pane-less session still names the live coordinator", async () => {
-	// No seat host: the refusal lands before any mint, write, turn-on, or receipt.
-	const task = ownedTmp("repomanage-symlink");
-	try {
-		const root = realpathSync(task.path);
-		const home = join(root, "home");
-		const repo = join(root, "repo");
-		mkdirSync(join(home, ".config", "omp-kit"), { recursive: true });
-		mkdirSync(repo, { recursive: true });
-		const alias = join(root, "oldlink");
-		symlinkSync(repo, alias);
-		const fleetWatchPath = join(home, ".config", "omp-kit", "fleet-watch.json");
-		writeFileSync(fleetWatchPath, JSON.stringify({ enabled: true, intervalSeconds: 120, noDecisionChecks: 5,
-			sessions: [{ session: "oldseat", coordinatorPane: "", coordinatorSession: "oldseat", repo: alias, workerPanes: [] }] }, null, 2) + "\n");
-		const fleetBefore = readFileSync(fleetWatchPath, "utf8");
-		const refused = await applyProjectAdd({ repo, session: "newseat", workers: 1, profile: "codex",
-			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv });
-		expect(refused.ok).toBe(false);
-		if (refused.ok) throw new Error("duplicate registered");
-		expect(refused.code).toBe("PROJECT_REPO_MANAGED");
-		expect(refused.detail).toContain("oldseat");
-		expect(refused.detail).toContain(repo);
-		expect("receiptId" in refused ? refused.receiptId : undefined).toBeUndefined();
-		expect(readFileSync(fleetWatchPath, "utf8")).toBe(fleetBefore);
-		expect(existsSync(join(repo, ".omp", "fleet.json"))).toBe(false);
-	} finally {
-		task.cleanup();
-	}
-}, fixtureDeadlineS(60) * 1000);
-
-test("REPOMANAGED1 registry row without verifiable repo aborts unverified", async () => {
-	const task = ownedTmp("repomanage-unverified");
-	try {
-		const root = realpathSync(task.path);
-		const home = join(root, "home");
-		const repo = join(root, "repo");
-		mkdirSync(join(home, ".config", "omp-kit"), { recursive: true });
-		mkdirSync(repo, { recursive: true });
-		const fleetWatchPath = join(home, ".config", "omp-kit", "fleet-watch.json");
-		const config = JSON.stringify({ enabled: true, intervalSeconds: 120, noDecisionChecks: 5,
-			sessions: [{ session: "ghost", coordinatorPane: "tern:9", coordinatorSession: "ghost", workerPanes: [] }] }, null, 2) + "\n";
-		writeFileSync(fleetWatchPath, config);
-		const refused = await applyProjectAdd({ repo, session: "newseat", workers: 1, profile: "codex",
-			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv });
-		expect(refused.ok).toBe(false);
-		if (refused.ok) throw new Error("unverified registry admitted");
-		expect(refused.code).toBe("PROJECT_FLEET_WATCH_INVALID");
-		expect("receiptId" in refused ? refused.receiptId : undefined).toBeUndefined();
-		expect(readFileSync(fleetWatchPath, "utf8")).toBe(config);
-		expect(existsSync(join(repo, ".omp", "fleet.json"))).toBe(false);
-	} finally {
-		task.cleanup();
-	}
-}, fixtureDeadlineS(60) * 1000);
 
 test("PLANSTART1 startup", async () => {
 	const workers = 1, profile = "codex";

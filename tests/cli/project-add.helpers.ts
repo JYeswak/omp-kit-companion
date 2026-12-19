@@ -321,6 +321,10 @@ process.exit(1);
 		XDG_CONFIG_HOME: join(home, ".config"),
 		XDG_STATE_HOME: join(home, ".local", "state"),
 		OMP_KIT_FLEET_WATCH_CONFIG: fleetWatchPath,
+		// PLANGATE1: the planning score reads `git log` from the fixture repo; without a ceiling, a
+		// repo with no history of its own would walk up into the enclosing kit checkout and score a
+		// phantom mission, so the plan gate would refuse a fixture that declares no plan.
+		GIT_CEILING_DIRECTORIES: dir,
 		TERN_CTL_BIN: join(bin, "tern"),
 		OMP_KIT_RESPAWN_SEAT: join(bin, "respawn_seat.py"),
 		BR_BIN: join(bin, "br"),
