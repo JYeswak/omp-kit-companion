@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
 import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
 import type { Hold } from "./fleet-guard/board-reservations.ts";
+import { staleHolds, type EndedHold } from "./fleet-guard/reservation-owner.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -12,6 +13,15 @@ export interface ReservationRequest {
 	ttl?: number;
 	checkStaged?: boolean;
 	holder?: string;
+	/** `--stale MINUTES`: also list every open hold older than this. `true` is the flag with no value. */
+	stale?: string | true;
+}
+
+/** A `--stale` limit: undefined when absent, null when it is not a whole number of minutes, else the limit. */
+function staleLimit(raw: string | true | undefined): number | null | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "string" || !/^[0-9]+$/.test(raw)) return null;
+	return Number(raw);
 }
 
 export interface ReservationOutcome {
@@ -70,8 +80,18 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 			return { code: refused.length ? 1 : 0, data: { overall: refused.length ? "REFUSED" : "OK", channel, refused },
 				...(refused.length ? { error: { code: "RESERVED_BY_OTHER", message: refused.map((r) => `${r.path} held by ${r.holders.join(", ")}`).join("; "), remediation: "Unstage those paths or wait for the holder to release." } } : {}) };
 		}
-		const holds = await board.attestedOpen(project);
-		return { code: 0, data: { overall: "OK", channel, holds } };
+		const limit = staleLimit(req.stale);
+		if (limit === null) return { code: 1, data: { overall: "REFUSED" }, error: {
+			code: "STALE_LIMIT_INVALID", message: "--stale takes a whole number of minutes", remediation: "Pass --stale MINUTES (0 or more); nothing was listed." } };
+		if (limit !== undefined && req.checkStaged) return { code: 1, data: { overall: "REFUSED" }, error: {
+			code: "STALE_LIMIT_INVALID", message: "--stale lists open holds and cannot combine with --check-staged", remediation: "Run them as two commands." } };
+		const ended: EndedHold[] = [];
+		const holds = await board.attestedOpen(project, ended);
+		// A keyed project (the shared scratch channel) reports only its own ended holds.
+		const mine = project.key === undefined ? ended : ended.filter((row) => row.path.startsWith(project.key + "/"));
+		const stale = limit === undefined ? undefined : staleHolds(holds, Date.now(), limit);
+		return { code: 0, data: { overall: "OK", channel, holds,
+			...(mine.length ? { ended: mine } : {}), ...(stale === undefined ? {} : { stale_limit_minutes: limit, stale }) } };
 	} catch (error) {
 		if (error instanceof ReservationReleaseUnverified) {
 			return { code: 1, data: { overall: "UNVERIFIED", channel, confirmed_released: error.confirmedReleased }, error: {
