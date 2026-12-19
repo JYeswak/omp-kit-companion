@@ -7,7 +7,8 @@
 # foreign export-only custody permits restricted DB-only writes.
 # Physically owned native fixtures need no pane identity.
 # Real binary resolution: $BR_REAL, else the first `br` on PATH with this
-# shim's own directory removed. Runtime dependencies: POSIX sh, awk, git, am; create guard uses python3 and omp-kit.
+# shim's own directory removed. Runtime dependencies: POSIX sh, awk, git, python3, and omp-kit for
+# Board reservations and the create guard.
 set -u
 
 fail() {
@@ -296,49 +297,130 @@ if [ "$tracker_write" = 1 ]; then
 		tracker_project=$(git rev-parse --show-toplevel 2>/dev/null) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve tracker project root"
 	fi
 	tracker_db_path=${tracker_db_path:-"$tracker_project/.beads/beads.db"}
-	# AMPROBE1 (ompkit-yc1am): the pane identity is not looked up in Agent Mail. The mailbox is retired, and each
-	# `am agents show` copied it (~125 MB) and leaked the copy when its caller's deadline killed am first.
-	conflict_out=$(am file_reservations conflicts "$tracker_project" .beads/issues.jsonl .beads/beads.db 2>&1)
-	conflict_rc=$?
-	[ "$conflict_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation read failed for $tracker_project (rc=$conflict_rc): $conflict_out"
-	case "$conflict_out" in
-		*" conflict(s) found:"*)
-			# BRSHIMNOTICE1: drop notice lines above the table; the count line
-			# starts the authoritative answer.
-			conflict_out=$(printf '%s\n' "$conflict_out" | awk '/^[0-9][0-9]* conflict\(s\) found:/ { take=1 } take')
-			conflict_count=${conflict_out%% *}
-			case "$conflict_count" in ''|*[!0-9]*) fail "BR_SHIM_RESERVATION_UNKNOWN malformed Agent Mail conflict count: $conflict_out" ;; esac
-			tracker_tab=$(printf '\t')
-			conflict_rows=$(printf '%s\n' "$conflict_out" | awk 'NF >= 4 && $1 != "PATH" && $1 != "reservation_read_attestation:" { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }')
-			row_count=$(printf '%s\n' "$conflict_rows" | awk 'NF { n++ } END { print n+0 }')
-			[ "$row_count" = "$conflict_count" ] || fail "BR_SHIM_RESERVATION_UNKNOWN incomplete Agent Mail conflict rows: $conflict_out"
-			foreign_rows=$(printf '%s\n' "$conflict_rows" | awk -F "$tracker_tab" -v agent="$AGENT_NAME" '$2 != agent { print }')
-			if [ -n "$foreign_rows" ]; then
-				reservation_list=$(am file_reservations list "$tracker_project" 2>&1)
-				list_rc=$?
-				[ "$list_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Agent Mail reservation details failed for $tracker_project (rc=$list_rc): $reservation_list"
-				printf '%s\n' "$foreign_rows" | while IFS="$tracker_tab" read -r conflict_path holder pattern expires; do
-					[ -n "$conflict_path" ] || continue
-					reservation_ids=$(printf '%s\n' "$reservation_list" | awk -v pattern="$pattern" -v holder="$holder" -v expires="$expires" '$2 == pattern && $3 == holder && $4 == expires { if (ids != "") ids = ids ","; ids = ids $1 } END { print ids }')
-					[ -n "$reservation_ids" ] || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve reservation id for $holder/$pattern (expires=$expires)"
-					case "$conflict_path" in
-						.beads/issues.jsonl) ;;
-						.beads/beads.db)
-							fail "BR_SHIM_TRACKER_RESERVED path=$conflict_path holder=$holder reservation=$reservation_ids expires=$expires" ;;
-						*) fail "BR_SHIM_RESERVATION_UNKNOWN unexpected tracker conflict path: $conflict_path" ;;
-					esac
-				done
-				reservation_check_rc=$?
-				[ "$reservation_check_rc" -eq 0 ] || exit "$reservation_check_rc"
-				tracker_db_only=1
-			fi
-			;;
-		# BRSHIMNOTICE1: Agent Mail may print notice lines (e.g. project-not-registered)
-		# before the answer. Admit when a line starts with the documented no-conflict
-		# answer; a real conflict table still matches the arm above first.
-		"No conflicts detected."*|*"$shim_nl""No conflicts detected."*) ;;
-		*) fail "BR_SHIM_RESERVATION_UNKNOWN unrecognized Agent Mail conflict response: $conflict_out" ;;
-	esac
+	# AMPROBE1/NOAM2: reservations come from the Board through omp-kit; the pane identity is not looked up in
+	# Agent Mail, which is retired and never probed.
+	reservation_self_dir=$(dirname -- "$self_path") || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve reservation authority"
+	reservation_kit_root=$(CDPATH='' cd -- "$reservation_self_dir/.." && pwd) || fail "BR_SHIM_RESERVATION_UNKNOWN cannot resolve reservation authority"
+	command -v python3 >/dev/null 2>&1 || fail "BR_SHIM_RESERVATION_UNKNOWN python3 is required to read Board reservations"
+	# A fixture may copy the shim into its own bin without the kit beside it: use kitlib_run when it is
+	# beside the shim or in the kit's scripts directory, and otherwise fall back to a bounded subprocess
+	# with the same 60 s deadline, so the read never runs unbounded.
+	reservation_kitlib=""
+	for reservation_candidate in "$reservation_self_dir" "$reservation_kit_root/scripts"; do
+		if [ -f "$reservation_candidate/kitlib_run.py" ]; then reservation_kitlib=$reservation_candidate; break; fi
+	done
+	reservation_read() {
+		python3 -c '
+import fnmatch, json, math, os, subprocess, sys
+from datetime import datetime, timezone
+kitlib = sys.argv[1]
+project = sys.argv[2]
+agent = sys.argv[3]
+argv = sys.argv[4:]
+env = dict(os.environ)
+if kitlib:
+    sys.path.insert(0, kitlib)
+    from kitlib_run import run as bounded_run
+    bounded = bounded_run(argv, deadline_s=60, cwd=project, env=env, max_output_bytes=4 * 1024 * 1024)
+    out, err, rc = bounded.stdout, bounded.stderr, bounded.rc
+    exceeded = bounded.timed_out or bounded.truncated or rc is None
+else:
+    try:
+        finished = subprocess.run(argv, cwd=project, env=env, capture_output=True, timeout=60)
+        out, err, rc = finished.stdout, finished.stderr, finished.returncode
+        exceeded = False
+    except subprocess.TimeoutExpired:
+        out, err, rc = b"", b"", None
+        exceeded = True
+if exceeded:
+    sys.stderr.write("Board reservation read exceeded its execution bounds\n")
+    sys.exit(2)
+if rc != 0:
+    sys.stderr.write(err.decode("utf-8", "replace"))
+    sys.stderr.write(out.decode("utf-8", "replace"))
+    sys.stderr.write("Board reservation read failed (rc=%d)\n" % rc)
+    sys.exit(2)
+try:
+    envelope = json.loads(out.decode("utf-8"))
+except Exception as error:
+    sys.stderr.write("unparseable Board reservation answer: %s\n" % error)
+    sys.exit(2)
+if not isinstance(envelope, dict) or envelope.get("ok") is not True:
+    sys.stderr.write("Board reservation answer is not ok\n")
+    sys.exit(2)
+data = envelope.get("data")
+if not isinstance(data, dict) or not isinstance(data.get("holds"), list):
+    sys.stderr.write("Board reservation answer has no holds list\n")
+    sys.exit(2)
+now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+candidates = (".beads/issues.jsonl", ".beads/beads.db")
+rows = []
+for hold in data["holds"]:
+    if not isinstance(hold, dict):
+        sys.stderr.write("malformed Board hold\n")
+        sys.exit(2)
+    path, holder, hold_id, until = hold.get("path"), hold.get("holder"), hold.get("id"), hold.get("until")
+    if not isinstance(path, str) or not isinstance(holder, str) or not isinstance(hold_id, str) or isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        sys.stderr.write("malformed Board hold fields\n")
+        sys.exit(2)
+    if any(separator in value for value in (path, holder, hold_id) for separator in ("\t", "\n", "\r")):
+        sys.stderr.write("malformed Board hold characters\n")
+        sys.exit(2)
+    if holder.lower() == agent.lower():
+        continue
+    if until <= now_ms:
+        continue
+    for candidate in candidates:
+        if fnmatch.fnmatchcase(candidate, path):
+            expires = datetime.fromtimestamp(until / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            rows.append("%s\t%s\t%s\t%s" % (candidate, holder, hold_id, expires))
+for row in rows:
+    print(row)
+' "$reservation_kitlib" "$tracker_project" "$AGENT_NAME" "$@"
+	}
+	reservation_cli=""
+	if [ -x "$reservation_kit_root/bin/omp-kit" ]; then
+		reservation_cli="$reservation_kit_root/bin/omp-kit"
+	elif command -v omp-kit >/dev/null 2>&1; then
+		reservation_cli=$(command -v omp-kit)
+	fi
+	if [ -n "$reservation_cli" ]; then
+		reservation_out=$(reservation_read "$reservation_cli" reservations --json --project "$tracker_project" 2>&1)
+		reservation_rc=$?
+	elif [ -f "$reservation_kit_root/src/cli.ts" ] && command -v bun >/dev/null 2>&1; then
+		reservation_out=$(reservation_read bun run --no-env-file --config=/dev/null "$reservation_kit_root/src/cli.ts" reservations --json --project "$tracker_project" 2>&1)
+		reservation_rc=$?
+	else
+		fail "BR_SHIM_RESERVATION_UNKNOWN Board reservation authority unavailable; install omp-kit or provide the source checkout's existing Bun runtime"
+	fi
+	[ "$reservation_rc" -eq 0 ] || fail "BR_SHIM_RESERVATION_UNKNOWN Board reservation read failed for $tracker_project (rc=$reservation_rc): $reservation_out"
+	if [ -n "$reservation_out" ]; then
+		tracker_tab=$(printf '\t')
+		reservation_old_ifs=$IFS
+		IFS=$shim_nl
+		set -f
+		for reservation_row in $reservation_out; do
+			reservation_path=${reservation_row%%"$tracker_tab"*}
+			reservation_rest=${reservation_row#*"$tracker_tab"}
+			reservation_holder=${reservation_rest%%"$tracker_tab"*}
+			reservation_rest=${reservation_rest#*"$tracker_tab"}
+			reservation_id=${reservation_rest%%"$tracker_tab"*}
+			reservation_expires=${reservation_rest#*"$tracker_tab"}
+			case "$reservation_path" in
+				.beads/issues.jsonl) tracker_db_only=1 ;;
+				.beads/beads.db)
+					IFS=$reservation_old_ifs
+					set +f
+					fail "BR_SHIM_TRACKER_RESERVED path=$reservation_path holder=$reservation_holder reservation=$reservation_id expires=$reservation_expires" ;;
+				*)
+					IFS=$reservation_old_ifs
+					set +f
+					fail "BR_SHIM_RESERVATION_UNKNOWN unexpected tracker hold path: $reservation_path" ;;
+			esac
+		done
+		IFS=$reservation_old_ifs
+		set +f
+	fi
 fi
 # TRACKERLEASE1: JSONL custody is not database custody. Restrict execution before
 # create admission/delegation as well as the final exec. Prefixing keeps native

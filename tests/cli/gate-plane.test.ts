@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSyn
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFlywheelHost } from "../fleet-guard/kit-flywheel-host.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { inspectAgentBrShimPath, inspectGatePlane, projectAgentBrShimPath } from "../../src/gate-plane.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -76,15 +77,20 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s session-star
 		writeFileSync(marker, "");
 		writeFileSync(fleetConfig, JSON.stringify({ sessions: [] }));
 		const fakeBr = join(fakebin, "br");
-		const fakeAm = join(fakebin, "am");
 		writeFileSync(fakeBr, fixtureBr(rows));
 		chmodSync(fakeBr, 0o755);
-		writeFileSync(fakeAm, "#!/bin/sh\ncase \"${1:-}:${2:-}\" in\n\tagents:show) printf '{}\\n' ;;\n\tfile_reservations:conflicts) printf 'No conflicts detected.\\n' ;;\n\t*) exit 2 ;;\nesac\n");
-		chmodSync(fakeAm, 0o755);
-		// Keep native claim admission on this candidate, not an older installed CLI.
+		// Keep native claim admission on this candidate, not an older installed CLI. The shim also reads
+		// Board reservations through `omp-kit`, so this candidate answers that verb itself and forwards
+		// every other verb to the real CLI.
+		const cleanReservations = JSON.stringify({ ok: true, data: { overall: "OK", channel: "fixture", holds: [] } });
 		writeFileSync(join(fakebin, "omp-kit"), `#!${process.execPath}
-import { runCli } from ${JSON.stringify(join(kitRoot, "src/cli.ts"))};
-process.exitCode = await runCli(process.argv.slice(2));
+const args = process.argv.slice(2);
+if (args[0] === "reservations") {
+	console.log(${JSON.stringify(cleanReservations)});
+} else {
+	const { runCli } = await import(${JSON.stringify(join(kitRoot, "src/cli.ts"))});
+	process.exitCode = await runCli(args);
+}
 `, { mode: 0o755 });
 		symlinkSync(fixtureShim(base, layout), join(bindir, "br"));
 
@@ -128,7 +134,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 		const doctor = await run([
 			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(kitRoot, "src/cli.ts"),
 			"doctor", "--scope", "gates", "--json",
-		], { cwd: kitRoot, deadline_s: 60, env: cliEnv });
+		], { cwd: kitRoot, deadline_s: fixtureDeadlineS(60), env: cliEnv });
 		expect(doctor.rc).toBe(0);
 		const body = JSON.parse(decode(doctor.stdout)) as {
 			data: { findings: { component: string; status: string; reason: string; evidence?: Record<string, unknown> }[] };
@@ -184,7 +190,7 @@ process.exitCode = await runCli(process.argv.slice(2));
 	} finally {
 		owned.cleanup();
 	}
-}, 90_000); // The doctor child is bounded at 60s; leave time to observe that result.
+}, fixtureDeadlineS(120) * 1000); // The doctor child is bounded at fixtureDeadlineS(60); leave time to observe that result.
 
 test.each(["source", "installed-release"] as const)("GATEPLANE1: %s gates scope never discovers unrelated OMP, while omp scope still probes its launcher", async (layout: SeatLayout) => {
 	const owned = ownedTmp("gateplane-scope", { bead: "ompkit-774u.55" });
@@ -207,13 +213,13 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s gates scope 
 			process.execPath, "run", "--no-env-file", "--config=/dev/null", join(kitRoot, "src/cli.ts"), "doctor",
 		];
 		const gates = await run([...doctorCommand, "--scope", "gates", "--json"],
-			{ cwd: kitRoot, deadline_s: 30, env });
+			{ cwd: kitRoot, deadline_s: fixtureDeadlineS(60), env });
 		expect(gates.rc).toBe(0);
 		const gateBody = JSON.parse(decode(gates.stdout)) as { data: { findings: { component: string; status: string }[] } };
 		expect(gateBody.data.findings.find(row => row.component === "gates")?.status).toBe("OK");
 		expect(existsSync(versionLog)).toBe(false);
 
-		const omp = await run([...doctorCommand, "--scope", "omp", "--json"], { cwd: kitRoot, deadline_s: 30, env });
+		const omp = await run([...doctorCommand, "--scope", "omp", "--json"], { cwd: kitRoot, deadline_s: fixtureDeadlineS(60), env });
 		expect(omp.rc).toBe(0);
 		const ompBody = JSON.parse(decode(omp.stdout)) as { data: { findings: { component: string }[] } };
 		expect(ompBody.data.findings.map(row => row.component)).toEqual(["omp"]);
@@ -221,4 +227,4 @@ test.each(["source", "installed-release"] as const)("GATEPLANE1: %s gates scope 
 	} finally {
 		owned.cleanup();
 	}
-}, 90_000);
+}, fixtureDeadlineS(180) * 1000);

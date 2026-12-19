@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
@@ -97,12 +97,12 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 		const project = join(scratch.path, "fixture-project");
 		const beads = join(project, ".beads");
 		const fakebin = join(scratch.path, "fakebin");
+		const candidatebin = join(scratch.path, "candidatebin");
 		const state = join(scratch.path, "state");
 		const database = join(beads, "beads.db");
 		const marker = join(scratch.path, "mutations.log");
 		const fleetConfig = join(scratch.path, "fleet-watch.json");
 		const fakeBr = join(fakebin, "br");
-		const fakeAm = join(fakebin, "am");
 		const replayable = "- [ ] [a] [build] fixture remains readable `true` -> rc 0; planted negative: broken fixture is refused";
 		const unreplayable = "- [ ] [a] [build] fixture is valid; planted negative: missing command is refused";
 		const description = "WHAT: exercise the gate. WHY: catch Python path bypass.";
@@ -113,6 +113,7 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 		};
 		mkdirSync(beads, { recursive: true });
 		mkdirSync(fakebin, { recursive: true });
+		mkdirSync(candidatebin, { recursive: true });
 		mkdirSync(state, { recursive: true });
 		writeFileSync(database, "");
 		writeFileSync(marker, "");
@@ -120,17 +121,32 @@ export async function inspectGatePlane(input: { root: string; home: string; env?
 		const cases = Object.entries(rows).map(([id, row]) => `\t\t${id}) printf '%s\\n' '${JSON.stringify(row)}' ;;`).join("\n");
 		writeFileSync(fakeBr, `#!/bin/sh\nset -eu\ncase "\${1:-}" in\n\tshow)\n\t\tcase "\${2:-}" in\n${cases}\n\t\t*) exit 2 ;;\n\t\tesac\n\t\t;;\n\tlist) printf '%s\\n' '{"issues":[]}' ;;\n\tupdate) printf '%s\\n' "$*" >> "$BR_GATEPLANE_MARKER" ;;\n\tcreate) printf '%s\\n' "$*" >> "$BR_GATEPLANE_MARKER"; printf '%s\\n' '{"id":"created"}' ;;\n\t*) exit 2 ;;\nesac\n`);
 		chmodSync(fakeBr, 0o755);
-		writeFileSync(fakeAm, "#!/bin/sh\ncase \"${1:-}:${2:-}\" in\n\tagents:show) printf '{}\\n' ;;\n\tfile_reservations:conflicts) printf 'No conflicts detected.\\n' ;;\n\t*) exit 2 ;;\nesac\n");
-		chmodSync(fakeAm, 0o755);
 		// The probe must consult this candidate's real claim policy. A compiled
 		// release is already executable; only source mode uses Bun as an interpreter.
-		const candidateCli = join(fakebin, "omp-kit");
+		// The candidate lives in its own directory: `br` must still resolve to the pane
+		// shim, so a fake native `br` cannot share a PATH entry with `omp-kit`.
+		const candidateCli = join(candidatebin, "omp-kit");
+		const cleanReservations = JSON.stringify({ ok: true, data: { overall: "OK", channel: "fixture", holds: [] } });
 		if (import.meta.url.startsWith("file:///$bunfs/")) {
-			symlinkSync(process.execPath, candidateCli);
+			const execPath = process.execPath.replaceAll("'", "'\\''");
+			writeFileSync(candidateCli, `#!/bin/sh
+if [ "\${1:-}" = reservations ]; then
+	printf '%s\\n' '${cleanReservations}'
+	exit 0
+fi
+exec '${execPath}' "$@"
+`, { mode: 0o755 });
 		} else {
+			// NOAM2: src/cli.ts runs its CLI on import, so the candidate is imported only for the verbs the
+			// fixture forwards; a top-level import would execute reservations against the fixture project.
 			writeFileSync(candidateCli, `#!${process.execPath}
-import { runCli } from ${JSON.stringify(join(input.root, "src/cli.ts"))};
-process.exitCode = await runCli(process.argv.slice(2));
+const args = process.argv.slice(2);
+if (args[0] === "reservations") {
+	console.log(${JSON.stringify(cleanReservations)});
+} else {
+	const { runCli } = await import(${JSON.stringify(join(input.root, "src/cli.ts"))});
+	process.exitCode = await runCli(args);
+}
 `, { mode: 0o755 });
 		}
 
@@ -146,7 +162,10 @@ process.exitCode = await runCli(process.argv.slice(2));
 			BR_SHIM_PROJECT: project,
 			HOME: input.home,
 			OMP_KIT_FLEET_WATCH_CONFIG: fleetConfig,
-			PATH: [path.bindir, fakebin, ...pathEntries.filter((entry) => entry !== path.bindir && entry !== fakebin)].join(delimiter),
+			// NOAM2: the pane bin stays first so `br` resolves to the shim under test; the candidate
+			// directory follows so the shim's Board reservation read reaches the candidate CLI, not an
+			// installed omp-kit that refuses a fixture project which is not a git repository.
+			PATH: [path.bindir, candidatebin, fakebin, ...pathEntries.filter((entry) => entry !== path.bindir && entry !== fakebin && entry !== candidatebin)].join(delimiter),
 			XDG_STATE_HOME: state
 		};
 		const childEnv = asEnvironment(probeEnv);
