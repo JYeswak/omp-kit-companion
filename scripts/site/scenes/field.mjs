@@ -5,6 +5,10 @@
  *
  * Constants cite the source line. The engine (seeds, Float32 storage, semi-implicit Euler, alpha/size
  * lerp) is the same as hex.mjs and the copy in the original is verbatim.
+ *
+ * License: derived from agentic_coding_flywheel_setup (apps/web/public/presentation/scene.js),
+ * Copyright (c) 2026 Jeffrey Emanuel, MIT License with OpenAI/Anthropic Rider. The full license,
+ * which applies to this file, is ./LICENSE in this directory.
  */
 import { TAU, N, SEED, seeds } from './hex.mjs';
 

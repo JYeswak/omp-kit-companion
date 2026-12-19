@@ -10,6 +10,10 @@
  * Engine contract (scene.js): N = 420 points; seeds r1, r2, r3 drawn per point from FW.rng(20261203)
  * (logic.js:7). Each frame: time += dt; targets from the scene; spring k = 42 * (0.55 + 0.9 * r1[i]),
  * damping C = 11.5, semi-implicit Euler on Float32 arrays; alpha/size lerp f = min(1, dt * 7).
+ *
+ * License: derived from agentic_coding_flywheel_setup (apps/web/public/presentation/scene.js),
+ * Copyright (c) 2026 Jeffrey Emanuel, MIT License with OpenAI/Anthropic Rider. The full license,
+ * which applies to this file, is ./LICENSE in this directory.
  */
 import { COL } from './colors.mjs';
 

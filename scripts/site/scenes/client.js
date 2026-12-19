@@ -1,6 +1,10 @@
 /**
  * Browser client for the five flywheel presentation scenes (scripted, reduced-motion aware).
  * Bundled to client.iife.js by bun build; mounted on the figure's canvas by the bootstrap the renderer emits.
+ *
+ * License: derived from agentic_coding_flywheel_setup (apps/web/public/presentation/scene.js),
+ * Copyright (c) 2026 Jeffrey Emanuel, MIT License with OpenAI/Anthropic Rider. The full license,
+ * which applies to this file, is ./LICENSE in this directory.
  */
 import { createHexField } from './hex.mjs';
 import { createField } from './field.mjs';
