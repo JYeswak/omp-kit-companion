@@ -62,6 +62,10 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/ladder.sh", "scripts/test-case-report.sh", "scripts/limit-process-tree.sh", "scripts/rule_pipeline.py", "scripts/rule-class.ts", "scripts/runtime-adapter.sh",
 	"scripts/kitlib-manifest-pack.txt",
 	"scripts/foundations-runtime.mjs",
+	// EXTRACTSTREAM1 (ompkit-49tx4): the vendored extract-taste measure.mjs imports
+	// src/kitlib/stream.mjs by its package path; shipped raw without it, the installed
+	// step-4 measure command failed ERR_MODULE_NOT_FOUND while the source checkout worked.
+	"src/kitlib/stream.mjs",
 	"scripts/check-flywheel-invariants.ts", "scripts/ttsr-harness.ts", "scripts/external-live.mjs", "docs/flywheel-invariants.tsv","scripts/skillpick/common.py","scripts/skillpick/corpus.py","scripts/skillpick/build_index.py","scripts/skillpick/sections.py","scripts/skillpick/query.py","scripts/skillpick/drift.py","scripts/skillpick/frontmatter.py","scripts/skillpick/check_offsets.py",
 	"scripts/site/render.mjs", "scripts/site/check.mjs", "scripts/site/tierb.mjs", "scripts/site/metrics.mjs",
 	"scripts/site/coldstart.mjs", "scripts/site/extract.mjs", "scripts/site/extract.run.mjs",

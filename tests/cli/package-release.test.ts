@@ -250,11 +250,20 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
 	const { plan, staged } = await (stagedArchive ??= stagePackageArchive());
 	expect(staged.files).toContain("skills/jeff-planning-enhanced/SKILL.md");
-	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md")))
-		.toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
+	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md"))).toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
+	const vendoredMeasure = join("skills", "frontend-foundations", "vendor", "extract-taste", "measure.mjs");
+	expect(staged.files).toContain(vendoredMeasure); expect(readFileSync(join(staged.root, vendoredMeasure))).toEqual(readFileSync(join(output, "archived-source", vendoredMeasure)));
+	// EXTRACTSTREAM1 (ompkit-49tx4): the vendored measure.mjs imports src/kitlib/stream.mjs
+	// by its package path. A staged release without it made every installed step-4 measure
+	// command fail ERR_MODULE_NOT_FOUND; running the staged file from the staged archive
+	// with no arguments (usage) proves the import resolves there and exits 0.
+	const vendoredStream = join("src", "kitlib", "stream.mjs");
+	expect(staged.files).toContain(vendoredStream); expect(readFileSync(join(staged.root, vendoredStream))).toEqual(readFileSync(join(output, "archived-source", vendoredStream)));
+	const measureUsage = await runBounded([process.execPath, join(staged.root, vendoredMeasure)], { cwd: staged.root, env: { HOME: output, PATH: process.env.PATH ?? "", TMPDIR: output }, deadline_s: 15 });
+	expect(measureUsage.rc, new TextDecoder().decode(measureUsage.stderr)).toBe(0);
+	expect(new TextDecoder().decode(measureUsage.stdout)).toContain("node measure.mjs");
 	expect(staged.files).toContain("config/planning-score.toml");
-	expect(readFileSync(join(staged.root, "config", "planning-score.toml")))
-		.toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
+	expect(readFileSync(join(staged.root, "config", "planning-score.toml"))).toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
 	const shippedRule = readFileSync(join(staged.root, "rules", "kit-close-needs-evidence.md"));
 	const generatedRuleManifest = readFileSync(join(staged.root, "MANIFEST.tsv"), "utf8");
 	const ruleRow = generatedRuleManifest.split("\n").find(row => row.startsWith("kit-close-needs-evidence\t"));
