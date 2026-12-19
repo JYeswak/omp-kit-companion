@@ -75,6 +75,7 @@ Start from the owner's bank (Joshua, 2026-12-17: "one of the key things we need 
 | Q10 | Where does it use the platform's gifts instead of rebuilding them? | Live Activity / Dynamic Island for work in progress, a home-screen widget for today, App Intents / Siri, share sheet, Maps, haptics. |
 | Q11 | What differs between phone and tablet? | The phone carries the quick taps; the tablet carries the walk, the plan and the review; say what each one gets. |
 | Q12 | What is the success bar: which task, how many taps and seconds, measured with the people who will use it? | Named task, tap count and time per key flow, measured on the device with the real crew before ship. |
+| Q13 | What should the reader believe after ten seconds, which finding proves it, and what did it cost to learn? | The page states one thesis; its first visual is that finding operating (a control that changes it, or a before and after), with its evidence one click away; the owner's own words mark the turning point; at least one failure is shown. A page that leads with activity counts, or whose hero has no quantity in it, answers "nothing". |
 
 A question with no answer at design time is written into `questionsNotAsked` as `"open: ..."`, never dropped.
 
