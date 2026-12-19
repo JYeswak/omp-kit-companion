@@ -6,7 +6,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import {
+import type { FrontendGateLedger } from "../../src/frontend-gate.ts";
+// The planted-parent seam: scripts/plant-parent.sh rewrites this env var to the parent copy of
+// frontend-gate.ts, which does not exist there, so a planted box reddens. The dynamic import is
+// required (the specifier is runtime-selected by plant-parent.sh); a static import cannot test the parent.
+const {
 	assessFrontendAdmission,
 	assessFrontendLand,
 	digestFrontendBuild,
@@ -17,8 +21,7 @@ import {
 	frontendCriteriaDigest,
 	frontendVerifyGate,
 	snapshotFrontend,
-	type FrontendGateLedger,
-} from "../../src/frontend-gate.ts";
+} = (await import(process.env.FRONTEND_GATE_MODULE ?? "../../src/frontend-gate.ts")) as typeof import("../../src/frontend-gate.ts");
 import { makeHarness } from "../pipeline/harness.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { command } from "./private-index-land.helpers.ts";
