@@ -465,21 +465,17 @@ publication and recovery adapters below do not replace the worker checkout route
 On a macOS agent login, `omp-kit browser ensure --launch --json` starts or
 reuses the shared Chrome on `127.0.0.1:9225`, using `Profile 2` in
 `~/.local/state/omp-kit/chrome-jfp`. Without `--launch` it only checks.
-A recognized Chromium browser requesting remote debugging makes both paths refuse
-before discovery; the command never stops a browser or emits a WebSocket URL.
-CDP tools use `data.endpoint` and close only owned tabs, never the browser.
-`--expect-endpoint URL` additionally rejects a different client setting.
+A Chromium browser already requesting remote debugging makes both paths refuse;
+CDP tools use `data.endpoint` and close only owned tabs. `--expect-endpoint URL`
+also rejects a different client setting.
 
-Configure the named agent-only OMP profile with `browser.cdpUrl` set to
-`http://127.0.0.1:9225` and `browser.relay` off. Export `PI_BROWSER_RELAY=0`
-in the seat environment before running
-`omp-kit browser ensure --omp-profile NAME --launch --json` from its project.
-Set `OMP_KIT_AGENT_CHROME=1` on `project add --apply` to run that same check
-before creating seats. Use OMP's
-default `browser.open` without `app`. **Raw OMP eval overrides** such as
-`app: "own"`, `app: "chromium"`, or an executable go around kit admission;
-the kit does not block those or other programs that launch browsers directly.
-Profile cache retention and CFS's owner-run service cutover are separate.
+Configure the agent-only OMP profile with `browser.cdpUrl` =
+`http://127.0.0.1:9225` and `browser.relay` off, export `PI_BROWSER_RELAY=0` in
+the seat, and run `omp-kit browser ensure --omp-profile NAME --launch --json`;
+`OMP_KIT_AGENT_CHROME=1` on `project add --apply` checks before creating seats.
+Use OMP's default `browser.open` without `app`. **Raw OMP eval overrides** such as
+`app: "own"`, `app: "chromium"`, or an executable bypass kit admission; the kit
+does not block them. Profile cache retention and CFS's owner-run service cutover are separate.
 
 | Command | Usage | What it does | Example |
 |---|---|---|---|
@@ -542,6 +538,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit custody` | `custody check --repo PATH [--agent NAME] [--reserve [--ttl SECONDS] [--reason TEXT]] PATH` | Whether one repo-relative path may be edited, from git and reservations | `omp-kit custody check --repo /path/to/repo --json doc/README.md` |
 | `omp-kit beads` | `beads migrate [--apply --yes]` | Lossless non-author repair | `omp-kit beads migrate --actor Reviewer` |
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
+| `omp-kit graph hygiene` | `graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]` | Loose beads and stale assignments per goal; repair releases only stale ones | `omp-kit graph hygiene --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
