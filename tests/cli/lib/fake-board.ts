@@ -5,14 +5,25 @@ import { boardChannelFileKey } from "../../../src/fleet-guard/board-reservations
 // A throwaway Board: just the task routes reservations use, with sequential ids.
 export interface FakeTask { id: number; channel: string; labels: Record<string, string>; state: string; epoch: number; token: string; until: number }
 
-export function fakeBoard(seedDir?: string, logFile?: string) {
+export interface FakeBoard {
+	url: string;
+	tasks: FakeTask[];
+	nextId: () => number;
+	setDown: (v: boolean) => void;
+	/** false keeps a lapsed claimed row listed, as a real Board does until its own sweep. */
+	setExpire: (v: boolean) => void;
+	stop: () => void;
+}
+
+export function fakeBoard(seedDir?: string, logFile?: string): FakeBoard {
 	const tasks: FakeTask[] = [];
 	let nextId = 100;
 	let down = false;
 	let racer: string | undefined; // a seat that grabs the next reserved path just before it is created (a lost race)
 	const seedReads = new Map<number, number>();
+	let expiring = true; // false keeps a lapsed row claimed, as a real Board does until its own sweep
 	const expire = (task: FakeTask) => {
-		if (task.state === "claimed" && task.until <= Date.now()) task.state = "ready";
+		if (expiring && task.state === "claimed" && task.until <= Date.now()) task.state = "ready";
 	};
 	const server = Bun.serve({
 		port: 0,
@@ -41,10 +52,10 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 					let seedPath = seedFile(channel);
 					try { readFileSync(seedPath); } catch { seedPath = seedFile("__default"); } // a channel without its own seed reads the default
 					try {
-						const holds = JSON.parse(readFileSync(seedPath, "utf8")) as { id: number; path: string; holder: string; exclusive: boolean; until: number; reads?: number }[];
-						// reads: the hold is visible to that many listings only (a custody lapse between two reads).
+						const holds = JSON.parse(readFileSync(seedPath, "utf8")) as { id: number; path: string; holder: string; exclusive: boolean; until: number; reads?: number; labels?: Record<string, string> }[];
+						// reads: the hold is visible to that many listings only (a custody lapse between two reads); labels: extra Board labels (owner, grant time).
 						for (const h of holds) if (h.reads !== undefined) seedReads.set(h.id, (seedReads.get(h.id) ?? 0) + 1);
-						seeded = holds.filter((h) => h.reads === undefined || (seedReads.get(h.id) ?? 0) <= h.reads).map((h) => ({ id: h.id, channel, labels: { path: h.path, holder: h.holder, exclusive: h.exclusive ? "1" : "0" }, state: "claimed", epoch: 1, token: "seed", until: h.until }));
+						seeded = holds.filter((h) => h.reads === undefined || (seedReads.get(h.id) ?? 0) <= h.reads).map((h) => ({ id: h.id, channel, labels: { path: h.path, holder: h.holder, exclusive: h.exclusive ? "1" : "0", ...h.labels }, state: "claimed", epoch: 1, token: "seed", until: h.until }));
 					} catch { /* no seed file: no seeded holds */ }
 				}
 				const rows = [...tasks, ...seeded].filter((t) => t.channel === channel && t.state === state && t.id > after &&
@@ -93,6 +104,6 @@ export function fakeBoard(seedDir?: string, logFile?: string) {
 			return json({ task: { id: String(t.id) }, until: new Date(t.until).toISOString() });
 		},
 	});
-	return { url: `http://127.0.0.1:${server.port}/api/board`, tasks, nextId: () => nextId++, setDown: (v: boolean) => { down = v; }, stop: () => server.stop(true) };
+	return { url: `http://127.0.0.1:${server.port}/api/board`, tasks, nextId: () => nextId++, setDown: (v: boolean) => { down = v; }, setExpire: (v: boolean) => { expiring = v; }, stop: () => server.stop(true) };
 }
 
