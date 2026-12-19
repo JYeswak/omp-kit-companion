@@ -608,7 +608,7 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 		const first = judged[0]!;
 		const shown = (entry: Judged): string => entry.candidate.scope === "children" ? `${entry.rel}/*` : entry.rel;
 		if (gaps.kind === "identity") {
-			return refuse("WRITE_OWN_NO_IDENTITY", `writing ${first.candidate.spelled} (${shown(first)} in the canonical checkout ${root}) needs an identified caller holding an exclusive reservation; set AGENT_NAME to your Agent Mail identity and reserve it: \`am file_reservations reserve ${quote(root)} <AGENT_NAME> ${quote(shown(first))} --exclusive --reason <bead>\`, ${EXPORT_ROUTE}`);
+			return refuse("WRITE_OWN_NO_IDENTITY", `writing ${first.candidate.spelled} (${shown(first)} in the canonical checkout ${root}) needs an identified caller holding an exclusive reservation; set AGENT_NAME to your seat name and reserve it: \`omp-kit reservations reserve ${quote(shown(first))} --reason <bead> --exclusive\`, ${EXPORT_ROUTE}`);
 		}
 		if (gaps.kind === "unavailable") {
 			return refuse("WRITE_OWN_LOOKUP_UNAVAILABLE", `the reservation lookup \`omp-kit reservations --project ${quote(root)} --json\` (the Board read for ${quote(gaps.agent)}) failed: ${gaps.why}; so ${shown(first)} in the canonical checkout ${root} cannot be proven reserved; restore the Board (BOARD_URL answers GET /me) before writing`);
@@ -656,7 +656,7 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 		const reserved = reserveForSeat(root, gaps.agent, free.length > 0 ? free : [shown(missing)], reason);
 		if (!reserved.ok) {
 			const path = quote(shown(missing));
-			return refuse("WRITE_OWN_UNRESERVED", `${missing.candidate.spelled} is ${shown(missing)} in the canonical checkout ${root}, and ${gaps.agent} holds no live exclusive Board reservation covering it. The guard's automatic reserve failed (${reserved.why}); reserve it first: \`am file_reservations reserve ${quote(root)} ${quote(gaps.agent)} ${path} --exclusive --reason <bead>\` (MCP file_reservation_paths project_key=${JSON.stringify(root)} agent_name=${JSON.stringify(gaps.agent)} paths=[${JSON.stringify(shown(missing))}] exclusive=true), ${EXPORT_ROUTE}`);
+			return refuse("WRITE_OWN_UNRESERVED", `${missing.candidate.spelled} is ${shown(missing)} in the canonical checkout ${root}, and ${gaps.agent} holds no live exclusive Board reservation covering it. The guard's automatic reserve failed (${reserved.why}); reserve it first as ${quote(gaps.agent)}: \`omp-kit reservations reserve ${path} --reason <bead> --exclusive\`, ${EXPORT_ROUTE}`);
 		}
 		const grant = checkReserveGrant(reserved.body, free.length > 0 ? free : [shown(missing)]);
 		if (grant.status === "conflict") {
@@ -674,7 +674,7 @@ async function judge(candidates: readonly Candidate[], context: WriteOwnContext)
 			const holder = verify.kind === "checked" ? verify.foreign.find((other) => other.path === entry.probe)?.holder : undefined;
 			if (holder !== undefined) return heldRefusal(root, gaps.agent, entry, holder, shown);
 			const short = grant.status === "short" ? ` the grant covered [${free.filter((path) => !grant.missing.includes(path)).join(", ")}] but not ${grant.missing.join(",")}` : "";
-			return refuse("WRITE_OWN_UNRESERVED", `${entry.candidate.spelled} is ${shown(entry)} in the canonical checkout ${root}, and ${gaps.agent} holds no live exclusive Board reservation covering it. The guard's automatic reserve did not take${short}; reserve it first: \`am file_reservations reserve ${quote(root)} ${quote(gaps.agent)} ${quote(shown(entry))} --exclusive --reason <bead>\`, ${EXPORT_ROUTE}`);
+			return refuse("WRITE_OWN_UNRESERVED", `${entry.candidate.spelled} is ${shown(entry)} in the canonical checkout ${root}, and ${gaps.agent} holds no live exclusive Board reservation covering it. The guard's automatic reserve did not take${short}; reserve it first as ${quote(gaps.agent)}: \`omp-kit reservations reserve ${quote(shown(entry))} --reason <bead> --exclusive\`, ${EXPORT_ROUTE}`);
 		}
 		say(context, `fleet-guard write-ownership: auto-reserved ${free.length > 0 ? free.join(", ") : shown(missing)} in ${root} for ${gaps.agent} (exclusive, ttl ${RESERVE_TTL_S}s, reason ${reason}); the write is admitted.`);
 	}
