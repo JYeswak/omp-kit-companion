@@ -104,7 +104,7 @@ import { appendLog } from "./scratch.ts";
 import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
-import { runPlanningScore } from "./planning-score.ts";
+import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
 import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
@@ -5955,7 +5955,7 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 }
 registerTernHandlers(registerCommandHandler);
 for (const subcommand of ["build", "query", "validate", "drift"]) registerCommandHandler(`tern-ref ${subcommand}`, ternRefCommand);
-registerCommandHandler("planning score", planningScoreCommand);
+registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand);
 function planningConvertCommand(request: ParsedCommand): CliResult {
 	const planFlag = request.flags.get("--plan");
 	const missionFlag = request.flags.get("--mission");
