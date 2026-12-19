@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import type { PresentationResult } from "./output.ts";
-import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts";
+import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts"; import { planningSkillsLines, readSkillsBesidePlan, type PlanSkillFinding } from "./planning-skills.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
@@ -145,7 +145,7 @@ type ConvertReport = {
 	br_list_exit_code: number | null;
 	br_list_error: string | null;
 	planning_score_bead_metrics: PlanningBeadMetrics;
-	beads_over_one_product_file: ProductFileWidthEntry[];
+	beads_over_one_product_file: ProductFileWidthEntry[]; planning_skills?: PlanSkillFinding[];
 	database_path?: string;
 	db_refusal?: string;
 	apply?: boolean;
@@ -1050,7 +1050,7 @@ function reportText(data: ConvertReport): string {
 		if (data.apply_failure) lines.push("Apply failed at " + data.apply_failure.step + ": " + data.apply_failure.message);
 		if (data.apply_failure?.reconciliation_error) lines.push("Apply write reconciliation: " + data.apply_failure.reconciliation_error);
 	}
-	return lines.join("\n");
+	return [...lines, ...planningSkillsLines(data.planning_skills)].join("\n");
 }
 
 function finish(data: ConvertReport, code: BrExitCode): PresentationResult {
@@ -1698,7 +1698,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		item_findings: findings,
 		uncovered_what_letters: coverage,
 		dependency_cycles: graph.cycles,
-		beads_over_one_product_file: productFileWidthReport(source),
+		beads_over_one_product_file: productFileWidthReport(source), planning_skills: readSkillsBesidePlan(planPath).findings,
 	});
 	if (!items.length && !parsed.unparseable.length) {
 		initial.item_findings = [...findings, { code: "NO_PLAN_ITEMS", message: "no executable plan items found: executable items must sit inside a fenced ```text block" }];

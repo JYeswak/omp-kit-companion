@@ -6,7 +6,7 @@ import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
-import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts";
+import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts";
 
 export type Flag = {
 	readonly aliases?: readonly string[];
@@ -291,7 +291,7 @@ const planningConvertData: DataSchema = { type: "object", required: ["kind", "ov
 	br_cycle_exit_code: { type: ["number", "null"] }, br_cycle_count: { type: ["number", "null"] }, br_cycle_clean: { type: ["boolean", "null"] }, br_cycle_parse_error: { type: ["string", "null"] },
 	br_cycle_stdout: { type: "string" }, br_cycle_stderr: { type: "string" }, br_cycle_error: { type: ["string", "null"] },
 	br_list_exit_code: { type: ["number", "null"] }, br_list_error: { type: ["string", "null"] },
-	planning_score_bead_metrics: { type: "object", required: ["median_description_chars", "planning_score_median_chars", "acceptance_share", "deps_per_bead", "mission_beads"], properties: { median_description_chars: { type: ["number", "null"] }, planning_score_median_chars: { type: ["number", "null"] }, acceptance_share: { type: ["number", "null"] }, deps_per_bead: { type: ["number", "null"] }, mission_beads: { type: ["number", "null"] } } },
+	planning_score_bead_metrics: { type: "object", required: ["median_description_chars", "planning_score_median_chars", "acceptance_share", "deps_per_bead", "mission_beads"], properties: { median_description_chars: { type: ["number", "null"] }, planning_score_median_chars: { type: ["number", "null"] }, acceptance_share: { type: ["number", "null"] }, deps_per_bead: { type: ["number", "null"] }, mission_beads: { type: ["number", "null"] } } }, planning_skills: { type: "array" },
 	apply: { type: "boolean" }, tracker_root: { type: "string" },
 	reused_items: { type: "array", items: { type: "object", required: ["slug", "title", "id", "line", "external_ref"], properties: { slug: { type: "string" }, title: { type: "string" }, id: { type: "string" }, line: { type: "number" }, external_ref: { type: "string" } } } },
 	amended_targets: { type: "array", items: { type: "object", required: ["id", "slugs", "acceptance_added", "contributions_added", "status"], properties: { id: { type: "string" }, slugs: { type: "array", items: { type: "string" } }, acceptance_added: { type: "array", items: { type: "string" } }, contributions_added: { type: "array", items: { type: "string" } }, status: { enum: ["AMENDED", "UNCHANGED"] } } } },
@@ -919,7 +919,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		{ name: "--bead", value: "ID", description: "Related bead and normal commit trailer; required with --commit" },
 		{ name: "--commit", description: "Commit only the clean lesson path on main and publish main; refuses existing path dirt" },
 	], example: "omp-kit checkin --done br-123 --next 'Verify the consumer' --bead br-123 --commit --json", mutation: true, runnable: true, dataSchema: lessonData },
-	{ name: "planning", description: "Report planning diagnostics, convert plans, run one fresh review round, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|convert|round|kickoff|prompt|reviews", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+	{ name: "planning", description: "Report planning diagnostics, match plan sections to skills, convert plans, run one fresh review round, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|skills|convert|round|kickoff|prompt|reviews", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; --record saves the bound verdict the conveyor plan gate reads and never grants launch admission by itself", usage: "planning score [--repo PATH] [--fleet] [--record] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
@@ -958,7 +958,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 			{ name: "--reviewer-model", value: "MODEL", description: "Reviewer model for the fresh session" },
 			{ name: "--out", value: "DIR", description: "Directory receiving rounds.jsonl; created when missing" },
 		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundModesData },
-	], runnable: false },
+		PLANNING_SKILLS_SUBCOMMAND], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [
 		{ name: "validate", description: "Check required mission fields and registered check hashes", usage: "mission validate [--project PATH] [--json]", flags: [
 			{ name: "--project", value: "PATH", description: "Project root to validate; defaults to the current directory" },

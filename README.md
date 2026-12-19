@@ -513,7 +513,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit skills` | `skills find Q... [--bm25] [--sections] \| skills index \| skills manual [--profile NAME] \| skills canary-report` | Find skills, return exact sections, build their corpus, apply or undo a smaller catalog, report canary searches; stale fallback marked. | `omp-kit skills find isolated checkout --sections --json` |
 | `omp-kit lsp` | `lsp setup --plan [--project PATH] [--file PATH]` | Readiness only; full needs source-backed OMP | `omp-kit lsp setup --plan --json` |
 | `omp-kit memory` | `memory audit --store-root PATH --yes` | Consented audit of a Mnemopi store | `omp-kit memory audit --store-root /private/isolated/mnemopi --yes --json` |
-| `omp-kit planning` | `planning score\|convert\|round\|kickoff\|prompt\|reviews` | Planning diagnostics, rounds, and prompts. | `omp-kit planning score --fleet --json` |
+| `omp-kit planning` | `planning score\|skills\|convert\|round\|kickoff\|prompt\|reviews` | Planning diagnostics and skills. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml`; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
 | `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work needs its author's `in_review` handoff before replay; open-bead verification stays supported | `omp-kit verify x` |
