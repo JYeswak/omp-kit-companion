@@ -77,7 +77,8 @@ test("pending acks and owed scratch are ranked after pull work", async () => {
 	adapters.acks = async () => known([{ id: 1 }]);
 	adapters.scratch = async () => known({ data: { sessions: [{ dir: "/owned" }] } });
 	const result = await next({ role: "worker", agent: "Me" }, adapters);
-	expect(result.data.actions?.map(a => a.station)).toEqual(["finish", "grade", "rework", "claim", "research", "inbox", "dispose"]);
+	// NOAM2: the retired am CLI has no acks action, so the acks fact can no longer add an inbox entry.
+	expect(result.data.actions?.map(a => a.station)).toEqual(["finish", "grade", "rework", "claim", "research", "dispose"]);
 });
 
 for (const failure of ["absent", "timeout", "malformed"] as const) test(`bounded adapter ${failure} becomes UNKNOWN`, async () => {
