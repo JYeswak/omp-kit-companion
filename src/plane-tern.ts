@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { seatRecordPath, seatStateDir, type SeatRecord } from "../extensions/kit-seat.ts";
+import { isClaudeProfileSeatShell, isTernBundledOmp } from "./plane-tern-claude.ts";
 import { MAX_SESSION_BYTES, readAnchoredSessionTail, readSessionTail, readSessionView,
 	SESSION_TAIL_WINDOW_BYTES, type SessionJournalView, type SessionProofRange } from "./session-journal.ts";
 // Temporary compatibility re-export for src/project-add.ts (reserved by another seat); drop it when that lane points its imports at ./session-journal.ts.
@@ -432,24 +433,12 @@ export function parseTernInspection(snapshot: unknown, seat: TernSeatBinding): T
 		exited: null, sessionFile };
 }
 
-/**
- * SENDOMP1 (ompkit-fp72.135.3.85): Tern launches its bundled OMP as `<Tern app support>/omp/versions/<semver>`, so
- * the process is named for its version. Only that absolute layout counts; a version-named binary anywhere else is
- * not OMP. No home or app-support prefix is assumed.
- */
-function isTernBundledOmp(command: string): boolean {
-	if (!isAbsolute(command)) return false;
-	const versionDir = dirname(command);
-	if (basename(versionDir) !== "versions" || basename(dirname(versionDir)) !== "omp") return false;
-	const parts = basename(command).split(".");
-	return parts.length === 3 && parts.every((part) => part.length > 0 && [...part].every((ch) => ch >= "0" && ch <= "9"));
-}
-
 function commandIsOmp(process: Record<string, unknown>, argv: string[]): boolean {
 	const name = typeof process.name === "string" ? process.name.toLowerCase() : "";
 	const executable = typeof process.executable === "string" ? basename(process.executable).toLowerCase() : "";
 	const command = argv.length > 0 ? basename(argv[0]!).toLowerCase() : "";
-	return name === "omp" || executable === "omp" || command === "omp" || (argv.length > 0 && isTernBundledOmp(argv[0]!));
+	return name === "omp" || executable === "omp" || command === "omp" || (argv.length > 0 && isTernBundledOmp(argv[0]!))
+		|| isClaudeProfileSeatShell(argv);
 }
 
 /** Parse Tern's actual per-pane process result; only its foreground OMP process is accepted. */
