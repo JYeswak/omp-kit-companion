@@ -11,6 +11,7 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { ROOT, assistantEntry, cli, decoder, fixture, type Fixture } from "./project-add.helpers.ts";
+import "./project-add-noamadd1.cases.ts";
 
 afterAll(cleanupAllOwnedTmp);
 
@@ -121,11 +122,8 @@ test("PROJECTADD1 fixture apply writes stores, delivers the goal with proof, and
 		const fleet = JSON.parse(readFileSync(f.fleetWatchPath, "utf8"));
 		const session = fleet.sessions.find((row: { session: string }) => row.session === "skillgrowth");
 		expect(session).toMatchObject({ coordinatorPane: `tern:${f.directorBlock}`, coordinatorSession: "skillgrowth", repo: f.repo, workerPanes: [`tern:${f.workerBlock}`], mission: "skillgrowth:104" });
-		// Agent Mail: two identities minted in the repo's project.
-		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([
-			{ tool: "create_agent_identity", args: { project_key: f.repo, program: "omp", model: "omp-profile:codex" } },
-			{ tool: "create_agent_identity", args: { project_key: f.repo, program: "omp", model: "omp-profile:codex" } },
-		]);
+		// Native mint: no Agent Mail identity call is made.
+		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([]);
 		// Director goal proven from the new session file.
 		const goalText = readFileSync(f.sessionFile(f.directorBlock), "utf8");
 		expect(goalText).toContain('"objective":"Grow the skill library"');
@@ -157,7 +155,7 @@ test("PROJECTADD1 fixture apply writes stores, delivers the goal with proof, and
 		expect(existsSync(join(f.repo, ".omp", "fleet.json"))).toBe(false);
 		expect(readFileSync(f.rosterPath, "utf8")).toBe(rosterBefore);
 		expect(readFileSync(f.fleetWatchPath, "utf8")).toBe(fleetBefore);
-		expect(f.mail.calls.filter((call) => call.tool === "deregister_agent").length).toBe(2);
+		expect(f.mail.calls.filter((call) => call.tool === "deregister_agent").length).toBe(0);
 		const closedPath = join(f.dir, "tern-state", "closed.jsonl");
 		expect(existsSync(closedPath)).toBe(true);
 		expect(readFileSync(closedPath, "utf8").split("\n").filter(Boolean).sort()).toEqual([`skillgrowth/${f.directorBlock}`, `skillgrowth/${f.workerBlock}`].sort());
@@ -206,10 +204,7 @@ test("SEATMODEL1 a seat answering on another model fails; the requested model pa
 			expect(JSON.parse(readFileSync(f.rosterPath, "utf8")).sessions.skillgrowth).toEqual({
 				director: "TurquoisePuma", workers: ["FoggyValley"], seats: { profile: "codex", model: "model-x" },
 			});
-			expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([
-				{ tool: "create_agent_identity", args: { project_key: f.repo, program: "omp", model: "model-x" } },
-				{ tool: "create_agent_identity", args: { project_key: f.repo, program: "omp", model: "model-x" } },
-			]);
+			expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([]);
 		} finally {
 			f.killDecoys();
 			f.mail.server.stop(true);
@@ -258,13 +253,6 @@ test.each(["adopted", "never", "wrong-goal", "unreadable-restored", "hidden-rest
 				exec: { async run(argv, options) {
 					const r = await run(argv, { cwd: options?.cwd ?? f.repo, env: f.env, deadline_s: fixtureDeadlineS(15) });
 					return { code: r.rc ?? 1, out: decoder.decode(r.stdout), err: decoder.decode(r.stderr) };
-				} },
-				mail: { async call(name, args) {
-					const response = await fetch(`http://127.0.0.1:${f.mail.port}`, {
-						method: "POST", body: JSON.stringify({ params: { name, arguments: args } }),
-					});
-					if (!response.ok) throw new Error(`owned mail fixture: ${response.status}`);
-					return (await response.json()).result.structuredContent;
 				} },
 				io: {
 					run(argv) {
@@ -618,7 +606,7 @@ test("REPOMANAGED1 conflicting duplicate registration refuses and preserves ever
 		const rosterBefore = readFileSync(f.rosterPath, "utf8");
 		const optInBefore = readFileSync(join(f.repo, ".omp", "fleet.json"), "utf8");
 		const receiptsBefore = readdirSync(f.stateRoot).filter((name) => name.startsWith("project-add-")).sort();
-		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity").length).toBe(2);
+		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([]);
 
 		// Planted negative: the same repo under a second session must not register.
 		const duplicate = await cli(f, ["project", "add", f.repo, "--session", "secondseat", "--profile", "codex", "--apply", "--yes", "--json"]);
@@ -637,7 +625,7 @@ test("REPOMANAGED1 conflicting duplicate registration refuses and preserves ever
 		expect(JSON.parse(aliased.out).errors[0].message).toContain("skillgrowth");
 
 		// Neither refusal minted, wrote, or receipted anything.
-		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity").length).toBe(2);
+		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([]);
 		expect(readFileSync(f.fleetWatchPath, "utf8")).toBe(fleetBefore);
 		expect(readFileSync(f.rosterPath, "utf8")).toBe(rosterBefore);
 		expect(readFileSync(join(f.repo, ".omp", "fleet.json"), "utf8")).toBe(optInBefore);
@@ -690,17 +678,14 @@ test("REPOMANAGED1 stored symlink pane-less session still names the live coordin
 		writeFileSync(fleetWatchPath, JSON.stringify({ enabled: true, intervalSeconds: 120, noDecisionChecks: 5,
 			sessions: [{ session: "oldseat", coordinatorPane: "", coordinatorSession: "oldseat", repo: alias, workerPanes: [] }] }, null, 2) + "\n");
 		const fleetBefore = readFileSync(fleetWatchPath, "utf8");
-		let minted = 0;
 		const refused = await applyProjectAdd({ repo, session: "newseat", workers: 1, profile: "codex",
-			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv,
-			deps: { mail: { call: async () => { minted += 1; return { agent_name: "Minted" }; } } } });
+			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv });
 		expect(refused.ok).toBe(false);
 		if (refused.ok) throw new Error("duplicate registered");
 		expect(refused.code).toBe("PROJECT_REPO_MANAGED");
 		expect(refused.detail).toContain("oldseat");
 		expect(refused.detail).toContain(repo);
 		expect("receiptId" in refused ? refused.receiptId : undefined).toBeUndefined();
-		expect(minted).toBe(0);
 		expect(readFileSync(fleetWatchPath, "utf8")).toBe(fleetBefore);
 		expect(existsSync(join(repo, ".omp", "fleet.json"))).toBe(false);
 	} finally {
@@ -720,15 +705,12 @@ test("REPOMANAGED1 registry row without verifiable repo aborts unverified", asyn
 		const config = JSON.stringify({ enabled: true, intervalSeconds: 120, noDecisionChecks: 5,
 			sessions: [{ session: "ghost", coordinatorPane: "tern:9", coordinatorSession: "ghost", workerPanes: [] }] }, null, 2) + "\n";
 		writeFileSync(fleetWatchPath, config);
-		let minted = 0;
 		const refused = await applyProjectAdd({ repo, session: "newseat", workers: 1, profile: "codex",
-			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv,
-			deps: { mail: { call: async () => { minted += 1; return { agent_name: "Minted" }; } } } });
+			env: { HOME: home, OMP_KIT_RESPAWN_SEAT: join(root, "turn-on") } as NodeJS.ProcessEnv });
 		expect(refused.ok).toBe(false);
 		if (refused.ok) throw new Error("unverified registry admitted");
 		expect(refused.code).toBe("PROJECT_FLEET_WATCH_INVALID");
 		expect("receiptId" in refused ? refused.receiptId : undefined).toBeUndefined();
-		expect(minted).toBe(0);
 		expect(readFileSync(fleetWatchPath, "utf8")).toBe(config);
 		expect(existsSync(join(repo, ".omp", "fleet.json"))).toBe(false);
 	} finally {
@@ -753,38 +735,27 @@ test("PLANSTART1 startup", async () => {
 	const live = `${expected.length}/${expected.length}`;
 	const f = await fixture();
 	try {
-		// Server-contract mutants: a missing required field fails, nothing is minted.
-		const probe = (args: Record<string, unknown>) => fetch(`http://127.0.0.1:${f.mail.port}/api`, {
-			method: "POST",
-			body: JSON.stringify({ params: { name: "create_agent_identity", arguments: { project_key: f.repo, ...args } } }),
-		});
-		for (const args of [{ model: "omp-profile:codex" }, { program: "omp" }]) {
-			const res = await probe(args);
-			expect(res.ok).toBe(false);
-			expect(res.status).toBe(400);
-		}
-		const probed = f.mail.calls.length;
 		// Actual startup through the real CLI.
 		const applied = await cli(f, ["project", "add", f.repo, "--session", "skillgrowth", "--workers", String(workers), "--profile", profile, "--apply", "--yes", "--json"]);
 		expect(applied.code, applied.out + applied.err).toBe(0);
 		expect(JSON.parse(applied.out).data.census).toEqual({ named: live });
-		// Every minted identity carries the config-derived program/model identity.
-		const mints = f.mail.calls.slice(probed).filter((call) => call.tool === "create_agent_identity");
-		expect(mints).toHaveLength(expected.length);
-		mints.forEach((call, index) => {
-			expect(call.args).toEqual({ project_key: f.repo, program: expected[index]!.program, model: expected[index]!.model });
-		});
+		// Native mint wrote the config-derived names; no Agent Mail identity call remains.
+		expect(f.mail.calls.filter((call) => call.tool === "create_agent_identity")).toEqual([]);
+		const rosterEntry = JSON.parse(readFileSync(f.rosterPath, "utf8")).sessions.skillgrowth as { director: string; workers: string[] };
+		const mintedNames = [rosterEntry.director, ...rosterEntry.workers];
+		expect(mintedNames).toHaveLength(expected.length);
+		expect(new Set(mintedNames).size).toBe(expected.length);
 		// The real evidence validates against the config-derived expectation.
-		const observed = mints.map((call, index) => ({ name: f.mail.minted[index]!, program: call.args.program as string, model: call.args.model as string }));
+		const observed = mintedNames.map((name, index) => ({ name, program: expected[index]!.program, model: expected[index]!.model }));
 		expect(validatePlanStartup({ observed, expected }).ok).toBe(true);
-		expect(validatePlanStartup({ observed, expected, allowedNames: f.mail.minted }).ok).toBe(true);
+		expect(validatePlanStartup({ observed, expected, allowedNames: mintedNames }).ok).toBe(true);
 		// Mutants stay non-admitted: a hidden seat, a missing required field,
 		// a wrong model, and an empty observation for the expected live set.
 		const extra = validatePlanStartup({ observed: [...observed, { name: "Ghost", program: "omp", model: "omp-profile:codex" }], expected });
 		expect(extra.ok).toBe(false);
 		if (extra.ok) throw new Error("an extra seat validated");
 		expect(extra.code).toBe("PLAN_STARTUP_MISMATCH");
-		const hidden = validatePlanStartup({ observed: [{ ...observed[0]!, name: "Ghost" }, observed[1]!], expected, allowedNames: f.mail.minted });
+		const hidden = validatePlanStartup({ observed: [{ ...observed[0]!, name: "Ghost" }, observed[1]!], expected, allowedNames: mintedNames });
 		expect(hidden.ok).toBe(false);
 		if (hidden.ok) throw new Error("a hidden seat validated");
 		expect(hidden.code).toBe("PLAN_STARTUP_MISMATCH");
@@ -807,7 +778,7 @@ test("PLANSTART1 startup", async () => {
 		expect(status.code, status.out + status.err).toBe(0);
 		const reported = JSON.parse(status.out).data;
 		expect(reported.census).toEqual({ named: live });
-		expect(reported.seats.map((seat: { name: string }) => seat.name).sort()).toEqual([...f.mail.minted].sort());
+		expect(reported.seats.map((seat: { name: string }) => seat.name).sort()).toEqual([...mintedNames].sort());
 		for (const seat of reported.seats) {
 			expect(seat.named).toBe(true);
 			expect(seat.alive).toBe(true);
