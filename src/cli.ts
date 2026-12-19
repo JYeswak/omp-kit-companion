@@ -42,7 +42,7 @@ import { applyRepairPlan, planDeepDoctor, planRepair, type RepairDecision } from
 import { applyRepoIndexRepair, planRepoIndexRepair } from "./repo-index.ts";
 import { ContextInputError, contextFinding, runCapabilitiesCheck, runContextInventory, validateProfileName } from "./context.ts";
 import { renderSkillSet, SkillSetInputError } from "./skill-set.ts";
-import { nativeRchExecutor, runRchCycle } from "./rch-cycle.ts";
+import { nativeRchExecutor, runRchCycle } from "./rch-cycle.ts"; import { reproCheckCommand } from "./repro-check.ts";
 import { CORPUS_PLAN, CorpusInputError, runCorpus } from "./corpus.ts";
 import { calibrateCorpus, type CalibrationInput, type FireLabel } from "./rule-calibration.ts";
 import { DIAGNOSTIC_SCOPE_COMPONENTS, diagnose, health, inspectDicklesworthstone, inspectRegexTools, type DiagnosticStatus, type Finding } from "./diagnostics.ts";
@@ -6289,7 +6289,7 @@ async function rchLeaseCommand(request: ParsedCommand): Promise<CliResult> {
 		process.off("SIGTERM", cancelled);
 	}
 }
-registerCommandHandler("rch lease", rchLeaseCommand);
+registerCommandHandler("rch lease", rchLeaseCommand); registerCommandHandler("repro check", reproCheckCommand);
 function drainFlag(flag: string | true | undefined): string | null {
 	if (typeof flag !== "string" || !flag.trim()) return null;
 	return flag;
