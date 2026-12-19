@@ -56,7 +56,6 @@ status: current
 | `OMP_KIT_ATTEST_OWNER`, `GH_BIN` | Installer attestation owner and `gh` binary | `JYeswak`, `gh` |
 | `OMP_KIT_BIN` | Command the pre-commit hook runs | `omp-kit` |
 | `TMUX_TMPDIR` | tmux socket directory for tmux-based operations | none |
-| `AGENT_MAIL_STORAGE_ROOT` | Agent Mail store for reservations and fleet scopes | unset: `UNVERIFIED` |
 | `BEADS_DB` | Tracker database for `doctor --scope flywheel` | `<project>/.beads/beads.db` |
 
 Example files:

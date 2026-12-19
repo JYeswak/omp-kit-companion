@@ -1,14 +1,15 @@
 /**
  * kit-seat-identity: SEATNAME1 (ompkit-d5cd5). A seat restored without AGENT_NAME takes its name from its own
- * Tern pane's Agent Mail identity files, at plugin load, before any other kit extension reads the environment.
+ * Tern pane's identity files, at plugin load, before any other kit extension reads the environment.
  *
  * Tern restores a pane as `omp --restore <session file>` (2026-11-08: a daemon restart did this to every seat),
- * and that process has no AGENT_NAME, so every guard that reads it refuses the seat's own writes. register_agent /
- * macro_start_session write `~/.config/agent-mail/identity/<project hash>/tern-<block>` = `{"name":"X"}` for the
- * calling pane. When AGENT_NAME is unset and those files for this process's own TERN_PANE give exactly one valid
- * name, that name is set in process.env: the same state as a seat launched with `AGENT_NAME=X omp ...`, read by
- * every guard, hook and child process. Anything else (an existing AGENT_NAME, no pane, no file, two names, a
- * malformed name) changes nothing.
+ * and that process has no AGENT_NAME, so every guard that reads it refuses the seat's own writes. The files are
+ * the legacy store `~/.config/agent-mail/identity/<project hash>/tern-<block>` = `{"name":"X"}`: Agent Mail's
+ * server is retired (J-2026-11-24-09) and no live tool writes the store anymore, but the files already on disk
+ * still name their panes, so this read keeps restored seats working. When AGENT_NAME is unset and those files for
+ * this process's own TERN_PANE give exactly one valid name, that name is set in process.env: the same state as a
+ * seat launched with `AGENT_NAME=X omp ...`, read by every guard, hook and child process. Anything else (an
+ * existing AGENT_NAME, no pane, no file, two names, a malformed name) changes nothing.
  */
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";

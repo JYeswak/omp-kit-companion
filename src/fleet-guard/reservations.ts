@@ -54,7 +54,7 @@ interface CacheEntry {
 const CACHE_TTL_MS = 30_000;
 const cache = new Map<string, CacheEntry>();
 const RESERVATION_REASON =
-	"fleet-guard reservations: tracked edits require an active exclusive Agent Mail reservation. Call file_reservation_paths first; see AGENTS.md Working on main.";
+	"fleet-guard reservations: tracked edits require an active exclusive Board reservation. Reserve with `omp-kit reservations reserve` first; see AGENTS.md Working on main.";
 
 export function clearReservationCache(): void {
 	cache.clear();
@@ -306,7 +306,9 @@ async function checkHotRenewal(
 interface BashReservationCall { kind: "reserve" | "renew"; event: ReservationEvent }
 
 /**
- * `am file_reservations reserve|renew` CLI calls in a bash command, parsed
+ * Retired-CLI compat guard: `am file_reservations reserve|renew` calls in a
+ * bash command (the Agent Mail server is gone; commands from older scripts are
+ * judged, never encouraged), parsed
  * source-aware (only an UNQUOTED `am file_reservations <verb>` head counts, so
  * echoed text never triggers). reserve: PROJECT AGENT PATHS... with --ttl
  * seconds (CLI default 3600) and --exclusive/--shared; a call without --shared
