@@ -276,19 +276,23 @@ test("SVC1: interval caps sit below cadence", () => {
 });
 
 
-test("SVC1 planted: a run under high load writes SKIPPED-LOAD and does no work", () => {
+test("SVC1 planted: a saturated run writes SKIPPED-LOAD naming both readings and does no work", () => {
 	expect(LOAD_GATE_FACTOR).toBe(2.5);
-	const verdict = gateRunLoad(87, 32);
+	const verdict = gateRunLoad(87, 32, undefined, 0.95);
 	expect(verdict.proceed).toBe(false);
 	if (verdict.proceed) throw new Error("expected skip");
 	expect(verdict.status).toBe("SKIPPED-LOAD");
 	expect(verdict.exit).toBe(SKIPPED_LOAD_EXIT);
 	expect(verdict.detail).toContain("No work was done");
+	expect(verdict.detail).toContain("cpu");
+	expect(verdict.detail).toContain("load 87");
 });
 
-test("SVC1: a run under normal load proceeds", () => {
-	expect(gateRunLoad(10, 32)).toEqual({ proceed: true });
-	expect(gateRunLoad(80, 32).proceed).toBe(true);
+test("SVC1: a run under normal load proceeds, and a thread-count spike on an idle host admits", () => {
+	expect(gateRunLoad(10, 32, undefined, 0.1)).toEqual({ proceed: true });
+	expect(gateRunLoad(80, 32, undefined, 0.1).proceed).toBe(true);
+	expect(gateRunLoad(87, 32, undefined, 0.1)).toEqual({ proceed: true });
+	expect(gateRunLoad(150, 32, undefined, 0.05).proceed).toBe(false);
 });
 
 test("LOADWATCH1: the load watchdog is exempt from the load gate; every other job still skips", () => {
@@ -512,7 +516,12 @@ test("CANCELP0: actual source service runner cleans a non-fleet-lessons timeout"
 		// under test here. Omit OMP from this isolated PATH (truthful null),
 		// rather than supplying an echo-version stub or timing that probe.
 		cwd: root, env: { ...fixtureEnv(), HOME: root, TMPDIR: root, PATH: `${LAUNCHER_TABLE}:${bin}:/usr/bin:/bin`, XDG_STATE_HOME: join(root, ".local", "state"),
-			OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "1000", AGENT_NAME: "CancelP0Fixture" },
+			// ADMITFIX1 (ompkit-yqqzg): this test judges timeout cleanup, not
+			// admission. It already pins the load leg via OMP_KIT_LOAD_OVERRIDE;
+			// pin the CPU leg idle too, so a busy host cannot refuse with
+			// SKIPPED-LOAD (exit 4) instead of running to TIMEOUT (exit 1).
+			// Admission itself is covered by admission-cpu.test.ts.
+			OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "1000", AGENT_NAME: "CancelP0Fixture" },
 		deadline_s: 30,
 	});
 	try {

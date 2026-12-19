@@ -117,9 +117,10 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 		IMSG_STUB_STATE: state,
 		TMUX_TMPDIR: join(home, "tmux"),
 		AGENT_NAME: "TestBridge",
-		// The service run path gates on host load (SKIPPED-LOAD at 2.5x cores); pin it so a busy host
-		// cannot turn IMSGRUN1's native-body assertion into a skip (IMSGLOADPIN1, 2026-12-17).
-		OMP_KIT_LOAD_OVERRIDE: "0/8",
+		// The service run path gates on measured CPU saturation (80%) or load1 at 3.75x cores (SKIPPED-LOAD);
+		// pin both legs low so a busy host cannot turn IMSGRUN1's native-body assertion into a skip
+		// (IMSGLOADPIN1, 2026-12-17; CPU leg ADMITFIX1, 2026-12-17).
+		OMP_KIT_LOAD_OVERRIDE: "0/8", OMP_KIT_CPU_BUSY_FAKE: "0.1",
 		PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
 		GIT_CEILING_DIRECTORIES: home,
 		GIT_CONFIG_GLOBAL: "/dev/null",

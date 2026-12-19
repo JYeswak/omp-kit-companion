@@ -103,7 +103,7 @@ const real = { ...os };
 let reads = 0;
 mock.module('node:os', () => ({ ...real, loadavg: () => [++reads === 1 ? 100000 : 0, 0, 0] }));
 `);
-	const result = await invoke(root, ["heavy", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "" }, { preload });
+	const result = await invoke(root, ["heavy", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "", OMP_KIT_CPU_BUSY_FAKE: "0.1" }, { preload });
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stderr).toContain("LOAD_DIAGNOSIS load1=100000");
 	expect(result.stdout).toBe("MEASUREMENT_RAN\n");
