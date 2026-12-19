@@ -1,6 +1,6 @@
 // Affected-test source dependencies: src/land.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, command, expectLandSchema, git, remoteHead, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
@@ -331,14 +331,23 @@ test("LANDREBASE1 exact-parent carries the GREEN verdict across a re-parent and 
 	const setup = exactParentSetup();
 	// Give both repositories a disjoint peer object, without moving either main.
 	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
+	mkdirSync(join(setup.work, "scripts"), { recursive: true });
+	mkdirSync(join(setup.work, "tests"), { recursive: true });
 	writeFileSync(join(setup.work, "peer.txt"), "peer work\n");
-	git(setup.work, ["add", "peer.txt"]);
-	git(setup.work, ["commit", "-m", "independent peer commit [test]"]);
+	writeFileSync(join(setup.work, "scripts", "affected-tests.ts"), `if (process.argv.includes("--root")) console.log("tests/reparent-selected.test.ts");\n`);
+	writeFileSync(join(setup.work, "tests", "reparent-selected.test.ts"), [
+		`import { expect, test } from "bun:test";`,
+		`import { readFileSync } from "node:fs";`,
+		`test("merged tree keeps the reviewed bytes", () => { expect(readFileSync("reviewed.txt", "utf8")).toBe("reviewed bytes\\n"); });`,
+		"",
+	].join("\n"));
+	git(setup.work, ["add", "--", "peer.txt", "scripts/affected-tests.ts", "tests/reparent-selected.test.ts"]);
+	git(setup.work, ["commit", "-m", "independent peer commit with selected test [test]"]);
 	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
 	git(setup.work, ["switch", "-q", "main"]);
 	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
 	// The first gate run (on the reviewed commit) advances origin and goes GREEN; a second run on the
-	// re-parented commit would be RED. The stable patch-id carried the verdict, so the second never ran.
+	// re-parented commit would be RED. The verbatim patch-id carried the verdict, so the second never ran.
 	const advanced = join(scratch, `exact-parent-advanced-${globalThis.fixtureNumber++}`);
 	const gateLog = join(scratch, `exact-parent-gate-${globalThis.fixtureNumber++}.log`);
 	writeExactParentGate(setup.work, [

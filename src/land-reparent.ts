@@ -5,14 +5,14 @@ import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
 /** `reviewed_diff_sha256` and `published_diff_sha256` are the full-index diffs either side of the rebase.
- * They differ whenever the tip shifted a hunk's line numbers or index blobs; the stable patch-id is the
+ * They differ whenever the tip shifted a hunk's line numbers or index blobs; the verbatim patch-id is the
  * identity the approval follows, while range-diff remains the evidence shown when a hunk changed. */
 export type RetestRecord = {
 	status: "PASS" | "FAIL" | "UNRUN";
 	selected: string[]; ran: number; failed: number; rc: number | null; detail: string;
 };
 export type RebaseRecord = {
-	from: string; to: string; base: string; range_diff: "IDENTICAL"; commits: number;
+	from: string; to: string; base: string; range_diff: "IDENTICAL"; range_diff_evidence?: string; commits: number;
 	reviewed_diff_sha256: string; published_diff_sha256: string;
 	reviewed_patch_id: string; published_patch_id: string; patch_id: string;
 	inherited_trunk_paths?: string[];
@@ -102,13 +102,13 @@ export function patchIdentityDrift(reviewed: RawDiffEntry[], published: RawDiffE
 }
 
 /**
- * Stable identity of one patch (git patch-id --stable): index lines, hunk offsets and whitespace-only
- * movement do not change it, while a changed hunk or context line does. Feed the same full-context
- * diff bytes used for the review binding so this helper never sees a narrower patch than the gate.
+ * Exact identity of one patch (git patch-id --verbatim): index lines and hunk offsets do not change it,
+ * while whitespace, hunk text and context changes do. Feed the same full-context diff bytes used for the
+ * review binding so this helper never sees a narrower patch than the gate.
  */
-export async function stablePatchIdFromDiff(repo: string, diff: Uint8Array, deadlineS = 30): Promise<string | null> {
+export async function verbatimPatchIdFromDiff(repo: string, diff: Uint8Array, deadlineS = 30): Promise<string | null> {
 	if (diff.byteLength === 0) return null;
-	const result = await kitlibRun(["git", "patch-id", "--stable"], {
+	const result = await kitlibRun(["git", "patch-id", "--verbatim"], {
 		cwd: repo, env: gitEnvironment(), stdin: diff, deadline_s: deadlineS, max_output_bytes: 8 * 1024,
 	});
 	if (result.rc !== 0 || result.timed_out || result.killed || result.truncated || result.total_truncated) return null;
@@ -146,18 +146,18 @@ const RETEST_DEADLINE_S = 600;
 
 /**
  * Re-run the affected tests selected for the reviewed patch on the re-parented tree. This is deliberately
- * narrower than a full gate: the approval and gate verdict follow the stable patch-id, and only the tests
- * selected from the successor's changed paths must prove the merge with the new trunk stayed green.
+ * narrower than a full gate: the approval and gate verdict may follow the verbatim patch-id only when at
+ * least one selected test actually ran and passed; an empty selection returns UNRUN so land runs the full gate.
  */
 export async function retestReparentedCandidate(repo: string, base: string, candidate: string): Promise<RetestRecord> {
 	const changedRun = gitSync(repo, ["diff", "--no-renames", "--name-only", base, candidate]);
 	if (changedRun.code !== 0 || changedRun.interrupted)
 		return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: `changed paths unreadable: ${previewText(changedRun.err.trim() || `git exited ${String(changedRun.code)}`, 300)}` };
 	const changed = changedRun.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-	if (changed.length === 0) return { status: "PASS", selected: [], ran: 0, failed: 0, rc: 0, detail: "no changed paths" };
+	if (changed.length === 0) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no changed paths; full gate required" };
 	const selectorInBase = gitSync(repo, ["cat-file", "-e", `${base}:scripts/affected-tests.ts`]).code === 0;
 	const selectorInCandidate = gitSync(repo, ["cat-file", "-e", `${candidate}:scripts/affected-tests.ts`]).code === 0;
-	if (!selectorInBase && !selectorInCandidate) return { status: "PASS", selected: [], ran: 0, failed: 0, rc: 0, detail: "no affected-tests selector in the tree" };
+	if (!selectorInBase && !selectorInCandidate) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no affected-tests selector in either tree; full gate required" };
 	const baseTree = await exportRetestTree(repo, base);
 	if (baseTree === null) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: `base ${base.slice(0, 12)} could not be exported for the re-test` };
 	const candidateTree = await exportRetestTree(repo, candidate);
@@ -169,7 +169,7 @@ export async function retestReparentedCandidate(repo: string, base: string, cand
 		const baseSelector = join(baseTree.cwd, "scripts", "affected-tests.ts");
 		const candidateSelector = join(candidateTree.cwd, "scripts", "affected-tests.ts");
 		const selector = existsSync(baseSelector) ? baseSelector : existsSync(candidateSelector) ? candidateSelector : null;
-		if (selector === null) return { status: "PASS", selected: [], ran: 0, failed: 0, rc: 0, detail: "no affected-tests selector in the tree" };
+		if (selector === null) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no affected-tests selector in the tree; full gate required" };
 		const selectorRun = await kitlibRun(["bun", "run", "--no-env-file", "--config=/dev/null", selector,
 			"--root", candidateTree.cwd, ...changed.flatMap((path) => ["--changed-file", path])], {
 			cwd: baseTree.cwd, env: { ...gitEnvironment(), FRESH_GATE_REPO: repo }, deadline_s: 120, max_output_bytes: 1024 * 1024,
@@ -177,7 +177,7 @@ export async function retestReparentedCandidate(repo: string, base: string, cand
 		if (selectorRun.rc !== 0 || selectorRun.timed_out || selectorRun.killed || selectorRun.truncated || selectorRun.total_truncated)
 			return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: selectorRun.rc, detail: `affected-tests selector failed (rc ${String(selectorRun.rc)}): ${previewText(new TextDecoder().decode(selectorRun.stderr).trim(), 300)}` };
 		const selected = new TextDecoder().decode(selectorRun.stdout).split("\n").map((line) => line.trim()).filter((file) => file !== "" && existsSync(join(candidateTree.cwd, file)));
-		if (selected.length === 0) return { status: "PASS", selected: [], ran: 0, failed: 0, rc: 0, detail: "no selected tests" };
+		if (selected.length === 0) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no affected tests selected; full gate required" };
 		const scratchDir = join(candidateTree.cwd, "var", "agent-tmp");
 		mkdirSync(scratchDir, { recursive: true });
 		if (!existsSync(join(candidateTree.cwd, ".git"))) gitSync(candidateTree.cwd, ["init", "-q"]);
@@ -226,7 +226,7 @@ export type CleanReparentProof = { base: string };
  * LANDREPARENT1: accept a merge queue's re-parented publication only when land's own result proves
  * the successor carries the approved candidate's patch unchanged: overall PUSHED, a single-commit
  * range-diff IDENTICAL, the approved candidate as root_candidate, the published SHA as candidate,
- * the reviewed diff digest bound to the approval, and a stable patch-id/receipt that agree when present.
+ * the reviewed diff digest bound to the approval, and a verbatim patch-id/receipt that agree when present.
  * Every other differing or unproven SHA stays BLOCKED:pr-land-unverified.
  */
 export function cleanMergeQueueReparent(envelope: unknown, approved: string, landed: string, approvedDiff: string): CleanReparentProof | null {
@@ -283,8 +283,14 @@ export function cleanMergeQueueReparent(envelope: unknown, approved: string, lan
 			reviewedDigestBound = true;
 		}
 		if ("published_diff_sha256" in receipt && !sha256(receipt.published_diff_sha256)) return null;
+		let gateReused: boolean | null = null;
+		let gateRanOnSuccessor = false;
 		if ("gate" in receipt) {
 			const gate = receipt.gate;
+			if (typeof gate === "object" && gate !== null && !Array.isArray(gate)) {
+				if ("reused" in gate && typeof gate.reused === "boolean") gateReused = gate.reused;
+				if ("ran_on_successor" in gate && gate.ran_on_successor === true) gateRanOnSuccessor = true;
+			}
 			const gateVerdict = typeof gate === "string"
 				? gate
 				: typeof gate === "object" && gate !== null && !Array.isArray(gate) && "verdict" in gate && typeof gate.verdict === "string"
@@ -293,10 +299,12 @@ export function cleanMergeQueueReparent(envelope: unknown, approved: string, lan
 			if (gateVerdict !== null && gateVerdict !== "PASS") return null;
 		}
 		if ("gate_verdict" in receipt && receipt.gate_verdict !== "PASS") return null;
+		const fullGateRan = gateReused === false && gateRanOnSuccessor;
 		if ("retest" in receipt && receipt.retest !== null) {
-			if (typeof receipt.retest !== "object" || Array.isArray(receipt.retest) || !("status" in receipt.retest) || receipt.retest.status !== "PASS") return null;
+			if (typeof receipt.retest !== "object" || Array.isArray(receipt.retest) || !("status" in receipt.retest) || typeof receipt.retest.status !== "string") return null;
+			if (receipt.retest.status !== "PASS" && !fullGateRan) return null;
 		}
-		if ("retest_status" in receipt && receipt.retest_status !== "PASS") return null;
+		if ("retest_status" in receipt && receipt.retest_status !== "PASS" && !fullGateRan) return null;
 	}
 	if (!reviewedDigestBound) return null;
 	return { base: rebase.base };
