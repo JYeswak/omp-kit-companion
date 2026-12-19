@@ -1,0 +1,1 @@
+- load: LOADENV1 names its changelog fragment after the bead slug (PR #982)
