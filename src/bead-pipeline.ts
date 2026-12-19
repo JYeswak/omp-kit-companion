@@ -4677,7 +4677,6 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	persist();
 	return ci;
 }
-
 /**
  * Land the candidate. Returns null once it is landed; returns the rework when
  * the reviewed change must go back to a builder: origin/main moved and it cannot
@@ -4915,6 +4914,9 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 					maxTicks: UNJUDGED_MAX_TICKS,
 				});
 			}
+			// LANDPUBENV1 (ompkit-h2nju): a member refusal carrying a seat/Board identity code is a host condition: retry, not rework.
+			const memberRefusal = /refused by ([A-Za-z0-9_.-]+)(?:: ([A-Z][A-Z0-9_]{2,}))?/.exec(refusal);
+			if (memberRefusal !== null && /^(?:AGENT_NAME_REQUIRED|BOARD_[A-Z_]+|IDENTITY_[A-Z_]+|BR_SHIM_[A-Z_]+|TRACKER_[A-Z_]+|RESERVATION_[A-Z_]+)$/.test(memberRefusal[2] ?? "")) throw waitFor("land-gate-member-refused", `land gate refused at ${memberRefusal[1]} (rc ${String(land.rc)}): ${refusal}`, "BLOCKED:land-gate-member-refused");
 			// land's publication gate refused the exact candidate because scripts/fresh-gate.sh went RED: LANDAB1 classifies the RED (rerun + parent A/B) before any builder is called. A gate refused heavy admission never judged the commit; that stays terminal.
 			if (/LAND_PUBLICATION_REFUSED[^]*scripts\/fresh-gate\.sh: (?:FRESH-GATE: )?RED\b/.test(refusal) && !/heavy refused admission/i.test(refusal)) {
 				const fate = await freshGateRework(ledger, env, timeoutS, refusal, loadLine(env));
@@ -4969,7 +4971,6 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		releaseLandLease(hold);
 	}
 }
-
 /**
  * Parent moved: re-parent the reviewed commit onto the new origin/main tip
  * without touching a working tree (`git merge-tree --write-tree` plus
@@ -5072,7 +5073,6 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 	}
 	return null;
 }
-
 /**
  * A land-bound bead goes back to a builder: the earlier APPROVE does not cover
  * the new bytes, and the tracker should show it back in rework (`in_review ->

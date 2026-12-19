@@ -1,0 +1,2 @@
+- `omp-kit land` now reports a publication gate that refused at a member as `refused by <member>: <code>` (for example `refused by check-staged-board-reservations.sh: AGENT_NAME_REQUIRED`) instead of only "affected tests did not pass", so a seat is not sent to re-run tests that never refused.
+- The conveyor treats a gate refusal carrying a seat or Board identity code as a retry (`BLOCKED:land-gate-member-refused`) instead of charging the candidate's rework, because re-running the same gate cannot make `AGENT_NAME` appear.
