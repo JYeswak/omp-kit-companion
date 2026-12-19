@@ -5,7 +5,7 @@
 import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
+import { buildNativeInterruptTurn, buildNativeSendTurn, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
 import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
@@ -24,6 +24,7 @@ import { expectedStartupSeats, validatePlanStartup } from "./plan-start.ts";
 import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
+import { deliverFirstSeats, type FirstSeatDelivery } from "./project-add-liveness.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -293,6 +294,8 @@ export interface ProjectAddReceipt {
 	tab: string | null;
 	files: StoredFile[];
 	createdAt: string;
+	/** PROJECTGOAL2: set only when a first delivery was observed without adoption proof. */
+	delivery?: { confirmed: string; unproven: string };
 }
 
 function receiptPath(stateRoot: string, id: string): string {
@@ -606,7 +609,7 @@ export interface ProjectApplyResult {
 	census: { named: string };
 }
 
-export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: true; result: ProjectApplyResult } | { ok: false; code: string; detail: string; remediation: string; receiptId?: string }> {
+export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: true; result: ProjectApplyResult } | { ok: false; code: string; detail: string; remediation: string; receiptId?: string; partial?: true }> {
 	const home = input.env.HOME ?? "";
 	const checked = checkInput(input, home);
 	if (!checked.ok) return checked;
@@ -861,26 +864,22 @@ if (rosterNames !== null) {
 		{ action: "project-add first goal" });
 	if (heldDirector) return failed(heldDirector.code, heldDirector.detail, LIVESET_REMEDIATION, receiptId);
 	if (heldAfterTurnOn) return { ...heldAfterTurnOn, receiptId };
-	const goal = await deliverFirstSeatGoal({
-		seat: { session, pane: `tern:${panes.coordinatorPane}`, cwd: repo }, text: goalText, ...(io === undefined ? {} : { io }),
-		observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
+	const seats: FirstSeatDelivery[] = [
+		{ label: "goal", code: "PROJECT_GOAL_UNPROVEN", agent: director, pane: `tern:${panes.coordinatorPane}`, text: goalText },
+		...workers.map((name, index) => ({ label: `orientation ${String(index)}`, code: "PROJECT_ORIENTATION_UNPROVEN", agent: name, pane: `tern:${panes.workerPanes[index]!}`, text: workerOrientation(input, session, repo, index, workers.length) })),
+	];
+	const deliveries = await deliverFirstSeats({
+		seats, session, repo, io, observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
+		receipt, receiptPath: join(paths.stateRoot, `project-add-${receiptId}.json`),
+		gate: (seat) => {
+			if (seat.label === "goal") return null;
+			const held = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: seat.agent, seat: seat.pane }, { action: "project-add orientation" });
+			return held === null ? null : { code: held.code, detail: held.detail };
+		},
 	});
-	if (goal.status !== "OK") {
-		return failed("PROJECT_GOAL_UNPROVEN", `director goal has no consumption proof: ${goal.detail}`, "Inspect the seat, then deliver by hand; the session entry carries the created panes.", receiptId);
-	}
-	for (let index = 0; index < workers.length; index++) {
-		const heldWorker = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: workers[index]!, seat: `tern:${panes.workerPanes[index]!}` },
-			{ action: "project-add orientation" });
-		if (heldWorker) return failed(heldWorker.code, heldWorker.detail, LIVESET_REMEDIATION, receiptId);
-		const oriented = await deliverFirstSeatGoal({
-			seat: { session, pane: `tern:${panes.workerPanes[index]!}`, cwd: repo },
-			text: workerOrientation(input, session, repo, index, workers.length), ...(io === undefined ? {} : { io }),
-			observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
-		});
-		if (oriented.status !== "OK") {
-			return failed("PROJECT_ORIENTATION_UNPROVEN", `worker ${index} orientation has no consumption proof: ${oriented.detail}`, "Inspect the seat, then deliver by hand; the session entry carries the created panes.", receiptId);
-		}
-	}
+	if (deliveries.kind === "blocked") return failed(deliveries.code, deliveries.detail, LIVESET_REMEDIATION, receiptId);
+	if (deliveries.kind === "partial") return { ok: false, code: deliveries.code, detail: deliveries.detail, remediation: deliveries.remediation, receiptId, partial: true };
+	if (deliveries.kind === "unproven") return failed(deliveries.code, deliveries.detail, "Inspect the seat, then deliver by hand; the session entry carries the created panes.", receiptId);
 	// SEATMODEL1: apply the requested model pin on every live seat with /switch
 	// and prove it from each seat's next model_usage row; a seat answering on
 	// another model fails the apply instead of running the wrong model.
@@ -936,7 +935,8 @@ export async function undoProjectAdd(input: { receiptId: string; env: NodeJS.Pro
 	try {
 		const panes = [...(receipt.coordinatorPane === null ? [] : [receipt.coordinatorPane]), ...receipt.workerPanes];
 		for (const pane of panes) {
-			const closedPane = await exec.run([ternBin, "close", `${receipt.session}/${pane}`], { deadlineMs: 60_000 });
+			const named = await exec.run([ternBin, "close", `${receipt.session}/${pane}`], { deadlineMs: 60_000 });
+			const closedPane = named.code !== 0 ? await exec.run([ternBin, "close", pane], { deadlineMs: 60_000 }) : named;
 			if (closedPane.code !== 0) throw new Error(`tern close ${pane} exited ${closedPane.code}`);
 			closed.push(pane);
 		}

@@ -2057,7 +2057,7 @@ async function projectAddCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		const applied = await applyProjectAdd(input);
 		if (!applied.ok) {
-			return { code: applied.receiptId === undefined ? 2 : 1, data: { overall: "FAIL", scope: "project", action: "APPLY", ...(applied.receiptId === undefined ? {} : { receipt_id: applied.receiptId }) }, errors: [{ code: applied.code, message: applied.detail, remediation: applied.remediation }], verification: "UNVERIFIED" };
+			return { code: applied.receiptId === undefined ? 2 : 1, data: { overall: "FAIL", scope: "project", action: "APPLY", ...(applied.receiptId === undefined ? {} : { receipt_id: applied.receiptId }), ...(applied.partial === true ? { state: "PARTIAL" } : {}) }, errors: [{ code: applied.code, message: applied.detail, remediation: applied.remediation }], verification: "UNVERIFIED" };
 		}
 		return { code: 0, data: { overall: "OK", scope: "project", action: "APPLIED", session: applied.result.session, agents: applied.result.agents, receipt_id: applied.result.receiptId, census: applied.result.census }, verification: "UNVERIFIED" };
 	} catch (error) {
