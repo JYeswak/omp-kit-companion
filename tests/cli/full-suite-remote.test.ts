@@ -1261,7 +1261,7 @@ test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", 
 	}
 
 	// BUDGET_EXHAUSTED is a later probe that never started, so it needs the inventory path: one hung
-	// first probe consumes the shared five seconds and the next one is starved. The inventory payload
+	// first probe consumes the shared thirty seconds and the next one is starved. The inventory payload
 	// itself is unchanged — one key per tool, version string or null — and the causes ride on stderr.
 	mkdirSync(hang, { recursive: true });
 	writeFileSync(join(hang, "node"), "");
@@ -1269,8 +1269,8 @@ test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", 
 		const observe = await sh(["python3", remote, "runtime", "--json"], f.repo, { ...f.env, HOME: home });
 		expect(observe.rc, text(observe.stderr)).toBe(0);
 		const reasons = text(observe.stderr);
-		expect(reasons).toContain("node: observed killed at the shared five-second deadline (TIMEOUT)");
-		expect(reasons).toContain("npm: observed the shared five-second budget was gone before it could start (BUDGET_EXHAUSTED)");
+	expect(reasons).toContain("node: observed killed at the shared thirty-second deadline (TIMEOUT)");
+	expect(reasons).toContain("npm: observed the shared thirty-second budget was gone before it could start (BUDGET_EXHAUSTED)");
 		const inventory = JSON.parse(text(observe.stdout)) as Record<string, unknown>;
 		expect(Object.keys(inventory).sort()).toEqual([
 			"br", "bun", "node", "npm", "omp", "python311", "rch", "regexploit", "shellcheck", "typescript",
