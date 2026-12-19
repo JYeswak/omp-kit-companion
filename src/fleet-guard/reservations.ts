@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 import { type ActiveHold, readActiveHolds } from "../reservation-age.ts";
 import { checkHotCap, HOT_CAP_MINUTES, isHotPath, isReservationTool, readHotPaths, renewScope, reservationArgs } from "./hot-cap.ts";
 import { boardLookup } from "./board-reservations.ts";
+import { sameHolder } from "./holder.ts";
 import { shellTokens } from "./scratch.ts";
 
 export interface ReservationEvent {
@@ -362,7 +363,7 @@ async function checkHotRenewal(
 	};
 	const extendMinutes = scope.extendSeconds === undefined ? 0 : scope.extendSeconds / 60;
 	for (const hold of holds) {
-		if (hold.agent_name !== holder) continue;
+		if (!sameHolder(hold.agent_name, holder)) continue;
 		if (!inScope(hold)) continue;
 		if (!hold.exclusive) continue;
 		const hot = isHotPath(hotPaths, hold.path_pattern);

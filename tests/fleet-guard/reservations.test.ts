@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { check, clearReservationCache, exportAgentMailStorageRoot, reservationLookupFromResponse, storageRootFromEnvironment } from "../../src/fleet-guard/reservations.ts";
+import { reservationGaps } from "../../src/fleet-guard/git.ts";
+import { sameHolder } from "../../src/fleet-guard/holder.ts";
 
 type Event = { toolName: string; arguments?: Record<string, unknown> };
 const repo = "/workspace/repo";
@@ -220,6 +222,42 @@ describe("fleet guard reservation checks", () => {
 		expect(await check({ toolName: "edit", arguments: { path: "src/a.ts" } }, context)).toMatchObject({ block: true });
 		expect(await check({ toolName: "edit", arguments: { path: "src/b.ts" } }, context)).toMatchObject({ block: true });
 		expect(calls).toBe(4);
+	});
+});
+
+describe("GUARDHOLDSEEN1 reservation holder identity", () => {
+	const NOW = Date.now();
+	const PATH = "var/agent-tmp/probe-hold.txt";
+	const hold = (holder: string, over: Partial<{ exclusive: boolean; until: number }> = {}) => ({ holder, path: PATH, exclusive: true, until: NOW + 60_000, ...over });
+	const reader = (holds: unknown[]) => () => ({ ok: true as const, holds: holds as never });
+
+	test("GUARDHOLDSEEN1: the seat's own live exclusive hold is honoured across case and surrounding space", () => {
+		for (const agent of ["ProbeSeat", "probeseat", " ProbeSeat "]) {
+			expect(reservationGaps("/repo", [PATH], agent, reader([hold("ProbeSeat")]))).toEqual({ kind: "checked", agent, uncovered: [], foreign: [] });
+		}
+	});
+
+	test("GUARDHOLDSEEN1 planted: another holder's live hold is foreign and covers nothing", () => {
+		expect(reservationGaps("/repo", [PATH], "ProbeSeatTwo", reader([hold("ProbeSeat")]))).toEqual({
+			kind: "checked",
+			agent: "ProbeSeatTwo",
+			uncovered: [PATH],
+			foreign: [{ path: PATH, holder: "ProbeSeat" }],
+		});
+	});
+
+	test("GUARDHOLDSEEN1: expired or shared holds cover nothing; a missing identity or unreadable Board refuses", () => {
+		for (const row of [hold("ProbeSeat", { until: NOW - 1_000 }), hold("ProbeSeat", { exclusive: false })]) {
+			expect(reservationGaps("/repo", [PATH], "ProbeSeat", reader([row]))).toEqual({ kind: "checked", agent: "ProbeSeat", uncovered: [PATH], foreign: [] });
+		}
+		expect(reservationGaps("/repo", [PATH], "", reader([hold("ProbeSeat")]))).toEqual({ kind: "identity" });
+		expect(reservationGaps("/repo", [PATH], "ProbeSeat", () => ({ ok: false, code: "BOARD_TIMEOUT", why: "the Board did not answer within 30 s", snapshot_age_s: null })))
+			.toEqual({ kind: "unavailable", agent: "ProbeSeat", why: "the Board could not be read (the Board did not answer within 30 s); no last-good snapshot" });
+	});
+
+	test("GUARDHOLDSEEN1: the write-tool hold match compares holder names the same way", () => {
+		expect(sameHolder("ProbeSeat", " probeseat ")).toBe(true);
+		expect(sameHolder("ProbeSeat", "ProbeSeatTwo")).toBe(false);
 	});
 });
 

@@ -1,4 +1,5 @@
 import { readBoardHoldsSync } from "./board-read.ts";
+import { sameHolder } from "./holder.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { wipBranchFor } from "../wip-branch.ts";
@@ -604,16 +605,15 @@ export interface AttestedReservation {
 	remaining_seconds: number;
 }
 
-/** The caller's live exclusive holds, and every other agent's live exclusive hold (to name a blocker); a row that is
- * shared or expired covers nothing. */
-function readReservationHolds(repoRoot: string, agent: string): { holds: ReservationHold[]; foreign: ForeignHold[] } | { why: string } {
-	const read = readBoardHoldsSync(repoRoot, 30);
+/** The caller's live holds, and every other agent's live exclusive hold (to name a blocker); shared or expired rows cover nothing. */
+function readReservationHolds(repoRoot: string, agent: string, readBoard: typeof readBoardHoldsSync = readBoardHoldsSync): { holds: ReservationHold[]; foreign: ForeignHold[] } | { why: string } {
+	const read = readBoard(repoRoot, 30);
 	if (!read.ok) return { why: `the Board could not be read (${read.why}); ${read.snapshot_age_s === null ? "no last-good snapshot" : `last-good snapshot ${read.snapshot_age_s} s old`}` };
 	const nowMs = Date.now();
 	const live = read.holds.filter((hold) => hold.exclusive && hold.until > nowMs);
 	return {
-		holds: live.filter((hold) => hold.holder === agent).map((hold) => ({ pattern: hold.path })),
-		foreign: live.filter((hold) => hold.holder !== agent).map((hold) => ({ pattern: hold.path, holder: hold.holder })),
+		holds: live.filter((hold) => sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path })),
+		foreign: live.filter((hold) => !sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path, holder: hold.holder })),
 	};
 }
 
@@ -688,9 +688,9 @@ export type ReservationGaps =
  * unattested read is `unavailable` with its named cause, never an empty hold list. `agent not found` naming the
  * queried agent is the opposite: a definitive answer that the agent holds nothing, so it reads as zero holds.
  */
-export function reservationGaps(root: string, paths: readonly string[], agent = asString(process.env.AGENT_NAME)): ReservationGaps {
+export function reservationGaps(root: string, paths: readonly string[], agent = asString(process.env.AGENT_NAME), readBoard: typeof readBoardHoldsSync = readBoardHoldsSync): ReservationGaps {
 	if (!agent) return { kind: "identity" };
-	const read = readReservationHolds(root, agent);
+	const read = readReservationHolds(root, agent, readBoard);
 	if ("why" in read) return { kind: "unavailable", agent, why: read.why };
 	const uncovered = paths.filter((path) => !read.holds.some((hold) => holdCovers(hold.pattern, path)));
 	const foreign = uncovered.flatMap((path) => {
