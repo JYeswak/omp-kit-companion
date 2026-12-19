@@ -4,6 +4,7 @@
 // `check --browser` where Playwright is present, or reported UNVERIFIED (never PASS).
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { GAP_STATUS_WORDS, gapStatusFromBead, readGapBead } from './render.mjs';
 
 const here = dirname(new URL(import.meta.url).pathname);
 const SPEC_DIR = resolve(process.argv.includes('--spec')
@@ -353,6 +354,58 @@ add('R42_DUPLICATE_VISUAL_DATA', (html) => {
   return { ok: dup.length === 0, detail: dup };
 });
 
+// --- the story-gap gates (GAPSTATUS1, J-2026-12-18-35) ---------------------------------------
+// A story gap is { text, bead }; its status is read from the tracker at render, never typed.
+// R48 refuses a gap with no bead id, R49 a status word outside planned/being built/shipped, and
+// R50 a rendered status that disagrees with the bead record (word, release, date, verifier, label).
+const GAP_ROW = /<tr\b((?:"[^"]*"|'[^']*'|[^>])*)>([\s\S]*?)<\/tr>/gi;
+const GAP_ATTR = /([a-z-]+)\s*=\s*"([^"]*)"/gi;
+const decodeEntities = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
+
+/** Every gap row in the page: a <tr> carrying data-gap-status, with its attributes and cells. */
+function gapRows(html) {
+  const out = [];
+  for (const m of html.matchAll(GAP_ROW)) {
+    const attrs = {};
+    for (const a of m[1].matchAll(GAP_ATTR)) attrs[a[1].toLowerCase()] = a[2];
+    if (!Object.hasOwn(attrs, 'data-gap-status')) continue;
+    const cells = [...m[2].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((c) => decodeEntities(c[1].replace(/<[^>]+>/g, '')).trim());
+    out.push({ attrs, text: cells[0] ?? '', statusText: cells[1] ?? '' });
+  }
+  return out;
+}
+
+add('R48_GAP_WITHOUT_BEAD', (html) => {
+  const bad = gapRows(html).filter((r) => !r.attrs['data-gap-bead']);
+  return { ok: bad.length === 0, detail: bad.map((r) => r.text || '(no gap text)').slice(0, 4) };
+});
+
+add('R49_GAP_STATUS_UNDECLARED', (html) => {
+  const bad = gapRows(html).filter((r) => !GAP_STATUS_WORDS.includes(r.attrs['data-gap-status']));
+  return { ok: bad.length === 0, detail: bad.map((r) => `${r.attrs['data-gap-bead'] || '(no bead)'}: '${r.attrs['data-gap-status']}'`).slice(0, 4) };
+});
+
+add('R50_GAP_STATUS_DRIFT', (html, tk, opts) => {
+  const read = opts && typeof opts.readGapBead === 'function' ? opts.readGapBead : (id) => readGapBead(id, { cwd: process.cwd() });
+  const bad = [];
+  for (const row of gapRows(html)) {
+    const id = row.attrs['data-gap-bead'];
+    const word = row.attrs['data-gap-status'];
+    // A row with no bead or an undeclared word is R48's or R49's finding, not drift.
+    if (!id || !GAP_STATUS_WORDS.includes(word)) continue;
+    const rec = read(id);
+    if (!rec || rec.ok !== true) { bad.push(`${id}: tracker cannot resolve (${rec && rec.reason ? rec.reason : 'no record'})`); continue; }
+    const expected = gapStatusFromBead(rec.bead);
+    if (!expected.ok) { bad.push(`${id}: ${expected.reason}`); continue; }
+    if (expected.word !== word) { bad.push(`${id}: rendered '${word}', tracker says '${expected.word}'`); continue; }
+    if (expected.release !== (row.attrs['data-gap-release'] || '')) bad.push(`${id}: release '${row.attrs['data-gap-release'] || ''}' does not match the tracker's '${expected.release}'`);
+    if (expected.date !== (row.attrs['data-gap-date'] || '')) bad.push(`${id}: date '${row.attrs['data-gap-date'] || ''}' does not match the tracker's '${expected.date}'`);
+    if (expected.verifier !== (row.attrs['data-gap-verifier'] || '')) bad.push(`${id}: verifier '${row.attrs['data-gap-verifier'] || ''}' does not match the tracker's '${expected.verifier}'`);
+    if (expected.display !== row.statusText) bad.push(`${id}: rendered label '${row.statusText}' does not match the tracker's '${expected.display}'`);
+  }
+  return { ok: bad.length === 0, detail: bad.slice(0, 4) };
+});
+
 export const TIER_B = ['R12_OVERFLOW_AT_200', 'R13_CONTROL_OVERRIDES_TYPE', 'R14_FOLD_UNMEASURED', 'R17_NO_REDUCED_MOTION'];
 
 const declaredFaces = [tokens.type.sans.value, tokens.type.mono.value].map((v) => v.split(',')[0].replace(/["']/g, '').trim());
@@ -373,9 +426,9 @@ export async function withBrowserTier(file, res) {
   return { ok: res.failed.length === 0 && failed.length === 0, passed: results.filter((r) => r.ok).length, total: results.length, failed: [...res.failed, ...failed], results };
 }
 
-export function runChecks(html, tk = tokens) {
+export function runChecks(html, tk = tokens, opts = {}) {
   const results = checks.map(({ code, fn }) => {
-    try { const r = fn(html, tk); return { code, ok: !!r.ok, detail: r.detail }; }
+    try { const r = fn(html, tk, opts); return { code, ok: !!r.ok, detail: r.detail }; }
     catch (e) { return { code, ok: false, detail: `threw: ${e.message}` }; }
   });
   const failed = results.filter((r) => !r.ok);

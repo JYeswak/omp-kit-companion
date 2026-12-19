@@ -34,7 +34,7 @@ function fill(x: unknown): unknown {
 }
 
 describe("site new scaffold round trip", () => {
-	test("every archetype scaffold fills and renders, and the assembled page passes all 29 static checks", () => {
+	test("every archetype scaffold fills and renders, and the assembled page passes all 32 static checks", () => {
 		const dir = ownedTmp("site-new").path;
 		const base = scaffold("hero", dir);
 		delete base.scaffold;
@@ -42,7 +42,7 @@ describe("site new scaffold round trip", () => {
 		const html = renderSite(fill(base)) as string;
 		const res = runChecks(html) as { failed: { code: string }[]; passed: number };
 		expect(res.failed.map((f) => f.code)).toEqual([]);
-		expect(res.passed).toBe(29);
+		expect(res.passed).toBe(32);
 	});
 
 	test("a scaffold cannot render until its slots are filled", () => {
