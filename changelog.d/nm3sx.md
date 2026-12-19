@@ -1,0 +1,1 @@
+- Pipeline admission now requires a bead with a `[build]` acceptance box to declare `plant-parent: <file> <symbol>` in its description (naming the parent module and the symbol the planted negative proves absent), and resolves both against the parent commit before any builder spawns; a bead with no `[build]` box is not asked for one.
