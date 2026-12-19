@@ -11,6 +11,7 @@ import { RELEASE_DATA_FILES } from "../src/release-assets.ts";
 import { authorizeSourceAct } from "../src/source-authority.ts";
 import { record } from "../src/tern/model.ts";
 import { parseMap, SHIPPED_ROOTS } from "./check-flywheel-invariants.ts";
+import { BUN_LIBRARIES, bunComponentVersion, gzipRelease } from "./bun-components.ts";
 const root = resolve(import.meta.dir, "..");
 const platformTargets: Record<string, string> = {
 	"darwin-arm64-none": "bun-darwin-arm64",
@@ -488,20 +489,20 @@ async function run(): Promise<void> {
 		fail(`JUDGING_FILES_FAILED: ${new TextDecoder().decode(judging.stderr)}`);
 	const judgingFiles = new TextDecoder().decode(judging.stdout).trim().split("\n");
 	await checkInstallerBootstrap(root);
-	const components = releaseComponents(root);
+	const components = releaseComponents(root, undefined, key);
 	const filename = `omp-kit-v${version}-${key}.tar.gz`;
 	const output = join(out, filename);
 	try { lstatSync(output); fail("RELEASE_ARCHIVE_EXISTS"); } catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const directory = mkdtempSync(join(out, "kit-package-"));
-	const compileTmp = mkdtempSync(join(out, "kit-compile-"));
+	const ruleManifest = packageRuleManifest(root, out);
+	const directory = mkdtempSync(join(root, ".tmp-kit-package-")); // tempsafe: Bun embeds compile argument paths; a child under the source root gives identical relative paths on every host.
+	const compileTmp = mkdtempSync(join(root, ".tmp-kit-compile-")); // tempsafe: the compile child is paired with the source-root child and removed in the finally block.
 	try {
-		const ruleManifest = packageRuleManifest(root, out);
 		const binary = join(directory, RELEASE_BINARY_NAME);
 		mkdirSync(dirname(binary), { recursive: true, mode: 0o700 });
 		const build = Bun.spawnSync([process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
-			"--no-compile-autoload-bunfig", `--target=${platformTargets[key]}`, join(root, "src/cli.ts"), `--outfile=${binary}`], {
+			"--no-compile-autoload-bunfig", `--target=${platformTargets[key]}`, join("..", "src", "cli.ts"), `--outfile=${RELEASE_BINARY_NAME}`], {
 			// Bun's cross-target compiler stages a runtime image in TMPDIR. Keep
 			// that scratch tree separate from cwd: when both are the package
 			// directory, Bun attempts to copy its scratch image onto itself.
@@ -594,12 +595,12 @@ async function run(): Promise<void> {
 			writeAll(fd, Buffer.alloc(1024));
 			fsyncSync(fd);
 		} finally { closeSync(fd); }
-		const compressed = await runBounded(["gzip", "-6", "-n", draft],
-			{ deadline_s: 300, grace_s: 2, max_output_bytes: 64 * 1024 });
-		if (compressed.rc !== 0 || compressed.timed_out || compressed.truncated) fail("RELEASE_GZIP_FAILED");
+		const gzipDraft = `${draft}.gz`;
+		const gzipFd = openSync(gzipDraft, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+		try { writeAll(gzipFd, gzipRelease(readFileSync(draft))); fsyncSync(gzipFd); } finally { closeSync(gzipFd); }
 		// Publishing via hard link cannot overwrite an existing candidate, even if another build raced us.
-		linkSync(`${draft}.gz`, output);
-		unlinkSync(`${draft}.gz`);
+		linkSync(gzipDraft, output);
+		unlinkSync(gzipDraft);
 		const archiveBytes = readFileSync(output);
 		const archiveSha = sha(archiveBytes);
 		const sbomFilename = `${filename}.sbom.spdx.json`;
@@ -633,12 +634,7 @@ async function run(): Promise<void> {
 }
 type Component = { name: string; version: string; parent: "bun" | "binary"; purl?: string };
 
-/** Bun's native library revisions, not its Node/V8/OpenSSL compatibility version aliases. */
-const BUN_LIBRARIES = ["boringssl", "llhttp", "libarchive", "mimalloc", "picohttpparser",
-	"uwebsockets", "webkit", "zlib", "tinycc", "lolhtml", "ares", "libdeflate",
-	"usockets", "lshpack", "zstd", "icu", "sqlite"];
-
-export function releaseComponents(sourceRoot: string, lockfile?: string): Component[] {
+export function releaseComponents(sourceRoot: string, lockfile?: string, target?: string): Component[] {
 	const components: Component[] = [];
 	const lockPath = lockfile ?? join(sourceRoot, "bun.lock");
 	// Older dependency-free trees can omit the lock. When one is present or
@@ -677,7 +673,7 @@ export function releaseComponents(sourceRoot: string, lockfile?: string): Compon
 		visit(lock.workspaces[""].dependencies);
 	}
 	for (const name of BUN_LIBRARIES) {
-		const version = process.versions[name];
+		const version = bunComponentVersion(name, target);
 		if (version) components.push({ name, version, parent: "bun" });
 	}
 	const catalog: unknown = JSON.parse(readFileSync(join(sourceRoot, "src/tern/catalog.json"), "utf8"));
@@ -689,8 +685,7 @@ export function releaseComponents(sourceRoot: string, lockfile?: string): Compon
 type SpdxInput = { version: string; key: string; filename: string; archiveSha: string; bunVersion: string; binarySha: string; files: { path: string; sha256: string }[]; components: Component[] };
 /** SPDX 2.3 from sealed archive bytes and the builder's embedded component inventory. */
 export function spdxSbom(input: SpdxInput) {
-	const iso = new Date().toISOString();
-	const created = `${iso.slice(0, 19)}Z`;
+	const created = `${(process.env.SOURCE_DATE_EPOCH !== undefined && /^\d+$/.test(process.env.SOURCE_DATE_EPOCH) && Number.isSafeInteger(Number(process.env.SOURCE_DATE_EPOCH)) ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000) : new Date()).toISOString().slice(0, 19)}Z`;
 	const fileEntries = input.files.map((file, index) => ({
 		fileName: file.path,
 		SPDXID: `SPDXRef-File-${index + 1}`,
