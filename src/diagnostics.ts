@@ -861,9 +861,8 @@ export interface MailBackendDeps {
 	whoami(profile: string, client: BoardClient): { rc: number | null; timedOut: boolean; stdout: string } | null;
 }
 export function inspectMailBackend(deps: MailBackendDeps): Finding {
-	const backend = deps.env.FLEET_MAIL_BACKEND ?? "";
-	if (backend === "") return finding("mail_backend", "UNVERIFIED", "no mail backend is configured; the Board is the only backend", "Set FLEET_MAIL_BACKEND=board to have doctor verify the Board identity.", { backend, reason_code: "MAIL_BACKEND_UNSET", proof: "NO_BACKEND" });
-	// NOAM2: Agent Mail is retired (J-2026-11-24-09); the Board is the only mail backend.
+	const backend = deps.env.FLEET_MAIL_BACKEND ?? DEFAULT_MAIL_BACKEND;
+	// NOAM2: Agent Mail is retired (J-2026-11-24-09); the Board is the default and only mail backend.
 	if (backend === "am")
 		return finding("mail_backend", "FAIL", "MAIL_BACKEND_RETIRED: FLEET_MAIL_BACKEND requests Agent Mail, which is retired",
 			"Unset FLEET_MAIL_BACKEND or set it to board; the Board is the only mail backend.", { backend, reason_code: "MAIL_BACKEND_RETIRED", proof: "RETIRED" });

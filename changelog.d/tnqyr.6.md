@@ -15,6 +15,7 @@
 - `agent-spawn-env.sh` proves the pane identity from the process environment (`ps eww` `AGENT_NAME`) instead of `am agents resolve-pane`.
 - Live refusals and help text in `fleet-guard`, `brief` and `hot-cap` name the Board reservation (`omp-kit reserve <path> --reason <bead>`), never `am file_reservations reserve` or the MCP `file_reservation_paths`; the push identity hook accepts `AGENT_NAME` only (the seat-identity extension exports it from the legacy pane files at load), and the architecture doc drops the `AGENT_MAIL_STORAGE_ROOT` row.
 - `tests/cli/noam2.test.ts` tracks template literals and regex literals in its comment-blanking lexer, so a `/*` glob inside `${rel}/*` or a backtick inside a regex can no longer blind the scan.
+- Doctor keeps the Board as the default mail backend (no `FLEET_MAIL_BACKEND` needed); the review-route and close fixtures answer the Board reservation read, and the spawn-env script suite keeps its Unix socket inside the short scratch path.
 - Holder liveness reads live seats and Board reservations only; the Agent Mail store, its mail activity and its identity directory no longer participate.
 - `br-shim` reads Board reservations instead of `am file_reservations`, and the gate-plane fixture no longer fakes an `am` binary.
 - Doctor reports the retired `am` mail backend as `MAIL_BACKEND_RETIRED` (UNVERIFIED when unset), `omp-kit next` prints no `am` action hint, the `--mail-archive` help and identity action drop their `am` directions, and the NOAM2 probe rejects `$(am …)` and mid-array `"am",` shapes.
