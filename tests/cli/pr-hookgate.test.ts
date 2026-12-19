@@ -18,6 +18,9 @@ const savedEnv: Record<string, string | undefined> = {
 	AGENT_NAME: process.env.AGENT_NAME,
 	OMP_KIT_GH: process.env.OMP_KIT_GH,
 	OMP_KIT_FLEET_WATCH_CONFIG: process.env.OMP_KIT_FLEET_WATCH_CONFIG,
+	PIPELINE_BR: process.env.PIPELINE_BR,
+	FAKE_BR_DIR: process.env.FAKE_BR_DIR,
+	BR_LOG: process.env.BR_LOG,
 };
 afterEach(() => {
 	for (const [key, value] of Object.entries(savedEnv)) {
@@ -51,9 +54,19 @@ exit 0
 	chmodSync(script, 0o755);
 	process.env.OMP_KIT_GH = script;
 	process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+	const brStub = join(dir, "br");
+	writeFileSync(brStub, `#!/bin/sh\necho "$@" >> "$BR_LOG"\nexit 1\n`);
+	chmodSync(brStub, 0o755);
+	process.env.PIPELINE_BR = brStub;
+	process.env.FAKE_BR_DIR = dir;
+	process.env.BR_LOG = join(dir, "br.log");
 }
 
 function open(repo: string) {
+	// P1 (ompkit-o9i8g6.2): the fixture repo carries its own tracker marker, so recordCandidateReview
+	// resolves the fixture tracker (the seam's fake br) and never walks up to a real one.
+	mkdirSync(join(repo, ".beads"), { recursive: true });
+	writeFileSync(join(repo, ".beads", "beads.db"), "");
 	const flags = new Map<string, string | true>([["--bead", "ompkit-y6j5k.2.2"], ["--repo", repo]]);
 	return prOpenCommand({ command: undefined as never, flags, json: true, robot: false } as never);
 }
@@ -81,6 +94,8 @@ test("PRHOOKGATE1: a checkout with kit members is judged by its own pre-push cha
 	const result = await open(work);
 	expect(result.code).toBe(0);
 	expect(hooksOf(result.data).source).toBe("own");
+	const tracker = ((result.data ?? {}) as Record<string, unknown>).tracker as Record<string, unknown> | undefined;
+	expect(tracker?.outcome).toBe("unrecorded");
 });
 
 test("PRHOOKGATE1: a hookless checkout is judged by the canonical chain through core.hooksPath", async () => {
