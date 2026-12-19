@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { INSTRUMENT_CSS, renderInstrument } from '../../skills/frontend-foundations/reference/spec/v1/instruments.mjs';
 import { renderVisual } from './visuals.mjs';
+import { runSync } from '../../src/kitlib/run.ts';
 
 /** Each figure gets its own instance id (hero_flow-1, hero_flow-2, ...) so a page can carry two of the
  *  same catalogue item without sharing a canvas id or a control set. Reset at the start of renderSite so
@@ -242,8 +243,150 @@ const SECTION = {
   },
 };
 
+// ---------- story gaps (GAPSTATUS1) ----------
+// A story names its planned work as data: each gap is { text, bead }. The bead is the only source
+// of the status word; the renderer reads `br show <id> --json` (local, no network) and emits the
+// derived token, never a hand-typed one. A gap the tracker cannot resolve renders as `unproven`
+// so the page check can refuse it instead of the renderer inventing a status.
+const GAP_STATUS_WORDS = Object.freeze(['planned', 'being built', 'shipped']);
+const BEAD_DEADLINE_S = 20;
+const BEAD_MAX_OUTPUT_BYTES = 1 << 20;
+
+/** The tracker's status word for a gap. open -> planned, in_progress -> being built, closed -> shipped. */
+function gapWord(status) {
+  if (status === 'open') return 'planned';
+  if (status === 'in_progress') return 'being built';
+  if (status === 'closed') return 'shipped';
+  return null;
+}
+
+function beadDate(bead) {
+  const raw = typeof bead.closed_at === 'string' ? bead.closed_at : '';
+  const m = raw.match(/^(\d{4}-\d{2}-\d{2})T/);
+  return m ? m[1] : '';
+}
+
+/** The release that closed the bead: an explicit `release` field, a `release:<tag>` label, or a
+ *  `release <x.y.z>` phrase in the close reason. Empty when the tracker records none. */
+function closingRelease(bead) {
+  if (typeof bead.release === 'string' && bead.release.trim() !== '') return bead.release.trim();
+  for (const label of Array.isArray(bead.labels) ? bead.labels : []) {
+    const m = String(label).match(/^release:(\S+)$/);
+    if (m) return m[1];
+  }
+  const m = String(bead.close_reason ?? '').match(/\brelease\s+(v?\d+\.\d+\.\d+(?:[-+][\w.]+)?)/i);
+  return m ? m[1] : '';
+}
+
+function closingVerifier(bead) {
+  const m = String(bead.close_reason ?? '').match(/\bverified by\s+([^(),;]+)/i);
+  return m ? m[1].trim() : '';
+}
+
+/** Pure derivation: a `br show <id> --json` record -> the rendered status. */
+export function gapStatusFromBead(bead) {
+  const word = bead && typeof bead === 'object' ? gapWord(bead.status) : null;
+  if (!word) return { ok: false, reason: `bead status '${String(bead && typeof bead === 'object' ? bead.status : '')}' has no gap status word` };
+  const release = word === 'shipped' ? closingRelease(bead) : '';
+  const date = word === 'shipped' ? beadDate(bead) : '';
+  const assignee = word === 'being built' && typeof bead.assignee === 'string' ? bead.assignee.trim() : '';
+  const verifier = word === 'shipped' ? closingVerifier(bead) : '';
+  let label;
+  if (word === 'shipped') {
+    label = release && date ? `shipped in ${release} on ${date}` : release ? `shipped in ${release}` : date ? `shipped on ${date}` : 'shipped';
+    if (verifier) label += ` · verified by ${verifier}`;
+  } else if (word === 'being built') {
+    label = assignee ? `being built by ${assignee}` : 'being built';
+  } else {
+    label = 'planned';
+  }
+  return { ok: true, word, label, display: label, release, date, assignee, verifier };
+}
+
+/** Read one bead from the local tracker. Returns { ok: true, bead } or { ok: false, reason }. */
+export function readGapBead(id, opts = {}) {
+  const beadId = typeof id === 'string' ? id.trim() : '';
+  if (!beadId) return { ok: false, reason: 'no bead id' };
+  const run = opts.run ?? runSync;
+  const env = process.env;
+  const cwd = opts.cwd ?? process.cwd();
+  let res;
+  try {
+    // BRINITPIN1: a caller-selected metadata read carries the caller's --db the same way br does.
+    const dbArgs = env.BEADS_DB ? ['--db', env.BEADS_DB] : [];
+    const out = run(['br', 'show', beadId, '--json', '--no-auto-import', '--no-auto-flush', ...dbArgs], { deadline_s: BEAD_DEADLINE_S, max_output_bytes: BEAD_MAX_OUTPUT_BYTES, cwd, env });
+    res = out;
+  } catch (e) {
+    return { ok: false, reason: `br show failed: ${e && e.message ? e.message : String(e)}` };
+  }
+  if (!res || res.rc !== 0) return { ok: false, reason: res && res.rc === null ? 'br show timed out' : `br show ${beadId} exited ${res ? res.rc : 'no status'}` };
+  let parsed;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(res.stdout));
+  } catch {
+    return { ok: false, reason: 'br show returned invalid JSON' };
+  }
+  const bead = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!bead || typeof bead !== 'object' || bead.id !== beadId) return { ok: false, reason: `br show returned no record for ${beadId}` };
+  return { ok: true, bead };
+}
+
+const gapCache = new Map();
+function readGapBeadCached(id, opts) {
+  const key = `${opts.cwd ?? ''}\u0000${id}`;
+  if (!gapCache.has(key)) gapCache.set(key, readGapBead(id, opts));
+  return gapCache.get(key);
+}
+
+function storyGapRow(gap, opts) {
+  const text = gap && typeof gap === 'object' ? esc(gap.text ?? '') : '';
+  const beadId = gap && typeof gap === 'object' && typeof gap.bead === 'string' ? gap.bead.trim() : '';
+  if (!beadId) {
+    return `<tr data-gap-status="unproven" data-gap-release="" data-gap-date="" data-gap-verifier="">
+      <td class="gap-text">${text}</td>
+      <td class="gap-status">no bead named</td>
+      <td class="mono"></td>
+    </tr>`;
+  }
+  const read = readGapBeadCached(beadId, opts);
+  const derived = read.ok ? gapStatusFromBead(read.bead) : { ok: false };
+  if (!derived.ok) {
+    return `<tr data-gap-bead="${esc(beadId)}" data-gap-status="unproven" data-gap-release="" data-gap-date="" data-gap-verifier="">
+      <td class="gap-text">${text}</td>
+      <td class="gap-status">tracker cannot resolve this bead</td>
+      <td class="mono">${esc(beadId)}</td>
+    </tr>`;
+  }
+  return `<tr data-gap-bead="${esc(beadId)}" data-gap-status="${esc(derived.word)}" data-gap-release="${esc(derived.release)}" data-gap-date="${esc(derived.date)}" data-gap-verifier="${esc(derived.verifier)}">
+      <td class="gap-text">${text}</td>
+      <td class="gap-status">${esc(derived.display)}</td>
+      <td class="mono">${esc(beadId)}</td>
+    </tr>`;
+}
+
+/** The story's gaps as one section, or '' when the content names none. */
+function storyGapSection(content, opts) {
+  const story = content.story;
+  if (!story || typeof story !== 'object' || Array.isArray(story)) return '';
+  const gaps = story.gaps;
+  if (!Array.isArray(gaps) || gaps.length === 0) return '';
+  const rows = gaps.map((g) => storyGapRow(g, opts)).join('\n');
+  return `<section class="story-gaps" aria-labelledby="story-gaps-h">
+  <h2 id="story-gaps-h">Planned work</h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Planned work">
+    <table><caption>Every gap names the bead that closes it; its status is read from the tracker at render.</caption>
+      <thead><tr><th scope="col">Gap</th><th scope="col">Status</th><th scope="col">Bead</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+  </div>
+</section>`;
+}
+
+const GAP_CSS = `.story-gaps{padding-block:clamp(2rem,5vh,3.5rem)}
+.gap-text{min-width:0}
+.gap-status{white-space:nowrap;color:var(--soft)}`;
+
 // ---------- page ----------
-function renderSite(content) {
+function renderSite(content, opts = {}) {
   figureSerial = 0;
   if (!content.site || !content.site.title) refuse('R22_SECTION_NO_ARTIFACT', 'content.site.title is required');
   if (content.site.spec && content.site.spec !== grammar.spec_version) refuse('R27_VERSION_MISMATCH', `content targets spec ${content.site.spec}, renderer is ${grammar.spec_version}`);
@@ -256,6 +399,9 @@ function renderSite(content) {
   // word 'placeholder' was the only thing catching an unfilled scaffold (2026-12-17).
   const unfilled = JSON.stringify(content).match(/__[a-z][a-z0-9 ]*__/i);
   if (unfilled) refuse('R23_LOREM_OR_PLACEHOLDER', `content still carries an unfilled slot '${unfilled[0]}'`);
+  const gapOpts = { run: opts.run, cwd: opts.cwd ?? process.cwd() };
+  gapCache.clear();
+  const gaps = storyGapSection(content, gapOpts);
   const body = (content.sections || []).map((s) => {
     const fn = SECTION[s.archetype];
     if (!fn) refuse('R18_UNKNOWN_TOKEN', `unknown archetype '${s.archetype}'`);
@@ -347,12 +493,12 @@ ${INSTRUMENT_CSS}
 .fig-body .delta-label{fill:var(--accent)}
 @media (max-width:40rem){.fig-diagram{display:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
-</style>
+${gaps ? GAP_CSS + '\n' : ''}</style>
 </head>
 <body>
 <header><p class="kicker">${esc(content.site.mast || '')}</p></header>
 <main>
-${body}
+${body}${gaps ? '\n' + gaps : ''}
 </main>
 <footer>Built from spec ${esc(grammar.spec_version)}; every value resolves to a token.</footer>
 </body>
@@ -380,4 +526,4 @@ if (import.meta.main) {
   }
 }
 
-export { renderSite };
+export { renderSite, GAP_STATUS_WORDS };
