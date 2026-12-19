@@ -49,7 +49,7 @@ covers it. No new transport is built for this path.
 
 ## 3. Parked-seat wake — ADOPT
 
-Today: `extensions/kit-inbox-wake.ts` / `kit-mail-wake.ts` wake a parked
+Today: `extensions/kit-inbox-wake.ts` wakes a parked
 seat on Board or inbox mail with a queued follow-up.
 
 Native: a parked seat is a goal in `pause`; `sessionModes.set({ mode:

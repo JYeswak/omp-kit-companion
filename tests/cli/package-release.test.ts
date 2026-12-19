@@ -343,7 +343,7 @@ test("native release derives the rule manifest from rules, covers it in archive 
 		"scripts/ref-txn-witness.py",
 		"scripts/release-notes.ts", "scripts/check-staged-fragments.sh", "scripts/check-stale-worktree.sh", "scripts/stale_worktree_hunks.py",
 		"scripts/check-staged-regexploit.sh",
-		"scripts/gate-event.sh", "scripts/check-staged-readme.sh", "scripts/readme-check.ts", "scripts/install-pre-commit-storage-root-gate.sh"])
+		"scripts/gate-event.sh","scripts/check-staged-readme.sh","scripts/readme-check.ts"])
 		expect(staged.files).toContain(hookFile);
 	expect(staged.files).toContain("tests/live/integrations.json");
 	expect(staged.files).toContain("scripts/check-flywheel-invariants.ts");

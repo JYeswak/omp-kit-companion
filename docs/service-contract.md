@@ -38,33 +38,6 @@ uninstalled job, explicitly run `omp-kit service install JOB --apply --yes`;
 the installer verifies that the label is enabled and loaded from the expected
 plist. An unreadable disabled-state query does not authorize an automatic install.
 
-## Agent Mail retention
-
-The hourly `am-retain` job keeps the newest
-`doctor/reclaimable/rotation-YYYYMMDDTHHMMSSZ` directory by its UTC name, not
-filesystem mtime. Older rotations are permanently removed; the live database,
-mail archive and unrelated directories are not retention targets.
-
-Select the store explicitly when installing. Agent Mail reports its current
-`storage_root` through the read-only `am doctor locks --json` interface:
-
-```sh
-store="$(am doctor locks --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["storage_root"])')" &&
-AGENT_MAIL_STORAGE_ROOT="$store" omp-kit service install am-retain --apply --yes
-```
-
-Both native supervisors persist that approved scope. A manual
-`service run am-retain` also requires `AGENT_MAIL_STORAGE_ROOT`; missing scope
-refuses before deletion. The normal off switch, single-flight lock and load
-admission apply. No Agent Mail CLI or Python interpreter is needed by the
-running retention body.
-
-The private `jobs/am-retain.log.jsonl` records each planned and completed removal
-with its name and regular-file logical bytes. The intent is synced before
-deletion. Links inside the selected store are not followed; an unsafe namespace
-or unwritable record refuses, and the newest rotation is not walked. The receipt includes the
-retention result. These records are not an undo copy.
-
 ## OMP session retention
 
 The `session-retain` job reads the session producer's exact state schema and
