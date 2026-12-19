@@ -6481,7 +6481,7 @@ for (const verb of ["reserve", "release", "reservations"] as const) {
 			verb, globs: (request.argument ?? "").split(/\s+/).filter(Boolean),
 			...(typeof project === "string" ? { project } : {}), ...(typeof reason === "string" ? { reason } : {}),
 			...(typeof ttl === "string" && Number.isFinite(Number(ttl)) ? { ttl: Number(ttl) } : {}),
-			checkStaged: request.flags.has("--check-staged"),
+			checkStaged: request.flags.has("--check-staged"), stale: request.flags.get("--stale"),
 		});
 		return { code: outcome.code, data: outcome.data, ...(outcome.error ? { errors: [outcome.error] } : {}), verification: outcome.code === 0 ? "PERFORMED" : "UNVERIFIED" };
 	});
