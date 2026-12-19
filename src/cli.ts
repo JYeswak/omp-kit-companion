@@ -154,6 +154,7 @@ import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts
 import { retainFleetCaches } from "./cache-retain.ts";
 import { beadsMigrateCommand } from "./beads-migrate.ts";
 import { cleanClosesCommand } from "./clean-closes.ts";
+import { graphHygieneCommand } from "./graph-hygiene.ts";
 import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts";
@@ -226,10 +227,9 @@ registerCommandHandler("disk-admit", (request) => {
 		freeBytes: result.freeBytes, neededBytes: result.neededBytes, floorBytes: result.floorBytes, text: line };
 	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
 });
-registerCommandHandler("writewatch census", writewatchCommand);
-registerCommandHandler("writewatch coverage", writewatchCommand);
-registerCommandHandler("tools verify", toolsVerifyCommand);
-registerCommandHandler("tools catalog", toolsCatalogCommand);
+registerCommandHandler("writewatch census", writewatchCommand); registerCommandHandler("writewatch coverage", writewatchCommand);
+registerCommandHandler("graph hygiene", graphHygieneCommand);
+registerCommandHandler("tools verify", toolsVerifyCommand); registerCommandHandler("tools catalog", toolsCatalogCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);
 registerCommandHandler("skills find", skillsFindCommand);
 registerCommandHandler("skills index", skillsIndexCommand);
