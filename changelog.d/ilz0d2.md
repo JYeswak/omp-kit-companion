@@ -32,4 +32,8 @@
   extra/missing section, unknown skill, both-set, empty-id, empty-plan and
   malformed-JSON refusals are covered.
 
+- An unreadable plan text (for example a plan over the 1 MiB receipt cap) now reports `plan_skills` as
+  UNKNOWN instead of omitting the metric. Omitting it removed its weight, so a plan with no `skills.json`
+  could still score overall PASS. This mirrors `claim_citations`, which already reports the same state.
+
 Bead: ompkit-ilz0d2

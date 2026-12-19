@@ -432,6 +432,17 @@ test("PLANSKILLS1-score-aggregation: a mission whose only failing metric is plan
 	expect(fleet.status).toBe("FAIL");
 });
 
+test("PLANSKILLS1-faildark: an unreadable plan text reports plan_skills UNKNOWN instead of dropping the metric", () => {
+	const { dir } = setupCliFixture("faildark");
+	// A plan over MAX_RECEIPT_BYTES reads as null. The metric must still be reported: dropping it removes
+	// its weight, so a plan with no skills.json could score overall PASS.
+	const snapshot = { ...passingSnapshotFor(dir, "PLAN_cli.md", CLI_PLAN), planText: null };
+	const score = scorePlanningSnapshot(snapshot, tuning);
+	expect(score.metrics.plan_skills).toBeDefined();
+	expect(score.metrics.plan_skills?.status).toBe("UNKNOWN");
+	expect(score.status).not.toBe("PASS");
+});
+
 test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprint fail score, fleet and convert dry-run", async () => {
 	const { dir, skillsRoot, planPath, cacheDir } = setupCliFixture("corpus-paths");
 	const planText = CLI_PLAN + CONVERT_BLOCK;

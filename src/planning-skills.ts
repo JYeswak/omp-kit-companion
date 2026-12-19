@@ -656,7 +656,14 @@ export function scorePlanSkillsMetric(
 		put("plan_skills", null, target("plan_skills", true), "NOT_APPLICABLE", { stage: "build" });
 		return;
 	}
-	if (typeof snapshot.planText !== "string" || snapshot.planPath === null) return;
+	// FAILDARK1: an unreadable plan (null text, e.g. a plan over MAX_RECEIPT_BYTES) must be reported, not
+	// dropped. Returning here removed the metric from the set, so its weight vanished and a plan with no
+	// skills.json could score overall PASS. claim_citations reports the same state as UNKNOWN; mirror it.
+	if (snapshot.planText === undefined || snapshot.planPath === null) return;
+	if (snapshot.planText === null) {
+		put("plan_skills", null, target("plan_skills", true), "UNKNOWN", { reason: "plan text unavailable" });
+		return;
+	}
 	const planAbs = isAbsolute(snapshot.planPath) ? snapshot.planPath : join(snapshot.repoPath, snapshot.planPath);
 	const coverage = readSkillsBesidePlan(planAbs, { repoPath: snapshot.repoPath });
 	put("plan_skills", { findings: coverage.findings.map((entry) => entry.code) }, target("plan_skills", true),
