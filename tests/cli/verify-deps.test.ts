@@ -7,6 +7,7 @@ import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { verifyFixture } from "./verify-fixture.ts";
 // This bounds fixture Git initialization/publication and verification subprocesses,
 // not a product latency contract; retain the 15-second floor and account for load.
 jest.setTimeout(fixtureDeadlineS(15) * 1_000);
@@ -242,7 +243,7 @@ test("VERIFYDEPS1 product: a box importing a lockfile-pinned dependency passes o
 	// node, not bun: bun resolves file: targets at runtime without node_modules, so only node
 	// proves the provisioned closure. The install still runs through the export's own bun.lock.
 	const br = fakeBr(inReview("- [ ] [a] [build] `node check.js` -> GREET:hi"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(res.log).toContain("bun install --frozen-lockfile");
@@ -258,7 +259,7 @@ test("VERIFYDEPS1 planted: the same box without provisioning fails Cannot find m
 test("VERIFYDEPS1 missing lockfile refuses DEPENDENCIES_NOT_LOCKED and runs nothing", async () => {
 	const { dir, sha } = await jsDepRepo("verifydeps-nolock", "none");
 	const br = fakeBr(inReview("- [ ] [a] [build] `node check.js` -> GREET:hi"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DEPENDENCIES_NOT_LOCKED");
 	expect(res.replays.map(r => [r.letter, r.pass, r.rc])).toEqual([["a", null, null]]);
 	expect(res.log).toContain("DEPENDENCIES_NOT_LOCKED");
@@ -267,7 +268,7 @@ test("VERIFYDEPS1 missing lockfile refuses DEPENDENCIES_NOT_LOCKED and runs noth
 test("VERIFYDEPS1 stale lockfile refuses DEPENDENCIES_NOT_LOCKED, never resolving outside the lock", async () => {
 	const { dir, sha } = await jsDepRepo("verifydeps-stale", "stale");
 	const br = fakeBr(inReview("- [ ] [a] [build] `node check.js` -> GREET:hi"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DEPENDENCIES_NOT_LOCKED");
 	expect(res.replays.map(r => [r.letter, r.pass, r.rc])).toEqual([["a", null, null]]);
 	expect(res.log).toContain("frozen");
@@ -360,7 +361,7 @@ test("VERIFYDEPS1 pinned bin: a bare binary box runs the lockfile-pinned .bin, n
 	writeFileSync(join(decoy, "greet-bin"), "#!/bin/sh\necho DECOY\n");
 	chmodSync(join(decoy, "greet-bin"), 0o755);
 	const br = fakeBr(inReview("- [ ] [a] [build] `node -e \"process.exit(0)\" && greet-bin` -> REAL-BIN"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, PATH: `${decoy}${delimiter}${br.env.PATH}` }, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, PATH: `${decoy}${delimiter}${br.env.PATH}` }, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(res.log).toContain("prepended");
@@ -373,7 +374,7 @@ test("VERIFYDEPS1 env strip: caller NODE_PATH and NODE_OPTIONS do not reach the 
 	writeFileSync(join(np, "package.json"), JSON.stringify({ name: "greet-local", version: "1.0.0", main: "index.js" }));
 	writeFileSync(join(np, "index.js"), 'module.exports.hello = () => "hi";\n');
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh run.sh` -> GREET:hi"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, NODE_PATH: join(base, "verifydeps-np", "node_modules"), NODE_OPTIONS: "--require /nonexistent/vd-evil.js" }, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, NODE_PATH: join(base, "verifydeps-np", "node_modules"), NODE_OPTIONS: "--require /nonexistent/vd-evil.js" }, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", false]]);
 	expect(res.replays[0]!.detail).toContain("Cannot find module 'greet-local'");
@@ -382,7 +383,7 @@ test("VERIFYDEPS1 env strip: caller NODE_PATH and NODE_OPTIONS do not reach the 
 test("VERIFYDEPS1 npx trigger: an npx box with no lockfile refuses DEPENDENCIES_NOT_LOCKED without running", async () => {
 	const { dir, sha } = await jsNoLockRepo("verifydeps-npx");
 	const br = fakeBr(inReview("- [ ] [a] [build] `npx greet-local` -> GREET:hi"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DEPENDENCIES_NOT_LOCKED");
 	expect(res.replays.map(r => [r.letter, r.pass, r.rc])).toEqual([["a", null, null]]);
 });
@@ -390,7 +391,7 @@ test("VERIFYDEPS1 npx trigger: an npx box with no lockfile refuses DEPENDENCIES_
 test("VERIFYDEPS1 deno refusal: a deno box in a deno project without deno.lock refuses without running", async () => {
 	const { dir, sha } = await denoRepo("verifydeps-denonolock", "none");
 	const br = fakeBr(inReview("- [ ] [a] [build] `deno run main.ts` -> DENOHI"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	expect(res.code).toBe("DEPENDENCIES_NOT_LOCKED");
 	expect(res.replays.map(r => [r.letter, r.pass, r.rc])).toEqual([["a", null, null]]);
 });
@@ -402,7 +403,7 @@ test("VERIFYDEPS1 deno refusal: a deno box in a deno project without deno.lock r
 test.skipIf(Bun.which("deno") === null)("VERIFYDEPS1 deno frozen: a deno box with deno.lock provisions frozen and passes offline", async () => {
 	const { dir, sha } = await denoRepo("verifydeps-denook", "ok");
 	const br = fakeBr(inReview("- [ ] [a] [build] `deno run main.ts` -> DENOHI"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, DENO_NO_UPDATE_CHECK: "1" }, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, DENO_NO_UPDATE_CHECK: "1" }, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(res.log).toContain("deno install --frozen");
@@ -411,7 +412,7 @@ test.skipIf(Bun.which("deno") === null)("VERIFYDEPS1 deno frozen: a deno box wit
 test("VERIFYDEPS1 install scrub: a postinstall script cannot read caller tokens", async () => {
 	const { dir, sha } = await jsScrubRepo("verifydeps-scrub");
 	const br = fakeBr(inReview("- [ ] [a] [build] `node check-leak.js` -> SCRUBBED"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, VD_TOKEN_PROBE: "planted-secret", NODE_AUTH_TOKEN: "planted-auth" }, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, VD_TOKEN_PROBE: "planted-secret", NODE_AUTH_TOKEN: "planted-auth" }, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(res.log).toContain("secret env vars scrubbed");
@@ -459,7 +460,7 @@ test("VERIFYDEPS1 pnpm store: provisioning pins --store-dir to the user store, n
 	writeFileSync(join(fakeBin, "pnpm"), '#!/bin/sh\nif [ "$1" = "store" ] && [ "$2" = "path" ]; then printf "%s" "$VD_FAKE_STORE"; exit 0; fi\ncase " $* " in *" --store-dir "*) ;; *) mkdir -p .pnpm-store ;; esac\nprintf "%s" "$*" >> "$VD_ARGV_LOG"\nprintf "\\n" >> "$VD_ARGV_LOG"\nmkdir -p node_modules && cp -R vendor/greet node_modules/greet-local\nexit 0\n');
 	chmodSync(join(fakeBin, "pnpm"), 0o755);
 	const br = fakeBr(inReview("- [ ] [a] [build] `node -e \"process.exit(0)\"` -> rc 0"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, PATH: `${fakeBin}${delimiter}${br.env.PATH}`, VD_FAKE_STORE: fakeStore, VD_ARGV_LOG: argvLog }, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, PATH: `${fakeBin}${delimiter}${br.env.PATH}`, VD_FAKE_STORE: fakeStore, VD_ARGV_LOG: argvLog }, dryRun: true });
 	expect(res.code).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
 	expect(readFileSync(argvLog, "utf8")).toContain(`--store-dir ${fakeStore}`);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { judge, verifyBead } from "../../src/verify.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { judge } from "../../src/verify.ts";
+import { verifyFixture, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 test("VERIFYFAILURESHEAD1: `N failures` / `N failure` heads judge like `N fail`", () => {
@@ -80,7 +80,7 @@ test("VERIFYNODE1 VERIFYJUDGE1: real Node summaries close clean exports and keep
 			const command = `NODE_DISABLE_COLORS=1 node --test --test-reporter=${reporter} scripts/${file}`;
 			const ac = `- [ ] [a] [build] \`${command}\` -> 0 fail\n- [ ] [b] [build] \`${command}\` -> 4 pass 0 fail`;
 			const br = fakeBr(inReview(ac));
-			const result = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+			const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 			expect(result.code).toBe(passes ? "CLOSED" : "REWORK");
 			expect(result.replays.map(replay => replay.pass)).toEqual([passes, passes]);
 			expect(result.replays.map(replay => replay.rc)).toEqual(passes ? [0, 0] : [1, 1]);

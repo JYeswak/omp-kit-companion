@@ -5,7 +5,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { verifyBead } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { approveFixture, fakeBr, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
 jest.setTimeout(fixtureDeadlineS(60) * 1_000);
 
 // The fixtures own their identity and attempt ledger instead of inheriting the
@@ -28,6 +28,7 @@ function bead() {
 test("VERIFYBG1: a background verifier under its own label records PASS and closes; the verdict names the label, the recorder closes", async () => {
 	const { dir, sha } = await repo("verifybg-pass");
 	const br = fakeBr(bead());
+	approveFixture("kit-1", ACCEPTANCE, dir, sha);
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: PARENT, env: br.env, verifier: { label: LABEL, parent: PARENT, session: SESSION } });
 	expect(res.code).toBe("CLOSED");
 	expect(br.state("kit-1").status).toBe("closed");
@@ -40,6 +41,7 @@ test("VERIFYBG1: a background verifier under its own label records PASS and clos
 test("VERIFYBG1 negative: label == author is refused and records nothing", async () => {
 	const { dir, sha } = await repo("verifybg-author");
 	const br = fakeBr(bead());
+	approveFixture("kit-1", ACCEPTANCE, dir, sha);
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: PARENT, env: br.env, verifier: { label: AUTHOR, parent: PARENT, session: SESSION } });
 	expect(res.code).toBe("LABEL_IS_AUTHOR");
 	expect(br.acts()).toEqual([]);
