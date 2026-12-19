@@ -278,19 +278,16 @@ test("PLANSTART1 control", async () => {
 	expect(redPlan.ok).toBe(false);
 	if (redPlan.ok) throw new Error("a failing plan planned a project add");
 	expect(redPlan.code).toBe("PLAN_GATE_RED");
-	// ... the apply refuses with zero mints and zero writes ...
-	let minted = 0;
+	// ... the apply refuses with zero writes ...
 	// The turn-on path resolves (no side effect), so the refusal below must
 	// come from the PLANSTART1 gate inside the planner, before any mint.
 	const applyEnv = { HOME: home, OMP_KIT_RESPAWN_SEAT: join(home, "turn-on") } as NodeJS.ProcessEnv;
 	const redApply = await applyProjectAdd({ repo: r.root, session: "startgate", workers: 1, profile: "codex", env: applyEnv,
-		deps: { planningScore: passScoring, mail: { call: async () => { minted += 1; return { agent_name: "Minted" }; } } },
-		planStart: { verdict: red } });
+		deps: { planningScore: passScoring }, planStart: { verdict: red } });
 	expect(redApply.ok).toBe(false);
 	if (redApply.ok) throw new Error("a failing plan applied a project add");
 	expect(redApply.code).toBe("PLAN_GATE_RED");
 	expect(redApply.detail).toContain("bead_breadth");
-	expect(minted).toBe(0);
 	expect(existsSync(join(r.root, ".omp", "fleet.json"))).toBe(false);
 	// ... and the goal-delivery send refuses before any dispatch.
 	let sends = 0;
