@@ -54,7 +54,7 @@ interface CacheEntry {
 const CACHE_TTL_MS = 30_000;
 const cache = new Map<string, CacheEntry>();
 const RESERVATION_REASON =
-	"fleet-guard reservations: tracked edits require an active exclusive Board reservation. Reserve with `omp-kit reservations reserve` first; see AGENTS.md Working on main.";
+	"fleet-guard reservations: tracked edits require an active exclusive Board reservation. Reserve with `omp-kit reserve <path> --reason <bead>` first; see AGENTS.md Working on main.";
 
 export function clearReservationCache(): void {
 	cache.clear();
