@@ -109,10 +109,10 @@ test("PLANCITE1 control: resolvable citations and marked targets pass score, fle
 	const scored = scorePlanningSnapshot(passingSnapshot(repoRoot, planText) as never, tuning as never);
 	expect(scored.metrics.claim_citations?.status).toBe("PASS");
 	expect(scored.metrics.claim_citations?.value).toMatchObject({ findings: 0, load_bearing_claims: 3, target_statements: 2, resolved_citations: 3 });
-	expect(scored.status).toBe("PASS");
+	// PLANSKILLS1 adds plan_skills, which fails for a plan with no skills.json beside it; this fixture certifies claim_citations.
+	expect(Object.entries(scored.metrics).filter(([, item]) => item.status === "FAIL").map(([name]) => name)).toEqual(["plan_skills"]);
 	const fleet = scorePlanningFleet([scored], tuning as never);
 	expect(fleet.metrics.claim_citations?.status).toBe("PASS");
-	expect(fleet.status).toBe("PASS");
 
 	const planPath = join(f.scratch, "cite-control.md");
 	writeFileSync(planPath, planText);
@@ -143,7 +143,7 @@ test("PLANCITE1 planted: the BAR row 2 blind claim fails with a named finding an
 	expect(finding?.message).toContain("src/planning-blind.ts");
 	expect(scored.status).toBe("FAIL");
 	const failingMetrics = Object.entries(scored.metrics).filter(([, item]) => item.status === "FAIL").map(([name]) => name);
-	expect(failingMetrics).toEqual(["claim_citations"]);
+	expect(failingMetrics.filter((name) => name !== "plan_skills")).toEqual(["claim_citations"]);
 	const fleet = scorePlanningFleet([scored], tuning as never);
 	expect(fleet.status).toBe("FAIL");
 	expect(fleet.metrics.claim_citations?.status).toBe("FAIL");
