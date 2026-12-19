@@ -24,7 +24,7 @@ import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
-import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts";
+import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts"; import { checkWranglerDeploy } from "../src/deploy-guard.ts";
 interface SpawnModelIdentity { provider: string; id: string }
 
 /**
@@ -3240,8 +3240,8 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		if (clone?.block === true) return refuseWithNotices(clone);
 		const exportIndex = collect(await checkExportIndex(event, { exec: pi.exec, env, home, sessionCwd: ctx.cwd }));
 		if (exportIndex?.block === true) return refuseWithNotices(exportIndex);
-		const dbLiteral = checkTrackerDbLiteral(event);
-		if (dbLiteral !== undefined) return refuseWithNotices(dbLiteral);
+		const dbOrDeploy = checkTrackerDbLiteral(event) ?? await checkWranglerDeploy(event, { sessionCwd: ctx.cwd, exec: pi.exec, env, owner: admissionOwner(env) });
+		if (dbOrDeploy !== undefined) return refuseWithNotices(dbOrDeploy);
 		const lint = await checkBeadLint(event, { exec: pi.exec, home, sessionCwd: ctx.cwd, scriptsDir: deps.lintScriptsDir });
 		if (lint?.block === true) return refuseWithNotices(lint);
 		if (lint?.additionalContext?.startsWith("kit-flywheel-guard ASSERTION_LIKE_SUFFIX ")) collect(lint);
