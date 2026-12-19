@@ -12,13 +12,14 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
+import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
 import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
-const decoder = new TextDecoder();
-const encoder = new TextEncoder();
+export const decoder = new TextDecoder();
+export const encoder = new TextEncoder();
 
 export type PrCiState = "green" | "pending" | "red" | "absent" | "unavailable" | "not-applicable";
 
@@ -127,7 +128,7 @@ export function candidateDigest(repo: string, sha: string, base = "main", baseCo
 	}
 }
 
-function inheritedEnv(): Record<string, string> {
+export function inheritedEnv(): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
 	return env;
@@ -170,7 +171,7 @@ function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_
 	}
 }
 
-function parseJson(bytes: Uint8Array): unknown {
+export function parseJson(bytes: Uint8Array): unknown {
 	try {
 		return JSON.parse(decoder.decode(bytes));
 	} catch {
@@ -323,7 +324,7 @@ function isCiWorkflow(workflow: string, declared: readonly string[]): boolean {
 	return false;
 }
 
-function rowObject(row: unknown): Record<string, unknown> | null {
+export function rowObject(row: unknown): Record<string, unknown> | null {
 	return typeof row === "object" && row !== null && !Array.isArray(row) ? Object.fromEntries(Object.entries(row)) : null;
 }
 
@@ -612,8 +613,6 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed };
 }
 
-
-
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was
  * gated on, and a later incident can say what land saw. */
 export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string, bootstrap?: { decision: string }): string | null {
@@ -715,12 +714,15 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	// `gh pr create` prints the new pull request's URL, so its number is read back from that URL when the
 	// verb created one; an update keeps the number it already had.
 	const created = /\/(?:pull|pulls)\/(\d+)\b/.exec(printed ?? "");
+	// REVIEWSTATE1: the bead moves to in_review only after the pull request exists; a refused move is reported, never fatal.
+	const tracker = await recordCandidateReview(repo, bead, agent ?? null, reuse?.number ?? (created === null ? null : Number(created[1])), printed ?? reuse?.url ?? null, sha);
 	return {
 		code: 0,
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
 			pr: { number: reuse?.number ?? (created === null ? null : Number(created[1])), url: printed ?? reuse?.url ?? null },
 			hooks: { dir: hooks.dir, repo: hooks.repo, source: hooks.source },
+			tracker,
 		},
 		verification: "UNVERIFIED",
 	};
