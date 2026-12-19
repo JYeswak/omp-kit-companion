@@ -6,7 +6,7 @@ import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { inspectModelLedger, observeAuthorClaim, observeWorkingModel, MODEL_LEDGER_MAX_READ_BYTES } from "../../src/model-ledger.ts";
 import { appendVerifyCorrection, beginVerifyAttempt, finalizeVerifyAttempt, inspectVerifyLedger } from "../../src/verify-ledger.ts";
 import type { VerifyLedgerInspection } from "../../src/verify-ledger.ts";
-import { verifyBead, type VerifyResult } from "../../src/verify.ts";
+import { type VerifyResult } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { nativeBr } from "./lib/native-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -19,6 +19,7 @@ import { ACTIVITY_DIRECTORY, ACTIVITY_MAX_DAY_BYTES, ACTIVITY_MAX_FILES, ACTIVIT
 import type { ActivityApi, ActivityContext, default as ActivityExtension } from "../../extensions/kit-model-activity.ts";
 import type { ModelWeekReport } from "../../src/work-doctor.ts";
 import { inspectModelWorkUsage, MODEL_USAGE_MAX_FILE_BYTES, MODEL_USAGE_MAX_READ_BYTES } from "../../src/model-work-usage.ts";
+import { verifyFixture } from "./verify-fixture.ts";
 
 const sessionId = "claimmodel-session";
 const claimCall = "claimmodel-claim-call";
@@ -1145,7 +1146,6 @@ function firstVerifyAttempt(report: VerifyLedgerInspection, id: string) {
 	return attempt;
 }
 
-
 async function waitForFirstVerifyFile(path: string, settled: () => VerifyResult | undefined): Promise<void> {
 	const deadline = Date.now() + fixtureDeadlineS(60) * 1_000;
 	while (!existsSync(path)) {
@@ -1167,7 +1167,7 @@ test("FIRSTVERIFY1 real verify consumer keeps the first FAIL across a later PASS
 		await firstVerifyHandoff(f, acceptance);
 		const originalClaim = f.inspect().operations.find(row => row.intent.kind === "claim");
 		if (originalClaim === undefined) throw new Error("FIRSTVERIFY1 original claim was not recorded");
-		const firstResult = await verifyBead({ bead: f.id, exportSha: failedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 fixture review" });
+		const firstResult = await verifyFixture({ bead: f.id, exportSha: failedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 fixture review" });
 		expect(firstResult.code).toBe("REWORK");
 		expect(firstResult.verificationEvidence).toMatchObject({ status: "FINALIZED", outcome: "FAIL" });
 		const firstId = firstResult.verificationEvidence?.attemptId;
@@ -1197,7 +1197,7 @@ test("FIRSTVERIFY1 real verify consumer keeps the first FAIL across a later PASS
 		expect(reclaimedClaim.intent.claim_incarnations[f.id]).toBe(originalClaim.intent.operation_id);
 		expect(reclaimedClaim.outcome?.attribution).toMatchObject({ status: "KNOWN", model: "claude-sonnet-4.5" });
 		const passedSha = await firstVerifyPublish(f, project, "#!/bin/sh\nprintf 'right\\n'\n");
-		const secondResult = await verifyBead({ bead: f.id, exportSha: passedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f, "verify-next-call"), lesson: "FIRSTVERIFY1 fixture retry" });
+		const secondResult = await verifyFixture({ bead: f.id, exportSha: passedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f, "verify-next-call"), lesson: "FIRSTVERIFY1 fixture retry" });
 		expect(secondResult.code).toBe("CLOSED");
 		expect(secondResult.verificationEvidence).toMatchObject({ status: "FINALIZED", outcome: "PASS" });
 		const secondId = secondResult.verificationEvidence?.attemptId;
@@ -1240,11 +1240,11 @@ test("FIRSTVERIFY1 concurrent completion cannot let the later PASS outrun the fi
 		const { project, sha } = await firstVerifyProject(f, "firstverify-concurrent", script);
 		const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> right";
 		await firstVerifyHandoff(f, acceptance);
-		firstRun = verifyBead({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
+		firstRun = verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
 			env: { ...firstVerifyEnv(f), FIRSTVERIFY_MODE: "slow", FIRSTVERIFY_STARTED: started, FIRSTVERIFY_RELEASE: release }, lesson: "FIRSTVERIFY1 concurrent slow" })
 			.then(result => { firstSettled = result; return result; });
 		await waitForFirstVerifyFile(started, () => firstSettled);
-		const later = await verifyBead({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
+		const later = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
 			env: { ...firstVerifyEnv(f), FIRSTVERIFY_MODE: "fast", FIRSTVERIFY_STARTED: started, FIRSTVERIFY_RELEASE: release }, lesson: "FIRSTVERIFY1 concurrent fast" });
 		expect(later.code).toBe("CLOSED");
 		expect(later.verificationEvidence).toMatchObject({ status: "FINALIZED", outcome: "PASS" });
@@ -1282,7 +1282,7 @@ test("FIRSTVERIFY1 interrupted first replay stays UNJUDGED when a later exact ex
 		const acceptance = "- [ ] [a] [build] `exec sh scripts/t.sh` -> right";
 		const { project, sha: interruptedSha } = await firstVerifyProject(f, "firstverify-interrupted", "#!/bin/sh\nkill -KILL $$\n");
 		await firstVerifyHandoff(f, acceptance);
-		const interrupted = await verifyBead({ bead: f.id, exportSha: interruptedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 interrupted fixture" });
+		const interrupted = await verifyFixture({ bead: f.id, exportSha: interruptedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 interrupted fixture" });
 		expect(interrupted.verificationEvidence).toMatchObject({ status: "FINALIZED", outcome: "UNJUDGED" });
 		expect(interrupted.replays[0]?.execution).toMatchObject({ eligible: true, attempted: true, completed: false });
 		const execution = interrupted.replays[0]?.execution;
@@ -1290,7 +1290,7 @@ test("FIRSTVERIFY1 interrupted first replay stays UNJUDGED when a later exact ex
 
 		await firstVerifyResume(f);
 		const passedSha = await firstVerifyPublish(f, project, "#!/bin/sh\nprintf 'right\\n'\n");
-		const passed = await verifyBead({ bead: f.id, exportSha: passedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 after interruption" });
+		const passed = await verifyFixture({ bead: f.id, exportSha: passedSha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 after interruption" });
 		expect(passed.code).toBe("CLOSED");
 		expect(passed.verificationEvidence).toMatchObject({ status: "FINALIZED", outcome: "PASS" });
 		const report = firstVerifyReport(f);
@@ -1307,7 +1307,7 @@ test("FIRSTVERIFY1 begin failure and environment no-replay are explicit UNJUDGED
 		const acceptance = `- [ ] [a] [build] \`sh ${token}\` -> right`;
 		await firstVerifyHandoff(f, acceptance);
 
-		const unavailable = await verifyBead({ bead: f.id, exportSha: sha, repo: project.dir,
+		const unavailable = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir,
 			actor: "PeerVerifier", env: { ...firstVerifyEnv(f), XDG_STATE_HOME: "relative-state-is-not-valid" }, lesson: "FIRSTVERIFY1 begin failure" });
 		expect(unavailable).toMatchObject({ code: "ENVIRONMENT", replays: [], verificationEvidence: { status: "UNAVAILABLE" } });
 		expect(unavailable.acts).toEqual([]);
@@ -1318,7 +1318,7 @@ test("FIRSTVERIFY1 begin failure and environment no-replay are explicit UNJUDGED
 		let result: VerifyResult;
 		try {
 			process.env.GRADE_WAVE_SCRATCH = unsafeRoot;
-			result = await verifyBead({ bead: f.id, exportSha: sha, repo: project.dir,
+			result = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir,
 				actor: "PeerVerifier", env: firstVerifyEnv(f), lesson: "FIRSTVERIFY1 environment failure" });
 		} finally {
 			if (previous === undefined) delete process.env.GRADE_WAVE_SCRATCH; else process.env.GRADE_WAVE_SCRATCH = previous;
@@ -1344,7 +1344,7 @@ test("FIRSTVERIFY1 dry run replays the exact export without allocating review cr
 		const { project, sha } = await firstVerifyProject(f, "firstverify-dry-run", "#!/bin/sh\nprintf 'right\\n'\n");
 		await firstVerifyHandoff(f, "- [ ] [a] [build] `sh scripts/t.sh` -> right");
 		const before = firstVerifyReport(f).attempts.length;
-		const dryRun = await verifyBead({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), dryRun: true, lesson: "FIRSTVERIFY1 dry run" });
+		const dryRun = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier", env: firstVerifyEnv(f), dryRun: true, lesson: "FIRSTVERIFY1 dry run" });
 		expect(dryRun.code).toBe("DRY_RUN");
 		expect(dryRun.replays.map(replay => replay.pass)).toEqual([true]);
 		expect(dryRun.verificationEvidence).toMatchObject({ status: "NOT_RECORDED" });
@@ -1403,14 +1403,14 @@ async function modelWeekFixture(claimTokens: number | null = 1000) {
 		f.env.MODELWEEK_BR_SHIM = join(f.release, "scripts/br-shim.sh");
 		writeFileSync(join(capturedBin, "br"), '#!/bin/sh\nexec /bin/sh "$MODELWEEK_BR_SHIM" "$@"\n', { mode: 0o755 });
 		f.env.PATH = `${capturedBin}:${f.env.PATH}`;
-		const first = await verifyBead({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
+		const first = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir, actor: "PeerVerifier",
 			env: { ...firstVerifyEnv(f), AGENT_NAME: "PeerVerifier" }, lesson: "MODELWEEK1 original failed attempt" });
 		expect(first.code).toBe("REWORK");
 		await firstVerifyResume(f);
 		const passed = await firstVerifyPublish(f, project, "#!/bin/sh\n[ $((1 + 1)) -eq 2 ] || exit 1\nprintf 'right\\n'\n");
-		const final = await verifyBead({ bead: f.id, exportSha: passed, repo: project.dir, actor: "PeerVerifier",
+		const final = await verifyFixture({ bead: f.id, exportSha: passed, repo: project.dir, actor: "PeerVerifier",
 			env: { ...firstVerifyEnv(f), AGENT_NAME: "PeerVerifier" }, lesson: "MODELWEEK1 independently verified authored close" });
-		expect(final.code).toBe("CLOSED");
+		expect(final.code, final.log).toBe("CLOSED");
 		const start = Date.now() - 4 * 3600_000;
 		const identity = statSync(f.path);
 		for (const [index, from, to, model] of [

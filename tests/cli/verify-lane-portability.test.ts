@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, verifyBead, withdrawChild } from "../../src/verify.ts";
+import { LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, withdrawChild } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { nativeBr } from "./lib/native-br.ts";
-import { brun, createBead, installFixtureIdentity, repo, restoreFixtureIdentity, row, tracker, trackerEnv } from "./verify-fixture.ts";
+import { approveFixture, verifyFixture, brun, createBead, installFixtureIdentity, repo, restoreFixtureIdentity, row, tracker, trackerEnv } from "./verify-fixture.ts";
 
 beforeAll(installFixtureIdentity);
 afterAll(restoreFixtureIdentity);
@@ -45,7 +45,7 @@ test("VERIFYLANEPORT1: a foreign parentless bead retains related readback debt a
 	const live = "- [ ] [c] [live] `sh scripts/live.sh` -> prints readback observed";
 	const id = await reviewBead(t, "foreign parentless readback", `${BUILD_BOXES}\n${live}`);
 	expect(id.startsWith("ompkit-")).toBe(false);
-	const verified = await verifyBead({
+	const verified = await verifyFixture({
 		bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env,
 		lesson: "parentless trackers retain live readback debt",
 	});
@@ -91,11 +91,11 @@ test("READBACKKEY1: distinct parentless obligations survive real duplicate admis
 	const live2 = "- [ ] [c] [live] `sh scripts/t.sh` -> prints 0 fail";
 	const first = await reviewBead(t, "first release readback", `${BUILD_BOXES}\n${live1}`);
 	const second = await reviewBead(t, secondTitle, `${BUILD_BOXES}\n${live2}`);
-	const verify = (bead: string) => verifyBead({
+	const verify = (bead: string) => verifyFixture({
 		bead, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "bind the exact live obligation",
 	});
 
-	const interrupted = await verifyBead({
+	const interrupted = await verifyFixture({
 		bead: first, exportSha: code.sha, repo: code.dir, actor: "Peer", env, dryRun: true, lesson: "bind the exact live obligation",
 	});
 	expect(interrupted.code, interrupted.log).toBe("DRY_RUN");
@@ -175,7 +175,7 @@ async function reviewBead(t: { dir: string; db: string }, title: string, accepta
 /** A closed bead under `epic` and its open LIVEREADBACK child, through a real non-dry verify. */
 async function closedWithChild(t: { dir: string; db: string }, repoDir: { dir: string; sha: string }, title: string, live: string, epic: string): Promise<{ id: string; child: string }> {
 	const id = await reviewBead(t, title, `${BUILD_BOXES}\n${live}`, epic);
-	const res = await verifyBead({ bead: id, exportSha: repoDir.sha, repo: repoDir.dir, actor: "Peer", env: trackerEnv(t), family: "same (bun)", lesson: "deferred readback fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: repoDir.sha, repo: repoDir.dir, actor: "Peer", env: trackerEnv(t), family: "same (bun)", lesson: "deferred readback fixture" });
 	if (res.code !== "CLOSED" || res.child === undefined) throw new Error(`verify ${id} -> ${res.code}: ${res.log}`);
 	return { id, child: res.child };
 }
@@ -188,7 +188,7 @@ test("CLOSEPASS1: a commandless [v][build] judgement stays on the parent when ex
 	const acceptance = `${BUILD_BOXES}\n${judgement}`;
 	const epic = await createBead(t, "closepass v build epic");
 	const id = await reviewBead(t, "closepass v build judgement", acceptance, epic);
-	const res = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "build judgement fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "build judgement fixture" });
 	expect(res.code).toBe("PENDING");
 	expect(res.log).toContain("[v] build judgement remains on the parent");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true]]);
@@ -208,12 +208,12 @@ test("CLOSEPASS1 no active parent: the child goes under the constraint lane's pa
 	const live = "- [ ] [c] [live] on the installed kit `sh scripts/t.sh` -> 16 pass";
 	const lane = await createBead(t, "constraint lane parent");
 	const id = await reviewBead(t, "closepass orphan", `${BUILD_BOXES}\n${live}`);
-	const missing = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", laneParent: "cp-nosuch", lesson: "missing readback home fixture" });
+	const missing = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", laneParent: "cp-nosuch", lesson: "missing readback home fixture" });
 	expect(missing.code).toBe("PENDING");
 	expect(missing.acts).toEqual([]);
 	expect(missing.log).toContain(`${id} has no active parent and lane parent cp-nosuch is unreadable`);
 	expect((await row(t, id)).status).toBe("in_review");
-	const res = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", laneParent: lane, lesson: "readback home fixture" });
+	const res = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", laneParent: lane, lesson: "readback home fixture" });
 	expect(res.code).toBe("CLOSED");
 	expect(await row(t, res.child!)).toMatchObject({ status: "open", parent: lane, labels: [LIVE_READBACK_LABEL] });
 	expect(JSON.stringify(await row(t, id))).toContain(`(LIVEREADBACK, child of lane parent ${lane}, because ${id} has no active parent, related to ${id})`);
@@ -301,6 +301,8 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	const blocker = await createBead(t, "original unfinished child", [
 		"--parent", id, "--assignee", "AnotherAuthor", "--acceptance-criteria", BUILD_BOXES,
 	]);
+	// AUTHORVERIFY1: the real CLI close rests on the reviewer's recorded approval for this acceptance and export.
+	approveFixture(id, acceptance, code.dir, code.sha);
 	const invoke = () => run([
 		"bun", "run", "--silent", cliPath, "verify", id, "--export", code.sha,
 		"--project", code.dir, "--actor", "Peer", "--lesson", "native handled rollback", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json",
@@ -322,7 +324,7 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	expect(repeated.child).toBe(first.child);
 	expect((await row(t, first.child)).status).toBe("deferred");
 	expect((await row(t, id)).acceptance_criteria).toBe(acceptance);
-	const finishedBlocker = await verifyBead({
+	const finishedBlocker = await verifyFixture({
 		bead: blocker, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "finish the original blocking child",
 	});
 	expect(finishedBlocker.code, finishedBlocker.log).toBe("CLOSED");
@@ -374,7 +376,7 @@ test("rehome: an operator-deferred readback is not resumed, replaced or remarked
 	expect(paused.rc, paused.out).toBe(0);
 	const before = await row(t, child);
 	const comments = (await brun(["comments", "list", child, "--json"], t.dir, env)).out;
-	const result = await verifyBead({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "honor operator deferred state" });
+	const result = await verifyFixture({ bead: id, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "honor operator deferred state" });
 	expect(result.code).toBe("PENDING");
 	expect(result.log).toContain("has no unchanged machine-withdrawal receipt");
 	expect(result.acts).toEqual([]);
@@ -403,7 +405,7 @@ test("rehome: a peer change invalidates the withdrawn child's exact retry receip
 	const changed = await brun(["update", initial.id, "--notes", "peer requires a new review", "--actor", "AnotherPeer"], t.dir, env);
 	expect(changed.rc, changed.out).toBe(0);
 	const before = await row(t, initial.id);
-	const result = await verifyBead({ bead: parent, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "never resume a peer-modified receipt" });
+	const result = await verifyFixture({ bead: parent, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "never resume a peer-modified receipt" });
 	expect(result.code).toBe("PENDING");
 	expect(result.log).toContain("has no unchanged machine-withdrawal receipt");
 	expect(result.acts).toEqual([]);

@@ -17,12 +17,12 @@ import { identifyExactSource } from "../../scripts/exact-source.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
+import { verifyFixture } from "./verify-fixture.ts";
 const createdScratchDirs: string[] = [];
 afterAll(() => {
 	for (const dir of createdScratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	cleanupAllOwnedTmp();
 });
-
 
 
 function fixtureRoot(): string {
@@ -1324,7 +1324,7 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		expect(revision).toMatch(/^[0-9a-f]{40}$/);
 		const fam = `guard-native src=${srcHash.slice(0, 12)} shim=${shimSrcHash.slice(0, 12)} br=${brHash.slice(0, 12)} omp=${ompHash.slice(0, 12)} ac=${acHash.slice(0, 12)} tree=${revision.slice(0, 12)}`;
 		const verifyEnv = { ...envT, PATH: officialPath, XDG_STATE_HOME: join(root, "state") };
-		const res = await verifyBead({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: verifyEnv, dryRun: true, family: fam, lesson: "native replay-barrier fixture" });
+		const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: "Peer", env: verifyEnv, dryRun: true, family: fam, lesson: "native replay-barrier fixture" });
 		expect(res.code, res.log).toBe("DRY_RUN");
 		expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true]]);
 		expect(res.log).toContain("owned fixture");
