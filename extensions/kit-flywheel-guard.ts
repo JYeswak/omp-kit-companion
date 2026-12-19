@@ -13,7 +13,6 @@ import { recordNativeToolAttempt, type NativeToolAttemptInput } from "../src/nat
 import { CANDIDATE_PR_CLOSED_MARK, parseOpenCandidatePr } from "../src/pr-review-state.ts";
 import { parseCommit, planAutocomplete, reservationProjectKey } from "./commit-autocomplete";
 import { renderEnvelope } from "../src/kitlib/findings.ts"; import { wipLimitForTracker } from "../src/kitlib/wip-limit.ts";
-import { agentMailStorageRoot } from "../src/holder-liveness.ts";
 import { projectAgentBrShimPath } from "../src/gate-plane.ts";
 import { captureMineReplay } from "../src/mine-replay.ts";
 import type { MineReplay } from "../src/mine-replay.ts";
@@ -1569,15 +1568,15 @@ export interface TrackerMutationDeps {
 	home: string;
 	sessionCwd: string;
 	/** STALEDEF1: holder liveness read at the act; absent means a third-party reclaim is never proven safe. */
-	holderLiveness?: (holder: string, nowMs: number) => Promise<HolderVerdict>;
+	holderLiveness?: (holder: string, nowMs: number, project: string) => Promise<HolderVerdict>;
 	/** SCRATCHSIBLING1: the omp session of the agent whose tool call this is (a background agent's own), for SCRATCH_OWED. */
 	callerSession?: string;
 	nativeContext?: NativeContext;
 }
 
-/** Production liveness: the same seat, Agent Mail and reservation sources `drain stale-claims` reads. */
-export function execHolderLiveness(exec: FlywheelExec, env: Record<string, string | undefined>, home: string): (holder: string, nowMs: number) => Promise<HolderVerdict> {
-	return async (holder, nowMs) => {
+/** Production liveness: the same seat and Board reservation sources `drain stale-claims` reads. */
+export function execHolderLiveness(exec: FlywheelExec, env: Record<string, string | undefined>, home: string): (holder: string, nowMs: number, project: string) => Promise<HolderVerdict> {
+	return async (holder, nowMs, project) => {
 		const sources = await readLivenessSourcesAsync({
 			home, env,
 			run: async argv => {
@@ -1588,7 +1587,7 @@ export function execHolderLiveness(exec: FlywheelExec, env: Record<string, strin
 					return { code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 				}
 			},
-		}, nowMs);
+		}, nowMs, project);
 		return holderVerdict(holder, sources, nowMs);
 	};
 }
@@ -1882,17 +1881,18 @@ async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps):
 
 /**
  * Reclaim an orphan in one revision-guarded write. A recent tracker touch is not
- * live-holder evidence: the current seat, mail activity and reservation sources
- * decide. Missing or unreadable liveness never authorizes third-party custody.
+ * live-holder evidence: the current seat and Board reservation sources decide.
+ * Missing or unreadable liveness never authorizes third-party custody.
  */
 async function deadHolderReclaimBlocker(request: TrackerRequest, holder: string, updatedAt: string | null, deps: TrackerMutationDeps): Promise<string | null> {
 	if (request.assignee !== "") return 'the reclaim must clear the assignee (--assignee "").';
 	if (request.ifUnchanged === null) return `the reclaim must name the seen revision (--if-unchanged ${updatedAt ?? "<updated_at>"}).`;
 	if (request.transitionComment === null || request.transitionComment.trim() === "") return "the reclaim must record why in the same write (--transition-comment).";
 	const nowMs = Date.now();
+	const project = request.db ? dirname(dirname(resolve(request.cwd, request.db))) : request.cwd;
 	if (deps.holderLiveness === undefined) return `${holder}'s liveness was not checked.`;
 	let verdict: HolderVerdict;
-	try { verdict = await deps.holderLiveness(holder, nowMs); }
+	try { verdict = await deps.holderLiveness(holder, nowMs, project); }
 	catch (error) { return `${holder}'s liveness could not be read (${error instanceof Error ? error.message : String(error)}).`; }
 	if (verdict.liveness === "DEAD") return null;
 	return `${holder} is ${verdict.liveness} (${verdict.evidence.join("; ")}).`;
@@ -3274,10 +3274,9 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 			const git = async (args: string[], cwd: string) => { try { const r = await pi.exec("git", args, { cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS }); return { code: r.code, stdout: r.stdout }; } catch { return { code: 1, stdout: "" }; } };
 			const top = await git(["rev-parse", "--show-toplevel"], repo);
 			if (top.code === 0) {
-				const root = agentMailStorageRoot(env, home);
 				const exec = (argv: string[], cwd: string) => git(argv.slice(1), cwd);
 				const projectKey = await reservationProjectKey(exec, repo, top.stdout.trim());
-				const plan = await planAutocomplete({ command, repo: top.stdout.trim(), agent: seat, projectKey, storagePath: root ? join(root, "storage.sqlite3") : null, nowMs: Date.now(), exec });
+				const plan = await planAutocomplete({ command, repo: top.stdout.trim(), agent: seat, projectKey, nowMs: Date.now(), exec });
 				if (plan !== null) {
 					for (const done of plan.completed) {
 						await recordGateEvent({ ...timing(), attribution, repo: top.stdout.trim(), seat, act: "commit", target: plan.bead, gate: "commit-autocomplete", kind: "auto_complete", detail: `${done.what}: ${done.detail}`.slice(0, 200), ...(typeof event.toolCallId === "string" ? { attempt: event.toolCallId } : {}) }, { env, home });

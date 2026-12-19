@@ -1,48 +1,54 @@
 /**
- * STALEDEF1 (ompkit-f9dun): is the holder of an in_progress claim live? The AGENTS
- * rule reclaims a claim untouched 24 h only when its holder is not live, where live
- * means any of:
- *   - a live seat: the name Agent Mail's identity registry binds to a live Tern block
- *     (`tern inspect --json`) or a tmux pane, in any project folder;
- *   - genuine Agent Mail activity within 24 h: a sent message, a read or ack, or a
- *     reservation granted (last_active_ts alone never counts, per AMLIVE1);
- *   - a live reservation: unreleased and unexpired, any project.
- * Every source is read or reported unreadable. A holder with no live evidence is
- * DEAD only when all three sources were read; otherwise UNKNOWN, never DEAD.
- * Names match case-insensitively across projects, so a namesake elsewhere reads
- * live (the safe direction: a wrong LIVE keeps a claim, a wrong DEAD steals one).
+ * STALEDEF1 / NOAM2 (ompkit-f9dun, ompkit-tnqyr.6): is the holder of an in_progress
+ * claim live? A holder is live when either:
+ *   - it sits in a live seat: the AGENT_NAME of a live Tern block's foreground
+ *     process (`tern inspect --json` + `tern process` + ps) or of a live tmux pane's
+ *     process tree (`tmux list-panes` + ps); or
+ *   - it holds an unexpired reservation in the project's Board channel res/<project>
+ *     (`BoardReservations.attestedOpen`), the only reservation backend.
+ * A holder with no live evidence is DEAD only when both sources were read;
+ * otherwise UNKNOWN, never DEAD. Names match case-insensitively, so a namesake
+ * elsewhere reads live (the safe direction: a wrong LIVE keeps a claim, a wrong
+ * DEAD steals one). The retired Agent Mail store and its mail activity no longer
+ * participate in liveness.
  */
-import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { boardClientFromEnv } from "./board-events.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
-import { inspectTernWindow, inspectTernWindowAsync } from "./tern-native.ts";
-
-export const HOLDER_LIVE_WINDOW_MS = 24 * 3600 * 1000;
+import { BoardReservations } from "./fleet-guard/board-reservations.ts";
+import { parseTernProcess } from "./plane-tern.ts";
+import { inspectTernWindowAsync, ternWindowCommand, type WindowInspect } from "./tern-native.ts";
 
 export type Liveness = "LIVE" | "DEAD" | "UNKNOWN";
 export type Source<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: string };
 export type LivenessSources = {
-	/** Lower-cased names sitting in a live seat. */
+	/** Lower-cased AGENT_NAMEs of live Tern blocks or tmux panes. */
 	readonly seats: Source<ReadonlySet<string>>;
-	/** Lower-cased name -> newest genuine Agent Mail activity (ms) inside the window. */
-	readonly mail: Source<ReadonlyMap<string, number>>;
-	/** Lower-cased names holding an unreleased, unexpired reservation. */
-	readonly reservations: Source<ReadonlySet<string>>;
+	/** Lower-cased holder -> latest reservation expiry (ms) in the project's Board channel. */
+	readonly reservations: Source<ReadonlyMap<string, number>>;
 };
 export type HolderVerdict = { readonly liveness: Liveness; readonly evidence: readonly string[] };
 export type CommandResult = { readonly code: number | null; readonly stdout: string; readonly stderr: string };
+export type BoardHold = { readonly holder: string; readonly until: number };
+export type BoardReservationsReader = { attestedOpen(project: string): Promise<readonly BoardHold[]> };
 export type LivenessProbe = {
 	readonly home: string;
 	readonly env: Readonly<Record<string, string | undefined>>;
 	readonly run: (argv: readonly string[]) => CommandResult;
+	/** Test seam: replaces the Board reservation read. */
+	readonly board?: BoardReservationsReader;
 };
-export type AsyncLivenessProbe = Omit<LivenessProbe, "run"> & { readonly run: (argv: readonly string[]) => Promise<CommandResult> };
+export type AsyncLivenessProbe = Omit<LivenessProbe, "run" | "board"> & {
+	readonly run: (argv: readonly string[]) => CommandResult | Promise<CommandResult>;
+	/** Test seam: replaces the Board reservation read. */
+	readonly board?: BoardReservationsReader;
+};
 
 export const TERN_INSPECT = ["tern", "inspect", "--json"] as const;
-export const TMUX_PANES = ["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}:#{window_index}:#{pane_index}"] as const;
+export const TMUX_PANES = ["tmux", "list-panes", "-a", "-F", "#{pane_id}\t#{session_name}:#{window_index}:#{pane_index}\t#{pane_pid}"] as const;
+const PS_TREE = ["/bin/ps", "-ax", "-o", "pid=,ppid="] as const;
 
 export function holderVerdict(holder: string, sources: LivenessSources, nowMs: number): HolderVerdict {
 	const key = holder.trim().toLowerCase();
@@ -50,16 +56,14 @@ export function holderVerdict(holder: string, sources: LivenessSources, nowMs: n
 	const unreadable: string[] = [];
 	if (!sources.seats.ok) unreadable.push(`seat inventory unreadable: ${sources.seats.why}`);
 	else if (sources.seats.value.has(key)) live.push("sits in a live seat");
-	if (!sources.mail.ok) unreadable.push(`Agent Mail activity unreadable: ${sources.mail.why}`);
-	else {
-		const at = sources.mail.value.get(key);
-		if (at !== undefined && nowMs - at <= HOLDER_LIVE_WINDOW_MS) live.push(`Agent Mail activity at ${new Date(at).toISOString()}`);
-	}
 	if (!sources.reservations.ok) unreadable.push(`reservations unreadable: ${sources.reservations.why}`);
-	else if (sources.reservations.value.has(key)) live.push("holds a live reservation");
+	else {
+		const until = sources.reservations.value.get(key);
+		if (until !== undefined && until > nowMs) live.push("holds a live reservation");
+	}
 	if (live.length > 0) return { liveness: "LIVE", evidence: live };
 	if (unreadable.length > 0) return { liveness: "UNKNOWN", evidence: unreadable };
-	return { liveness: "DEAD", evidence: ["no live seat", "no Agent Mail activity in 24 h", "no live reservation"] };
+	return { liveness: "DEAD", evidence: ["no live seat", "no live reservation"] };
 }
 
 /** mcp-agent-mail pane_identity sanitize_pane_id: drop a leading %, ':' -> '-', other non [A-Za-z0-9_-] -> '_'. */
@@ -101,126 +105,198 @@ export function liveTernBlockKeys(result: CommandResult): Source<string[]> {
 	return { ok: true, value: keys };
 }
 
-/** Identity keys of live tmux panes (composite first, then bare pane id); no server is an empty fleet. */
-export function tmuxPaneKeys(result: CommandResult): Source<string[]> {
+export type TmuxPaneEntry = { readonly keys: readonly string[]; readonly pid: number | null };
+
+/** Live tmux panes: identity keys (composite first, then bare pane id) and the pane process id. */
+export function tmuxPaneEntries(result: CommandResult): Source<TmuxPaneEntry[]> {
 	if (result.code !== 0) {
 		const stderr = result.stderr;
 		if (stderr.includes("no server running") || stderr.includes("error connecting to")) return { ok: true, value: [] };
 		return { ok: false, why: `tmux list-panes exited ${result.code ?? "without a status"}: ${stderr.trim().slice(0, 160)}` };
 	}
-	const keys: string[] = [];
+	const entries: TmuxPaneEntry[] = [];
 	for (const line of result.stdout.split("\n")) {
-		const tab = line.indexOf("\t");
-		if (tab <= 0) continue;
-		keys.push(sanitizePaneKey(line.slice(tab + 1).trim()), sanitizePaneKey(line.slice(0, tab).trim()));
+		const parts = line.split("\t");
+		if (parts.length < 2) continue;
+		const paneId = parts[0]?.trim() ?? "";
+		const composite = parts[1]?.trim() ?? "";
+		if (paneId === "" || composite === "") continue;
+		const pidText = parts[2]?.trim() ?? "";
+		const pid = /^[0-9]+$/.test(pidText) && Number(pidText) > 1 ? Number(pidText) : null;
+		entries.push({ keys: [sanitizePaneKey(composite), sanitizePaneKey(paneId)], pid });
 	}
-	return { ok: true, value: keys };
+	return { ok: true, value: entries };
 }
 
-/** Names bound to any of `keys` in any project folder of the identity registry. */
-export function seatNames(identityRoot: string, keys: readonly string[]): Source<ReadonlySet<string>> {
-	let folders: string[];
-	try { folders = readdirSync(identityRoot); } catch { return { ok: false, why: `identity registry ${identityRoot} is unreadable` }; }
-	const wanted = new Set(keys);
+/** Identity keys of live tmux panes (composite first, then bare pane id); no server is an empty fleet. */
+export function tmuxPaneKeys(result: CommandResult): Source<string[]> {
+	const entries = tmuxPaneEntries(result);
+	return entries.ok ? { ok: true, value: entries.value.flatMap(entry => entry.keys) } : entries;
+}
+
+function parsePsTree(text: string): Map<number, number[]> {
+	const children = new Map<number, number[]>();
+	for (const line of text.split("\n")) {
+		const m = /^\s*([0-9]+)\s+([0-9]+)\s*$/.exec(line);
+		if (!m) continue;
+		const pid = Number(m[1]);
+		const ppid = Number(m[2]);
+		if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid) || pid <= 1) continue;
+		const list = children.get(ppid);
+		if (list) list.push(pid); else children.set(ppid, [pid]);
+	}
+	return children;
+}
+
+function descendantPids(root: number, children: ReadonlyMap<number, readonly number[]>): number[] {
+	const seen = new Set<number>();
+	const queue = [root];
+	while (queue.length > 0) {
+		const pid = queue.shift()!;
+		if (seen.has(pid)) continue;
+		seen.add(pid);
+		for (const child of children.get(pid) ?? []) queue.push(child);
+	}
+	return [...seen];
+}
+
+/** AGENT_NAME values later in a `ps eww -o command=` line; duplicate values count once. */
+function agentNamesInWords(text: string): string[] {
+	const names: string[] = [];
+	for (const word of text.trim().split(/\s+/)) {
+		if (!word.startsWith("AGENT_NAME=")) continue;
+		const name = word.slice("AGENT_NAME=".length).trim().toLowerCase();
+		if (name !== "" && !names.includes(name)) names.push(name);
+	}
+	return names;
+}
+
+/** Parse `ps eww -p PID -o lstart= -o command=`: five start fields, the exact argv, then env tokens. */
+function parseStartAgentName(text: string, expectedArgv: readonly string[]): { ok: true; name: string | null } | { ok: false; why: string } {
+	const line = text.trim();
+	const lstart: string[] = [];
+	let at = 0;
+	while (lstart.length < 5) {
+		while (line[at] === " ") at++;
+		if (at >= line.length) return { ok: false, why: "ps output named no start time" };
+		const end = line.indexOf(" ", at);
+		const stop = end < 0 ? line.length : end;
+		lstart.push(line.slice(at, stop));
+		at = stop;
+	}
+	while (line[at] === " ") at++;
+	const command = expectedArgv.join(" ");
+	if (!line.startsWith(command, at)) return { ok: false, why: "ps output did not start with the foreground process argv" };
+	at += command.length;
+	if (at < line.length && line[at] !== " ") return { ok: false, why: "ps output did not start with the foreground process argv" };
+	let name: string | null = null;
+	let seen = false;
+	for (const word of line.slice(at).split(" ")) {
+		if (!word.startsWith("AGENT_NAME=")) continue;
+		if (seen) return { ok: true, name: null };
+		seen = true;
+		const value = word.slice("AGENT_NAME=".length);
+		name = value.length > 0 ? value : null;
+	}
+	return { ok: true, name };
+}
+
+type SeatRead = { readonly ok: true; readonly names: readonly string[] } | { readonly ok: false; readonly why: string };
+
+async function ternSeatNames(probe: AsyncLivenessProbe, inspected: WindowInspect, key: string): Promise<SeatRead> {
+	if (!inspected.ok) return { ok: false, why: `${inspected.code}: ${inspected.reason}` };
+	const paneId = key.slice("tern-".length);
+	const result = await probe.run(ternWindowCommand(inspected.scope, "process", paneId, "--json"));
+	if (result.code !== 0) {
+		return { ok: false, why: `tern process ${paneId} exited ${result.code ?? "without a status"}: ${result.stderr.trim().slice(0, 160)}` };
+	}
+	let snapshot: unknown;
+	try { snapshot = parseTernJson(result.stdout); } catch { return { ok: false, why: `tern process ${paneId} returned unparseable JSON` }; }
+	const parsed = parseTernProcess(snapshot, "/", paneId);
+	if (parsed.status === "UNKNOWN") {
+		return parsed.reason === "FOREGROUND_OMP_MISSING" ? { ok: true, names: [] } : { ok: false, why: `tern process ${paneId}: ${parsed.reason}` };
+	}
+	const ps = await probe.run(["/bin/ps", "eww", "-p", String(parsed.foreground.pid), "-o", "lstart=", "-o", "command="]);
+	if (ps.code !== 0) return { ok: false, why: `ps for tern block ${paneId} exited ${ps.code ?? "without a status"}: ${ps.stderr.trim().slice(0, 160)}` };
+	const identity = parseStartAgentName(ps.stdout, parsed.foreground.argv);
+	if (!identity.ok) return { ok: false, why: `ps for tern block ${paneId}: ${identity.why}` };
+	return { ok: true, names: identity.name === null ? [] : [identity.name.toLowerCase()] };
+}
+
+async function tmuxSeatNames(probe: AsyncLivenessProbe, entries: readonly TmuxPaneEntry[]): Promise<Source<ReadonlySet<string>>> {
+	if (entries.length === 0) return { ok: true, value: new Set() };
+	if (entries.some(entry => entry.pid === null)) return { ok: false, why: "tmux pane inventory omitted a process id" };
+	const tree = await probe.run(PS_TREE);
+	if (tree.code !== 0) return { ok: false, why: `ps process tree exited ${tree.code ?? "without a status"}: ${tree.stderr.trim().slice(0, 160)}` };
+	const children = parsePsTree(tree.stdout);
+	const pids = new Set<number>();
+	for (const entry of entries) for (const pid of descendantPids(entry.pid!, children)) pids.add(pid);
+	const reads = await Promise.all([...pids].map(async (pid): Promise<SeatRead> => {
+		const ps = await probe.run(["/bin/ps", "eww", "-p", String(pid), "-o", "command="]);
+		if (ps.code !== 0) return { ok: false, why: `ps for tmux process ${pid} exited ${ps.code ?? "without a status"}: ${ps.stderr.trim().slice(0, 160)}` };
+		return { ok: true, names: agentNamesInWords(ps.stdout) };
+	}));
 	const names = new Set<string>();
-	for (const folder of folders) {
-		let files: string[];
-		try { files = readdirSync(join(identityRoot, folder)); } catch { continue; }
-		for (const file of files) {
-			if (!wanted.has(file)) continue;
-			let text: string;
-			try { text = readFileSync(join(identityRoot, folder, file), "utf8").trim(); } catch { continue; }
-			try {
-				const value = record(JSON.parse(text));
-				if (value !== null) text = typeof value.name === "string" ? value.name : "";
-			} catch { /* a bare name file */ }
-			const name = text.split("\n")[0]?.trim().toLowerCase() ?? "";
-			if (name !== "") names.add(name);
-		}
+	for (const read of reads) {
+		if (!read.ok) return read;
+		for (const name of read.names) names.add(name);
 	}
 	return { ok: true, value: names };
 }
 
-function expandHome(value: string, home: string): string {
-	return value === "~" ? home : value.startsWith("~/") ? join(home, value.slice(2)) : value;
+async function readSeats(probe: AsyncLivenessProbe, inspected: WindowInspect, tmux: CommandResult): Promise<Source<ReadonlySet<string>>> {
+	const snapshot = inspected.ok ? inspected.snapshot : { code: null, stdout: "", stderr: `${inspected.code}: ${inspected.reason}` };
+	const ternKeys = liveTernBlockKeys(snapshot);
+	if (!ternKeys.ok) return ternKeys;
+	const tmuxEntries = tmuxPaneEntries(tmux);
+	if (!tmuxEntries.ok) return tmuxEntries;
+	const ternReads = await Promise.all(ternKeys.value.map(key => ternSeatNames(probe, inspected, key)));
+	const names = new Set<string>();
+	for (const read of ternReads) {
+		if (!read.ok) return read;
+		for (const name of read.names) names.add(name);
+	}
+	const panes = await tmuxSeatNames(probe, tmuxEntries.value);
+	if (!panes.ok) return panes;
+	for (const name of panes.value) names.add(name);
+	return { ok: true, value: names };
 }
 
-/** The live Agent Mail storage root: AGENT_MAIL_STORAGE_ROOT, else the server's own config.env keys. */
-export function agentMailStorageRoot(env: Readonly<Record<string, string | undefined>>, home: string): string | null {
-	const fromEnv = env.AGENT_MAIL_STORAGE_ROOT?.trim();
-	if (fromEnv) return expandHome(fromEnv, home);
-	let text: string;
-	try { text = readFileSync(join(home, ".config", "mcp-agent-mail", "config.env"), "utf8"); } catch { return null; }
-	const found: Record<string, string> = {};
-	for (const raw of text.split("\n")) {
-		let line = raw.trim();
-		if (line.startsWith("export ")) line = line.slice("export ".length).trim();
-		const eq = line.indexOf("=");
-		if (eq <= 0 || line.startsWith("#")) continue;
-		const key = line.slice(0, eq).trim();
-		let value = line.slice(eq + 1).trim();
-		if (value.length >= 2 && (value[0] === "\"" || value[0] === "'") && value.endsWith(value[0]!)) value = value.slice(1, -1);
-		if (value !== "" && (key === "AGENT_MAIL_STORAGE_ROOT" || key === "STORAGE_ROOT")) found[key] = value;
-	}
-	const root = found.AGENT_MAIL_STORAGE_ROOT ?? found.STORAGE_ROOT;
-	return root === undefined ? null : expandHome(root, home);
+function defaultBoardReader(probe: Pick<AsyncLivenessProbe, "home" | "env">): BoardReservationsReader {
+	return {
+		async attestedOpen(project: string): Promise<readonly BoardHold[]> {
+			const client = boardClientFromEnv(probe.home, probe.env);
+			if (client === null) throw new Error("no loopback Board credential (BOARD_URL and BOARD_TOKEN, or a board/local credential file)");
+			const stateDir = probe.env.FLEET_BOARD_RES_STATE ?? join(probe.home, ".local", "share", "omp-kit", "board-res");
+			return new BoardReservations({ url: client.url, token: client.token, stateDir }).attestedOpen(project);
+		},
+	};
 }
 
-/** Genuine activity and live reservations from the Agent Mail store (timestamps in microseconds). */
-export function readMailLiveness(storageRoot: string | null, nowMs: number): { mail: LivenessSources["mail"]; reservations: LivenessSources["reservations"] } {
-	if (storageRoot === null) {
-		const why = "no Agent Mail storage root (AGENT_MAIL_STORAGE_ROOT unset and no ~/.config/mcp-agent-mail/config.env root)";
-		return { mail: { ok: false, why }, reservations: { ok: false, why } };
-	}
-	const path = join(storageRoot, "storage.sqlite3");
-	let db: Database | undefined;
+async function readBoardReservations(probe: AsyncLivenessProbe, project: string, nowMs: number): Promise<Source<ReadonlyMap<string, number>>> {
 	try {
-		db = new Database(path, { readonly: true });
-		const sinceUs = (nowMs - HOLDER_LIVE_WINDOW_MS) * 1000;
-		const activity = db.query(`SELECT lower(a.name) AS name, MAX(e.ts) AS ts FROM (
-			SELECT sender_id AS agent_id, created_ts AS ts FROM messages WHERE created_ts >= ?1
-			UNION ALL SELECT agent_id, read_ts FROM message_recipients WHERE read_ts >= ?1
-			UNION ALL SELECT agent_id, ack_ts FROM message_recipients WHERE ack_ts >= ?1
-			UNION ALL SELECT agent_id, created_ts FROM file_reservations WHERE created_ts >= ?1
-		) e JOIN agents a ON a.id = e.agent_id GROUP BY lower(a.name)`).all(sinceUs) as Array<{ name: unknown; ts: unknown }>;
-		const held = db.query(`SELECT DISTINCT lower(a.name) AS name FROM file_reservations r JOIN agents a ON a.id = r.agent_id
-			WHERE r.released_ts IS NULL AND r.expires_ts > ?1`).all(nowMs * 1000) as Array<{ name: unknown }>;
-		const mail = new Map<string, number>();
-		for (const row of activity) if (typeof row.name === "string" && typeof row.ts === "number") mail.set(row.name, Math.floor(row.ts / 1000));
-		const reservations = new Set<string>();
-		for (const row of held) if (typeof row.name === "string") reservations.add(row.name);
-		return { mail: { ok: true, value: mail }, reservations: { ok: true, value: reservations } };
+		const holds = await (probe.board ?? defaultBoardReader(probe)).attestedOpen(project);
+		const reservations = new Map<string, number>();
+		for (const hold of holds) {
+			if (!Number.isFinite(hold.until) || hold.until <= nowMs) continue;
+			const name = hold.holder.trim().toLowerCase();
+			if (name === "") continue;
+			const previous = reservations.get(name);
+			if (previous === undefined || hold.until > previous) reservations.set(name, hold.until);
+		}
+		return { ok: true, value: reservations };
 	} catch (error) {
-		const why = `${path} unreadable: ${error instanceof Error ? error.message : String(error)}`;
-		return { mail: { ok: false, why }, reservations: { ok: false, why } };
-	} finally {
-		db?.close();
+		return { ok: false, why: `Board reservations for ${project} unreadable: ${error instanceof Error ? error.message : String(error)}` };
 	}
 }
 
-function combine(home: string, env: LivenessProbe["env"], tern: CommandResult, tmux: CommandResult, nowMs: number): LivenessSources {
-	const ternKeys = liveTernBlockKeys(tern);
-	const tmuxKeys = tmuxPaneKeys(tmux);
-	const seats: LivenessSources["seats"] = !ternKeys.ok ? ternKeys : !tmuxKeys.ok ? tmuxKeys
-		: seatNames(join(home, ".config", "agent-mail", "identity"), [...ternKeys.value, ...tmuxKeys.value]);
-	return { seats, ...readMailLiveness(agentMailStorageRoot(env, home), nowMs) };
-}
-
-function withInspectOutput(result: CommandResult) {
-	return { ...result, out: result.stdout };
-}
-
-export function readLivenessSources(probe: LivenessProbe, nowMs: number): LivenessSources {
-	const tern = inspectTernWindow(argv => withInspectOutput(probe.run(argv)), probe.env);
-	return combine(probe.home, probe.env, tern.ok ? tern.snapshot : { code: null, stdout: "", stderr: `${tern.code}: ${tern.reason}` },
-		probe.run(TMUX_PANES), nowMs);
-}
-
-export async function readLivenessSourcesAsync(probe: AsyncLivenessProbe, nowMs: number): Promise<LivenessSources> {
-	const [tern, tmux] = await Promise.all([
-		inspectTernWindowAsync(argv => probe.run(argv).then(withInspectOutput), probe.env), probe.run(TMUX_PANES),
+export async function readLivenessSourcesAsync(probe: AsyncLivenessProbe, nowMs: number, project: string): Promise<LivenessSources> {
+	const [inspected, tmux, reservations] = await Promise.all([
+		inspectTernWindowAsync(async argv => { const result = await probe.run(argv); return { ...result, out: result.stdout }; }, probe.env),
+		probe.run(TMUX_PANES),
+		readBoardReservations(probe, project, nowMs),
 	]);
-	return combine(probe.home, probe.env, tern.ok ? tern.snapshot : { code: null, stdout: "", stderr: `${tern.code}: ${tern.reason}` }, tmux, nowMs);
+	return { seats: await readSeats(probe, inspected, tmux), reservations };
 }
 
 export function defaultLivenessProbe(env: Readonly<Record<string, string | undefined>> = process.env): LivenessProbe {

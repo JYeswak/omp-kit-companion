@@ -1,19 +1,23 @@
-// STALEDEF1 (ompkit-f9dun) CLI wiring: `drain stale-claims --project` reads holder
-// liveness from the seat inventory (tern/tmux on PATH + the Agent Mail identity
-// registry under HOME) and the Agent Mail store (AGENT_MAIL_STORAGE_ROOT). Planted:
-// a recent claim by a dead agent is listed DEAD; a reservation holder is not;
-// an unreadable store lists both as UNKNOWN instead of authorizing a reclaim.
+// STALEDEF1 / NOAM2 (ompkit-tnqyr.6) CLI wiring: `drain stale-claims --project` reads
+// holder liveness from the seat inventory (tern/tmux on PATH) and the project's Board
+// reservation channel. Planted: a recent claim by a dead agent is listed DEAD; a
+// Board reservation holder is not; an unreadable Board lists both as UNKNOWN instead
+// of authorizing a reclaim.
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
+import { BoardReservations } from "../../src/fleet-guard/board-reservations.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fakeBoard } from "./lib/fake-board.ts";
 
 const entry = resolve(import.meta.dir, "../../src/cli.ts");
 const HOUR = 3600_000;
 const owned = ownedTmp("drain-liveness-home");
 const home = owned.path;
-afterAll(() => owned.cleanup());
+const board = fakeBoard();
+afterAll(() => { board.stop(); owned.cleanup(); });
 let fixtureCount = 0;
 
 function fixtureDir(prefix: string): string {
@@ -34,6 +38,7 @@ function shims(): string {
 function project(now: number, touchedHours = 25): string {
 	const dir = fixtureDir("proj");
 	mkdirSync(join(dir, ".beads"), { recursive: true });
+	mkdirSync(join(dir, ".git"), { recursive: true });
 	const db = new Database(join(dir, ".beads", "beads.db"));
 	db.exec("CREATE TABLE issues(id TEXT PRIMARY KEY, title TEXT, status TEXT, assignee TEXT, updated_at TEXT)");
 	db.exec("CREATE TABLE comments(issue_id TEXT, author TEXT, text TEXT, created_at TEXT)");
@@ -44,53 +49,57 @@ function project(now: number, touchedHours = 25): string {
 	return dir;
 }
 
-function store(now: number): string {
-	const dir = fixtureDir("mail");
-	const db = new Database(join(dir, "storage.sqlite3"));
-	db.exec("CREATE TABLE agents(id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT)");
-	db.exec("CREATE TABLE messages(id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER, created_ts INTEGER)");
-	db.exec("CREATE TABLE message_recipients(message_id INTEGER, agent_id INTEGER, kind TEXT, read_ts INTEGER, ack_ts INTEGER)");
-	db.exec("CREATE TABLE file_reservations(id INTEGER PRIMARY KEY, project_id INTEGER, agent_id INTEGER, path_pattern TEXT, exclusive INTEGER, created_ts INTEGER, expires_ts INTEGER, released_ts INTEGER)");
-	db.prepare("INSERT INTO agents VALUES (?,?,?)").run(1, 1, "DeadAgent");
-	db.prepare("INSERT INTO agents VALUES (?,?,?)").run(2, 1, "LiveAgent");
-	db.prepare("INSERT INTO file_reservations VALUES (?,?,?,?,?,?,?,?)").run(1, 1, 2, "src/x.ts", 1, (now - 30 * HOUR) * 1000, (now + HOUR) * 1000, null);
-	db.close();
-	return dir;
+async function reserve(dir: string, holder: string): Promise<void> {
+	const client = new BoardReservations({ url: board.url, token: "t", stateDir: join(home, "res-state") });
+	if ((await client.reserve(dir, holder, ["src/x.ts"], 600, "fx")).granted.length !== 1) throw new Error("reservation was not granted");
 }
 
-function staleClaims(dir: string, mailRoot: string): { rc: number; rows: Array<{ id: string; liveness: string; reclaim: string | null }>; text: string } {
-	mkdirSync(join(home, ".config", "agent-mail", "identity", "000000000000"), { recursive: true });
-	const child = Bun.spawnSync([process.execPath, entry, "drain", "stale-claims", "--project", dir, "--json"], {
-		cwd: home, stdout: "pipe", stderr: "pipe",
-		env: { ...process.env, PATH: `${shims()}:${process.env.PATH ?? ""}`, HOME: home, TMPDIR: home, AGENT_MAIL_STORAGE_ROOT: mailRoot, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" },
+async function staleClaims(dir: string): Promise<{ rc: number; rows: Array<{ id: string; liveness: string; reclaim: string | null }>; text: string }> {
+	const child = await runFixtureAsync([process.execPath, entry, "drain", "stale-claims", "--project", dir, "--json"], {
+		cwd: home, floor_s: 30,
+		env: {
+			...process.env, PATH: `${shims()}:${process.env.PATH ?? ""}`, HOME: home, TMPDIR: home,
+			BOARD_URL: board.url, BOARD_TOKEN: "t", FLEET_BOARD_RES_STATE: join(home, "board-res"),
+			OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "",
+		},
 	});
-	const out = child.stdout.toString();
-	const text = out + child.stderr.toString();
+	const out = new TextDecoder().decode(child.stdout);
+	const text = out + new TextDecoder().decode(child.stderr);
 	let rows: Array<{ id: string; liveness: string; reclaim: string | null }> = [];
 	try { rows = JSON.parse(out).data.rows; } catch { /* rc and text carry the failure */ }
-	return { rc: child.exitCode ?? 99, rows, text };
+	return { rc: child.rc ?? 99, rows, text };
 }
 
-test("AC1 CLI: a dead holder's 25 h claim is listed; a reservation holder's is not", () => {
+test("AC1 CLI: a dead holder's 25 h claim is listed; a Board reservation holder's is not", async () => {
 	const now = Date.now();
-	const r = staleClaims(project(now), store(now));
+	const dir = project(now);
+	await reserve(dir, "LiveAgent");
+	const r = await staleClaims(dir);
 	expect(r.rc).toBe(0);
 	expect(r.rows.map(row => [row.id, row.liveness])).toEqual([["fx-dead", "DEAD"]]);
 	expect(r.rows[0]?.reclaim).toContain("br update fx-dead --status open --assignee \"\" --if-unchanged");
-});
+}, fixtureDeadlineS(120) * 1_000);
 
-test("CLI: a recent orphan is reclaimable while a recent reservation holder stays protected", () => {
+test("CLI: a recent orphan is reclaimable while a recent reservation holder stays protected", async () => {
 	const now = Date.now();
-	const r = staleClaims(project(now, 2), store(now));
+	const dir = project(now, 2);
+	await reserve(dir, "LiveAgent");
+	const r = await staleClaims(dir);
 	expect(r.rc).toBe(0);
 	expect(r.rows.map(row => [row.id, row.liveness])).toEqual([["fx-dead", "DEAD"]]);
 	expect(r.rows[0]?.reclaim).toContain('br update fx-dead --status open --assignee "" --if-unchanged');
-});
+}, fixtureDeadlineS(120) * 1_000);
 
-test("AC1 CLI planted: an unreadable Agent Mail store lists both claims UNKNOWN, never drops them", () => {
+test("AC1 CLI planted: an unreadable Board lists both claims UNKNOWN, never drops them", async () => {
 	const now = Date.now();
-	const r = staleClaims(project(now), join(home, "no-store"));
-	expect(r.rc).toBe(0);
-	expect(r.rows.map(row => [row.id, row.liveness]).sort()).toEqual([["fx-dead", "UNKNOWN"], ["fx-live", "UNKNOWN"]]);
-	expect(r.rows.every(row => row.reclaim === null)).toBe(true);
-});
+	const dir = project(now);
+	board.setDown(true);
+	try {
+		const r = await staleClaims(dir);
+		expect(r.rc).toBe(0);
+		expect(r.rows.map(row => [row.id, row.liveness]).sort()).toEqual([["fx-dead", "UNKNOWN"], ["fx-live", "UNKNOWN"]]);
+		expect(r.rows.every(row => row.reclaim === null)).toBe(true);
+	} finally {
+		board.setDown(false);
+	}
+}, fixtureDeadlineS(120) * 1_000);
