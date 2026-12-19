@@ -1,0 +1,1 @@
+- Intake delivery no longer hands mail to Agent Mail: the intake mail `--project` flag, the `MailRun`/`MailRunner` seam and the `MAIL_FAILED` code are removed, so `deliver` ends at the checkout artifact.
