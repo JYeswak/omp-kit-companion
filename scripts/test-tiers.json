@@ -221,6 +221,8 @@
     "tests/cli/grader-next-sources/cc-gaps.test.ts",
     "tests/cli/grader-next-sources/gradable.test.ts",
     "tests/cli/grader-next.test.ts",
+    "tests/cli/graph-hygiene-repair.test.ts",
+    "tests/cli/graph-hygiene.test.ts",
     "tests/cli/guides.test.ts",
     "tests/cli/health.test.ts",
     "tests/cli/heavy-lanes.test.ts",
@@ -4206,6 +4208,16 @@
     "tests/scripts/writewatch_unlinked_test.py": {
       "elapsed_s": 0.456,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/graph-hygiene.test.ts": {
+      "elapsed_s": 0.08,
+      "measured_at": "2026-12-19T06:50:00Z",
+      "tier": "tier0"
+    },
+    "tests/cli/graph-hygiene-repair.test.ts": {
+      "elapsed_s": 0.08,
+      "measured_at": "2026-12-19T06:50:00Z",
       "tier": "tier0"
     }
   },
