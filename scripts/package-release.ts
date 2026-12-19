@@ -595,12 +595,12 @@ async function run(): Promise<void> {
 			writeAll(fd, Buffer.alloc(1024));
 			fsyncSync(fd);
 		} finally { closeSync(fd); }
-		const compressed = await runBounded(["gzip", "-6", "-n", draft],
-			{ deadline_s: 300, grace_s: 2, max_output_bytes: 64 * 1024 });
-		if (compressed.rc !== 0 || compressed.timed_out || compressed.truncated) fail("RELEASE_GZIP_FAILED");
+		const gzipDraft = `${draft}.gz`;
+		const gzipFd = openSync(gzipDraft, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+		try { writeAll(gzipFd, Bun.gzipSync(readFileSync(draft), { level: 6 })); fsyncSync(gzipFd); } finally { closeSync(gzipFd); }
 		// Publishing via hard link cannot overwrite an existing candidate, even if another build raced us.
-		linkSync(`${draft}.gz`, output);
-		unlinkSync(`${draft}.gz`);
+		linkSync(gzipDraft, output);
+		unlinkSync(gzipDraft);
 		const archiveBytes = readFileSync(output);
 		const archiveSha = sha(archiveBytes);
 		const sbomFilename = `${filename}.sbom.spdx.json`;
