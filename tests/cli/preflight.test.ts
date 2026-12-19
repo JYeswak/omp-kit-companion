@@ -92,7 +92,7 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	mkdirSync(bin, { recursive: true });
 	const bead = { id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-25T00:00:00Z", labels: ["human-gate"],
 		acceptance_criteria: "- [x] [a] [landed] one\n- [ ] [b] [landed] two\n- [ ] three untagged\n" };
-	// WIPLIMIT1 (ompkit-5kon1) raised the per-seat limit from 1 to 5 (J-2026-12-04-10): the fake
+	// WIPLIMIT1 (ompkit-5kon1) raised the per-seat limit from 3 to 5 (J-2026-12-04-10): the fake
 	// list holds five beads so the sixth claim is still refused with SEAT_BUSY naming all five.
 	// The old assertion (SEAT_BUSY with three held) pinned the retired limit of 1; the defect this
 	// guards is a sixth distinct claim admitted, so the boundary is pinned from both sides below.
