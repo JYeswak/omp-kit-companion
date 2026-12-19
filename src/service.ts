@@ -8,7 +8,6 @@ import { checkPlistContract, checkSystemdContract, plistEnvironment, systemdEnvi
 import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
-import { agentMailRetentionRoot } from "./am-retain.ts";
 import { acquireRunLock, RUN_TIME_CAPS_MS } from "./service-run.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
@@ -128,7 +127,6 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 		ownedState: home => [{ path: join(kitStateDir(home), CACHE_NAME) }] },
 	"claude-save": { name: "claude-save", label: "com.omp-kit.claude-save", kind: "interval", intervalSeconds: 3600, runAtLoad: false,
 		ownedState: home => [{ path: kitStateDir(home), names: name => CLAUDE_SAVE_RECEIPT.test(name) }] },
-	"am-retain": { name: "am-retain", label: "com.omp-kit.am-retain", kind: "interval", intervalSeconds: 3600, runAtLoad: false },
 	"session-retain": { name: "session-retain", label: "com.omp-kit.session-retain", kind: "interval", intervalSeconds: 3600, runAtLoad: false },
 	"cache-retain": { name: "cache-retain", label: "com.omp-kit.cache-retain", kind: "interval", intervalSeconds: 3600, runAtLoad: false },
 	"fleet-flush": { name: "fleet-flush", label: "com.omp-kit.fleet-flush", kind: "interval", intervalSeconds: 60, runAtLoad: false,
@@ -632,50 +630,6 @@ function unxml(value: string): string {
 }
 
 
-/** AMWATCH2 (ompkit-1ra0d.190): the load-watch Agent Mail probe names a registered agent of a project, so it makes the same
- * `am agents show` call the br shim makes on every write (the call that hangs when the server wedges); both or neither. */
-const LOAD_WATCH_ENV_KEYS = ["OMP_KIT_AM_PROBE_PROJECT", "OMP_KIT_AM_PROBE_AGENT"] as const;
-const AM_PROBE_AGENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-/** Explicit values from the installing shell replace the installed ones (two empty strings clear them); a re-render from a
- * shell without them keeps what the installed job file carries, so an update never silently drops the probe target. */
-function loadWatchProbeEnvironment(job: ServiceJobDef, installed: Record<string, string> | null): [string, string][] {
-	if (job.name !== "load-watch") return [];
-	const explicit = LOAD_WATCH_ENV_KEYS.some(key => process.env[key] !== undefined);
-	const source: Record<string, string | undefined> = explicit ? process.env : (installed ?? {});
-	const project = source.OMP_KIT_AM_PROBE_PROJECT ?? "";
-	const agent = source.OMP_KIT_AM_PROBE_AGENT ?? "";
-	if (project === "" && agent === "") return [];
-	const valid = project !== "" && agent !== "" && isAbsolute(project) && resolve(project) === project && !/[\r\n\0]/.test(project) && AM_PROBE_AGENT_PATTERN.test(agent);
-	if (!valid) {
-		// Explicit settings are a caller bug and fail loudly; unusable installed settings persist nothing.
-		if (explicit) throw new Error("AM_PROBE_INVALID: OMP_KIT_AM_PROBE_PROJECT (an absolute path) and OMP_KIT_AM_PROBE_AGENT (a registered agent name) are set together or not at all");
-		return [];
-	}
-	return [["OMP_KIT_AM_PROBE_PROJECT", project], ["OMP_KIT_AM_PROBE_AGENT", agent]];
-}
-
-/** AMCEILKEEP1 (ompkit-yf8sg): the Agent Mail RSS ceiling the load-watch am-watch pass reads (src/am-watch.ts). The 0.2.145
- * install re-rendered load-watch without it, the 6 GiB default applied to a 6.7 GB server and am-watch killed Agent Mail
- * at 22:27:38Z. An explicit value from the installing shell replaces the installed one (an empty string clears it), and a
- * re-render from a shell without it keeps the installed value, exactly as the probe target above. */
-export const AM_RSS_CEILING_ENV_KEY = "OMP_KIT_AM_RSS_CEILING_BYTES";
-function loadWatchCeilingEnvironment(job: ServiceJobDef, installed: Record<string, string> | null): [string, string][] {
-	if (job.name !== "load-watch") return [];
-	const explicitRaw = process.env[AM_RSS_CEILING_ENV_KEY];
-	const explicit = explicitRaw !== undefined;
-	const raw = explicit ? explicitRaw : installed?.[AM_RSS_CEILING_ENV_KEY];
-	if (raw === undefined || raw === "") return [];
-	const value = Number(raw);
-	if (/^[0-9]+$/.test(raw) && Number.isSafeInteger(value) && value > 0) return [[AM_RSS_CEILING_ENV_KEY, String(value)]];
-	// An explicit value that is not a positive integer is a caller bug and fails loudly; an unusable installed one persists nothing.
-	if (explicit) throw new Error(`AM_CEILING_INVALID: ${AM_RSS_CEILING_ENV_KEY} must be a positive integer byte count`);
-	return [];
-}
-
-function loadWatchEnvironment(job: ServiceJobDef, installed: Record<string, string> | null): [string, string][] {
-	return [...loadWatchProbeEnvironment(job, installed), ...loadWatchCeilingEnvironment(job, installed)];
-}
-
 const KIT_UPDATE_ENV_KEYS = ["OMP_KIT_UPDATE_ENABLED", "OMP_KIT_UPDATE_POLL", "OMP_KIT_UPDATE_REPO", "OMP_KIT_UPDATE_INDEX", "OMP_KIT_UPDATE_ARCHIVE", "OMP_KIT_UPDATE_VERSION", "OMP_KIT_UPDATE_SOURCE_TAG"] as const;
 /** A re-render keeps the validated settings already in the installed job file unless new ones are
  * supplied: a release or service install from a shell without OMP_KIT_UPDATE_* must not wipe the
@@ -758,21 +712,6 @@ export function ciPollerEnvironment(job: ServiceJobDef, installed: Record<string
 	return [["OMP_KIT_CI_REPOS", repos.join(",")]];
 }
 
-/** The Agent Mail storage root the am-retain job prunes. Same keep-installed semantics as the probe target above: without it
- * in the installing shell the installed root stays; an explicit value replaces it, an empty string clears it. */
-function amRetentionEnvironment(job: ServiceJobDef, installed: Record<string, string> | null): [string, string][] {
-	if (job.name !== "am-retain") return [];
-	const explicit = process.env.AGENT_MAIL_STORAGE_ROOT;
-	let root: string | null;
-	try {
-		root = agentMailRetentionRoot(explicit ?? installed?.AGENT_MAIL_STORAGE_ROOT);
-	} catch (error) {
-		if (explicit !== undefined) throw error;
-		return [];
-	}
-	return root === null ? [] : [["AGENT_MAIL_STORAGE_ROOT", root]];
-}
-
 export interface RenderedPlist { label: string; text: string; launcher: string; watchPath: string | null }
 
 /** The configured program of an operator-configured job; rendering one without its config is a caller bug. */
@@ -812,8 +751,6 @@ export function renderLaunchdPlist(home: string, job: ServiceJobDef, launcher: s
 		`\t\t<string>${xml(servicePath(home))}</string>`,
 		...ciPollerEnvironment(job, installedUpdate).flatMap(([key, value]) => [`\t\t<key>${key}</key>`, `\t\t<string>${xml(value)}</string>`]),
 		...kitUpdateEnvironment(job, installedUpdate).flatMap(([key, value]) => [`\t\t<key>${key}</key>`, `\t\t<string>${xml(value)}</string>`]),
-		...amRetentionEnvironment(job, installedUpdate).flatMap(([key, value]) => [`\t\t<key>${key}</key>`, `\t\t<string>${xml(value)}</string>`]),
-		...loadWatchEnvironment(job, installedUpdate).flatMap(([key, value]) => [`\t\t<key>${key}</key>`, `\t\t<string>${xml(value)}</string>`]),
 		"\t\t<key>OMP_KIT_JOB</key>",
 		`\t\t<string>${xml(job.name)}</string>`,
 		"\t</dict>",
@@ -862,7 +799,7 @@ export function renderSystemdUnits(home: string, job: ServiceJobDef, launcher: s
 	if (installedService !== null) {
 		installedUpdate = {};
 		const parsed = systemdEnvironment(installedService);
-		for (const key of [...KIT_UPDATE_ENV_KEYS, ...LOAD_WATCH_ENV_KEYS, AM_RSS_CEILING_ENV_KEY, "AGENT_MAIL_STORAGE_ROOT", "OMP_KIT_CI_REPOS"]) {
+		for (const key of [...KIT_UPDATE_ENV_KEYS, "OMP_KIT_CI_REPOS"]) {
 			const raw = parsed[key];
 			// systemdQuote writes $ as $$, but unquoteUnit only decodes $$$$: without this a kept $
 			// doubles on every re-render. Kept-path only; contract checks keep their own decode.
@@ -876,8 +813,6 @@ export function renderSystemdUnits(home: string, job: ServiceJobDef, launcher: s
 		`Environment=TMPDIR=${systemdQuote(serviceTmpDir(home))}`,
 		...ciPollerEnvironment(job, installedUpdate).map(([key, value]) => `Environment=${key}=${systemdQuote(value)}`),
 		...kitUpdateEnvironment(job, installedUpdate).map(([key, value]) => `Environment=${key}=${systemdQuote(value)}`),
-		...amRetentionEnvironment(job, installedUpdate).map(([key, value]) => `Environment=${key}=${systemdQuote(value)}`),
-		...loadWatchEnvironment(job, installedUpdate).map(([key, value]) => `Environment=${key}=${systemdQuote(value)}`),
 		`Environment=OMP_KIT_JOB=${systemdQuote(job.name)}`,
 	];
 	const service = job.kind === "daemon" ? [
