@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "
 import { createHash } from "node:crypto";
 import { resolve, dirname, join, relative, delimiter } from "node:path";
 import { constants } from "node:os";
+import { checkHeadlines } from "./headline.mjs";
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_BUILD_FILES = 20000;
@@ -319,6 +320,12 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       } else {
         buildDigest = bd.digest;
         buildFiles = bd.files;
+        // HEADLINECHECK1: a published headline is a claim the body pays off.
+        // Every served .html page carries one passing headline (predicates in
+        // ./headline.mjs); a reasoned headline.exempt entry excuses a page
+        // that is not a story page. Runs on the digest-bound bytes, so a
+        // stale-evidence run still checks the current build.
+        problems.push(...checkHeadlines(buildAbs, doc));
       }
     }
   }

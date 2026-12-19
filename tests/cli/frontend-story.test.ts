@@ -44,7 +44,9 @@ const decisions = (storyValue?: unknown) => {
 async function runCheck(doc: unknown): Promise<{ status: number; err: string; out: string }> {
 	const dir = ownedTmp("frontend-story").path;
 	mkdirSync(join(dir, "dist"), { recursive: true });
-	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>story</title><main>ok</main>");
+	// HEADLINECHECK1: the fixture page carries a passing headline (the BTP
+	// replacement) so the gate's headline check stays green on story cases.
+	writeFileSync(join(dir, "dist", "index.html"), "<!doctype html><title>story</title><main><h1>The work got easy. The proof became the work.</h1></main>");
 	writeFileSync(join(dir, "frontend.foundations.json"), JSON.stringify(doc));
 	const out: string[] = [];
 	const err: string[] = [];

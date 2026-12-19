@@ -217,7 +217,9 @@ test("land refuses: the btp-hero da03d29556 decisions file (no story block) is r
 test("digest: the module equals the real checker, and land and verify refuse stale digests and unapproved public surfaces", async () => {
 	// Digest oracle: our build and criteria digests equal what the real checker seals.
 	const root = ownedTmp("fg-digest").path;
-	const html = "<!doctype html><title>served</title>\n";
+	// HEADLINECHECK1: the served page carries a passing headline (the BTP
+	// replacement) so the real checker's headline check stays green here.
+	const html = "<!doctype html><title>served</title><main><h1>The work got easy. The proof became the work.</h1></main>\n";
 	write(root, "dist/index.html", html);
 	write(root, "dist/assets/app.js", "console.log('front end');\n");
 	const doc = foundations();
