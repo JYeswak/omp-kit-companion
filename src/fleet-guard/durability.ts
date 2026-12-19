@@ -437,6 +437,140 @@ async function warnRepoRootRedirects(event: FleetGuardEvent, cwd: string, contex
 	} catch { /* an unreadable cwd or an unparsable command leaves the call admitted and unjudged */ }
 }
 
+interface ScratchReadState { read: string }
+
+type ScratchLocation =
+	| { kind: "none" }
+	| { kind: "block"; block: FleetGuardBlock }
+	| { kind: "scratch"; repo: string; scratchRoot: string; beneath: string[]; physical: string };
+
+/** SCRATCHOWNERREPO1: resolve a possibly-missing path to the scratch child it belongs to, and its owning repo. */
+async function locateScratchTarget(path: string, cwd: string, state: ScratchReadState, includeRoot = false): Promise<ScratchLocation> {
+	const scratchSuffix = `/${join("var", "agent-tmp")}`;
+	const marker = `${scratchSuffix}/`;
+	state.read = "scratch target realpath";
+	const physical = await physicalTarget(path);
+	const physicalRoot = includeRoot && (physical === scratchSuffix || physical.endsWith(scratchSuffix));
+	const lexicalScratch = path.includes(marker) || (includeRoot && (path === scratchSuffix || path.endsWith(scratchSuffix)));
+	if (!physical.includes(marker) && !physicalRoot && !lexicalScratch) return { kind: "none" };
+	const refuseAt = (detail: string): FleetGuardBlock => refuse(`${detail} for ${physical}`);
+	// The caller's own directory filters here without a Git read: a target
+	// inside it but outside its scratch root is judged now — a lexical
+	// scratch claim that resolved elsewhere is an escape, anything else
+	// is not scratch. No read means no extra Git execution that could
+	// heal a changed live read (ADMITFLAKE1) or break the first-exec
+	// attempt bound (GUARDGITLOAD1).
+	state.read = "calling repository realpath";
+	const pseudoCaller = await realpath(cwd);
+	const pseudoScratchRoot = join(pseudoCaller, "var", "agent-tmp");
+	if (inside(pseudoCaller, physical) && !inside(pseudoScratchRoot, physical)) {
+		if (lexicalScratch && (!inside(pseudoCaller, path) || inside(pseudoScratchRoot, path)))
+			return { kind: "block", block: refuseAt("scratch path escapes its owning repository's scratch root") };
+		return { kind: "none" };
+	}
+	// SCRATCHOWNERREPO1: the hazard is about the scratch's owning repo (the
+	// directory above /var/agent-tmp/), not the caller's cwd. Resolve the
+	// owning repo from the physical path's prefix before its last scratch
+	// marker segment, verified with git rev-parse --show-toplevel. Only a
+	// clean not-a-repository report, or a toplevel that differs from the
+	// prefix, means not-a-repo; every other read failure stays UNKNOWN.
+	const scratchString = physical.includes(marker) || physicalRoot ? physical : path;
+	const ownerPrefix = physicalRoot
+		? physical.slice(0, -scratchSuffix.length) || "/"
+		: scratchString.slice(0, scratchString.lastIndexOf(marker));
+	state.read = "scratch owning repository";
+	const ownerPrefixReal = ownerPrefix === "" ? "/" : await realpath(ownerPrefix);
+	let repo: string;
+	let changedRoot = false;
+	try {
+		const toplevel = (await git(ownerPrefix || "/", ["rev-parse", "--show-toplevel"], undefined, true)).trimEnd();
+		repo = await realpath(toplevel);
+		if (repo !== ownerPrefixReal) {
+			if (inside(repo, ownerPrefixReal)) return { kind: "block", block: refuseAt("scratch path is not under a repository") };
+			// A successful read that is not even an ancestor of the
+			// prefix is a changed live read, not a repository fact
+			// (ADMITFLAKE1): keep the old verdict shape below with no
+			// further Git execution that could heal it.
+			changedRoot = true;
+		}
+	} catch (error) {
+		if (isCleanNotARepo(error)) return { kind: "block", block: refuseAt("scratch path is not under a repository") };
+		throw error;
+	}
+	const scratchRoot = join(repo, "var", "agent-tmp");
+	if (!inside(scratchRoot, physical)) {
+		if (!changedRoot) {
+			// Outside the owning scratch root the native caller's repository
+			// decides, exactly as before: a failed or hanging read stays
+			// UNKNOWN (GUARDGITLOAD1); a lexical escape refuses, anything
+			// else is not scratch; a foreign path does not belong to the
+			// calling repository.
+			state.read = "calling repository realpath";
+			const callerRepo = await realpath((await git(cwd, ["rev-parse", "--show-toplevel"], undefined, true)).trimEnd());
+			const callerScratchRoot = join(callerRepo, "var", "agent-tmp");
+			if (inside(callerRepo, physical) && !inside(callerScratchRoot, physical)) {
+				if (lexicalScratch && (!inside(callerRepo, path) || inside(callerScratchRoot, path)))
+					return { kind: "block", block: refuseAt("scratch path escapes its owning repository's scratch root") };
+				return { kind: "none" };
+			}
+		}
+		return { kind: "block", block: refuseAt("scratch path does not belong to the calling repository") };
+	}
+	// Inside the owning scratch root the owning read above already
+	// verified this root: judging below issues no second Git execution.
+	return { kind: "scratch", repo, scratchRoot, beneath: relative(scratchRoot, physical).split("/"), physical };
+}
+
+/** SCRATCHNEW1: validate the first scratch child's .owner (exists, not a symlink, valid, names this repo). */
+async function validateScratchOwner(repo: string, scratchRoot: string, physical: string, beneath: readonly string[], state: ScratchReadState, label?: string): Promise<FleetGuardBlock | undefined> {
+	const refuseAt = (detail: string): FleetGuardBlock => refuse(`${detail} for ${physical}`);
+	const child = label ?? beneath[0]!;
+	const scratch = join(scratchRoot, beneath[0] ?? "");
+	const ownerPath = join(scratch, ".owner");
+	state.read = "scratch ownership metadata lstat";
+	// SCRATCHNEW1: a missing .owner is not an unreadable fact, it is a dir nobody made with `scratch new`
+	// (CFS: 14 UNKNOWN refusals in 3 h, each agent retrying the same hand-made dir). Name the command.
+	const ownerStat = await lstat(ownerPath).catch(error => {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	});
+	if (ownerStat === null) return refuseAt(`var/agent-tmp/${child} was not created by \`omp-kit scratch new\` (it has no .owner). Run \`omp-kit scratch new --label ${child.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 40)} --json\` in this repository and write under the dir it prints`);
+	if (ownerStat.isSymbolicLink()) return refuseAt("scratch ownership metadata is a symlink");
+	state.read = "scratch ownership metadata read";
+	const owner = parseOwnerFile(await readBounded(ownerPath, 4096));
+	if (owner === null) return refuseAt("scratch ownership metadata is invalid");
+	state.read = "scratch owner repository realpath";
+	const ownerRepo = await realpath(owner.repo).catch(error => {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	});
+	if (!Number.isInteger(owner.pid) || owner.pid < 1 || !Number.isFinite(Date.parse(owner.createdAt)) || ownerRepo !== repo)
+		return refuseAt("scratch ownership metadata does not identify this repository");
+	return undefined;
+}
+
+/** Raw scratch allocators (mkdir/mktemp/tar -C/unzip -d/cp/mv): each judged first child must carry an owned .owner.
+ * With includeRoot, a directory operand equal to the scratch root itself is judged: template-less mktemp or
+ * extraction there creates an ownerless child directly under the root. */
+export async function checkScratchAllocatorTargets(paths: readonly string[], cwd: string, includeRoot = false): Promise<FleetGuardBlock | undefined> {
+	const state: ScratchReadState = { read: "scratch allocator target" };
+	try {
+		for (const path of paths) {
+			const located = await locateScratchTarget(path, cwd, state, includeRoot);
+			if (located.kind === "none") continue;
+			if (located.kind === "block") return located.block;
+			if (located.beneath.length < 1 || located.beneath[0] === ".") continue;
+			const rootTarget = located.beneath[0] === "";
+			const refusal = await validateScratchOwner(located.repo, located.scratchRoot, located.physical, located.beneath, state, rootTarget ? "tmp" : undefined);
+			if (refusal) return refusal;
+		}
+		return undefined;
+	} catch (error) {
+		const read = error instanceof UnknownReadError ? error.read : state.read;
+		return refuse(`UNKNOWN required read ${read} unavailable (${error instanceof Error ? error.message : String(error)})`);
+	}
+}
+
 /** Ordered after scratch.check; reads local filesystem/index facts, never trusts isTrackedPath overrides.
  * Exact indexed path/blob identity is mechanical evidence, not semantic intent detection.
  * No cache: an index-only transition must affect the very next admission.
@@ -452,7 +586,7 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 		return undefined;
 	}
 	if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
-	let read = "filesystem targets from tool payload";
+	const state: ScratchReadState = { read: "filesystem targets from tool payload" };
 	try {
 		const entries = await targets(event);
 		if (entries.length === 0) return refuse("filesystem targets cannot be established from this payload variant");
@@ -469,98 +603,15 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 				if (path.includes("/var/agent-tmp/")) return refuse("remote scratch repository facts are unavailable");
 				continue;
 			}
-			read = "scratch target realpath";
-			const physical = await physicalTarget(path);
-			const marker = `/${join("var", "agent-tmp")}/`;
-			const lexicalScratch = path.includes(marker);
-			if (!physical.includes(marker) && !lexicalScratch) continue;
+			const located = await locateScratchTarget(path, cwd, state);
+			if (located.kind === "none") continue;
+			if (located.kind === "block") return located.block;
+			const { repo, scratchRoot, beneath, physical } = located;
 			const refuseAt = (detail: string): FleetGuardBlock => refuse(`${detail} for ${physical}`);
-			// The caller's own directory filters here without a Git read: a target
-			// inside it but outside its scratch root is judged now — a lexical
-			// scratch claim that resolved elsewhere is an escape, anything else
-			// is not scratch. No read means no extra Git execution that could
-			// heal a changed live read (ADMITFLAKE1) or break the first-exec
-			// attempt bound (GUARDGITLOAD1).
-			read = "calling repository realpath";
-			const pseudoCaller = await realpath(cwd);
-			const pseudoScratchRoot = join(pseudoCaller, "var", "agent-tmp");
-			if (inside(pseudoCaller, physical) && !inside(pseudoScratchRoot, physical)) {
-				if (lexicalScratch && (!inside(pseudoCaller, path) || inside(pseudoScratchRoot, path)))
-					return refuseAt("scratch path escapes its owning repository's scratch root");
-				continue;
-			}
-			// SCRATCHOWNERREPO1: the hazard is about the scratch's owning repo (the
-			// directory above /var/agent-tmp/), not the caller's cwd. Resolve the
-			// owning repo from the physical path's prefix before its last scratch
-			// marker segment, verified with git rev-parse --show-toplevel. Only a
-			// clean not-a-repository report, or a toplevel that differs from the
-			// prefix, means not-a-repo; every other read failure stays UNKNOWN.
-			const scratchString = physical.includes(marker) ? physical : path;
-			const ownerPrefix = scratchString.slice(0, scratchString.lastIndexOf(marker));
-			read = "scratch owning repository";
-			const ownerPrefixReal = ownerPrefix === "" ? "/" : await realpath(ownerPrefix);
-			let repo: string;
-			let changedRoot = false;
-			try {
-				const toplevel = (await git(ownerPrefix || "/", ["rev-parse", "--show-toplevel"], undefined, true)).trimEnd();
-				repo = await realpath(toplevel);
-				if (repo !== ownerPrefixReal) {
-					if (inside(repo, ownerPrefixReal)) return refuseAt("scratch path is not under a repository");
-					// A successful read that is not even an ancestor of the
-					// prefix is a changed live read, not a repository fact
-					// (ADMITFLAKE1): keep the old verdict shape below with no
-					// further Git execution that could heal it.
-					changedRoot = true;
-				}
-			} catch (error) {
-				if (isCleanNotARepo(error)) return refuseAt("scratch path is not under a repository");
-				throw error;
-			}
-			const scratchRoot = join(repo, "var", "agent-tmp");
-			if (!inside(scratchRoot, physical)) {
-				if (!changedRoot) {
-					// Outside the owning scratch root the native caller's repository
-					// decides, exactly as before: a failed or hanging read stays
-					// UNKNOWN (GUARDGITLOAD1); a lexical escape refuses, anything
-					// else is not scratch; a foreign path does not belong to the
-					// calling repository.
-					read = "calling repository realpath";
-					const callerRepo = await realpath((await git(cwd, ["rev-parse", "--show-toplevel"], undefined, true)).trimEnd());
-					const callerScratchRoot = join(callerRepo, "var", "agent-tmp");
-					if (inside(callerRepo, physical) && !inside(callerScratchRoot, physical)) {
-						if (lexicalScratch && (!inside(callerRepo, path) || inside(callerScratchRoot, path)))
-							return refuseAt("scratch path escapes its owning repository's scratch root");
-						continue;
-					}
-				}
-				return refuseAt("scratch path does not belong to the calling repository");
-			}
-			// Inside the owning scratch root the owning read above already
-			// verified this root: judging below issues no second Git execution.
-			const beneath = relative(scratchRoot, physical).split("/");
 			if (beneath.length < 2) return refuseAt("scratch write has no owned session child");
 			const scratch = join(scratchRoot, beneath[0]!);
-			const ownerPath = join(scratch, ".owner");
-			read = "scratch ownership metadata lstat";
-			// SCRATCHNEW1: a missing .owner is not an unreadable fact, it is a dir nobody made with `scratch new`
-			// (CFS: 14 UNKNOWN refusals in 3 h, each agent retrying the same hand-made dir). Name the command.
-			const ownerStat = await lstat(ownerPath).catch(error => {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-				throw error;
-			});
-			if (ownerStat === null) return refuseAt(`var/agent-tmp/${beneath[0]} was not created by \`omp-kit scratch new\` (it has no .owner). Run \`omp-kit scratch new --label ${beneath[0]!.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 40)} --json\` in this repository and write under the dir it prints`);
-			if (ownerStat.isSymbolicLink()) return refuseAt("scratch ownership metadata is a symlink");
-			// from `omp-kit scratch new` are both owned scratch, not invalid metadata (ompkit-26xhq).
-			read = "scratch ownership metadata read";
-			const owner = parseOwnerFile(await readBounded(ownerPath, 4096));
-			if (owner === null) return refuseAt("scratch ownership metadata is invalid");
-			read = "scratch owner repository realpath";
-			const ownerRepo = await realpath(owner.repo).catch(error => {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-				throw error;
-			});
-			if (!Number.isInteger(owner.pid) || owner.pid < 1 || !Number.isFinite(Date.parse(owner.createdAt)) || ownerRepo !== repo)
-				return refuseAt("scratch ownership metadata does not identify this repository");
+			const ownerRefusal = await validateScratchOwner(repo, scratchRoot, physical, beneath, state);
+			if (ownerRefusal) return ownerRefusal;
 			const snapshot = await git(repo, ["ls-files", "--stage", "-z"]);
 			const canonical = relative(scratch, physical);
 			const blobs = new Set<string>();
@@ -574,7 +625,7 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 			}
 			let content = entry.content;
 			if (content === undefined && !entry.replacement && patch !== undefined) {
-				read = "edit result simulation";
+				state.read = "edit result simulation";
 				// The engine must read the payload in its own dialect: a hashline engine rejects every sloppy
 				// payload, which would report the real tool's write as nothing.
 				simulated ??= await simulatedContents(patch, cwd, entries.map(target => target.path), sloppyDialect(patch) ? "sloppy" : "hashline");
@@ -583,7 +634,7 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 				content = simulated.contents.get(path) ?? simulated.contents.get(physical);
 			}
 			if (entry.replacement) {
-				read = "scratch edit content read";
+				state.read = "scratch edit content read";
 				const before = await readBounded(physical);
 				const beforeHash = (await git(repo, ["hash-object", "--stdin", "--no-filters"], before)).trim();
 				if (blobs.has(beforeHash)) return refuseAt("tracked-source-copy existing content matches the canonical Git index");
@@ -608,7 +659,7 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 					// A patch-mode rename writes the move source's bytes to this path; judge them
 					// the way the simulator judges a hashline move destination. A missing source
 					// moves nothing, so like other unreadable scratch edits it is admitted with notice.
-					read = "scratch move source read";
+					state.read = "scratch move source read";
 					try {
 						content = await readBounded(resolve(cwd, entry.movedFrom));
 					} catch (error) {
@@ -637,13 +688,13 @@ export async function check(event: FleetGuardEvent, context: FleetGuardContext):
 			const hash = (await git(repo, ["hash-object", "--stdin", "--no-filters"], content)).trim();
 			if (!GIT_OBJECT_ID.test(hash)) return refuseAt("Git blob identity is unavailable");
 			if (blobs.has(hash)) return refuseAt("tracked-source-copy content matches the canonical Git index");
-			read = "materialized canonical source";
+			state.read = "materialized canonical source";
 			if (await workingCopyMatches(repo, content, hash)) return refuseAt("tracked-source-copy content matches materialized canonical source");
 		}
 		return undefined;
 	} catch (error) {
-		if (error instanceof UnknownReadError) read = error.read;
-		return { ...refuse(`UNKNOWN required read ${read} unavailable (${error instanceof Error ? error.message : String(error)})`),
-			status: "UNKNOWN", read };
+		if (error instanceof UnknownReadError) state.read = error.read;
+		return { ...refuse(`UNKNOWN required read ${state.read} unavailable (${error instanceof Error ? error.message : String(error)})`),
+			status: "UNKNOWN", read: state.read };
 	}
 }
