@@ -159,6 +159,29 @@ export AM_FAKE_MODE=clear
 # also lacks the untracked .beads directory the path branch resolves through.
 mkdir -p "$REPO_ROOT/.beads"
 export BEADS_DB="$REPO_ROOT/.beads/beads.db"
+# CLOSEGUARDRECEIPT1 (ompkit-8c3k6): the guard admits a close only with verify's single-use permit for the bead and tracker.
+# permit_close BEAD TRACKER: write the permit a verify run writes just before its own close act (live-readback shape, with
+# the begun attempt the guard requires; this suite never runs a real verify in this state dir, so a simplified begin is safe).
+permit_close() {
+	P_BEAD=$1 P_TRACKER=$2 P_VERIFIER=${AGENT_NAME:-TestShim} P_ATTEMPT="live-$(date +%s%N)-$$" python3 - <<'PY'
+import json, os, time
+e = os.environ
+now = int(time.time() * 1000)
+directory = os.path.join(e["XDG_STATE_HOME"], "omp-kit", "close-permit")
+os.makedirs(directory, mode=0o700, exist_ok=True)
+doc = {"schema": 1, "kind": "live-readback", "export": "installed", "attempt_id": e["P_ATTEMPT"], "verifier": e["P_VERIFIER"], "bead": e["P_BEAD"],
+       "tracker": os.path.realpath(e["P_TRACKER"]), "issued_at_ms": now, "expires_at_ms": now + 600000}
+fd = os.open(os.path.join(directory, e["P_BEAD"] + ".json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, json.dumps(doc).encode())
+os.close(fd)
+evidence = os.path.join(e["XDG_STATE_HOME"], "omp-kit", "verify-evidence")
+os.makedirs(evidence, mode=0o700, exist_ok=True)
+event = {"schema_version": 1, "phase": "begin", "id": e["P_ATTEMPT"],
+         "context": {"tracker": os.path.realpath(e["P_TRACKER"]), "bead": e["P_BEAD"], "export_commit": None, "verifier": {"actor": e["P_VERIFIER"]}}}
+with open(os.path.join(evidence, "2026-01-01.jsonl"), "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(event) + "\n")
+PY
+}
 # These are fleet-policy countercases, not identity-free owned-fixture calls.
 # Their trackers (the project root's and the ones under $TMP) must retain every
 # production refusal, yet the gate's export puts $TMP in owned scratch, where the
@@ -172,6 +195,7 @@ export AGENT_NAME="TestShim"
 # 1. every write kind gets --actor appended when absent
 for kind in "update X --status open" "comments add --message m X" "close X" "reopen X" "dep add X Y" "dep remove X Y" "label add X y" "label remove X y" "sync --flush-only" "q quick" "delete X"; do
 	: > "$TMP/argv"
+	case "$kind" in "close X") permit_close X "$BEADS_DB" ;; esac
 	# shellcheck disable=SC2086
 	br $kind > "$TMP/out" 2>&1
 	got_rc=$?
@@ -196,10 +220,12 @@ check "inject [create]" 0 "$want"
 
 # 2. own name passes through unchanged (both spellings)
 : > "$TMP/argv"
+permit_close X "$BEADS_DB"
 br close X --actor TestShim > "$TMP/out" 2>&1
 got_rc=$?
 check "own-name-space" 0 "close X --actor TestShim"
 : > "$TMP/argv"
+permit_close X "$BEADS_DB"
 br close X --actor=TestShim > "$TMP/out" 2>&1
 got_rc=$?
 check "own-name-equals" 0 "close X --actor=TestShim"
@@ -247,6 +273,7 @@ export PATH="$TMP/shimbindir:$TMP/realbin:$PATH"
 mkdir -p "$TMP/otherbin"
 cp "$TMP/realbin/br" "$TMP/otherbin/br"
 : > "$TMP/argv"
+permit_close X "$BEADS_DB"
 BR_REAL="$TMP/otherbin/br" br close X > "$TMP/out" 2>&1
 got_rc=$?
 check "br-real-honored" 0 "close X --actor TestShim"
@@ -337,6 +364,7 @@ export AM_EXPECTED_PROJECT="$REPO_ROOT"
  printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
  # LESSONOPTIONAL1: closing without a Lesson line warns and still reaches the real br
  : > "$TMP/argv"
+ permit_close X "$BEADS_DB"
  br close X --reason "done, all green" > "$TMP/out" 2>&1
  got_rc=$?
  if [ "$got_rc" = "0" ] && [ -s "$TMP/argv" ] && grep -Fq "WARNING no Lesson:" "$TMP/out"; then
@@ -347,9 +375,35 @@ export AM_EXPECTED_PROJECT="$REPO_ROOT"
  fi
  # LESSON1: Lesson: none passes through to the real br
  : > "$TMP/argv"
+ permit_close X "$BEADS_DB"
  br close X --reason "done, all green" --transition-comment "none" > "$TMP/out" 2>&1
  got_rc=$?
  check "close-lesson-none-passes" 0 "close X --reason done, all green --transition-comment none --actor TestShim"
+ # CLOSEGUARDRECEIPT1 multi-id (ompkit-8c3k6): every id in `close X Y` is guarded on its own. A permit for X alone
+ # must not admit Y; the refused write never reaches native br.
+ : > "$TMP/argv"
+ permit_close X "$BEADS_DB"
+ br close X Y --db "$REPO_ROOT/.beads/beads.db" --reason "done, all green" > "$TMP/out" 2>&1
+got_rc=$?
+if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -Fq "NO_VERIFY_RECEIPT" "$TMP/out"; then
+ 	pass=$((pass + 1))
+ else
+ 	fail=$((fail + 1))
+ 	printf 'FAIL close-multi-id-second-refused: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
+ fi
+ # Permits for both ids admit the multi-id close.
+ : > "$TMP/argv"
+ permit_close X "$BEADS_DB"
+ permit_close Y "$BEADS_DB"
+ br close X Y --db "$REPO_ROOT/.beads/beads.db" --reason "done, all green" > "$TMP/out" 2>&1
+ got_rc=$?
+ # The fake native br records one argv word per line.
+ if [ "$got_rc" = "0" ] && grep -Fxq "close" "$TMP/argv" && grep -Fxq "X" "$TMP/argv" && grep -Fxq "Y" "$TMP/argv"; then
+ 	pass=$((pass + 1))
+ else
+ 	fail=$((fail + 1));
+ 	printf 'FAIL close-multi-id-both-permitted: rc=%s argv<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/argv")" "$(cat "$TMP/out")"
+ fi
  
 # 9. a caller's own exclusive lease does not block its write
 printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"

@@ -5,6 +5,7 @@ import { run, runSync, RunResult } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { verifyBead } from "../../src/verify.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { issueClosePermit } from "./lib/close-permit.ts";
 import { nativeBr } from "./lib/native-br.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -86,7 +87,8 @@ else process.exit(9);
 	const shim = (args: string[], actor = AUTHOR) => run(["sh", join(ROOT, "scripts/br-shim.sh"), "--db", db, ...args], {
 		cwd: repo, env: { ...env, AGENT_NAME: actor }, deadline_s: 30, max_output_bytes: 4 << 20,
 	});
-	return { dir, repo, origin, published, env, git, br, checked, state, guard, shim, reason: `DONE ${repo}@${published}: native fixture qualification` };
+	const permit = async (id: string, actor: string): Promise<void> => { await issueClosePermit(env, id, db, actor); };
+	return { dir, repo, origin, published, env, git, br, checked, state, guard, shim, permit, reason: `DONE ${repo}@${published}: native fixture qualification` };
 }
 
 function output(result: RunResult): string {
@@ -111,6 +113,7 @@ test("PWDI author handoff reaches real in_review while the claimant and Agent au
 	const trailerClose = await f.shim(["close", "pw-trailer", "--reason", `Lesson: none\nexport ${f.published}`]);
 	expect(trailerClose.rc, output(trailerClose)).toBe(4);
 	expect(await f.state("pw-trailer")).toBe("in_review");
+	await f.permit("pw-owned", REVIEWER);
 	const reviewerClose = await f.shim(["close", "pw-owned", "--reason", `Lesson: none\nexport ${f.published}`], REVIEWER);
 	expect(reviewerClose.rc, output(reviewerClose)).toBe(0);
 	expect(await f.state("pw-owned")).toBe("closed");
@@ -125,10 +128,12 @@ test("LESSONOPTIONAL1 actual guard preserves grading ownership and warns without
 	}
 	const eligible = await f.guard("pw-owned", REVIEWER);
 	expect(eligible.rc, output(eligible)).toBe(0);
+	await f.permit("pw-owned", REVIEWER);
 	const missingLesson = await f.guard("pw-owned", REVIEWER, "close", `export ${f.published}`);
 	expect(missingLesson.rc, output(missingLesson)).toBe(0);
 	expect(output(missingLesson)).toContain("WARNING no Lesson:");
 	expect(await f.state("pw-owned")).toBe("in_progress");
+	await f.permit("pw-owned", REVIEWER);
 	const withLesson = await f.guard("pw-owned", REVIEWER, "close", `Lesson: none\nexport ${f.published}`);
 	expect(withLesson.rc, output(withLesson)).toBe(0);
 }, 120_000);
@@ -154,6 +159,7 @@ test("PWDI handoff admits locally present commits on update while close still de
 	await f.git(["push", "-q", "origin", "main"]);
 	const nowPublished = await f.guard("pw-owned", AUTHOR, "update", `DONE ${f.repo}@${unpublished}: evidence`);
 	expect(nowPublished.rc, output(nowPublished)).toBe(0);
+	await f.permit("pw-owned", REVIEWER);
 	const closePub = await f.guard("pw-owned", REVIEWER, "close", `Lesson: none\nexport ${unpublished}`);
 	expect(closePub.rc, output(closePub)).toBe(0);
 	await f.git(["remote", "set-url", "origin", join(f.dir, "absent.git")]);

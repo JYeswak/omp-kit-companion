@@ -451,11 +451,22 @@ if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && [ "$gate_status" = "closed
  	gate_guard="$(dirname -- "$self_path")/close-guard.sh"
  	gate_comment="${gate_tcomment:-$gate_reason}"
  	if [ -x "$gate_guard" ]; then
- 		if [ -n "$gate_db" ]; then
- 			sh "$gate_guard" "$gate_id" --db "$gate_db" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
- 		else
- 			sh "$gate_guard" "$gate_id" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
- 		fi
+ 		gate_refused=0
+ 		# CLOSEGUARDRECEIPT1 (ompkit-8c3k6): every id in a multi-id close or update is guarded on its own; the first
+ 		# id no longer stands for the rest, and each closed bead consumes its own single-use permit. Plain parameter
+ 		# expansion only: ids are never expanded as code.
+ 		gate_ids_left="${gate_model_ids}${shim_nl}"
+ 		while [ -n "$gate_ids_left" ]; do
+ 			gate_each="${gate_ids_left%%"$shim_nl"*}"
+ 			gate_ids_left="${gate_ids_left#*"$shim_nl"}"
+ 			[ -n "$gate_each" ] || continue
+ 			if [ -n "$gate_db" ]; then
+ 				sh "$gate_guard" "$gate_each" --db "$gate_db" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || gate_refused="$?"
+ 			else
+ 				sh "$gate_guard" "$gate_each" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || gate_refused="$?"
+ 			fi
+ 		done
+ 		[ "$gate_refused" = 0 ] || exit "$gate_refused"
  	else
  		echo "br-shim: close-guard absent, skipping review gate" >&2
  	fi

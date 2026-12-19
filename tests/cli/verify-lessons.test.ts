@@ -8,6 +8,7 @@ import { brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, resto
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
+import { issueClosePermit } from "./lib/close-permit.ts";
 // This bounds fixture Git initialization/publication and verification subprocesses,
 // not a product latency contract; retain the 15-second floor and account for load.
 jest.setTimeout(fixtureDeadlineS(15) * 1_000);
@@ -158,8 +159,11 @@ test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consume
 	expect(closed.status).toBe("closed");
 	expect(closed.closed_transition).toContain("Lesson: preserve the committed frontier");
 	expect(closed.closed_transition).not.toContain("not the author's lesson");
+	const guardEnv = { ...process.env, ...br.env, AGENT_NAME: "Peer" };
+	// CLOSEGUARDRECEIPT1: the guard admits a close only with verify's single-use permit; this test is about the lesson policy.
+	await issueClosePermit(guardEnv, "kit-1", guardEnv.BEADS_DB ?? join(dir, ".beads", "beads.db"), "Peer");
 	const guarded = await run(["sh", join(import.meta.dir, "..", "..", "scripts", "close-guard.sh"), "kit-1", "--sub", "close", "--reason", String(closed.closed_transition)], {
-		cwd: dir, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...br.env, AGENT_NAME: "Peer" },
+		cwd: dir, deadline_s: fixtureDeadlineS(30), env: guardEnv,
 	});
 	expect(new TextDecoder().decode(guarded.stderr)).toBe("");
 	expect(guarded.rc).toBe(0);

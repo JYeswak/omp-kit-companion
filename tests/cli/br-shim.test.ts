@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
+import { issueClosePermit } from "./lib/close-permit.ts";
 import { nativeBr } from "./lib/native-br.ts";
 import { unlinkSync } from "node:fs";
 import { callerScratchRoot } from "../../src/runtime.ts";
@@ -339,11 +340,17 @@ case "$1:$2" in
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
+		// CLOSEGUARDRECEIPT1: a close is admitted only with verify's single-use permit, so each admitted close below issues one.
+		const permitState = join(scratch.path, "state");
+		const permittedClose = async (reason: string) => {
+			await issueClosePermit({ XDG_STATE_HOME: permitState }, "k-pub", db, "Verifier");
+			return close(reason);
+		};
 		const runShim = async (args: string[]) => {
 			const result = await run(["sh", shim, ...args], {
 				deadline_s: fixtureDeadlineS(30), cwd: repo, env: {
 					...process.env, AGENT_NAME: "Verifier", BEADS_DB: db, BR_REAL: fakeBr,
-					PUBLISH_MUTATIONS: mutations,
+					PUBLISH_MUTATIONS: mutations, XDG_STATE_HOME: permitState,
 					PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
 				}, max_output_bytes: 1024 * 1024,
 			});
@@ -373,7 +380,7 @@ esac
 		await publicationGit(repo, ["push", "origin", "main"]);
 		for (const admitted of [
 			await update(`DONE k-pub ${sha} evidence`),
-			await close(`Lesson: none\nexport ${sha}`),
+			await permittedClose(`Lesson: none\nexport ${sha}`),
 		]) {
 			expect(admitted.rc, admitted.output).toBe(0);
 			expect(admitted.output).toContain("close-guard: OK");
@@ -391,7 +398,7 @@ esac
 		expect(offlineClose.output).toContain("UNKNOWN");
 		expect(readFileSync(mutations, "utf8").split("\n").filter(line => line !== "")).toHaveLength(4);
 		const beforeNoCitation = readFileSync(mutations, "utf8");
-		const noCitationClose = await close("Lesson: none");
+		const noCitationClose = await permittedClose("Lesson: none");
 		expect(noCitationClose.rc, noCitationClose.output).toBe(0);
 		expect(noCitationClose.output).toContain("close-guard: OK");
 		const afterNoCitation = readFileSync(mutations, "utf8");
