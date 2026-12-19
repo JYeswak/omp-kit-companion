@@ -1,0 +1,1 @@
+- fix(cache-retain): canonicalize lsof paths against symlinked roots and use the shared load-scaled liveness window, so an open log under `/var` -> `/private/var` is retained and a loaded host is not falsely `UNVERIFIED`.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, opendirSync, rmSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, opendirSync, realpathSync, rmSync, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { appendJsonl } from "./kitlib/jsonl.ts";
 import { defaultRunner, snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
@@ -212,13 +212,21 @@ function failureClass(why: string): string {
  *  the full name walk) instead of collapsing into an anonymous rc that no fallback can select. */
 function sdkSnapshot(run: ScratchRunner = defaultRunner): Set<string> | null {
 	lsofFailureClass = null;
-	return takeLsofSnapshot(run, 15000, why => { lsofFailureClass = failureClass(why); });
+	// LOADSCALE1: omit the fixed timeout so the shared liveness probe uses its load-scaled window;
+	// a 15 s fixed cap times out on a loaded Studio and makes a Live-valid run unverifiable.
+	return takeLsofSnapshot(run, undefined, why => { lsofFailureClass = failureClass(why); });
 }
 function heldEntries(snapshot: Set<string>, root: string): Set<string> {
-	const names = new Set<string>(), prefix = `${root}/`;
-	for (const path of snapshot) if (path.startsWith(prefix)) {
-		const tail = path.slice(prefix.length), slash = tail.indexOf("/");
-		names.add(slash < 0 ? tail : tail.slice(0, slash));
+	const names = new Set<string>(), roots = new Set([root]);
+	// lsof reports the canonical path while a temp root may be reached through /var ->
+	// /private/var; both names denote the same directory and both must count as held.
+	try { roots.add(realpathSync(root)); } catch { /* keep the caller's spelling when it cannot resolve */ }
+	for (const base of roots) {
+		const prefix = `${base}/`;
+		for (const path of snapshot) if (path.startsWith(prefix)) {
+			const tail = path.slice(prefix.length), slash = tail.indexOf("/");
+			names.add(slash < 0 ? tail : tail.slice(0, slash));
+		}
 	}
 	return names;
 }
