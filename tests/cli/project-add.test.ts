@@ -256,14 +256,19 @@ test.each(["adopted", "never", "wrong-goal", "unreadable-restored", "hidden-rest
 				} },
 				io: {
 					run(argv) {
-						const [, verb, block, action, payload] = argv;
-						if (verb !== "send" || block === undefined) throw new Error(`unexpected terminal command ${argv.join(" ")}`);
-						if (action === "paste" && payload !== undefined) pending.set(block, payload);
-						else if (action === "keys" && payload === "Enter" && pending.has(block)) {
-							attempts.push({ block, payload: pending.get(block)!, at: elapsed });
-							if (block === f.workerBlock) journal(block);
-						} else throw new Error(`unexpected terminal payload ${argv.join(" ")}`);
-						return { code: 0, out: "" };
+						if (argv[1] !== "ctl" || argv[2] !== "carly") throw new Error(`unexpected terminal command ${argv.join(" ")}`);
+						if (argv[3] === "ok") return { code: 0, out: JSON.stringify({ ok: true }) };
+						if (argv[3] !== "lua") throw new Error(`unexpected ctl action ${argv.join(" ")}`);
+						const lua = argv.slice(4).join(" ");
+						const parts = lua.split("string.char(");
+						if (parts.length < 3) throw new Error(`unexpected lua ${lua}`);
+						const bytes = (part: string) => Buffer.from(part.slice(0, part.indexOf(")")).split(",").map((s) => Number(s.trim())));
+						const block = bytes(parts[1]!).toString("utf8");
+						const payload = Buffer.concat(parts.slice(2).map(bytes)).toString("utf8");
+						pending.set(block, payload);
+						attempts.push({ block, payload, at: elapsed });
+						if (block === f.workerBlock) journal(block);
+						return { code: 0, out: JSON.stringify({ ok: true }) };
 					},
 					readSessionFile(path) {
 						if (scenario === "unreadable-restored" && path === directorPath && attempts.length === 0) return null;

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { paneRunsShell, refuseShellPayload } from "../../src/send-payload-guard.ts";
 import { proveSend, type SendExec } from "../../src/send.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { seatSendFixture } from "./seat-send-fixture.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const scratchRoot = join(repoRoot, "var", "agent-tmp");
@@ -12,7 +13,12 @@ const scratchTmp = ownedTmp("send-payload-guard-test", { root: scratchRoot });
 const scratch = scratchTmp.path;
 afterAll(() => scratchTmp.cleanup());
 
-const testEnv: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: join(scratch, "managed") };
+const testEnv: NodeJS.ProcessEnv = {
+	...process.env,
+	HOME: scratch,
+	KIT_SEAT_STATE_DIR: join(scratch, "empty-seat-state"),
+	TMUX_TMPDIR: join(scratch, "managed"),
+};
 delete testEnv.TMUX;
 const noWait = async (_ms: number) => {};
 const dropDir = () => {
@@ -78,7 +84,7 @@ test("quiet rows pass: prose, benign, near-names", () => {
 });
 
 // --- integration: proveSend gates on pane type ---
-test("incident shape: separator-joined kill-server refused, space-joined passes", async () => {
+test("incident shape: separator-joined kill-server refused by rule; space-joined refused NO_SEAT", async () => {
 	// 2026-10-09 fire row: multi-command text ending in a shell-executed
 	// `tmux kill-server` (separator form) killed every session. The same
 	// words space-joined are arguments to sleep, not an execution.
@@ -88,10 +94,11 @@ test("incident shape: separator-joined kill-server refused, space-joined passes"
 	expect(fired.detail).toContain("send-payload-tmux-kill-server");
 	const { exec: exec2 } = fakeExec("zsh");
 	const quiet = await run(exec2, "sleep 5 tmux kill-server");
-	expect(quiet.status).not.toBe("ADMISSION_REFUSED");
+	expect(quiet).toMatchObject({ status: "ADMISSION_REFUSED", code: "NO_SEAT", sends: 0 });
+	expect(quiet.detail).not.toContain("send-payload-tmux-kill-server");
 });
 
-test("kill-server to a shell pane is ADMISSION_REFUSED and nothing is sent", async () => {
+test("kill-server to a shell pane keeps the payload rule first and nothing is sent", async () => {
 	const { exec, sends } = fakeExec("zsh");
 	const got = await run(exec, "tmux kill-server");
 	expect(got.status).toBe("ADMISSION_REFUSED");
@@ -99,16 +106,29 @@ test("kill-server to a shell pane is ADMISSION_REFUSED and nothing is sent", asy
 	expect(sends.length).toBe(0);
 });
 
-test("same payload to an agent pane passes the guard", async () => {
-	const { exec } = fakeExec("omp");
+test("same payload to an agent pane without a seat record is refused NO_SEAT", async () => {
+	const { exec, sends } = fakeExec("omp");
 	const got = await run(exec, "tmux kill-server");
-	expect(got.status).not.toBe("ADMISSION_REFUSED");
+	expect(got).toMatchObject({ status: "ADMISSION_REFUSED", code: "NO_SEAT", sends: 0, drop_path: null });
+	expect(got.detail).toContain("NO_SEAT");
+	expect(got.detail).not.toContain("send-payload-tmux-kill-server");
+	expect(sends.length).toBe(0);
 });
 
-test("benign payload to a shell pane passes the guard", async () => {
+test("control: the same payload to an agent pane with a fresh seat is delivered as prose", async () => {
+	const f = await seatSendFixture({ scratch });
+	const got = await f.prove({ message: "tmux kill-server" });
+	expect(got.status).toBe("OK");
+	expect(got.sends).toBe(1);
+	expect(f.h.sent).toHaveLength(1);
+	expect(f.h.sent[0]!.content).toContain("tmux kill-server");
+});
+
+test("benign payload to a shell pane is refused NO_SEAT", async () => {
 	const { exec } = fakeExec("bash");
 	const got = await run(exec, "ls");
-	expect(got.status).not.toBe("ADMISSION_REFUSED");
+	expect(got).toMatchObject({ status: "ADMISSION_REFUSED", code: "NO_SEAT", sends: 0, drop_path: null });
+	expect(got.detail).toContain("NO_SEAT");
 });
 
 // --- regex budget: long near-miss stays fast ---

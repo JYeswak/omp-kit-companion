@@ -198,6 +198,7 @@ if (args[0] === "send") {
 	process.exit(1);
 }
 if (args[0] === "ctl") {
+	if (args[2] === "ok") { console.log('{"ok":true}'); process.exit(0); }
 	// Native-agent-API dispatch used by deliverToTernSeat: the last
 	// string.char(...) group carries the payload as UTF-8 bytes, the first
 	// the block id. An idle live seat adopts a goal synchronously.
@@ -234,11 +235,20 @@ if (args[0] === "ctl") {
 			}
 		}
 	} catch { /* virgin journal: the assistant root stays the parent */ }
-	const stamp = "g" + String(fs.readFileSync(file, "utf8").split("\\n").filter((line) => line.trim() !== "").length + 1);
+	let existingText = "";
+	try { existingText = fs.readFileSync(file, "utf8"); } catch { /* virgin journal */ }
+	if (existingText === "") {
+		const header = JSON.stringify({ type: "session", version: 3, id: "s1-" + block, cwd: repo }) + "\\n";
+		const init = JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "assistant", content: [{ type: "text", text: "ready" }], stopReason: "stop" } }) + "\\n";
+		fs.writeFileSync(file, header + init);
+		existingText = header + init;
+	}
+	const stamp = "g" + String(existingText.split("\\n").filter((line) => line.trim() !== "").length + 1);
 	fs.appendFileSync(dir + "/dispatched.log", JSON.stringify(payload) + "\\n");
 	if (payload === "/goal resume") {
+		const at = Date.now();
 		const entry = { type: "mode_change", id: stamp, parentId: parent, mode: "goal",
-		data: { goal: { id: prev === null ? "goal-resumed" : prev.id, objective: prev === null ? "resumed" : prev.objective, status: "active" } } };
+		data: { goal: { id: prev === null ? "goal-resumed" : prev.id, objective: prev === null ? "resumed" : prev.objective, status: "active", createdAt: at, updatedAt: at } } };
 		fs.appendFileSync(file, JSON.stringify(entry) + "\\n");
 		process.exit(0);
 	}
@@ -268,9 +278,10 @@ if (args[0] === "ctl") {
 	}
 	if (process.env.PROJECTGOAL_NO_SET === "1" && payload.startsWith("/goal set ")) process.exit(0);
 	const objective = payload.startsWith("/goal set ") ? payload.slice("/goal set ".length).trim() : null;
+	const at = Date.now();
 	const entry = objective === null
 		? { type: "message", id: stamp, parentId: parent, message: { role: "user", content: [{ type: "text", text: payload }] } }
-		: { type: "mode_change", id: stamp, parentId: parent, mode: "goal", data: { goal: { id: "goal-" + stamp, objective, status: "active" } } };
+		: { type: "mode_change", id: stamp, parentId: parent, mode: "goal", data: { goal: { id: "goal-" + stamp, objective, status: "active", createdAt: at, updatedAt: at } } };
 	fs.appendFileSync(file, JSON.stringify(entry) + "\\n");
 	process.exit(0);
 }

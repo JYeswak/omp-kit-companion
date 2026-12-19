@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -27,7 +27,18 @@ const source = resolve(import.meta.dir, "../..");
 const scratchRoot = join(source, "var", "agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = ownedTmp("imessage-bridge-tests", { root: scratchRoot });
-afterAll(() => scratch.cleanup());
+const seatConsumers: { kill(): void }[] = [];
+afterAll(() => {
+	for (const consumer of seatConsumers) consumer.kill();
+	scratch.cleanup();
+});
+
+/** NATIVESEND1a: answer the legacy tmux bridge route's kit-seat requests with a delivered receipt. */
+function startSeatConsumer(home: string): void {
+	seatConsumers.push(Bun.spawn([process.execPath, join(import.meta.dir, "seat-consumer-fixture.ts"), home], {
+		env: process.env, stdout: "ignore", stderr: "ignore",
+	}));
+}
 
 const HANDLE = "+15551234567";
 const OTHER = "+19998887777";
@@ -92,6 +103,18 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 	const state = join(home, "stub-state");
 	mkdirSync(state, { recursive: true });
 	mkdirSync(join(home, "tmux"), { recursive: true });
+	const seatSession = join(home, "seat-session.jsonl");
+	writeFileSync(seatSession, JSON.stringify({ type: "session", version: 3, id: "s1", cwd: home }) + "\n");
+	const seatFile = realpathSync(seatSession);
+	const recordPath = join(home, ".local", "state", "omp-kit", "seat", "records", `${createHash("sha256").update(seatFile).digest("hex").slice(0, 16)}.json`);
+	mkdirSync(join(home, ".local", "state", "omp-kit", "seat", "records"), { recursive: true });
+	const seatRecord = {
+		schema: 1, pane_id: "1", repo: realpathSync(home), session_id: "seat-session-1", session_file: seatFile,
+		pid: null, mode: "tui", tui: true, session_modes: null, goal: null, idle: true, has_pending_messages: false,
+		editor_text: null, editor_sha256: null, async_jobs: null, updated_at: Date.now(),
+	};
+	writeFileSync(recordPath, JSON.stringify(seatRecord));
+	startSeatConsumer(home);
 	const bin = join(home, "bin");
 	writeStubBin(bin);
 	writeFileSync(join(home, "fleet-watch.json"), `${JSON.stringify({ imessage: { handle, seat: "leadsession", pane: "%1" } })}\n`);
