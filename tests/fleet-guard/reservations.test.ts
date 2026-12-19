@@ -33,7 +33,7 @@ describe("fleet guard reservation checks", () => {
 			lookupReservations: async () => ({ covered: false, conflicts: [] }),
 		});
 		expect(result?.block).toBe(true);
-		expect(result?.reason).toContain("file_reservation_paths");
+		expect(result?.reason).toContain("omp-kit reserve");
 	});
 
 	test("parses the live own_active response by requested path", async () => {

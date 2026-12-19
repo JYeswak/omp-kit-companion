@@ -101,6 +101,12 @@ const a = process.argv.slice(2);
 if (a[0] === "actors") console.log(process.env.AM_FIXTURE_AGENTS || "[]");
 else process.exit(9);
 `, { mode: 0o755 });
+	// NOAM2: br-shim reads reservations from the Board through omp-kit; the fixture answers with no holds.
+	writeFileSync(join(bin, "omp-kit"), `#!${process.execPath}
+const a = process.argv.slice(2);
+if (a[0] === "reservations") console.log(JSON.stringify({ ok: true, data: { overall: "OK", channel: "res/fixture", holds: [] } }));
+else console.log(JSON.stringify({ status: "OK", overall: "OK" }));
+`, { mode: 0o755 });
 	mkdirSync(join(repo, ".git/omp-kit"), { recursive: true });
 	writeFileSync(join(repo, ".git/omp-kit/fresh-gate-runs.jsonl"), JSON.stringify({ version: 2, commit: published, rc: 0, evidence: { complete: true } }) + "\n");
 	const records = [
