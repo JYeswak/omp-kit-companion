@@ -1,5 +1,5 @@
 import { readBoardHoldsSync } from "./board-read.ts";
-import { holdBead } from "./board-reservations.ts";
+import { holdBead } from "./bead-holds.ts";
 import { sameHolder } from "./holder.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";

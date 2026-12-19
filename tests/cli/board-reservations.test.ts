@@ -1157,38 +1157,3 @@ test("RESSCAN1 a path named twice in one call is one hold", async () => {
 	expect(trace.gets).toEqual(["claimed:first", "ready:first", "claimed:first"]);
 	expect(trace.posts).toEqual(["/api/board/tasks", "/api/board/tasks"]);
 });
-// Dynamic import above keeps this test plantable: the planted-negative run points BOARD_RESERVATIONS at the
-// parent commit's copy, where same-holder overlaps still borrow, so the different-bead refusal below fails there.
-// Static import cannot work here because the module specifier is runtime-selected by the plant harness.
-test("WIPLIMIT1 bead-scoped ownership: a same-seat overlap naming a different bead is refused, the same bead reuses, a bead-scoped release completes only the named hold, and check names the covering bead", async () => {
-	const { board, make } = setup();
-	const lane1 = make("lane1");
-	const lane2 = make("lane2");
-	// Lane 1 takes scripts/x.py for bead-A: the grant carries the bead.
-	const first = await lane1.reserve("omp-kit", "SeatA", ["scripts/x.py"], 3600, "bead-A");
-	expect(first.granted.length).toBe(1);
-	expect(first.granted[0]!.bead).toBe("bead-A");
-	// The same seat's second lane for another bead is refused; the conflict names the covering bead.
-	const clash = await lane2.reserve("omp-kit", "SeatA", ["scripts/x.py"], 3600, "bead-B");
-	expect(clash.granted).toEqual([]);
-	expect(clash.conflicts.length).toBe(1);
-	expect(clash.conflicts[0]!.bead).toBe("bead-A");
-	// The same bead reuses the hold in place: no second task, still one grant, no conflict.
-	const again = await lane1.reserve("omp-kit", "SeatA", ["scripts/x.py"], 3600, "bead-A");
-	expect(again.granted.length).toBe(1);
-	expect(again.conflicts).toEqual([]);
-	expect(board.tasks.filter((t) => t.state === "claimed").length).toBe(1);
-	// A second hold for another bead on another path, then a bead-scoped release completes only bead-A's.
-	expect((await lane1.reserve("omp-kit", "SeatA", ["scripts/y.py"], 3600, "bead-B")).granted.length).toBe(1);
-	expect(await lane1.release("omp-kit", "SeatA", [], "bead-A")).toBe(1);
-	expect(board.tasks.map((t) => [t.labels.path, t.state])).toEqual([["scripts/x.py", "completed"], ["scripts/y.py", "claimed"]]);
-	// Check reports the covering bead: the freepath is uncovered, the held path is covered, and a foreign
-	// seat's check names bead-B on the conflict.
-	const lane3 = make("lane3");
-	expect((await lane3.check("omp-kit", "SeatA", "scripts/x.py")).covered).toBe(false);
-	expect((await lane3.check("omp-kit", "SeatA", "scripts/y.py")).covered).toBe(true);
-	const foreign = await lane3.check("omp-kit", "SeatB", "scripts/y.py");
-	expect(foreign.covered).toBe(false);
-	expect(foreign.conflicts.length).toBe(1);
-	expect(foreign.conflicts[0]!.bead).toBe("bead-B");
-});

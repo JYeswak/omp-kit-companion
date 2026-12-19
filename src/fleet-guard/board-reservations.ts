@@ -13,6 +13,7 @@ import { isLoopbackBoardUrl, kitBoardLocalDir } from "../board-events.ts";
 import { runSync } from "../kitlib/run.ts";
 import { listExistingOvnfsCheckouts } from "../ovnfs-checkouts.ts";
 import { reservationPatternCovers } from "./reservations.ts";
+import { beadOfReason, holdBead } from "./bead-holds.ts";
 
 const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
@@ -188,16 +189,6 @@ export interface BoardResConfig {
 
 /** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place. */
 export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; bead: string }
-/** A bead id is one token: letters, digits and `_-.:` — anything else (a sentence like
- * `auto: first write`, a land reason with spaces) is an unlabeled reason, never a bead. */
-export function beadOfReason(reason: string): string {
-	const trimmed = reason.trim();
-	return /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(trimmed) ? trimmed : "";
-}
-/** The bead a hold belongs to; snapshots written before bead labels read as unlabeled. */
-export function holdBead(hold: { bead?: string }): string {
-	return typeof hold.bead === "string" ? hold.bead : "";
-}
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
 export interface LandGrant extends Grant {
 	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */

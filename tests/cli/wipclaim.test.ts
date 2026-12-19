@@ -32,23 +32,6 @@ function fakeTracker(name: string, held: string[], target?: { status: string; as
 
 const codes = (findings: { code: string; blocking?: boolean }[]): string[] => findings.filter(f => f.blocking !== false).map(f => f.code).sort();
 
-test("WIPLIMIT1 control: the sixth claim is refused and names the five the seat holds", async () => {
-	// Original WIPCLAIM1 assertion pinned the retired default of 3 (fourth refused); the defect this
-	// guards is unchanged: one claim past the limit is refused, with the held beads and the limit named.
-	const { repo, env } = fakeTracker("sixth", ["kit-7", "kit-8", "kit-9", "kit-10", "kit-11"]);
-	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env });
-	expect(codes(out.findings)).toContain("SEAT_BUSY");
-	const busy = out.findings.find(f => f.code === "SEAT_BUSY");
-	expect(busy?.detail).toContain("kit-7, kit-8, kit-9, kit-10, kit-11");
-	expect(busy?.detail).toContain("limit 5");
-});
-
-test("WIPLIMIT1 control: four held beads leave room, so the fifth claim is admitted", async () => {
-	const { repo, env } = fakeTracker("room", ["kit-7", "kit-8", "kit-9", "kit-10"]);
-	const out = await preflightBead("claim", repo, "kit-new", { actor: "Holder", env });
-	expect(codes(out.findings)).not.toContain("SEAT_BUSY");
-});
-
 test("WIPCLAIM1 control: the limit comes from the project policy when it sets one", async () => {
 	const { repo, env } = fakeTracker("policy", ["kit-7", "kit-8"]);
 	writeFileSync(join(repo, ".beads", "policy.yaml"), "issue_prefix: kit\nwip_limit: 2\n");

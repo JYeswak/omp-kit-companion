@@ -4,6 +4,11 @@
   The per-seat WIP limit moves from 3 to 5 (project policy `wip_limit:`, `OMP_KIT_WIP_LIMIT`, default 5),
   and rework counts toward it. The claim admission and the flywheel guard's native claim check share one
   reader, so the two paths cannot disagree.
+- **WIPLIMIT1 tests live in one file; over-cap suites shrink.**
+  `tests/cli/wip-limit.test.ts` consolidates the claim, bead-scoped and guard
+  cases; `src/fleet-guard/bead-holds.ts` carries the bead helpers out of the
+  over-cap `board-reservations.ts`. The flywheel guard, git and commands
+  modules do not grow.
 - **Path reservations are bead-scoped.**
   A same-seat overlap naming a different bead is refused; re-reserving the same bead renews the hold in
   place; `release --reason BEAD` completes only that bead's holds; refusals and checks name the covering

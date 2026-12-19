@@ -1,7 +1,8 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
 import { realpathSync } from "node:fs";
 import { runSync } from "./kitlib/run.ts";
-import { beadOfReason, BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
+import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
+import { beadOfReason } from "./fleet-guard/bead-holds.ts";
 import type { Hold } from "./fleet-guard/board-reservations.ts";
 
 export interface ReservationRequest {
