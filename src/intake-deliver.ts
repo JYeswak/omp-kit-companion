@@ -1,7 +1,7 @@
 // intake-deliver: ROUTE delivery + proof + fleet_report hourly counts.
 // INTAKE1 slice of ompkit-fp72.19.1.19. Delivery path per slice contract:
-// br assignee update (spawnSync "br", like intake-record.ts) + Agent Mail
-// (`am mail send`, the kit mail CLI) + tern delivery (deliverToTernSeat
+// br assignee update (spawnSync "br", like intake-record.ts) + tern delivery
+// (deliverToTernSeat
 // from send.ts, the existing tern send path). Proof reads the recipient
 // session file for the delivery marker (SEND1: one retry, then a
 // drop-folder fallback copy). Hourly counts extend the fleet-report
@@ -19,17 +19,9 @@ import { ownerRoleFor } from "./intake-route.ts";
 import { INTAKE_LEDGER_REL, type BrRunner } from "./intake-record.ts";
 
 export const INTAKE_DELIVER_BR_TIMEOUT_MS = 30_000;
-export const INTAKE_DELIVER_MAIL_TIMEOUT_MS = 30_000;
 export const INTAKE_DELIVER_TERN_DEADLINE_MS = 15_000;
 export const INTAKE_DELIVER_PROOF_RETRY_WAIT_MS = 1_000;
 export const INTAKE_DELIVER_HOUR_MS = 3_600_000;
-
-export interface MailRun {
-	code: number;
-	out: string;
-}
-
-export type MailRunner = (argv: string[]) => MailRun;
 
 export type TernDeliver = (args: {
 	seat: TernSeatBinding;
@@ -45,14 +37,10 @@ export interface DeliverInput {
 	/** Absolute repo root: br cwd and ledger root. */
 	repo: string;
 	bead: string;
-	/** Receiving seat: br assignee and mail recipient. */
+	/** Receiving seat: br assignee. */
 	seat: string;
 	/** Verbatim request text. */
 	text: string;
-	/** Agent Mail project key (required flag on `am mail send`). */
-	project: string;
-	/** Mail sender; Joshua's intake defaults to joshua. */
-	from?: string;
 	/** Tern binding of the receiving seat. */
 	session: string;
 	pane: string;
@@ -66,14 +54,13 @@ export interface DeliverInput {
 
 export interface DeliverDeps {
 	runBr?: BrRunner;
-	runMail?: MailRunner;
 	deliver?: TernDeliver;
 	readSessionFile?: SessionFileReader;
 	wait?: Sleeper;
 	now?: () => number;
 }
 
-export type DeliverStatus = "DELIVERED" | "ALREADY_DELIVERED" | "FALLBACK" | "BR_FAILED" | "MAIL_FAILED";
+export type DeliverStatus = "DELIVERED" | "ALREADY_DELIVERED" | "FALLBACK" | "BR_FAILED";
 
 export interface DeliverResult {
 	status: DeliverStatus;
@@ -108,15 +95,6 @@ function defaultBr(argv: string[], opts: { cwd: string; timeoutMs: number }): { 
 		maxBuffer: 4 * 1024 * 1024,
 	});
 	return { argv, code: result.status ?? 1, out: result.error?.message ?? result.stdout ?? "" };
-}
-
-function defaultMail(argv: string[]): MailRun {
-	const result = spawnSync(argv[0], argv.slice(1), {
-		encoding: "utf8",
-		timeout: INTAKE_DELIVER_MAIL_TIMEOUT_MS,
-		maxBuffer: 4 * 1024 * 1024,
-	});
-	return { code: result.status ?? 1, out: result.error?.message ?? result.stdout ?? "" };
 }
 
 function defaultReadSessionFile(path: string): string | null {
@@ -276,10 +254,9 @@ function countNow(repo: string, nowMs: number): { counts: IntakeHourlyCounts; co
 }
 
 /**
- * Deliver one ROUTE assignment: br assignee update, Agent Mail to the seat,
- * tern delivery, then the session-file marker proof (one retry, then the
- * drop-folder fallback). br failure aborts before anything is sent; mail
- * failure aborts before tern. A redelivery whose marker already sits in the
+ * Deliver one ROUTE assignment: br assignee update, tern delivery, then the
+ * session-file marker proof (one retry, then the drop-folder fallback). br
+ * failure aborts before anything is sent. A redelivery whose marker already sits in the
  * session file sends nothing (ALREADY_DELIVERED).
  */
 export async function deliverRoute(input: DeliverInput, deps: DeliverDeps = {}): Promise<DeliverResult> {
@@ -290,7 +267,6 @@ export async function deliverRoute(input: DeliverInput, deps: DeliverDeps = {}):
 	if (typeof input.repo !== "string" || input.repo.trim() === "" || !isAbsolute(input.repo)) {
 		throw new Error("intake deliver refused: repo path must be absolute");
 	}
-	if (typeof input.project !== "string" || input.project.trim() === "") throw new Error("intake deliver refused: mail project is required");
 	if (typeof input.session !== "string" || input.session.trim() === "") throw new Error("intake deliver refused: tern session is required");
 	if (typeof input.pane !== "string" || input.pane.trim() === "") throw new Error("intake deliver refused: tern pane is required");
 	if (typeof input.windowKey !== "string" || input.windowKey.trim() === "") {
@@ -299,7 +275,6 @@ export async function deliverRoute(input: DeliverInput, deps: DeliverDeps = {}):
 	if (typeof input.dropDir !== "string" || input.dropDir.trim() === "") throw new Error("intake deliver refused: drop dir is required");
 
 	const runBr = deps.runBr ?? defaultBr;
-	const runMail = deps.runMail ?? defaultMail;
 	const deliver = deps.deliver ?? defaultTernDeliver;
 	const readSessionFile = deps.readSessionFile ?? defaultReadSessionFile;
 	const wait = deps.wait ?? (async (ms: number) => {
@@ -329,22 +304,6 @@ export async function deliverRoute(input: DeliverInput, deps: DeliverDeps = {}):
 	if (brOut.code !== 0) {
 		return finish({ status: "BR_FAILED", bead, seat, marker, sends: 0, sessionFile: prePath, dropPath: null,
 			detail: `br assignee update exited ${brOut.code}: ${brOut.out.slice(0, 200)}` });
-	}
-
-	const from = (input.from ?? "joshua").trim() || "joshua";
-	const subject = input.subject ?? `intake route ${bead} -> ${seat}`;
-	const body = `Routing ${bead} to ${seat}: ${text}\n\nmarker: ${marker}\nbead: ${bead}`;
-	let mailOut: MailRun;
-	try {
-		mailOut = runMail(["am", "mail", "send", "--project", input.project.trim(), "--from", from, "--to", seat,
-			"--subject", subject, "--body", body]);
-	} catch (error) {
-		return finish({ status: "MAIL_FAILED", bead, seat, marker, sends: 0, sessionFile: prePath, dropPath: null,
-			detail: `agent mail send threw: ${error instanceof Error ? error.message : String(error)}` });
-	}
-	if (mailOut.code !== 0) {
-		return finish({ status: "MAIL_FAILED", bead, seat, marker, sends: 0, sessionFile: prePath, dropPath: null,
-			detail: `agent mail send exited ${mailOut.code}: ${mailOut.out.slice(0, 200)}` });
 	}
 
 	const binding: TernSeatBinding = { session: input.session.trim(), pane: input.pane.trim(), windowKey: input.windowKey.trim(), cwd: repo };
