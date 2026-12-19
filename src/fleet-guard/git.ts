@@ -1,4 +1,4 @@
-import { readBoardHoldsSync } from "./board-read.ts";
+import { readBoardHoldsSync } from "./board-read.ts"; import { holdBead } from "./bead-holds.ts";
 import { sameHolder } from "./holder.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -593,10 +593,7 @@ interface ReservationHold {
 	pattern: string;
 }
 
-interface ForeignHold {
-	pattern: string;
-	holder: string;
-}
+interface ForeignHold { pattern: string; holder: string; bead: string }
 
 export interface AttestedReservation {
 	agent: unknown;
@@ -613,7 +610,7 @@ function readReservationHolds(repoRoot: string, agent: string, readBoard: typeof
 	const live = read.holds.filter((hold) => hold.exclusive && hold.until > nowMs);
 	return {
 		holds: live.filter((hold) => sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path })),
-		foreign: live.filter((hold) => !sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path, holder: hold.holder })),
+		foreign: live.filter((hold) => !sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path, holder: hold.holder, bead: holdBead(hold) })),
 	};
 }
 
@@ -680,7 +677,7 @@ export function holdCovers(pattern: string, path: string): boolean {
 export type ReservationGaps =
 	| { kind: "identity" }
 	| { kind: "unavailable"; agent: string; why: string }
-	| { kind: "checked"; agent: string; uncovered: string[]; foreign: { path: string; holder: string }[] };
+	| { kind: "checked"; agent: string; uncovered: string[]; foreign: { path: string; holder: string; bead: string }[] };
 
 /**
  * The one reservation lookup for fleet-guard admissions (`git commit --only`, write ownership): the caller's
@@ -695,7 +692,7 @@ export function reservationGaps(root: string, paths: readonly string[], agent = 
 	const uncovered = paths.filter((path) => !read.holds.some((hold) => holdCovers(hold.pattern, path)));
 	const foreign = uncovered.flatMap((path) => {
 		const hold = read.foreign.find((candidate) => holdCovers(candidate.pattern, path));
-		return hold ? [{ path, holder: hold.holder }] : [];
+		return hold ? [{ path, holder: hold.holder, bead: hold.bead }] : [];
 	});
 	return { kind: "checked", agent, uncovered, foreign };
 }

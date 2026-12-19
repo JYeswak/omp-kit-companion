@@ -14,6 +14,7 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
+import { wipLimit } from "./kitlib/wip-limit.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -371,22 +372,6 @@ async function reviewerGateForClose(read: TrackerRead, id: string): Promise<"nee
 }
 
 /** The tracker transition predicates, every one judged, none applied. */
-const WIP_LIMIT_DEFAULT = 3;
-
-/** WIPCLAIM1 (ompkit-md565): the seat's in-progress limit, from the project policy (`wip_limit:`) or OMP_KIT_WIP_LIMIT. */
-async function wipLimit(repo: string, env: Record<string, string>): Promise<number> {
-	const override = Number(env["OMP_KIT_WIP_LIMIT"] ?? "");
-	if (Number.isFinite(override) && override > 0) return Math.floor(override);
-	try {
-		const text = readFileSync(join(repo, ".beads", "policy.yaml"), "utf8");
-		const match = /^wip_limit:[ \t]*(\d+)[ \t]*$/m.exec(text);
-		if (match) {
-			const value = Number(match[1]);
-			if (Number.isFinite(value) && value > 0) return Math.floor(value);
-		}
-	} catch { /* no policy file: the documented default applies */ }
-	return WIP_LIMIT_DEFAULT;
-}
 
 export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
@@ -435,20 +420,23 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 		if (actor) {
 			let held: string[] = [];
 			try {
-				const result = await read(["list", "--assignee", actor, "--status", "in_progress", "--json"]);
+				// WIPLIMIT1 (ompkit-5kon1): rework counts toward the limit, so the
+				// status filter names both holding states (`--status` repeats).
+				const result = await read(["list", "--assignee", actor, "--status", "in_progress", "--status", "rework", "--json"]);
 				const rows = Array.isArray(result) ? result : result && typeof result === "object" && "issues" in result ? result.issues : null;
 				held = Array.isArray(rows)
 					? rows.map((row) => (row !== null && typeof row === "object" && "id" in row && typeof row.id === "string" ? row.id : "")).filter((id) => id !== "")
 					: [];
 			} catch { /* unreadable list: not a finding about this bead */ }
-			// WIPCLAIM1 (ompkit-md565): the limit is 3 in-progress beads per seat, read from the project's
-			// policy (`wip_limit:` in .beads/policy.yaml) or OMP_KIT_WIP_LIMIT, so the fourth claim is refused
-			// at claim time and the chief's after-the-fact WIP_OVER page is a backstop, not the only control.
+			// WIPCLAIM1 (ompkit-md565) set the per-seat limit; WIPLIMIT1 (ompkit-5kon1) raises it to 5
+			// in-progress beads per seat, read from the project's policy (`wip_limit:` in
+			// .beads/policy.yaml) or OMP_KIT_WIP_LIMIT, so the sixth claim is refused at claim
+			// time and the chief's after-the-fact WIP_OVER page is a backstop, not the only control.
 			const limit = await wipLimit(repo, env);
 			// WIPCOVER1 (ompkit-y1yss): the target itself is never a new holding. The real
 			// `br list --assignee <actor> --status in_progress` includes an in_progress target
 			// assigned to the actor (measured 2026-12-16), so counting it refuses a reclaim of
-			// the seat's own bead - the exact case the md565 pitfalls forbid. A fourth DISTINCT
+			// the seat's own bead - the exact case the md565 pitfalls forbid. A sixth DISTINCT
 			// bead still refuses: it is not in the list, so the count is unchanged for it.
 			const others = held.filter((heldId) => heldId !== id);
 			if (others.length >= limit) push("SEAT_BUSY", `${actor} already holds ${others.length} in_progress bead(s) besides ${id} (limit ${limit}): ${others.slice(0, 8).join(", ")}`,
