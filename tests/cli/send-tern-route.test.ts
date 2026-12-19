@@ -157,6 +157,10 @@ function ternFixture(opts: TernFixtureOpts = {}) {
 		readSessionFile(path) {
 			return path === sessionFile ? journal : null;
 		},
+		readSeatRecord: () => JSON.stringify({ schema: 1, pane_id: paneId, repo, session_id: uuid,
+			session_file: sessionFile, pid: 4242, mode: "tui", tui: true, session_modes: null, goal: null,
+			idle: !working, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null,
+			updated_at: Date.now() }),
 		wait: noWait,
 	};
 	const finishTurn = () => {

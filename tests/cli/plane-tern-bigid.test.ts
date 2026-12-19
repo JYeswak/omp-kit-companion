@@ -70,6 +70,10 @@ function fixtureIo(id: string): { io: TernObserverIo; sent: string[][]; readSele
 			return { code: 1, out: "unexpected command" };
 		},
 		readSessionFile: path => readFileSync(path, "utf8"),
+		readSeatRecord: () => JSON.stringify({ schema: 1, pane_id: id, repo, session_id: `session-${id === first ? 0 : 1}`,
+			session_file: file, pid: 1234, mode: "tui", tui: true, session_modes: null, goal: null,
+			idle: true, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null,
+			updated_at: Date.now() }),
 		wait: async () => {},
 	} };
 }

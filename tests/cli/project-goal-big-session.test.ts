@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, closeSync, openSync, statSync, truncateSync, writeFileSync } from "node:fs";
-import { readSessionTail } from "../../src/plane-tern.ts";
+import { readSessionTail } from "../../src/session-journal.ts";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { cli, dispatchedPayloads, fixture, type Fixture } from "./project-add.helpers.ts";

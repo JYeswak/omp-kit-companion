@@ -3,9 +3,10 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, write
 import { join, resolve } from "node:path";
 import { buildTernProofKey, proveTernCliSend, proveTernEntry, routeSendTarget } from "../../src/send.ts";
 import type { ComposerVerdict } from "../../src/send.ts";
-import { parseSessionView, readSessionTail, SESSION_HEAD_BYTES, SESSION_TAIL_WINDOW_BYTES } from "../../src/plane-tern.ts";
-import type { SessionProofRange } from "../../src/plane-tern.ts";
-import type { SessionJournalView, TernObserverIo } from "../../src/plane-tern.ts";
+import { parseSessionView, readSessionTail, SESSION_HEAD_BYTES, SESSION_TAIL_WINDOW_BYTES } from "../../src/session-journal.ts";
+import type { SessionProofRange } from "../../src/session-journal.ts";
+import type { SessionJournalView } from "../../src/session-journal.ts";
+import type { TernObserverIo } from "../../src/plane-tern.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 /** TERNADDR1 and SESSIONCAP1 native prompt delivery and bounded journal proof. */
@@ -112,6 +113,10 @@ function ternFixture(opts: { overCap?: boolean; boundedReader?: boolean } = {}):
 		},
 		// Whole reads stop at the 64 MiB parse cap, as defaultTernIo's do; past it only the bounded reader sees the file.
 		readSessionFile(path) { return path === sessionFile && Buffer.byteLength(journal) <= OVER_CAP ? journal : null; },
+		readSeatRecord: () => JSON.stringify({ schema: 1, pane_id: String(paneId), repo, session_id: uuid,
+			session_file: sessionFile, pid: 4242, mode: "tui", tui: true, session_modes: null, goal: null,
+			idle: true, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null,
+			updated_at: Date.now() }),
 		...(opts.boundedReader === false ? {} : {
 			readSessionTail(path: string, proof?: SessionProofRange): SessionJournalView | null {
 				const view = path === sessionFile ? readSessionTail(path, undefined, proof) : null;
@@ -187,7 +192,7 @@ test("control: the same 70 MiB seat without the bounded reader is never typed in
 	const got = await send(fx, dropDir());
 	expect(got.sends).toBe(0);
 	expect(fx.taken.luaDispatches).toBe(0);
-	expect(got.detail).toContain("SESSION_FILE_UNAVAILABLE");
+	expect(got.detail).toContain("session file unreadable");
 });
 
 test("SESSIONCAP1 proof: past the cap the pre-send pin is the cursor's last bytes plus the inode, so a replaced file never proves", () => {

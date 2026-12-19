@@ -1,5 +1,5 @@
 import type { ActivityWindow } from "./model-activity.ts";
-import { parseSessionJournalTail, readSessionTail } from "./plane-tern.ts";
+import { parseSessionJournalTail, readSessionTail } from "./session-journal.ts";
 
 export const MODEL_USAGE_MAX_FILES = 32;
 export const MODEL_USAGE_MAX_FILE_BYTES = 8 * 1024 * 1024;
