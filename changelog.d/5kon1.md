@@ -9,6 +9,9 @@
   cases; `src/fleet-guard/bead-holds.ts` carries the bead helpers out of the
   over-cap `board-reservations.ts`. The flywheel guard, git and commands
   modules do not grow.
+- **Guard contract tests match the new limit.**
+  `DRAIN1` in the flywheel guard suite now proves claims within the limit pass,
+  the (limit+1)th names every held bead, and re-claims pass.
 - **Over-cap source modules do not grow (MODULESIZE1).**
   The bead-label surface lands at zero net lines: the conflicts helper moves to
   `bead-holds.ts`, folds absorb the new checks, and `board-reservations.ts`, the

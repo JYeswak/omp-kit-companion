@@ -1572,15 +1572,15 @@ test("DRAIN1: repair releases of ownerless or already-open beads pass untouched"
 });
 
 
-test("DRAIN1: second active claim is refused naming the held id; re-claim of the held bead passes", async () => {
+test("DRAIN1: claims within the WIP limit pass; the (limit+1)th names every held bead; re-claim passes", async () => {
 	const shows = { "k-1": { status: "in_progress", assignee: "Holder" }, "k-2": { status: "open", assignee: null } };
 	const lists = { Holder: [{ id: "k-1", status: "in_progress", assignee: "Holder" }] };
-	const second = await drainCall(shows, lists, "br --actor Holder update k-2 --claim");
-	expect(second?.block).toBe(true);
-	expect(JSON.parse(second?.reason ?? "{}").refusal.next).toContain("already holds active k-1");
+	expect(await drainCall(shows, lists, "br --actor Holder update k-2 --claim")).toBeUndefined();
+	const full = { Holder: Array.from({ length: 5 }, (_, i) => ({ id: `k-${i + 1}`, status: "in_progress", assignee: "Holder" })) };
+	const sixth = await drainCall(Object.fromEntries([...full.Holder.map(r => [r.id, r]), ["k-6", { status: "open", assignee: null }]]), full, "br --actor Holder update k-6 --claim");
+	expect(sixth?.block).toBe(true);
+	expect(JSON.parse(sixth?.reason ?? "{}").refusal.next).toContain("k-1, k-2, k-3, k-4, k-5");
 	expect(await drainCall(shows, lists, "br --actor Holder update k-1 --claim")).toBeUndefined();
-	const fresh: Record<string, DrainRow[]> = {};
-	expect(await drainCall(shows, fresh, "br --actor Holder update k-2 --claim")).toBeUndefined();
 });
 
 test("DRAIN1: claim on a stale-held bead stays refused; nonauthor review still passes", async () => {
