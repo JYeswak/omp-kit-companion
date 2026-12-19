@@ -592,7 +592,7 @@ async function check(file, out) {
       const refs = used(m[3]); if (!refs.length) continue
       if (!/^Source\b/i.test(m[2])) r.problems.push(m[1] + ' uses ' + refs.join(', ') + ': only the “Source · …” piece shows the source, whole; other pieces draw their pictures.')
     }
-    for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) for (const u of used(m[1])) r.problems.push('A script loads ' + u + ': pieces draw their pictures; never crop the source.')
+    for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)) for (const u of used(m[1])) r.problems.push('A script loads ' + u + ': pieces draw their pictures; never crop the source.')
     failed = r.problems.length > 0
     console.log(`${r.title} · ${r.items.length} items`)
     console.log(r.problems.length ? '\nFix:\n' + r.problems.map((p) => '- ' + p).join('\n') : '\nNo problems.')

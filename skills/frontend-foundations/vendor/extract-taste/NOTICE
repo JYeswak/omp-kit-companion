@@ -12,13 +12,14 @@ https://raw.githubusercontent.com/ibelick/skills/aa3806d9817883d1c9d7a0a31d14d22
 fetched on 2026-12-19, except that measure.mjs imports the kitlib
 streaming process primitive (`src/kitlib/stream.mjs`) instead of
 spawning Chrome directly, makes its script-tag scan regexp
-case-insensitive (`/gi`), and carries two trailing `// tempsafe: ...`
+case-insensitive and accept closing-tag whitespace, and carries two
+trailing `// tempsafe: ...`
 justification comments on its raw-temp lines (46 and 616) so the base
 range gates admit the file. Every other byte is unchanged; the sha256
 below pins the local vendored bytes.
 
   sha256                                                            file
-  8ef35bb0779946c17146f5e49f87d24250c6a78cdce38966eda2f278c406fc4f  measure.mjs
+  a637a3c2751fd522b94d049128838bd3e371573e731c875eb79b7aa43e0d8040  measure.mjs
   35759c6b900507021b887378082907c8a26b688e304df74776ad770574a80278  canvas/canvas.js
   85113ffd9e9e281ec53b96eb473244199e0762ad9c8772e2c3354a0f6d32aa89  canvas/index.html
   dc71887f3c984484c58afb837cb88342955edf34ba50f198cb2c2a31b347c138  PROCEDURE.md

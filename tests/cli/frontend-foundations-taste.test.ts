@@ -37,7 +37,7 @@ afterAll(() => {
 const VENDOR = join(skillRoot, "vendor", "extract-taste");
 const NOTICE = join(VENDOR, "NOTICE");
 const NOTICE_ROW = /^ {2}([0-9a-f]{64}) {2}(\S+)$/gm;
-const MEASURE_SHA256 = "8ef35bb0779946c17146f5e49f87d24250c6a78cdce38966eda2f278c406fc4f";
+const MEASURE_SHA256 = "a637a3c2751fd522b94d049128838bd3e371573e731c875eb79b7aa43e0d8040";
 
 test("TASTEMEASURE1: the vendored extract-taste matches NOTICE and step 4 names the measure command", () => {
 	expect(existsSync(NOTICE)).toBe(true);
