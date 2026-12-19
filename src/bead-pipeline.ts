@@ -3275,9 +3275,9 @@ function beadRow(doc: unknown): Record<string, unknown> {
 	return {};
 }
 
-/** Read the bead's own fields (acceptance + description + labels) from the tracker. */
+/** Read the bead's own fields (acceptance + description + labels) from the tracker. BEADREADNOLOCK1: the lock wait is bounded, the data source is unchanged, and the flag trails the subcommand because a fixture tracker dispatches on `$1`/`$2` (a leading flag broke the FRONTENDGATE1 control). */
 export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields> {
-	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json"], { env, timeoutS });
+	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000"], { env, timeoutS });
 	if (show.rc !== 0) {
 		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
 	}
