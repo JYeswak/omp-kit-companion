@@ -6,6 +6,10 @@
  * "N kept" label.
  *
  * Constants cite the source line. State: phase 0.1, pile 0, kept 0, speed 0.055, vis[80].
+ *
+ * License: derived from agentic_coding_flywheel_setup (apps/web/public/presentation/scene.js),
+ * Copyright (c) 2026 Jeffrey Emanuel, MIT License with OpenAI/Anthropic Rider. The full license,
+ * which applies to this file, is ./LICENSE in this directory.
  */
 import { TAU, N, SEED, seeds } from './hex.mjs';
 import { COL } from './colors.mjs';

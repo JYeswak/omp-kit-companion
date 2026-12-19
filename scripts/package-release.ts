@@ -76,7 +76,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	// "Cannot find module './scenes/render.mjs'".
 	"scripts/site/scenes/render.mjs", "scripts/site/scenes/colors.mjs", "scripts/site/scenes/field.mjs",
 	"scripts/site/scenes/wheel.mjs", "scripts/site/scenes/hex.mjs", "scripts/site/scenes/cells.mjs",
-	"scripts/site/scenes/orbit.mjs", "scripts/site/scenes/client.iife.js", "scripts/site/scenes/client.js",
+	"scripts/site/scenes/orbit.mjs", "scripts/site/scenes/client.iife.js", "scripts/site/scenes/client.js", "scripts/site/scenes/LICENSE",
 	"scripts/site/fixtures/content.btp.json",
 ];
 export const PACKAGE_FILES = files;
