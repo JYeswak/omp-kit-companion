@@ -1,12 +1,10 @@
-import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fleetPolicyState } from "./fleet-policy";
 import { isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
-import { run } from "../src/kitlib/run.ts";
-import { STALE_BLOCKED_MS, WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, WAKE_STALE_BLOCKED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
+import { STALE_BLOCKED_MS, WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, WAKE_STALE_BLOCKED, type BoardClient, type BoardEvent, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, isChiefSeat } from "../src/board-events.ts";
 import { gateFleetWake, livesetProject, loadFleetLiveset } from "../src/fleet-liveset.ts";
 import { ternPaneId } from "../src/plane-tern.ts";
 
@@ -25,12 +23,12 @@ export const MAX_OWNED_TASKS = 500;
 const MAX_PENDING_WAKES = 200;
 
 /**
- * kit-inbox-wake: a fleet seat wakes itself on Board mail unless it opts out with FLEET_MAIL_BACKEND=am.
+ * kit-inbox-wake: a fleet seat wakes itself on Board mail.
  *
  * Sender-side wakes never worked: ~/.local/state/omp-kit/mail-wake.jsonl held 0 successful wakes in 879 rows on
  * 2026-10-26 (chief seats unbound to panes; a goal-mode seat is never idle, so a busy-gated paste never ran; a pane
  * paste into a busy seat strands a draft a person must submit, J-2026-10-26-14). So the recipient wakes itself in
- * process: it long-polls the Board or reads legacy Agent Mail on an interval. New mail addressed to it becomes
+ * process: it long-polls the Board. New mail addressed to it becomes
  * one `deliverAs: "followUp"` message with `triggerTurn`. While the seat works,
  * omp queues a follow-up until the run has no more tool calls or steering, so the wake never lands mid-turn; on an
  * idle seat `triggerTurn` starts a turn at once. (Until 2026-10-26 this was an aside, which omp injects at the next
@@ -45,26 +43,8 @@ const MAX_PENDING_WAKES = 200;
  * (CHILDWAKE1: a finite print-mode child never polls or wakes).
  */
 
-/** `am inbox-events` costs about 2.25 s per call (5 runs, 2026-10-26); 30 s keeps the read under 8% of a seat's time. */
+/** Fallback poll interval for tests that drive one tick at a time instead of the Board long-poll. */
 export const INBOX_POLL_MS = 30_000;
-export const READ_DEADLINE_S = 20;
-const MAX_EVENTS = 50;
-
-export interface InboxEvent {
-	cursor: number;
-	message_id: number;
-	kind: string;
-	subject: string;
-	from: string;
-	importance?: string;
-	ack_required?: boolean;
-}
-
-export interface InboxRead {
-	events: InboxEvent[];
-	next_cursor: number;
-	tail_cursor: number;
-}
 
 export interface InboxWakeContext {
 	cwd: string;
@@ -88,12 +68,8 @@ export interface InboxWakeDeps {
 	home?: string;
 	env?: Readonly<Record<string, string | undefined>>;
 	now?: () => Date;
-	/** Reads delivery events after `after` (or the tail position when `after` is null); null when unreadable. */
-	read?: (agent: string, project: string, after: number | null) => Promise<InboxRead | null>;
 	policyOn?: (project: string) => Promise<boolean>;
 	fleetWatchPath?: string;
-	/** FLEET_MAIL_BACKEND override: Board by default; "am" opts out. */
-	backend?: string;
 	/** Sentinel dir holding respawn-inflight markers; default mirrors respawn_seat.sentinel_state_dir. */
 	sentinelDir?: string;
 	/** Proves a hold marker's pid incarnation dead (dead/reused/zombie); default isDead(probeIncarnationSync). */
@@ -129,11 +105,6 @@ export function registeredRepo(home: string, env: Readonly<Record<string, string
 	}
 }
 
-export function cursorPath(home: string, agent: string, project: string): string {
-	const key = createHash("sha1").update(project).digest("hex").slice(0, 12);
-	return join(home, ".local", "state", "omp-kit", "inbox-wake", `${agent}.${key}.json`);
-}
-
 /** Real paths of the repos the fleet-watch config lists under `sessions` and `herdr`; empty when it is absent. */
 export function fleetWatchRepos(fleetWatchPath: string): string[] {
 	let watch: unknown;
@@ -151,41 +122,8 @@ export function fleetWatchRepos(fleetWatchPath: string): string[] {
 	return repos;
 }
 
-function readCursor(path: string): number | null {
-	try {
-		const record = JSON.parse(readFileSync(path, "utf8"));
-		return record?.schema === 1 && Number.isSafeInteger(record.cursor) ? record.cursor : null;
-	} catch {
-		return null;
-	}
-}
-
 /** Message ids already woken, so a server re-emission never wakes twice. Bounded; oldest evicted first. */
 const MAX_DELIVERED = 200;
-
-function readDelivered(path: string): number[] {
-	try {
-		const record = JSON.parse(readFileSync(path, "utf8"));
-		if (record?.schema !== 1 || !Array.isArray(record.delivered)) return [];
-		return record.delivered.filter((id: unknown): id is number => Number.isSafeInteger(id)).slice(-MAX_DELIVERED);
-	} catch {
-		return [];
-	}
-}
-
-function writeCursor(path: string, agent: string, project: string, cursor: number, delivered: readonly number[], at: Date): void {
-	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
-	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ schema: 1, agent, project, cursor, delivered: [...delivered].slice(-MAX_DELIVERED), at: at.toISOString() }));
-	renameSync(tmp, path);
-}
-
-/** The one follow-up line a batch of new messages becomes. */
-export function wakeText(agent: string, events: InboxEvent[]): string {
-	const lines = events.map(e => `#${e.message_id} from ${e.from}${e.ack_required ? " [ack required]" : ""}: ${e.subject}`);
-	return `MAIL WAKE for ${agent}: ${events.length} new Agent Mail message(s).\n${lines.join("\n")}\n` +
-		"Read them with fetch_inbox (include_bodies true) and act; acknowledge each one after acting on it.";
-}
 
 export function boardCursorPath(home: string, agent: string): string {
 	return join(home, ".local", "state", "omp-kit", "inbox-wake", `${agent}.board.json`);
@@ -401,25 +339,10 @@ export function boardWakeText(agent: string, events: BoardEvent[]): string {
 		"Read the thread on the Board. A wake is not authorization to act.";
 }
 
-async function amRead(agent: string, project: string, after: number | null): Promise<InboxRead | null> {
-	const argv = ["am", "inbox-events", "--agent", agent, "--project", project, "--json", "--limit", String(MAX_EVENTS)];
-	argv.push(...(after === null ? ["--position-now"] : ["--after", String(after)]));
-	try {
-		const result = await run(argv, { deadline_s: READ_DEADLINE_S });
-		if (result.rc !== 0 || result.timed_out) return null;
-		const doc = JSON.parse(Buffer.from(result.stdout).toString("utf8"));
-		if (!Array.isArray(doc?.events) || !Number.isSafeInteger(doc.next_cursor)) return null;
-		return { events: doc.events, next_cursor: doc.next_cursor, tail_cursor: doc.tail_cursor ?? doc.next_cursor };
-	} catch {
-		return null;
-	}
-}
-
 export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps = {}): Promise<void> {
 	const home = deps.home ?? homedir();
 	const env = deps.env ?? process.env;
 	const now = deps.now ?? (() => new Date());
-	const read = deps.read ?? amRead;
 	const fleetWatchPath = deps.fleetWatchPath ?? env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(home, ".config", "omp-kit", "fleet-watch.json");
 	// J-2026-11-09-02: mail wake is on by default for every fleet agent. A repo opts in with .omp/fleet.json, or by
 	// being a fleet-watch repo (that file exists only on fleet machines); an explicit `"enabled": false` stays off.
@@ -430,11 +353,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 		return fleetWatchRepos(fleetWatchPath).includes(state.root);
 	});
 	const agent = env.AGENT_NAME;
-	const backend = deps.backend ?? env.FLEET_MAIL_BACKEND ?? DEFAULT_MAIL_BACKEND;
-	if (backend !== "board" && backend !== "am") return;
 	if (!agent || agent.length > 64 || [...agent].some(c => !((c >= "A" && c <= "Z") || (c >= "a" && c <= "z") || (c >= "0" && c <= "9")))) return;
 	// One wake per process: the extension may load twice (a profile line during rollout plus the plugin manifest).
-	if (!deps.read) {
+	if (!deps.boardClient) {
 		const loaded = Symbol.for("omp-kit.kit-inbox-wake.loaded");
 		const globals = globalThis as Record<symbol, unknown>;
 		if (globals[loaded]) return;
@@ -449,7 +370,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	let looping = false;
 	let busy = false;
 	let project = "";
-	let path = "";
+	let resolved = false;
 	let cwd = "";
 
 	function wakeAllowed(): boolean {
@@ -460,7 +381,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			try {
 				const ledger = join(home, ".local", "state", "omp-kit", "fleet-liveset-wake.jsonl");
 				mkdirSync(join(ledger, ".."), { recursive: true });
-				appendFileSync(ledger, JSON.stringify({ ts: now().toISOString(), recipient: agent, project_key: project, status, detail: line, backend }) + "\n");
+				appendFileSync(ledger, JSON.stringify({ ts: now().toISOString(), recipient: agent, project_key: project, status, detail: line }) + "\n");
 			} catch { /* Advisory logging cannot suppress a wake. */ }
 		};
 		const held = gateFleetWake(policy, target, { action: "inbox-wake", log });
@@ -472,11 +393,11 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	 *  in it, so a restarted seat can start before it is re-listed (lead 2026-10-26: omp up 17:26:51Z, block re-listed
 	 *  17:27:06Z). The project and its fleet policy are resolved on every tick until on, then kept for this process. */
 	async function tick(): Promise<void> {
-		if (path === "") {
-			const candidate = env.AGENT_MAIL_PROJECT || registeredRepo(home, env) || cwd;
+		if (!resolved) {
+			const candidate = registeredRepo(home, env) || cwd;
 			if (!(await policyOn(candidate).catch(() => false))) return;
 			project = candidate;
-			path = cursorPath(home, agent!, project);
+			resolved = true;
 		}
 		await poll();
 	}
@@ -640,8 +561,8 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	async function runBoardLoop(): Promise<void> {
 		while (!stopped) {
 			const started = Date.now();
-			if (path === "") await tick();
-			const ok = path !== "" && (await pollBoard(boardWaitS));
+			if (!resolved) await tick();
+			const ok = resolved && (await pollBoard(boardWaitS));
 			if (stopped) return;
 			// An unreadable board or a hold that returned at once must not spin: wait out the rest of a second, or 10 s.
 			const pause = ok ? Math.max(0, BOARD_MIN_CYCLE_MS - (Date.now() - started)) : BOARD_RETRY_MS;
@@ -650,51 +571,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	}
 
 	async function poll(): Promise<void> {
-		if (backend === "board") { await pollBoard(0); return; }
-		if (busy) return;
-		busy = true;
-		try {
-			const after = readCursor(path);
-			const got = await read(agent!, project, after);
-			if (got === null) return;
-			if (after === null) {
-				writeCursor(path, agent!, project, got.next_cursor, [], now());
-				return;
-			}
-			// WAKEPENDING1 cursor/dedup: the feed carries no read state, so a server re-emission at or
-			// below the cursor would re-wake. Judge freshness by position AND prior delivery, never by
-			// position alone. A crash between sendMessage and the write below still replays once
-			// (at-least-once delivery is kept); the steady-state replay class is closed.
-			const delivered = new Set(readDelivered(path));
-			const fresh = got.events.filter(e => e.from !== agent && (e.kind === "to" || e.kind === "cc")
-				&& e.cursor > after && !delivered.has(e.message_id));
-			if (fresh.length > 0) {
-				if (!wakeAllowed()) return; // Keep the cursor so a newly authorized seat can consume the event.
-				// RESTARTIDLE1: while this seat's self-restart hold is live, keep the cursor (and the
-				// undelivered ids) so the pane can idle for the watcher; the next flush after the hold
-				// clears delivers the batch once.
-				if (restartHoldActive(home, env, { fleetWatchPath, sentinelDir: deps.sentinelDir, isDead: deps.restartDead, nowMs: now().getTime() })) return;
-				pi.sendMessage({ customType: "kit-inbox-wake", content: wakeText(agent!, fresh), display: true },
-					{ deliverAs: "followUp", triggerTurn: true });
-				const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");
-				mkdirSync(join(ledger, ".."), { recursive: true });
-				const ts = now().toISOString();
-				for (const e of fresh) {
-					appendFileSync(ledger, JSON.stringify({
-						ts, message_id: e.message_id, project_key: project, sender: e.from, recipient: agent,
-						subject: e.subject, status: "WOKEN_INPROCESS", detail: "kit-inbox-wake followUp", cursor: e.cursor,
-					}) + "\n");
-					delivered.add(e.message_id);
-				}
-			}
-			if (got.next_cursor !== after || fresh.length > 0) {
-				writeCursor(path, agent!, project, got.next_cursor, [...delivered], now());
-			}
-		} catch {
-			// A failed poll keeps the cursor, so the same messages are delivered on the next one.
-		} finally {
-			busy = false;
-		}
+		await pollBoard(0);
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -708,7 +585,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 		if (ctx.mode === "tui" && (ctx.hasUI !== true || typeof ctx.ui?.getEditorText !== "function")) return;
 		cwd = ctx.cwd;
 		await tick();
-		if (backend === "board" && boardLoop && !looping) { looping = true; void runBoardLoop(); return; }
+		if (boardLoop && !looping) { looping = true; void runBoardLoop(); return; }
 		if (timer === null && typeof ctx.setInterval === "function") timer = ctx.setInterval(() => tick(), INBOX_POLL_MS);
 	});
 	pi.on("session_shutdown", (_event, ctx) => {

@@ -5,3 +5,4 @@
 - Doctor drops the `agent_mail_guard` component and reports `MAIL_BACKEND_RETIRED` instead of a green `am`; reservation age and holder liveness read the Board.
 - The `am-retain` job, its environment passthrough and the load-watch Agent Mail probe are removed from the service layer.
 - The Agent Mail replay script, the storage-root gate scripts and their tests are deleted; disk admission no longer lists them.
+- `kit-inbox-wake` wakes on the Board alone: the `am` backend, the `amRead` argv and the legacy cursor poll are gone, replaced by the resolved state.
