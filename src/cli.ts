@@ -2994,7 +2994,6 @@ async function fastTestCommand(request: ParsedCommand): Promise<CliResult> {
 	const full = request.flags.has("--full");
 	const identity = kitIdentity();
 
-
 	const home = process.env.HOME;
 	if (!identity.release.root || !home || !isAbsolute(home))
 		return { code: 3, data: { overall: "UNVERIFIED" }, errors: [{
@@ -6146,13 +6145,14 @@ registerCommandHandler("verify", async request => {
 	// one command with the bounded runner and prints the proposed box; it never touches a bead.
 	// BOXRECORD-FINDING1 (ompkit-284oo): the code side is right: --record stands alone, takes
 	// no BEAD positional, and refuses --dry-run, --live-readback, --all, verifier flags and --self-replay.
-	const recordCmd = request.flags.get("--record");
+	const recordCmd = request.flags.get("--record"), expectTextFlag = request.flags.get("--expect-text");
+	if (recordCmd === undefined && expectTextFlag !== undefined) return refusal("INVALID_FLAG", "--expect-text requires --record", "Use omp-kit verify --record \"COMMAND\" --expect-text \"TEXT\".");
 	if (recordCmd !== undefined) {
 		if (request.argument) return refusal("UNEXPECTED_ARGUMENT", "--record takes no bead argument", "Run omp-kit verify --record \"COMMAND\" with no BEAD; --record proposes a box without touching any bead.");
 		if (dryRun || request.flags.get("--live-readback") === true || request.flags.get("--all") === true || verifier !== undefined) return refusal("INVALID_FLAG", "--record cannot combine with --dry-run, --live-readback, --all or a background verifier", "Run omp-kit verify --record \"COMMAND\" on its own.");
 		if (selfReplay) return refusal("INVALID_FLAG", "--record cannot combine with --self-replay", "Run omp-kit verify --record \"COMMAND\" on its own.");
 		try {
-			const rec = await recordBox(recordCmd.trim(), { cwd: repo });
+			const rec = await recordBox(recordCmd.trim(), { cwd: repo, expectedText: typeof expectTextFlag === "string" ? expectTextFlag : undefined });
 			return { code: 0, data: request.json ? { overall: "OK", box: rec.box, command: rec.command, rc: rec.rc, observed: rec.observed, expected: rec.expected } : { text: rec.box }, verification: "PERFORMED" };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);

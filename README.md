@@ -219,8 +219,7 @@ select enforcement. Fleet flush remains disabled until enforcement is on.
 
 `send` verifies delivery through `ntm` or `tern:<block>` with `--window-key EP`.
 Undelivered messages are retained: `PENDING_SUBMIT`, `NOT_DELIVERED`,
-`REPLACED_UNPROVEN`; `--ack-pending` clears a hold. Fleet Watch is retired; its
-[config](docs/fleet-watch.md) remains for admission.
+`REPLACED_UNPROVEN`; `--ack-pending` clears a hold.
 
 ### Reviewed installed-template imports
 
@@ -243,9 +242,7 @@ codes appear in its run receipt; it sends no notifications.
 
 `loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
 ledger was unavailable or truncated. Inactivity is diagnostic only: the job
-does not file or update retirement tickets. Review controls by consequence,
-exposure, overlap and paired evidence (both the blocked case and its allowed
-counterpart), under the previously effective policy.
+does not file or update retirement tickets.
 
 ```sh
 omp-kit service list --json
@@ -355,7 +352,6 @@ for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
 Expect exit `0`, `EXTERNAL_G1_G3`, and exactly two observations: line 2 is
 `fire` (the guard caught a close without evidence) and line 3 is `quiet`
 (a close with evidence did not trip the guard, even while streaming).
-If the matcher refuses, don't count it as a pass. Check Bun on PATH first.
 When OMP ships without source, the first run can fetch its exact source
 package; follow [source-cache setup](docs/omp-source-cache.md) if that step
 is unavailable, then rerun the block.
@@ -479,7 +475,6 @@ before creating seats. Use OMP's
 default `browser.open` without `app`. **Raw OMP eval overrides** such as
 `app: "own"`, `app: "chromium"`, or an executable go around kit admission;
 the kit does not block those or other programs that launch browsers directly.
-Profile cache retention and CFS's owner-run service cutover are separate.
 
 | Command | Usage | What it does | Example |
 |---|---|---|---|
@@ -516,7 +511,7 @@ Profile cache retention and CFS's owner-run service cutover are separate.
 | `omp-kit planning` | `planning score\|skills\|convert\|round\|kickoff\|prompt\|reviews` | Planning diagnostics and skills. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml`; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
-| `omp-kit verify` | `verify BEAD --export SHA` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work needs its author's `in_review` handoff before replay; open-bead verification stays supported | `omp-kit verify x` |
+| `omp-kit verify` | `verify BEAD --export SHA` · `verify --record COMMAND [--expect-text TEXT]` | Non-author close: replay each box's command on the export, judge by named outcome, tick, gate, close. Active work needs its author's `in_review` handoff before replay; open-bead verification stays supported. `--record` runs one command on this checkout with the bounded runner and prints the proposed acceptance box without touching a bead; `--expect-text` binds the box to that explicit stable claim and refuses a run that does not prove it | `omp-kit verify x` |
 | `omp-kit verify migration-count` | `verify migration-count --tracker PATH [--tracker PATH ...] [--json]` | Count active acceptance boxes needing an explicit outcome. Reads trackers without syncing or executing them; unreadable trackers count nothing. | `omp-kit verify migration-count --tracker ~/Developer/omp-kit --json` |
 | `omp-kit slice-verify` | `slice-verify --overlay PATH [--test FILE...]` | Base-vs-overlay verdict | `omp-kit slice-verify --overlay src/next.ts --test tests/cli/next.test.ts` |
 | `omp-kit drain` | `drain close-queue\|stale-claims (--db PATH \| --project DIR) [--repo DIR] [--json]` | Report landed-but-open beads and orphaned claims; reclaim only with no live holder; UNKNOWN never reclaimed | `omp-kit drain stale-claims --project .` |
@@ -677,12 +672,11 @@ whatever `HOME` is; never use a scratch `HOME`.
 
 Undo in reverse: `omp-kit undo RUN_ID --yes`, then
 `omp-kit service uninstall JOB --apply --yes` bootouts each job and moves its
-plist to backup (`--purge-logs` deletes logs). A policy apply id is also its
-`receipt_id`; undo restores the TTSR values. Remove the
+plist to backup (`--purge-logs` deletes logs). Undo restores the TTSR values. Remove the
 plugin (step 2): `omp plugin uninstall omp-kit-companion`. Then `rm -rf
 "$HOME/.local/opt/omp-kit"` and the `$HOME/.local/bin/omp-kit` copy if
 present. Receipts stay under the state root (`$XDG_STATE_HOME/omp-kit`, else
-`~/.local/state/omp-kit`) unless removed too. `~/.cache/gh/.sigstore` is gh's.
+`~/.local/state/omp-kit`) unless removed too.
 
 ## Troubleshooting
 

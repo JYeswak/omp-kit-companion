@@ -61,6 +61,54 @@ test("BOXRECORD1 recorder writes the box from its real rc and deciding line", as
 	expect(String((refused as Error)?.message ?? refused)).toMatch(/never printed|REFUSED/);
 });
 
+test("BOXRECORD1 recorder uses explicitly supplied evidence, not the preceding telemetry, to decide the box", async () => {
+	const claim = "stable claim alpha-7";
+	const rec = await mod.recordBox("printf '%s\\n' 'telemetry 1ms' 'stable claim alpha-7'", { expectedText: claim });
+	expect(rec.observed).toBe(claim);
+	expect(mod.judge(rec.expected, 0, `telemetry 9ms\n${claim}\n`).pass).toBe(true);
+	expect(mod.judge(rec.expected, 0, "telemetry 1ms\n").pass).toBe(false);
+});
+
+test("BOXRECORD1 recorder CLI --expect-text binds supplied evidence and refuses an absent claim", async () => {
+	const command = "printf '%s\\n' 'telemetry 1ms' 'stable claim alpha-7'";
+	const record = async (claim: string) => {
+		const result = await run(
+			["bun", "run", "--silent", cliPath, "verify", "--record", command, "--expect-text", claim, "--json"],
+			{ cwd: process.cwd(), deadline_s: fixtureDeadlineS(30) },
+		);
+		return { rc: result.rc, body: JSON.parse(decode(result.stdout)) };
+	};
+	const present = await record("stable claim alpha-7");
+	expect(present.rc).toBe(0);
+	expect(present.body.data?.observed ?? present.body.observed).toBe("stable claim alpha-7");
+	const absent = await record("unobserved claim");
+	expect(absent.rc).toBe(1);
+	expect(absent.body.errors?.[0]?.code).toBe("RECORD_REFUSED");
+});
+
+test("BOXRECORD1 recorder explicit claim refuses blank, multiline, unsupported or conflicting assertions", async () => {
+	for (const claim of ["", "   ", "first\nsecond", "lit`eral", "prefix\u0000suffix"]) {
+		await expect(mod.recordBox("printf '%s\\n' 'ordinary output'", { expectedText: claim })).rejects.toThrow("BOXRECORD_REFUSED");
+	}
+	await expect(mod.recordBox("printf '%s\\n' '0 fail' 'failures=1'", { expectedText: "0 fail" })).rejects.toThrow("BOXRECORD_REFUSED");
+	const notRecording = await run(
+		["bun", "run", "--silent", cliPath, "verify", "fixture-bead", "--expect-text", "claim", "--json"],
+		{ cwd: process.cwd(), deadline_s: fixtureDeadlineS(30) },
+	);
+	expect(notRecording.rc).toBe(2);
+	expect(JSON.parse(decode(notRecording.stdout)).errors?.[0]?.code).toBe("INVALID_FLAG");
+});
+
+test("BOXRECORD1 recorder refuses a claim that does not round-trip through the replay grammar", async () => {
+	// A claim containing `. ` truncates to `12 passed`, which a later 4-failure run would satisfy;
+	// a claim containing `;` is dropped or truncated by the expected-clause parser. Both are refused.
+	for (const claim of ["12 passed. 0 failed", "first; second", "first; 1 fail"]) {
+		await expect(mod.recordBox("printf '%s\\n' '12 passed. 0 failed' 'first; second'", { expectedText: claim })).rejects.toThrow("BOXRECORD_REFUSED");
+	}
+	const ok = await mod.recordBox("printf '%s\\n' 'stable claim alpha-7'", { expectedText: "stable claim alpha-7" });
+	expect(mod.expectedOf(ok.box)).toBe(ok.expected);
+});
+
 test("BOXRECORD1 mutant plant kills on a surviving mutant class and keeps hand plants", async () => {
 	const rec = await mod.recordBox(FIXTURE);
 	const expected = mod.expectedOf(rec.box);
