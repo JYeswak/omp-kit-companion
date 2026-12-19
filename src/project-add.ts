@@ -11,7 +11,7 @@ import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, rea
 import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
 import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
-import { run as runBounded } from "./kitlib/run.ts";
+import { refusePaneLessResume } from "./project-add-paneless.ts"; import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { inspectTernWindowAsync } from "./tern-window.ts";
 import { writePrivate } from "./mutations.ts";
@@ -77,12 +77,6 @@ function defaultObserve(seat: TernSeatBinding, io: TernObserverIo): Promise<{ se
 }
 
 
-
-function agentNameOf(value: unknown): string | null {
-	const record = (typeof value === "object" && value !== null ? value : null) as Record<string, unknown> | null;
-	const name = record === null ? null : record.agent_name ?? record.name;
-	return typeof name === "string" && name.trim() !== "" ? name : null;
-}
 
 export interface ProjectAddInput {
 	repo: string;
@@ -640,9 +634,8 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 		} catch (error) {
 			return failed("PROJECT_FLEET_WATCH_INVALID", `fleet-watch config ${paths.fleetWatchPath} is invalid: ${error instanceof Error ? error.message : String(error)}`, "Repair the file; the run changed nothing.");
 		}
-		if (existing !== null && existing.coordinatorPane.trim() !== "") {
-			return failed("PROJECT_SESSION_EXISTS", `session ${session} is already a managed project`, "Undo it first (project add --undo RECEIPT) or pick another --session.");
-		}
+		if (existing !== null && existing.coordinatorPane.trim() !== "") return failed("PROJECT_SESSION_EXISTS", `session ${session} is already a managed project`, "Undo it first (project add --undo RECEIPT) or pick another --session.");
+		if (existing !== null) { const paneLess = refusePaneLessResume(existing, session, repo); if (paneLess) return failed(paneLess.code, paneLess.detail, paneLess.remediation); }
 	}
 	// One repo, one coordinator: a different session already managing this
 	// canonical repo refuses before any roster read, mint, write, turn-on,
@@ -1323,12 +1316,9 @@ export async function deliverGoalResume(input: {
 	if (observation.state !== "IDLE" || observation.runtimeBinding === null) {
 		return failed("OBSERVATION_UNKNOWN", `seat not provably idle (${observation.reason ?? "unknown"}); zero sends`, "Wait for the seat to settle, then set the goal again.");
 	}
-	if (typeof input.seat.identityProject !== "string") {
-		return failed("PLANE_SEAT_UNBOUND", "caller Agent Mail project is unavailable; zero sends", "Repair the project registration; the goal was not changed.");
-	}
-	const identity = await identifyTernSeat({ ...input.seat, identityProject: input.seat.identityProject }, io, {});
+	const identity = await identifyTernSeat(input.seat, io, {});
 	if (identity.status !== "IDENTIFIED" || identity.runtimeBinding === null) {
-		return failed(identity.status === "REFUSED" ? identity.code : "IDENTITY_UNKNOWN", `seat identity not bound (${identity.reason}); zero sends`, "Inspect the seat and Agent Mail; the goal was not changed.");
+		return failed(identity.status === "REFUSED" ? identity.code : "IDENTITY_UNKNOWN", `seat identity not bound (${identity.reason}); zero sends`, "Inspect the seat; the goal was not changed.");
 	}
 	const ob = observation.runtimeBinding;
 	const ib = identity.runtimeBinding;
@@ -1473,12 +1463,9 @@ async function deliverGoalParkLeg(input: {
 	if (observation.state !== "IDLE" || observation.runtimeBinding === null) {
 		return failed("OBSERVATION_UNKNOWN", `seat not provably idle (${observation.reason ?? "unknown"}); zero sends`, `Wait for the seat to settle, then ${verb} the goal again.`);
 	}
-	if (typeof input.seat.identityProject !== "string") {
-		return failed("PLANE_SEAT_UNBOUND", "caller Agent Mail project is unavailable; zero sends", "Repair the project registration; the goal was not changed.");
-	}
-	const identity = await identifyTernSeat({ ...input.seat, identityProject: input.seat.identityProject }, io, {});
+	const identity = await identifyTernSeat(input.seat, io, {});
 	if (identity.status !== "IDENTIFIED" || identity.runtimeBinding === null) {
-		return failed(identity.status === "REFUSED" ? identity.code : "IDENTITY_UNKNOWN", `seat identity not bound (${identity.reason}); zero sends`, "Inspect the seat and Agent Mail; the goal was not changed.");
+		return failed(identity.status === "REFUSED" ? identity.code : "IDENTITY_UNKNOWN", `seat identity not bound (${identity.reason}); zero sends`, "Inspect the seat; the goal was not changed.");
 	}
 	const ob = observation.runtimeBinding;
 	const ib = identity.runtimeBinding;
@@ -1954,23 +1941,6 @@ function statusPaneRows(entry: StatusEntry, frame: StatusFrame): Map<string, Sta
 	return rows;
 }
 
-async function statusSeatName(entry: StatusEntry, frame: StatusFrame, id: string): Promise<{ name: string | null; error: string | null }> {
-	const argv = [frame.env.AM_BIN?.trim() || "am", "agents", "resolve-pane", "--project", entry.repo, "--pane", `tern:${id}`, "--json"];
-	try {
-		const result = await frame.exec.run(argv, { deadlineMs: 30_000 });
-		// NAMERETIRED1: Agent Mail is retired (J-2026-11-24-09), so its binary answers exit 69 with
-		// AGENT_MAIL_RETIRED. That is a missing name source, not a per-seat failure: report no name and no
-		// error, so a live fleet is not covered in NAME_UNAVAILABLE noise it cannot clear.
-		if (result.code === 69 && `${result.err || ""}${result.out || ""}`.includes("AGENT_MAIL_RETIRED")) return { name: null, error: null };
-		if (result.code !== 0) return { name: null, error: `am agents resolve-pane exited ${result.code}: ${(result.err || result.out).split("\n")[0]?.slice(0, 200) ?? ""}` };
-		const parsed = tryParseJson(result.out);
-		const name = agentNameOf(Array.isArray(parsed) ? parsed[0] : parsed);
-		return { name, error: name === null ? "am agents resolve-pane answered without a name" : null };
-	} catch (error) {
-		return { name: null, error: `am agents resolve-pane unavailable: ${error instanceof Error ? error.message : String(error)}` };
-	}
-}
-
 function statusJournal(file: string | null, sources: ProjectStatusSource[], io: TernObserverIo): Pick<ProjectSeatStatus, "lastActivity" | "activeGoal" | "goalPaused" | "goalPausedAt" | "quietMs"> {
 	const state: Pick<ProjectSeatStatus, "lastActivity" | "activeGoal" | "goalPaused" | "goalPausedAt" | "quietMs"> =
 		{ lastActivity: null, activeGoal: null, goalPaused: null, goalPausedAt: null, quietMs: null };
@@ -1997,12 +1967,37 @@ function statusJournal(file: string | null, sources: ProjectStatusSource[], io: 
 	return state;
 }
 
-async function statusSeat(entry: StatusEntry, frame: StatusFrame, slot: StatusSlot,
+/** Names the local roster mints for one session, in director-then-workers order. */
+function rosterSessionNames(frame: StatusFrame, session: string): string[] {
+	const home = frame.env.HOME ?? "";
+	if (home === "" || !isAbsolute(home)) return [];
+	const override = frame.env.OMP_KIT_FLEET_ROSTER?.trim() ?? "";
+	let path = override !== "" && isAbsolute(override) ? override : null;
+	if (path === null) {
+		const turnOn = resolveTurnOnPath(frame.env, fleetWatchConfigPath(home));
+		if (!turnOn.ok) return [];
+		const derived = resolveRosterPath(frame.env, turnOn.bin);
+		path = isAbsolute(derived) ? derived : null;
+	}
+	if (path === null) return [];
+	try {
+		const roster = JSON.parse(readFileSync(path, "utf8")) as { sessions?: Record<string, { director?: unknown; workers?: unknown }> };
+		const row = roster?.sessions?.[session];
+		if (row === null || typeof row !== "object") return [];
+		const director = typeof row.director === "string" && row.director.trim() !== "" ? row.director : null;
+		const workers = Array.isArray(row.workers) ? row.workers.filter((name): name is string => typeof name === "string" && name.trim() !== "") : [];
+		return director === null ? [] : [director, ...workers];
+	} catch {
+		return [];
+	}
+}
+
+async function statusSeat(frame: StatusFrame, slot: StatusSlot, name: string | null,
 	row: StatusInspect["panes"][number] | undefined, sources: ProjectStatusSource[]): Promise<ProjectSeatStatus> {
-	const name = await statusSeatName(entry, frame, slot.id);
 	const alive = row === undefined || (!("exited" in row) && typeof row.live !== "boolean") ? null : row.exited == null && row.live !== false;
 	const file = row !== undefined && row.exited == null && typeof row.omp_session_file === "string" && isAbsolute(row.omp_session_file) ? row.omp_session_file : null;
-	return { role: slot.role, pane: `tern:${slot.id}`, name: name.name, named: name.name !== null, nameError: name.error,
+	// NOAM2: Agent Mail is retired; the name comes from the local roster (or stays unknown), never a remote store.
+	return { role: slot.role, pane: `tern:${slot.id}`, name, named: name !== null, nameError: null,
 		alive, ...statusJournal(file, sources, frame.io), wake: { outcome: "no wake recorded", at: null } };
 }
 
@@ -2057,9 +2052,10 @@ async function statusForEntry(entry: StatusEntry, frame: StatusFrame): Promise<{
 	if (coordinator !== null) slots.push({ id: coordinator, role: "director" });
 	for (const id of workers) if (id !== null) slots.push({ id, role: "worker" });
 	const panes = statusPaneRows(entry, frame), wakes = latestSeatWakes(frame.stateRoot);
+	const names = rosterSessionNames(frame, entry.session);
 	const seats: ProjectSeatStatus[] = [];
 	for (const slot of slots) {
-		const seat = await statusSeat(entry, frame, slot, panes.get(slot.id), sources);
+		const seat = await statusSeat(frame, slot, names[seats.length] ?? null, panes.get(slot.id), sources);
 		seat.wake = wakes.get(seat.name ?? "") ?? seat.wake;
 		seats.push(seat);
 		if (seat.alive === null) reasons.push(`NATIVE_PANE_UNAVAILABLE:${seat.pane}`);
