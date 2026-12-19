@@ -5,11 +5,11 @@ import type * as VerifyModule from "../../src/verify.ts";
 // at the PARENT's verify.ts through scripts/plant-parent.sh and show the close-pointer case fails without the change.
 // These cases live in their own file because tests/cli/verify.test.ts runs about 127 s alone, over the push gate's
 // 90 s per-file cap (BUDGETTRAP1 ompkit-aw0fh), so any change to it is refused at push however green it is.
-const { parseBoxes, verifyBead } = (await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
+const { parseBoxes } = (await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
 import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
 import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { verifyFixture, fakeBr, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
 jest.setTimeout(fixtureDeadlineS(60) * 1_000);
 
 // The fixtures own their identity and attempt ledger instead of inheriting the caller's.
@@ -29,7 +29,7 @@ test("close-pointer LIFECYCLEJOIN1 [a]: a pipeline close reason joins one verify
 	const { dir, sha } = await repo("close-join");
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [build] `sh scripts/t.sh` expect: prints 0 fail";
 	const br = fakeBr(inReview(acceptance));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
 	expect(res.code).toBe("CLOSED");
 	expect(res.verificationEvidence?.status).toBe("FINALIZED");
 	const attemptId = res.verificationEvidence?.attemptId ?? "";
@@ -47,7 +47,7 @@ test("close-identity: a verify under a background verifier label records that la
 	const { dir, sha } = await repo("close-identity-label");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail"));
 	const label = "Peer-verifier-kit-1";
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model", verifier: { label, parent: "Peer", session: "pipeline-kit-1-0" } });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model", verifier: { label, parent: "Peer", session: "pipeline-kit-1-0" } });
 	expect(res.code).toBe("CLOSED");
 	const attemptId = res.verificationEvidence?.attemptId ?? "";
 	expect(attemptId).not.toBe("");
@@ -57,7 +57,7 @@ test("close-identity: a verify under a background verifier label records that la
 test("close-identity: a verify with no background verifier flag records the calling seat as the attempt's verifier", async () => {
 	const { dir, sha } = await repo("close-identity-seat");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, family: "test-prov/test-model" });
 	expect(res.code).toBe("CLOSED");
 	const attemptId = res.verificationEvidence?.attemptId ?? "";
 	expect(attemptId).not.toBe("");

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
+import { verifyFixture, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 import type { verifyBead as VerifyBead } from "../../src/verify.ts";
 
 // The specifier is runtime-selected: the planted box sets VERIFY_MODULE to the parent commit's verify.ts.
@@ -23,7 +23,7 @@ async function land(dir: string, args: string[]): Promise<string> {
 
 async function dry(dir: string, sha: string) {
 	const br = fakeBr(inReview(BOX));
-	return await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	return await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 }
 
 test("VERIFYBIND1: an export whose commit names another bead is refused before replay", async () => {

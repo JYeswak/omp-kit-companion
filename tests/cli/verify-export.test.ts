@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import { mapRepoPaths, verifyBead, type VerifyResult } from "../../src/verify.ts";
+import { mapRepoPaths, type VerifyResult } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
+import { verifyFixture, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 
 jest.setTimeout(fixtureDeadlineS(15) * 1_000);
 const scratch = ownedTmp("verify-export-test", process.env.GRADE_WAVE_SCRATCH === undefined
@@ -35,7 +35,7 @@ test("VERIFYENV1 product: caller tracker selectors and agent-bin entries never r
 	for (const planted of [false, true]) {
 		const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/env.sh` -> prints SCRUB_OK"));
 		const cleanPath = br.env.PATH!.split(delimiter).filter(dir => dir.split("/").filter(Boolean).at(-1) !== "agent-bin").join(delimiter);
-		const res = await verifyBead({
+		const res = await verifyFixture({
 			bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer",
 			env: { ...br.env, PATH: cleanPath, VERIFY_CONTROL: "preserved", ...(planted ? {
 				BEADS_DIR: join(base, "caller", ".beads"), BEADS_DB: join(base, "caller", ".beads", "beads.db"),
@@ -80,7 +80,7 @@ test("VERIFYENV1 product: evidence measures the 8 MiB capture ceiling and labels
 	});
 	for (const n of [cap, cap + 1]) {
 		const br = fakeBr(inReview(`- [ ] [a] [build] \`bun scripts/bound.ts ${n}\` -> exit 0`));
-		const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+		const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 		expect(res.code).toBe("REWORK");
 		const output = res.replays[0]!.output!;
 		expect(output.bytes).toBe(2 * cap);
@@ -108,7 +108,7 @@ test("VERIFYABSPATH1 planted: a live-pass/export-fail absolute-path box is not P
 	const { dir, sha } = await livePassExportFail("abspath-planted");
 	const token = join(dir, "scripts", "live.sh");
 	const br = fakeBr(inReview(`- [ ] [a] [build] \`sh ${token}\` -> 0 fail`));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("REWORK");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", false]]);
 	expect(res.log).toContain(`REPO_PATH_MAPPED ${JSON.stringify(token)}`);
@@ -119,14 +119,14 @@ test("VERIFYABSPATH1 planted: a live-pass/export-fail absolute-path box is not P
 test("VERIFYABSPATH1 control: the relative-path box on the same commit reports the export's result", async () => {
 	const { dir, sha } = await livePassExportFail("abspath-control");
 	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/live.sh` -> 0 fail"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("REWORK");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", false]]);
 	expect(res.log).not.toContain("REPO_PATH_MAPPED");
 	// Control for the control: a committed passing script, named absolutely, still closes.
 	const ok = await repo("abspath-control-pass", {}, true);
 	const okBr = fakeBr(inReview(`- [ ] [a] [build] \`sh ${join(ok.dir, "scripts", "t.sh")}\` -> 0 fail`));
-	const closed = await verifyBead({ bead: "kit-1", exportSha: ok.sha, repo: ok.dir, actor: "Peer", env: okBr.env });
+	const closed = await verifyFixture({ bead: "kit-1", exportSha: ok.sha, repo: ok.dir, actor: "Peer", env: okBr.env });
 	expect(closed.code).toBe("CLOSED");
 });
 
@@ -180,7 +180,7 @@ test("VERIFYABSPATH1 unmappable: a repo path that cannot be rewritten is UNJUDGE
 	process.env.GRADE_WAVE_SCRATCH = unsafeRoot;
 	let res: VerifyResult;
 	try {
-		res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
+		res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, dryRun: true });
 	} finally {
 		if (prior === undefined) delete process.env.GRADE_WAVE_SCRATCH; else process.env.GRADE_WAVE_SCRATCH = prior;
 	}

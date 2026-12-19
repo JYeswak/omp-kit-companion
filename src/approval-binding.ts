@@ -1,0 +1,228 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { runSync } from "./kitlib/run.ts";
+import { acceptanceDigest, sha256Hex } from "./self-replay-receipt.ts";
+import type { ParsedBox } from "./self-replay-receipt.ts";
+import { resolveVerifyStateRoot } from "./verify-ledger.ts";
+
+/**
+ * AUTHORVERIFY1 (ompkit-az30ri, J-2026-12-18-49): a review approval binds the acceptance digest and the change
+ * identity at approval time. `verify` then admits any actor's close, the author included, because the one real hazard —
+ * boxes edited after the reviewer approved them — is detected: the reviewer's judgement is recorded once, the closing
+ * program recomputes the digest, and a diff that no longer matches the approved change is refused rather than closed.
+ *
+ * The record is written by `omp-kit review approve` under the reviewer's own identity; the state dir is per-seat, as
+ * the self-replay receipt is (SELFREPLAYGATE1). A record that names the bead's assignee as its reviewer is refused:
+ * an author never approves their own change.
+ */
+export const APPROVAL_RECORD_SCHEMA = 1;
+const BEAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** The change classes AGENTS.md rule 2 keeps behind a separate non-author approval. */
+export type ChangeClass = "test" | "oracle" | "gate" | "authority";
+
+export const CHANGE_CLASSES: readonly ChangeClass[] = ["test", "oracle", "gate", "authority"];
+
+/** One commit's identity: what the reviewer approved, durable across a tree-identical re-parent. */
+export interface ChangeIdentity {
+	commit: string;
+	tree: string;
+	/** sha256 of `git diff-tree --root -p <commit>` — the same bytes `land --approved-diff` names. */
+	patch_sha256: string;
+	paths: string[];
+	classes: ChangeClass[];
+}
+
+/** The reviewer's approval: the acceptance it approved and the change it approved, recorded once. */
+export interface ApprovalRecord {
+	schema: typeof APPROVAL_RECORD_SCHEMA;
+	bead: string;
+	export: string;
+	tree: string;
+	patch_sha256: string;
+	acceptance_sha256: string;
+	approved_classes: ChangeClass[];
+	reviewer: string;
+	time: string;
+}
+
+/** Path rules per class, matched against repo-relative paths. Order fixes the class order in a record. */
+const CLASS_RULES: readonly (readonly [ChangeClass, RegExp])[] = [
+	["test", /^tests\//],
+	["test", /\.(test|spec)\.(ts|tsx|js|mjs|cjs|py|sh)$/],
+	["oracle", /^scripts\/.*(oracle|golden|fixture|replay|plant-parent|ratchet|baseline)/],
+	// The close gate itself and the land path are gate code (AGENTS.md rule 2): a change to them carries the same
+	// authority as a gate script, so a `test` approval alone never admits it (gate-challenger finding, 23:57Z).
+	["gate", /^(src\/(preflight|verify|land|land-reparent|land-close|approval-binding|approval-command|self-replay-receipt|cli|commands)\.ts|scripts\/.*(gate|selftest|check-|pre-commit|pre-push|hooks?|lint))/],
+	["authority", /^(extensions|rules|\.omp|\.github\/workflows|\.beads)\//],
+];
+
+/** The classes a change touches, in a fixed order so a record and its recheck compare as sets. */
+export function classifyChangePaths(paths: readonly string[]): ChangeClass[] {
+	return CHANGE_CLASSES.filter(cls => paths.some(path => CLASS_RULES.some(([rule, pattern]) => rule === cls && pattern.test(path))));
+}
+
+/** `<kit state>/approval/<bead>.json`, or null when the state root or bead id is unusable. */
+export function approvalPath(env: Readonly<Record<string, string | undefined>>, bead: string): string | null {
+	const root = resolveVerifyStateRoot(env);
+	if (root === null || !BEAD_ID.test(bead)) return null;
+	return join(root, "approval", `${bead}.json`);
+}
+
+function isChangeClass(value: unknown): value is ChangeClass {
+	return typeof value === "string" && (CHANGE_CLASSES as readonly string[]).includes(value);
+}
+
+/** A schema-1 approval record for this bead, or false for anything else (an unknown field never survives). */
+export function approvalRecordValid(value: unknown, bead: string): value is ApprovalRecord {
+	if (value === null || typeof value !== "object") return false;
+	const r = value as Record<string, unknown>;
+	return r.schema === APPROVAL_RECORD_SCHEMA && r.bead === bead && typeof r.export === "string" && /^[0-9a-f]{40,64}$/.test(r.export)
+		&& typeof r.tree === "string" && /^[0-9a-f]{40,64}$/.test(r.tree)
+		&& typeof r.patch_sha256 === "string" && HEX64.test(r.patch_sha256)
+		&& typeof r.acceptance_sha256 === "string" && HEX64.test(r.acceptance_sha256)
+		&& Array.isArray(r.approved_classes) && r.approved_classes.every(isChangeClass)
+		&& typeof r.reviewer === "string" && r.reviewer.trim() !== ""
+		&& typeof r.time === "string" && r.time !== "";
+}
+
+/** Atomically replace the bead's approval record; returns the path, or null when it cannot be placed. */
+export function writeApproval(env: Readonly<Record<string, string | undefined>>, record: ApprovalRecord): string | null {
+	const path = approvalPath(env, record.bead);
+	if (path === null) return null;
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	atomicReplaceBytes(path, Buffer.from(`${JSON.stringify(record, null, 2)}\n`), { mode: 0o600, durability: "none" });
+	return path;
+}
+
+/** The bead's approval record, or null when absent, unreadable or not a schema-1 record for that bead. */
+export function readApproval(env: Readonly<Record<string, string | undefined>>, bead: string): ApprovalRecord | null {
+	const path = approvalPath(env, bead);
+	if (path === null) return null;
+	try {
+		const doc: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return approvalRecordValid(doc, bead) ? doc : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The exact command that records an approval, quoted the same way in every refusal. */
+export function approvalCommand(bead: string, exportSha?: string | null): string {
+	return `omp-kit review approve ${bead} --export ${exportSha ?? "<sha>"} --json`;
+}
+
+const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+/** One commit's tree, patch digest and changed paths; null when git cannot read the commit. */
+export function changeIdentity(repo: string, commit: string, env: Readonly<Record<string, string>> = process.env as Record<string, string>): ChangeIdentity | null {
+	const git = (args: string[]) => runSync(["git", "-C", repo, ...args], { deadline_s: 60, max_output_bytes: 1 << 22, env: { ...env } });
+	const tree = git(["rev-parse", `${commit}^{tree}`]);
+	if (tree.rc !== 0) return null;
+	const patch = git(["diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--"]);
+	const paths = git(["diff-tree", "--no-commit-id", "--root", "-r", "--name-only", commit, "--"]);
+	if (patch.rc !== 0 || paths.rc !== 0) return null;
+	const changed = text(paths.stdout).split("\n").map(line => line.trim()).filter(line => line !== "");
+	return {
+		commit,
+		tree: text(tree.stdout).trim(),
+		patch_sha256: sha256Hex(text(patch.stdout)),
+		paths: changed,
+		classes: classifyChangePaths(changed),
+	};
+}
+
+export type ApprovalCode = "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED";
+
+export interface ApprovalFinding { code: ApprovalCode; detail: string; remedy: string; fix: string[] }
+
+export interface ApprovalInput {
+	bead: string;
+	assignee: string | null;
+	/** Informational only: the caller's name is a free string, so it never decides a refusal; the record does. */
+	actor: string | null;
+	/** The bead's parsed acceptance boxes: the digest is recomputed from them at every close. */
+	boxes: readonly ParsedBox[];
+	record: ApprovalRecord | null;
+	/** The export commit under judgement, when the caller knows it (verify does; a standalone preflight may not). */
+	identity: ChangeIdentity | null;
+}
+
+/**
+ * Every refusal that stops a close when the approval does not bind the acceptance and the change. Empty means the
+ * record binds them and any actor may close (the reviewer is still the one who judged [v] boxes, and [live]/[after]
+ * boxes still go to a non-author readback — those are verify's own unchanged rules).
+ */
+export function approvalFindings(input: ApprovalInput): ApprovalFinding[] {
+	const out: ApprovalFinding[] = [];
+	const command = approvalCommand(input.bead, input.identity?.commit ?? null);
+	if (input.record === null) {
+		// Strict at this trust level: `--actor` and a verifier label are strings any caller can type, so NO close is
+		// admitted without a recorded approval. The record is the boundary, never the caller's name.
+		out.push({
+			code: "APPROVAL_MISSING",
+			detail: `${input.bead} has no review approval binding its acceptance and change`,
+			remedy: `the reviewer runs \`${command}\` on the exact export (it records the acceptance digest and the change identity), then close again`,
+			fix: [],
+		});
+		return out;
+	}
+	const record = input.record;
+	const assignee = input.assignee?.trim().toLowerCase() ?? "";
+	if (assignee !== "" && record.reviewer.trim().toLowerCase() === assignee) {
+		out.push({
+			code: "APPROVAL_BY_AUTHOR",
+			detail: `the approval record for ${input.bead} names ${record.reviewer}, its assignee; an author never approves their own change`,
+			remedy: `a different registered seat runs \`${command}\``,
+			fix: [],
+		});
+	}
+	const digest = acceptanceDigest(input.boxes);
+	if (record.acceptance_sha256 !== digest) {
+		out.push({
+			code: "ACCEPTANCE_CHANGED_SINCE_APPROVAL",
+			detail: `${input.bead}'s acceptance boxes changed after the approval recorded at ${record.time} (approved ${record.acceptance_sha256.slice(0, 12)}, now ${digest.slice(0, 12)})`,
+			remedy: `the reviewer re-records approval on the current boxes with \`${command}\`, or the boxes revert to the approved text`,
+			fix: [],
+		});
+	}
+	const identity = input.identity;
+	if (identity !== null) {
+		if (identity.tree !== record.tree && identity.patch_sha256 !== record.patch_sha256) {
+			out.push({
+				code: "APPROVAL_BINDS_OTHER_DIFF",
+				detail: `the approval for ${input.bead} binds ${record.export} (tree ${record.tree.slice(0, 12)}), not export ${identity.commit} (tree ${identity.tree.slice(0, 12)}); a tree-identical re-parent is admitted, a different change is not`,
+				remedy: `the reviewer approves this exact diff again with \`${command}\``,
+				fix: [],
+			});
+		}
+		const uncovered = identity.classes.filter(cls => !record.approved_classes.includes(cls));
+		if (uncovered.length > 0) {
+			out.push({
+				code: "GATE_APPROVAL_REQUIRED",
+				detail: `export ${identity.commit} changes ${uncovered.join(", ")} files, which need a separate non-author approval; the record covers [${record.approved_classes.join(", ") || "no classes"}]`,
+				remedy: `the reviewer re-records approval covering every detected class with \`${command} --approve-classes ${identity.classes.join(",")}\``,
+				fix: [],
+			});
+		}
+	}
+	return out;
+}
+
+/** The close-gate codes `verify` turns into its own result codes; a finding with any of them refuses the close. */
+export const APPROVAL_CLOSE_CODES: readonly ApprovalCode[] = ["APPROVAL_MISSING", "APPROVAL_BY_AUTHOR", "ACCEPTANCE_CHANGED_SINCE_APPROVAL", "APPROVAL_BINDS_OTHER_DIFF", "GATE_APPROVAL_REQUIRED"];
+
+/**
+ * The one close-gate entry point: the first refusal that stops a close, or null when the record binds the acceptance
+ * and the change. Called only where a close would actually happen, so grammar, status and publication refusals keep
+ * the order they always had.
+ */
+export function closeGate(input: { bead: string; assignee: string | null; boxes: readonly ParsedBox[]; repo: string; export: string; env: Readonly<Record<string, string>> }): ApprovalFinding | null {
+	const findings = approvalFindings({
+		bead: input.bead, assignee: input.assignee, actor: null, boxes: input.boxes,
+		record: readApproval(input.env, input.bead), identity: changeIdentity(input.repo, input.export, input.env),
+	});
+	return findings[0] ?? null;
+}

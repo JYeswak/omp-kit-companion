@@ -45,6 +45,7 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts";
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
 import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import { closeGate } from "./approval-binding.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
@@ -197,7 +198,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -1354,11 +1355,9 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// The recorder is the registered seat that owns the tracker writes; the prover is the
 	// background label that ran the replay. Without a background identity they are the same seat.
 	const prover = bg === undefined ? input.actor : bg.label;
-	// VERIFYXREPO1: the tracker cwd names where the bead resolves; the export repo (input.repo)
-	// names where the fix commit resolves. Absent, both are the export repo, exactly as before.
+	// VERIFYXREPO1: the tracker cwd names where the bead resolves; the export repo (input.repo) names where the fix commit resolves. Absent, both are the export repo, exactly as before.
 	const trackerCwd = input.trackerRepo ?? input.repo;
 	const blocking = selfReplay ? [] : (await preflightBead("close", trackerCwd, input.bead, { actor: input.actor, env })).findings.filter(f => f.blocking);
-	if (blocking.some(f => f.code === "SELF_CLOSE")) return { ok: false, code: "NON_AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${input.actor} is the assignee`).join("\n"), acts };
 	// VERIFYOPEN1 keeps open beads eligible for a non-author replay. Active work must
 	// complete its author's in_review handoff first; replay cannot bypass that transition.
 	// VERIFYBLOCKED1 (ompkit-id3dl): status is process evidence; ancestry plus a green replay is the work. A blocked or
@@ -2092,6 +2091,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (homeNote) log.push(`LIVEREADBACK child placed under ${homeNote}`);
 	const child = deferred.length > 0 ? childRef : undefined;
 	if (dry) return await finishAttempt({ ok: true, code: selfReplay ? "SELF_REPLAY" : "DRY_RUN", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts: selfReplay ? [] : acts, child: selfReplay ? undefined : child });
+	const closeRefusal = closeGate({ bead: input.bead, assignee: row.assignee, boxes, repo: input.repo, export: input.exportSha, env }); if (closeRefusal !== null) return await finishAttempt({ ok: false, code: closeRefusal.code, bead: input.bead, export: input.exportSha, replays, log: log.concat(`refused: ${closeRefusal.detail}`).join("\n"), acts });
 	const done = await executeActs(acts, trackerCwd, env, { bead: row, actor: input.actor, ...(resume !== null && "revision" in resume ? { resumedChild: resume.child } : {}) });
 	if (done.failure !== null) return await finishAttempt({ ok: false, code: "ACT_FAILED", bead: input.bead, export: input.exportSha, replays, log: log.concat(done.failure).join("\n"), acts: done.acts, child: done.child ?? reuse, rollback: done.rollback });
 	if (done.skippedGate !== null) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${done.skippedGate}'; skipping gate report`);
