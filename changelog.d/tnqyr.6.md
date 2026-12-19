@@ -1,2 +1,3 @@
 - Intake delivery no longer hands mail to Agent Mail: the intake mail `--project` flag, the `MailRun`/`MailRunner` seam and the `MAIL_FAILED` code are removed, so `deliver` ends at the checkout artifact.
 - The `mcp-agent-mail` integration and its health judge are removed; integration checks read the Board only.
+- The land FIX author notification is the checkout file alone; the `am mail send` call is gone.
