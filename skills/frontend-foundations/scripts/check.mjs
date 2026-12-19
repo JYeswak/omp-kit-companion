@@ -15,7 +15,7 @@
 // installed reference path. The checker itself does not start processes.
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolve, dirname, join, relative } from "node:path";
+import { resolve, dirname, join, relative, delimiter } from "node:path";
 import { constants } from "node:os";
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -95,6 +95,37 @@ function validArgv(v) {
   return { argv, timeoutMs };
 }
 
+const STDERR_HEAD_LINES = 10;
+const STDERR_HEAD_BYTES = 8 * 1024;
+const IMPORT_FAILURE = /^\s*(?:\w+\.)*(?:ImportError|ModuleNotFoundError)(?::|\s|$)/;
+
+// Transient only: the first ten stderr lines classify a missing import for the
+// message; the sealed evidence keeps the hash, never this text.
+function stderrHeadOf(stderr) {
+  const text = Buffer.from(stderr ?? []).toString("utf8");
+  return text.split(/\r?\n/).slice(0, STDERR_HEAD_LINES).join("\n").slice(0, STDERR_HEAD_BYTES);
+}
+
+function classifyVerifierStderr(head) {
+  if (typeof head !== "string") return null;
+  for (const line of head.split(/\r?\n/).slice(0, STDERR_HEAD_LINES)) {
+    if (IMPORT_FAILURE.test(line)) return line.trim().slice(0, 160);
+  }
+  return null;
+}
+
+function resolveInterpreter(command) {
+  if (command.includes("/")) return command;
+  for (const dir of (process.env.PATH || "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, command);
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    } catch { /* unreadable PATH entry */ }
+  }
+  return command;
+}
+
 // Runs the verifier command itself: argv only, no shell, bounded time and
 // output. Returns the real exit plus a hash of the real output.
 async function runVerifier(argv, timeoutMs, cwd, run) {
@@ -105,7 +136,7 @@ async function runVerifier(argv, timeoutMs, cwd, run) {
   try {
     r = await run(argv, { cwd, deadline_s: timeoutMs / 1000, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch (error) {
-    return finish({ exit: null, refusal: "could not start (" + String(error.message || error) + ")", outputSha256: sha256Hex("") });
+    return finish({ exit: null, refusal: "could not start (" + String(error.message || error) + ")", outputSha256: sha256Hex(""), stderrHead: "" });
   }
   const hash = createHash("sha256");
   hash.update(r.stdout);
@@ -114,6 +145,7 @@ async function runVerifier(argv, timeoutMs, cwd, run) {
     exit: r.rc !== null && r.rc >= 0 ? r.rc : null,
     outputSha256: "sha256:" + hash.digest("hex"),
     signal: r.rc < 0 ? Object.keys(constants.signals).find((name) => constants.signals[name] === -r.rc) ?? null : null,
+    stderrHead: stderrHeadOf(r.stderr),
   };
   if (r.timed_out) result.timedOut = true;
   else if (r.truncated) result.refusal = "exceeded its output limit";
@@ -123,6 +155,7 @@ async function runVerifier(argv, timeoutMs, cwd, run) {
 
 async function evaluate(doc, ctx, run, judgesApproved) {
   const problems = [];
+  const needsEnv = [];
   const results = {};
   const canonical = canonicalIds(ctx.foundationsMd, ctx.foundationsSource);
   const foundations = (doc && doc.foundations) || {};
@@ -163,7 +196,10 @@ async function evaluate(doc, ctx, run, judgesApproved) {
       problems.push(id + ": malformed verifier (needs non-empty verifier.argv and an integer timeoutMs from 1 to 300000; legacy evidence/status never trusted)");
       continue;
     }
-    const live = await runVerifier(verifier.argv, verifier.timeoutMs, ctx.projectDir, run);
+    const raw = await runVerifier(verifier.argv, verifier.timeoutMs, ctx.projectDir, run);
+    const stderrHead = typeof raw.stderrHead === "string" ? raw.stderrHead : "";
+    const live = { ...raw };
+    delete live.stderrHead;
     results[id] = { kind: "verifier", argv: verifier.argv, ...live };
     if (live.refusal) {
       problems.push(id + ": verifier " + live.refusal.slice(0, 160));
@@ -174,11 +210,22 @@ async function evaluate(doc, ctx, run, judgesApproved) {
       continue;
     }
     if (live.exit !== 0) {
+      if (live.exit !== null) {
+        const importError = classifyVerifierStderr(stderrHead);
+        if (importError !== null) {
+          const interpreter = resolveInterpreter(verifier.argv[0]);
+          results[id].status = "NEEDS_ENV";
+          results[id].interpreter = interpreter;
+          results[id].importError = importError;
+          needsEnv.push(id + ": NEEDS_ENV interpreter " + interpreter + " argv " + verifier.argv.join(" ") + " - " + importError);
+          continue;
+        }
+      }
       problems.push(id + ": verifier failed (exit " + live.exit + " after " + live.durationMs + "ms)");
       continue;
     }
   }
-  return { problems, results };
+  return { problems, needsEnv, results };
 }
 
 export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
@@ -360,7 +407,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
     decisionsName,
     projectDir,
   };
-  let live = { problems: [], results: {} };
+  let live = { problems: [], needsEnv: [], results: {} };
   const evidenceStale = problems.some((p) => p.startsWith("evidence stale"));
   if (!evidenceStale) {
     try {
@@ -448,12 +495,16 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
     }
   }
 
-  if (problems.length > 0) {
-    err(problems.join("\n"));
+  const needsEnv = live.needsEnv ?? [];
+  if (problems.length > 0 || needsEnv.length > 0) {
+    if (problems.length > 0) err(problems.join("\n"));
+    if (needsEnv.length > 0) err(needsEnv.join("\n"));
     const judgedNote = judged.length > 0
       ? (approvalOk ? " (" + judged.length + " judged by owner approval from " + approver + ")" : " (" + judged.length + " NEEDS_JUDGE)")
       : "";
-    err(problems.length + " finding(s)" + judgedNote + " — build " + String(buildDigest).slice(0, 19) + ", criteria " + String(criteriaDigest).slice(0, 19));
+    err(problems.length + " finding(s)" +
+      (needsEnv.length > 0 ? ", " + needsEnv.length + " NEEDS_ENV" : "") +
+      judgedNote + " — build " + String(buildDigest).slice(0, 19) + ", criteria " + String(criteriaDigest).slice(0, 19));
     return 1;
   }
   for (const id of judged) {
