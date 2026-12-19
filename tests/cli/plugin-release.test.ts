@@ -144,7 +144,7 @@ describe("plugin_release", () => {
 			writeFileSync(session, base);
 			expect(verdicts(finding().evidence?.seats)).toEqual(["UNKNOWN"]);
 		} finally { work.cleanup(); }
-	});
+	}, fixtureDeadlineS() * 1000);
 
 	test("unreadable process table leaves seats UNKNOWN", () => {
 		const result = inspectPluginRelease(io("0.2.51", [link("default", "0.2.51")], null));
