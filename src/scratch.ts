@@ -13,6 +13,7 @@ import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
+import { PLAN_TREE_MS, previewStartupAllowanceMs, retryTimedPreview } from "./scratch-plan-budget.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
 /**
@@ -1380,7 +1381,6 @@ interface ScratchPlanLimits { planMs?: number; treeMs?: number; treeEntries?: nu
 // Keep headroom under a 30 s caller deadline. The live prefix hit 4.33 s for a single tree;
 // cap that tree rather than spending the census budget on it. Bound width independently of clock speed.
 const PLAN_MS = 25_000;
-const PLAN_TREE_MS = 750;
 const PLAN_TREE_ENTRIES = 20_000;
 const PLAN_TREE_DEPTH = 48;
 
@@ -6028,17 +6028,17 @@ export function planScratch(home: string, deps: InspectDeps, limits: ScratchPlan
 	const unreadableRoots = new Set<string>();
 	const systemWorkDirs = resolveSystemWorkDirs({ ...deps, home });
 	const sessions: ScratchPlanVerdict[] = [];
-	const measure = (dir: string) => measurePreviewTree(dir,
-		Math.min(deadline - performance.now(), limits.treeMs ?? PLAN_TREE_MS), limits.treeEntries ?? PLAN_TREE_ENTRIES, limits.measureRun ?? runSync);
+	const measure = (dir: string) => retryTimedPreview(budget => measurePreviewTree(dir, budget, limits.treeEntries ?? PLAN_TREE_ENTRIES, limits.measureRun ?? runSync),
+		treeBudget, () => deadline - performance.now());
 	let measuredPath: string | undefined;
 	let measurement: PreviewTree | undefined;
 	// SCRATCHPLANBOUND1: the per-dir tree walk is a python subprocess (~40-120 ms). Once the run is inside
 	// its last tree budget, judging the dir matters more than its exact bytes: return an UNKNOWN preview
 	// without spawning, which keeps the size ineligible for removal (the apply recheck reads it fresh).
-	const treeMs = limits.treeMs ?? PLAN_TREE_MS;
+	const treeBudget = { ms: (limits.treeMs ?? PLAN_TREE_MS) + previewStartupAllowanceMs(limits.measureRun ?? runSync) };
 	const previewTree = (dir: string): PreviewTree => {
 		if (measuredPath !== dir) {
-			const measured: PreviewTree = deadline - performance.now() < treeMs
+			const measured: PreviewTree = deadline - performance.now() < treeBudget.ms
 				? { sizeBytes: 0, newestMtimeMs: null, nested: [], unknown: "deadline" }
 				: measure(dir);
 			measurement = measured;
