@@ -2,20 +2,21 @@
 """review-route.py -- REVIEWROUTE1 (ompkit-uikz9).
 
 After a bead successfully enters in_review, assign a named non-author
-reviewer of the same project and wake it with the exact verify command.
+reviewer of the same project and record the exact verify command.
 
 Seams reused, no new ones: the in_review admission in br-shim.sh (which
 invokes `route` only after the transition succeeded), the roster at
 fleet-roster.json sessions.<session>.seats plus model family, liveness
-from the project's Agent Mail registration, load from live `br list
---status in_review` counts, and the existing review-age scorecard reader.
+from the Board's actor registry (Agent Mail is retired), load from live
+`br list --status in_review` counts, and the existing review-age scorecard
+reader.
 
 Rule (one): reviewer = a registered seat of the same project, excluding
 the author AND the implementer, preferring a different model family when
 available, ordered by least in_review load (stable tiebreak: seat name),
 never the author. No new refusal: every trouble (no DONE citation,
-unresolvable roster, empty registry, mail failure) records a PENDING
-route and exits 0, so the handoff itself is never blocked.
+unresolvable roster, empty registry) records a PENDING route and exits 0,
+so the handoff itself is never blocked.
 
 Process spawns go through kitlib_run.run; no temp dirs are needed.
 """
@@ -76,9 +77,12 @@ def in_review_loads(real_br: str, db: str, cwd: str) -> dict[str, int]:
 
 
 def registered_agents(project: str, cwd: str) -> set[str]:
-    rc, out, _ = run(["am", "agents", "list", "--project", project, "--json"], cwd)
+    """Names of the Board actors registered for this team. Agent Mail is retired, so the Board is the
+    only identity registry; a failed read leaves the route pending rather than naming a peer."""
+    board = os.environ.get("OMP_KIT_BOARD_CLI") or "vb"
+    rc, out, _ = run([board, "actors", "--json"], cwd)
     if rc != 0:
-        raise RuntimeError("am agents list failed")
+        raise RuntimeError("board actors failed")
     data = json.loads(out)
     found: set[str] = set()
 
@@ -87,7 +91,7 @@ def registered_agents(project: str, cwd: str) -> set[str]:
             if node:
                 found.add(node)
         elif isinstance(node, dict):
-            for key in ("name", "agent", "id"):
+            for key in ("name", "agent", "handle", "id"):
                 value = node.get(key)
                 if isinstance(value, str) and value:
                     found.add(value)
@@ -98,7 +102,7 @@ def registered_agents(project: str, cwd: str) -> set[str]:
             for value in node:
                 walk(value)
 
-    walk(data.get("agents", data) if isinstance(data, dict) else data)
+    walk(data.get("actors", data) if isinstance(data, dict) else data)
     return found
 
 
@@ -218,17 +222,7 @@ def cmd_route(args: argparse.Namespace) -> int:
                 f"no eligible registered non-author seat; implementer={implementer} "
                 f"author={author}"
             )
-            try:
-                run(
-                    ["am", "mail", "send", "--project", tracker, "--from", actor,
-                     "--to", observer, "--subject",
-                     f"REVIEWROUTE pending {args.bead}",
-                     "--body", f"REVIEWROUTE PENDING {args.bead}: {note}"],
-                    tracker,
-                )
-            except Exception as exc:
-                print(f"review-route: observer mail failed: {exc}", file=sys.stderr)
-            return pending(note + f"; routed to observer {observer}")
+            return pending(note + f"; observer {observer}")
         fam = family_of(str((seats[reviewer] or {}).get("model", "")))
         command = verify_command(args.bead, sha, code_repo, reviewer, fam)
         msg = f"REVIEWROUTE {reviewer}: {command}"
@@ -239,14 +233,6 @@ def cmd_route(args: argparse.Namespace) -> int:
         )
         if rc != 0:
             return pending(f"reviewer record refused: {err.strip()[:160]}")
-        rc, _, err = run(
-            ["am", "mail", "send", "--project", tracker, "--from", actor,
-             "--to", reviewer, "--subject", f"Verify {args.bead}",
-             "--body", f"{reviewer}: {command}"],
-            tracker,
-        )
-        if rc != 0:
-            return pending(f"reviewer wake failed: {err.strip()[:160]}")
         print(msg)
         return 0
     except Exception as exc:
