@@ -8,21 +8,24 @@ import {
 	identifyTernSeat,
 	locateBlock,
 	observeTernSeat,
+	parseTernInspection,
+	parseTernProcess,
+	resolveDaemonSocket,
+	resolveTernWindow,
+	ternWindowEnv,
+} from "../../src/plane-tern.ts";
+import {
 	parseSessionJournal as parseSessionJournalImpl,
 	parseSessionJournalTail,
 	parseSessionView,
-	parseTernInspection,
-	parseTernProcess,
 	readSessionTail,
 	readSessionView,
-	resolveDaemonSocket,
-	resolveTernWindow,
 	SESSION_HEAD_BYTES,
 	SESSION_TAIL_WINDOW_BYTES,
 	sessionJournalDecision,
-	ternWindowEnv,
-} from "../../src/plane-tern.ts";
-import type { TernObserverIo, SessionJournalResult } from "../../src/plane-tern.ts";
+} from "../../src/session-journal.ts";
+import type { SeatRecordState, TernObserverIo } from "../../src/plane-tern.ts";
+import type { SessionJournalResult } from "../../src/session-journal.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { buildTernProofKey, proveTernEntry } from "../../src/send.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -177,6 +180,22 @@ const processFixture = {
 };
 const agentResolution = { schema_version: "am.agents.resolve-pane.v1", agent_name: "SilverCondor",
 	pane_id: "tern:123", project_key: "/repo", source: "canonical", binding: "verified-live" };
+function seatRecordJson(over: Record<string, unknown> = {}): string {
+	return JSON.stringify({ schema: 1, pane_id: "123", repo: "/repo", session_id: "session-1",
+		session_file: "/sessions/session-1.jsonl", pid: 4242, mode: "tui", tui: true, session_modes: null, goal: null,
+		idle: true, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null,
+		updated_at: Date.now(), ...over });
+}
+function seatStateOf(idle: boolean, over: Record<string, unknown> = {}): SeatRecordState {
+	const record = JSON.parse(seatRecordJson({ idle, ...over }));
+	return { status: "OK", record, recordPath: "fixture",
+		goal: { mode: "none", status: null, goalId: null, objective: null, paused: false }, idle, busy: !idle };
+}
+function seatRecordForJournal(text: string): string {
+	const parsed = parseSessionJournalImpl(text);
+	if (parsed.status !== "KNOWN") return seatRecordJson();
+	return seatRecordJson({ session_id: parsed.sessionId, repo: parsed.cwd, idle: parsed.oracleBusy !== true });
+}
 function testIo(
 	working: boolean,
 	journal: string | string[],
@@ -187,6 +206,7 @@ function testIo(
 	const journalReads = typeof journal === "string" ? [journal] : journal;
 	const processStartReads = typeof processStart === "string" ? [processStart] : processStart;
 	let journalIndex = 0;
+	let recordIndex = 0;
 	let processStartIndex = 0;
 	return {
 		run(argv: string[]) {
@@ -201,6 +221,7 @@ function testIo(
 			return { code: 2, out: "" };
 		},
 		readSessionFile: (_path: string) => journalReads[Math.min(journalIndex++, journalReads.length - 1)] ?? null,
+		readSeatRecord: (_path: string) => seatRecordForJournal(journalReads[Math.min(recordIndex++, journalReads.length - 1)] ?? ""),
 		wait: async (ms: number) => { waits.push(ms); },
 	};
 }
@@ -209,7 +230,7 @@ test("observer reports IDLE only when inspect and the session oracle agree", asy
 	const result = await observeTernSeat(seat, testIo(false, terminalJournal));
 	expect(result).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
 		sessionFile: "/sessions/session-1.jsonl", sessionCursorBytes: new TextEncoder().encode(terminalJournal).length,
-		sessionLeafId: "assistant-1", fg: { pid: 13, name: "18.11.0", cwd: "/repo",
+		goal: { mode: "none" }, fg: { pid: 13, name: "18.11.0", cwd: "/repo",
 			argv: ["omp", "--profile", "codex"], started: "Wed Oct 14 19:39:32 2026" } });
 });
 test("observer retains only the target AGENT_NAME from process environment", async () => {
@@ -261,6 +282,7 @@ test("observer returns UNKNOWN when the session file rotates across its bracket"
 			return { code: 2, out: "" };
 		},
 		readSessionFile() { return terminalJournal; },
+		readSeatRecord: () => seatRecordJson(),
 		wait: async () => {},
 	};
 	expect(await observeTernSeat(seat, io)).toMatchObject({ state: "UNKNOWN", reason: "OBSERVATION_CHANGED_DURING_READ" });
@@ -282,6 +304,7 @@ test("observer detects a same-session process exec across its bracket", async ()
 			return { code: 2, out: "" };
 		},
 		readSessionFile() { return terminalJournal; },
+		readSeatRecord: () => seatRecordJson(),
 		wait: async () => {},
 	};
 		expect(await observeTernSeat(seat, io)).toMatchObject({ state: "UNKNOWN", reason: "OBSERVATION_CHANGED_DURING_READ" });
@@ -398,44 +421,21 @@ test("SENDOMP1: a bundled seat whose launcher path holds a space ('Application S
 	expect(await observeTernSeat(seat, forgedIo)).toMatchObject({ state: "IDLE", fg: { agentName: null } });
 });
 
-// SENDFAST1.context (ompkit-fp72.135.3.84): a working goal-mode seat often ends its branch in context OMP injected
-// for the model to answer next. Live 2026-10-30: SilverCondor's journal ended in a kit-flywheel-guard custom_message
-// for 26 s before the next assistant message, so a steer read SESSION_ORACLE_STATE_UNKNOWN for the whole 3 s bound.
-test("SENDFAST1.context: a working seat whose branch ends in injected context reads BUSY only for the steer opt-in", () => {
+// SENDFAST1 (ompkit-fp72.135.3.84): a working seat's busy answer now comes from the seat record, and the
+// classification binds the runtime only when Tern's live flag and the record agree.
+test("SENDFAST1: a working seat whose seat record is busy reads BUSY with its runtime binding", () => {
 	const inspection = { status: "FOUND" as const, sessionId: "41", sessionName: "Default", paneId: "123", cwd: "/repo",
 		working: true, exited: null, sessionFile: "/sessions/session-1.jsonl" };
 	const process = { status: "FOUND" as const, foreground: { pid: 13, name: "omp", cwd: "/repo", argv: ["omp"],
 		started: "Thu Oct 30 02:01:27 2026", agentName: "SilverCondor" } };
-	const line = (fields: Record<string, unknown>) => JSON.stringify(fields);
-	const toolTurn = [header, user,
-		line({ type: "message", id: "a2", parentId: "user-1", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }] } }),
-		line({ type: "message", id: "r3", parentId: "a2", message: { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "ok" }] } })];
-	const ending = (entry: string) => parseSessionJournal([...toolTurn, entry].join("\n") + "\n");
-	const contexts = {
-		custom_message: line({ type: "custom_message", id: "x4", parentId: "r3", customType: "kit-flywheel-guard", display: true, content: "guard" }),
-		compaction: line({ type: "compaction", id: "x4", parentId: "r3", summary: "s", firstKeptEntryId: "a2", tokensBefore: 9 }),
-		custom_role: line({ type: "message", id: "x4", parentId: "r3", message: { role: "custom", customType: "eval-state-context", display: false, content: "ctx" } }),
-	};
-	for (const [label, entry] of Object.entries(contexts)) {
-		const journal = ending(entry);
-		expect([label, journal]).toMatchObject([label, { status: "KNOWN", oracleBusy: null }]);
-		expect([label, classifyTernObservation(inspection, process, journal, { turnInFlightIsBusy: true })])
-			.toMatchObject([label, { state: "BUSY", reason: null, runtimeBinding: { paneId: "123", sessionUuid: "session-1" } }]);
-		// Control: without the opt-in every other observer keeps SESSION_ORACLE_STATE_UNKNOWN.
-		expect([label, classifyTernObservation(inspection, process, journal)])
-			.toMatchObject([label, { state: "UNKNOWN", reason: "SESSION_ORACLE_STATE_UNKNOWN", runtimeBinding: null }]);
-		// Planted: Tern not working is never BUSY, whatever the journal ends in.
-		expect([label, classifyTernObservation({ ...inspection, working: false }, process, journal, { turnInFlightIsBusy: true })])
-			.toMatchObject([label, { state: "UNKNOWN", runtimeBinding: null }]);
-	}
-	// Planted: a finished turn (terminal stop) waiting on a running async job is not mid-turn, even while Tern works.
-	const asyncWait = parseSessionJournal([header, user,
-		line({ type: "message", id: "a2", parentId: "user-1", message: { role: "assistant", stopReason: "stop", toolCallIds: ["j1"], content: [] } }),
-		line({ type: "tool_result", id: "r3", parentId: "a2", toolCallId: "j1", details: { async: { state: "running", jobId: "job-1" } } }),
-	].join("\n") + "\n");
-	expect(asyncWait).toMatchObject({ status: "KNOWN", oracleBusy: null, terminalAssistantStop: true });
-	expect(classifyTernObservation(inspection, process, asyncWait, { turnInFlightIsBusy: true }))
-		.toMatchObject({ state: "UNKNOWN", reason: "SESSION_ORACLE_STATE_UNKNOWN", runtimeBinding: null });
+	const busy = seatStateOf(false);
+	expect(classifyTernObservation(inspection, process, busy, { turnInFlightIsBusy: true }))
+		.toMatchObject({ state: "BUSY", reason: null, runtimeBinding: { paneId: "123", sessionUuid: "session-1" } });
+	expect(classifyTernObservation(inspection, process, busy))
+		.toMatchObject({ state: "BUSY", reason: null });
+	// Planted: Tern not working while the record is busy is a disagreement, never IDLE or BUSY.
+	expect(classifyTernObservation({ ...inspection, working: false }, process, busy, { turnInFlightIsBusy: true }))
+		.toMatchObject({ state: "UNKNOWN", reason: "WORKING_ORACLE_DISAGREEMENT", runtimeBinding: null });
 });
 
 // SENDFAST1.leaf (ompkit-fp72.135.3.84): live 2026-10-30, OMP wrote activeLeafId b4e742ec on two auto-thinking usage
@@ -505,16 +505,13 @@ test("Tern process parser extracts the actual foreground OMP record", () => {
 	});
 });
 
-test("Tern observation stays unknown when inspect and session oracle disagree", async () => {
+test("Tern observation stays unknown when inspect and seat record disagree", async () => {
 	const inspection = { status: "FOUND", sessionId: "41", sessionName: "Default", paneId: "123", cwd: "/repo",
 		working: false, exited: null, sessionFile: "/sessions/session-1.jsonl" } as const;
 	const process = { status: "FOUND" as const, foreground: { pid: 13, name: "18.11.0", cwd: "/repo",
 		argv: ["omp"], started: null } };
-	const oracle = { status: "KNOWN", sessionId: "session-1", cwd: "/repo", leafId: "assistant-1", cursorBytes: 20,
-		sessionSha256: "a".repeat(64), terminalAssistantStop: false, lastMessageRole: "user",
-		unresolvedAsyncTool: false, oracleBusy: true, window: null } as const;
-	const result = classifyTernObservation(inspection, process, oracle);
-	expect(result).toMatchObject({ state: "UNKNOWN", working: false, oracleBusy: true });
+	const result = classifyTernObservation(inspection, process, seatStateOf(false));
+	expect(result).toMatchObject({ state: "UNKNOWN", working: false, oracleBusy: true, reason: "WORKING_ORACLE_DISAGREEMENT" });
 });
 
 test("identity refuses when target AGENT_NAME changes across observations", async () => {
@@ -863,7 +860,7 @@ test("resolution refuses structural defects before running any command", () => {
 test("observer serves a window resolved by the native pane selector without desktop discovery", async () => {
 	const result = await observeTernSeat({ ...seat, windowKey: "" }, testIo(false, terminalJournal), { env: { TERN_PANE: "1" } });
 	expect(result).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
-		sessionFile: "/sessions/session-1.jsonl", sessionLeafId: "assistant-1" });
+		sessionFile: "/sessions/session-1.jsonl", goal: { mode: "none" } });
 });
 
 test("resolveDaemonSocket prefers the explicit override and otherwise stays null without a live socket", () => {
@@ -1036,7 +1033,7 @@ test("bounded: a 70 MiB decision reads at most the window plus one head record c
 	expect(parseSessionView(whole)).toEqual(parseSessionJournalImpl(terminalJournal));
 });
 
-function capIo(working: boolean, sessionFile: string) {
+function capIo(working: boolean, sessionFile: string, idle = !working) {
 	const real = defaultTernIo();
 	return {
 		run(argv: string[]) {
@@ -1049,25 +1046,27 @@ function capIo(working: boolean, sessionFile: string) {
 		},
 		readSessionFile: real.readSessionFile,
 		readSessionTail: real.readSessionTail,
+		readSeatRecord: () => seatRecordJson({ session_file: sessionFile, idle }),
 		wait: async () => {},
 	};
 }
-test("observer preserves Tern working when its session file is temporarily unavailable", async () => {
+test("observer keeps the seat record's verdict when its session file is temporarily unavailable", async () => {
 	const path = capSession(endedTurnThenExit);
-	const base = capIo(true, path);
+	const base = capIo(false, path, true);
 	const io = { ...base, readSessionFile: () => null, readSessionTail: () => null };
-	expect(await observeTernSeat(seat, io)).toMatchObject({ state: "UNKNOWN", working: true, reason: "SESSION_FILE_UNAVAILABLE" });
+	expect(await observeTernSeat(seat, io)).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
+		sessionFile: path, sessionSha: null });
 });
 
-test("observer decides an over-cap seat from its tail: IDLE when settled, never IDLE mid-turn", async () => {
+test("observer decides an over-cap seat from its seat record, never parsing the journal", async () => {
 	const path = capSession(endedTurnThenExit);
-	expect(await observeTernSeat(seat, capIo(false, path))).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
-		sessionFile: path, sessionCursorBytes: Buffer.byteLength(capHistory + endedTurnThenExit.join("\n") + "\n"), sessionLeafId: "exit-1" });
+	expect(await observeTernSeat(seat, capIo(false, path, true))).toMatchObject({ state: "IDLE", working: false,
+		oracleBusy: false, sessionFile: path, sessionSha: expect.any(String) });
 	capSession(pendingToolTail);
-	expect(await observeTernSeat(seat, capIo(true, path))).toMatchObject({ state: "UNKNOWN", reason: "SESSION_TURN_IN_FLIGHT" });
-	// Control: an io without the bounded reader still cannot read the file at all.
-	const { readSessionTail: _dropped, ...wholeOnly } = capIo(false, path);
-	expect(await observeTernSeat(seat, wholeOnly)).toMatchObject({ state: "UNKNOWN", reason: "SESSION_FILE_UNAVAILABLE" });
+	expect(await observeTernSeat(seat, capIo(true, path, false))).toMatchObject({ state: "BUSY", working: true, oracleBusy: true });
+	// Control: without a seat record an unreadable over-cap journal cannot prove IDLE on its own.
+	const { readSeatRecord: _dropped, ...withoutRecord } = capIo(false, path, true);
+	expect(await observeTernSeat(seat, withoutRecord)).toMatchObject({ state: "UNKNOWN", reason: "SEAT_RECORD_UNAVAILABLE" });
 });
 
 // Runs last: replays every journal fixture this file parsed.

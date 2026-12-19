@@ -5,7 +5,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import { dirname, join, resolve } from "node:path";
 import { acknowledgeTernPending, BEAD_ID, buildNativeSendTurn, buildTernProofKey, classifyTernPayload, deliverToTernSeat, dispatchBeads, fleetBeadPrefixes, isBareGoalDirective, luaCharCodes, proveSend, proveTernEntry, submitQueuedToTernSeat, ternSendSeat, trackerPrefix, TERN_PENDING_ACK_AFTER_MS, TERN_STEER_BOUND_MS, TERN_TURN_BOUNDARY_WAIT_MS, type ComposerVerdict, type SendExec } from "../../src/send.ts";
 import * as sendModule from "../../src/send.ts";
-import { classifyTernObservation, parseSessionJournal, readSessionTail, sessionViewOfText } from "../../src/plane-tern.ts";
+import { classifyTernObservation } from "../../src/plane-tern.ts"; import { parseSessionJournal, readSessionTail, sessionViewOfText } from "../../src/session-journal.ts";
 import type { TernIdentityResult, TernObservation, TernObserverIo, TernSeatBinding } from "../../src/plane-tern.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -1523,19 +1523,16 @@ function keylessInspect(argv: string[]) {
 		sessions: [{ id: 1, name: "s", tabs: [{ blocks: [{ id: 7 }] }] }] }) };
 }
 
-test("SENDFAST1: the steer opt-in reads a working seat whose journal is mid-turn as BUSY with its runtime binding", () => {
+test("SENDFAST1: a working seat whose seat record is busy reads BUSY with its runtime binding", () => {
 	const inspection = { status: "FOUND" as const, sessionId: "1", sessionName: "s", paneId: "7", cwd: "/repo", working: true,
 		exited: null, sessionFile: "/sf" };
 	const process = { status: "FOUND" as const, foreground: ompForeground };
-	const journal = parseSessionJournal(inFlightJournal);
-	expect(journal).toMatchObject({ status: "KNOWN", oracleBusy: null, leafId: "a3" });
-	expect(classifyTernObservation(inspection, process, journal, { turnInFlightIsBusy: true }))
-		.toMatchObject({ state: "BUSY", reason: null, runtimeBinding: { paneId: "7", sessionUuid: "s1" } });
-	// Control: every other observer keeps the in-flight UNKNOWN, and an idle Tern flag never reads as BUSY.
-	expect(classifyTernObservation(inspection, process, journal))
-		.toMatchObject({ state: "UNKNOWN", reason: "SESSION_TURN_IN_FLIGHT", runtimeBinding: null });
-	expect(classifyTernObservation({ ...inspection, working: false }, process, journal, { turnInFlightIsBusy: true }))
-		.toMatchObject({ state: "UNKNOWN", runtimeBinding: null });
+	const record = { schema: 1 as const, pane_id: "7", repo: "/repo", session_id: "s1", session_file: "/sf", pid: 1, mode: "tui", tui: true, session_modes: null, goal: null, idle: false, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null, updated_at: 1 };
+	const state = { status: "OK" as const, record, recordPath: "fixture", goal: { mode: "none" as const, status: null, goalId: null, objective: null, paused: false }, idle: false, busy: true };
+	expect(classifyTernObservation(inspection, process, state, { turnInFlightIsBusy: true })).toMatchObject({ state: "BUSY", reason: null, runtimeBinding: { paneId: "7", sessionUuid: "s1" } });
+	expect(classifyTernObservation(inspection, process, state)).toMatchObject({ state: "BUSY", reason: null });
+	// Control: an idle Tern flag against a busy record is a disagreement, never IDLE or BUSY.
+	expect(classifyTernObservation({ ...inspection, working: false }, process, state, { turnInFlightIsBusy: true })).toMatchObject({ state: "UNKNOWN", reason: "WORKING_ORACLE_DISAGREEMENT", runtimeBinding: null });
 });
 
 
@@ -1641,6 +1638,7 @@ function ww1rFixture(repo: string, resolvePane: boolean) {
 			return { code: 1, out: "" };
 		},
 		readSessionFile: (path) => path === sessionFile ? journal : null,
+		readSeatRecord: () => JSON.stringify({ schema: 1, pane_id: "5", repo, session_id: "ww1r-uuid", session_file: sessionFile, pid: 4242, mode: "tui", tui: true, session_modes: null, goal: null, idle: true, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null, updated_at: Date.now() }),
 		wait: noWait,
 	};
 	return { io, taken };

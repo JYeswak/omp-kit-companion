@@ -388,8 +388,7 @@ function mutantModule(path: string, name: string, before: string, after: string,
 	const at = original.indexOf(before);
 	if (at < 0 || original.indexOf(before, at + before.length) >= 0) throw new Error(`MODELLEDGER1 ${name} mutation is not uniquely planted`);
 	let source = original.slice(0, at) + after + original.slice(at + before.length);
-	for (const dependency of ["plane-tern.ts", "kitlib/jsonl.ts", "model-activity.ts", "verify-ledger.ts",
-		"work-doctor.ts", "reservation-age.ts", "model-work-usage.ts", "model-ledger.ts", "model-activity-schema.ts"]) {
+	for (const dependency of ["plane-tern.ts","session-journal.ts","kitlib/jsonl.ts","model-activity.ts","verify-ledger.ts","work-doctor.ts","reservation-age.ts","model-work-usage.ts","model-ledger.ts","model-activity-schema.ts"]) {
 		source = source.replaceAll(JSON.stringify(`./${dependency}`), JSON.stringify(join(root, "src", dependency)));
 	}
 	const file = join(path, `${name}.ts`);

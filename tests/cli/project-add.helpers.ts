@@ -112,8 +112,11 @@ export async function fixture(): Promise<Fixture> {
 	// goal adoption lands once observation has polled past the pre-send view.
 	write(join(bin, "tern"), `#!/usr/bin/env bun
 const fs = await import("node:fs");
+const crypto = await import("node:crypto");
+const nodePath = await import("node:path");
 const dir = ${JSON.stringify(ternState)};
 const repo = ${JSON.stringify(repo)};
+const seatRecords = ${JSON.stringify(join(home, ".local", "state", "omp-kit", "seat", "records"))};
 const args = process.argv.slice(2);
 if (args[0] === "--window") process.exit(2);
 if (["inspect", "process", "send"].includes(args[0]) && args[1] === "--window") {
@@ -127,6 +130,14 @@ if (args[0] === "inspect") {
 	const n = count() + 1;
 	fs.writeFileSync(stateFile, String(n));
 	for (const block of [process.env.DIR_BLOCK, process.env.WORKER_BLOCK]) {
+		const sessionPath = dir + "/session-" + block + ".jsonl";
+		const normalized = (() => { try { return fs.realpathSync(sessionPath); } catch { return nodePath.resolve(sessionPath); } })();
+		const key = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 16);
+		fs.mkdirSync(seatRecords, { recursive: true });
+		fs.writeFileSync(seatRecords + "/" + key + ".json", JSON.stringify({ schema: 1, pane_id: String(block),
+			repo, session_id: "s1-" + block, session_file: normalized, pid: null, mode: "tui", tui: true,
+			session_modes: { goal: { status: "inactive" } }, goal: null, idle: true, has_pending_messages: false,
+			editor_text: null, editor_sha256: null, async_jobs: null, updated_at: 8649000000000 }));
 		const staged = (() => { try { return JSON.parse(fs.readFileSync(stageFile(block), "utf8")); } catch { return null; } })();
 		if (staged !== null && !staged.adopted && n - staged.createdAt >= 4) {
 			const objective = staged.payload.startsWith("/goal set ") ? staged.payload.slice("/goal set ".length).trim() : null;
