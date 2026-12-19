@@ -1,6 +1,7 @@
 import { basename, dirname, join, resolve } from "node:path";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolveOmpIdentity } from "./paths.ts";
+import { classifyTernDaemon, collectTernDaemonProbe, type TernDaemonProbe, type TernDaemonReport } from "./tern-daemon-doctor.ts";
 
 export type SessionVerdict = "CURRENT" | "STALE" | "UNVERIFIED";
 
@@ -46,6 +47,8 @@ export interface SessionReport {
 	sessions: SessionEntry[];
 	text: string;
 	admission: SessionAdmission;
+	/** TERNDAEMON1: present when the daemon was probed (live, or a fixture probe was given). */
+	tern_daemon?: TernDaemonReport;
 }
 
 export interface SessionEntry {
@@ -70,6 +73,8 @@ export interface SessionDoctorInput {
 	now_epoch_ms?: number;
 	home?: string;
 	path?: string;
+	/** TERNDAEMON1 fixture; live probing runs only when neither this nor `processes` is given. */
+	tern_daemon?: TernDaemonProbe | null;
 }
 
 interface PsRow {
@@ -145,6 +150,7 @@ export function parseTmuxPanes(output: string): SessionPane[] {
 interface ProcessSnapshot {
 	processes: SessionProcess[];
 	parent_by_pid: Map<number, number>;
+	rows: PsRow[];
 }
 
 function collectProcessSnapshot(): ProcessSnapshot {
@@ -152,6 +158,7 @@ function collectProcessSnapshot(): ProcessSnapshot {
 	return {
 		processes: rows.filter((row) => isOmpCommand(row.command)).map((row) => ({ pid: row.pid, ppid: row.ppid, command: row.command, start_epoch_ms: parseStartEpoch(row.start_text), start_text: row.start_text })),
 		parent_by_pid: new Map(rows.map((row) => [row.pid, row.ppid])),
+		rows,
 	};
 }
 
@@ -277,7 +284,9 @@ function renderText(report: Omit<SessionReport, "text">): string {
 		const reason = session.reason ? ` ${session.reason}` : "";
 		return `pid=${session.pid} pane=${pane} profile=${sessionProfile(session.command) ?? "<default>"} start=${session.start_time ?? session.start_epoch_ms ?? "UNKNOWN"} verdict=${session.verdict}${predates}${reason}`;
 	});
-	return ["SESSION COMPONENTS", ...components, "SESSIONS", ...rows].join("\n");
+	const daemon = report.tern_daemon;
+	const daemonLines = daemon ? ["TERN DAEMON", `verdict=${daemon.verdict} pid=${daemon.daemon_pid ?? "none"} started_by=${daemon.started_by ?? "unknown"} session=${daemon.daemon_session ?? "unknown"} keychain=${daemon.keychain} ${daemon.reason}${daemon.verdict === "FAIL" && daemon.remedy ? `; fix: ${daemon.remedy}` : ""}`] : [];
+	return ["SESSION COMPONENTS", ...components, "SESSIONS", ...rows, ...daemonLines].join("\n");
 }
 
 export function inspectOmpSessions(input: SessionDoctorInput = {}): SessionReport {
@@ -297,7 +306,9 @@ export function inspectOmpSessions(input: SessionDoctorInput = {}): SessionRepor
 		launchers: sessions.map((session) => ({ pid: session.pid, command: session.command, pane: session.pane })),
 		authority: { state: "UNKNOWN", confirmed: false, generation: null, reason: "sessions scope observes process liveness only; no pause declaration source is bound here" },
 	};
-	const partial = { scope: "sessions" as const, overall: "REPORT" as const, checked_at_epoch_ms: now, components, sessions, admission };
+	const probe = input.tern_daemon !== undefined ? input.tern_daemon : snapshot ? collectTernDaemonProbe(home, snapshot.rows) : null;
+	const ternDaemon = probe ? classifyTernDaemon(probe) : null;
+	const partial = { scope: "sessions" as const, overall: "REPORT" as const, checked_at_epoch_ms: now, components, sessions, admission, ...(ternDaemon ? { tern_daemon: ternDaemon } : {}) };
 	return { ...partial, text: renderText(partial) };
 }
 
