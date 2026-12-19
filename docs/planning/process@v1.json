@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "process_version": "v1",
+  "bar": {
+    "path": "docs/planning/BAR@v1-64eabaf7.md",
+    "sha256": "64eabaf7772807a10821f82169cd45aaaaa5adfa3525c7bec50f01008cf737bd"
+  },
+  "checklist": [
+    "state the problem and outcome",
+    "name executable acceptance and a planted negative",
+    "check prior art and reuse",
+    "declare the test table and gate ladder",
+    "run independent review rounds",
+    "convert to a dependency-complete bead graph"
+  ],
+  "battery": "docs/evidence/planversion1/battery-v1.json",
+  "change_rule": "A candidate process version must catch at least as many planted defects with no more false refusals than the current version; otherwise the current version stays."
+}
