@@ -98,7 +98,9 @@ function decisionsDoc(dir, overrides) {
 }
 function writeProject(dir, doc, buildFiles) {
   mkdirSync(join(dir, "build"), { recursive: true });
-  const files = buildFiles || { "index.html": "<h1>ship</h1>\n" };
+  // HEADLINECHECK1: the fixture build carries a passing headline (the BTP
+  // replacement) so the gate's headline check stays green on every case.
+  const files = buildFiles || { "index.html": "<h1>The work got easy. The proof became the work.</h1>\n" };
   for (const name of Object.keys(files)) {
     writeFileSync(join(dir, "build", name), files[name]);
   }
@@ -307,7 +309,7 @@ async function staleBuild() {
       fail("stale-build", "seal step rc 0", "rc=" + r0.status + "\n" + r0.stderr);
       return;
     }
-    writeFileSync(join(dir, "build", "index.html"), "<h1>changed</h1>\n");
+    writeFileSync(join(dir, "build", "index.html"), "<h1>Ready means someone else can check it.</h1>\n");
     count++;
     const r = await runCheck(["--in", inPath, "--foundations", MD, "--evidence", evPath], dir);
     if (r.status !== 0 && /evidence stale: build digest mismatch/.test(r.stderr)) {
