@@ -957,6 +957,8 @@ export const COMMANDS: readonly Command[] = [
 			{ name: "--mission", value: "M", description: "Mission slug this round reviews" },
 			{ name: "--reviewer-model", value: "MODEL", description: "Reviewer model for the fresh session" },
 			{ name: "--out", value: "DIR", description: "Directory receiving rounds.jsonl; created when missing" },
+			{ name: "--close", value: "N", description: "Stop rule in code: read the last N round snapshots in --out and print STOP only after two consecutive rounds under 5% line change (or wording-only), else CONTINUE" },
+			{ name: "--beads", value: "EPIC", description: "Polish every bead under EPIC through br; refuses a rewrite that drops the five prior-art lines and never creates or deletes beads" },
 		], example: "omp-kit planning round --plan PLAN.md --mission core8 --reviewer-model anthropic/claude --out var/agent-tmp/rounds --json", runnable: false, dataSchema: planningRoundData },
 	], runnable: false },
 	{ name: "mission", description: "Validate the local Mission Protocol record without running its checks", usage: "mission validate|anchor [--project PATH] [--json]", flags: [], subcommands: [

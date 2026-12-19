@@ -108,6 +108,7 @@ import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
 import { runPlanningRound } from "./planning-round.ts";
+import { makePolishRewrite, runPlanningRoundBeads, runPlanningRoundClose } from "./planning-close.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
@@ -6046,10 +6047,30 @@ function planningReviewsCommand(request: ParsedCommand): CliResult {
 }
 registerCommandHandler("planning reviews", planningReviewsCommand);
 async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> {
+	const close = request.flags.get("--close");
+	const beads = request.flags.get("--beads");
 	const plan = request.flags.get("--plan");
 	const mission = request.flags.get("--mission");
 	const reviewerModel = request.flags.get("--reviewer-model");
 	const out = request.flags.get("--out");
+	if (close !== undefined || beads !== undefined) {
+		if (close !== undefined && beads !== undefined)
+			return refusal("INVALID_FLAG", "--close and --beads are separate modes", "Run one of `planning round --close N` or `planning round --beads EPIC` per invocation.");
+		if (typeof out !== "string" || !out.trim())
+			return refusal("INVALID_FLAG", "--out requires a non-empty directory", "Use omp-kit planning round --close N --out DIR or --beads EPIC --out DIR.");
+		if (close !== undefined) {
+			if (typeof close !== "string" || !/^\d+$/.test(close))
+				return refusal("INVALID_FLAG", "--close requires a whole number of rounds", "Use omp-kit planning round --close 2 --out DIR.");
+			return runPlanningRoundClose({ outDir: out, rounds: Number(close), cwd: process.cwd() });
+		}
+		if (typeof beads !== "string" || !beads.trim())
+			return refusal("INVALID_FLAG", "--beads requires one epic id", "Use omp-kit planning round --beads EPIC --out DIR.");
+		const kitRoot = kitIdentity().release.root ?? resolve(import.meta.dir, "..");
+		const deps = typeof reviewerModel === "string" && reviewerModel.trim()
+			? { rewrite: makePolishRewrite({ reviewerModel, cwd: process.cwd(), kitRoot }) }
+			: {};
+		return runPlanningRoundBeads({ epic: beads, outDir: out, cwd: process.cwd(), kitRoot }, deps);
+	}
 	if (typeof plan !== "string" || !plan.trim())
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof mission !== "string" || !mission.trim())
