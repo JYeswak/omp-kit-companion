@@ -184,7 +184,6 @@ test("opted-in project seat entry refuses an unchecked default profile before an
 			env: { HOME: f.home, OMP_KIT_AGENT_CHROME: "1", OMP_KIT_RESPAWN_SEAT: "/usr/bin/true" },
 			deps: {
 				exec: { run: async () => { throw new Error("Seat command ran before admission"); } },
-				mail: { call: async () => { throw new Error("Seat registration ran before admission"); } },
 			} });
 		expect(result).toMatchObject({ ok: false, code: process.platform === "darwin" ? "AGENT_CHROME_OMP_CONFIG" : "AGENT_CHROME_UNSUPPORTED" });
 		expect(existsSync(join(f.configCwd, ".omp"))).toBe(false);

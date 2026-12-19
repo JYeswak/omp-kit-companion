@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
-import { callAgentMail } from "./fleet-guard/reservations.ts";
+import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
 import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
@@ -29,13 +29,8 @@ export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
 }
 
-export interface ProjectAddMail {
-	call: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
-}
-
 export interface ProjectAddDeps {
 	exec?: ProjectAddExec;
-	mail?: ProjectAddMail;
 	/** PLANGATE1 (ompkit-1ra0d.252): injectable so a test can drive the plan gate without a real plan. */
 	planningScore?: typeof runPlanningScore;
 	observe?: (seat: TernSeatBinding, io: TernObserverIo) => Promise<{ sessionFile: string | null }>;
@@ -72,10 +67,6 @@ async function defaultExec(argv: readonly string[], opts?: { cwd?: string; env?:
 		...(opts?.env !== undefined ? { env: opts.env } : {}),
 	});
 	return { code: result.rc ?? 1, out: new TextDecoder().decode(result.stdout), err: new TextDecoder().decode(result.stderr) };
-}
-
-async function defaultMail(tool: string, args: Record<string, unknown>): Promise<unknown> {
-	return callAgentMail(tool, args);
 }
 
 function defaultObserve(seat: TernSeatBinding, io: TernObserverIo): Promise<{ sessionFile: string | null }> {
@@ -626,7 +617,6 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 	const rosterPath = resolveRosterPath(input.env, turnOn.bin);
 	const paths = { ...basePaths, rosterPath };
 	const exec = input.deps?.exec ?? { run: defaultExec };
-	const mail = input.deps?.mail ?? { call: defaultMail };
 	const repo = realpathSync(input.repo);
 	const session = input.session;
 	const planned = planProjectAdd({ ...input, repo });
@@ -670,9 +660,11 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 		}
 	}
 	let rosterNames: string[] | null = null;
+	let takenRosterNames = new Set<string>();
 	if (rosterText !== null) {
 		try {
-			const roster = JSON.parse(rosterText) as { sessions?: Record<string, { director?: unknown; workers?: unknown }> };
+			const roster = JSON.parse(rosterText) as { chiefs?: Record<string, unknown>; sessions?: Record<string, { director?: unknown; workers?: unknown }> };
+			takenRosterNames = rosterSeatNames(roster ?? {});
 			const entry = roster?.sessions?.[session];
 			if (entry && typeof entry === "object") {
 				const director = typeof entry.director === "string" ? entry.director : null;
@@ -703,29 +695,19 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 		}
 	}
 
-// 1. Mint seat names in the repo's Agent Mail project (skipped when the roster already names them).
+// 1. Mint seat names natively (skipped when the roster already names them).
 // SEATMODEL1 (ompkit-1ra0d.247.10): a requested --model is a per-seat pin,
-// not a receipt note. The pin is minted onto the identities, written to the
-// roster seats entry, and applied on every live seat with /switch below.
+// not a receipt note. The pin is written to the roster seats entry and
+// applied on every live seat with /switch below.
 const requestedModel = input.model?.trim() || null;
 let agents: string[];
 if (rosterNames !== null) {
 	agents = rosterNames;
 } else {
-	agents = [];
-	try {
-		// MINTFIELDS1 (ompkit-1ra0d.249): Agent Mail 0.3.39 requires program and model on every identity.
-		const seatModel = requestedModel ?? `omp-profile:${input.profile.trim()}`;
-			for (let index = 0; index < 1 + input.workers; index++) {
-				const minted = await mail.call("create_agent_identity", { project_key: repo, program: "omp", model: seatModel });
-				const name = agentNameOf(minted);
-				if (name === null) return failed("PROJECT_MAIL_MINT_FAILED", "Agent Mail minted an identity without a usable name", "Check the Agent Mail server health and retry; nothing was written.");
-				agents.push(name);
-			}
-		} catch (error) {
-			return failed("PROJECT_MAIL_UNAVAILABLE", `Agent Mail minting failed: ${error instanceof Error ? error.message : String(error)}`, "Check AGENTMAIL_HTTP_URL and the bearer token; nothing was written.");
-		}
-	}
+	const taken = new Set<string>(takenRosterNames);
+	for (const name of await boardProfileNames(input.env, home)) taken.add(name);
+	agents = nativeSeatNames(1 + input.workers, taken);
+}
 	const [director, ...workers] = agents as [string, ...string[]];
 	// PLANSTART1 (ompkit-1ra0d.252.2): the minted seats must be exactly the
 	// approved configuration's seats — count, uniqueness, and per-seat
@@ -937,7 +919,6 @@ export async function undoProjectAdd(input: { receiptId: string; env: NodeJS.Pro
 	}
 	const paths = resolveProjectAddPaths(input.env, home);
 	const exec = input.deps?.exec ?? { run: defaultExec };
-	const mail = input.deps?.mail ?? { call: defaultMail };
 	const failed = (code: string, detail: string, remediation: string) => ({ ok: false as const, code, detail, remediation });
 	if (!/^[a-f0-9-]+$/.test(input.receiptId)) return failed("PROJECT_RECEIPT_INVALID", "receipt id is malformed", "Pass a project-add receipt id from a previous apply.");
 	const receipt = readReceipt(paths.stateRoot, input.receiptId);
@@ -949,13 +930,6 @@ export async function undoProjectAdd(input: { receiptId: string; env: NodeJS.Pro
 		if (live !== after) {
 			return failed("PROJECT_UNDO_POSTIMAGE_CHANGED", `${file.path} no longer matches the applied state`, "Restore by hand; the receipt is kept for inspection.");
 		}
-	}
-	try {
-		for (const name of receipt.agents) {
-			await mail.call("deregister_agent", { project_key: receipt.projectKey, agent_name: name });
-		}
-	} catch (error) {
-		return failed("PROJECT_UNDO_MAIL_FAILED", `Agent Mail deregistration failed: ${error instanceof Error ? error.message : String(error)}`, "Retry undo once the Agent Mail server is reachable; no file was restored.");
 	}
 	const ternBin = input.env.TERN_CTL_BIN?.trim() || "tern";
 	const closed: string[] = [];
