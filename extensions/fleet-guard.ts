@@ -2,7 +2,7 @@ import { cpus } from "node:os";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { check as checkGit, commandFromEvent, executedShellCommands, privateCheckout, repositoryRoot } from "../src/fleet-guard/git.ts";
-import { check as checkReservations, exportAgentMailStorageRoot } from "../src/fleet-guard/reservations.ts";
+import { check as checkReservations } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
 import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
@@ -455,10 +455,6 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			seat = { dir: created.dir, repo: initial.root, agent: identity?.agent, session: identity?.session };
 			applyScratchEnv(created.dir);
 		});
-		try { await exportAgentMailStorageRoot(); }
-		catch {
-			console.warn("fleet-guard: Agent Mail storage-root discovery unavailable; reservation admission reports storage failures separately");
-		}
 	}
 	pi.setLabel("fleet-guard");
 	const state: SessionRewriteState = { dir: "", aliases: new Map(), createdDirs: new Set(), adopted: [] };
