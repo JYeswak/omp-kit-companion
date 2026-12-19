@@ -25,7 +25,6 @@ afterAll(() => {
 });
 
 
-
 function fixtureRoot(): string {
 	// Keep owner-mismatch fixtures under the caller tree, independent of ambient TMPDIR.
 	const scratchRoot = join(REPO_ROOT, "var", "agent-tmp");

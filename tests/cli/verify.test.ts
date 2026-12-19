@@ -7,10 +7,8 @@ import type * as VerifyModule from "../../src/verify.ts";
 // The module path is runtime-selected so an F04 acceptance box can point this file at the PARENT's
 // verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
 // without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
-const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes } =
+const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes, verifyBead } =
 	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
-// AUTHORVERIFY1: the raw verb is kept for the record-less refusal cases; verifyFixture adds the reviewer's record.
-const { verifyBead } = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts") as typeof VerifyModule;
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
@@ -517,14 +515,8 @@ test("planted: an unresolvable bead names the unmet tracker prerequisite and wri
 test("planted: the author's close without a recorded approval is refused APPROVAL_MISSING and nothing is written", async () => {
 	const { dir, sha } = await repo("self");
 	const br = fakeBr(inReview("- [ ] [a] [landed] `sh scripts/t.sh` -> 16 pass 0 fail"));
-	// AUTHORVERIFY1: identity is no longer the boundary; the reviewer's record is. With no record the author (and any
-	// other typed seat) is refused APPROVAL_MISSING at the close, and no tracker act runs.
 	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: { ...br.env, XDG_STATE_HOME: join(dir, "state") } });
-	expect(res.code).toBe("APPROVAL_MISSING");
-	// The refusal is at the close: the tick plan is reported, nothing executes and the bead keeps its status.
-	expect(br.acts()).toEqual([]);
-	expect(br.state("kit-1").status).toBe("in_review");
-	// The same author's close is admitted once a non-author's approval binds this acceptance and export.
+	expect(res.code).toBe("APPROVAL_MISSING"); expect(br.acts()).toEqual([]); expect(br.state("kit-1").status).toBe("in_review");
 	const approved = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Author", env: br.env });
 	expect(approved.code).toBe("CLOSED");
 });
@@ -1071,9 +1063,7 @@ test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused befor
 	const handoff = await brun([
 		"update", id, "--status", "in_review", "--transition-comment", "fixture author handoff", "--actor", "Author",
 	], t.dir, env);
-	expect(handoff.rc, handoff.out).toBe(0);
-	// AUTHORVERIFY1: the closing program needs the reviewer's recorded approval for this acceptance and export.
-	approveFixture(id, acceptance, code.dir, unpublished);
+	expect(handoff.rc, handoff.out).toBe(0); approveFixture(id, acceptance, code.dir, unpublished);
 	const passed = await invoke();
 	const result = JSON.parse(new TextDecoder().decode(passed.stdout));
 	expect(passed.rc, new TextDecoder().decode(passed.stderr)).toBe(0);

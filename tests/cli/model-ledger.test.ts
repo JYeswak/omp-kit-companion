@@ -1147,7 +1147,6 @@ function firstVerifyAttempt(report: VerifyLedgerInspection, id: string) {
 	return attempt;
 }
 
-
 async function waitForFirstVerifyFile(path: string, settled: () => VerifyResult | undefined): Promise<void> {
 	const deadline = Date.now() + fixtureDeadlineS(60) * 1_000;
 	while (!existsSync(path)) {
