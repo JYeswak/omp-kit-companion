@@ -132,3 +132,10 @@ export async function runFixtureAsync(argv: readonly string[], options: FixtureO
 	const context = prepareFixture(argv, options);
 	return finishFixture(await run(context.command, context.runOptions), context);
 }
+
+/** A seat's mail-backend environment is not part of a diagnostic fixture and must not change its verdicts. */
+export function withoutMailEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = { ...base };
+	for (const key of ["BOARD_URL", "BOARD_TOKEN", "BOARD_PROFILE", "AGENT_NAME", "FLEET_MAIL_BACKEND", "OMP_KIT_BOARD_CLI"]) delete env[key];
+	return env;
+}
