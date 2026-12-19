@@ -1,7 +1,7 @@
 /**
- * ompkit-z6yym: a re-parent carries the approval and the earned gate verdict when the stable patch-id
+ * ompkit-z6yym: a re-parent carries the approval and the earned gate verdict when the verbatim patch-id
  * is unchanged and the selected tests on the successor's merged tree are green; a changed hunk or a
- * red re-test still refuses. The HEROLIVEAXIS1 history (PR #1124 -> #1132 unchanged stable patch-id;
+ * red re-test still refuses. The HEROLIVEAXIS1 history (PR #1124 -> #1132 unchanged verbatim patch-id;
  * #1132 -> #1135 changed patch) is the shape these fixtures reproduce: same patch with shifted base
  * context, then a patch whose content changed.
  */
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands.ts";
 import type * as LandModule from "../../src/land.ts";
-import { cleanMergeQueueReparent, stablePatchIdFromDiff } from "../../src/land-reparent.ts";
+import { cleanMergeQueueReparent, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
@@ -80,7 +80,7 @@ async function contextRepo(): Promise<{ work: string; bare: string; base: string
 	return { work, bare, base, candidate, tip };
 }
 
-test("stable patch-id: an unchanged re-parent (HEROLIVEAXIS1 #1124 -> #1132 shape) matches; a changed hunk (#1135) differs", async () => {
+test("verbatim patch-id: an unchanged re-parent (HEROLIVEAXIS1 #1124 -> #1132 shape) matches; a changed hunk (#1135) differs", async () => {
 	const work = ownedTmp("land-reparent-patchid").path;
 	const commit = async (message: string): Promise<string> => {
 		await gitIn(work, ["add", "-A"]);
@@ -103,9 +103,9 @@ test("stable patch-id: an unchanged re-parent (HEROLIVEAXIS1 #1124 -> #1132 shap
 	reviewed[4] = "export const hero = 1;";
 	writeFileSync(join(work, "score.mjs"), `${reviewed.join("\n")}\n`);
 	const candidate = await commit("feat: HEROLIVEAXIS1 reviewed [test]");
-	const reviewedId = await stablePatchIdFromDiff(work, await diffOf(base, candidate));
+	const reviewedId = await verbatimPatchIdFromDiff(work, await diffOf(base, candidate));
 	expect(reviewedId).toMatch(/^[0-9a-f]{40,64}$/);
-	// A new base that moved an unrelated line: the same patch applied there keeps the reviewed stable id.
+	// A new base that moved an unrelated line: the same patch applied there keeps the reviewed verbatim id.
 	await gitIn(work, ["switch", "-q", "-c", "moved", base]);
 	const moved = [...lines];
 	moved[0] = "line01 moved";
@@ -115,17 +115,47 @@ test("stable patch-id: an unchanged re-parent (HEROLIVEAXIS1 #1124 -> #1132 shap
 	rebased[4] = "export const hero = 1;";
 	writeFileSync(join(work, "score.mjs"), `${rebased.join("\n")}\n`);
 	const rebasedCommit = await commit("feat: HEROLIVEAXIS1 rebased [test]");
-	const rebasedId = await stablePatchIdFromDiff(work, await diffOf(movedBase, rebasedCommit));
+	const rebasedId = await verbatimPatchIdFromDiff(work, await diffOf(movedBase, rebasedCommit));
 	expect(rebasedId).toBe(reviewedId);
-	// A changed hunk (the #1135 shape adds another changed file and changes the patch) has a new stable id.
+	// A changed hunk (the #1135 shape adds another changed file and changes the patch) has a new verbatim id.
 	await gitIn(work, ["switch", "-q", "-c", "changed", movedBase]);
 	const changed = [...moved];
 	changed[4] = "export const hero = 2;";
 	writeFileSync(join(work, "score.mjs"), `${changed.join("\n")}\n`);
 	writeFileSync(join(work, "publish.test.mjs"), "export const fixture = true;\n");
 	const changedCommit = await commit("feat: HEROLIVEAXIS1 changed [test]");
-	const changedId = await stablePatchIdFromDiff(work, await diffOf(movedBase, changedCommit));
+	const changedId = await verbatimPatchIdFromDiff(work, await diffOf(movedBase, changedCommit));
 	expect(changedId).not.toBe(reviewedId);
+});
+
+test("patch identity: a whitespace-only change of the reviewed command is not the same patch", async () => {
+	const work = ownedTmp("land-reparent-verbatim").path;
+	const commit = async (message: string): Promise<string> => {
+		await gitIn(work, ["add", "-A"]);
+		await gitIn(work, ["commit", "-q", "-m", message]);
+		return await gitIn(work, ["rev-parse", "HEAD"]);
+	};
+	const diffOf = async (from: string, to: string): Promise<Uint8Array> => {
+		const result = await run(["git", "-C", work, "diff", "--full-index", "--binary", from, to, "--"], { deadline_s: fixtureDeadlineS(10) });
+		if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+		return result.stdout;
+	};
+	await gitIn(work, ["init", "-q", "-b", "main"]);
+	await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
+	await gitIn(work, ["config", "user.name", "fixture"]);
+	writeFileSync(join(work, "cleanup.sh"), "echo base\n");
+	const base = await commit("feat: base [test]");
+	await gitIn(work, ["switch", "-q", "-c", "attached", base]);
+	writeFileSync(join(work, "cleanup.sh"), `rm -rf "$OUT"/tmp/cache\n`);
+	const attached = await commit("feat: attached command [test]");
+	await gitIn(work, ["switch", "-q", "-c", "split", base]);
+	writeFileSync(join(work, "cleanup.sh"), `rm -rf "$OUT" /tmp/cache\n`);
+	const split = await commit("feat: split command [test]");
+	const attachedId = await verbatimPatchIdFromDiff(work, await diffOf(base, attached));
+	const splitId = await verbatimPatchIdFromDiff(work, await diffOf(base, split));
+	expect(attachedId).toMatch(/^[0-9a-f]{40,64}$/);
+	expect(splitId).toMatch(/^[0-9a-f]{40,64}$/);
+	expect(splitId).not.toBe(attachedId);
 });
 
 test("conveyor acceptance: a receipt binds the reviewed diff digest, and a tampered receipt refuses", () => {
@@ -158,6 +188,10 @@ test("conveyor acceptance: a receipt binds the reviewed diff digest, and a tampe
 	expect(cleanMergeQueueReparent(envelope({}, { reviewed_diff_sha256: "9".repeat(64) }), approved, landed, approvedDiff)).toBeNull();
 	expect(cleanMergeQueueReparent(envelope({}, { new_sha: "e".repeat(40) }), approved, landed, approvedDiff)).toBeNull();
 	expect(cleanMergeQueueReparent(envelope({}, { retest: { status: "FAIL" }, retest_status: "FAIL" }), approved, landed, approvedDiff)).toBeNull();
+	// A full gate on the successor never makes a red selected-test re-test acceptable.
+	expect(cleanMergeQueueReparent(envelope({}, { gate: { verdict: "PASS", reused: false, ran_on_successor: true }, retest: { status: "FAIL" }, retest_status: "FAIL" }), approved, landed, approvedDiff)).toBeNull();
+	// An unrun selected-test selection is the one non-PASS state a proven full-gate receipt may carry.
+	expect(cleanMergeQueueReparent(envelope({}, { gate: { verdict: "PASS", reused: false, ran_on_successor: true }, retest: { status: "UNRUN" }, retest_status: "UNRUN" }), approved, landed, approvedDiff)).toEqual({ base });
 	expect(cleanMergeQueueReparent(envelope({}, { gate: { verdict: "REFUSED" } }), approved, landed, approvedDiff)).toBeNull();
 	// A legacy publication proof without a receipt still binds the digest through exact_parent_rebase.
 	const legacy = envelope();
@@ -165,7 +199,7 @@ test("conveyor acceptance: a receipt binds the reviewed diff digest, and a tampe
 	expect(cleanMergeQueueReparent({ ...legacy, data: { ...(legacy.data as Record<string, unknown>), exact_parent_rebase: { attempts: 1, root_candidate: approved, candidate: landed, base, range_diff: "IDENTICAL", commits: 1, reviewed_diff_sha256: approvedDiff, published_diff_sha256: approvedDiff } } }, approved, landed, approvedDiff)).toEqual({ base });
 });
 
-test("planted pass: a stable patch-id re-parent carries the green gate verdict, runs the selected green test, and lands", () => {
+test("planted pass: a verbatim patch-id re-parent carries the green gate verdict, runs the selected green test, and lands", () => {
 	const setup = exactParentSetup();
 	// The peer tip adds the affected-test selector and a selected test that proves the merged tree kept the reviewed bytes.
 	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
@@ -224,11 +258,8 @@ test("planted refuse: a changed hunk after re-base refuses with the git range-di
 	expect(result.code, JSON.stringify(result)).toBe(1);
 	expect(result.errors?.[0]?.code).toBe("LAND_EXACT_PARENT_REBASE_CHANGED");
 	expect(result.errors?.[0]?.message).toContain("range-diff");
-	const refusal = (result.data as { exact_parent_rebase_refusal?: { range_diff?: string; reviewed_patch_id?: string | null; published_patch_id?: string | null } } | undefined)?.exact_parent_rebase_refusal;
+	const refusal = (result.data as { exact_parent_rebase_refusal?: { range_diff?: string } } | undefined)?.exact_parent_rebase_refusal;
 	expect(refusal?.range_diff).toContain("file.txt");
-	expect(refusal?.reviewed_patch_id).toMatch(/^[0-9a-f]{40,64}$/);
-	expect(refusal?.published_patch_id).toMatch(/^[0-9a-f]{40,64}$/);
-	expect(refusal?.reviewed_patch_id).not.toBe(refusal?.published_patch_id);
 	expect(await gitIn(fixture.bare, ["rev-parse", "refs/heads/main"])).toBe(fixture.tip);
 	expect((await gitIn(fixture.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"])).trim()).toBe("");
 });

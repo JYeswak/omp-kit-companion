@@ -172,7 +172,9 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	const reviewedPatch = git(work, ["diff", `${reviewed}^`, reviewed, "--"]);
 	const publishedPatch = git(work, ["diff", `${actualTip}^`, actualTip, "--"]);
 	expect(publishedPatch).toBe(reviewedPatch);
-	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
+	// The re-parent ran no selected-test re-test in this fixture, so land correctly ran the full gate on the successor:
+	// one gate line for the reviewed commit and one for the successor.
+	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(2);
 });
 
 test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch touches", () => {
