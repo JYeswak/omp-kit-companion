@@ -111,8 +111,12 @@ function expectAdvancePending(result: { rc: number; stdout: Uint8Array; stderr: 
 	// The pending step never pushes and never lands: hosted main carries only the conveyor's land.
 	try {
 		expect(readFileSync(log, "utf8").split("\n").filter(Boolean)).toEqual([]);
-	} catch {
-		// No land call wrote the log: the pending step never lands.
+	} catch (error) {
+		// No land call wrote the log: the pending step never lands. Tolerate ONLY an absent log (ENOENT):
+		// a bare catch also swallowed this expect's own failure, so a land call that DID write the log
+		// passed the "never pushes and never lands" box.
+		const absent = error !== null && typeof error === "object" && "code" in error && error.code === "ENOENT";
+		if (!absent) throw error;
 	}
 	expect(originMain(f)).not.toBe(before);
 	expect(f.git(f.origin, "log", "-1", "--format=%s", "refs/heads/main")).toMatch(/^conveyor landed /);
