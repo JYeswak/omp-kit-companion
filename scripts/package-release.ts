@@ -50,7 +50,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/tern-docs-census.py", "scripts/tern-script-routes.json",
 	"docs/tern-integration.md", "docs/tern-verb-map.md", "docs/tern-coverage.tsv",
 	"scripts/context-inventory.ts", "scripts/doctor.sh", "scripts/regex-budget.ts", "scripts/e2e-live.sh", "scripts/install-extensions.sh", "scripts/install.sh",
-	"scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh", "scripts/install-pre-commit-storage-root-gate.sh", "scripts/pre-push-gate.sh", "scripts/release-verdict-start.py", "scripts/kit-commit.sh", "scripts/kit-commit.py",
+	"scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh", "scripts/pre-push-gate.sh", "scripts/release-verdict-start.py", "scripts/kit-commit.sh", "scripts/kit-commit.py",
 	"scripts/release-verdict.sh",
 	"scripts/check-portable-paths.sh", "scripts/portable_paths_check.py", "scripts/portable-paths-baseline.json",
 	"scripts/check-staged-wallclock.sh", "scripts/wallclock_check.py", "scripts/check-staged-embed.sh", "scripts/check-staged-module-size.sh", "scripts/module-size-check.ts",
@@ -94,7 +94,6 @@ export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/kit-composer-state.ts": "COMPOSER_STATE_BUNDLE_FAILED",
 	"extensions/kit-model-activity.ts": "MODEL_ACTIVITY_BUNDLE_FAILED",
 	// MAILGUARDSLIM1: the guard reuses src/fleet-guard's shell tokenizer and seat identity.
-	"extensions/kit-agent-mail-guard.ts": "AGENT_MAIL_GUARD_BUNDLE_FAILED",
 	// UNSAVEDAGE1: the turn-end checkpoint imports src/kitlib/tmp.ts; shipped raw it would resolve outside the package.
 	"extensions/kit-save-guard.ts": "SAVE_GUARD_BUNDLE_FAILED",
 	"extensions/kit-seat.ts": "KIT_SEAT_BUNDLE_FAILED",

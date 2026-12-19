@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import secretOutputGuard from "./secret-output-guard";
 import * as writeLedger from "../src/kit-write-ledger";
-import * as mailWake from "./kit-mail-wake";
+import * as ternJson from "./tern-json";
 const ROOT = resolve(import.meta.dir, "..");
 
 export interface ExtensionManifest {
@@ -81,10 +81,10 @@ test("planted: an unlisted new extension fails the check", () => {
 
 test("planted: dropping a not-loaded reason re-opens the gap", () => {
 	const manifest = loadManifest(ROOT);
-	const { "extensions/kit-mail-wake.ts": _dropped, ...rest } = manifest.notLoadedExtensions;
+	const { "extensions/tern-json.ts": _dropped, ...rest } = manifest.notLoadedExtensions;
 	const check = checkExtensionCoverage(shippedExtensions(ROOT), manifest.extensions, rest);
 	expect(check.ok).toBe(false);
-	expect(check.unlisted).toEqual(["extensions/kit-mail-wake.ts"]);
+	expect(check.unlisted).toEqual(["extensions/tern-json.ts"]);
 });
 
 test("secret-output-guard is a loaded entrypoint with a default export", () => {
@@ -132,12 +132,12 @@ test("every loaded manifest entry default-exports an extension factory (omp refu
 		const mod = await import(join(ROOT, entry));
 		if (typeof mod.default !== "function") bad.push(entry);
 	}
-	// Planted 2026-10-22 (0.2.63): kit-mail-wake.ts, a library module, was listed and every new seat warned
+	// Planted 2026-10-22 (0.2.63): a library module was listed and every new seat warned
 	// "Extension does not export a valid factory function".
 	expect(bad).toEqual([]);
 });
 
-test("planted: kit-mail-wake is a library module (no factory), so listing it as loaded fails the check above", () => {
-	expect("default" in mailWake).toBe(false);
-	expect(typeof mailWake.createMailWake).toBe("function");
+test("planted: tern-json is a library module (no factory), so listing it as loaded fails the check above", () => {
+	expect("default" in ternJson).toBe(false);
+	expect(typeof ternJson.parseTernJson).toBe("function");
 });
