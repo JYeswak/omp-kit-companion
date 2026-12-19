@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
+import { verifyFixture, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 import type { verifyBead as VerifyBead } from "../../src/verify.ts";
 
 // The specifier is runtime-selected: the planted box sets VERIFY_MODULE to the parent commit's verify.ts.
@@ -41,7 +41,7 @@ test("VERIFYSHALLOW1: a shallow source whose local main is behind origin/main ex
 		"- [ ] [d] [build] the export has no remote: `test -z \"$(git remote)\" && echo no-remote` -> prints no-remote",
 		"- [ ] [e] [build] the source's history boundary is kept: `git rev-parse --is-shallow-repository` -> prints true",
 	].join("\n")));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: source, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: source, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(res.code, res.log).toBe("DRY_RUN");
 	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true], ["d", true], ["e", true]]);
 });
@@ -56,7 +56,7 @@ test("VERIFYSHALLOW1: a blobless partial-clone source refuses the export instead
 	await sh(["git", "clone", "-q", "--no-checkout", "--filter=blob:none", "--no-local", "--branch", "main", `file://${upstream}`, source], upstream);
 	expect((await sh(["git", "rev-parse", "refs/remotes/origin/main"], source)).trim()).toBe(sha);
 	const br = fakeBr(inReview("- [ ] [a] [build] the file is absent: `test ! -f scripts/marker.txt && echo absent` -> prints absent"));
-	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: source, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: source, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo, dryRun: true });
 	expect(res.code, res.log).toBe("EXPORT_FAILED");
 	expect(res.log).toContain("export checkout is incomplete");
 	expect(res.replays).toEqual([]);
