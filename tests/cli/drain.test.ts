@@ -55,7 +55,7 @@ test("planted: non-verdict chatter and other beads never silence the queue", () 
 
 function ok<T>(value: T) { return { ok: true as const, value }; }
 const readable = (over: Partial<LivenessSources> = {}): LivenessSources => ({
-	seats: ok(new Set<string>()), mail: ok(new Map<string, number>()), reservations: ok(new Set<string>()), ...over,
+	seats: ok(new Set<string>()), reservations: ok(new Map<string, number>()), ...over,
 });
 const liveness = (sources: LivenessSources) => (holder: string) => holderVerdict(holder, sources, NOW);
 const UNTOUCHED = NOW - 25 * HOUR;
@@ -72,11 +72,11 @@ test("AC1 planted: a bead held 25 h by a dead agent is listed DEAD with one atom
 	expect(rows[0]?.reclaim).not.toContain("comments add");
 });
 
-test("AC1 control: the same bead held by a live seat, mail-active agent or reservation holder is not listed", () => {
+test("AC1 control: the same bead held by a live seat or reservation holder is not listed", () => {
 	const dead = [issue("x-1", { status: "in_progress", assignee: "Holder", updatedMs: UNTOUCHED })];
 	expect(staleClaims(dead, [], NOW, liveness(readable({ seats: ok(new Set(["holder"])) })))).toEqual([]);
-	expect(staleClaims(dead, [], NOW, liveness(readable({ mail: ok(new Map([["holder", NOW - 2 * HOUR]])) })))).toEqual([]);
-	expect(staleClaims(dead, [], NOW, liveness(readable({ reservations: ok(new Set(["holder"])) })))).toEqual([]);
+	expect(staleClaims(dead, [], NOW, liveness(readable({ reservations: ok(new Map([["holder", NOW + HOUR]])) })))).toEqual([]);
+	expect(staleClaims(dead, [], NOW, liveness(readable({ reservations: ok(new Map([["holder", NOW - HOUR]])) })))).toMatchObject([{ liveness: "DEAD" }]);
 });
 
 test("AC1 planted: unreadable liveness lists the row as UNKNOWN with no reclaim, never drops it", () => {

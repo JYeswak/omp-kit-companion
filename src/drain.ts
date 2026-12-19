@@ -87,7 +87,7 @@ export function reclaimCommand(id: string, revision: string, nowMs: number): str
 
 /** Orphaned in_progress/rework claims, regardless of tracker touch age.
  * A DEAD or absent holder gets an atomic reclaim; unreadable liveness remains
- * UNKNOWN with no reclaim. Live seat, mail activity or reservation protects it. */
+ * UNKNOWN with no reclaim. Live seat or reservation protects it. */
 export function staleClaims(
 	issues: readonly DrainIssue[],
 	comments: readonly DrainComment[],
