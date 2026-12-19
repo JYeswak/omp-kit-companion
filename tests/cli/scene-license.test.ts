@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { PACKAGE_FILES } from "../../scripts/package-release.ts";
+// Loaded at runtime so scripts/plant-parent.sh can substitute the parent manifest through SCENE_LICENSE_MANIFEST.
+const { PACKAGE_FILES } = (await import(process.env.SCENE_LICENSE_MANIFEST ?? "../../scripts/package-release.ts")) as { PACKAGE_FILES: string[] };
 
 function sceneLicenseProblems(manifestFiles: string[], read: (rel: string) => string): string[] {
 	const problems: string[] = [];
