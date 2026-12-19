@@ -7,3 +7,4 @@
 - The Agent Mail replay script, the storage-root gate scripts and their tests are deleted; disk admission no longer lists them.
 - `kit-inbox-wake` wakes on the Board alone: the `am` backend, the `amRead` argv and the legacy cursor poll are gone, replaced by the resolved state.
 - `scripts/review-route.py` reads Board actors and records routing with `br comments` only.
+- The CLI and its command table drop the `am` gate on save, the `am-retain` handler and every Agent Mail flag and scope row.
