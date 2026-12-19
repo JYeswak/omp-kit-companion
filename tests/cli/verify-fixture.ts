@@ -259,8 +259,10 @@ if (refused && !commitBeforeRefusal) {
 appendFileSync(log, a.join(" ") + "\x1e");
 if (a[0] === "update" && row) {
 	if (value("--if-unchanged") !== undefined && value("--if-unchanged") !== row.updated_at) process.exit(6);
-	for (const [flag, field] of [["--status", "status"], ["--description", "description"], ["--acceptance-criteria", "acceptance_criteria"], ["--acceptance", "acceptance_criteria"]])
+	for (const [flag, field] of [["--status","status"],["--description","description"],["--acceptance-criteria","acceptance_criteria"],["--acceptance","acceptance_criteria"]])
 		if (value(flag) !== undefined) row[field] = value(flag);
+	const addedLabels = value("--add-label");
+	if (addedLabels !== undefined) row.labels = [...new Set([...(Array.isArray(row.labels) ? row.labels : []), ...addedLabels.split(",").map(label => label.trim()).filter(label => label !== "")])];
 	for (const [flag, checked] of [["--check-acceptance", true], ["--uncheck-acceptance", false]]) {
 		if (value(flag) === undefined) continue;
 		const selected = new Set(value(flag).split(",").map(Number));
