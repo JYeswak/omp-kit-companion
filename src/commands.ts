@@ -1532,8 +1532,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		{ name: "--project", value: "PATH", description: "Project checkout (default: the current git root)" },
 	], example: "omp-kit reserve 'src/mod/**' --reason fix-parser --json", runnable: false, mutation: true, dataSchema: reservationData },
 	{ name: "release", description: "Release this seat's Board reservations: the named globs, or every one with --all", usage: "release GLOB...|--all [--reason BEAD] [--project PATH]", argument: "GLOB...", maxArguments: 129, flags: [
-		{ name: "--all", description: "Release every reservation this seat holds (in place of globs)" },
-		{ name: "--reason", value: "BEAD", description: "Release only holds for this bead (default: every hold in scope)" },
+		{ name: "--all", description: "Release every reservation this seat holds (in place of globs)" }, { name: "--reason", value: "BEAD", description: "Release only holds for this bead (default: every hold in scope)" },
 		{ name: "--project", value: "PATH", description: "Project checkout (default: the current git root)" },
 	], example: "omp-kit release --all --json", runnable: false, mutation: true, dataSchema: reservationData },
 	{ name: "reservations", description: "List open Board reservations for a project; --check-staged refuses (exit 1) staged paths another holder reserved, for the pre-commit member", usage: "reservations [--project PATH] [--check-staged] [--json]", flags: [

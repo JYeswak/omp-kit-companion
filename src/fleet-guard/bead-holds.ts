@@ -13,5 +13,13 @@ export function beadOfReason(reason: string): string {
 
 /** The bead a hold belongs to; snapshots written before bead labels read as unlabeled. */
 export function holdBead(hold: { bead?: string }): string {
-	return typeof hold.bead === "string" ? hold.bead : "";
+return typeof hold.bead === "string" ? hold.bead : "";
+}
+/** WIPLIMIT1 (ompkit-5kon1): a same-seat overlap naming a different bead is a conflict everywhere
+* except the atomic land path, which keeps the legacy same-holder borrow. Either side unlabeled
+* keeps the legacy skip, so holds written before bead labels never newly conflict. Pure helper
+* (no imports); moved here from board-reservations.ts (MODULESIZE1) so the over-cap module shrinks. */
+export function beadConflictsFor<H extends { holder: string; path: string; exclusive: boolean; bead?: string }>(holds: readonly H[], holder: string, path: string, bead: string, atomic: boolean, overlaps: (a: string, b: string) => boolean): H[] {
+return holds.filter((h) => h.exclusive && overlaps(h.path, path) &&
+(h.holder !== holder || (!atomic && bead !== "" && holdBead(h) !== "" && holdBead(h) !== bead)));
 }

@@ -1,5 +1,4 @@
-import { readBoardHoldsSync } from "./board-read.ts";
-import { holdBead } from "./bead-holds.ts";
+import { readBoardHoldsSync } from "./board-read.ts"; import { holdBead } from "./bead-holds.ts";
 import { sameHolder } from "./holder.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -592,14 +591,9 @@ const ONLY_UNCOVERED_REASON =
 
 interface ReservationHold {
 	pattern: string;
-	bead: string;
 }
 
-interface ForeignHold {
-	pattern: string;
-	holder: string;
-	bead: string;
-}
+interface ForeignHold { pattern: string; holder: string; bead: string }
 
 export interface AttestedReservation {
 	agent: unknown;
@@ -615,7 +609,7 @@ function readReservationHolds(repoRoot: string, agent: string, readBoard: typeof
 	const nowMs = Date.now();
 	const live = read.holds.filter((hold) => hold.exclusive && hold.until > nowMs);
 	return {
-		holds: live.filter((hold) => sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path, bead: holdBead(hold) })),
+		holds: live.filter((hold) => sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path })),
 		foreign: live.filter((hold) => !sameHolder(hold.holder, agent)).map((hold) => ({ pattern: hold.path, holder: hold.holder, bead: holdBead(hold) })),
 	};
 }
