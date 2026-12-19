@@ -10,6 +10,7 @@ import { holderVerdict, readLivenessSourcesAsync } from "../src/holder-liveness.
 import type { HolderVerdict } from "../src/holder-liveness.ts";
 import { gateFromReason, observeNativeToolModel, recordGateEvent, trackerAct, type NativeToolAttribution } from "./gate-events";
 import { recordNativeToolAttempt, type NativeToolAttemptInput } from "../src/native-tool-attempts.ts";
+import { CANDIDATE_PR_CLOSED_MARK, parseOpenCandidatePr } from "../src/pr-review-state.ts";
 import { parseCommit, planAutocomplete, reservationProjectKey } from "./commit-autocomplete";
 import { renderEnvelope } from "../src/kitlib/findings.ts";
 import { agentMailStorageRoot } from "../src/holder-liveness.ts";
@@ -1301,7 +1302,8 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 					: subcommand === "update" && (nativeStatus === "in_progress" || nativeStatus === "inprogress") ? "start"
 						: subcommand === "update" && (nativeStatus === "in_review" || nativeStatus === "inreview") ? "review"
 							: subcommand === "update" && nativeStatus === "open" ? "release"
-								: subcommand === "update" && assignee !== null ? "custody" : null;
+								: subcommand === "reopen" ? "release"
+									: subcommand === "update" && assignee !== null ? "custody" : null;
 		if (operation === null) continue;
 		requests.push({ bin: argv[0]!, ids, cwd: line.cwd, db, identities, operation, actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: nativeStatus ?? null, reason, argv, force, addLabels });
 	}
@@ -1363,7 +1365,7 @@ export async function paneIdentities(exec: FlywheelExec, env: Record<string, str
 	return names;
 }
 
-export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string } | { ok: false; why: string; /** RELTIMEOUT1: the read was killed at its deadline, which is retryable and not a refusal of the bead. */ timedOut?: boolean };
+export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string; /** REVIEWSTATE1: comment texts, read for the release guard only. */ comments?: string[] } | { ok: false; why: string; /** RELTIMEOUT1: the read was killed at its deadline, which is retryable and not a refusal of the bead. */ timedOut?: boolean };
 type BeadStateWithAuthorship = BeadState & {
 	authorship?: { known: boolean; createdBy: string | null; doneAuthors: string[]; comments: { author: string; text: string; createdAt: number }[]; acceptance: string | null };
 };
@@ -1405,6 +1407,7 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 			return { ok: false, why: `${id} returned no qualified native issue/owner record` };
 		}
 		const owner = typeof assignee === "string" ? assignee.trim() : "";
+		const commentTexts = field(row, "comments");
 		let authorship: BeadStateWithAuthorship["authorship"];
 		if (request.operation === "close") {
 			const rawCreator = field(row, "created_by");
@@ -1453,7 +1456,7 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 				updatedAt: typeof revised === "string" ? revised : null,
 			};
 		}
-		const plain = { ok: true as const, id: canonical, status, assignee: owner === "" ? null : owner, updatedAt: typeof revised === "string" ? revised : null };
+		const plain = { ok: true as const, id: canonical, status, assignee: owner === "" ? null : owner, updatedAt: typeof revised === "string" ? revised : null, comments: Array.isArray(commentTexts) ? commentTexts.flatMap((comment) => { const text = field(comment, "text"); return typeof text === "string" ? [text] : []; }) : undefined };
 		if (request.operation === "review") { const criteria = field(row, "acceptance_criteria"); return { ...plain, acceptance: typeof criteria === "string" ? criteria : "" }; }
 		return plain;
 	} catch {
@@ -1994,15 +1997,13 @@ export async function readBeadStateForRelease(exec: FlywheelExec, request: Pick<
 	};
 }
 
+export const REVIEW_CANDIDATE_OPEN = "REVIEW_CANDIDATE_OPEN"; // REVIEWSTATE1: parking a bead with an open candidate PR back to open is refused.
 /**
- * DRAIN1 (ompkit-kdbz.1.1) atomic parking: releasing a live held claim
- * (in_progress/rework with an assignee) should write OPEN plus a cleared
- * assignee under the seen revision in one call, by the holder. A bare
- * `--status open` that preserves a stale assignee, or omits the revision the
- * writer saw, is noted before mutation so status/assignee cannot silently split.
- * Unverifiable releases (no explicit id, unreadable bead) and third-party parks
- * of a live claim stay PARTIAL_RELEASE_REFUSED: unknown state and write-ownership
- * conflicts. Repairs of ownerless or already-open beads pass untouched.
+ * DRAIN1 (ompkit-kdbz.1.1) atomic parking: releasing a live held claim writes OPEN plus a cleared
+ * assignee under the seen revision; a bare release is noted (RELEASE_NOTICE), third-party parks of live
+ * claims stay PARTIAL_RELEASE_REFUSED, and repairs of ownerless or already-open beads pass untouched.
+ * REVIEWSTATE1 (ompkit-o9i8g6.2): parking a bead with an open candidate pull request back to open is
+ * refused (REVIEW_CANDIDATE_OPEN naming the pull request); closed and already-open beads pass untouched.
  */
 async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps): Promise<FlywheelToolCallResult | undefined> {
 	if (request.ids.length === 0) return refuseRelease(request, "name an explicit bead id; a last-touched release cannot be verified as atomic.");
@@ -2010,6 +2011,8 @@ async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps):
 	for (const id of request.ids) {
 		const found = await readBeadStateForRelease(deps.exec, request, id);
 		if (!found.ok) return refuseRelease(request, `cannot verify ${id} before parking: ${found.why}.`);
+		const candidate = found.status === "open" || found.status === "closed" || found.comments === undefined ? null : parseOpenCandidatePr(found.comments);
+		if (candidate !== null) return { block: true, reason: `kit-flywheel-guard ${REVIEW_CANDIDATE_OPEN}: ${found.id} has open candidate pull request #${candidate.number}${candidate.url === null ? "" : ` (${candidate.url})`}; parking it back to open would re-offer finished work for a rebuild. Review and land the pull request, or close it and record \`br comments add ${found.id} "${CANDIDATE_PR_CLOSED_MARK} #${candidate.number}"\`. Nothing was changed.` };
 		const live = (found.status === "in_progress" || found.status === "rework") && found.assignee !== null;
 		if (!live) continue;
 		const before = `${found.id} is ${found.status}/${found.assignee} at revision ${found.updatedAt ?? "unknown"}`;
@@ -2018,12 +2021,8 @@ async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps):
 			if (blocker === null) continue;
 			return refuseRelease(request, `${before}: only the holder parks a live claim; a third-party half-park is refused, route the transfer through ${found.assignee}. A third-party reclaim passes only for a dead holder: ${blocker}`);
 		}
-		if (request.assignee !== "") {
-			return releaseNotice(request, `${before}: parking should clear the assignee atomically (--assignee ""); omitting it preserves a stale owner on an open bead.`);
-		}
-		if (request.ifUnchanged === null) {
-			return releaseNotice(request, `${before}: parking should name the seen revision (--if-unchanged ${found.updatedAt ?? "<updated_at>"}); an unguarded write can discard the other writer's revision.`);
-		}
+		if (request.assignee !== "") return releaseNotice(request, `${before}: parking should clear the assignee atomically (--assignee ""); omitting it preserves a stale owner on an open bead.`);
+		if (request.ifUnchanged === null) return releaseNotice(request, `${before}: parking should name the seen revision (--if-unchanged ${found.updatedAt ?? "<updated_at>"}); an unguarded write can discard the other writer's revision.`);
 	}
 	return undefined;
 }
