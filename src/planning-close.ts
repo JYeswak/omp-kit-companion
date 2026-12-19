@@ -14,7 +14,7 @@
  * refused before any write, and the bead count never changes: the loop updates
  * existing beads only.
  */
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
 	buildRoleSpawnArgv,
@@ -26,6 +26,7 @@ import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { extractReviewerText } from "./planning-round.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
+import type { DataSchema, Flag } from "./commands.ts";
 import type { PresentationResult } from "./output.ts";
 
 /** A round changed fewer of the plan's lines than this, so it counts as quiet. */
@@ -200,6 +201,12 @@ export function readRoundSnapshots(outDir: string): RoundSnapshot[] {
 	return [...byRound.values()].sort((a, b) => a.round - b.round);
 }
 
+/** The flags `planning round` adds for the two PLANCLOSE modes; commands.ts spreads them onto the round entry. */
+export const PLANNING_CLOSE_FLAGS: readonly Flag[] = [
+	{ name: "--close", value: "N", description: "Stop rule in code: read the last N round snapshots in --out and print STOP only after two consecutive rounds under 5% line change (or wording-only), else CONTINUE" },
+	{ name: "--beads", value: "EPIC", description: "Polish every bead under EPIC through br; refuses a rewrite that drops the five prior-art lines and never creates or deletes beads" },
+];
+
 export type PlanningCloseOptions = { outDir: string; rounds: number; cwd?: string };
 export type PlanningCloseDeps = { readSnapshots?: (outDir: string) => RoundSnapshot[] };
 
@@ -244,6 +251,31 @@ export function runPlanningRoundClose(options: PlanningCloseOptions, deps: Plann
 		verification: "PERFORMED",
 	};
 }
+
+// Output schemas published under `command_data["planning round"]`: one command, three run modes plus refusal.
+const planningRoundOutputSchema = { type: "object", required: ["kind", "overall", "mission", "round", "findings", "text"], properties: {
+	kind: { enum: ["planning-round"] }, overall: { enum: ["OK", "FINDINGS", "NOT_RUN"] }, mission: { type: "string" },
+	round: { type: "number" }, lab: { type: "string" }, model: { type: "string" }, fresh: { type: "boolean" },
+	findings: { type: "number" }, plan_sha256_before: { type: "string" }, reran: { type: "boolean" },
+	out: { type: "string" }, text: { type: "string" },
+} };
+export const planningCloseData: DataSchema = { type: "object", required: ["kind", "overall", "verdict", "rounds", "requested_rounds", "text"], properties: {
+	kind: { enum: ["planning-close"] }, overall: { enum: ["STOP", "CONTINUE", "REFUSED"] },
+	verdict: { enum: ["STOP", "CONTINUE"] }, rounds: { type: "number" }, requested_rounds: { type: "number" },
+	changes: { type: "array", items: { type: "number" } }, wording_only: { type: "array", items: { type: "boolean" } },
+	quiet_rounds: { type: "number" }, out: { type: "string" }, text: { type: "string" },
+} };
+export const planningBeadsData: DataSchema = { type: "object", required: ["kind", "overall", "epic", "beads", "text"], properties: {
+	kind: { enum: ["planning-beads"] }, overall: { enum: ["OK", "PARTIAL", "REFUSED", "UNKNOWN"] },
+	epic: { type: "string" }, beads: { type: "number" }, count_after: { type: "number" },
+	updated: { type: "array", items: { type: "string" } },
+	refused: { type: "array", items: { type: "object", required: ["id", "dropped"], properties: { id: { type: "string" }, dropped: { type: "array", items: { type: "string" } } } } },
+	text: { type: "string" },
+} };
+/** anyOf is outside the shared DataSchema shape, so the union publishes through a cast that leaves runtime JSON unchanged. */
+export const planningRoundModesData = { type: "object", required: [], properties: {},
+	anyOf: [planningRoundOutputSchema, planningCloseData, planningBeadsData, { type: "object", required: ["overall"], properties: { overall: { type: "string" } } }],
+} as unknown as DataSchema;
 
 export type BeadRef = { id: string; parent: string | null; description: string };
 
@@ -479,6 +511,54 @@ export async function runPlanningRoundBeads(
 		data: { kind: "planning-beads", overall: "OK", epic, beads: countAfter, updated, refused: [], text },
 		verification: "PERFORMED",
 	};
+}
+
+export type PlanningRoundModeRequest = { readonly flags: ReadonlyMap<string, string | true> };
+export type PlanningRoundModeContext = { cwd: string; kitRoot: string };
+
+function modeRefusal(code: string, message: string, remediation: string): PresentationResult {
+	return { code: 2, data: { overall: "NOT_RUN" }, errors: [{ code, message, remediation }], verification: "NOT_RUN" };
+}
+
+/**
+ * The `--close N` and `--beads EPIC` branches of `planning round`. Null means neither
+ * flag was given and the caller runs the plain review round.
+ */
+export function planningRoundModesCommand(request: PlanningRoundModeRequest, context: PlanningRoundModeContext): PresentationResult | Promise<PresentationResult> | null {
+	const close = request.flags.get("--close");
+	const beads = request.flags.get("--beads");
+	if (close === undefined && beads === undefined) return null;
+	const out = request.flags.get("--out");
+	const reviewerModel = request.flags.get("--reviewer-model");
+	if (close !== undefined && beads !== undefined)
+		return modeRefusal("INVALID_FLAG", "--close and --beads are separate modes", "Run one of `planning round --close N` or `planning round --beads EPIC` per invocation.");
+	if (close !== undefined) {
+		if (typeof out !== "string" || !out.trim())
+			return modeRefusal("INVALID_FLAG", "--close requires --out", "Use omp-kit planning round --close N --out DIR; the rounds the producer wrote live there.");
+		if (typeof close !== "string" || !/^\d+$/.test(close))
+			return modeRefusal("INVALID_FLAG", "--close requires a whole number of comparisons", "Use omp-kit planning round --close 2 --out DIR.");
+		return runPlanningRoundClose({ outDir: out, rounds: Number(close), cwd: context.cwd });
+	}
+	if (typeof beads !== "string" || !beads.trim())
+		return modeRefusal("INVALID_FLAG", "--beads requires one epic id", "Use omp-kit planning round --beads EPIC.");
+	const reviewer = typeof reviewerModel === "string" ? reviewerModel : "";
+	return runPlanningRoundBeads(
+		{ epic: beads, outDir: typeof out === "string" ? out : undefined, cwd: context.cwd, kitRoot: context.kitRoot },
+		{ rewrite: makePolishRewrite({ reviewerModel: reviewer, cwd: context.cwd, kitRoot: context.kitRoot }) },
+	);
+}
+
+/**
+ * PLANCLOSE1 producer half: a completed review round leaves round_<n>.md beside
+ * rounds.jsonl, so `--close N` diffs the plan the round actually reviewed. A
+ * failed copy never fails the round.
+ */
+export function writeRoundSnapshot(result: PresentationResult, plan: string, out: string, cwd: string = process.cwd()): void {
+	const round = (result.data as Record<string, unknown>)["round"];
+	if (result.code !== 0 || typeof round !== "number") return;
+	try {
+		copyFileSync(resolve(cwd, plan), join(resolve(cwd, out), `round_${round}.md`));
+	} catch { /* the round row stands even when its snapshot cannot be copied */ }
 }
 
 /** Real reviewer for the polish loop: one fresh `omp -p` pass per bead, bounded, with the pinned prompt. */

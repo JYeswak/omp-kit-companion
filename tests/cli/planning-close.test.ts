@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import type * as PlanningCloseModule from "../../src/planning-close.ts";
 
 // Runtime-selected on purpose: scripts/plant-parent.sh points CLOSE_MODULE at the
@@ -265,6 +265,34 @@ test("the CLI accepts --beads EPIC without --out and only close demands --out", 
     });
     const closeOutput = new TextDecoder().decode(closeNoOut.stdout) + new TextDecoder().decode(closeNoOut.stderr);
     expect(closeOutput).toContain("--close requires --out");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, fixtureDeadlineS(60) * 1000);
+
+test("planning-close owns the CLI mode handler, flags and mode schemas so cli.ts and commands.ts stay at their line caps", () => {
+  expect(typeof mod.planningRoundModesCommand).toBe("function");
+  expect(typeof mod.writeRoundSnapshot).toBe("function");
+  expect(mod.PLANNING_CLOSE_FLAGS.map((flag) => flag.name)).toEqual(["--close", "--beads"]);
+  const modes: unknown = mod.planningRoundModesData;
+  expect(typeof modes === "object" && modes !== null && "anyOf" in modes && Array.isArray(modes.anyOf)).toBe(true);
+
+  const context = { cwd: repoRoot, kitRoot: repoRoot };
+  expect(mod.planningRoundModesCommand({ flags: new Map() }, context)).toBeNull();
+  const noOut = mod.planningRoundModesCommand({ flags: new Map([["--close", "2"]]) }, context);
+  expect(noOut === null || noOut instanceof Promise).toBe(false);
+  if (noOut === null || noOut instanceof Promise) throw new Error("expected a --close refusal");
+  expect(noOut.errors?.[0]?.code).toBe("INVALID_FLAG");
+  expect(noOut.errors?.[0]?.message).toContain("--out");
+
+  const dir = workDir("snapshot");
+  try {
+    writeFileSync(join(dir, "PLAN.md"), "# Plan\n\nline\n", "utf8");
+    mod.writeRoundSnapshot({ code: 0, data: { round: 2 }, verification: "PERFORMED" }, "PLAN.md", dir, dir);
+    expect(readFileSync(join(dir, "round_2.md"), "utf8")).toBe("# Plan\n\nline\n");
+    // A failed round leaves no snapshot behind.
+    mod.writeRoundSnapshot({ code: 1, data: { round: 3 }, verification: "PERFORMED" }, "PLAN.md", dir, dir);
+    expect(() => readFileSync(join(dir, "round_3.md"), "utf8")).toThrow();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

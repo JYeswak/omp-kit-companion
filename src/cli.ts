@@ -8,7 +8,7 @@ import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-
 import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
 import { renderEnvelope } from "./kitlib/findings.ts";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
@@ -107,8 +107,7 @@ import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
-import { runPlanningRound } from "./planning-round.ts";
-import { makePolishRewrite, runPlanningRoundBeads, runPlanningRoundClose } from "./planning-close.ts";
+import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
 import { missionAnchorStatus, validateMissionRecord } from "./mission.ts";
@@ -6047,31 +6046,10 @@ function planningReviewsCommand(request: ParsedCommand): CliResult {
 }
 registerCommandHandler("planning reviews", planningReviewsCommand);
 async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> {
-	const close = request.flags.get("--close");
-	const beads = request.flags.get("--beads");
 	const plan = request.flags.get("--plan");
 	const mission = request.flags.get("--mission");
 	const reviewerModel = request.flags.get("--reviewer-model");
-	const out = request.flags.get("--out");
-	if (close !== undefined || beads !== undefined) {
-		if (close !== undefined && beads !== undefined)
-			return refusal("INVALID_FLAG", "--close and --beads are separate modes", "Run one of `planning round --close N` or `planning round --beads EPIC` per invocation.");
-		if (close !== undefined) {
-			if (typeof out !== "string" || !out.trim())
-				return refusal("INVALID_FLAG", "--close requires --out", "Use omp-kit planning round --close N --out DIR; the rounds the producer wrote live there.");
-			if (typeof close !== "string" || !/^\d+$/.test(close))
-				return refusal("INVALID_FLAG", "--close requires a whole number of comparisons", "Use omp-kit planning round --close 2 --out DIR.");
-			return runPlanningRoundClose({ outDir: out, rounds: Number(close), cwd: process.cwd() });
-		}
-		if (typeof beads !== "string" || !beads.trim())
-			return refusal("INVALID_FLAG", "--beads requires one epic id", "Use omp-kit planning round --beads EPIC.");
-		const kitRoot = kitIdentity().release.root ?? resolve(import.meta.dir, "..");
-		const reviewer = typeof reviewerModel === "string" ? reviewerModel : "";
-		return runPlanningRoundBeads(
-			{ epic: beads, outDir: typeof out === "string" ? out : undefined, cwd: process.cwd(), kitRoot },
-			{ rewrite: makePolishRewrite({ reviewerModel: reviewer, cwd: process.cwd(), kitRoot }) },
-		);
-	}
+	const out = request.flags.get("--out"); const modeResult = planningRoundModesCommand(request, { cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); if (modeResult !== null) return modeResult;
 	if (typeof plan !== "string" || !plan.trim())
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof mission !== "string" || !mission.trim())
@@ -6080,16 +6058,7 @@ async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> 
 		return refusal("INVALID_FLAG", "--reviewer-model requires a non-empty model", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
 	if (typeof out !== "string" || !out.trim())
 		return refusal("INVALID_FLAG", "--out requires a non-empty directory", "Use omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR.");
-	const cwd = process.cwd();
-	const result = await runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd, kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") });
-	// PLANCLOSE1: the producer leaves one plan snapshot per round beside rounds.jsonl, so `--close` reads real history.
-	const round = (result.data as Record<string, unknown>)["round"];
-	if (result.code === 0 && typeof round === "number") {
-		try {
-			copyFileSync(resolve(cwd, plan), join(resolve(cwd, out), `round_${round}.md`));
-		} catch { /* the round row stands even when its snapshot cannot be copied */ }
-	}
-	return result;
+	const result = await runPlanningRound({ plan, mission, reviewerModel, outDir: out, cwd: process.cwd(), kitRoot: kitIdentity().release.root ?? resolve(import.meta.dir, "..") }); writeRoundSnapshot(result, plan, out); return result;
 }
 registerCommandHandler("planning round", planningRoundCommand);
 function missionValidateCommand(request: ParsedCommand): CliResult {
