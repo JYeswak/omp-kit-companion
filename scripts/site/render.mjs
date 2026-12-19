@@ -149,6 +149,114 @@ function checkInstrumentSlot(slot, where) {
   return visualFigure({ named: `${base}@${item.version}`, id: base, r, data, instrument: base });
 }
 
+// ---------- story gaps (GAPSTATUS1) ----------
+// A story gap is data: { text, bead }. Its status is derived from the bead record the tracker
+// returns at build time, never typed into the page. The three tokens and their labels are the
+// whole vocabulary; anything else is `unknown` and `site check` refuses it.
+export const GAP_TOKENS = ['planned', 'being-built', 'shipped'];
+export const GAP_WORDS = { planned: 'planned', 'being-built': 'being built', shipped: 'shipped' };
+const GAP_STATUS = { open: 'planned', in_progress: 'being-built', closed: 'shipped' };
+const BR_READ_DEADLINE_S = 10;
+const BEAD_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+/** The release a closed bead shipped in: the record's own field, a `release:<v>` label, or a
+ *  version named in the close reason. Null when the record carries none. */
+function closingRelease(record) {
+  if (typeof record.release === 'string' && record.release.trim()) return record.release.trim();
+  const labels = Array.isArray(record.labels) ? record.labels : [];
+  for (const label of labels) {
+    const m = typeof label === 'string' ? label.match(/^release:(.+)$/) : null;
+    if (m) return m[1].trim();
+  }
+  const reason = typeof record.close_reason === 'string' ? record.close_reason : '';
+  const m = reason.match(/\b(?:release|shipped in)\s+v?(\d+\.\d+\.\d+)\b/i);
+  return m ? m[1] : null;
+}
+
+const closedDate = (record) => {
+  const value = typeof record.closed_at === 'string' ? record.closed_at : '';
+  return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : null;
+};
+
+/** A bead record becomes one derived status. `unknown` is the honest answer for a status this
+ *  page has no rule for; the checker refuses it rather than guessing planned. */
+export function deriveGapStatus(record) {
+  if (!record || typeof record !== 'object') return null;
+  const raw = String(record.status == null ? '' : record.status).trim();
+  const token = GAP_STATUS[raw];
+  if (!token) return { token: 'unknown', label: raw ? `status '${raw}'` : 'unreadable', release: null, date: null };
+  if (token === 'planned') return { token, label: GAP_WORDS.planned, release: null, date: null };
+  if (token === 'being-built') {
+    const who = typeof record.assignee === 'string' ? record.assignee.trim() : '';
+    return { token, label: who ? `being built by ${who}` : GAP_WORDS['being-built'], release: null, date: null };
+  }
+  const release = closingRelease(record);
+  const date = closedDate(record);
+  const label = release && date ? `shipped in ${release} on ${date}` : release ? `shipped in ${release}` : date ? `shipped on ${date}` : GAP_WORDS.shipped;
+  return { token, label, release, date };
+}
+
+/** The story data's gap entries, in order. A page without a story block has none. */
+export function storyGaps(content) {
+  const gaps = content && content.story ? content.story.gaps : null;
+  return Array.isArray(gaps) ? gaps : [];
+}
+
+/** One bead record through the lock-free reader: `br show <id> --json --no-db` (plain `br show`
+ *  contends on the workspace write lock). Null when the read fails or the output is not a record. */
+async function readBeadRecord(id) {
+  if (typeof Bun === 'undefined' || typeof Bun.$ !== 'function') return null;
+  let timer;
+  const slow = new Promise((resolve) => { timer = setTimeout(() => resolve(null), BR_READ_DEADLINE_S * 1000); });
+  try {
+    const out = await Promise.race([Bun.$`br show ${id} --json --no-db`.quiet().nothrow().text(), slow]);
+    if (typeof out !== 'string' || !out.trim()) return null;
+    const parsed = JSON.parse(out);
+    return Array.isArray(parsed) ? parsed[0] ?? null : parsed;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Records for every named bead, keyed by id. The renderer and the checker share this one reader. */
+export async function readBeadRecords(ids) {
+  const records = new Map();
+  for (const id of ids) {
+    if (typeof id !== 'string' || !BEAD_ID.test(id)) continue;
+    const record = await readBeadRecord(id);
+    if (record) records.set(id, record);
+  }
+  return records;
+}
+
+// The rendered gap list. A gap without a bead is still shown (its text is the author's), but it
+// carries no bead id and an `unknown` token, which `site check` refuses.
+function gapSection(gaps, readBead, title) {
+  if (!gaps.length) return '';
+  const items = gaps.map((gap) => {
+    const text = gap && gap.text != null ? String(gap.text) : '';
+    const bead = gap && typeof gap.bead === 'string' ? gap.bead.trim() : '';
+    const record = bead ? readBead(bead) : null;
+    const status = bead
+      ? (deriveGapStatus(record) ?? { token: 'unknown', label: 'unverified', release: null, date: null })
+      : { token: 'unknown', label: 'no bead named', release: null, date: null };
+    const attrs = ['class="gap"', `data-gap-status="${esc(status.token)}"`];
+    if (bead) attrs.push(`data-gap-bead="${esc(bead)}"`);
+    if (status.release) attrs.push(`data-gap-release="${esc(status.release)}"`);
+    if (status.date) attrs.push(`data-gap-date="${esc(status.date)}"`);
+    return `<li ${attrs.join(' ')}>
+  <p class="gap-text">${esc(text)}</p>
+  <p class="gap-status">${esc(status.label)}</p>
+</li>`;
+  });
+  return `<section class="gaps" aria-labelledby="gaps-h">
+  <h2 id="gaps-h">${esc(title)}</h2>
+  <ul class="gap-list">${items.join('')}</ul>
+</section>`;
+}
+
 function headlineWithAccent(h) {
   if (!h || !h.text) refuse('R03_NO_ACCENT_PHRASE', 'hero.headline.text is empty');
   if (!h.accent) refuse('R03_NO_ACCENT_PHRASE', 'hero.headline.accent is empty: a display heading needs exactly one emphasised phrase');
@@ -243,7 +351,7 @@ const SECTION = {
 };
 
 // ---------- page ----------
-function renderSite(content) {
+function renderSite(content, options = {}) {
   figureSerial = 0;
   if (!content.site || !content.site.title) refuse('R22_SECTION_NO_ARTIFACT', 'content.site.title is required');
   if (content.site.spec && content.site.spec !== grammar.spec_version) refuse('R27_VERSION_MISMATCH', `content targets spec ${content.site.spec}, renderer is ${grammar.spec_version}`);
@@ -263,6 +371,12 @@ function renderSite(content) {
     return s.id ? html.replace('<section ', `<section id="${esc(s.id)}" `) : html;
   }).join('\n');
   if (!body) refuse('R22_SECTION_NO_ARTIFACT', 'no sections');
+  const readBead = typeof options.readBead === 'function' ? options.readBead : () => null;
+  const gaps = storyGaps(content);
+  const gapsTitle = content.story && typeof content.story.gapsTitle === 'string' && content.story.gapsTitle.trim()
+    ? content.story.gapsTitle.trim()
+    : 'What we are closing';
+  const gapsHtml = gapSection(gaps, readBead, gapsTitle);
 
   const rootVars = [
     ['ink', tokens.surface.ink.value], ['panel', tokens.surface.panel.value], ['raise', tokens.surface.raise.value],
@@ -313,6 +427,13 @@ section{padding-block:clamp(2.5rem,6vh,5rem);min-width:0}
 .close{padding-block-end:clamp(3rem,8vh,6rem)}
 .opener{padding-block:clamp(2rem,5vh,3.5rem)}
 .lede{font-size:1.2rem;line-height:1.55;color:var(--soft);max-width:var(--measure)}
+.gaps{padding-block:clamp(2rem,5vh,3.5rem)}
+.gap-list{list-style:none;margin:0;padding:0;display:grid;gap:.9rem;max-width:var(--measure)}
+.gap{border-left:2px solid var(--line);padding-left:1rem}
+.gap-text{margin:0;color:var(--text)}
+.gap-status{margin:.15rem 0 0;font-family:var(--mono);font-size:.72rem;letter-spacing:.06em;color:var(--muted)}
+.gap[data-gap-status="shipped"] .gap-status{color:var(--state-verified)}
+.gap[data-gap-status="being-built"] .gap-status{color:var(--state-measured)}
 .compare,.ledger,.gallery{scroll-margin-top:2rem}
 .receipt{font-family:var(--mono);font-size:.72rem;letter-spacing:.06em}
 .table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
@@ -353,6 +474,7 @@ ${INSTRUMENT_CSS}
 <header><p class="kicker">${esc(content.site.mast || '')}</p></header>
 <main>
 ${body}
+${gapsHtml}
 </main>
 <footer>Built from spec ${esc(grammar.spec_version)}; every value resolves to a token.</footer>
 </body>
@@ -367,8 +489,10 @@ if (import.meta.main) {
     process.exit(2);
   }
   const content = JSON.parse(readFileSync(inFile, 'utf8'));
+  const ids = [...new Set(storyGaps(content).map((gap) => (gap && typeof gap.bead === 'string' ? gap.bead.trim() : '')).filter(Boolean))];
+  const records = await readBeadRecords(ids);
   try {
-    const html = renderSite(content);
+    const html = renderSite(content, { readBead: (id) => (records.has(id) ? records.get(id) : null) });
     writeFileSync(outFile, html);
     console.log(JSON.stringify({ ok: true, out: outFile, bytes: Buffer.byteLength(html), spec: grammar.spec_version }));
   } catch (e) {

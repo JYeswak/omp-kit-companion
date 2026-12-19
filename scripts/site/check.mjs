@@ -4,6 +4,7 @@
 // `check --browser` where Playwright is present, or reported UNVERIFIED (never PASS).
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { GAP_TOKENS, GAP_WORDS, deriveGapStatus, readBeadRecords } from './render.mjs';
 
 const here = dirname(new URL(import.meta.url).pathname);
 const SPEC_DIR = resolve(process.argv.includes('--spec')
@@ -251,6 +252,86 @@ add('R27_VERSION_MISMATCH', (html) => {
   return { ok: !!m && m[1] === tokens.spec_version, detail: m ? m[1] : 'no spec-version meta' };
 });
 
+// ---------- story gaps (GAPSTATUS1) ----------
+// A gap's status is derived from the tracker, never typed: the page carries a bead id and a
+// token from the fixed vocabulary, and the label must be the one the record produces.
+const GAP_OPEN = /<(li|div|article|p|span)\b([^>]*)>/gi;
+const gapClasses = (attrs) => {
+  const m = attrs.match(/\bclass="([^"]*)"/i);
+  return m ? m[1].split(/\s+/).filter(Boolean) : [];
+};
+
+/** Every element that claims to be a gap, with its attributes and its bounded inner markup. */
+export function gapBlocks(html) {
+  const blocks = [];
+  for (const m of html.matchAll(GAP_OPEN)) {
+    const attrs = m[2] ?? '';
+    if (!gapClasses(attrs).includes('gap') && !/\bdata-gap-(?:bead|status|release|date)=/.test(attrs)) continue;
+    const start = m.index + m[0].length;
+    const close = new RegExp(`</${m[1]}\\s*>`, 'gi');
+    close.lastIndex = start;
+    const end = close.exec(html);
+    blocks.push({ tag: m[1], attrs, body: end ? html.slice(start, end.index) : '' });
+  }
+  return blocks;
+}
+
+const gapAttr = (attrs, name) => {
+  const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i'));
+  return m ? m[1].trim() : '';
+};
+
+/** The gap's visible status label: the first `.gap-status` paragraph, tags stripped. */
+function gapLabel(body) {
+  const m = body.match(/<p\b[^>]*class="[^"]*\bgap-status\b[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+  if (!m) return '';
+  return m[1]
+    .replace(/<[^>]*>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const GAP_WORD_TEST = {
+  planned: (label) => label === GAP_WORDS.planned,
+  'being-built': (label) => /^being built\b/.test(label),
+  shipped: (label) => /^shipped\b/.test(label),
+};
+
+/** The rendered status must be the one the bead record produces. Every gap also names a bead and
+ *  uses the fixed vocabulary; the site check runs these rows with a tracker reader bound. */
+export function checkGapStatus(html, readBead) {
+  const findings = [];
+  for (const b of gapBlocks(html)) {
+    const bead = gapAttr(b.attrs, 'data-gap-bead');
+    const token = gapAttr(b.attrs, 'data-gap-status');
+    const label = gapLabel(b.body);
+    if (!bead) {
+      findings.push({ code: 'GAP_NO_BEAD', detail: label || '(no label)' });
+      continue;
+    }
+    const record = typeof readBead === 'function' ? readBead(bead) : null;
+    const expected = deriveGapStatus(record);
+    if (!GAP_TOKENS.includes(token)) {
+      if (!expected || expected.token === 'unknown') findings.push({ code: 'GAP_BEAD_UNREADABLE', detail: `${bead}: the tracker returned no usable record` });
+      else findings.push({ code: 'GAP_STATUS_WORD', detail: `${token || '(none)'}: ${label || '(no label)'}` });
+      continue;
+    }
+    if (!GAP_WORD_TEST[token](label)) {
+      findings.push({ code: 'GAP_STATUS_WORD', detail: `${token}: ${label || '(no label)'}` });
+      continue;
+    }
+    if (!expected || expected.token === 'unknown') {
+      findings.push({ code: 'GAP_BEAD_UNREADABLE', detail: `${bead}: the tracker returned no usable record` });
+      continue;
+    }
+    if (expected.token !== token || expected.label !== label) {
+      findings.push({ code: 'GAP_STATUS_DRIFT', detail: `${bead}: page says '${token}: ${label}', the tracker says '${expected.token}: ${expected.label}'` });
+    }
+  }
+  return { ok: findings.length === 0, findings };
+}
+
 // --- the v2 visual gates (R34, R34b, R41, R42) ---------------------------------------------
 // Every rendered graphic must come from a catalogue item, and the page must say which one. The
 // catalogue is read once; without it these rules report UNVERIFIED-boxed failures rather than pass.
@@ -373,11 +454,19 @@ export async function withBrowserTier(file, res) {
   return { ok: res.failed.length === 0 && failed.length === 0, passed: results.filter((r) => r.ok).length, total: results.length, failed: [...res.failed, ...failed], results };
 }
 
-export function runChecks(html, tk = tokens) {
+export function runChecks(html, tk = tokens, opts = {}) {
   const results = checks.map(({ code, fn }) => {
     try { const r = fn(html, tk); return { code, ok: !!r.ok, detail: r.detail }; }
     catch (e) { return { code, ok: false, detail: `threw: ${e.message}` }; }
   });
+  // The gap rules need bead records; without a reader they are not counted rather than passed blindly.
+  if (typeof opts.readBead === 'function') {
+    const gap = checkGapStatus(html, opts.readBead);
+    for (const code of ['GAP_NO_BEAD', 'GAP_STATUS_WORD', 'GAP_BEAD_UNREADABLE', 'GAP_STATUS_DRIFT']) {
+      const hits = gap.findings.filter((f) => f.code === code);
+      results.push({ code, ok: hits.length === 0, detail: hits.map((f) => f.detail) });
+    }
+  }
   const failed = results.filter((r) => !r.ok);
   return { ok: failed.length === 0, passed: results.length - failed.length, total: results.length, failed, results };
 }
@@ -387,7 +476,9 @@ if (import.meta.main) {
   const file = args.find((a) => !a.startsWith('--'));
   if (!file) { console.error('usage: check.mjs <page.html> [--browser]'); process.exit(2); }
   const html = readFileSync(file, 'utf8');
-  let res = runChecks(html);
+  const ids = [...new Set(gapBlocks(html).map((b) => gapAttr(b.attrs, 'data-gap-bead')).filter(Boolean))];
+  const records = await readBeadRecords(ids);
+  let res = runChecks(html, tokens, { readBead: (id) => (records.has(id) ? records.get(id) : null) });
   if (args.includes('--browser')) res = await withBrowserTier(file, res);
   console.log(JSON.stringify(res, null, 1));
   const unverified = res.failed.some((f) => f.unverified);
