@@ -30,7 +30,7 @@ import { previewText } from "../extensions/secret-output-guard.ts";
 
 export interface ScratchRunResult { code: number | null; stdout: string; stderr: string; timedOut?: true; truncated?: true }
 export type ScratchRunner = (args: readonly string[], opts?: {
-	timeoutMs?: number; env?: Record<string, string>; readStdoutFile?: (fd: number, bytes: number) => void;
+	timeoutMs?: number; env?: Record<string, string>; maxOutputBytes?: number; readStdoutFile?: (fd: number, bytes: number) => void;
 	stdoutFileRoot?: string;
 }) => ScratchRunResult;
 
@@ -1161,7 +1161,7 @@ function takeLsofPipeSnapshot(run: ScratchRunner, timeoutMs?: number, onFailure?
 	};
 	const deadlineMs = timeoutMs ?? Math.ceil(LSOF_TIMEOUT_MS * loadFactor());
 	const argv = ["lsof", "-nP", "-Fn"];
-	const options = deadlineMs > 0 ? { timeoutMs: deadlineMs } : {};
+	const options = { ...(deadlineMs > 0 ? { timeoutMs: deadlineMs } : {}), maxOutputBytes: LSOF_FILE_CAP_BYTES };
 	let out: ScratchRunResult;
 	try {
 		out = run(argv, options);
@@ -1275,7 +1275,7 @@ function scratchRetirementClear(deps: ApplyDeps, dir: string, ...priorPaths: str
 export function defaultRunner(args: readonly string[], opts?: Parameters<ScratchRunner>[1]): ScratchRunResult {
 	try {
 		const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-		const options = { deadline_s: (opts?.timeoutMs ?? 30_000) / 1000, max_output_bytes: 8 * 1024 * 1024,
+		const options = { deadline_s: (opts?.timeoutMs ?? 30_000) / 1000, max_output_bytes: opts?.maxOutputBytes ?? 8 * 1024 * 1024,
 			env: args[0] === "ps" ? { ...env, LC_ALL: "C" } : { ...env, ...(opts?.env ?? {}) } };
 		const child = opts?.readStdoutFile === undefined ? runSync(args, options)
 			: runSyncToFile(args, { ...options, max_stdout_bytes: LSOF_FILE_CAP_BYTES, stdout_file_root: opts.stdoutFileRoot }, opts.readStdoutFile);
