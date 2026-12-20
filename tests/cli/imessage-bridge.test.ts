@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { killLiveGroups, run } from "../../src/kitlib/run.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import {
@@ -29,7 +29,7 @@ const scratchRoot = join(source, "var", "agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = ownedTmp("imessage-bridge-tests", { root: scratchRoot });
 afterAll(() => {
-	killLiveGroups();
+	// Do not kill every live group in this shared Bun process: other test files own the fake Board server.
 	scratch.cleanup();
 });
 
