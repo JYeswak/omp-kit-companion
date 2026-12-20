@@ -211,6 +211,7 @@ class Selection(unittest.TestCase):
         self.assertFalse(checker.is_exempt("scripts/kitlib_tmp_extra.py"))
         self.assertFalse(checker.is_exempt("src/kitlib/run.ts"))
         self.assertFalse(checker.is_exempt("tests/fixtures/tempsafe-other/x.sh"))
+        self.assertTrue(checker.is_exempt("skills/frontend-foundations/vendor/extract-taste/measure.mjs"))
 
     def test_language_by_extension_and_shebang(self) -> None:
         self.assertEqual(checker.language("a.tsx", b""), "ts")
