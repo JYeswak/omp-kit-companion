@@ -250,6 +250,9 @@ describe("WRITEOWN1 AC2: a failed reservation lookup refuses with a named error,
 			expect(result?.block).toBe(true);
 			expect(result?.reason).toContain("WRITE_OWN_NO_IDENTITY");
 			expect(result?.reason).toContain("AGENT_NAME");
+			expect(result?.reason).toContain("omp-kit reserve");
+			expect(result?.reason).not.toContain("am file_reservations");
+			expect(result?.reason).not.toContain("MCP file_reservation");
 		});
 	});
 });
