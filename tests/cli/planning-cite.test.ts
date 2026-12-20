@@ -10,7 +10,7 @@ import { planningFixture } from "./planning-convert.helpers.ts";
 
 afterAll(cleanupAllOwnedTmp);
 const repoRoot = resolve(import.meta.dir, "../..");
-const f = planningFixture();
+const f = planningFixture(["package.json", "tests/cli/planning-cite.test.ts"]);
 
 const tuning = {
 	targets: {

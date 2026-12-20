@@ -1,16 +1,58 @@
 // Coverage: src/commands.ts, src/cli.ts, src/kitlib/tmp.ts, src/kitlib/run.ts, scripts/bead_lint.py
-import { test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { expect, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
-import { run, runSync } from "../../src/kitlib/run.ts";
+import { runSync } from "../../src/kitlib/run.ts";
 export type ApplyPlanItem = { slug: string; existing: string; dependsOn?: string[]; parent?: string };
-export function planningFixture() {
+
+/** A frozen product tree for native projection tests. Each old assertion text is retained; these
+ * commands exercise the fixture product independently of the tracker behavior under test. */
+export function planningFixtureParent(cwd: string, extraFiles: readonly string[] = []) {
+	mkdirSync(join(cwd, "tests"), { recursive: true });
+	writeFileSync(join(cwd, "tests/fixture.test.ts"), [
+		'import { expect, test } from "bun:test";',
+		'export const enabled = true;',
+		'test("fixture baseline", () => expect(enabled).toBe(true));',
+		'test("fixture planned behavior", () => expect(enabled).toBe(false));',
+	].join("\n"));
+	const git = (...args: string[]): string => {
+		const result = runFixture(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args],
+			{ cwd, env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: dirname(cwd) } });
+		if (result.rc !== 0) throw new Error(Buffer.from(result.stderr).toString());
+		return Buffer.from(result.stdout).toString().trim();
+	};
+	for (const path of extraFiles) {
+		const target = join(cwd, path);
+		mkdirSync(dirname(target), { recursive: true });
+		copyFileSync(resolve(import.meta.dir, "../..", path), target);
+	}
+	git("init", "-q", "-b", "main");
+	git("add", "--", "tests/fixture.test.ts", ...extraFiles);
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture parent");
+	return git("rev-parse", "HEAD");
+}
+
+export function boundFixturePlan(source: string, cwd: string, parent: string, tracker: string): string {
+	return source.split("\n").map(line => {
+		const text = line.trimStart();
+		if (text.startsWith("WHAT:"))
+			return `repo: ${basename(cwd)}\ntracker: ${tracker}\nland: reviewed exact-source native land\nparent-commit: ${parent}\n` + line;
+		if (!text.startsWith("- [") || text.includes("`")) return line;
+		const planted = text.toLowerCase().includes("planted negative");
+		return line + (planted
+			? " `bun test ./tests/fixture.test.ts -t '^fixture planned behavior$'` -> rc 1"
+			: " `bun test ./tests/fixture.test.ts -t '^fixture baseline$'` -> rc 0");
+	}).join("\n");
+}
+export function planningFixture(extraFiles: readonly string[] = []) {
 const repoRoot = resolve(import.meta.dir, "../..");
 const scratchRoot = join(repoRoot, "var", "agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = ownedTmp("planning-convert-test", { root: scratchRoot }).path;
+const productCwd = join(scratch, "product");
 const cli = join(repoRoot, "src", "cli.ts");
 const validPlan = join(import.meta.dir, "../fixtures/planning-convert/valid.md");
 const negativePlan = join(import.meta.dir, "../fixtures/planning-convert/negative.md");
@@ -21,17 +63,33 @@ const childEnv = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch 
 let registeredCases = 0;
 function isolatedTest(name: string, body: () => void | Promise<void>, timeout?: number) {
 	const register = ++registeredCases % 4 === 0 ? test : test.concurrent;
-	register(name, body, timeout);
+	register(name, body, timeout ?? fixtureDeadlineS(45) * 1000);
 }
 
-type CliRunResult = { exitCode: number; stdout: string; stderr: string };
+type CliRunResult = { exitCode: number; stdout: string; stderr: string; planPath?: string };
+let fixtureProduct: { cwd: string; parent: string } | undefined;
+let planSerial = 0;
 
-async function runCli(args: string[], overrides: Record<string, string> = {}): Promise<CliRunResult> {
-	const result = await run([process.execPath, cli, ...args], { cwd: repoRoot, env: { ...childEnv, ...overrides }, deadline_s: 120 });
+async function runCli(args: string[], overrides: Record<string, string> = {}, cwd?: string): Promise<CliRunResult> {
+	const planIndex = args.indexOf("--plan") + 1;
+	const sourcePlan = args[planIndex];
+	if (!cwd && planIndex && sourcePlan && args[0] === "planning" && args[1] === "convert" && !args.includes("--admit")) {
+		fixtureProduct ??= { cwd: productCwd, parent: planningFixtureParent(productCwd, extraFiles) };
+		cwd = fixtureProduct.cwd;
+		const rootIndex = args.indexOf("--tracker-root");
+		const root = rootIndex < 0 ? null : args[rootIndex + 1] ?? null;
+		const trackerName = root ? basename(root.endsWith("/.beads") ? dirname(root) : root) : "fixture-tracker";
+		// Standalone plans may have skills sidecars beside them: keep test-owned plans in that directory.
+		const parentDir = sourcePlan === validPlan || sourcePlan === negativePlan ? scratch : dirname(sourcePlan);
+		const materialized = join(parentDir, `rehearsal-${++planSerial}-${basename(sourcePlan)}`);
+		writeFileSync(materialized, boundFixturePlan(readFileSync(sourcePlan, "utf8"), cwd, fixtureProduct.parent, trackerName));
+		args = args.map((arg, index) => index === planIndex ? materialized : arg);
+	}
+	const result = await runFixtureAsync([process.execPath, cli, ...args], { cwd: cwd ?? repoRoot, env: { ...childEnv, ...overrides }, floor_s: 120 });
 	const stdout = Buffer.from(result.stdout).toString(), stderr = Buffer.from(result.stderr).toString();
 	if (!stdout.trim()) throw new Error("planning convert returned no stdout; stderr=" + stderr);
 	if (result.rc === null) throw new Error("planning convert was not reaped");
-	return { exitCode: result.rc, stdout, stderr };
+	return { exitCode: result.rc, stdout, stderr, ...(planIndex && args[planIndex] ? { planPath: args[planIndex] } : {}) };
 }
 
 function nativeOutput(args: string[], dbDir: string): string {
@@ -264,5 +322,149 @@ process.stdout.write(JSON.stringify(value));
 	return { PATH: bin + ":" + childEnv.PATH, SHAPE_TARGET: targetId, SHAPE_MODE: mode };
 }
 
-return { repoRoot, scratch, cli, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture, nativeShapeFixture };
+function registerRehearsalTests() {
+	function rehearsalFixture(label: string) {
+		const cwd = join(scratch, label, "product"), trackerRoot = join(scratch, label, "tracker");
+		mkdirSync(join(cwd, "scripts"), { recursive: true });
+		mkdirSync(join(cwd, "tests"), { recursive: true });
+		initializeTracker(trackerRoot);
+		const git = (...args: string[]) => {
+			const result = runFixture(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+				cwd, env: { PATH: process.env.PATH, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: scratch },
+			});
+			expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+			return new TextDecoder().decode(result.stdout).trim();
+		};
+		writeFileSync(join(cwd, "scripts/check.sh"), "set -eu\n. ./scripts/helper.sh\n");
+		writeFileSync(join(cwd, "scripts/helper.sh"), "test -f ./tests/behavior.test.ts\n");
+		writeFileSync(join(cwd, "tests/behavior.test.ts"),
+			'import { expect, test } from "bun:test";\ntest("planned behavior", () => { expect(false).toBe(true); });\n'
+			+ 'test("unrelated behavior", () => { expect(true).toBe(true); });\n');
+		git("init", "-q", "-b", "main");
+		git("add", ".");
+		git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Frozen parent");
+		git("update-ref", "refs/remotes/origin/main", "HEAD");
+		const parent = git("rev-parse", "HEAD");
+		const planPath = join(cwd, "PLAN.md");
+		function plan(existing: string, overrides: { route?: string; pin?: string; control?: string; witness?: string; prose?: boolean } = {}) {
+			const metadata = [
+				"repo: product", "tracker: tracker", "land: " + (overrides.route ?? "reviewed exact-source native land"),
+				"parent-commit: " + (overrides.pin ?? parent), "paths: scripts/check.sh scripts/helper.sh tests/behavior.test.ts",
+			].join("\n");
+			writeFileSync(planPath, planSource([{ slug: "new-neighbor", existing: "(new)" }, { slug: "intended", existing }])
+				.split("\n").map(line => {
+					if (line.startsWith("WHY:")) return metadata + "\n" + line;
+					if (line.includes("contributes its positive acceptance criterion") && !overrides.prose)
+						return "- [ ] [a] [build] control: setup works: `" + (overrides.control ?? "sh ./scripts/check.sh") + "` -> rc 0";
+					if (line.includes("is not applied twice")) {
+						const command = (line.includes("intended") ? overrides.witness : undefined)
+							?? "bun test ./tests/behavior.test.ts -t '^planned behavior$'";
+						return "- [ ] [a] [build] planted: the intended assertion fails: `" + command + "` -> rc 1";
+					}
+					return line;
+				}).join("\n"));
+		}
+		return { cwd, parent, trackerRoot, planPath, plan };
+	}
+
+	isolatedTest("PLANREHEARSE1 closed amend and setup-only plant refuse before creation", async () => {
+		// The plant injects the same module from the exact checkout parent.
+		const { runPlanningConvert } = await import(process.env.PLAN_CONVERT_MODULE ?? "../../src/planning-convert.ts");
+		const fixture = rehearsalFixture("closed-rehearsal");
+		const target = createNativeIssue(fixture.trackerRoot, "Target closed after the plan was written");
+		nativeOutput(["close", target, "--reason", "fixture: closed between planning and conversion"], fixture.trackerRoot);
+		const before = nativeOutput(["list", "--all", "--limit", "0"], fixture.trackerRoot);
+		fixture.plan(`${target} (amend)`);
+		const dbDir = join(scratch, "closed-projection");
+		const closed = await runPlanningConvert({ ...fixture, mission: "core8", dbDir });
+		expect(closed.data).toMatchObject({
+			overall: "REFUSED", beads_created: 0,
+			item_findings: [expect.objectContaining({ slug: "intended", code: "AMEND_TARGET_NOT_OPEN", parent: fixture.parent })],
+		});
+		expect(existsSync(join(dbDir, ".beads", "beads.db"))).toBe(false);
+		expect(nativeOutput(["list", "--all", "--limit", "0"], fixture.trackerRoot)).toBe(before);
+
+		// The helper exists only in the working tree, so an isolated parent command cannot source it.
+		writeFileSync(join(fixture.cwd, "scripts/untracked.sh"), "exit 1\n");
+		fixture.plan("(new)", { witness: "sh ./scripts/untracked.sh" });
+		const setup = await runPlanningConvert({ ...fixture, mission: "core8", dbDir: join(scratch, "setup-projection") });
+		expect(setup.data).toMatchObject({
+			overall: "REFUSED", beads_created: 0,
+			item_findings: [expect.objectContaining({ slug: "intended", box: 2, code: "REHEARSAL_PATH_MISSING", parent: fixture.parent })],
+		});
+		expect(nativeOutput(["list", "--all", "--limit", "0"], fixture.trackerRoot)).toBe(before);
+	}, fixtureDeadlineS(15) * 1000);
+
+	isolatedTest("PLANREHEARSE1 exact parent commands and live open target qualify", async () => {
+		const fixture = rehearsalFixture("open-rehearsal");
+		const target = createNativeIssue(fixture.trackerRoot, "Live and open");
+		const liveDb = join(fixture.trackerRoot, ".beads", "beads.db");
+		const before = readFileSync(liveDb);
+		fixture.plan(`${target} (amend)`);
+		const dbDir = join(scratch, "open-projection");
+		const result = await runCli(["planning", "convert", "--plan", fixture.planPath, "--mission", "core8",
+			"--dry-run", "--db", dbDir, "--tracker-root", fixture.trackerRoot, "--json"], {}, fixture.cwd);
+		const report = applyResult(result);
+		expect(result.exitCode, JSON.stringify({ findings: report.item_findings, refusal: report.db_refusal, creates: report.create_failures })).toBe(0);
+		expect(report).toMatchObject({
+			overall: "CLEAN", beads_created: 2,
+			rehearsal_boxes: [
+				{ slug: "new-neighbor", box: 1, parent: fixture.parent, rc: 0, parent_pass: true, assertion: false },
+				{ slug: "new-neighbor", box: 2, parent: fixture.parent, rc: 1, parent_pass: true, assertion: true },
+				{ slug: "intended", box: 1, parent: fixture.parent, rc: 0, parent_pass: true, assertion: false },
+				{ slug: "intended", box: 2, parent: fixture.parent, rc: 1, parent_pass: true, assertion: true },
+			],
+		});
+		expect(readFileSync(liveDb)).toEqual(before);
+		expect(showNativeIssue(fixture.trackerRoot, target).status).toBe("open");
+	}, fixtureDeadlineS(15) * 1000);
+
+	isolatedTest("PLANREHEARSE1 refusal names the item and failing box", async () => {
+		const fixture = rehearsalFixture("refuse-rehearsal");
+		const target = createNativeIssue(fixture.trackerRoot, "Live neighbor");
+		const before = nativeOutput(["list", "--all", "--limit", "0"], fixture.trackerRoot);
+		for (const [overrides, code, box, slug] of [
+			[{ route: "manual bypass" }, "REHEARSAL_ROUTE_INVALID", null, "new-neighbor"],
+			[{ pin: "0".repeat(40) }, "REHEARSAL_PARENT_MISMATCH", null, "new-neighbor"],
+			[{ control: "sh ./scripts/absent-helper.sh" }, "REHEARSAL_PATH_MISSING", 1, "new-neighbor"],
+			[{ witness: "bun test ./tests/behavior.test.ts -t '^no test matches$'" }, "REHEARSAL_TEST_NOT_SELECTED", 2, "intended"],
+			[{ prose: true }, "REHEARSAL_BOX_UNRUNNABLE", 1, "new-neighbor"],
+		] as const) {
+			fixture.plan(`${target} (amend)`, overrides);
+			const result = await runCli(applyArgs(fixture.planPath, fixture.trackerRoot), {}, fixture.cwd);
+			expect(result.exitCode).toBe(1);
+			expect(applyResult(result)).toMatchObject({
+				overall: "REFUSED", beads_created: 0,
+				item_findings: [expect.objectContaining({ slug, box, code, parent: fixture.parent })],
+			});
+			expect(nativeOutput(["list", "--all", "--limit", "0"], fixture.trackerRoot)).toBe(before);
+		}
+	}, fixtureDeadlineS(40) * 1000);
+
+	isolatedTest("PLANREHEARSE1 stock missing runner refuses with exact setup and zero writes", async () => {
+		const fixture = rehearsalFixture("no-sandbox");
+		fixture.plan("(new)");
+		const dbDir = join(scratch, "no-sandbox-projection"), bin = join(scratch, "no-sandbox-bin");
+		mkdirSync(bin);
+		for (const tool of ["git", "tar", "bun"]) {
+			const executable = Bun.which(tool);
+			if (!executable) throw new Error(`fixture requires ${tool}`);
+			symlinkSync(executable, join(bin, tool));
+		}
+		const resolved = resolveRealBr(process.env.PATH);
+		if (!resolved.ok) throw new Error(resolved.reason);
+		symlinkSync(resolved.path, join(bin, "br"));
+		const result = await runCli(["planning", "convert", "--plan", fixture.planPath, "--mission", "core8",
+			"--dry-run", "--db", dbDir, "--json"], { PATH: bin }, fixture.cwd);
+		expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+		expect(applyResult(result)).toMatchObject({
+			overall: "REFUSED", beads_created: 0, rehearsal_boxes: [],
+			item_findings: [{ slug: "new-neighbor", box: 1, parent: fixture.parent, code: "REHEARSAL_SANDBOX_UNAVAILABLE",
+				message: expect.stringContaining(process.platform === "linux" ? "sudo apt-get install bubblewrap" : "docker pull oven/bun@sha256:") }],
+		});
+		expect(existsSync(dbDir)).toBe(false);
+	});
+}
+
+return { repoRoot, productCwd, scratch, cli, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture, nativeShapeFixture, registerRehearsalTests };
 }

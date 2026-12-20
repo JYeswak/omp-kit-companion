@@ -5,11 +5,11 @@ import json
 import os
 import pathlib
 import shutil
-import subprocess
 import sys
 
 root = pathlib.Path(sys.argv[1]).resolve().parents[2]
 sys.path.insert(0, str(root / "scripts"))
+from kitlib_run import run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
 mutant = sys.argv[2] if len(sys.argv) == 3 else ""
 if len(sys.argv) > 3 or mutant not in ("", "stale-convert-guard", "old-output-key"):
@@ -37,9 +37,11 @@ if mutant:
     env["PLANNING_SHARE_MUTANT"] = mutant
 
 
-def execute(command, cwd=repo):
-    result = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=45)
-    return {"command": command, "exit_code": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+def execute(command, cwd=repo, child_env=env):
+    result = run(command, cwd=cwd, env=child_env, deadline_s=45)
+    if result.timed_out or result.truncated or result.rc is None:
+        raise SystemExit(f"Fixture command did not finish within its capture budget: {command[:2]}")
+    return {"command": command, "exit_code": result.rc, "stdout": result.stdout.decode(), "stderr": result.stderr.decode()}
 
 
 def git(*args):
@@ -117,13 +119,48 @@ record("score-padded-missing", result, {"status": "FAIL", "applicable": 2, "mini
 issues.write_text(json.dumps(prose) + "\n")
 override.write_text(normal_override)
 
-result = execute(cli + ["planning", "convert", "--plan", str(root / "tests" / "fixtures" / "planning-convert" / "valid.md"), "--mission", "core8", "--dry-run", "--db", str(work / "native-convert"), "--json"], root)
+witness = repo / "tests" / "planned.test.ts"
+witness.parent.mkdir()
+witness.write_text('import {expect, test} from "bun:test";\ntest("planned value", () => expect(false).toBe(true));\n')
+git("add", "--", str(witness))
+git("commit", "-m", "test: pin the planning share rehearsal")
+pin = execute(["git", "rev-parse", "HEAD"])
+if pin["exit_code"]:
+    raise SystemExit("Could not read the committed fixture parent")
+plan = repo / "PLAN_convert.md"
+plan.write_text(f"""```text
+### share-item — Project a rehearsed acceptance description
+type: task   priority: 1
+labels: plan:core8, mission:core8
+depends-on: (none)
+existing: (new)
+discovered-from: fixture-plan
+repo: {repo.name}
+tracker: fixture-tracker
+land: reviewed exact-source native land
+parent-commit: {pin["stdout"].strip()}
+WHAT: (a) The projection stores executable acceptance descriptions without reviving test_share.
+WHY: The public report distinguishes presence of acceptance text from test outcomes.
+ACCEPTANCE:
+- [ ] [a] [build] Check the fixture file: `test -f ./src/fixture.ts` -> rc 0
+- [ ] [a] [build] planted: check the planned value: `bun test ./tests/planned.test.ts -t '^planned value$'` -> rc 1
+NO-CLAIM: Presence of acceptance text is not a test coverage measurement.
+```
+""")
+# The macOS Docker client needs its host context. The archive still runs with
+# a fresh home inside the VM; score and config-migration cases keep their fake home.
+convert_env = dict(env, HOME=os.environ["HOME"]) if sys.platform == "darwin" else env
+result = execute(cli + ["planning", "convert", "--plan", str(plan), "--mission", "core8", "--dry-run", "--db", str(work / "native-convert"), "--json"], child_env=convert_env)
 (work / "convert-producer.json").write_text(json.dumps(result, indent=2) + "\n")
 rows = envelopes(result)
 report = rows[0]
-observed = {"acceptance_share": report["planning_score_bead_metrics"]["acceptance_share"], "overall": report["overall"], "no_test_share_at_any_depth": no_test_share(rows)}
-record("convert-native", result, {"acceptance_share": 1, "overall": "CLEAN", "no_test_share_at_any_depth": True}, observed,
-       result["exit_code"] == 0 and observed == {"acceptance_share": 1, "overall": "CLEAN", "no_test_share_at_any_depth": True})
+expected = {"acceptance_share": 1, "overall": "CLEAN", "no_test_share_at_any_depth": True, "item_findings": []}
+observed = {"acceptance_share": report["planning_score_bead_metrics"]["acceptance_share"], "overall": report["overall"],
+            "no_test_share_at_any_depth": no_test_share(rows), "item_findings": report["item_findings"]}
+convert_pass = result["exit_code"] == 0 and observed == expected
+if not convert_pass:
+    observed["diagnostic"] = report["text"]
+record("convert-native", result, expected, observed, convert_pass)
 
 replacement = "bead_self_contained_acceptance_present_share"
 for legacy in ("test_share", "bead_self_contained_test_share"):

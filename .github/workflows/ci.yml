@@ -222,6 +222,10 @@ jobs:
           sh scripts/build-manifest.sh
       - name: Compute this shard's short-test list
         run: python3 -B .github/long-tier-tools.py shard --shard ${{ matrix.shard }} --shards 5 > "$RUNNER_TEMP/fast-files.txt"
+      - name: Prove plan rehearsal in the Linux sandbox
+        if: matrix.shard == 1
+        # decision: run the isolated rehearsal cases on every PR rather than the full long conversion file; reason: a platform without a working sandbox must not qualify; who: BuildPlanRehearse; when: 2026-12-20
+        run: bun test --timeout 120000 -t '^PLANREHEARSE1 ' tests/cli/planning-convert.test.ts
       - name: Run the shard through the quarantine gate with JUnit
         run: |
           mkdir -p "$RUNNER_TEMP/test-reports"
