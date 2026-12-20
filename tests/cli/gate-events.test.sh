@@ -2,9 +2,12 @@
 # Standalone recorder contract: Python/git only; no Bun/Node in installed hooks.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
-python3 - "$root" "$@" <<'PY'
+# shellcheck source=tests/cli/git-env-fixtures.sh
+. "$root/tests/cli/git-env-fixtures.sh"
+python3 -B - "$root" "$@" <<'PY'
 from __future__ import annotations
 import datetime, hashlib, json, os, pathlib, pty, runpy, shutil, sys
+from unittest.mock import patch
 root = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(root / 'scripts'))
 from kitlib_tmp import owned_tmp
@@ -18,6 +21,146 @@ def execute(argv: list[str], *, cwd: pathlib.Path | None = None, env: dict[str, 
         assert result.rc == 0, 'command %r rc=%s stdout=%s stderr=%s' % (argv, result.rc, result.stdout.decode('utf-8', errors='replace'), result.stderr.decode('utf-8', errors='replace'))
     return result
 
+
+def stale_deadline_case(case, base):
+    repo = base / 'repo'
+    repo.mkdir()
+    os.chdir(repo)
+    os.environ.update(GIT_CEILING_DIRECTORIES=str(base), TMPDIR=str(base), HOME=str(base),
+                      GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, OMP_KIT_GATE_EVENTS_SKIP='1')
+
+    def git(*args, env=None, check=True):
+        return execute(['git', *args], env=env, check=check)
+
+    git('init', '-q', '--template=')
+    git('config', 'core.hooksPath', '.git/hooks')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    message = base / 'message'
+
+    if case == 'revert':
+        path = repo / 'fixture.txt'
+        path.write_text('base line\nlanded line\n')
+        git('add', '--', path.name)
+        git('commit', '-qm', 'land pre-image', '-m', 'Bead: fixture-earlier')
+        path.write_text('base line\npeer wording\n')
+        git('add', '--', path.name)
+        git('commit', '-qm', 'land peer wording', '-m', 'Bead: fixture-peer')
+        peer = git('rev-parse', 'HEAD').stdout.decode().strip()
+        # Use the member itself, not a full installation: the regular test
+        # below already exercises the installed driver and installer.
+        path.write_text('base line\nlanded line\n')
+        git('add', '--', path.name)
+        member = ['sh', str(root / 'scripts' / 'check-stale-worktree.sh'), str(message)]
+        message.write_text('restore pre-image\n\nBead: fixture-other\n')
+        refused = execute(member, check=False)
+        assert refused.rc == 1 and f'STALE_WORKTREE {path.name} reverts {peer}'.encode() in refused.stderr, refused
+        message.write_text(f'restore pre-image\n\nBead: fixture-other\nRevert: {peer}\n')
+        allowed = execute(member)
+        print(f'STALEWT_DEADLINE_REVERT undeclared rc={refused.rc} declared rc={allowed.rc}')
+        return
+
+    module = os.environ.get('GATE_EVENT_REPLAY_MODULE')
+    chain = runpy.run_path(module or str(root / 'scripts' / 'gate_event_replay.py'))['run_chain']
+    stale = '49-omp-kit-stale-worktree'
+    sibling = '50-omp-kit-stale-worktree'
+    counts = [23] if case == 'small' else [23] * 9 + [20]
+    paths = [repo / f'{i}\tfixture\n.txt' for i in range(len(counts))]
+    contents = [''.join(f'line {j}\n' for j in range(count)) for count in counts]
+    for path, content in zip(paths, contents):
+        path.write_text(content)
+    git('add', '--', *(path.name for path in paths))
+    git('commit', '-qm', 'seed removal fixture')
+
+    index_env = dict(os.environ, GIT_INDEX_FILE=str(base / 'effective-index'))
+    git('read-tree', 'HEAD', env=index_env)
+    for path in paths:
+        path.write_bytes(b'')
+    git('add', '--', *(path.name for path in paths), env=index_env)
+    for path, content in zip(paths, contents):
+        path.write_text(content)
+    git('diff', '--quiet', 'HEAD')
+    stats = git('diff', '--cached', '--numstat', '-z', env=index_env).stdout
+    assert sum(int(row.split(b'\t', 2)[1]) for row in stats.split(b'\x00')[:-1]) == sum(counts)
+    assert stats.count(b'\x00') == len(paths)
+
+    hooks = base / 'hooks.d' / 'commit-msg'
+    hooks.mkdir(parents=True)
+    for name in (stale, sibling):
+        member = hooks / name
+        body = 'sleep 60 &\nprintf "%s\\n" "$!"\nwait\n' if case == 'hung' and name == stale else 'exit 0\n'
+        member.write_text('#!/bin/sh\n' + body)
+        member.chmod(0o700)
+
+    result_by_member = {}
+    deadline_scale = (runpy.run_path(str(root / 'scripts' / 'commit-preflight.py'))['scaled_deadline'](2)
+                      if case == 'hung' else None)
+
+    def boundary(argv, **kwargs):
+        if argv[0] == 'git':
+            return run(argv, **kwargs)
+        name = pathlib.Path(argv[0]).name
+        deadline = kwargs['deadline_s']
+        if deadline_scale is not None:
+            result = run(argv, **dict(kwargs, deadline_s=deadline / 60 * deadline_scale))
+        else:
+            # Simulate elapsed wall time, not the chain verdict. 45s lies between
+            # the two production deadlines and must preserve the member's rc 7.
+            elapsed = 45 if name == stale and case == 'large' else 0
+            timed_out = elapsed > deadline
+            result = RunResult(None if timed_out else 7 if name == stale else 0,
+                               timed_out, timed_out, b'', b'', False, elapsed)
+        result_by_member[name] = (deadline, result)
+        return result
+
+    if case == 'unclassified':
+        # Await a real Git error: an existing, malformed effective index (a
+        # missing index would instead look like a valid deletion of every file).
+        (base / 'effective-index').write_bytes(b'bad index bytes')
+        assert git('diff', '--cached', '--numstat', '-z', env=index_env, check=False).rc != 0
+
+    message.write_text('deadline fixture\n')
+    os.environ['GIT_INDEX_FILE'] = index_env['GIT_INDEX_FILE']
+    with patch.dict(chain.__globals__, run=boundary):
+        rc = chain(str(base), 'commit-msg', [str(message)])
+    deadlines = {name: deadline for name, (deadline, _) in result_by_member.items()}
+    want_large = case in ('large', 'hung')
+    expected = {stale: 60 if want_large else 30, sibling: 30}
+    label = 'STALEWT_DEADLINE_' + case.upper()
+    result = result_by_member[stale][1]
+    verdict = 'MEMBER_TIMEOUT' if result.timed_out else 'MEMBER_REFUSED'
+    detail = f'{label} rc={rc} {verdict} deadlines={deadlines}'
+    if case == 'hung':
+        assert result.timed_out and result.killed, result
+        pid = int(result.stdout.strip())
+        assert pid > 1, pid  # The descendant was started; PID 0/1 cannot prove cleanup.
+        process = execute(['ps', '-p', str(pid), '-o', 'stat='], check=False)
+        assert (process.rc, process.stdout.strip()) == (1, b'') or (
+            process.rc == 0 and process.stdout.strip().startswith(b'Z')
+        ), process
+        detail += ' descendant=not-running'
+    assert rc == (124 if case == 'hung' else 7) and deadlines == expected, detail
+    print(detail)
+
+
+DEADLINE_CASES = ('large', 'small', 'unclassified', 'hung', 'revert')
+
+
+def run_deadline_case(case):
+    with owned_tmp('stale-worktree-deadline') as scratch, patch.dict(os.environ):
+        try:
+            stale_deadline_case(case, pathlib.Path(scratch).resolve())
+        finally:
+            os.chdir(root)
+
+
+if sys.argv[2:3] == ['--stale-worktree-deadline']:
+    assert len(sys.argv) == 4 and sys.argv[3] in DEADLINE_CASES, (
+        'usage: gate-events.test.sh --stale-worktree-deadline large|small|unclassified|hung|revert'
+    )
+    run_deadline_case(sys.argv[3])
+    sys.exit(0)
+
 kit_root = root
 if sys.argv[2:] == ['--installed']:
     identity = json.loads(execute(['omp-kit', 'doctor', '--scope', 'release', '--json']).stdout)['data']['kit']
@@ -27,6 +170,8 @@ if sys.argv[2:] == ['--installed']:
     print('installed gate-event release:', identity['version'], release['source_tag'], flush=True)
 else:
     assert not sys.argv[2:], 'usage: gate-events.test.sh [--installed]'
+    for case in DEADLINE_CASES:
+        run_deadline_case(case)
 
 with owned_tmp('gate-event-replay') as scratch:
     base = pathlib.Path(scratch).resolve()

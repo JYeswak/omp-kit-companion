@@ -451,7 +451,46 @@ def refusal_detail(stderr, rc):
     return first or f'exit {rc} with no message'.encode()
 
 
-def run_chain(here, kind, argv, *, member_deadline_s=30):
+DEFAULT_MEMBER_DEADLINE_S = 30
+STALE_WORKTREE_LARGE_REMOVALS = 200
+# Provisional: the 227-removal incident took 46.6s at load 80–110;
+# 60s leaves 13.4s over that observation, not a measured p99.
+STALE_WORKTREE_LARGE_DEADLINE_S = 60
+
+
+def large_staged_removal():
+    try:
+        # Keep the inherited effective index, including Git's commit-only index.
+        # Renames are delete/add here, as in the stale-worktree check.
+        result = run(['git', 'diff', '--cached', '--numstat', '-z', '--no-renames',
+                      '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--'],
+                     deadline_s=2)
+    except OSError:
+        return False
+    if result.rc != 0 or result.timed_out or result.killed or result.truncated:
+        return False
+
+    raw = result.stdout
+    start = removals = 0
+    while start < len(raw):
+        end = raw.find(b'\x00', start)
+        if end < 0:
+            return False
+        first = raw.find(b'\t', start, end)
+        second = raw.find(b'\t', first + 1, end) if first >= 0 else -1
+        if second < 0 or second + 1 == end:
+            return False
+        added, removed = raw[start:first], raw[first + 1:second]
+        start = end + 1
+        if added == removed == b'-':
+            continue
+        if not (added.isdigit() and removed.isdigit() and len(added) <= 20 and len(removed) <= 20):
+            return False
+        removals += int(removed)
+    return removals >= STALE_WORKTREE_LARGE_REMOVALS
+
+
+def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
     from kitlib_tmp import owned_tmp
 
     directory = Path(here) / 'hooks.d' / kind
@@ -488,11 +527,15 @@ def run_chain(here, kind, argv, *, member_deadline_s=30):
             # A member's delayed child cannot write into the next member's files.
             channel = Path(scratch) / f'{number}.findings'
             channel.write_bytes(b'')
+            deadline = member_deadline_s
+            if (kind == 'commit-msg' and hook.name == '49-omp-kit-stale-worktree'
+                    and deadline == DEFAULT_MEMBER_DEADLINE_S and large_staged_removal()):
+                deadline = STALE_WORKTREE_LARGE_DEADLINE_S
             started_epoch = time.time()
             started = time.clock_gettime(time.CLOCK_MONOTONIC)
             problem = None
             try:
-                result = run([*command, *argv], stdin=input_bytes, deadline_s=member_deadline_s,
+                result = run([*command, *argv], stdin=input_bytes, deadline_s=deadline,
                              env={**os.environ, 'KITLIB_FINDINGS_FD': str(channel)})
                 out, stderr = result.stdout.split(b'\n'), result.stderr
                 if result.timed_out:
