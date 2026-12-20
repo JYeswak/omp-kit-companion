@@ -63,7 +63,7 @@ function decode(value: Uint8Array | string | undefined): string {
 function gitHead(sourceDir: string, run: AnnusCommandRunner): string {
 	const result = run(["git", "-C", sourceDir, "rev-parse", "HEAD"], { cwd: sourceDir, deadline_s: 30 });
 	if (result.rc !== 0) return "";
-	return decode(result.stderr).trim();
+	return decode(result.stdout).trim();
 }
 
 /** Reject any source revision other than the pinned Annus commit, before building anything. */
