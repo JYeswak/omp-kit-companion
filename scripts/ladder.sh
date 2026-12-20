@@ -20,15 +20,25 @@ fi
 run_stage() { # run_stage <label> <log> <cmd...>
   stage_label=$1; stage_log=$2; shift 2
   printf 'OMP_KIT_STAGE_START name=%s\n' "$stage_label"
-  stage_pipe="$stage_log.pipe"
-  mkfifo "$stage_pipe" || return 125
-  tee "$stage_log" < "$stage_pipe" &
-  stage_tee_pid=$!
-  command time -p /bin/sh -c "exec \"\$@\" 2>&1" sh "$@" > "$stage_pipe" 2> "$stage_log.time"
-  stage_rc=$?
-  wait "$stage_tee_pid"
+  # Exported/NFS-backed trees can refuse named-pipe creation or open. Tee the command's
+  # stream to a regular log, with its status captured separately from tee's pipeline status.
+  stage_status="$stage_log.rc"
+  # shellcheck disable=SC2016
+  command time -p /bin/sh -c '
+    status=$1
+    shift
+    "$@" 2>&1
+    stage_rc=$?
+    printf "%s\n" "$stage_rc" > "$status" || exit 125
+  ' sh "$stage_status" "$@" 2> "$stage_log.time" | tee "$stage_log"
   stage_tee_rc=$?
-  rm -f "$stage_pipe"
+  if [ -f "$stage_status" ]; then
+    IFS= read -r stage_rc < "$stage_status" || stage_rc=125
+  else
+    stage_rc=125
+  fi
+  rm -f "$stage_status"
+  case "$stage_rc" in ''|*[!0-9]*) stage_rc=125 ;; esac
   if [ "$stage_rc" -eq 0 ] && [ "$stage_tee_rc" -ne 0 ]; then stage_rc=125; fi
   stage_duration_ms=$(LC_ALL=C awk '$1 == "real" { printf "%.0f", $2 * 1000; found=1; exit } END { if (!found) exit 1 }' "$stage_log.time") || {
     stage_duration_ms=0
