@@ -1,0 +1,1 @@
+- Install compatible Board and pre-push hooks in another Git checkout with `scripts/install-pre-push-gate.sh --install REPO`; `--check-compatible REPO` reports why a repo without the kit’s fresh-gate scripts keeps its own pre-push gate.
