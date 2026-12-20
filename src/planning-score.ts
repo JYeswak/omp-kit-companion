@@ -5,7 +5,9 @@ import { record } from "./mcp-sources.ts";
 import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue, type EndStatePut as MetricWriter } from "./planning-end-state.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
 import { PLANNING_PROCESS_VERSION, planningProcessVersionFailure } from "./planning-version.ts";
-import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
+import { PLAN_TRACKER_ISSUES_REL, planVerdictPath, readPlanRegistry, recordPlanVerdict, type PlanConfigEntry } from "./plan-gate.ts";
+import { parseTrackerRows, readBoundPlan, readScopedPlanGraph, type PlanSnapshot } from "./plan-verdict.ts";
+import { planSliceDigests } from "./planning-convert.ts";
 import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts"; import { scorePlanSkillsMetric } from "./planning-skills.ts"; import { scorePlanMustEnforcers } from "./planning-must-enforcer.ts";
 import { planSuccessorLines, scorePlanSuccessor } from "./planning-successor.ts"; import { planCoverageLines, scorePlanCoverageMatrix } from "./planning-coverage-matrix.ts";
 import { PLAN_BACKOUT_METRIC, planBackoutLines, scorePlanBackout } from "./planning-backout.ts";
@@ -110,8 +112,7 @@ type TaggedSubject = { mission: string; action: string };
 type FleetRepo = { name: string; path: string; tracker?: string; planConfig?: string };
 /** Review rounds read from a plan config's review dir (round<label>-*.md files and findings.jsonl `round`). */
 export type ReviewRounds = { labels: string[]; files: number; last_commit: string | null; last_diff: number | null };
-/** The repo's comprehensive plan, from <repo>/.omp/plan.toml [plan] (omp-kit scripts/plan_config.py schema). */
-export type PlanConfigEntry = { mission: string; planPath: string; reviews: string | null; source: string; firstCommit?: string | null };
+export type { PlanConfigEntry } from "./plan-gate.ts";
 export type LoadedPlanningScoreConfig = {
 	raw: Record<string, unknown>;
 	tuning: PlanningScoreTuning;
@@ -134,8 +135,6 @@ const SECONDS_PER_DAY = 86_400;
 const MAX_TOML_BYTES = 1_048_576;
 const MAX_TRACKER_BYTES = 64 * 1_048_576;
 const MAX_RECEIPT_BYTES = 1_048_576;
-const PLAN_CONFIG_REL = join(".omp", "plan.toml");
-const DEFAULT_PLAN_MISSION = "plan";
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
 const SCORE_METRIC_NAMES = ["plan_present","plan_rounds","plan_last_diff","converted_once","coverage_checks","polish_rounds","polish_last_changed","bead_self_contained","bead_breadth","plan_to_code_hours","plan_ship_ratio_7d","main_green","plan_end_state","plan_end_state_visual","claim_citations","plan_skills","plan_successor","plan_coverage_matrix","plan_must_enforcer",PLAN_BACKOUT_METRIC] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
@@ -225,7 +224,8 @@ function isPlanBead(bead: PlanningBead, mission: string, planPath: string | null
 	return hasMissionOrPlanReference(bead, "plan", mission, planPath);
 }
 function isMissionBead(bead: PlanningBead, mission: string, planPath: string | null): boolean {
-	return bead.issue_type !== "epic" && hasMissionOrPlanReference(bead, "mission", mission, planPath);
+	return bead.issue_type !== "epic" && ((typeof bead.external_ref === "string" && bead.external_ref.startsWith(mission + ":"))
+		|| hasMissionOrPlanReference(bead, "mission", mission, planPath));
 }
 function isParked(bead: PlanningBead): boolean {
 	const status = stringValue(bead.status)?.toLowerCase();
@@ -788,38 +788,50 @@ function trackerRepositoryPath(path: string): string {
 }
 /** planConfig: a plan config file read instead of <repo>/.omp/plan.toml (single-repo mode only). */
 export type PlanningScoreOptions = { kitRoot: string; repoPath?: string; fleet?: boolean; cwd?: string; home?: string; planConfig?: string; record?: boolean };
-function scoreRepoEntry(entry: FleetRepo, kitRoot: string, home: string, defaultTuning: PlanningScoreTuning, nowEpochSeconds: number): MissionScore[] {
+type RecordScore = (score: MissionScore, tuning: PlanningScoreTuning, planConfig: PlanConfigEntry, snapshot: PlanSnapshot) => void;
+function scoreRepoEntry(entry: FleetRepo, kitRoot: string, home: string, defaultTuning: PlanningScoreTuning, nowEpochSeconds: number, save?: RecordScore): MissionScore[] {
 	const repoPath = expandPath(entry.path, home, kitRoot);
 	const trackerPath = trackerRepositoryPath(expandPath(entry.tracker ?? entry.path, home, kitRoot));
 	let config: LoadedPlanningScoreConfig;
 	let planConfig: PlanConfigEntry | null;
 	try {
 		config = loadPlanningScoreConfig(kitRoot, repoPath, home);
-		planConfig = loadPlanConfig(repoPath, entry.planConfig ?? null, home);
+		planConfig = loadPlanConfig(repoPath, entry.planConfig ?? null, home, process.env.OMP_KIT_PLAN_MISSION);
+	} catch (error) {
+		if (save) throw error;
+		return [unknownScore(entry.name, repoPath, "UNKNOWN", defaultTuning, error instanceof Error ? error.message : String(error))];
 	}
-	catch (error) { return [unknownScore(entry.name, repoPath, "UNKNOWN", defaultTuning, error instanceof Error ? error.message : String(error))]; }
+	if (save && !planConfig) throw new Error("Configure the mission in .omp/plan.toml before recording a verdict.");
 	const repoCommits = readGitLog(repoPath);
 	const trackerCommits = trackerPath === repoPath ? repoCommits : readGitLog(trackerPath);
 	if (!repoCommits || !trackerCommits) return [unknownScore(entry.name, repoPath, "UNKNOWN", config.tuning, "Repository or tracker history is unreadable")];
-	// PLANMISSIONS1 (ompkit-1ra0d.253): a named plan config scores its mission only;
-	// commit-tag discovery is the fallback for repos without one, so stray tags in a
-	// configured repo never become phantom scored missions.
 	const missions = planConfig ? [planConfig.mission] : discoverMissions(repoCommits, trackerCommits, config.raw);
 	missions.sort();
 	if (!missions.length) return [unknownScore(entry.name, repoPath, "UNKNOWN", config.tuning, "No planning mission commits or configured mission were found")];
-	const beads = readIssues(trackerPath);
+	let snapshot: PlanSnapshot | undefined;
+	if (save && planConfig) {
+		const plan = readBoundPlan(repoPath, planConfig.planPath);
+		const graph = readScopedPlanGraph(repoPath, PLAN_TRACKER_ISSUES_REL, planConfig.mission, Object.keys(planSliceDigests(plan.text)));
+		if (graph.scopeFindings.length) throw new Error(`GRAPH_SCOPE_INVALID: ${graph.scopeFindings.join("; ")}`);
+		snapshot = { plan, graph };
+	}
+	const beads = snapshot ? snapshot.graph.beads : readIssues(trackerPath);
 	const ci = collectCiEvidence(repoPath, home, record(config.raw.ci) ? config.raw.ci : {});
 	const context: RepositoryScoreContext = { repoPath, trackerPath, config, planConfig, repoCommits, trackerCommits, beads, ci, home, nowEpochSeconds };
-	return missions.map((mission) => scoreMission(context, mission));
+	return missions.map((mission) => {
+		const score = scoreMission(context, mission, snapshot?.plan.text);
+		if (save && planConfig && snapshot) save(score, config.tuning, planConfig, snapshot);
+		return score;
+	});
 }
-function scoreMission(context: RepositoryScoreContext, mission: string): MissionScore {
+function scoreMission(context: RepositoryScoreContext, mission: string, snapshotText?: string): MissionScore {
 	const { repoPath, trackerPath, config, planConfig, repoCommits, trackerCommits, beads, ci, home, nowEpochSeconds } = context;
 	const missionConfigs = record(config.raw.missions) ? config.raw.missions : {};
 	const settings = record(missionConfigs[mission]) ? missionConfigs[mission] : {};
 	const fromPlanConfig = planConfig?.mission === mission ? planConfig : null;
 	const planPath = fromPlanConfig ? fromPlanConfig.planPath : resolvePlanPath(repoPath, mission, stringValue(settings.plan) ?? config.planDefault, home);
-	const planExists = planPath === null ? null : safePathStat(join(repoPath, planPath)) === "file";
-	const planText = planPath === null || planExists !== true ? null : safeRead(join(repoPath, planPath), MAX_RECEIPT_BYTES);
+	const planExists = snapshotText !== undefined || (planPath === null ? null : safePathStat(join(repoPath, planPath)) === "file");
+	const planText = snapshotText ?? (planPath === null || planExists !== true ? null : safeRead(join(repoPath, planPath), MAX_RECEIPT_BYTES));
 	const repoWithDiff = attachLastPlanDiff(repoPath, mission, planPath, repoCommits);
 	const polish = trackerCommits.filter((commit) => isPolishRound(commit, mission)).sort((left, right) => left.timestamp - right.timestamp);
 	const previous = polish.at(-2);
@@ -834,26 +846,12 @@ function scoreMission(context: RepositoryScoreContext, mission: string): Mission
 export function loadRepoPlanConfig(repoPath: string, home = process.env.HOME ?? ""): PlanConfigEntry | null {
 	return loadPlanConfig(resolve(repoPath), null, home);
 }
-/** Read <repo>/.omp/plan.toml (or `override`). Absent: null. Malformed, or a plan path outside the repo: throws. */
-function loadPlanConfig(repo: string, override: string | null, home: string): PlanConfigEntry | null {
-	const source = override ?? join(repo, PLAN_CONFIG_REL);
-	if (safePathStat(source) === "missing") {
-		if (override) throw new Error("Plan config not found: " + source);
-		return null;
-	}
-	const text = safeRead(source, MAX_TOML_BYTES);
-	if (text === null) throw new Error("Unsafe or oversized plan config: " + source);
-	const parsed: unknown = Bun.TOML.parse(text);
-	const plan = record(parsed) && record(parsed.plan) ? parsed.plan : null;
-	const path = plan ? stringValue(plan.path) : null;
-	if (!plan || !path) throw new Error("Plan config has no [plan] path: " + source);
-	const planPath = resolvePlanPath(repo, "", path, home);
-	if (!planPath) throw new Error("Plan config [plan] path is outside the repository: " + source);
-	const name = stringValue(plan.name) ?? DEFAULT_PLAN_MISSION;
-	if (!safeMission(name)) throw new Error("Plan config [plan] name is not a mission name: " + source);
-	const reviews = stringValue(plan.reviews);
-	return { mission: name, planPath, reviews: reviews ? resolvePlanPath(repo, "", reviews, home) : null, source,
-		firstCommit: Object.hasOwn(plan, "first_commit") ? stringValue(plan.first_commit) : undefined };
+function loadPlanConfig(repo: string, override: string | null, home: string, mission?: string): PlanConfigEntry | null {
+	const registry = readPlanRegistry(repo, override, home);
+	if (mission === undefined) return registry?.primary ?? null;
+	const selected = registry?.missions.get(mission);
+	if (!selected) throw new Error(`Plan mission is not registered: ${mission}`);
+	return selected;
 }
 /** Distinct review-round labels from `round<label>-*.md`, `round_<label>_*.md` and `round-<label>.md` file names and findings.jsonl `round` fields; null when none. */
 function readReviewRounds(repo: string, reviewsRel: string, planPath: string): ReviewRounds | null {
@@ -896,29 +894,24 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 		const entries = options.fleet ? baseConfig.fleet : singleRepoEntry(options, baseConfig.fleet, home, kitRoot);
 		if (options.fleet && entries.length === 0) return notConfigured("planning score has no fleet repositories configured");
 		const versionTargets = options.fleet ? entries.map((entry) => ({ repo: expandPath(entry.path, home, kitRoot), override: entry.planConfig ?? null })) : [{ repo: resolve(options.repoPath ?? options.cwd ?? process.cwd()), override: options.planConfig ?? process.env.OMP_KIT_PLAN_CONFIG ?? null }];
-		const versionFailure = versionTargets.map((target) => planningProcessVersionFailure(target.repo, (repo) => loadPlanConfig(repo, target.override, home), (repo, planPath) => safeRead(join(repo, planPath), MAX_RECEIPT_BYTES))).find((failure) => failure !== null) ?? null;
+		const versionFailure = versionTargets.map(target => planningProcessVersionFailure(target.repo,
+			repo => loadPlanConfig(repo, target.override, home, process.env.OMP_KIT_PLAN_MISSION),
+			(repo, planPath) => safeRead(join(repo, planPath), MAX_RECEIPT_BYTES))).find(failure => failure !== null) ?? null;
 		if (versionFailure !== null) return versionFailure;
 		const nowEpochSeconds = Math.floor(Date.now() / 1000);
-		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds));
-		const overall = scorePlanningFleet(rows, baseConfig.tuning);
-		let recorded: { path: string; mission: string; status: PlanningStatus; plan_revision: string; graph_revision: string; scorer_id: string; process_version: string } | undefined;
-		if (options.record === true) {
-			const recordRepo = resolve(options.repoPath ?? options.cwd ?? process.cwd());
-			const planConfig = loadPlanConfig(recordRepo, entries[0]?.planConfig ?? null, home);
-			if (planConfig === null)
-				return unavailable("planning score --record needs the repository's configured plan", "Add [plan] name and path to .omp/plan.toml in the repository, then rerun planning score --repo PATH --record.");
-			const missionRow = rows.find((row) => row.mission === planConfig.mission);
-			if (missionRow === undefined)
-				return unavailable("the configured mission could not be scored", "Fix the planning-score configuration, then rerun planning score --repo PATH --record.");
-			const recordValue = recordPlanVerdict({
-				repoRoot: recordRepo, planPath: planConfig.planPath, trackerIssuesPath: join(".beads", "issues.jsonl"),
-				mission: planConfig.mission, score: missionRow, tuning: loadPlanningScoreConfig(kitRoot, recordRepo, home).tuning, processVersion: PLANNING_PROCESS_VERSION,
+		const publication: { record?: { path: string; mission: string; status: PlanningStatus } } = {};
+		const save: RecordScore | undefined = options.record !== true ? undefined : (score, tuning, planConfig, snapshot) => {
+			const { mission, status, plan_revision, graph_revision, scorer_id } = recordPlanVerdict({
+				repoRoot: score.repo, planPath: planConfig.planPath, trackerIssuesPath: PLAN_TRACKER_ISSUES_REL,
+				mission: planConfig.mission, score, tuning, processVersion: PLANNING_PROCESS_VERSION, snapshot,
 			});
-			recorded = {
-				path: PLAN_VERDICT_RECORD_REL, mission: recordValue.mission, status: recordValue.status,
-				plan_revision: recordValue.plan_revision, graph_revision: recordValue.graph_revision, scorer_id: recordValue.scorer_id, process_version: recordValue.process_version ?? PLANNING_PROCESS_VERSION,
-			};
-		}
+			const binding = { plan_revision, graph_revision, scorer_id, process_version: PLANNING_PROCESS_VERSION };
+			publication.record = { path: planVerdictPath(mission), mission, status, ...binding };
+		};
+		const rows = entries.flatMap(entry => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds, save));
+		const recorded = publication.record;
+		if (save && recorded === undefined) throw new Error("The configured mission could not be scored.");
+		const overall = scorePlanningFleet(rows, baseConfig.tuning);
 		const jsonl = [...rows, overall].map(row => ({ ...row, process_version: PLANNING_PROCESS_VERSION, purpose: SCORE_PURPOSE }));
 		const text = [...rows.flatMap((row) => [row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score ?? "UNKNOWN") + ")",
 			...planSuccessorLines(row.metrics.plan_successor?.evidence), ...planCoverageLines(row.metrics.plan_coverage_matrix?.evidence), ...planBackoutLines(row.metrics[PLAN_BACKOUT_METRIC]?.evidence)]),
@@ -1045,16 +1038,7 @@ function readIssuesAtCommit(root: string, sha: string): PlanningBead[] | null {
 	return text === null ? null : parseIssues(text);
 }
 function parseIssues(text: string): PlanningBead[] | null {
-	const rows: PlanningBead[] = [];
-	try {
-		for (const line of text.split("\n")) {
-			if (!line.trim()) continue;
-			const value: unknown = JSON.parse(line);
-			if (!record(value)) return null;
-			rows.push(value);
-		}
-	} catch { return null; }
-	return rows;
+	try { return parseTrackerRows(text); } catch { return null; }
 }
 function attachLastPlanDiff(repo: string, mission: string, planPath: string | null, commits: readonly PlanningCommit[]): PlanningCommit[] {
 	const reviews = commits.filter((commit) => { const tag = parseTag(commit.subject, "plan"); return planPath !== null && tag?.mission === mission && tag.action.startsWith("review round ") && positiveRound(tag.action.slice("review round ".length)); });
