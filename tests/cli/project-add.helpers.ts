@@ -8,6 +8,31 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
+/** NATIVESEND1a: answer the virgin-seat ctl carly lua turn in project-add fixtures. */
+export function fakeCtlRun(input: {
+	argv: string[];
+	pending: Map<string, string>;
+	attempts: { block: string; payload: string; at: number }[];
+	at: number;
+	workerBlock: string;
+	journal: (block: string) => void;
+}): { code: number; out: string } {
+	const { argv, pending, attempts, at, workerBlock, journal } = input;
+	if (argv[1] !== "ctl" || argv[2] !== "carly") throw new Error(`unexpected terminal command ${argv.join(" ")}`);
+	if (argv[3] === "ok") return { code: 0, out: JSON.stringify({ ok: true }) };
+	if (argv[3] !== "lua") throw new Error(`unexpected ctl action ${argv.join(" ")}`);
+	const lua = argv.slice(4).join(" ");
+	const parts = lua.split("string.char(");
+	if (parts.length < 3) throw new Error(`unexpected lua ${lua}`);
+	const bytes = (part: string) => Buffer.from(part.slice(0, part.indexOf(")")).split(",").map((s) => Number(s.trim())));
+	const block = bytes(parts[1]!).toString("utf8");
+	const payload = Buffer.concat(parts.slice(2).map(bytes)).toString("utf8");
+	pending.set(block, payload);
+	attempts.push({ block, payload, at });
+	if (block === workerBlock) journal(block);
+	return { code: 0, out: JSON.stringify({ ok: true }) };
+}
+
 export const ROOT = resolve(import.meta.dir, "../..");
 export const decoder = new TextDecoder();
 
@@ -198,6 +223,7 @@ if (args[0] === "send") {
 	process.exit(1);
 }
 if (args[0] === "ctl") {
+	if (args[2] === "ok") { console.log('{"ok":true}'); process.exit(0); }
 	// Native-agent-API dispatch used by deliverToTernSeat: the last
 	// string.char(...) group carries the payload as UTF-8 bytes, the first
 	// the block id. An idle live seat adopts a goal synchronously.
@@ -234,11 +260,20 @@ if (args[0] === "ctl") {
 			}
 		}
 	} catch { /* virgin journal: the assistant root stays the parent */ }
-	const stamp = "g" + String(fs.readFileSync(file, "utf8").split("\\n").filter((line) => line.trim() !== "").length + 1);
+	let existingText = "";
+	try { existingText = fs.readFileSync(file, "utf8"); } catch { /* virgin journal */ }
+	if (existingText === "") {
+		const header = JSON.stringify({ type: "session", version: 3, id: "s1-" + block, cwd: repo }) + "\\n";
+		const init = JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "assistant", content: [{ type: "text", text: "ready" }], stopReason: "stop" } }) + "\\n";
+		fs.writeFileSync(file, header + init);
+		existingText = header + init;
+	}
+	const stamp = "g" + String(existingText.split("\\n").filter((line) => line.trim() !== "").length + 1);
 	fs.appendFileSync(dir + "/dispatched.log", JSON.stringify(payload) + "\\n");
 	if (payload === "/goal resume") {
+		const at = Date.now();
 		const entry = { type: "mode_change", id: stamp, parentId: parent, mode: "goal",
-		data: { goal: { id: prev === null ? "goal-resumed" : prev.id, objective: prev === null ? "resumed" : prev.objective, status: "active" } } };
+		data: { goal: { id: prev === null ? "goal-resumed" : prev.id, objective: prev === null ? "resumed" : prev.objective, status: "active", createdAt: at, updatedAt: at } } };
 		fs.appendFileSync(file, JSON.stringify(entry) + "\\n");
 		process.exit(0);
 	}
@@ -268,9 +303,10 @@ if (args[0] === "ctl") {
 	}
 	if (process.env.PROJECTGOAL_NO_SET === "1" && payload.startsWith("/goal set ")) process.exit(0);
 	const objective = payload.startsWith("/goal set ") ? payload.slice("/goal set ".length).trim() : null;
+	const at = Date.now();
 	const entry = objective === null
 		? { type: "message", id: stamp, parentId: parent, message: { role: "user", content: [{ type: "text", text: payload }] } }
-		: { type: "mode_change", id: stamp, parentId: parent, mode: "goal", data: { goal: { id: "goal-" + stamp, objective, status: "active" } } };
+		: { type: "mode_change", id: stamp, parentId: parent, mode: "goal", data: { goal: { id: "goal-" + stamp, objective, status: "active", createdAt: at, updatedAt: at } } };
 	fs.appendFileSync(file, JSON.stringify(entry) + "\\n");
 	process.exit(0);
 }
