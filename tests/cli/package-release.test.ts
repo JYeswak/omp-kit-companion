@@ -763,7 +763,7 @@ test("native full-test retains a real named failing case without counting later 
 	const failed = Bun.spawnSync([installedBinary, "test", "--full", "--json"], {
 		cwd: home, env: { ...process.env, ...nativeCacheEnv, HOME: home, TMPDIR: output,
 			XDG_STATE_HOME: join(home, "xdg-state"), XDG_CACHE_HOME: join(home, "xdg-cache"),
-			OMP_KIT_CASE_CWD: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
+			OMP_KIT_CASE_CWD: caseCwd, GITHUB_WORKSPACE: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
 			PATH: [faultBin, join(home, ".local", "opt", "omp-kit", "bin"), process.env.PATH ?? ""].join(delimiter),
 			OMP: identity.launcher, OMP_BIN: identity.launcher, OMP_PATH: identity.launcher, OMP_SRC: identity.source,
 			// RELFLAKE1 ladder isolation: this fixture plants a claim-selftest failure and asserts on

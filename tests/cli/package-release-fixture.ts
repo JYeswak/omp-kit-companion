@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { delimiter, join, resolve } from "node:path";
 import type { ReleaseAsset, ReleasePlatform } from "../../src/kit-release.ts";
 import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
-import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -12,12 +12,27 @@ import { startGithubApiProcess } from "./github-api-fixture.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 
-const caseCwd = realpathSync(process.env.OMP_KIT_CASE_CWD || process.env.GITHUB_WORKSPACE || repo);
+const caseCwd = repo;
 const sourceCacheRoot = ompSourceCacheRoot(process.env);
 const nativeCacheEnv = sourceCacheRoot ? { OMP_KIT_OMP_SRC_CACHE: resolve(sourceCacheRoot) } : {};
+function fixtureEnvironment(extra: Record<string, string | undefined>, options: { excludeGit?: boolean } = {}): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value === undefined || key === "OMP_KIT_CASE_CWD" || key === "GITHUB_WORKSPACE"
+			|| (options.excludeGit && key.startsWith("GIT_"))) continue;
+		env[key] = value;
+	}
+	for (const [key, value] of Object.entries(extra)) if (value !== undefined) env[key] = value;
+	return env;
+}
 const scratch = join(caseCwd, "var", "agent-tmp");
-mkdirSync(scratch, { recursive: true, mode: 0o700 });
-const outputTmp = ownedTmp("p21-release", { root: scratch });
+let outputTmp: OwnedTmp;
+try {
+	mkdirSync(scratch, { recursive: true, mode: 0o700 });
+	outputTmp = ownedTmp("p21-release", { root: scratch });
+} catch (error) {
+	throw new Error(`PACKAGE_RELEASE_SCRATCH_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`);
+}
 const output = outputTmp.path;
 // As in retainProducerOutput, bind the kitlib marker to the caller workspace,
 // not an exact-commit export's cwd or the runner's unrelated TMPDIR.
@@ -44,11 +59,9 @@ let index: { schema_version: number; version: string; source_tag: string; assets
 let sourceRevision: string;
 
 function sourceGit(directory: string, args: string[]): Buffer {
-	const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] =>
-		!entry[0].startsWith("GIT_") && entry[1] !== undefined));
-	const result = runSync(["git", "-C", directory, ...args], { cwd: directory, deadline_s: 15,
-		env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "SourceStamp",
-			GIT_AUTHOR_EMAIL: "source@example.invalid", GIT_COMMITTER_NAME: "SourceStamp", GIT_COMMITTER_EMAIL: "source@example.invalid" } });
+	const env = fixtureEnvironment({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "SourceStamp",
+		GIT_AUTHOR_EMAIL: "source@example.invalid", GIT_COMMITTER_NAME: "SourceStamp", GIT_COMMITTER_EMAIL: "source@example.invalid" }, { excludeGit: true });
+	const result = runSync(["git", "-C", directory, ...args], { cwd: directory, deadline_s: fixtureDeadlineS(15), env });
 	expect(result.rc, Buffer.from(result.stderr).toString()).toBe(0);
 	return Buffer.from(result.stdout);
 }
@@ -161,7 +174,7 @@ beforeAll(async () => {
 	}
 	expect(existsSync(join(archived, "MANIFEST.tsv"))).toBe(false);
 	const sourceBefore = sourceTree(archived, "freeze");
-	const built = await releaseProcess(["sh", join(archived, "scripts", "package-release.sh"), "--version", "1.2.3", "--platform", key, "--out", output], { cwd: output, env: { ...process.env, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }, stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
+	const built = await releaseProcess(["sh", join(archived, "scripts", "package-release.sh"), "--version", "1.2.3", "--platform", key, "--out", output], { cwd: output, env: fixtureEnvironment({ OMP_KIT_CASE_CWD: caseCwd, GITHUB_WORKSPACE: caseCwd, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }), stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
 	expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
 	expect(readdirSync(output).filter(name => name.startsWith("omp-kit-work."))).toEqual([]);
 	if (process.env.OMP_KIT_TEST_PACKAGER_LEFTOVER === "1") {
@@ -198,7 +211,8 @@ function installArgs(name: string): { home: string; prefix: string; command: str
 	const prefix = join(home, ".local", "opt", "omp-kit");
 	return { home, prefix, command: ["sh", join(repo, "installer", "install.sh"), "--version", "1.2.3",
 		"--index", indexPath, "--offline", join(output, asset.filename), "--prefix", prefix],
-	options: { cwd: output, env: { ...process.env, PATH: authorityPath, HOME: home, TMPDIR: output, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" } } };
+	options: { cwd: output, env: fixtureEnvironment({ PATH: authorityPath, HOME: home, TMPDIR: output, OMP_KIT_CASE_CWD: caseCwd,
+		GITHUB_WORKSPACE: caseCwd, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" }) } };
 }
 async function installCandidate(name: string): Promise<Candidate> {
 	const { home, prefix, command, options } = installArgs(name);
@@ -212,8 +226,8 @@ async function run(command: string[], options: { cwd: string; env: Record<string
 	return { exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
 }
 function candidateEnv(home: string, extra: Record<string, string> = {}): Record<string, string | undefined> {
-	return { ...process.env, ...nativeCacheEnv, HOME: home, XDG_STATE_HOME: join(home, "xdg-state"),
+	return fixtureEnvironment({ ...nativeCacheEnv, HOME: home, XDG_STATE_HOME: join(home, "xdg-state"),
 		XDG_CACHE_HOME: join(home, "xdg-cache"), TMPDIR: output,
-		OMP_KIT_CASE_CWD: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
-		OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...extra };
+		OMP_KIT_CASE_CWD: caseCwd, GITHUB_WORKSPACE: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
+		OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...extra });
 }

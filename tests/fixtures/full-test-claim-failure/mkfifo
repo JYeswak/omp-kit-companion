@@ -1,0 +1,4 @@
+#!/bin/sh
+# The ladder stage captures through a regular file, never a named pipe.
+echo "mkfifo: refused by the claim-failure fixture" >&2
+exit 1
