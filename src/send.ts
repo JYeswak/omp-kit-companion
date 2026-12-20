@@ -7,10 +7,10 @@ import { resolveTmuxSocket } from "./tmux-socket.ts";
 import { admitActuator } from "./actuator-admission.ts";
 import type { AdmissionInput } from "./actuator-admission.ts";
 import { paneRunsShell, refuseShellPayload } from "./send-payload-guard.ts";
-import { paneIsBusy } from "./fleet-watch.ts";
+import { findSeatRecordForPane, NO_SEAT, SEAT_ACCEPTED_UNOBSERVED, SEAT_RECEIPT_TIMEOUT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, resolveDaemonSocket, resolveTernWindow, ternPaneId } from "./plane-tern.ts";
 import { parseSessionView, readSessionView, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, type SessionJournalView } from "./session-journal.ts";
-import { inspectTernWindow, ternWindowCommand, type WindowInspect } from "./tern-window.ts";
+import { inspectTernWindow, type WindowInspect } from "./tern-window.ts";
 import type { TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
@@ -34,6 +34,9 @@ export interface ProvenSend {
 	bead_ids: string[];
 	no_bead_reason: string | null;
 	tmux_socket: string | null;
+	code?: string;
+	request_path?: string | null;
+	receipt_path?: string | null;
 	liveset_code?: LivesetRefusal["code"];
 }
 
@@ -287,62 +290,6 @@ export async function sweepUnsentMarkers(args: {
 }
 
 /**
- * Deferred completion (ompkit-fp72.21): a message left sitting in a busy
- * pane's composer is submitted once the pane goes idle, but only while the
- * composer still holds exactly this message (marker match). Never presses
- * Enter into foreign text, never while busy, never past the bound.
- */
-export async function completeDeferredSend(args: {
-	runTmux: (args: string[]) => { code: number; out: string };
-	wait: (ms: number) => Promise<void>;
-	pollMs: number;
-	untilDeliveredMs: number;
-	session: string;
-	pane: string;
-	marker: string;
-	sends: number;
-	dropPath: string | null;
-	bead_ids: string[];
-	no_bead_reason: string | null;
-	tmux_socket: string | null;
-	beforeSubmit?: () => LivesetRefusal | null;
-}): Promise<ProvenSend> {
-	const shared = { marker: args.marker, sends: args.sends, bead_ids: args.bead_ids, no_bead_reason: args.no_bead_reason, tmux_socket: args.tmux_socket };
-	const capture = () => args.runTmux(["capture-pane", "-p", "-S", "-200", "-t", args.pane]);
-	const deadline = Date.now() + args.untilDeliveredMs;
-	let entered = false;
-	for (;;) {
-		const got = capture();
-		if (got.code === 0 && !paneIsBusy(got.out)) {
-			if (markerInComposer(got.out, args.marker)) {
-				if (!entered) {
-					const held = args.beforeSubmit?.();
-					if (held) return { ...shared, status: "ADMISSION_REFUSED", drop_path: args.dropPath, liveset_code: held.code, detail: held.detail };
-					args.runTmux(["send-keys", "-t", args.pane, "Enter"]);
-					entered = true;
-				}
-				await args.wait(args.pollMs);
-				const again = capture();
-				if (again.code !== 0 || markerInComposer(again.out, args.marker)) {
-					if (Date.now() >= deadline) break;
-					continue;
-				}
-				if (args.dropPath) { try { rmSync(args.dropPath, { force: true }); } catch {} }
-				return { status: "DELIVERED", drop_path: null, detail: `marker left ${args.pane} composer after one deferred Enter`, ...shared };
-			}
-			if (composerHasText(got.out)) {
-				return { status: "UNDELIVERED", drop_path: args.dropPath, detail: `composer of ${args.pane} holds foreign text; Enter withheld`, ...shared };
-			}
-			if (args.dropPath) { try { rmSync(args.dropPath, { force: true }); } catch {} }
-			return { status: "DELIVERED", drop_path: null, detail: `marker gone from ${args.pane} composer without submit; receiver consumed it`, ...shared };
-		}
-		if (Date.now() >= deadline) break;
-		await args.wait(args.pollMs);
-	}
-	return { status: "UNDELIVERED", drop_path: args.dropPath, detail: entered ? `marker still in ${args.pane} composer after one deferred Enter` : `pane ${args.pane} never idled within the bound; no keys sent`, ...shared };
-}
-
-/**
  * ompkit-kdbz.2.4 GOALSEND (AM55009/55134, corrected by 55136): classify a
  * leading `/goal` slash control. A bare `/goal OBJECTIVE` is a provable
  * no-op into an active goal (plain /goal refuses while a goal is active;
@@ -394,17 +341,13 @@ export async function proveSend(input: {
 	deadlineMs?: number;
 	wait?: (ms: number) => Promise<void>;
 	/**
-	 * ompkit-fp72.21: bound in ms for deferred completion of a busy-pane
-	 * NOT_DELIVERED. Default 300 s for dispatches, off otherwise; explicit 0 disables.
-	 */
-	untilDeliveredMs?: number;
-	/**
 	 * ompkit-bj08.5: pause/custody admission snapshot from the caller. When
 	 * present it is consulted before anything reaches tmux; a refusal sends
 	 * nothing, writes no drop file and performs zero exec calls. Absent, the
 	 * legacy path runs (operator invocation carries no pause declaration).
 	 */
-	admission?: AdmissionInput;
+		admission?: AdmissionInput;
+		now?: () => number;
 }): Promise<ProvenSend> {
 	const provenance = seatProvenance(input.message, input.env ?? process.env);
 	if (provenance.refused) {
@@ -434,8 +377,6 @@ export async function proveSend(input: {
 	const sendEnv = selection.status === "RESOLVED" && selection.tmuxTmpdir
 		? { ...env, TMUX_TMPDIR: selection.tmuxTmpdir }
 		: env;
-	const firstToken = input.message.trimStart().split(/\s+/, 1)[0] ?? "";
-	const isSlash = firstToken.startsWith("/");
 	const runTmux = (args: string[]) => exec.run(["tmux", ...tmuxArgs, ...args], sendEnv);
 	// SENDX1 (ompkit-fp72.39): verify against the pane that was typed into.
 	// ntm resolves `--panes=<pane>` inside SESSION, but an unqualified index
@@ -464,7 +405,7 @@ export async function proveSend(input: {
 	};
 	const beads = beadAdmission(input.message, input.knownPrefixes, env, input.noBeadReason, () => [process.cwd(),
 		selection.status === "RESOLVED" ? runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_path}"]).out.trim() : ""]);
-	const { dispatch, bead_ids, no_bead_reason } = beads;
+	const { bead_ids, no_bead_reason } = beads;
 	const tmux_socket = selection.status === "RESOLVED" ? selection.socket : null;
 	if (beads.required) {
 		return { status: "BEAD_REQUIRED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
@@ -477,142 +418,79 @@ export async function proveSend(input: {
 	const initialHold = liveset.enforcement === "enforce" ? checkTmuxWake(liveset) : null;
 	if (initialHold) return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason,
 		tmux_socket, liveset_code: initialHold.code, detail: initialHold.detail };
-	const slashBaseline = isSlash ? runTmux(["capture-pane", "-p", "-S", "-200", "-t", paneTarget]).out : "";
 	const pollMs = input.pollMs ?? SEND_POLL_MS;
 	const deadlineMs = input.deadlineMs ?? SEND_DEADLINE_MS;
 	const wait = input.wait ?? waitFor;
-	const untilDeliveredMs = input.untilDeliveredMs ?? (dispatch ? 300_000 : 0);
-	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
-	// SENDRESUME1 (ompkit-q3mw): a slash command must reach the pane verbatim.
-	// Send it with no appended marker (the marker stays out of band in the
-	// drop record); delivery is proved by the command effect below, never by
-	// marker text echoed in the composer. Never press Enter into a slash
-	// command: that would execute it twice.
-	const text = isSlash ? input.message : `${provenance.text}\n[${marker}]`;
-	// Per-destination serialization (ompkit-fp72.21 items 6-7): concurrent
-	// sends to this pane queue behind one lock for the whole attempt,
-	// including deferred completion. A lock that outlives the bound is never
-	// acquired: UNDELIVERED with a recovery copy, no keys typed.
-	// SENDGATE1 (ompkit-send-payload-gate-6hk3): a destructive payload typed
-	// into a shell pane executes there, bypassing every command gate (the
-	// gate only sees the send). The cheap local match runs first so benign
-	// sends cost zero extra tmux calls; only a suspicious payload pays for
-	// the pane-type query, and only a shell pane is refused. The same text
-	// to an agent pane is prose and still passes.
+	const now = input.now ?? Date.now;
+	// SENDGATE1 (ompkit-send-payload-gate-6hk3): a destructive payload into a
+	// shell pane executes there, bypassing every command gate; keep the payload
+	// rule ahead of the no-seat gate so a fire row keeps its naming rule.
+	const paneCmd = runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_command}"]);
+	const targetRunsShell = paneCmd.code === 0 && paneRunsShell(paneCmd.out);
 	const payloadHit = refuseShellPayload(input.message);
-	if (payloadHit) {
-		const paneCmd = runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_command}"]);
-		if (paneCmd.code === 0 && paneRunsShell(paneCmd.out)) {
-			return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-				detail: `send payload refused by ${payloadHit.rule}: target pane runs a shell; nothing was sent` };
-		}
+	if (payloadHit && targetRunsShell) {
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+			code: payloadHit.rule,
+			detail: `send payload refused by ${payloadHit.rule}: target pane runs a shell; nothing was sent` };
 	}
-	const lockAttempts = Math.max(1, Math.ceil((untilDeliveredMs > 0 ? untilDeliveredMs : deadlineMs) / pollMs));
-	const releaseLock = await acquirePaneLock(paneLockPath(input.dropDir, input.session, input.pane), lockAttempts, pollMs, wait);
-	if (!releaseLock) {
-		const lockDrop = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
-		return { status: "UNDELIVERED", marker, sends: 0, drop_path: lockDrop, bead_ids, no_bead_reason, tmux_socket,
-			detail: `pane ${input.pane} stayed locked by another send within the bound; nothing typed, no keys sent` };
+	// NATIVESEND1a (ompkit-5197gm.8): a repo send never types into a pane.
+	// A bare shell (even with a published record) has no seat to address.
+	if (targetRunsShell) {
+		const shellName = paneCmd.out.trim() || "unknown shell";
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+			code: NO_SEAT,
+			detail: `NO_SEAT: target pane ${paneTarget} runs a shell (${shellName}), not an omp seat; nothing was typed and no request file was written` };
 	}
-	try {
-		// Empty-composer admission (ompkit-fp72.21 item 7): on the armed
-		// (fleet) path, never type into a composer that already holds text
-		// (another send or a human draft). Wait within the bound, else
-		// UNDELIVERED with no keys. Plain sends keep the legacy path.
-		if (untilDeliveredMs > 0) {
-			const admitAttempts = Math.max(1, Math.ceil(untilDeliveredMs / pollMs));
-			let admitted = false;
-			for (let i = 0; i < admitAttempts; i++) {
-				const pre = runTmux(["capture-pane", "-p", "-S", "-200", "-t", paneTarget]);
-				if (pre.code !== 0 || !composerHasText(pre.out)) { admitted = true; break; }
-				if (i + 1 < admitAttempts) await wait(pollMs);
-			}
-			if (!admitted) {
-				const admitDrop = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
-				return { status: "UNDELIVERED", marker, sends: 0, drop_path: admitDrop, bead_ids, no_bead_reason, tmux_socket,
-					detail: `composer of ${input.pane} never emptied within the bound; nothing typed, no keys sent` };
-			}
-		}
-		if (selection.status === "UNAVAILABLE") {
-			const dropPath = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
-			return { status: "NOT_DELIVERED", marker, sends: 0, drop_path: dropPath, bead_ids, no_bead_reason, tmux_socket: null,
-				detail: `no live tmux server found; candidates checked: ${selection.candidates.join(", ")}; message written to ${dropPath}` };
-		}
-		for (let sends = 1; sends <= SEND_MAX_SENDS; sends++) {
-			const held = recheckTmuxWake();
-			if (held) return { status: "ADMISSION_REFUSED", marker, sends: sends - 1, drop_path: null, bead_ids, no_bead_reason,
-				tmux_socket, liveset_code: held.code, detail: held.detail };
-			if (exec.run(["ntm", "send", input.session, "--panes=" + input.pane, text], sendEnv).code !== 0) continue;
-			const started = Date.now();
-			let entered = false;
-			let markerSeen = false;
-			let receiverActive = false;
-			while (Date.now() - started < deadlineMs) {
-				// Bare pane id: session:pane is parsed as a window and misses.
-				// -S -200 reads scrollback history: a rendered message scrolls off
-				// the visible screen but stays provable in history.
-				const got = runTmux(["capture-pane", "-p", "-S", "-200", "-t", paneTarget]);
-				if (got.code === 0 && (isSlash ? got.out !== slashBaseline : got.out.includes(marker))) {
-					markerSeen = true;
-					if (isSlash) {
-						return { status: "OK", marker, sends, drop_path: null, detail: `command effect observed in ${input.pane} history after ${sends} send(s)`, bead_ids, no_bead_reason, tmux_socket };
-					}
-					// Text typed into the input box but never submitted is not a delivery.
-					if (!markerInComposer(got.out, marker)) {
-						const how = entered ? " after one Enter" : "";
-						const active = receiverActive || paneIsBusy(got.out) ? ", receiver active" : "";
-						return { status: "OK", marker, sends, drop_path: null, detail: `marker seen in ${input.pane} history after ${sends} send(s)${how}${active}`, bead_ids, no_bead_reason, tmux_socket };
-					}
-					// ompkit-rq59: a fast pickup clears the composer on its own.
-					// Never force Enter into a working pane: that submits into
-					// the agent's live turn and the static scrollback then reads
-					// as forever-pending. Only a truly idle pane gets the single
-					// bounded Enter; a busy pane is watched for a self-clear.
-					if (paneIsBusy(got.out)) {
-						receiverActive = true;
-					} else if (!entered && !isSlash) {
-						const holdSubmit = recheckTmuxWake();
-						if (holdSubmit) return { status: "ADMISSION_REFUSED", marker, sends, drop_path: null, bead_ids, no_bead_reason,
-							tmux_socket, liveset_code: holdSubmit.code, detail: `${holdSubmit.detail}; existing draft was not submitted` };
-						runTmux(["send-keys", "-t", paneTarget, "Enter"]);
-						entered = true;
-					}
-				}
-				await wait(pollMs);
-			}
-			// The text is on the pane: resending or dropping would duplicate it.
-			if (entered) {
-				return { status: "PENDING_SUBMIT", marker, sends, drop_path: null, detail: `marker still unsubmitted in ${input.pane} input box after one Enter`, bead_ids, no_bead_reason, tmux_socket };
-			}
-			// Marker visible but the pane stayed busy: the receiver owns the
-			// composer now and Enter was withheld, so this send is unproven.
-			// Report NOT_DELIVERED under the same marker key (no second blind
-			// submit) with a recovery copy instead of a duplicate delivery.
-			if (markerSeen && receiverActive) {
-				const busyDropPath = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
-				if (untilDeliveredMs > 0) {
-					return await completeDeferredSend({ runTmux, wait, pollMs, untilDeliveredMs, session: input.session, pane: paneTarget,
-						marker, sends, dropPath: busyDropPath, bead_ids, no_bead_reason, tmux_socket, beforeSubmit: recheckTmuxWake });
-				}
-				return { status: "NOT_DELIVERED", marker, sends, drop_path: busyDropPath, detail: `marker stayed in ${input.pane} composer while the pane was busy; Enter withheld to avoid a double submit; recovery copy written to ${busyDropPath}`, bead_ids, no_bead_reason, tmux_socket };
-			}
-		}
-		const dropPath = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
-		const tailDetail = isSlash ? `no command effect observed in ${input.pane} history; message written to ${dropPath}` : `marker never appeared in ${input.pane} history; message written to ${dropPath}`;
-		return { status: "NOT_DELIVERED", marker, sends: SEND_MAX_SENDS, drop_path: dropPath, detail: tailDetail, bead_ids, no_bead_reason, tmux_socket };
-	} finally {
-		releaseLock();
-		// Advisory observation is outside the locked, time-bounded delivery
-		// proof. It never participates in composer admission or submission.
-		if (liveset.enforcement === "report-only") {
-			let hasTmuxRows = false;
-			for (const row of liveset.rows.values()) {
-				if (row.seat?.startsWith("tmux:")) { hasTmuxRows = true; break; }
-			}
-			if (liveset.issue || hasTmuxRows) checkTmuxWake(liveset);
-			else gateFleetWake(liveset, { project: null, seat: paneTarget }, { action: "send" });
-		}
+	const payloadKind = classifyTernPayload(input.message);
+	if (payloadKind.kind === "slash") {
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+			code: "SLASH_UNPROVABLE",
+			detail: `SLASH_UNPROVABLE: a slash control is not a kit-seat message (composer slash expansion is not this channel); nothing was sent` };
 	}
+	if (payloadKind.kind === "shell-escape") {
+		const rule = refuseShellPayload(payloadKind.command);
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+			code: rule ? rule.rule : "OMP_SHELL_ESCAPE",
+			detail: `payload would run as a shell/Python command in the OMP composer; nothing was sent` };
+	}
+	if (selection.status === "UNAVAILABLE") {
+		const dropMarker = `kit-send-${randomBytes(6).toString("hex")}`;
+		const dropPath = dropMessage(input.dropDir, input.session, input.pane, dropMarker, input.message);
+		return { status: "NOT_DELIVERED", marker: "", sends: 0, drop_path: dropPath, bead_ids, no_bead_reason, tmux_socket: null,
+			detail: `no live tmux server found; candidates checked: ${selection.candidates.join(", ")}; message written to ${dropPath}` };
+	}
+	const stateDir = seatChannelStateDir(env, env.HOME ?? homedir());
+	const seat = findSeatRecordForPane(stateDir, paneTarget, { now });
+	if (seat.status !== "FRESH") {
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+			code: NO_SEAT,
+			detail: `NO_SEAT: no fresh kit-seat record for pane ${paneTarget} (${seat.reason}); nothing was typed and no request file was written` };
+	}
+	const liveHold = recheckTmuxWake();
+	if (liveHold) {
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason,
+			tmux_socket, liveset_code: liveHold.code, detail: liveHold.detail };
+	}
+	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
+	// USERPROV1: a seat message is agent-authored, never a human instruction.
+	const text = `${provenance.text}\n[${marker}]`;
+	const outcome = await sendSeatChannelMessage({ stateDir, record: seat.record, content: text, pollMs, deadlineMs, wait, now });
+	const shared = { marker: outcome.status === "REFUSED" ? "" : marker, bead_ids, no_bead_reason, tmux_socket,
+		request_path: "requestPath" in outcome ? outcome.requestPath : null,
+		receipt_path: outcome.receiptPath };
+	if (outcome.status === "DELIVERED") {
+		return { ...shared, status: "OK", code: "DELIVERED", sends: 1, drop_path: null, detail: outcome.detail };
+	}
+	if (outcome.status === "REFUSED") {
+		return { ...shared, status: "ADMISSION_REFUSED", code: outcome.code, sends: 0, drop_path: null,
+			detail: `kit-seat refused the request: ${outcome.detail}` };
+	}
+	if (outcome.status === "PENDING") {
+		return { ...shared, status: "PENDING_SUBMIT", code: SEAT_ACCEPTED_UNOBSERVED, sends: 1, drop_path: null, detail: outcome.detail };
+	}
+	const dropPath = dropMessage(input.dropDir, input.session, input.pane, marker, input.message);
+	return { ...shared, status: "NOT_DELIVERED", code: SEAT_RECEIPT_TIMEOUT, sends: 1, drop_path: dropPath,
+		detail: `${outcome.detail}; recovery copy written to ${dropPath}` };
 }
 
 /** One bead-citation admission for every send path: a work dispatch must cite a bead id of a known tracker, or carry
@@ -1868,8 +1746,8 @@ export interface FirstSeatGoalResult {
  * file does not exist yet. `omp-kit send` refuses those seats
  * (SESSION_FILE_UNAVAILABLE: omp writes its session file only after the first
  * prompt), so a new seat can never receive its first goal through the kit.
- * This path pastes the payload with Enter into the virgin seat, then proves
- * consumption from the new session file with the same proof machinery
+ * This path sends the payload through one native `ctl carly lua` turn into the
+ * virgin seat, then proves consumption from the new session file with the same proof machinery
  * (buildTernProofKey/proveTernEntry). It refuses when the seat already has a
  * session file on disk (use deliverToTernSeat), when the payload is not a
  * goal-set or plain message, and when proof does not arrive before the
@@ -1931,24 +1809,42 @@ export async function deliverFirstSeatGoal(input: {
 	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
 	const payload = payloadKind.kind === "goal-set" ? input.text.trim() : `${input.text.trim()}\n[${marker}]`;
 	const objective = payloadKind.kind === "goal-set" ? payloadKind.objective : "";
-	const scope = { binary: ternCtlBin(), key: windowKey || null };
-	let submitStartedAt: number;
+	// NATIVESEND1a (ompkit-5197gm.8): a virgin seat has no session file, so
+	// kit-seat cannot accept a request yet; the native ctl turn is the only
+	// no-typing path. No paste fallback: ctl failure fails closed.
+	const lua = buildNativeSendTurn(block, payload);
+	if (lua === null) return fail("PLANE_SEAT_UNBOUND", "block not a bare decimal pane id; zero sends");
+	const ctlPrefix = [ternCtlBin(), "ctl", "carly"];
+	const ctlEnv = windowKey !== "" ? { TERN_PANE: "", TERN_WINDOW_KEY: windowKey } : undefined;
+	const runCtl = (action: "lua" | "ok", arg?: string) => {
+		const argv = arg === undefined ? [...ctlPrefix, action] : [...ctlPrefix, action, arg];
+		return ctlEnv === undefined ? io.run(argv) : io.run(argv, ctlEnv);
+	};
+	// NATIVESEND1a: capture before the ctl turn; a seat may journal the goal
+	// adoption during the turn itself, so a later timestamp would reject it.
+	const submitStartedAt = Date.now();
+	let luaOk = false;
+	let verdictOk = false;
+	let nativeResult = "carly verdict unread";
 	try {
-		const pasted = io.run(ternWindowCommand(scope, "send", block, "paste", payload));
-		if (pasted.code !== 0) {
-			return { status: "PENDING_CONSUME", sends: 1, sessionFile: known, offset: null,
-				detail: `paste exited ${pasted.code}, effect unknown; proof never attempted`, code: "SEND_AMBIGUOUS" };
+		luaOk = runCtl("lua", lua).code === 0;
+	} catch {
+		luaOk = false;
+		nativeResult = "carly lua threw";
+	}
+	if (!luaOk && nativeResult === "carly verdict unread") nativeResult = "carly lua exit nonzero";
+	if (luaOk) {
+		try {
+			const verdict = parseCarlyVerdict(runCtl("ok").out);
+			verdictOk = verdict.ok;
+			nativeResult = verdict.ok ? "carly ok:true" : verdict.error === null ? "carly ok:false" : `carly ok:false: ${verdict.error}`;
+		} catch {
+			nativeResult = "carly ok threw";
 		}
-		submitStartedAt = Date.now();
-		const entered = io.run(ternWindowCommand(scope, "send", block, "keys", "Enter"));
-		if (entered.code !== 0) {
-			return { status: "PENDING_CONSUME", sends: 1, sessionFile: known, offset: null,
-				detail: `submit exited ${entered.code}, effect unknown; proof never attempted`, code: "SEND_AMBIGUOUS" };
-		}
-	} catch (error) {
+	}
+	if (!luaOk || !verdictOk) {
 		return { status: "PENDING_CONSUME", sends: 1, sessionFile: known, offset: null,
-			detail: `dispatch threw (${error instanceof Error ? error.message : String(error)}), effect unknown; proof never attempted`,
-			code: "SEND_AMBIGUOUS" };
+			detail: `native ctl turn (${nativeResult}), effect unknown; proof never attempted; no paste fallback`, code: "SEND_AMBIGUOUS" };
 	}
 	const pollMs = input.pollMs ?? TERN_PROOF_POLL_MS;
 	const deadlineMs = input.deadlineMs ?? TERN_PROOF_DEADLINE_MS;

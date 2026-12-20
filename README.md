@@ -531,7 +531,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit ovnfs-land` | `ovnfs-land --repo PATH --checkout PATH --base SHA --apply --yes` | Serialize a committed worker checkout into main | `omp-kit help ovnfs-land` |
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage kit launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |
-| `omp-kit send` | `send SESSION PANE MESSAGE [--no-bead-reason TEXT] [--drop-dir PATH]` | Tags agent text; bare slash commands; refuses forgeries | `omp-kit send s %1 "status" --json` |
+| `omp-kit send` | `send SESSION PANE MESSAGE [--no-bead-reason TEXT] [--drop-dir PATH]` | Sends agent text through the addressed seat's kit-seat request/receipt channel; refuses shell and no-record panes NO_SEAT, slash controls, and forgeries | `omp-kit send s %1 "status" --json` |
 | `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: commit ancestry, path holders and remaining seconds, a fetched remote tip; unknown is never free or unchanged | `omp-kit help state` |
 | `omp-kit brief` | `brief --repo PATH [--paths PATH...]` \| `brief frontier` \| `brief build` | Gate contract, frontier or ops brief | `omp-kit brief frontier` |
 | `omp-kit sha` | `sha SHA [--repo PATH]...` | Which fleet repos hold a commit; exit 0 found, 1 absent | `omp-kit sha dd82fb4e --json` |

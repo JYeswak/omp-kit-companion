@@ -4444,7 +4444,6 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 				remediation: tern.drop_path ? `Relay the message manually; the full text is at ${tern.drop_path}.` : "Retry the send; no drop file was written." }] };
 	}
 	const result = await proveSend({ session, pane, message: messageParts.join(" "), noBeadReason,
-		untilDeliveredMs,
 		dropDir,
 		admission: {
 			launcherBinding: "none",
@@ -4465,10 +4464,8 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 		return { code: 1, data: { overall: "REFUSED", ...result }, verification: "UNVERIFIED",
 			errors: [{ code: result.liveset_code, message: result.detail, remediation: "Inspect the existing draft and any recovery copy; no further keys were sent." }] };
 	}
-	if (result.status === "ADMISSION_REFUSED") {
-		return refusal("ADMISSION_REFUSED", result.detail, "The send was refused by pause/custody admission; nothing was sent.");
-	}
-	const beads = { bead_ids: result.bead_ids, no_bead_reason: result.no_bead_reason };
+	if (result.status === "ADMISSION_REFUSED") return refusal(result.code ?? "ADMISSION_REFUSED", result.detail, result.code === "NO_SEAT" ? "Address an omp kit-seat pane with a fresh seat heartbeat; a bare shell or missing record is refused and nothing was sent." : "The send was refused by pause/custody admission; nothing was sent.");
+	const beads = { bead_ids: result.bead_ids, no_bead_reason: result.no_bead_reason, code: result.code ?? result.status, request_path: result.request_path ?? null, receipt_path: result.receipt_path ?? null };
 	if (result.status === "TMUX_AMBIGUOUS") {
 		return { code: 1, data: { overall: "REFUSED", session, pane, status: result.status, tmux_socket: null, marker: "", sends: 0, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED",
 			errors: [{ code: "TMUX_AMBIGUOUS", message: result.detail,
@@ -4480,8 +4477,9 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 	if (result.status === "DELIVERED") {
 		return { code: 0, data: { overall: "OK", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED" };
 	}
+	if (result.status === "PENDING_SUBMIT") return { code: 1, data: { overall: "PENDING_CONSUME", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED", errors: [{ code: result.code ?? result.status, message: result.detail, remediation: result.receipt_path ? `Do not resend: the seat accepted the request and delivery was not observed; inspect the receipt at ${result.receipt_path}.` : "Do not resend: the seat accepted the request and delivery was not observed; inspect the seat receipt." }] };
 	return { code: 1, data: { overall: "NOT_DELIVERED", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: result.drop_path, detail: result.detail, ...beads }, verification: "UNVERIFIED",
-		errors: [{ code: "NOT_DELIVERED", message: result.detail,
+		errors: [{ code: result.code ?? result.status, message: result.detail,
 			remediation: result.drop_path ? `Relay the message manually; the full text is at ${result.drop_path}.` : "Retry the send; no drop file was written." }] };
 }
 
@@ -4907,8 +4905,9 @@ function bridgeDeliver(dropDir: string, config: BridgeConfig): (text: string) =>
 	}
 	return async text => {
 		const proved = await proveSend({ session: target.session, pane: target.pane, message: text, dropDir,
-			noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env });
-		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.liveset_code ?? proved.status };
+			noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env, pollMs: 100 });
+		const queued = proved.status === "PENDING_SUBMIT";
+		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.liveset_code ?? proved.code ?? proved.status, ...(queued ? { queued: true as const } : {}) };
 	};
 }
 

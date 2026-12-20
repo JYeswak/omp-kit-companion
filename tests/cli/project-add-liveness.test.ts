@@ -23,27 +23,33 @@ function journal(cwd: string, text: string | null, role: "user" | "assistant" = 
 interface Harness {
 	io: TernObserverIo;
 	writes: string[];
-	/** Write the director's journal after its paste is submitted (the app recording its own prompt). */
+	/** Write the director's journal after its native ctl turn (the app recording its own prompt). */
 	set onSubmit(fn: (block: string, payload: string) => void);
 }
 
 function harness(): Harness {
 	const writes: string[] = [];
-	const pending = new Map<string, string>();
 	let onSubmit: (block: string, payload: string) => void = () => {};
 	const io: TernObserverIo = {
 		run(argv) {
-			const [, verb, block, action, payload] = argv;
-			if (verb !== "send" || block === undefined) throw new Error(`unexpected terminal command ${argv.join(" ")}`);
-			if (action === "paste" && payload !== undefined) pending.set(block, payload);
-			else if (action === "keys" && payload === "Enter") {
-				const text = pending.get(block);
-				if (text !== undefined) {
-					writes.push(text);
-					onSubmit(block, text);
-				}
-			} else throw new Error(`unexpected terminal payload ${argv.join(" ")}`);
-			return { code: 0, out: "" };
+			// NATIVESEND1a: a virgin seat's first goal goes through tern ctl carly lua;
+			// the lua carries block and payload as string.char chunks.
+			if (argv[1] === "ctl" && argv[2] === "carly") {
+				if (argv[3] === "ok") return { code: 0, out: '{"ok":true}' };
+				if (argv[3] !== "lua" || argv[4] === undefined) throw new Error(`unexpected terminal command ${argv.join(" ")}`);
+				const parts = argv[4].split("string.char(");
+				if (parts.length < 3) throw new Error(`unexpected lua turn ${argv[4]}`);
+				const chars = (part: string): Buffer => {
+					const list = part.slice(0, part.indexOf(")"));
+					return Buffer.from(list.split(",").map((value) => Number(value.trim())));
+				};
+				const block = chars(parts[1]!).toString("utf8");
+				const payload = Buffer.concat(parts.slice(2).map(chars)).toString("utf8");
+				writes.push(payload);
+				onSubmit(block, payload);
+				return { code: 0, out: "" };
+			}
+			throw new Error(`unexpected terminal command ${argv.join(" ")}`);
 		},
 		readSessionFile(path) { return existsSync(path) ? readFileSync(path, "utf8") : null; },
 		async wait() {},

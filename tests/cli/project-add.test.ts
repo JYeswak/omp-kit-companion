@@ -10,7 +10,7 @@ import { runPlanningScore } from "../../src/planning-score.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import { ROOT, assistantEntry, cli, decoder, fixture, type Fixture } from "./project-add.helpers.ts";
+import { ROOT, assistantEntry, cli, decoder, fakeCtlRun, fixture, type Fixture } from "./project-add.helpers.ts";
 import "./project-add-noamadd1.cases.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -256,14 +256,7 @@ test.each(["adopted", "never", "wrong-goal", "unreadable-restored", "hidden-rest
 				} },
 				io: {
 					run(argv) {
-						const [, verb, block, action, payload] = argv;
-						if (verb !== "send" || block === undefined) throw new Error(`unexpected terminal command ${argv.join(" ")}`);
-						if (action === "paste" && payload !== undefined) pending.set(block, payload);
-						else if (action === "keys" && payload === "Enter" && pending.has(block)) {
-							attempts.push({ block, payload: pending.get(block)!, at: elapsed });
-							if (block === f.workerBlock) journal(block);
-						} else throw new Error(`unexpected terminal payload ${argv.join(" ")}`);
-						return { code: 0, out: "" };
+						return fakeCtlRun({ argv, pending, attempts, at: elapsed, workerBlock: f.workerBlock, journal });
 					},
 					readSessionFile(path) {
 						if (scenario === "unreadable-restored" && path === directorPath && attempts.length === 0) return null;
