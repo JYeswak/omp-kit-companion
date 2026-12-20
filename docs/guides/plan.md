@@ -20,6 +20,20 @@ omp-kit planning score --repo . --json
 Read `data` in the envelope. A low score is a reason to write more of the plan,
 not a gate the tool will flip for you.
 
+Check `plan_coverage_matrix` on the mission row before conversion. File the plan's
+commitments as top-level bullets under `## Requirements`, `## Decisions`, or
+`## Invariants`, for example `` - `REQ-1`: Persist completed entries. `` Use
+unique, case-sensitive IDs made of letters, digits, dots, underscores, or
+hyphens, starting with a letter.
+
+Under the `WHAT:` field in each fenced work item, add a bullet such as
+`- Plan IDs: REQ-1, DEC-1`. Every work item must cite a declared ID, and every
+declared ID must have a citing item. If an entry needs no item, append
+`; no item because: <specific reason>` to its declaration instead. The score
+names gaps and shows both directions in the mission row's metric evidence. It
+checks the links, not whether each item's acceptance actually proves the claim.
+Use `planning convert --dry-run` to check conversion separately.
+
 ## 2. Check the kickoff document
 
 A kickoff must say what it is, who uses it, the end state and the constraints.

@@ -72,6 +72,10 @@ A small CLI that reads a plan file and prints a report. The verbs table below is
 | --- | --- | --- | --- | --- |
 | check prints findings | a plan with a gap must be named | tdd | G1 | drop the gap row |
 
+## Requirements
+
+- \`REQ-1\`: Record the declared work item during conversion.
+
 ## End state
 
 The command prints its report and exits 0. The finished tool lists findings in the report.
@@ -80,9 +84,9 @@ The command prints its report and exits 0. The finished tool lists findings in t
 graph TD
   A-->B
 \`\`\`
-`;
 
-const CONVERT_BLOCK = `
+## Work items
+
 \`\`\`text
 ### root-task — Measure the isolated conversion path
  type: task   priority: 1
@@ -92,6 +96,7 @@ relates: CONV1
 existing: (new)
 discovered-from: fixture-plan
 WHAT: (a) The converter records the root item's independent behavior.
+- Plan IDs: REQ-1
 WHY: The root item provides a stable dependency target for its child.
 ACCEPTANCE:
 - [a] The native database contains this item with the declared fields.
@@ -366,7 +371,9 @@ test("traits and the splitter are deterministic and ordered", () => {
 		"PLAN — a new command / What it is",
 		"PLAN — a new command / Verbs",
 		"PLAN — a new command / Tests",
+		"PLAN — a new command / Requirements",
 		"PLAN — a new command / End state",
+		"PLAN — a new command / Work items",
 	]);
 	const traits = planTraits(sections);
 	expect(traits).toContain("cli");
@@ -452,8 +459,7 @@ test("PLANSKILLS1-faildark: an unreadable plan text reports plan_skills UNKNOWN 
 
 test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprint fail score, fleet and convert dry-run", async () => {
 	const { dir, skillsRoot, planPath, cacheDir } = setupCliFixture("corpus-paths");
-	const planText = CLI_PLAN + CONVERT_BLOCK;
-	writeFileSync(planPath, planText);
+	const planText = CLI_PLAN;
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const covered = readSkillsJson(planPath);
 	coverEveryItem(covered, (_skill, _item, index) => ({ covered_by: `box-${index + 1}` }));
@@ -529,7 +535,7 @@ test("PLANSKILLS1-real-corpus: normalized cache entries, differing dir names and
 
 test("PLANSKILLS1-no-cache: absent skill cache fails closed on score, fleet and convert dry-run", async () => {
 	const { planPath, skillsRoot, cacheDir } = setupCliFixture("no-cache-source");
-	const planText = CLI_PLAN + CONVERT_BLOCK;
+	const planText = CLI_PLAN;
 	writeFileSync(planPath, planText);
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const doc = readSkillsJson(planPath);
