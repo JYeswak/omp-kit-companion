@@ -18,7 +18,9 @@ import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAccept
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { judge, parseBoxes, replayExpectation } from "./verify.ts";
+import { judge } from "./verify.ts";
+import { admissionCorrection, checkPipelineSpec, packetBlock, packetPreview, previewLocationIssues, previewRefusal, specIssues, type PreviewContext, type PreviewDecision, type SpecIssue } from "./pipeline-preview.ts";
+export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
 import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
@@ -2414,7 +2416,8 @@ function sumTokens(ledger: PipelineLedger): number | null {
  * no declared paths builds in its own checkout, so the checkout root stands
  * in (the diff paths are reserved post-review instead).
  */
-export function packetPaths(ledger: PipelineLedger): string[] {
+type PacketLedger = Pick<PipelineLedger, "bead" | "repo" | "parent" | "paths" | "fragmentKept">;
+export function packetPaths(ledger: PacketLedger): string[] {
 	if (ledger.paths.length === 0) return ["."];
 	const fragment = fragmentPathFor(ledger.bead);
 	return ledger.fragmentKept !== false && !ledger.paths.includes(fragment) ? [...ledger.paths, fragment] : [...ledger.paths];
@@ -2655,7 +2658,7 @@ const HEX64_WORST_CASE = "0".repeat(64);
 const OWNED_PATHS_READONLY_MAX_BYTES = 600;
 type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
 
-function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = []): RolePacketInput {
+function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = []): RolePacketInput {
 	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
 	return {
 		bead: ledger.bead,
@@ -2680,7 +2683,7 @@ function builderPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, 
  * cut at a byte bound and the rest counted, keeping their packets inside the
  * budget however many files the build touched. The builder keeps the full list.
  */
-function summarizedPaths(ledger: PipelineLedger): string[] {
+function summarizedPaths(ledger: PacketLedger): string[] {
 	const all = packetPaths(ledger);
 	const shown: string[] = [];
 	let bytes = 0;
@@ -2692,7 +2695,7 @@ function summarizedPaths(ledger: PipelineLedger): string[] {
 	return shown.length === all.length ? shown : [...shown, `+${String(all.length - shown.length)} more`];
 }
 
-function verifierPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, landed: string): RolePacketInput {
+function verifierPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, landed: string): RolePacketInput {
 	return {
 		bead: ledger.bead,
 		repo: ledger.repo,
@@ -2710,7 +2713,7 @@ function verifierPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance,
 }
 
 /** The reviewer packet names the changed paths and the diff hash; the reviewer reads the diff itself from the builder checkout, so no diff line rides in the packet. */
-function reviewerPacketInput(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string; changedPaths: string }): RolePacketInput {
+function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string; changedPaths: string }): RolePacketInput {
 	return {
 		bead: ledger.bead,
 		repo: ledger.repo,
@@ -2757,39 +2760,20 @@ function fitReviewerPacket(ledger: PipelineLedger, acceptance: BeadAcceptance, r
 	return make(lo);
 }
 
-/** The state and message a PacketError ends a run in. */
-function packetErrorOutcome(error: PacketError): { state: PipelineState; detail: string } {
-	const state = error.code === "PACKET_OVER_BUDGET" ? "BLOCKED:packet-over-budget"
-		: error.code === "FORBIDDEN_READ" ? "BLOCKED:packet-forbidden-read"
-		: "BLOCKED:packet-invalid";
-	return { state, detail: error.message };
+/** Worst-case role packets; the variable reviewed-path list is truncated later. */
+function packetProbes(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string): BeadPacketInput[] {
+	const reviewerView = { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath: `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, changedPaths: "CHANGED_PATHS:+99999 more (git diff --name-only)" };
+	return [
+		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger))), role: "builder" },
+		{ ...reviewerPacketInput(ledger, acceptance, resultDir, reviewerView), role: "reviewer" },
+		{ ...verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE), role: "verifier" },
+	];
 }
 
-/**
- * Size the largest packet each role will be sent (the builder with a
- * maximal rework reason, the reviewer with maximal hashes and checkout path
- * and no listed paths, the verifier) before any claim, checkout or builder
- * spawn. A bead whose own fields cannot fit is refused here, so over-budget
- * can never end a run after a build was paid for: the one variable part of
- * the reviewer packet, the changed-path list, is trimmed to fit.
- */
 export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string): { state: PipelineState; detail: string } | null {
-	const reviewerView = { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath: `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, changedPaths: "CHANGED_PATHS:+99999 more (git diff --name-only)" };
-	const probes: [PacketRole, RolePacketInput][] = [
-		["builder", builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger)))],
-		["reviewer", reviewerPacketInput(ledger, acceptance, resultDir, reviewerView)],
-		["verifier", verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE)],
-	];
-	for (const [role, input] of probes) {
-		try {
-			buildBeadPacket({ ...input, role });
-		} catch (error) {
-			if (error instanceof PacketError) {
-				const outcome = packetErrorOutcome(error);
-				return { state: outcome.state, detail: `the ${role} packet cannot be built before any spend: ${outcome.detail}` };
-			}
-			throw error;
-		}
+	for (const packet of packetProbes(ledger, acceptance, resultDir)) {
+		const checked = packetPreview(packet);
+		if ("code" in checked) return { state: packetBlock(checked.code), detail: `the ${packet.role} packet cannot be built before any spend: ${checked.detail}` };
 	}
 	return null;
 }
@@ -3198,8 +3182,9 @@ function beadRow(doc: unknown): Record<string, unknown> {
 }
 
 /** Read the bead's own fields (acceptance + description + labels) from the tracker. BEADREADNOLOCK1: the lock wait is bounded, the data source is unchanged, and the flag trails the subcommand because a fixture tracker dispatches on `$1`/`$2` (a leading flag broke the FRONTENDGATE1 control). */
-export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields & { sizing: SizingBead }> {
-	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000"], { env, timeoutS });
+export async function readBeadFields(env: Env, bead: string, timeoutS: number, readonlyRepo?: string): Promise<BeadFields & { sizing: SizingBead }> {
+	const readonly = readonlyRepo === undefined ? [] : ["--no-auto-import", "--no-auto-flush"];
+	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000", ...readonly], { env, timeoutS, cwd: readonlyRepo });
 	if (show.rc !== 0) {
 		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
 	}
@@ -3242,48 +3227,20 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	};
 }
 
-/**
- * Admissibility: the bead carries command boxes (control + planted) and is
- * not a work shape the driver refuses. Declared paths are optional: when a
- * bead has none, the builder works in its own checkout and the driver
- * reserves the candidate diff's paths after APPROVE, before land.
- * A bead with `[live]` boxes is admitted when every live box carries a runnable
- * command: the pipeline then parks it PARKED:awaiting-install after the verifier
- * instead of closing (see parkAwaitingInstall); a live box with no command
- * stays not admissible.
- */
-export function admissibility(fields: BeadFields): { ok: true } | { ok: false; reason: string } {
-	if (fields.unreplayable.length > 0) {
-		const problems = fields.unreplayable.concat(fields.liveUnrunnable ?? []);
-		return { ok: false, reason: `acceptance boxes omp-kit verify cannot replay: ${problems.join("; ")}` };
-	}
-	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [ ] [a] [build] control: ...: \\`cmd\\` -> rc N`)" };
-	if (fields.live) {
-		const unrunnable = fields.liveUnrunnable ?? [];
-		if (unrunnable.length > 0) return { ok: false, reason: "live acceptance boxes with no runnable command: " + unrunnable.join("; ") + " (write `- [ ] [z] [live] <obligation>: \\`cmd\\` -> rc N`)" };
-		if ((fields.liveBoxes ?? []).length === 0) return { ok: false, reason: "live acceptance box: the driver cannot furnish live proof" };
-	}
+type LegacyAdmission = { ok: true } | { ok: false; reason: string };
+/** Task capture keeps its existing verdict shape; a hands-off check receives the complete contract or all issues. */
+export function admissibility(fields: BeadFields): LegacyAdmission;
+export function admissibility(fields: BeadFields, preview: PreviewContext): PreviewDecision;
+export function admissibility(fields: BeadFields, preview?: PreviewContext): LegacyAdmission | PreviewDecision {
+	let control: SpecIssue | null = null;
 	if (!fields.acceptance.boxes.some((box) => box.role === "control")) {
 		const corrected = admissionCorrection(fields.acceptance.boxes, "no control box");
-		return { ok: false, reason: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)"
+		control = { code: "CONTROL_MISSING", field: "control", detail: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)"
 			+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
-	if (!fields.acceptance.boxes.some((box) => box.role === "planted")) {
-		return { ok: false, reason: "no planted box: write `planted:` as the leading word of one acceptance box (it is judged by its stated rc)" };
-	}
-	// A box that creates a file the declared paths miss cannot be built: the builder must write it, and the escape
-	// would otherwise surface only after a builder run (ADMITDEFECT1). A file that exists at the parent is a read,
-	// so the driver never records it. No role has spawned at this call.
-	const uncovered = fields.newPaths ?? [];
-	if (uncovered.length > 0) {
-		return { ok: false, reason: `acceptance names files the declared paths miss: ${uncovered.join(", ")}; add ${uncovered.length === 1 ? "it" : "them"} to the bead's \`paths:\` line` };
-	}
-	const hasBuildBox = fields.acceptance.boxes.some(isBuildAcceptance);
-	if (hasBuildBox && fields.plantParentDecl === null) {
-		return { ok: false, reason: "no plant-parent line: add `plant-parent: <file> <symbol>` to the description naming the parent module and the symbol the planted negative proves absent (for example `plant-parent: src/bead-pipeline.ts admissibility [a]`)" };
-	}
-	if (hasBuildBox && fields.plantParentDecl !== undefined && fields.plantParentProblem) return { ok: false, reason: fields.plantParentProblem };
-	return { ok: true };
+	if (preview !== undefined) return checkPipelineSpec(fields, preview, control);
+	const [first] = specIssues(fields, control);
+	return first === undefined ? { ok: true } : { ok: false, reason: first.detail };
 }
 
 export async function plantedParentProblemAtParent(env: Env, repo: string, declaration: PlantParentDecl | null | undefined, boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string | null> {
@@ -3293,26 +3250,6 @@ export async function plantedParentProblemAtParent(env: Env, repo: string, decla
 	if (path0 === "" || path0.startsWith("/") || path0.split("/").includes("..")) return `plant-parent line names ${JSON.stringify(declaration.path)}, which is not a repo-relative path; name the parent module as a repository path (for example src/bead-pipeline.ts)`;
 	const atParent = await runGit(env, repo, ["cat-file", "-t", `${parent}:${path0}`], timeoutS); const atKind = atParent.stdout.trim(); if (atParent.rc !== 0 || atKind !== "blob") return `plant-parent line names ${path0}, which the parent ${short} does not hold as a file (${atKind === "" ? "absent" : atKind}); name a module the parent tree already has and the symbol inside it`; const shown = await runGit(env, repo, ["show", `${parent}:${path0}`], timeoutS); if (shown.rc !== 0) return `plant-parent line names ${path0}, which could not be read at parent ${short}`;
 	const wordAt = (word: string): boolean => { for (let at = shown.stdout.indexOf(word); at !== -1; at = shown.stdout.indexOf(word, at + 1)) if (!/[\w$]/.test(at === 0 ? "" : shown.stdout[at - 1]!) && !/[\w$]/.test(shown.stdout[at + word.length] ?? "")) return true; return false; }; const missing = declaration.symbol.split(".").find((part) => !wordAt(part)); return missing === undefined ? null : `plant-parent line names symbol ${declaration.symbol}, which ${path0} at parent ${short} does not hold; name the symbol the planted negative proves absent at the parent`;
-}
-const ADMISSION_LETTERS = "abcdefghijklmnopqrstuvwxyz".split("");
-
-/**
- * BEADLINTONE1 (ompkit-ey4i2.1): the corrected box a `no control box` refusal prints, relabelled from the
- * author's own replayable box, never a synthesised command. A missing planted negative is never invented here:
- * only the author can state the failing case the change catches.
- */
-export function admissionCorrection(boxes: readonly AcceptanceBox[], reason: string): string | null {
-	if (!/no control box/i.test(reason)) return null;
-	const used = new Set(boxes.map((box) => box.label));
-	const free = ADMISSION_LETTERS.find((letter) => !used.has(letter));
-	if (free === undefined) return null;
-	const source = boxes.find((box) => box.role !== "planted" && typeof box.body === "string");
-	if (source === undefined || source.body === undefined) return null;
-	const body = source.body.slice(source.role === "control" ? source.body.indexOf(":") + 1 : 0).trim();
-	if (body === "") return null;
-	const line = `- [ ] [${free}] [build] control: ${body}`;
-	const candidate = parseBoxes(line)[0];
-	return candidate !== undefined && replayExpectation(candidate).reason === null ? line : null;
 }
 
 /** Parent defaults to the repo's current origin/main; the driver never invents one. */
@@ -6558,10 +6495,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		};
 	} catch (error) {
 		if (error instanceof PipelineDeferral) return deferHere(error.deferral);
-		if (error instanceof PacketError) {
-			const outcome = packetErrorOutcome(error);
-			return finish(outcome.state, outcome.detail);
-		}
+		if (error instanceof PacketError) return finish(packetBlock(error.code), error.message);
 		if (error instanceof PipelineRefusal && (error.code === "PROVIDER_REFUSAL" || error.code === "BUDGET_EXHAUSTED" || error.code === ROLE_SCHEMA_REFUSAL_CODE)) {
 			return finish(error.code === "PROVIDER_REFUSAL" ? "PARKED:provider-refusal" : error.code === "BUDGET_EXHAUSTED" ? "PARKED:budget-exhausted" : ROLE_SCHEMA_PARK_STATE, error.message);
 		}
@@ -6930,6 +6864,33 @@ function baseOpts(request: ParsedCommand, sub: string): { env: Env; resultDir: s
 	}
 	const boardChannel = flag(request, "--board-channel") ?? (env["PIPELINE_BOARD_CHANNEL"]?.trim() || null);
 	return { env, resultDir, timeoutS, boardChannel };
+}
+
+async function runCheck(request: ParsedCommand): Promise<CliOk> {
+	const env = cleanEnv(process.env);
+	const input = { bead: flag(request, "--bead") ?? "", repo: flag(request, "--repo") ?? process.cwd(),
+		resultDir: flag(request, "--result-dir") ?? env["PIPELINE_RESULT_DIR"] ?? "", parent: flag(request, "--parent") ?? "" };
+	const reply = (verdict: PreviewDecision): CliOk => ({
+		code: verdict.ok ? 0 : 2, data: { overall: verdict.ok ? "READY" : "REFUSED", ...verdict,
+			text: verdict.ok ? "replay contract ready; nothing ran" : verdict.issues.map(issue => `${issue.code}: ${issue.detail}`).join("\n") }, verification: "PERFORMED",
+	});
+	const bad = previewLocationIssues(input, true);
+	if (bad.length > 0) return reply(previewRefusal(bad, input));
+	const timeoutS = Math.min(30, DEFAULT_TIMEOUT_S);
+	try {
+		const parent = await runGit(env, input.repo, ["rev-parse", "--verify", `${input.parent || "origin/main"}^{commit}`], timeoutS);
+		input.parent = parent.rc === 0 ? parent.stdout.trim() : "";
+		const fields = await readBeadFields(env, input.bead, timeoutS, input.repo);
+		const paths = csvFlag(request, "--paths");
+		if (paths.length > 0) fields.paths = paths;
+		if (input.parent === "") return reply(admissibility(fields, input));
+		fields.newPaths = await acceptanceUncoveredAtParent(env, input.repo, input.bead, fields.paths, fields.acceptance.boxes, input.parent, timeoutS);
+		fields.plantParentProblem = await plantedParentProblemAtParent(env, input.repo, fields.plantParentDecl, fields.acceptance.boxes, input.parent, timeoutS);
+		return reply(admissibility(fields, { ...input, packets: packetProbes({ ...input, paths: fields.paths }, fields.acceptance, input.resultDir) }));
+	} catch (error) {
+		if (error instanceof PipelineRefusal) return reply(previewRefusal([{ code: error.code, field: "bead", detail: error.message }], input));
+		throw error;
+	}
 }
 
 async function runOne(request: ParsedCommand): Promise<CliOk> {
@@ -7808,6 +7769,7 @@ async function runAndon(request: ParsedCommand): Promise<CliOk> {
 export async function pipelineCommand(request: ParsedCommand): Promise<CliOk> {
 	const sub = request.command.name === "pipeline" ? (request.argument ?? "").split(" ")[0] ?? "" : request.command.name;
 	if (sub === "run") return runOne(request);
+	if (sub === "check") return runCheck(request);
 	if (sub === "serve") return runServe(request);
 	if (sub === "batch") return refusal("BATCH_REMOVED", "pipeline batch was replaced by the code dispatcher pipeline serve", "Use omp-kit pipeline serve --repo PATH --result-dir DIR --once; no model dispatches batches.");
 	if (sub === "digest") return runDigest(request);
