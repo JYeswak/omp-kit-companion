@@ -1,0 +1,1 @@
+- The bead pipeline now refuses acceptance boxes that use a scope letter not declared under WHAT, before starting a builder. It lists every scope problem alongside malformed outcomes so authors can fix them together.

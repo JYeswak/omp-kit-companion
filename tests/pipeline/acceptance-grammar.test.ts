@@ -12,7 +12,9 @@
  */
 import { expect, test } from "bun:test";
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { lineCount, moduleSizeFinding } from "../../scripts/module-size-check.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { BeadFields, PipelineLedger } from "../../src/bead-pipeline.ts";
@@ -74,6 +76,166 @@ test("admission equals verify's grammar: a bead with any box verify cannot repla
 test("a bead with neither spelling, or only one role, is not admissible", () => {
 	expect(refusal("- [ ] [a] [build] the suite passes: `true` -> rc 0\n- [ ] [b] [build] the planted run fails: `false` -> rc 1")).toMatch(/no control box/);
 	expect(refusal("- [ ] [a] [build] control: x: `true` -> rc 0\n- [ ] [b] [build] something else: `false` -> rc 1")).toMatch(/no planted box/);
+});
+
+const SCOPED_PAIR = [
+	"- [ ] [a] [build] control: the check passes: `true` -> rc 0",
+	"- [ ] [a] [build] planted: its witness fails: `false` -> rc 1",
+];
+
+function writeScopedBead(h: Harness, boxes: readonly string[], description = "WHAT:\n(a) prove the check.\n\nWHY:\nVerify only the declared work."): string {
+	const id = "ompkit-spec-parser";
+	writeFileSync(h.beadFile(id), JSON.stringify([{
+		id,
+		status: "open",
+		description: `${description}\n\nplant-parent: work.txt one`,
+		acceptance_criteria: boxes.join("\n"),
+	}]));
+	return id;
+}
+
+test("conveyor spec_parser P_SPEC_PARSER", async () => {
+	const h = await makeHarness();
+	const id = writeScopedBead(h, [
+		...SCOPED_PAIR,
+		"- [ ] [z] [build] extra check: `true` -> rc 0",
+		"- [ ] [z] [build] planted: its witness fails: `false` -> rc 1",
+	]);
+	const fields = await mod.readBeadFields(h.env, id, fixtureDeadlineS(5));
+	const admission = mod.admissibility(fields);
+	if (admission.ok && fields.acceptance.boxes.filter(box => box.label === "z").length === 2)
+		throw new Error("not ok P_SPEC_PARSER: admission accepted two runnable boxes for undeclared WHAT scope z");
+	expect(admission).toMatchObject({ ok: false, reason: expect.stringContaining("[z] undeclared WHAT scope") });
+}, fixtureDeadlineS(10) * 1000);
+
+// 22 cases frozen from tests/cli/bead-replayable.test.ts at 59d0d13fef311c2389650baf02811f8fb1bea6b3:
+// PARITY (including its expanded QUOTED_OBLIGATIONS and ARROW_BEFORE) and SUFFIX_BOX.
+// The oracle covers the r-verify-replayable grammar, not the Python linter's separate output-source policy.
+const REPLAYABLE_CORPUS = [
+	["- [ ] [a] [build] widget builds `sh scripts/ok.sh` -> prints ok; planted negative refused", null],
+	["- [ ] [a] [build] widget builds and the UI looks right; planted negative refused", "no-command"],
+	["- [ ] [a,b] [build] widget builds `sh scripts/ok.sh` -> rc 0; planted negative refused", "unsupported-phase"],
+	["- [ ] [a] [b] [build] widget builds `sh scripts/ok.sh` -> rc 0; planted negative refused", "unsupported-phase"],
+	["- [ ] [a] [after 7d] widget holds `sh scripts/ok.sh` -> rc 0; planted negative refused", "unsupported-phase"],
+	["- [ ] [a] `sh scripts/ok.sh` -> rc 0 letter only, no phase; planted negative refused", null],
+	["- [ ] [build] phase only `sh scripts/ok.sh` -> rc 0; planted negative refused", null],
+	["- [ ] [a] [live] on the installed kit `sh scripts/ok.sh` -> rc 0; planted negative refused", null],
+	["- [x] [a] [build] ticked but names no command; planted negative refused", "no-command"],
+	["- [ ] [v] [live] verification note\n- [ ] [a] [landed] widget lands `sh scripts/ok.sh` -> rc 0; planted negative refused", null],
+	["- [ ] [a] [build] exit-only `sh scripts/ok.sh`; planted negative refused", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] the seat moves it with `br update <id> --status in_review` once `true` -> rc 0", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] a fresh `scratch new` dir is used; replay `true` -> rc 0", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] `brew list --versions` shows the pin; `true` -> rc 0", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] the worker must `ask` before acting `true` -> rc 0", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] an arrow with no expected outcome `true` ->; planted negative refused", "command-not-followed-by-expected"],
+	["- [ ] [a] [build] Replay `sh scripts/ok.sh` -> prints ok; obligation 'br update <id> --status in_review'", null],
+	["- [ ] [a] [build] status open -> in_review is recorded `true` -> rc 0", "arrow-before-command"],
+	["- [ ] [a] [landed] the open->closed move lands `sh scripts/ok.sh` -> prints ok; planted negative refused", "arrow-before-command"],
+	["- [ ] [a] [build] status open '->' in_review `sh scripts/ok.sh` -> prints ok", null],
+	["- [ ] [a] [build] Replay `sh scripts/ok.sh` -> prints ok; status open -> in_review", null],
+	["- [ ] [a] [build] planted negative: an ignored output obligation is refused `true` -> rc 0; status=PUBLISHED", "assertion-like-suffix"],
+] as const;
+
+const sourceRoot = resolve(import.meta.dir, "../..");
+const driverPath = "src/bead-pipeline.ts";
+const specPath = "src/pipeline-spec.ts";
+
+async function withParserMutant(
+	path: string,
+	old: string,
+	replacement: string,
+	check: (mutant: PipelineModule) => Promise<void>,
+): Promise<void> {
+	const tmp = ownedTmp("acceptance-grammar-mutant", { autoCleanup: false });
+	try {
+		const selected = join(sourceRoot, path);
+		let mutated = false;
+		const built = await Bun.build({
+			entrypoints: [join(sourceRoot, driverPath)],
+			outdir: tmp.path,
+			target: "bun",
+			plugins: [{
+				name: "acceptance-grammar-mutant",
+				setup(build) {
+					build.onLoad({ filter: /(?:bead-pipeline|pipeline-spec)\.ts$/ }, ({ path }) => {
+						if (path !== selected) return;
+						const parts = readFileSync(path, "utf8").split(old);
+						expect(parts.length, `unique mutation target in ${path}`).toBe(2);
+						mutated = true;
+						return { contents: parts.join(replacement), loader: "ts" };
+					});
+				},
+			}],
+		});
+		expect(built.success && mutated).toBe(true);
+		const entry = built.outputs.find(output => output.kind === "entry-point");
+		if (entry === undefined) throw new Error("no mutant pipeline entrypoint");
+		// The bundle is generated in owned scratch and does not exist at author time.
+		await check((await import(entry.path)) as PipelineModule);
+	} finally {
+		tmp.cleanup();
+	}
+}
+
+test("conveyor spec_parser CONTROL", async () => {
+	for (const [acceptance, expected] of REPLAYABLE_CORPUS) {
+		const build = mod.parseAcceptanceBoxes(acceptance);
+		const live = mod.parseLiveBoxes(acceptance);
+		const reasons = build.unreplayable.concat(live.unrunnable).map(problem => problem.split(" ").at(-1));
+		expect(reasons, acceptance).toEqual(expected === null ? [] : [expected]);
+		expect(build.boxes.length + live.boxes.length, acceptance).toBe(expected === null ? 1 : 0);
+	}
+
+	const h = await makeHarness();
+	const read = (reader: PipelineModule, id: string) => reader.readBeadFields(h.env, id, fixtureDeadlineS(5));
+	const malformed = writeScopedBead(h, [
+		...SCOPED_PAIR,
+		"- [ ] [a] [build] no outcome: `true` ->",
+		"- [ ] [z] [build] unexpected scope: `true` -> rc 0",
+		"- [ ] [y] [live] unexpected live scope: `true` -> rc 0",
+	], "WHAT: (a) prove the check with the example `(z)`. WHY: (y) old behavior.");
+	const mixed = await runPipeline(h, malformed);
+	expect(mixed["state"]).toBe("BLOCKED:needs-spec");
+	expect(String(mixed["detail"])).toContain("[a] command-not-followed-by-expected; [z] undeclared WHAT scope; [y] undeclared WHAT scope");
+	expect(h.calls("omp")).toEqual([]);
+
+	const wrongScope = writeScopedBead(h, [...SCOPED_PAIR, "- [ ] [z] [build] extra check: `true` -> rc 0"]);
+	expect(mod.admissibility(await read(mod, wrongScope))).toMatchObject({ ok: false, reason: expect.stringContaining("[z] undeclared WHAT scope") });
+	await withParserMutant(specPath, "!scopes.has(box.letter)", "false", async mutant => {
+		expect(mutant.admissibility(await read(mutant, wrongScope))).toEqual({ ok: true });
+	});
+
+	const noControl = writeScopedBead(h, [SCOPED_PAIR[0]!.replace("control: ", ""), SCOPED_PAIR[1]!]);
+	expect(mod.admissibility(await read(mod, noControl))).toMatchObject({ ok: false, reason: expect.stringContaining("no control box:") });
+	await withParserMutant(driverPath, 'if (!fields.acceptance.boxes.some((box) => box.role === "control")) {', "if (false) {", async mutant => {
+		expect(mutant.admissibility(await read(mutant, noControl))).toEqual({ ok: true });
+	});
+
+	const valid = writeScopedBead(h, [...SCOPED_PAIR, "- [ ] [b] [live] check installed kit: `true` -> rc 0"],
+		"WHAT:\n(a) prove the check.\n(b) check the installed kit.");
+	const fields = await read(mod, valid);
+	expect(mod.admissibility(fields)).toEqual({ ok: true });
+	expect(fields.liveBoxes).toEqual([{ label: "b", cmd: "true", expected: "rc 0", item: 3 }]);
+}, fixtureDeadlineS(25) * 1000);
+
+test("module ceiling spec_parser", () => {
+	// Immediate parent b3e566f6f1e27385e755be68ad98a4e5a734b639, measured from the Git blob.
+	// The frozen measurements also let the staged gate's history-free archive run this specimen.
+	const parent = { lines: 7876, bytes: 458737, longestByteLine: 567 };
+	const measure = (path: string) => {
+		const text = readFileSync(join(sourceRoot, path), "utf8");
+		return {
+			lines: lineCount(text),
+			bytes: Buffer.byteLength(text),
+			longestByteLine: text.split("\n").reduce((max, line) => Math.max(max, Buffer.byteLength(line)), 0),
+		};
+	};
+	const driver = measure(driverPath);
+	const spec = measure(specPath);
+	expect(moduleSizeFinding(driverPath, driver.lines, parent.lines)).toBeNull();
+	expect(moduleSizeFinding(specPath, spec.lines, null)).toBeNull();
+	expect(moduleSizeFinding(driverPath, parent.lines + 1, parent.lines)).toContain("grew");
+	console.log(`spec_parser module ceiling ${JSON.stringify({ parent, driver, spec })}`);
 });
 
 /** Wraps the fake omp: PIPELINE_TEST_PLANTED_RC overrides the planted rc every role reports in its result file. */

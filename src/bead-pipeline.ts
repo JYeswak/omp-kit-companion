@@ -27,7 +27,8 @@ import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAccept
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { commandOf, expectedOf, judge, parseBoxes, replayExpectation, unreplayableReason } from "./verify.ts";
+import { judge, parseBoxes, replayExpectation } from "./verify.ts";
+import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
 import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
 import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage, writeRoleSchemaFile, type RoleSpawnSpec } from "./role-output-schema.ts";
@@ -2960,18 +2961,9 @@ async function checkBuilderOutput(
 	if (fullDiff.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", "full-index candidate diff could not be read for review binding");
 	return { sha: candidate, diff: sha256Hex(fullDiff.stdout) };
 }
-/** One acceptance box in verify's grammar: a command and the outcome the box states for it, judged by verify's own `judge`. */
-export interface AcceptanceBox {
-	label: string;
-	cmd: string;
-	/** The stated outcome after `->` (`rc 0`, `7 pass 0 fail`, `prints x`, ...). `rc N` passes only on exit N. */
-	expected: string;
-	/** `control` or `planted`, from the box text's leading word; absent for other boxes. A planted box may be a failing parent run (rc 1) or a passing mutation test (rc 0). */
-	role?: "control" | "planted";
-	/** The box's own body text (BEADLINTONE1), kept so a refusal can print a corrected box in the author's words. */
-	body?: string;
-}
-const BOX_PHASE = new WeakMap<AcceptanceBox, string | null>(); export interface PlantParentDecl { path: string; symbol: string } const PLANT_PARENT_LINE = /^\s*plant-parent\s*:\s*(\S+)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+\[[^\]]*\])?\s*$/im;
+export type { AcceptanceBox, LiveBox } from "./pipeline-spec.ts";
+export interface PlantParentDecl { path: string; symbol: string }
+const PLANT_PARENT_LINE = /^\s*plant-parent\s*:\s*(\S+)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+\[[^\]]*\])?\s*$/im;
 export function parsePlantParent(description: string): PlantParentDecl | null { const match = PLANT_PARENT_LINE.exec(description); return match === null ? null : { path: match[1]!, symbol: match[2]! }; }
 export interface BeadAcceptance extends PacketContext {
 	commands: string[];
@@ -3010,72 +3002,19 @@ export interface BeadFields {
 	 */
 	newPaths?: string[]; plantParentDecl?: PlantParentDecl | null; plantParentProblem?: string | null;
 }
-/** A `[live]` box and its 1-based checklist item number (what `br update --check-acceptance` ticks). */
-export interface LiveBox extends AcceptanceBox {
-	item: number;
- }
 function asText(value: unknown): string {
 	if (typeof value === "string") return value;
 	if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string").join("\n");
 	return "";
 }
-/**
- * Acceptance boxes, read by verify's own grammar (src/verify.ts parseBoxes,
- * unreplayableReason, commandOf, expectedOf): `- [ ] [a] [build] <obligation>: `cmd` -> <expected>`.
- * A bead is admitted only if every box is one verify can replay; a box that
- * is not is named in `unreplayable`. `[v]` boxes are never replayed and
- * `[live]` boxes only set `live` (parseLiveBoxes reads them; they run on the
- * installed CLI at resume, never at a build station). A box's role
- * is its text's leading word, `control:` or `planted:`; every box is judged
- * by its own stated outcome, exactly as verify judges it.
- */
-const HOUSE_ROLE_WORD = /^(control|planted)\s*:/i;
+/** Build-box projection for callers reading acceptance text without bead WHAT context. */
 export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; live: boolean; unreplayable: string[] } {
-	const boxes: AcceptanceBox[] = [];
-	const unreplayable: string[] = [];
-	let live = false;
-	for (const box of parseBoxes(text)) {
-		if (box.letter === "v") continue;
-		const label = box.letter ?? `#${String(box.index)}`;
-		if (box.phase === "live") {
-			live = true;
-			continue;
-		}
-		const reason = unreplayableReason(box);
-		const cmd = commandOf(box.body);
-		const expected = expectedOf(box.body);
-		if (reason !== null || cmd === null || expected === null) {
-			unreplayable.push(`[${label}] ${reason ?? "no-command"}`);
-			continue;
-		}
-		const word = HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase();
-		const parsed: AcceptanceBox = { label, cmd, expected, body: box.body };
-		if (word === "control" || word === "planted") parsed.role = word; BOX_PHASE.set(parsed, box.phase ?? null);
-		boxes.push(parsed);
-	}
-	return { boxes, live, unreplayable };
+	return parseAcceptanceSpec(text, undefined, "build").build;
 }
-/**
- * The `[live]` boxes of an acceptance text, by verify's own grammar: a box with a runnable command and a stated outcome
- * is a replayable live box; any other (`no-command`, a malformed outcome clause) is named in `unrunnable` and makes the
- * bead not admissible. Live boxes are never replayed by the build stations, only by `pipeline resume` on the installed CLI.
- */
+
+/** Live-box projection for callers reading acceptance text without bead WHAT context. */
 export function parseLiveBoxes(text: string): { boxes: LiveBox[]; unrunnable: string[] } {
-	const boxes: LiveBox[] = [];
-	const unrunnable: string[] = [];
-	for (const box of parseBoxes(text)) {
-		if (box.letter === "v" || box.phase !== "live") continue;
-		const label = box.letter ?? `#${String(box.index)}`;
-		const reason = unreplayableReason(box);
-		const cmd = commandOf(box.body);
-		const expected = expectedOf(box.body);
-		if (reason !== null || cmd === null || expected === null) {
-			unrunnable.push(`[${label}] ${reason ?? "no-command"}`);
-			continue;
-		}
-		boxes.push({ label, cmd, expected, item: box.item });
-	}
-	return { boxes, unrunnable };
+	return parseAcceptanceSpec(text, undefined, "live").installed;
 }
 
 /** The exit status a box's stated outcome names (`rc N` or `exit N`), or null when it states its outcome by output instead. */
@@ -3285,9 +3224,10 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	}
 	const row = beadRow(doc);
 	const acceptanceText = asText(row["acceptance_criteria"]);
-	const { boxes, live, unreplayable } = parseAcceptanceBoxes(acceptanceText);
-	const liveParsed = parseLiveBoxes(acceptanceText);
 	const description = asText(row["description"]);
+	const context = packetContextFromDescription(description);
+	const { build, installed } = parseAcceptanceSpec(acceptanceText, context.what);
+	const { boxes, live, unreplayable } = build;
 	const paths = parseDeclaredPaths(description, row["labels"]);
 	const rawAssignee = row["assignee"];
 	const assignee = typeof rawAssignee === "string" && rawAssignee.trim() !== "" ? rawAssignee.trim() : null;
@@ -3302,7 +3242,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 	const passingControl = env["PIPELINE_PASSING_CONTROL"] ?? control?.cmd ?? boxes[0]?.cmd ?? "";
 	const plantedFailure = env["PIPELINE_PLANTED_FAILURE"] ?? planted?.cmd ?? "";
 	return {
-		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, ...packetContextFromDescription(description), boxes },
+		acceptance: { commands: boxes.map((box) => box.cmd), passingControl, plantedFailure, ...context, boxes },
 		paths,
 		live,
 		unreplayable,
@@ -3310,8 +3250,8 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		status,
 		externalRef, plantParentDecl: parsePlantParent(description), sizing: { id: row["id"], description, acceptanceText, dependents: row["dependents"] },
 		...(updatedAt === undefined ? {} : { updatedAt }),
-		liveBoxes: liveParsed.boxes,
-		liveUnrunnable: liveParsed.unrunnable,
+		liveBoxes: installed.boxes,
+		liveUnrunnable: installed.unrunnable,
 	};
 }
 
@@ -3326,7 +3266,10 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
  * stays not admissible.
  */
 export function admissibility(fields: BeadFields): { ok: true } | { ok: false; reason: string } {
-	if (fields.unreplayable.length > 0) return { ok: false, reason: `acceptance boxes omp-kit verify cannot replay: ${fields.unreplayable.join("; ")}` };
+	if (fields.unreplayable.length > 0) {
+		const problems = fields.unreplayable.concat(fields.liveUnrunnable ?? []);
+		return { ok: false, reason: `acceptance boxes omp-kit verify cannot replay: ${problems.join("; ")}` };
+	}
 	if (fields.acceptance.boxes.length === 0) return { ok: false, reason: "no runnable acceptance boxes (`- [ ] [a] [build] control: ...: \\`cmd\\` -> rc N`)" };
 	if (fields.live) {
 		const unrunnable = fields.liveUnrunnable ?? [];
@@ -3348,11 +3291,19 @@ export function admissibility(fields: BeadFields): { ok: true } | { ok: false; r
 	if (uncovered.length > 0) {
 		return { ok: false, reason: `acceptance names files the declared paths miss: ${uncovered.join(", ")}; add ${uncovered.length === 1 ? "it" : "them"} to the bead's \`paths:\` line` };
 	}
-	const hasBuildBox = fields.acceptance.boxes.some((box) => BOX_PHASE.get(box) === "build"); if (hasBuildBox && fields.plantParentDecl === null) return { ok: false, reason: "no plant-parent line: add `plant-parent: <file> <symbol>` to the description naming the parent module and the symbol the planted negative proves absent (for example `plant-parent: src/bead-pipeline.ts admissibility [a]`)" }; if (hasBuildBox && fields.plantParentDecl !== undefined && fields.plantParentProblem) return { ok: false, reason: fields.plantParentProblem }; return { ok: true };
+	const hasBuildBox = fields.acceptance.boxes.some(isBuildAcceptance);
+	if (hasBuildBox && fields.plantParentDecl === null) {
+		return { ok: false, reason: "no plant-parent line: add `plant-parent: <file> <symbol>` to the description naming the parent module and the symbol the planted negative proves absent (for example `plant-parent: src/bead-pipeline.ts admissibility [a]`)" };
+	}
+	if (hasBuildBox && fields.plantParentDecl !== undefined && fields.plantParentProblem) return { ok: false, reason: fields.plantParentProblem };
+	return { ok: true };
 }
 
 export async function plantedParentProblemAtParent(env: Env, repo: string, declaration: PlantParentDecl | null | undefined, boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string | null> {
-	if (declaration === null || declaration === undefined || parent === null || !boxes.some((box) => BOX_PHASE.get(box) === "build")) return null; const path0 = declaration.path.replace(/^\.\//, ""), short = parent.slice(0, 12); if (path0 === "" || path0.startsWith("/") || path0.split("/").includes("..")) return `plant-parent line names ${JSON.stringify(declaration.path)}, which is not a repo-relative path; name the parent module as a repository path (for example src/bead-pipeline.ts)`;
+	if (declaration === null || declaration === undefined || parent === null || !boxes.some(isBuildAcceptance)) return null;
+	const path0 = declaration.path.replace(/^\.\//, "");
+	const short = parent.slice(0, 12);
+	if (path0 === "" || path0.startsWith("/") || path0.split("/").includes("..")) return `plant-parent line names ${JSON.stringify(declaration.path)}, which is not a repo-relative path; name the parent module as a repository path (for example src/bead-pipeline.ts)`;
 	const atParent = await runGit(env, repo, ["cat-file", "-t", `${parent}:${path0}`], timeoutS); const atKind = atParent.stdout.trim(); if (atParent.rc !== 0 || atKind !== "blob") return `plant-parent line names ${path0}, which the parent ${short} does not hold as a file (${atKind === "" ? "absent" : atKind}); name a module the parent tree already has and the symbol inside it`; const shown = await runGit(env, repo, ["show", `${parent}:${path0}`], timeoutS); if (shown.rc !== 0) return `plant-parent line names ${path0}, which could not be read at parent ${short}`;
 	const wordAt = (word: string): boolean => { for (let at = shown.stdout.indexOf(word); at !== -1; at = shown.stdout.indexOf(word, at + 1)) if (!/[\w$]/.test(at === 0 ? "" : shown.stdout[at - 1]!) && !/[\w$]/.test(shown.stdout[at + word.length] ?? "")) return true; return false; }; const missing = declaration.symbol.split(".").find((part) => !wordAt(part)); return missing === undefined ? null : `plant-parent line names symbol ${declaration.symbol}, which ${path0} at parent ${short} does not hold; name the symbol the planted negative proves absent at the parent`;
 }
@@ -3370,7 +3321,7 @@ export function admissionCorrection(boxes: readonly AcceptanceBox[], reason: str
 	if (free === undefined) return null;
 	const source = boxes.find((box) => box.role !== "planted" && typeof box.body === "string");
 	if (source === undefined || source.body === undefined) return null;
-	const body = source.body.replace(HOUSE_ROLE_WORD, "").trim();
+	const body = source.body.slice(source.role === "control" ? source.body.indexOf(":") + 1 : 0).trim();
 	if (body === "") return null;
 	const line = `- [ ] [${free}] [build] control: ${body}`;
 	const candidate = parseBoxes(line)[0];
