@@ -1,20 +1,7 @@
 /**
- * bead-pipeline: deterministic bead pipeline driver (TOKENS90 W1, ompkit pipeline).
- *
- * One bead admit -> builder -> reviewer -> land -> verifier -> close with
- * zero lead model turns between steps. Every process step is code; model
- * calls happen only inside headless one-shot `omp -p` role sessions that the
- * driver spawns as subprocesses (the land.ts:1948-1969 `omp -p`-over-a-prompt-
- * file pattern). The driver itself makes zero model calls.
- *
- * The one JSON ledger per bead in the result dir is the only custody record:
- * claim, reservation, checkout paths, attempt, role agent labels, SHAs and
- * state. `resume` continues from it after a crash, compaction or new lead
- * session with no model call.
- *
- * Portability: no home-directory paths, no machine-specific layout, no
- * user-tree literals. Local tools (sbh, ovnfs) are detected optional
- * adapters with a portable default that CI exercises.
+ * Deterministic admit, build, review, land, verify and close; only the headless role processes call models.
+ * Schema-1 custody stays in the bead's ledger. Its separate intent journal fences and recovers interrupted effects.
+ * Paths stay portable; local sbh and ovnfs are optional adapters.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -46,6 +33,7 @@ import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { makeLedgerLocator, originalProofMatches } from "./pipeline-effect-key.ts";
+import { appendIntent, readCheckpointArtifact, readIntentJournal, reconcileIntent, type IntentBinding } from "./pipeline-intent.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
@@ -475,22 +463,24 @@ export const ledgerPathFor = makeLedgerLocator(
 	(bead) => new PipelineRefusal("INVALID_BEAD", `refusing bead id ${JSON.stringify(bead)}; want 1-64 chars of A-Za-z0-9._-`),
 );
 
-export function readLedger(path: string): PipelineLedger | null {
-	if (!existsSync(path)) return null;
+function guardedLedgerRead(path: string): PipelineLedger | null {
+	const found = readCheckpointArtifact(path, 32 << 20);
+	if (found.kind === "absent") return null;
+	if (found.kind !== "ready") throw new PipelineRefusal(`LEDGER_${found.kind.toUpperCase()}`, `cannot read ledger ${path}: ${found.reason}`);
 	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as PipelineLedger;
-		if (parsed === null || typeof parsed !== "object" || parsed.v !== 1) return null;
-		return normalizeLedger(parsed);
+		const parsed = strictJson(found.artifact.bytes, { path });
+		if (isRecord(parsed) && parsed.v === 1 && isRecord(parsed.shas) && isRecord(parsed.roles)) return normalizeLedger(parsed as unknown as PipelineLedger);
 	} catch {
-		return null;
+		// No malformed file is treated as a missing checkpoint by the driver.
 	}
+	throw new PipelineRefusal("LEDGER_CORRUPT", `invalid schema-1 ledger ${path}`);
 }
 
-/**
- * CANCELADMIT1: a cancel is final. A write that would replace a CANCELLED ledger on disk with any other state throws, so a
- * driver that is still running (it lost the race with a cancel, or the cancel found no driver to signal) stops at its next
- * ledger write instead of carrying on. `runBeadPipeline` turns the throw into the cancelled result.
- */
+export function readLedger(path: string): PipelineLedger | null {
+	try { return guardedLedgerRead(path); } catch { return null; }
+}
+
+// CANCELADMIT1: stale writers cannot replace a cancelled checkpoint.
 class PipelineCancelled extends Error {
 	readonly state: TerminalState;
 	/** Checkouts this run recorded in memory that the cancelled ledger on disk does not name: made after the cancel swept, so this run removes them. */
@@ -503,9 +493,12 @@ class PipelineCancelled extends Error {
 	}
 }
 
+const LEDGER_DURABILITY = { mode: 0o600, durability: "full" } as const;
+const builderIntent = new WeakMap<PipelineLedger, { path: string; binding: IntentBinding; revision: string; resultDigest: string }>();
+
 function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 	if (!ledger.state.startsWith("CANCELLED:")) {
-		const onDisk = readLedger(path);
+		const onDisk = guardedLedgerRead(path);
 		if (onDisk !== null && onDisk.state.startsWith("CANCELLED:")) {
 			const known = new Set(onDisk.checkouts.map((checkout) => checkout.name));
 			const late = ledger.checkouts.filter((checkout) => !known.has(checkout.name)).map((checkout) => ({ ...checkout }));
@@ -513,9 +506,16 @@ function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 		}
 	}
 	ledger.updatedAt = new Date().toISOString();
-	const tmp = `${path}.tmp.${randomUUID()}`;
-	writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`, "utf8");
-	renameSync(tmp, path);
+	const intent = builderIntent.get(ledger);
+	const { candidate, diff } = ledger.shas;
+	if (intent && ledger.state === "BUILDING" && ledger.roles.builder.outcome === "DONE" && candidate !== null && diff !== null) {
+		const { calls, tokens, uncachedTokens = null } = ledger.roles.builder;
+		const settled = appendIntent(intent.path, intent.revision, { ...intent.binding, state: "applied", candidate, diff, resultDigest: intent.resultDigest, calls, tokens, uncachedTokens });
+		if (settled.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot settle builder intent at ${intent.path}: ${settled.reason}`);
+		builderIntent.delete(ledger);
+	}
+	const bytes = Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`);
+	atomicReplaceBytes(resolve(path), bytes, LEDGER_DURABILITY);
 }
 
 function sha256Hex(bytes: Uint8Array | string): string {
@@ -1829,6 +1829,7 @@ export function buildRolePrompt(role: PacketRole, packetJson: string, identity?:
 interface RoleSpawn {
 	file: RoleFile;
 	promptBytes: number;
+	resultDigest: string;
 	budgetError?: PipelineRefusal;
 }
 
@@ -2179,6 +2180,7 @@ interface FinalizedRoleResult {
 	raw: string;
 	file: RoleFile;
 	bytes: Uint8Array;
+	digest: string;
 }
 
 function readFinalRoleResult(path: string, deadlineMs: number): FinalizedRoleResult | null {
@@ -2190,7 +2192,7 @@ function readFinalRoleResult(path: string, deadlineMs: number): FinalizedRoleRes
 		if (artifact.ino !== before.ino || artifact.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs) return null;
 		const raw = new TextDecoder().decode(artifact.bytes);
 		const file = JSON.parse(raw) as RoleFile;
-		return file !== null && typeof file === "object" && !Array.isArray(file) ? { raw, file, bytes: artifact.bytes } : null;
+		return file !== null && typeof file === "object" && !Array.isArray(file) ? { raw, file, bytes: artifact.bytes, digest: artifact.sha256 } : null;
 	} catch {
 		return null;
 	}
@@ -2205,10 +2207,7 @@ async function spawnRole(
 	cwd: string,
 	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[] },
 ): Promise<RoleSpawn> {
-	// A builder fallback may have changed labs since admission; keep the
-	// configured order among reviewers still eligible before a model runs.
-	// A pinned override model (the second reviewer) gets its own cursor over
-	// the caller's fallback list, never the shared reviewer track.
+	// Keep the second reviewer's model fallback cursor independent of the first reviewer.
 	let spawnModel = opts?.model;
 	const spawnFallbacks = [...(opts?.fallbackModels ?? [])];
 	const advanceSpawn = (): string | null => {
@@ -2344,10 +2343,9 @@ async function spawnRole(
 			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) exited 0 but wrote no readable current result at ${target}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 		}
 		const { raw, file } = artifact;
-		atomicReplaceBytes(resolve(target), artifact.bytes, { mode: 0o600, durability: "none" });
+		atomicReplaceBytes(resolve(target), artifact.bytes, { mode: 0o600, durability: role === "builder" ? "full" : "none" });
 		fillRoleIdentity(ledger, role, file, spawnModel !== undefined || opts?.label !== undefined ? { agent: label, model } : undefined);
-		// Ledger tokens come from the measured JSON event stream; the result
-		// file's self-report is the fallback, UNKNOWN when neither exists.
+		// Measured stream first, self-report fallback; otherwise usage is unknown.
 		const stream = parseRoleUsage(runResult.stdout);
 		recordUsage(ledger.roles[role], file, stream);
 		ledger.roles[role].workspace = spawnCwd;
@@ -2362,10 +2360,10 @@ async function spawnRole(
 			const measure = stream.uncachedTokens === null ? "aggregate" : "uncached";
 			const error = new PipelineRefusal("BUDGET_EXHAUSTED", `role ${role} (${label} on ${model}) used ${used} ${measure} tokens over its ${budget} budget; raise it with --${role}-max-tokens N or PIPELINE_${role.toUpperCase()}_MAX_TOKENS; parking with custody released`);
 			if (role !== "builder") throw error;
-			return { file, promptBytes, budgetError: error };
+			return { file, promptBytes, resultDigest: artifact.digest, budgetError: error };
 		}
 		if (verdict === null) throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) reported no string verdict; ${roleRetryHint(role, model, ledger.boardChannel)}`);
-		return { file, promptBytes };
+		return { file, promptBytes, resultDigest: artifact.digest };
 	} finally {
 		owned.cleanup();
 	}
@@ -2376,11 +2374,7 @@ export function timedOutCommitIsCandidate(parent: string, headSha: string): bool
 	return /^[0-9a-f]{40}$/.test(headSha) && headSha !== parent;
 }
 
-/**
- * The note appended to a builder ROLE_TIMEOUT refusal when the checkout already holds a commit on the ledger's
- * parent. Adoption is a separate change (ompkit-qbpbh): without a result file there are no measured boxes,
- * control or planted rows, so this only makes the work findable in the kept snapshot instead of invisible.
- */
+/** Make timed-out work findable, not adoptable without acceptance evidence (ompkit-qbpbh). */
 export function timedOutCommitNote(parent: string, headSha: string, descendantOfParent: boolean): string {
 	if (!timedOutCommitIsCandidate(parent, headSha) || !descendantOfParent) return "";
 	return `; its checkout already holds commit ${headSha} on ${parent}: candidate NOT adopted (no result file), its checkout is kept for the next attempt`;
@@ -2431,12 +2425,7 @@ export function fragmentPathFor(bead: string): string {
 	return `changelog.d/${bead.split("-").at(-1)!}.md`;
 }
 
-/**
- * Whether the release-note fragment is part of this run: true iff the PARENT commit's tree holds a changelog.d/
- * directory (the project keeps the convention; read from the immutable parent, so a candidate cannot exempt itself by
- * adding the directory). A git failure reading the tree is true, today's rule, never a silent exemption. Memoized in
- * `ledger.fragmentKept`, which every reassignment of `ledger.parent` clears.
- */
+/** Require notes when the immutable parent uses changelog.d/ or its tree is unreadable; memoize only for that parent. */
 export async function fragmentRequired(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<boolean> {
 	if (ledger.fragmentKept !== undefined) return ledger.fragmentKept;
 	const tree = await runGit(env, ledger.repo, ["ls-tree", "-d", "--name-only", ledger.parent, "changelog.d"], timeoutS);
@@ -2828,17 +2817,36 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	if (checkout === undefined) {
 		throw new PipelineRefusal("NO_BUILDER_CHECKOUT", "admission left no builder checkout; cannot build");
 	}
-	await fragmentRequired(ledger, env, opts.timeoutS);
-	const readParent = (path: string): Promise<string | null> => runGit(env, checkout.path, ["cat-file", "-p", `${ledger.parent}:${path}`], opts.timeoutS).then((got) => (got.rc === 0 ? got.stdout : null));
-	const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
-	const spawn = await spawnRole(
-		ledger,
-		"builder",
-		builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings),
-		env,
-		opts.timeoutS,
-		checkout.path,
-	);
+	const proofDigest = sha256Hex(JSON.stringify(opts.acceptance));
+	const location = ledgerPathFor(opts.resultDir, ledger.bead, {
+		run: { repo: ledger.repo, tracker: env["BEADS_DB"] ?? env["BEADS_DIR"] ?? ledger.repo, admission: ledger.labels.builder, attempt: ledger.attempt },
+		operation: { station: "builder-checkpoint", resource: checkout.name, subject: ledger.parent }, proofDigest,
+	});
+	const path = `${location.path}.intents.jsonl`;
+	const binding = { operationKey: location.operationKey, proofDigest };
+	const prior = reconcileIntent(readIntentJournal(path), binding);
+	if (prior.kind === "hold") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot start builder from ${path}: ${prior.reason}`);
+	const resultPath = roleResultFile(opts.resultDir, ledger.bead, "builder");
+	let spawn: RoleSpawn;
+	if (prior.kind === "recover") {
+		const found = readCheckpointArtifact(resultPath, 4 << 20);
+		if (found.kind !== "ready" || found.artifact.sha256 !== prior.receipt.resultDigest) {
+			throw new PipelineRefusal("INTENT_RESULT_UNPROVEN", `cannot recover exact builder result at ${resultPath}: ${found.kind}`);
+		}
+		const file = strictJson(found.artifact.bytes, { path: resultPath }) as RoleFile;
+		fillRoleIdentity(ledger, "builder", file);
+		const { calls, tokens, uncachedTokens } = prior.receipt;
+		Object.assign(ledger.roles.builder, { calls, tokens, uncachedTokens, workspace: checkout.path });
+		spawn = { file, promptBytes: 0, resultDigest: found.artifact.sha256 };
+	} else {
+		await fragmentRequired(ledger, env, opts.timeoutS);
+		const readParent = (file: string): Promise<string | null> => runGit(env, checkout.path, ["cat-file", "-p", `${ledger.parent}:${file}`], opts.timeoutS).then((got) => (got.rc === 0 ? got.stdout : null));
+		const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
+		const intent = appendIntent(path, prior.revision, { ...binding, state: "pending" });
+		if (intent.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot record builder intent at ${path}: ${intent.reason}`);
+		spawn = await spawnRole(ledger, "builder", builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings), env, opts.timeoutS, checkout.path);
+		if (spawn.budgetError === undefined) builderIntent.set(ledger, { path, binding, revision: intent.revision, resultDigest: spawn.resultDigest });
+	}
 	if (spawn.budgetError !== undefined) {
 		try {
 			const candidate = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file, true);
@@ -2857,6 +2865,9 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		throw spawn.budgetError;
 	}
 	const { sha: candidate, diff: diffHash } = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file);
+	if (prior.kind === "recover" && (prior.receipt.candidate !== candidate || prior.receipt.diff !== diffHash)) {
+		throw new PipelineRefusal("INTENT_RESULT_UNPROVEN", "recovered builder result differs from its settled commit or diff");
+	}
 	ledger.shas.candidate = candidate;
 	ledger.shas.diff = diffHash;
 	ledger.roles.builder.candidateSha = candidate;
@@ -2889,11 +2900,7 @@ async function checkBuilderOutput(
 	if (added.rc !== 0) throw new PipelineRefusal("CANDIDATE_DIFF_UNREADABLE", `candidate added paths for ${candidate} could not be read`);
 	const touched = names.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
 	const addedPaths = new Set(added.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
-	// Only enforced when paths are declared: without declared paths the diff
-	// paths are reserved post-review instead. Where the project keeps changelog.d/
-	// the run owns the bead's fragment (its name needs the id the tracker assigns).
-	// A test file the candidate ADDS (never one it modifies or deletes) is allowed outside the declared paths: writing
-	// the extra test is the behaviour wanted, and the post-review reserve takes the whole diff, so it is reserved and lands.
+	// Post-review reserve covers the exact diff, including the bead's fragment and newly added tests, never edited or removed unowned tests.
 	const fragment = await fragmentRequired(ledger, env, opts.timeoutS) ? fragmentPathFor(ledger.bead) : null;
 	const outside: string[] = [];
 	if (ledger.paths.length > 0) {
@@ -2909,21 +2916,14 @@ async function checkBuilderOutput(
 		}
 	}
 	if (outside.length > 0) {
-		// PATHSEXT1 (ompkit-z576h): a builder that steps outside its paths may ask
-		// for an extension in its findings (`EXTEND: <path>` per line); the reviewer
-		// grants it with its own EXTEND lines, or the run escapes, caps or reworks.
-		// No request names every outside path: the historical escape with its message.
+		// PATHSEXT1: only reviewer approval can extend declared paths; without a request name every outside path.
 		const { extra } = resolveExtensionRequest(outside, parseExtensionPaths(file.findings ?? []));
 		ledger.extensionRequested = extra;
 		event(ledger, `extension requested: ${extra.join(", ")}`);
 	} else {
 		ledger.extensionRequested = [];
 	}
-	// BEVIDENCE1 is measured, not yet enforced: enabling the refusal here fails 130 of 250 pipeline tests,
-	// because every existing fixture builder submits without a recorded command - which is the very 0.13
-	// compliance the predicate measures. The gate turns on in the same change that brings the fixtures (and
-	// the builder packet) up to recording an executed command; shipping it first would halt the conveyor
-	// rather than raise its rate. Recorded on ompkit-acceptance-oracle-eb263.
+	// BEVIDENCE1 remains advisory until builders and fixtures report commands (ompkit-acceptance-oracle-eb263).
 	const evidenceProblem = builderEvidenceProblem((file.commands ?? []) as { cmd?: unknown; rc?: unknown }[], touched);
 	if (evidenceProblem !== null) event(ledger, `builder evidence missing: ${evidenceProblem}`);
 	const controlBox = opts.acceptance.boxes.find((box) => box.role === "control");
@@ -6112,7 +6112,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd: number, onArm: (disarm: () => void) => void): Promise<PipelineResult> {
 	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
-	let existing = readLedger(path);
+	let existing = guardedLedgerRead(path);
 	const archives = existing === null || opts.newAttempt ? archivedDispatches(path, opts.bead, readLedger) : [];
 	let nextAttempt: number | undefined;
 	let recoveredSizing: SizingDecision | null = null;
