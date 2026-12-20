@@ -44,7 +44,7 @@
  * no open fds) like any other.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
 import { incarnationSync, safePid, type Incarnation } from "./proc.ts";
@@ -93,18 +93,25 @@ export function copyHostile(root: string): boolean {
 	return hostile;
 }
 
-export function localScratchRoot(preferred: string): { root: string; basis: string } {
-	if (!copyHostile(preferred)) return { root: preferred, basis: "preferred=copy-ok" };
-	for (const candidate of [ownedTmpRoot(), "/tmp", "/var/tmp"]) {
-		let isDir = false;
+export function localScratchRoot(
+	preferred: string,
+	opts: { fallbacks?: readonly string[]; hostile?: (root: string) => boolean } = {},
+): { root: string; basis: string } {
+	const hostile = opts.hostile ?? copyHostile;
+	const preferredRoot = realpathSync(preferred);
+	if (!hostile(preferredRoot)) return { root: preferredRoot, basis: "preferred=copy-ok" };
+	for (const candidate of opts.fallbacks ?? [ownedTmpRoot(), "/tmp", "/var/tmp"]) {
+		if (candidate === preferred) continue;
+		let root: string;
 		try {
-			isDir = statSync(candidate).isDirectory();
+			root = realpathSync(candidate);
+			if (root === preferredRoot || !statSync(root).isDirectory()) continue;
 		} catch {
-			isDir = false;
+			continue;
 		}
-		if (isDir && !copyHostile(candidate)) return { root: candidate, basis: `moved-off-copy-hostile=${candidate}` };
+		if (!hostile(root)) return { root, basis: `moved-off-copy-hostile=${candidate}` };
 	}
-	return { root: preferred, basis: "no-local-root=copy-hostile" };
+	return { root: preferredRoot, basis: "no-local-root=copy-hostile" };
 }
 
 /** The integrations guard refuses a work dir under /tmp or /private/tmp on darwin; the chooser never selects one. */
