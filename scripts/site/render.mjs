@@ -402,7 +402,7 @@ function renderSite(content, options = {}) {
 :root{${rootVars}}
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--ink);color:var(--text);font-family:var(--sans);font-size:1rem;line-height:1.65}
+body{margin:0;background:var(--ink);color:var(--text);font-family:var(--sans);font-size:1rem;line-height:1.65;min-height:100vh;display:flex;flex-direction:column}
 h1,h2,h3{margin:0 0 .5em;font-weight:800;letter-spacing:-.02em;line-height:1.1;overflow-wrap:anywhere;hyphens:auto}
 h1{font-size:clamp(2.6rem,5.12vw,4.61rem);line-height:.94}
 h2{font-size:clamp(1.6rem,2.6vw,2.2rem)}
@@ -412,10 +412,11 @@ a{color:var(--accent)}
 .kicker,.eyebrow{font-family:var(--mono);font-size:.69rem;letter-spacing:.158em;text-transform:uppercase;color:var(--faint)}
 .accent-phrase{font-style:normal;background:var(--accent-phrase);-webkit-background-clip:text;background-clip:text;color:transparent}
 main,header,footer{max-width:var(--wrap);margin-inline:auto;padding-inline:var(--gutter);min-width:0}
+main{flex:1 0 auto}
 section{padding-block:clamp(2.5rem,6vh,5rem);min-width:0}
 .hero{display:grid;gap:clamp(1.5rem,3vw,2.5rem);grid-template-columns:minmax(0,1fr);padding-block:clamp(2rem,5vh,4rem);min-width:0}
 .cta-row{display:flex;flex-wrap:wrap;gap:.75rem;margin:0}
-.cta{display:inline-block;padding:.7em 1.1em;border-radius:var(--radius);text-decoration:none;font-family:var(--mono);font-size:.8rem;letter-spacing:.04em;border:1px solid var(--line)}
+.cta{display:inline-block;padding:.7em 1.1em;border-radius:var(--radius);text-decoration:none;font-family:var(--mono);font-size:.8rem;letter-spacing:.04em;border:1px solid var(--line);max-width:100%;overflow-wrap:anywhere}
 .cta.is-primary{background:var(--accent);color:var(--ink);border-color:transparent}
 .cta.is-ghost{color:var(--text)}
 .exit{display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;margin:1rem 0 0;max-width:none}
@@ -443,13 +444,13 @@ th{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:u
 caption{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);text-align:left;padding-bottom:.5em}
 .mono{font-family:var(--mono);white-space:nowrap}
 .fig-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
-figure{margin:0}
+figure{margin:0;min-width:0}
 figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
 footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
 ${INSTRUMENT_CSS}
-.fig-body{max-width:100%;overflow-x:auto}
+.fig-body{max-width:100%;overflow-x:auto;min-width:0}
 .fig-body svg,figure canvas{max-width:100%;height:auto;display:block}
-.exhibit-controls{display:flex;gap:.5rem;margin:0 0 .75rem}
+.exhibit-controls{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 .75rem}
 .exhibit-controls button{font-family:var(--mono);font-size:.72rem;padding:.35em .7em;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:var(--radius);cursor:pointer}
 .exhibit-controls button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
