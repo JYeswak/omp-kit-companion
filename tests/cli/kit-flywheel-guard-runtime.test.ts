@@ -8,9 +8,24 @@ import { parseOwnerFile } from "../../src/scratch.ts";
 import { run as kitlibRun } from "../../src/kitlib/run.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
-import { createFlywheelHost, toolCall as guardCall, type Responder as GuardResponder } from "../fleet-guard/kit-flywheel-host";
+import type { Responder as GuardResponder } from "../fleet-guard/kit-flywheel-host";
 import { shellCommands, type FlywheelToolCallResult } from "../../extensions/kit-flywheel-guard";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
+
+// The shared host selects the guard on import. Delay loading it until the
+// bead's plant selector has supplied the parent module path.
+const { createFlywheelHost, toolCall: guardCall } = await (async () => {
+	const plant = process.env.KIT_WIP_GUARD_MODULE;
+	if (plant === undefined) return import("../fleet-guard/kit-flywheel-host");
+	const previous = process.env.FLYWHEEL_GUARD_MODULE;
+	process.env.FLYWHEEL_GUARD_MODULE = plant;
+	try {
+		return await import("../fleet-guard/kit-flywheel-host");
+	} finally {
+		if (previous === undefined) delete process.env.FLYWHEEL_GUARD_MODULE;
+		else process.env.FLYWHEEL_GUARD_MODULE = previous;
+	}
+})();
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const fixtures: OwnedTmp[] = [];
@@ -394,8 +409,8 @@ for (const status of ["rework", "in_progress"] as const) {
 		const real = resolveRealBr(env.PATH ?? "");
 		if (!real.ok) throw new Error(real.reason);
 		const native = (args: string[]) => kitlibRun([
-			real.path, "--db", db, "--actor", "Holder", "--no-auto-import", "--no-auto-flush", ...args,
-		], { cwd: dir, env, deadline_s: fixtureDeadlineS(20) });
+			real.path, "--db", db, "--no-auto-import", "--no-auto-flush", ...args,
+		], { cwd: dir, env: { ...env, BR_ACTOR: "Holder" }, deadline_s: fixtureDeadlineS(20) });
 		const initialized = await native(["init"]);
 		expect(initialized.rc, new TextDecoder().decode(initialized.stderr)).toBe(0);
 		writeFileSync(join(dir, ".beads", "policy.yaml"), [
@@ -421,11 +436,16 @@ for (const status of ["rework", "in_progress"] as const) {
 		const comments = await native(["comments", "list", id, "--json"]);
 		expect(comments.rc, new TextDecoder().decode(comments.stderr)).toBe(0);
 		const feedback = JSON.parse(new TextDecoder().decode(comments.stdout));
+		const responder = gatedemoteResponder({
+			[id]: before, "k-next": { ...before, id: "k-next", status: "open", assignee: null },
+		});
 		const host = await createFlywheelHost(base, {
-			env: { BR_ACTOR: "Holder" },
-			respond: gatedemoteResponder({
-				[id]: before, "k-next": { ...before, id: "k-next", status: "open", assignee: null },
-			}),
+			env: { BR_ACTOR: "Holder", OMP_KIT_WIP_LIMIT: "1" },
+			respond: async call => {
+				if (call.command !== "br" || call.args[0] !== "list") return responder(call);
+				const result = await native(["list", "--assignee", "Holder", "--limit", "0", "--json"]);
+				return { code: result.rc ?? -1, stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
+			},
 		});
 		const refusal = await guardCall(host, dir, "br --actor Holder update k-next --claim");
 		expect(refusal?.block).toBe(true);
@@ -433,12 +453,19 @@ for (const status of ["rework", "in_progress"] as const) {
 		const begin = next.indexOf("(br ");
 		const end = next.indexOf(")", begin);
 		if (begin < 0 || end < 0) throw new Error(`No release command in remedy: ${next}`);
-		const releaseCommand = next.slice(begin + 1, end).replace("<updated_at>", before.updated_at);
-		const command = shellCommands(releaseCommand)[0]!;
-		const admitted = await guardCall(host, dir, releaseCommand);
-		expect(admitted?.block, admitted?.reason).not.toBe(true);
+		const releaseCommand = next.slice(begin + 1, end);
+		// Bind legacy placeholders before parsing so the plant reaches strict
+		// workflow validation rather than failing on shell redirections.
+		const bound = releaseCommand.replace("<id>", id).replace("<updated_at>", before.updated_at);
+		const command = shellCommands(bound)[0]!;
 		const released = await native(command.slice(1));
 		expect(released.rc, new TextDecoder().decode(released.stderr)).toBe(0);
+		expect(releaseCommand).toBe(bound);
+		expect(command.slice(0, 3)).toEqual(["br", "update", id]);
+		expect(command[command.indexOf("--if-unchanged") + 1]).toBe(before.updated_at);
+		const admitted = await guardCall(host, dir, releaseCommand);
+		expect(admitted?.block, admitted?.reason).not.toBe(true);
+		expect(admitted?.additionalContext ?? "").not.toContain("RELEASE_NOTICE");
 		const after = JSON.parse(new TextDecoder().decode((await native(["show", id, "--json"])).stdout))[0];
 		expect(after.status).toBe(status === "rework" ? "rework" : "open");
 		expect(after.assignee ?? null).toBeNull();
