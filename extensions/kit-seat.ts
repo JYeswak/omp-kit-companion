@@ -17,7 +17,8 @@
  * `session_start`/`session_switch`/`session_shutdown`/`mode_changed`/`goal_updated`/`turn_start`/
  * `agent_start`/`agent_end` events.
  *
- * No SDK dependency; no journal parsing; no process spawning. Requests are bound to
+ * No SDK dependency or journal parsing. Conveyor jobs delegate role processes and ledger custody
+ * to the pipeline. Inbox requests are bound to
  * `(repo, session_id, session_file, pane_id)` so a stale-session or reused-pane file is rejected by
  * name. A child session (`ctx.agent.kind !== "main"`) never consumes the parent inbox. A goal
  * resumed or entered while the Joshua pause marker (J-2026-12-18-20) is present is refused by name.
@@ -30,6 +31,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isRecord } from "../src/type-guards.ts";
+import { DEFAULT_TIMEOUT_S, runBeadPipeline } from "../src/bead-pipeline.ts";
+import { safeAsyncJobs, startConveyorJob, type RegisterSeatCommand, type SeatJobContext } from "../src/seat-job.ts";
 
 export const SEAT_POLL_MS = 1_000;
 export const SEAT_REQUEST_SCHEMA = 1;
@@ -109,8 +112,7 @@ export interface SeatRecord {
 	updated_at: number;
 }
 
-export interface KitSeatContext {
-	cwd: string;
+export interface KitSeatContext extends SeatJobContext {
 	mode: string;
 	hasUI?: boolean;
 	agent?: { kind?: string; id?: string; name?: string };
@@ -124,14 +126,14 @@ export interface KitSeatContext {
 	};
 	isIdle?: () => boolean;
 	hasPendingMessages?: () => boolean;
-	ui?: { getEditorText?: () => string };
-	getAsyncJobSnapshot?: () => unknown;
+	ui?: NonNullable<SeatJobContext["ui"]> & { getEditorText?: () => string };
 	setInterval?: (callback: () => unknown, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
 }
 
 export interface KitSeatApi {
 	on(event: string, handler: (event: never, ctx: KitSeatContext) => unknown): void;
+	registerCommand?: RegisterSeatCommand<KitSeatContext>;
 	sendMessage?: (
 		message: { customType: string; content: string; display?: boolean },
 		options?: { deliverAs?: string; triggerTurn?: boolean },
@@ -397,14 +399,6 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		try {
 			const text = ctx.ui?.getEditorText?.();
 			return typeof text === "string" ? text : null;
-		} catch {
-			return null;
-		}
-	}
-
-	function safeAsyncJobs(ctx: KitSeatContext): unknown {
-		try {
-			return typeof ctx.getAsyncJobSnapshot === "function" ? ctx.getAsyncJobSnapshot() : null;
 		} catch {
 			return null;
 		}
@@ -717,6 +711,17 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		const current = modeStateGoalPaused(safeModeState(ctx));
 		if (current !== null) observedPaused = current;
 	}
+
+	pi.registerCommand?.("conveyor", {
+		description: "Run a bead as a cancellable seat job: /conveyor <bead-id>",
+		async handler(args, ctx) {
+			if (!isMain(ctx)) {
+				ctx.ui?.notify?.("SEAT_JOB_UNAVAILABLE: only the main seat can start conveyor jobs", "error");
+				return;
+			}
+			if (startConveyorJob(ctx, args, env, DEFAULT_TIMEOUT_S, runBeadPipeline)) publish(ctx);
+		},
+	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		latestCtx = ctx;

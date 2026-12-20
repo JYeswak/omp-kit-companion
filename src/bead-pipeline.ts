@@ -8,7 +8,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { killLiveGroups, run, runSync, type RunOptions, type RunResult, type RunTimings } from "./kitlib/run.ts";
+import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitlib/run.ts";
+import { armSignalRelease, runConveyorChild as sh, seatRunScope, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { isRecord } from "./type-guards.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
@@ -346,6 +347,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	resultDir: string;
 	timeoutS?: number;
 	env?: Env;
+	/** A native seat job stops just its own run, never the shared seat process. */
+	signal?: AbortSignal;
 	/** Set by pipeline serve: this process drives several runs, so its pid is not one run's to signal. */
 	sharedDriver?: boolean;
 }
@@ -497,6 +500,7 @@ const LEDGER_DURABILITY = { mode: 0o600, durability: "full" } as const;
 const builderIntent = new WeakMap<PipelineLedger, { path: string; binding: IntentBinding; revision: string; resultDigest: string }>();
 
 function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
+	seatRunScope.getStore()?.signal?.throwIfAborted();
 	if (!ledger.state.startsWith("CANCELLED:")) {
 		const onDisk = guardedLedgerRead(path);
 		if (onDisk !== null && onDisk.state.startsWith("CANCELLED:")) {
@@ -522,26 +526,6 @@ function sha256Hex(bytes: Uint8Array | string): string {
 	const hash = createHash("sha256");
 	hash.update(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes));
 	return hash.digest("hex");
-}
-
-interface ChildRun {
-	rc: number | null;
-	stdout: string;
-	stderr: string;
-	timedOut: boolean;
-}
-
-type ShellOptions = { env: Env; timeoutS: number } & Pick<RunOptions, "cwd" | "stdin" | "inherit_fds" | "signal" | "timings">;
-
-async function sh(argv: string[], { timeoutS, ...options }: ShellOptions): Promise<ChildRun> {
-	const result = await run(argv, { ...options, deadline_s: timeoutS, max_output_bytes: 4 << 20 });
-	const decode = new TextDecoder();
-	return {
-		rc: result.rc,
-		stdout: decode.decode(result.stdout),
-		stderr: decode.decode(result.stderr),
-		timedOut: result.timed_out || (options.timings?.exited_ms == null && result.killed),
-	};
 }
 
 /** Seconds a fresh role checkout may take to become visible (an NFS mount can lag `ovnfs new` by seconds); PIPELINE_CHECKOUT_WAIT_S overrides. */
@@ -6033,28 +6017,26 @@ async function adoptReuseCandidate(ledger: PipelineLedger, env: Env, reuse: Reus
 	event(ledger, `reused approved candidate ${reuse.candidate.slice(0, 12)} as ${adopted.slice(0, 12)} without a rebuild; a fresh review binds it next`);
 }
 
-/** Process-level signal release: one pair of listeners serves every run in flight (serve runs several), and the process exits only after each run released its hold. */
-const armedReleases = new Set<() => Promise<void>>();
-let signalReleaseStarted = false;
-function onTerminationSignal(signal: NodeJS.Signals): void {
-	if (signalReleaseStarted) return;
-	signalReleaseStarted = true;
-	void Promise.allSettled([...armedReleases].map((release) => release())).then(() => process.exit(signal === "SIGINT" ? 130 : 143));
-}
-
-function armSignalRelease(release: () => Promise<void>): () => void {
-	if (armedReleases.size === 0) {
-		signalReleaseStarted = false;
-		process.on("SIGTERM", onTerminationSignal);
-		process.on("SIGINT", onTerminationSignal);
-	}
-	armedReleases.add(release);
-	return () => {
-		armedReleases.delete(release);
-		if (armedReleases.size === 0) {
-			process.off("SIGTERM", onTerminationSignal);
-			process.off("SIGINT", onTerminationSignal);
-		}
+async function cancelSeatRun(scope: SeatRunScope, ledger: PipelineLedger, opts: PipelineRunOptions, env: Env, error: unknown): Promise<PipelineResult> {
+	// Abort kills the groups owned by this job; join them before giving up custody.
+	await Promise.allSettled(scope.children);
+	const path = ledgerPathFor(opts.resultDir, ledger.bead);
+	const state = guardedLedgerRead(path)?.state;
+	if (state !== undefined && isTerminal(state)) throw error; // Another outcome won the race.
+	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? DEFAULT_TIMEOUT_S);
+	const cancel = { by: ledger.seat, reason: "conveyor seat job cancelled" };
+	delete ledger.driver; // The seat is still alive, but no longer drives this attempt.
+	// An unpublished ledger has taken no custody. Record the cancel without touching the tracker.
+	if (state === undefined) {
+		ledger.reservation.released = true;
+		ledger.events[0] = `seat ${ledger.seat} cancelled before admission`;
+	} else atomicReplaceBytes(cancelRequestPath(path), Buffer.from(`${JSON.stringify({ ...cancel, attempt: ledger.attempt, at: new Date().toISOString() })}\n`), LEDGER_DURABILITY);
+	const problems = await seatRunScope.run({ cwd: scope.cwd, children: scope.children },
+		() => cancelLedger(env, ledger, path, cancel, timeoutS, state !== undefined));
+	return {
+		bead: ledger.bead, state: ledger.state, ledgerPath: path, landedSha: ledger.shas.landed,
+		verifierOutcome: null, tokensTotal: ledger.tokensTotal,
+		detail: problems.length === 0 ? cancel.reason : `${cancel.reason}; cleanup incomplete: ${problems.join("; ")}`,
 	};
 }
 
@@ -6066,6 +6048,8 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 	let disarm = (): void => {};
 	let lease: PrivateLock | undefined;
 	const env = { ...(opts.env ?? cleanEnv(process.env)) };
+	const scope: SeatRunScope | undefined = opts.signal === undefined
+		? undefined : { cwd: opts.repo, signal: opts.signal, children: new Set() };
 	try {
 		env["PIPELINE_OMP"] = resolveOmpBin(env);
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
@@ -6073,8 +6057,13 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		lease = await privateLock({ namespace: "conveyor-driver", path }, {
 			deadline_s: 0, inherit: true, state_dir: resolve(opts.resultDir, ".role-locks"),
 		});
-		return await runBeadPipelineArmed(opts, env, lease.fd, (fn) => { disarm = fn; });
+		const fd = lease.fd;
+		const drive = () => runBeadPipelineArmed(opts, env, fd, (fn) => { disarm = fn; });
+		return await (scope === undefined ? drive() : seatRunScope.run(scope, drive));
 	} catch (error) {
+		if (scope?.signal?.aborted && scope.ledger !== undefined) {
+			return await cancelSeatRun(scope, scope.ledger, opts, env, error);
+		}
 		if (error instanceof PrivateLockError && error.code === "DEADLINE") {
 			throw new PipelineRefusal("ROLE_IN_FLIGHT", `bead ${opts.bead} still has an owned driver or role in flight`);
 		}
@@ -6171,10 +6160,17 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 	}
 	const seat = seatOf(opts, env);
 	const lead = (opts.lead ?? env["PIPELINE_LEAD"] ?? seat).trim() || seat;
+	const scope = seatRunScope.getStore();
+	function armSeatLedger(ledger: PipelineLedger): void {
+		if (scope === undefined) return;
+		scope.ledger = ledger;
+		scope.signal?.throwIfAborted();
+	}
 	let ledger: PipelineLedger;
 	let resumedDeferral: ResumedDeferral | null = null;
 	if (existing !== null) {
 		ledger = existing;
+		armSeatLedger(ledger);
 		ledger.updatedAt = new Date().toISOString();
 		// RESUMEMODEL1: explicit resume flags move pending roles onto the named
 		// models before the run continues; recorded models survive otherwise.
@@ -6213,9 +6209,6 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		// built from the bead's own fields only, never by a model.
 		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
-		// `--paths` widens what the run owns, exactly as it does for the ledger below and at land.
-		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(env, opts.repo, fields.plantParentDecl, fields.acceptance.boxes, parent, timeoutS);
-		const admiss = admissibility(fields);
 		const roles = ["builder", "reviewer", "verifier"] as const;
 		const config = opts.requireDistinctReviewLab || roles.some(role => roleModelOverride(role, opts, env) === undefined)
 			? modelLabsFor(env) : null;
@@ -6231,6 +6224,10 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			if (selected.index > 0) models.reviewer.unshift(...models.reviewer.splice(selected.index, 1));
 		}
 		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: nextAttempt ?? opts.attempt }, env, seat, lead, models, reviewLabRules);
+		armSeatLedger(ledger);
+		// `--paths` widens what the run owns, exactly as it does for the ledger and at land.
+		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(env, opts.repo, fields.plantParentDecl, fields.acceptance.boxes, parent, timeoutS);
+		const admiss = admissibility(fields);
 		event(ledger, acceptanceBaseline(fields.sizing.acceptanceText));
 		if (pendingReuse !== null) ledger.reuseSource = pendingReuse; // A deferred run can still adopt the candidate.
 		if (recoveredSizing?.split) await recordSplit(env, opts.bead, recoveredSizing.text, seat, timeoutS);
@@ -6267,7 +6264,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 	const persist = (): void => writeLedgerAtomic(path, ledger);
 	roleLeases.set(ledger, leaseFd);
 	const deferHere = (deferral: Deferral): Promise<PipelineResult> => deferOrBlock({ env, ledger, path, timeoutS, resumed: resumedDeferral }, deferral);
-	onArm(armSignalRelease(async () => {
+	if (scope === undefined) onArm(armSignalRelease(async () => {
 		const cancel = readCancelRequest(path, ledger.attempt);
 		if (cancel !== null) {
 			// Stop every role group this driver started before acknowledging: the CANCELLED ledger written next is then
@@ -6282,7 +6279,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 	}));
 	// An unreadable start time is recorded as "", which `pipeline cancel` treats as unprovable and refuses to signal.
 	const me = await incarnation(process.pid);
-	ledger.driver = { pid: process.pid, start: me?.start ?? "", shared: opts.sharedDriver === true };
+	ledger.driver = { pid: process.pid, start: me?.start ?? "", shared: scope !== undefined || opts.sharedDriver === true };
 	persist();
 	try {
 		// Fresh admit reads the bead's fields once up front (one br show);
