@@ -470,18 +470,6 @@
     "tests/cli/seat-identity-eval.test.ts",
     "tests/cli/seat-tmpdir.test.ts",
     "tests/cli/secrets-doctor.test.ts",
-    "tests/cli/send-admission.test.ts",
-    "tests/cli/send-completion.test.ts",
-    "tests/cli/send-consumed.test.ts",
-    "tests/cli/send-dispatch.test.ts",
-    "tests/cli/send-payload-guard.test.ts",
-    "tests/cli/send-serialization.test.ts",
-    "tests/cli/send-slash.test.ts",
-    "tests/cli/send-stale-incarnation.test.ts",
-    "tests/cli/send-target.test.ts",
-    "tests/cli/send-tern-paste.test.ts",
-    "tests/cli/send-tern-route.test.ts",
-    "tests/cli/send.test.ts",
     "tests/cli/service-cc-boot.test.ts",
     "tests/cli/service-contract.test.ts",
     "tests/cli/service-daemon.test.ts",
@@ -530,7 +518,6 @@
     "tests/cli/sync-check.test.sh",
     "tests/cli/tag-sweep.test.sh",
     "tests/cli/tern-docs-census.test.ts",
-    "tests/cli/tern-ref.test.ts",
     "tests/cli/tern-sdk.test.ts",
     "tests/cli/tern-surface.test.ts",
     "tests/cli/test-budget.test.ts",
@@ -3045,66 +3032,6 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
-    "tests/cli/send-admission.test.ts": {
-      "elapsed_s": 0.51,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-completion.test.ts": {
-      "elapsed_s": 0.475,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-consumed.test.ts": {
-      "elapsed_s": 0.496,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-dispatch.test.ts": {
-      "elapsed_s": 0.408,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-payload-guard.test.ts": {
-      "elapsed_s": 0.665,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-serialization.test.ts": {
-      "elapsed_s": 1.246,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-slash.test.ts": {
-      "elapsed_s": 0.36,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-stale-incarnation.test.ts": {
-      "elapsed_s": 0.877,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-target.test.ts": {
-      "elapsed_s": 0.382,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-tern-paste.test.ts": {
-      "elapsed_s": 3.654,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send-tern-route.test.ts": {
-      "elapsed_s": 0.536,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/send.test.ts": {
-      "elapsed_s": 4.232,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
     "tests/cli/service-cc-boot.test.ts": {
       "elapsed_s": 0.83,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3342,11 +3269,6 @@
     },
     "tests/cli/tern-docs-census.test.ts": {
       "elapsed_s": 3.793,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/tern-ref.test.ts": {
-      "elapsed_s": 0.381,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },

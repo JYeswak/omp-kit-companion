@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readdirSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { deliverFirstSeatGoal } from "../../src/send.ts";
+import { deliverFirstSeatGoal } from "../../src/tern-native.ts";
 import { applyProjectAdd, planProjectAdd } from "../../src/project-add.ts";
 import { expectedStartupSeats, validatePlanStartup } from "../../src/plan-start.ts";
 import { projectStatus, resolveTurnOnPath, resolveRosterPath } from "../../src/project-add.ts";

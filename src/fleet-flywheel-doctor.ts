@@ -133,7 +133,7 @@ export const FLUSH_VERIFY_MS = 15_000;
 /** A spinner glyph is not proof of work: a turn whose transcript is this stale is rechecked for a changing screen. */
 export const FROZEN_TURN_IDLE_MS = 10 * 60_000;
 export const FROZEN_RECHECK_MS = 60_000;
-/** omp-kit send appends this marker (src/send.ts) to prove delivery. */
+/** The native seat write carries this marker (src/tern-native.ts) to prove delivery. */
 const KIT_SEND_MARKER = /\[kit-send-[0-9a-f]{12}\]/g;
 /** QueuedMessagesBand (pi-tui prompt/queued-messages.ts): heading `Label · N` (ASCII theme `Label - N`), rows `N. text`, hint `└ ⌥↑ to edit`. */
 const BAND_HEADING = /^\s*(Steering|After yield)(?: · | - )(\d+)$/;

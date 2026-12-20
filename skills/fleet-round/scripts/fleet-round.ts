@@ -16,7 +16,8 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { barrierExit, barrierMarkdown, loadState, planDelivery, readBoardThread, runBarrier, saveState, type Validation, writeAtomic } from "./lib/barrier.ts";
 import { type CheckOptions, type CheckResult, checkDag, checkFocus, checkFrontier, checkMission, checkPile, findMissions, metrics, overall, type Snapshot, spotCheck } from "./lib/checks.ts";
 import { BARRIER_PHASES, type BarrierPhase, collect, type Config, loadConfig } from "./lib/collect.ts";
-import { proveSend } from "../../../src/send.ts";
+import { defaultTernIo } from "../../../src/plane-tern.ts";
+import { deliverToTernSeat } from "../../../src/tern-native.ts";
 import { HELD_STATUSES, isRecord, parseSeats, parseTracker, type RawBundle } from "./lib/model.ts";
 import { matchLine, ROUND_NUMBER } from "./lib/patterns.ts";
 import { loadMeasured, loadPredictionDoc, scoreAll } from "./lib/predictions.ts";
@@ -241,8 +242,10 @@ async function barrier(args: Map<string, string[]>, config: Config, configPath: 
 	for (const [name, project] of Object.entries(config.projects)) if (project.director !== null) directors[name] = project.director;
 	const deliveries = planDelivery(result, state, settings.deliver, config.chief, directors, mdOut);
 	for (const delivery of deliveries) {
-		const sent = await proveSend({ session: delivery.session, pane: delivery.pane, message: delivery.text, dropDir: dir, noBeadReason: "fleet-round barrier wake-up, not a work dispatch" });
-		if (sent.status !== "OK" && sent.status !== "DELIVERED") throw new Error(`barrier delivery to ${delivery.session}:${delivery.pane} not proved (${sent.status}): ${sent.detail}; key ${delivery.key} stays unsent`);
+		// RIPSEND1: the retired proveSend is the native turn; only a proven submit marks notified.
+		const sent = await deliverToTernSeat({ seat: { session: delivery.session, pane: delivery.pane, windowKey: "", cwd: process.cwd() },
+			text: delivery.text, dropDir: dir, io: defaultTernIo(), env: process.env });
+		if (sent.status !== "OK") throw new Error(`barrier delivery to ${delivery.session}:${delivery.pane} not proved (${sent.status}/${sent.code}): ${sent.detail}; key ${delivery.key} stays unsent`);
 		(state.notified ??= {})[delivery.key] = result.now;
 		saveState(dir, state);
 	}

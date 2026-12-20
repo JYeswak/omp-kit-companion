@@ -7,7 +7,7 @@ import { runSync } from "./kitlib/run.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { readTernForegroundSync } from "./plane-tern.ts";
 import { listPaneSessionRows } from "./seat-from-session.ts";
-import { inspectTernWindow } from "./tern-window.ts";
+import { inspectTernWindow } from "./tern-native.ts";
 
 export type LoadVerdict = "OK" | "CONTENDED";
 export type MemoryPressureLevel = "normal" | "warn" | "critical" | "unknown";

@@ -80,11 +80,6 @@
     "evidence": "2d098f2e08f0b0cec1eecc7dbb08771797e2644f.main.42f2e311009c3c5bb5b4a5758e6a7e87cee27625d688f2443f4de75acba750c1.json"
   },
   {
-    "path": "tests/cli/send.test.ts",
-    "bead": "ompkit-o1kuy",
-    "evidence": "74aefb8a0a8bc826ff8e4f493dea49ca98aedb18.main.0ac630c4661eda8e1ab03291aaf6b95b8de0d0eba8d1b6f3e6f80cf4f3fd883f.json"
-  },
-  {
     "path": "tests/cli/service.test.ts",
     "bead": "ompkit-7nsnu",
     "evidence": "0bcbac0a0556693bcaf163c40644de2963e863d0.main.bf488a578e72f0f55afd35cc624fea89f80e89ff9e18b2d8184cc7cf61beb721.json"

@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { defaultTernIo, type TernObserverIo } from "./plane-tern.ts";
-import { inspectTernWindow, type WindowInspect } from "./tern-window.ts";
+import { inspectTernWindow, type WindowInspect } from "./tern-native.ts";
 
 /** Anchored: canonical Tern pane ids are positive decimals without leading zeros. */
 const PANE_ID = /^[1-9][0-9]*$/;

@@ -1,4 +1,4 @@
-// Coverage: src/planning-convert.ts, src/planning-score.ts, src/cli.ts, src/project-add.ts, src/send.ts
+// Coverage: src/planning-convert.ts, src/planning-score.ts, src/cli.ts, src/project-add.ts, src/tern-native.ts
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,7 +6,6 @@ import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import type { PlanningAdmissionBinding } from "../../src/planning-convert.ts";
 import { loadPlanningScoreConfig, scorePlanningSnapshot } from "../../src/planning-score.ts";
-import { paneLockPath } from "../../src/send.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { planningFixture, type ApplyPlanItem } from "./planning-convert.helpers.ts";
 import { cli, dispatchedPayloads, goalFixture } from "./project-add.helpers.ts";
@@ -106,6 +105,20 @@ nativeTest("W09 admits native independent beads and an n-node producer tree; pad
 
 nativeTest("W09 refuses named graph and evidence defects before tracker or dispatch effects", async () => {
 	const seat = await goalFixture();
+	// RIPSEND1: deliverToTernSeat writes with `tern send <block> paste/keys` and
+	// proves from the session journal, never polling `tern inspect`. The shared
+	// fixture's fake tern adopts a goal only after four later inspects (the old
+	// poll-observation shape) and logs dispatches only on the retired `ctl` path;
+	// teach this test's stub to log the send and adopt the goal on keys Enter.
+	const ternStub = join(seat.bin, "tern");
+	const stub = readFileSync(ternStub, "utf8");
+	const pasteNeedle = 'if (args[2] === "paste") {\n\t\tconst payload = args.slice(3).join(" ");';
+	const keysNeedle = 'if (args[2] === "keys") { process.exit(0); }';
+	expect(stub).toContain(pasteNeedle);
+	expect(stub).toContain(keysNeedle);
+	const goalPaste = `${pasteNeedle}\n\t\tif (payload.startsWith("/goal set ")) {\n\t\t\tif (!fs.existsSync(file)) {\n\t\t\t\tconst header = JSON.stringify({ type: "session", version: 3, id: "s1-" + block, cwd: repo }) + "\\n";\n\t\t\t\tconst init = JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "assistant", content: [{ type: "text", text: "ready" }], stopReason: "stop" } }) + "\\n";\n\t\t\t\tfs.writeFileSync(file, header + init);\n\t\t\t}\n\t\t\tfs.appendFileSync(dir + "/dispatched.log", JSON.stringify(payload) + "\\n");\n\t\t\tfs.writeFileSync(stageFile(block), JSON.stringify({ payload, file, adopted: false, createdAt: count() }));\n\t\t\tprocess.exit(0);\n\t\t}`;
+	const keysAdopt = `if (args[2] === "keys") {\n\t\tconst staged = (() => { try { return JSON.parse(fs.readFileSync(stageFile(block), "utf8")); } catch { return null; } })();\n\t\tif (staged !== null && !staged.adopted && staged.payload.startsWith("/goal set ")) {\n\t\t\tconst lines = fs.readFileSync(file, "utf8").split("\\n").filter((line) => line.trim() !== "");\n\t\t\tlet parent = "m1";\n\t\t\ttry { const tip = JSON.parse(lines[lines.length - 1]); if (tip !== null && typeof tip === "object" && typeof tip.id === "string" && tip.id !== "") parent = tip.id; } catch {}\n\t\t\tconst objective = staged.payload.slice("/goal set ".length).trim();\n\t\t\tconst stamp = "goal-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);\n\t\t\tconst entry = { type: "mode_change", id: "g-" + stamp, parentId: parent, mode: "goal", data: { goal: { id: stamp, objective, status: "active" } } };\n\t\t\tfs.appendFileSync(file, JSON.stringify(entry) + "\\n");\n\t\t\tstaged.adopted = true;\n\t\t\tfs.writeFileSync(stageFile(block), JSON.stringify(staged));\n\t\t}\n\t\tprocess.exit(0);\n\t}`;
+	writeFileSync(ternStub, stub.replace(pasteNeedle, goalPaste).replace(keysNeedle, keysAdopt));
 	try {
 		// The CLI uses actual br against the fixture DB. Only the Tern transport is simulated.
 		f.initializeTracker(seat.repo);
@@ -188,7 +201,9 @@ nativeTest("W09 refuses named graph and evidence defects before tracker or dispa
 		const inspectCount = Number(readFileSync(join(seat.dir, "tern-state", "inspect-count"), "utf8"));
 		const oraclePath = join(seat.repo, "oracle.sh");
 		const drift = oracle + "# Changed during native observation\n";
-		const lock = paneLockPath(seat.stateRoot, "skillgrowth", `tern:${seat.directorBlock}`);
+		// RIPSEND1: the retired pane-lock helper is gone (native delivery takes no locks);
+		// this is only a unique probe path for the inspect-count hook below.
+		const lock = join(seat.stateRoot, "probe-lock", `tern-${seat.directorBlock}`);
 		const inject = "fs.writeFileSync(stateFile, String(n));";
 		expect(observer).toContain(inject);
 		writeFileSync(tern, observer.replace(inject, `${inject}\nif (n === ${inspectCount + 4} && !fs.existsSync(${JSON.stringify(lock)})) fs.writeFileSync(${JSON.stringify(oraclePath)}, ${JSON.stringify(drift)});`));

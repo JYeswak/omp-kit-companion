@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { tmuxSocketArgs } from "./tmux-socket.ts";
 import { defaultTernIo, locateBlock, readTernForegroundSync, resolveDaemonSocket, ternPaneId } from "./plane-tern.ts";
-import { inspectTernWindow } from "./tern-window.ts";
+import { inspectTernWindow } from "./tern-native.ts";
 
 export const LIVESET_FILENAME = "fleet-liveset.v1.json";
 export const LIVESET_REMEDIATION = "Review the exact target and operator decision with `omp-kit fleet liveset --json`; no wake was sent.";

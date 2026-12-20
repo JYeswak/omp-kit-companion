@@ -18,7 +18,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseTernJson } from "../extensions/tern-json.ts";
-import { inspectTernWindow, inspectTernWindowAsync } from "./tern-window.ts";
+import { inspectTernWindow, inspectTernWindowAsync } from "./tern-native.ts";
 
 export const HOLDER_LIVE_WINDOW_MS = 24 * 3600 * 1000;
 

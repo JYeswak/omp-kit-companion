@@ -95,7 +95,7 @@ function mechanismExists(root: string, row: Row, corpora: Record<string, Readonl
 		case "extension":
 			return existsSync(join(root, "extensions", `${row.mechanism}.ts`)) && existsSync(join(root, "extensions", `${row.mechanism}.test.ts`));
 		case "send":
-			return packaged || symbolExists(root, "src/send.ts", row.mechanism);
+			return packaged || symbolExists(root, "src/tern-native.ts", row.mechanism);
 		case "doctor":
 		case "cli":
 		case "gate":

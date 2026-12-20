@@ -3,12 +3,10 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
-import type { proveTernCliSend as Send } from "../../src/send.ts";
+import { deliverToTernSeat } from "../../src/tern-native.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const CLI = process.env.CLI_SOURCE ?? join(import.meta.dir, "../../src/cli.ts");
-// The planted-negative command swaps the defining module for its parent copy.
-const SEND = process.env.SEND_SOURCE ?? "../../src/send.ts";
 const project = "/fixture/project";
 const row = (address: { agent: string } | { seat: string }, live = true, repo = project) =>
 	({ ...address, project: repo, live, reason: "fixture decision", decision_id: "fixture-1" });
@@ -89,24 +87,25 @@ async function cli(env: Record<string, string>) {
 }
 
 async function send(f: { env: Record<string, string>; dropDir: string }) {
-	const { proveTernCliSend } = await import(SEND) as { proveTernCliSend: typeof Send };
 	const calls: string[][] = [];
-	const result = await proveTernCliSend({
-		session: "test", pane: "tern:1", cwd: project, message: "status update", dropDir: f.dropDir,
-		env: f.env, knownPrefixes: new Set(), deadlineMs: 1, untilDeliveredMs: 0,
+	const result = await deliverToTernSeat({
+		seat: { session: "test", pane: "tern:1", windowKey: "", cwd: project },
+		text: "status update", dropDir: f.dropDir,
 		io: { run: argv => { calls.push(argv); return { code: 1, out: "" }; }, readSessionFile: () => null, wait: async () => {} },
+		env: f.env, wait: async () => {},
 	});
 	return { result, calls };
 }
 
 async function advisorySend(f: { env: Record<string, string>; dropDir: string }) {
 	const child = await runFixtureAsync([process.execPath, "-e", `
-		import { proveTernCliSend } from './src/send.ts';
-		const result = await proveTernCliSend({ session: 'test', pane: 'tern:1', cwd: '${project}', message: 'status update',
-			dropDir: process.argv[1], knownPrefixes: new Set(), deadlineMs: 1, untilDeliveredMs: 0,
+		import { deliverToTernSeat } from './src/tern-native.ts';
+		const result = await deliverToTernSeat({ seat: { session: 'test', pane: 'tern:1', windowKey: '', cwd: '${project}' }, text: 'status update',
+			dropDir: process.argv[1],
 			io: { run: (argv) => argv[1] === 'inspect' && argv[2] === '--json'
 				? {code: 0, out: '{"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}]}'}
-				: {code: 1, out: ''}, readSessionFile: () => null, wait: async () => {} } });
+				: {code: 1, out: ''}, readSessionFile: () => null, wait: async () => {} },
+			env: process.env, wait: async () => {} });
 		console.log(JSON.stringify(result));`, f.dropDir], { cwd: join(import.meta.dir, "../.."), env: f.env });
 	const decode = new TextDecoder();
 	return { rc: child.rc, result: JSON.parse(decode.decode(child.stdout)), stderr: decode.decode(child.stderr) };

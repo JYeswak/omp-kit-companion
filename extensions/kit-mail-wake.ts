@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { FlywheelExec, FlywheelToolCallResult } from "./kit-flywheel-guard";
+import type { FlywheelExec, FlywheelExecResult, FlywheelToolCallResult } from "./kit-flywheel-guard";
 import { parseTernJson } from "./tern-json.ts";
 
 /**
@@ -16,11 +16,11 @@ import { parseTernJson } from "./tern-json.ts";
  *   with NO_WAKE_PATH (nothing is sent) naming the parent seat or director when one resolves. FYI mail
  *   passes; the plan is remembered for the result side.
  * - `afterSend(event)` runs on the tool_result. On success it queues one line,
- *   `MAIL <id> from <sender>: <subject>`, to each seated recipient through the existing wake primitive
- *   `omp-kit send <tab> tern:<block> <line> --cwd <repo> --until-delivered S` (BUSY seats are waited out,
- *   so the line lands at the next turn boundary, never mid-turn). Every outcome is a ledger row keyed by
- *   message id, and the sender gets the outcome appended to the tool result the same turn: WAKE_QUEUED /
- *   WAKE_DELIVERED, or UNSIGNALED with the reason.
+ *   `MAIL <id> from <sender>: <subject>`, to each seated recipient through the native wake primitive
+ *   `tern send <block> paste <line>` + `tern send <block> keys Enter` (a BUSY seat's native steering
+ *   queue takes the paste, so the line lands at the next turn boundary, never mid-turn). Every outcome
+ *   is a ledger row keyed by message id, and the sender gets the outcome appended to the tool result
+ *   the same turn: WAKE_QUEUED / WAKE_DELIVERED, or UNSIGNALED with the reason.
  *
  * Seat resolution reuses the Agent Mail pane identity contract (pane_identity.rs, also read by
  * kit-flywheel-guard): ~/.config/agent-mail/identity/<sha1(repo)[:12]>/tern-<block> names the seat in the
@@ -44,7 +44,6 @@ export interface MailWakeDeps {
 	env?: Record<string, string | undefined>;
 	home?: string;
 	now?: () => number;
-	ompKitBin?: string;
 	ternBin?: string;
 	amBin?: string;
 	rosterPath?: string;
@@ -167,7 +166,6 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 	const env = deps.env ?? process.env;
 	const home = deps.home ?? homedir();
 	const now = deps.now ?? Date.now;
-	const ompKitBin = deps.ompKitBin ?? "omp-kit";
 	const ternBin = deps.ternBin ?? "tern";
 	const amBin = deps.amBin ?? "am";
 	const rosterPath = deps.rosterPath ?? join(home, ".claude", "skills", "omp-kit-orchestration", "fleet-roster.json");
@@ -374,17 +372,17 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 	}
 
 	async function wake(seat: Seat, line: string): Promise<{ ok: boolean; status: string; detail: string }> {
-		const args = ["send", seat.session, `tern:${seat.block}`, line, "--cwd", seat.repo, "--until-delivered", String(untilS),
-			"--no-bead-reason", "Agent Mail wake (MAILWAKE1)", "--json"];
-		let result;
-		try { result = await deps.exec(ompKitBin, args, { timeout: (untilS + 60) * 1000 }); }
-		catch (error) { return { ok: false, status: "WAKE_FAILED", detail: `\`${ompKitBin} send\` could not run (${error instanceof Error ? error.message : String(error)})` }; }
-		let data: unknown;
-		try { data = prop(JSON.parse(result.stdout), "data"); } catch { data = undefined; }
-		const status = typeof prop(data, "status") === "string" ? prop(data, "status") as string : "";
-		if (result.code === 0 && (status === "OK" || status === "DELIVERED")) return { ok: true, status: "WAKE_DELIVERED", detail: `${status} ${typeof prop(data, "detail") === "string" ? prop(data, "detail") : ""}`.trim() };
-		const detail = typeof prop(data, "detail") === "string" ? prop(data, "detail") as string : (result.stderr || result.stdout).trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-		return { ok: false, status: "WAKE_FAILED", detail: `\`${ompKitBin} send\` exited ${result.killed ? "after timeout" : result.code}${status ? ` (${status})` : ""}${detail ? `: ${detail}` : ""}` };
+		// RIPSEND1: the retired `omp-kit send` verb is gone; the wake is the native turn itself.
+		for (const [verb, payload] of [["paste", line], ["keys", "Enter"]] as Array<[string, string]>) {
+			let result: FlywheelExecResult;
+			try { result = await deps.exec(ternBin, ["send", seat.block, verb, payload], { timeout: (untilS + 60) * 1000 }); }
+			catch (error) { return { ok: false, status: "WAKE_FAILED", detail: `\`tern send ${seat.block} ${verb}\` could not run (${error instanceof Error ? error.message : String(error)})` }; }
+			if (result.killed === true || result.code !== 0) {
+				const tail = `${result.stderr || result.stdout}`.trim().split("\n").at(-1)?.slice(0, 200) ?? "";
+				return { ok: false, status: "WAKE_FAILED", detail: `\`tern send ${seat.block} ${verb}\` exited ${result.killed === true ? "after timeout" : result.code}${tail ? `: ${tail}` : ""}` };
+			}
+		}
+		return { ok: true, status: "WAKE_DELIVERED", detail: `paste+keys accepted at tern:${seat.block}` };
 	}
 
 	async function afterSend(event: MailToolResultEvent): Promise<MailToolResultPatch | undefined> {
@@ -436,7 +434,7 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 				inFlight.add(pending);
 				void pending.finally(() => inFlight.delete(pending));
 				ledger({ ...base, status: "WAKE_QUEUED", seat: `tern:${liveSeat.block}`, session: liveSeat.session, repo: liveSeat.repo, line });
-				notices.push(`WAKE_QUEUED: mail ${id} -> ${target.name} at ${where}; lands at its next turn boundary (until-delivered ${untilS}s). Outcome: ${ledgerPath}`);
+				notices.push(`WAKE_QUEUED: mail ${id} -> ${target.name} at ${where}; lands at its next turn boundary (attempt bound ${untilS}s). Outcome: ${ledgerPath}`);
 			} else if (outcome.ok) {
 				notices.push(`WAKE_DELIVERED: mail ${id} -> ${target.name} at ${where}.`);
 			} else {

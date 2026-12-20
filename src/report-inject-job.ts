@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { dirname, join, resolve } from "node:path";
-import { proveSend, type ProvenSend } from "./send.ts";
+import { deliverToTernSeat, type TernDeliverResult } from "./tern-native.ts";
+import { defaultTernIo, type TernSeatBinding } from "./plane-tern.ts";
 import { isRecord } from "./type-guards.ts";
 import { intakeCountsLine, readIntakeRows, summarizeIntakeHour, INTAKE_DELIVER_HOUR_MS } from "./intake-deliver.ts";
 import { readFleetWatchCriticalReportLines } from "./fleet-watch.ts";
@@ -30,7 +31,7 @@ export interface ReportInjectCommandResult {
 
 export interface ReportInjectDeps {
 	run?: (argv: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number) => ReportInjectCommandResult;
-	send?: typeof proveSend;
+	send?: (args: { seat: TernSeatBinding; text: string; dropDir: string; deadlineMs: number }) => Promise<TernDeliverResult>;
 	now?: () => Date;
 	log?: (line: string) => void;
 }
@@ -56,7 +57,7 @@ export interface ReportInjectResult {
 	generatedAt: string;
 	sourceAges: ReportSourceAges;
 	projects: ReportProjectRow[];
-	send: ProvenSend | null;
+	send: TernDeliverResult | null;
 	error?: "CHIEF_PANE_MISSING" | "REPORT_PRODUCER_FAILED" | "SEND_NOT_DELIVERED" | "SEND_BUDGET_EXHAUSTED";
 }
 
@@ -211,6 +212,15 @@ function chiefRoute(config: Record<string, unknown> | null): { session: string; 
 	return { session: chief.session.trim(), pane: chief.pane.trim() };
 }
 
+/** Chief seat binding from the fleet config: the chief session's own repo and window key, else the caller cwd. */
+function chiefSeatBinding(config: Record<string, unknown> | null, route: { session: string; pane: string }): TernSeatBinding {
+	const sessions = Array.isArray(config?.sessions) ? config.sessions : [];
+	const entry = sessions.find((item): item is Record<string, unknown> => isRecord(item) && item.session === route.session);
+	const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+	return { session: text(entry?.ternSession) || route.session, pane: route.pane,
+		windowKey: text(entry?.windowKey), cwd: text(entry?.cwd) || text(entry?.repo) || process.cwd() };
+}
+
 function atomicReplace(path: string, body: string): void {
 	mkdirSync(dirname(path), { recursive: true });
 	try {
@@ -265,7 +275,7 @@ export async function runReportInjectJob(config: ReportInjectConfig, deps: Repor
 	const now = deps.now ?? (() => new Date());
 	const log = deps.log ?? (line => console.log(line));
 	const runner = deps.run ?? defaultRun;
-	const send = deps.send ?? proveSend;
+	const send = deps.send ?? ((args) => deliverToTernSeat({ ...args, io: defaultTernIo() }));
 	const reportRoot = resolve(config.reportRoot);
 	const home = resolve(config.home);
 	if (!reportRoot.startsWith("/") || reportRoot !== config.reportRoot || !home.startsWith("/") || home !== config.home) {
@@ -352,18 +362,9 @@ export async function runReportInjectJob(config: ReportInjectConfig, deps: Repor
 		log("SEND_BUDGET_EXHAUSTED: less than one second remains for each bounded sender phase");
 		return { status: "FAILED", exit: 1, reportPath, generatedAt, sourceAges, projects, send: null, error: "SEND_BUDGET_EXHAUSTED" };
 	}
-	const attemptBudget = phaseBudget;
-	const sendBudget = phaseBudget;
-	const sent = await send({
-		session: route.session,
-		pane: route.pane,
-		message: digest,
-		dropDir: config.dropDir,
-		deadlineMs: attemptBudget,
-		untilDeliveredMs: sendBudget,
-	});
-	if (sent.status === "DELIVERED") log(`DEFERRED marker=${sent.marker} detail=${safeFailureText(sent.detail)}`);
-	if (sent.status === "DELIVERED" || sent.status === "OK") {
+	const sent = await send({ seat: chiefSeatBinding(configData, route), text: digest,
+		dropDir: config.dropDir, deadlineMs: phaseBudget });
+	if (sent.status === "OK") {
 		log(`DELIVERED marker=${sent.marker} pane=${route.session}:${route.pane}`);
 		if (sourceFailed) log("REPORT_SOURCE_UNKNOWN: report was delivered with one or more stale or unavailable sources");
 		return { status: "DELIVERED", exit: sourceFailed ? 1 : 0, reportPath, generatedAt, sourceAges, projects, send: sent, ...(sourceFailed ? { error: "REPORT_PRODUCER_FAILED" as const } : {}) };

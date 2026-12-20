@@ -137,15 +137,12 @@ br_create_valid() {
 printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIXTURE"
 BUN_BIN=$(command -v bun || true)
 export BUN_BIN REPO_ROOT
-cat > "$TMP/sendbin/omp-kit" <<'EOF'
+cat > "$TMP/sendbin/tern" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "preflight" ]; then
-	exec "$BUN_BIN" --no-env-file --config=/dev/null "$REPO_ROOT/src/cli.ts" "$@"
-fi
 printf '%s\n' "$@" >> "$OMP_KIT_SEND_LOG"
 printf '{"status":"OK","overall":"OK"}\n'
 EOF
-chmod +x "$TMP/sendbin/omp-kit"
+chmod +x "$TMP/sendbin/tern"
 export OMP_KIT_SEND_LOG="$TMP/send.log"
 export OMP_KIT_FLEET_WATCH_CONFIG="$TMP/fleet-watch.json"
 printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"%%57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"

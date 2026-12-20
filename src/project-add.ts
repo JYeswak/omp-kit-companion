@@ -5,7 +5,7 @@
 import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { buildNativeInterruptTurn, buildNativeSendTurn, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
+import { deliverToTernSeat, sendNativeTurn, ternCtlBin, type TernSendGate } from "./tern-native.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
 import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
@@ -14,7 +14,7 @@ import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { seatKitRelease, type SeatKitRelease } from "../extensions/kit-upgrade-notice.ts";
-import { inspectTernWindowAsync } from "./tern-window.ts";
+import { inspectTernWindowAsync } from "./tern-native.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
@@ -1345,14 +1345,13 @@ export async function deliverGoalResume(input: {
 	if (journal.status !== "KNOWN") return failed("ELIGIBILITY_UNSETTLED", "turn not settled; zero sends", "Wait for the seat to settle, then set the goal again.");
 	const cursorBytes = journalView.fileSize;
 	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
-	const lua = buildNativeSendTurn(paneId, "/goal resume");
-	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
 	const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
 		{ action: "project goal resume" });
 	if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
+	const binary = ternCtlBin(input.env ?? process.env);
 	let dispatched = false;
 	try {
-		dispatched = io.run([ternCtlBin(), "ctl", "carly", "lua", lua]).code === 0;
+		dispatched = sendNativeTurn((argv) => io.run(argv), paneId, "/goal resume", { binary }).ok;
 	} catch {
 		dispatched = false;
 	}
@@ -1495,8 +1494,6 @@ async function deliverGoalParkLeg(input: {
 	if (journal.status !== "KNOWN") return failed("ELIGIBILITY_UNSETTLED", "turn not settled; zero sends", `Wait for the seat to settle, then ${verb} the goal again.`);
 	const cursorBytes = journalView.fileSize;
 	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
-	const interrupt = buildNativeInterruptTurn(paneId);
-	if (interrupt === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
 	if (input.kind === "drop") {
 		const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
 			{ action: "project goal drop" });
@@ -1504,17 +1501,16 @@ async function deliverGoalParkLeg(input: {
 	}
 	let interrupted = false;
 	try {
-		interrupted = io.run([ternCtlBin(), "ctl", "carly", "lua", interrupt]).code === 0;
+		interrupted = io.run([ternCtlBin(input.env ?? process.env), "send", paneId, "keys", "Escape"]).code === 0;
 	} catch {
 		interrupted = false;
 	}
 	if (!interrupted) return failed("SEND_AMBIGUOUS", `${verb} interrupt dispatch failed, effect unknown; proof never attempted`, "Inspect the seat; the goal was not changed.");
 	const payload = input.kind === "pause" ? "/goal pause" : GOAL_DROP_ASK;
-	const lua = buildNativeSendTurn(paneId, payload);
-	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
+	const binary = ternCtlBin(input.env ?? process.env);
 	let dispatched = false;
 	try {
-		dispatched = io.run([ternCtlBin(), "ctl", "carly", "lua", lua]).code === 0;
+		dispatched = sendNativeTurn((argv) => io.run(argv), paneId, payload, { binary }).ok;
 	} catch {
 		dispatched = false;
 	}
@@ -1718,7 +1714,7 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 		seat, text: `/goal set ${payload.text}`,
 		...(beforeEffect === undefined ? {} : { beforeEffect }),
 		dropDir: located.paths.stateRoot, io, env: input.env,
-		pollMs, deadlineMs, untilDeliveredMs: deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
+		pollMs, deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
 	});
 	if (admissionRefusal) return admissionRefusal;
 	if (sent.status === "REFUSED" && sent.code.startsWith("LIVESET_")) return failGoal(sent.code, sent.detail, LIVESET_REMEDIATION);

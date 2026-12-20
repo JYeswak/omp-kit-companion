@@ -291,7 +291,7 @@ test("PIPELINESNAPKEEP1: a snapshot the native listing does not confirm usable k
 // the pre-push gate's tree (~/.local/state/omp-kit/gate-work/pre-push-gate.N.X/tree/var/agent-tmp/suite-hermetic.N.X/...)
 // the default TMPDIR root put it at 131 bytes, so `ovnfs serve` died with "bind: invalid argument" on every push that
 // selected this file. Use ownedTmp's default root (TMPDIR, moved off a copy-hostile ovnfs mount) when the socket fits,
-// else /tmp, as tests/cli/send.test.ts does; refuse loudly if neither fits.
+// else /tmp; refuse loudly if neither fits.
 const SUN_PATH_MAX = 103;
 const ADMIN_SOCK = "/s/admin.sock";
 function ovnfsFixtureRoot(roots: (string | undefined)[] = [undefined, realpathSync("/tmp")]) {

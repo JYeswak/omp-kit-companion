@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { deliverFirstSeatGoal } from "../../src/send.ts";
+import { deliverFirstSeatGoal } from "../../src/tern-native.ts";
 import { projectStatus, resolveTurnOnPath, resolveRosterPath } from "../../src/project-add.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";

@@ -22,7 +22,7 @@ const REPO = "/abs/fleet/omp-kit";
 interface Call { command: string; args: string[]; options?: FlywheelExecOptions }
 
 /** A fleet: omp-test tab with live blocks 5 (RusticPine, director) and 9 (JadeThrush); GreenRabbit is a background agent. */
-function fleet(opts: { omp?: (call: Call) => FlywheelExecResult | Promise<FlywheelExecResult>; fastWaitMs?: number; blocks?: { id: number; cwd: string; live: boolean }[]; extraTabs?: { name: string; blocks: { id: number; cwd: string; live: boolean }[] }[]; panes?: { pane: number; omp_session_file: string }[]; ternText?: (text: string) => string } = {}) {
+function fleet(opts: { send?: (call: Call) => FlywheelExecResult | Promise<FlywheelExecResult>; fastWaitMs?: number; blocks?: { id: number; cwd: string; live: boolean }[]; extraTabs?: { name: string; blocks: { id: number; cwd: string; live: boolean }[] }[]; panes?: { pane: number; omp_session_file: string }[]; ternText?: (text: string) => string } = {}) {
 	const home = freshDir(base, "home-");
 	const ident = join(home, ".config", "agent-mail", "identity", createHash("sha1").update(REPO).digest("hex").slice(0, 12));
 	mkdirSync(ident, { recursive: true });
@@ -38,17 +38,17 @@ function fleet(opts: { omp?: (call: Call) => FlywheelExecResult | Promise<Flywhe
 		const call = { command, args, options };
 		calls.push(call);
 		if (command === "tern") {
+			if (args[0] === "send") return opts.send ? opts.send(call) : { code: 0, stdout: "" };
 			const text = JSON.stringify({ sessions: [{ name: "Default", tabs: [{ name: "omp-test", blocks: opts.blocks ?? [{ id: 5, cwd: REPO, live: true }, { id: 9, cwd: REPO, live: true }] }, ...(opts.extraTabs ?? [])] }], panes: opts.panes });
 			return { code: 0, stdout: opts.ternText ? opts.ternText(text) : text };
 		}
 		if (command === "am") return { code: 0, stdout: JSON.stringify([{ name: "GreenRabbit", task_description: "MAILPROTO1 bead ompkit-fp72.134 (roster BuildMailProto)" }, { name: "StormyCove", task_description: "rhy9.16 cutover under CopperTrout" }]) };
-		if (command === "omp-kit") return opts.omp ? opts.omp(call) : { code: 0, stdout: JSON.stringify({ data: { status: "OK", detail: "landed" } }) };
 		return { code: 127, stdout: "", stderr: "unexpected" };
 	};
 	const ledgerPath = join(home, "mail-wake.jsonl");
 	const wake = createMailWake({ exec, home, env: {}, rosterPath, fleetWatchPath, ledgerPath, fastWaitMs: opts.fastWaitMs ?? 200, untilDeliveredS: 600 });
 	const ledger = () => existsSync(ledgerPath) ? readFileSync(ledgerPath, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
-	const wakes = () => calls.filter(call => call.command === "omp-kit");
+	const wakes = () => calls.filter(call => call.command === "tern" && call.args[0] === "send" && call.args[2] === "paste");
 	return { wake, calls, ledger, wakes, home, fleetWatchPath };
 }
 
@@ -77,12 +77,9 @@ function chiefFleet(chief: Record<string, unknown> = {}, identity = "PeachLeopar
 	const f = fleet({
 		blocks: [{ id: 44, cwd: CHIEF_CWD, live: true }],
 		panes: sessionFile ? [{ pane: 44, omp_session_file: sessionFile }] : [],
-		omp: call => {
-			const cwd = call.args[call.args.indexOf("--cwd") + 1];
-			return cwd === CHIEF_CWD
-				? { code: 0, stdout: JSON.stringify({ data: { status: "DELIVERED" } }) }
-				: { code: 2, stdout: JSON.stringify({ data: { status: "NOT_RUN" }, errors: [{ code: "SEAT_CWD_MISMATCH" }] }) };
-		},
+		send: call => call.args[1] === "44"
+			? { code: 0, stdout: "" }
+			: { code: 2, stdout: "", stderr: "SEAT_BLOCK_MISMATCH" },
 	});
 	const ident = join(f.home, ".config", "agent-mail", "identity", createHash("sha1").update(REPO).digest("hex").slice(0, 12));
 	if (identity) writeFileSync(join(ident, "tern-44"), JSON.stringify({ name: identity }));
@@ -184,9 +181,7 @@ test("every configured chief block resolves its canonical-project identity; plan
 	const f = fleet({
 		blocks: [{ id: 44, cwd: CHIEF_CWD, live: true }, { id: 45, cwd: CHIEF_CWD, live: true }, { id: 46, cwd: CHIEF_CWD, live: true }, { id: 48, cwd: CHIEF_CWD, live: true }, { id: 47, cwd: CHIEF_CWD, live: true }],
 		panes: [44, 45, 46, 47].map(id => ({ pane: id, omp_session_file: `/sessions/chief-${id}.jsonl` })),
-		omp: call => call.args[call.args.indexOf("--cwd") + 1] === CHIEF_CWD
-			? { code: 0, stdout: JSON.stringify({ data: { status: "DELIVERED" } }) }
-			: { code: 2, stdout: JSON.stringify({ data: { status: "NOT_RUN" }, errors: [{ code: "SEAT_CWD_MISMATCH" }] }) },
+		send: () => ({ code: 0, stdout: "" }),
 	});
 	const ident = join(f.home, ".config", "agent-mail", "identity", createHash("sha1").update(REPO).digest("hex").slice(0, 12));
 	for (const [block, name] of [["44", "PeachLeopard"], ["45", "QuietBadger"], ["46", "ScarletPrairie"]]) writeFileSync(join(ident, `tern-${block}`), JSON.stringify({ name }));
@@ -227,8 +222,8 @@ test("planted (a) control: the same ask to its parent seat queues exactly one wa
 	expect(await f.wake.beforeSend("c2", "send_message", ask("RusticPine"), REPO)).toBeUndefined();
 	const patch = await f.wake.afterSend({ toolCallId: "c2", content: sent(66101), isError: false });
 	expect(f.wakes()).toHaveLength(1);
-	expect(f.wakes()[0].args.slice(0, 4)).toEqual(["send", "omp-test", "tern:5", "MAIL 66101 from PeachLeopard: QUESTION ompkit-uk9wn: who owns sitrep?"]);
-	expect(f.wakes()[0].args).toContain("--until-delivered");
+	expect(f.wakes()[0].args.slice(0, 4)).toEqual(["send", "5", "paste", "MAIL 66101 from PeachLeopard: QUESTION ompkit-uk9wn: who owns sitrep?"]);
+	expect(f.wakes()[0].options).toMatchObject({ timeout: 660000 });
 	expect(JSON.stringify(patch)).toContain("WAKE_DELIVERED: mail 66101 -> RusticPine at tern:5");
 	expect(f.ledger()).toMatchObject([{ status: "WAKE_DELIVERED", message_id: 66101, recipient: "RusticPine", seat: "tern:5" }]);
 });
@@ -241,7 +236,7 @@ test("parent from the task description, roster worker, and a dead seat", async (
 });
 
 test("planted (b): a live seat whose waker fails tells the sender UNSIGNALED in the same tool result", async () => {
-	const f = fleet({ omp: () => ({ code: 1, stdout: JSON.stringify({ data: { status: "REFUSED", detail: "wake path disabled" } }) }) });
+	const f = fleet({ send: () => ({ code: 1, stdout: "", stderr: "wake path disabled" }) });
 	expect(await f.wake.beforeSend("c5", "send_message", ask("JadeThrush"), REPO)).toBeUndefined();
 	const patch = await f.wake.afterSend({ toolCallId: "c5", content: sent(66102), isError: false });
 	const text = JSON.stringify(patch);
@@ -253,7 +248,7 @@ test("planted (b): a live seat whose waker fails tells the sender UNSIGNALED in 
 test("control: a send to a live seat queues exactly one wake keyed by the message id, reported queued while the seat is busy", async () => {
 	const busy = Promise.withResolvers<FlywheelExecResult>();
 	// fastWaitMs 1: the seat stays busy, so the result must report the wake queued, not wait for it.
-	const f = fleet({ omp: () => busy.promise, fastWaitMs: 1 });
+	const f = fleet({ send: () => busy.promise, fastWaitMs: 1 });
 	const fyi = { project_key: REPO, sender_name: "PeachLeopard", to: ["JadeThrush"], subject: "FYI ompkit-uk9wn: landed", body_md: "b" };
 	expect(await f.wake.beforeSend("c6", "send_message", fyi, REPO)).toBeUndefined();
 	const patch = await f.wake.afterSend({ toolCallId: "c6", content: sent(66103), isError: false });
@@ -279,7 +274,7 @@ test("TERNID1 a block id above 2^53 is woken at its exact pane, never a rounded 
 	expect(await f.wake.beforeSend("big", "send_message", fyi, REPO)).toBeUndefined();
 	const patch = await f.wake.afterSend({ toolCallId: "big", content: sent(80600), isError: false });
 	expect(f.wakes()).toHaveLength(1);
-	expect(f.wakes()[0].args).toContain(`tern:${big}`);
+	expect(f.wakes()[0].args[1]).toBe(big);
 	expect(JSON.stringify(patch)).toContain(`FoggyValley at tern:${big}`);
 });
 

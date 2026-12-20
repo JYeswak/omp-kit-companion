@@ -979,7 +979,6 @@ test("GOAL_SEND_REFUSED: a fleet seat cannot type a /goal line into any pane, ba
 		"tern send 5 text \"/goal drop\"",
 		"AGENT_NAME=X env tern send 1756641624117 paste '  /GOAL set x' && tern send 1756641624117 keys Enter",
 		"bash -lc \"tern send 5 paste '/goal set x'\"",
-		"omp-kit send omp-test 2 '/goal set x'",
 		"ntm send fleet --pane 2 '/goal x'",
 	]) {
 		const [result] = await callAs(h, cwd, "s", "bash", { command });

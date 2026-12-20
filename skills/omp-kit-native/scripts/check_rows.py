@@ -97,6 +97,12 @@ def resolve(cmd, inv, helper=run_help):
                 return False, f"omp-kit {words[1]} subcommand {words[2:3]} not in capabilities"
             argv.append(words[2])
         help_text = helper(argv + ["--help"])
+    elif words[0] == "tern":
+        if len(words) < 2:
+            return False, "empty tern command"
+        help_text = helper(["tern", words[1], "--help"])
+        if words[1] not in help_text:
+            return False, f"tern subcommand {words[1]!r} not in --help"
     else:
         script = next((w for w in words if w.endswith(".py")), None)
         if not script:
@@ -135,6 +141,8 @@ def selftest():
     inv = {"ci": {"status"}, "scratch": {"plan", "release", "mine"}, "send": set()}
 
     def helper(argv):
+        if argv[:1] == ["tern"]:
+            return "tern send BLOCK keys COMBO | text TEXT | paste TEXT"
         return "--json --max --repo --push --agent --bin"
 
     head = "| Situation | Native verb | Replaces (measured) |\n|---|---|---|\n"
@@ -145,6 +153,8 @@ def selftest():
         ("scratch mine exists", head + "| scratch x | `omp-kit scratch mine --json` | 1/seat-h |\n" + tail, True),
         ("nonexistent subcommand fails", head + "| scratch x | `omp-kit scratch nonexistent` | 1/seat-h |\n" + tail, False),
         ("unknown verb fails", head + "| x | `omp-kit bogus` | 1/seat-h |\n" + tail, False),
+        ("tern send row passes", head + "| x | `tern send 12 paste hello` | 1/seat-h |\n" + tail, True),
+        ("tern bogus verb fails", head + "| x | `tern bogus 12` | 1/seat-h |\n" + tail, False),
         ("flag absent from --help fails", head + "| x | `omp-kit ci status --forever` | 1/seat-h |\n" + tail, False),
         ("row without measured misuse fails", head + "| x | `omp-kit ci status` | gh polling |\n" + tail, False),
         ("missing required situation fails", head + tail.replace("| receipt x |", "| other x |"), False),

@@ -13,7 +13,7 @@
 import { readFileSync } from "node:fs";
 import { defaultTernIo, readSessionView, type TernObserverIo, type TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { deliverFirstSeatGoal } from "./send.ts";
+import { deliverFirstSeatGoal } from "./tern-native.ts";
 
 /** A dispatched first delivery whose journal may or may not hold its USER entry. */
 export interface UnprovenDelivery {

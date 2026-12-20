@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -21,13 +21,19 @@ import {
 	type BridgeConfig,
 	type Deliver,
 } from "../../src/imessage-bridge.ts";
-import { ternSteerQueued } from "../../src/send.ts";
+import { ternSteerQueued } from "../../src/tern-native.ts";
 
 const source = resolve(import.meta.dir, "../..");
 const scratchRoot = join(source, "var", "agent-tmp");
 mkdirSync(scratchRoot, { recursive: true });
 const scratch = ownedTmp("imessage-bridge-tests", { root: scratchRoot });
-afterAll(() => scratch.cleanup());
+const seatCwd = realpathSync(source);
+const STUB_BLOCK = "4242";
+// The seat's foreground process is the fake tern's own background decoy (see its stub below), so the test
+// spawns no process of its own (kitlib raw-spawn ratchet). It exits by itself within ten minutes.
+afterAll(() => {
+	scratch.cleanup();
+});
 
 const HANDLE = "+15551234567";
 const OTHER = "+19998887777";
@@ -61,25 +67,40 @@ case "$mode" in
 	*) printf '{"error":"unknown mode"}\\n'; exit 1;;
 esac
 `);
-	writeFileSync(join(dir, "tmux"), `#!/bin/sh
+	writeFileSync(join(dir, "tern"), `#!/bin/sh
 state="\${IMSG_STUB_STATE:?}"
-if [ "$1" = "capture-pane" ]; then
-	marker=""
-	if [ -f "$state/marker" ]; then marker="$(cat "$state/marker")"; fi
-	printf 'relay active\\nlast delivered [%s]\\nseat idle\\n' "$marker"
-	exit 0
+cmd="$1"
+shift
+if [ "\${1:-}" = "--window" ]; then shift 2; fi
+pidfile="$state/decoy.pid"
+if [ ! -f "$pidfile" ] || ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+	( cd "$TERN_STUB_CWD" && exec sleep 600 ) </dev/null >/dev/null 2>&1 &
+	echo $! > "$pidfile"
 fi
-printf 'stub-tmux: %s\\n' "$*" >> "$state/tmux.log"
-exit 0
+case "$cmd" in
+inspect)
+	printf '{"clients":[{"kind":"window","window":"2","identity":{"hops":[{"method":"local"}]}}],"sessions":[{"id":"2","name":"leadsession","tabs":[{"name":"leadsession","blocks":[{"id": %s, "cwd": "%s"}]}]}],"panes":[{"pane": %s, "cwd": "%s", "working": false, "exited": null, "omp_session_file": "%s"}]}\\n' "$TERN_STUB_BLOCK" "$TERN_STUB_CWD" "$TERN_STUB_BLOCK" "$TERN_STUB_CWD" "$TERN_STUB_SESSION_FILE"
+	;;
+process)
+	printf '{"pane": "%s", "foreground": {"name": "omp", "pid": %s, "cwd": "%s", "argv": ["sleep", "600"]}}\\n' "$1" "$(cat "$pidfile")" "$TERN_STUB_CWD"
+	;;
+send)
+	action="$2"
+	shift 2
+	if [ "$action" = "paste" ]; then
+		printf 'send\\n' >> "$state/sends.log"
+		printf '\\n%s\\n' "$*" >> "$TERN_STUB_SESSION_FILE"
+		exit 0
+	fi
+	if [ "$action" = "keys" ]; then exit 0; fi
+	exit 1
+	;;
+*)
+	exit 1
+	;;
+esac
 `);
-	writeFileSync(join(dir, "ntm"), `#!/bin/sh
-state="\${IMSG_STUB_STATE:?}"
-printf 'ntm-send-call\n' >> "$state/sends.log"
-marker="$(printf '%s' "$*" | sed -n 's/.*\\[\\(kit-send-[0-9a-f][0-9a-f]*\\)\\].*/\\1/p')"
-if [ -n "$marker" ]; then printf '%s' "$marker" > "$state/marker"; fi
-exit 0
-`);
-	for (const name of ["imsg", "tmux", "ntm"]) chmodSync(join(dir, name), 0o755);
+	for (const name of ["imsg", "tern"]) chmodSync(join(dir, name), 0o755);
 }
 
 /** Real imsg 0.20.0 shapes, one JSON object per line. */
@@ -90,11 +111,27 @@ function toJsonLines(rows: readonly unknown[]): string {
 function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: readonly unknown[], handle = HANDLE, primed = true): { home: string; state: string; env: Record<string, string> } {
 	const home = join(scratch.path, tag);
 	const state = join(home, "stub-state");
+	const ternState = join(home, "tern-state");
+	const sessionFile = join(ternState, "session-leadsession.jsonl");
 	mkdirSync(state, { recursive: true });
-	mkdirSync(join(home, "tmux"), { recursive: true });
+	mkdirSync(ternState, { recursive: true });
+	mkdirSync(join(home, ".config", "omp-kit"), { recursive: true });
+	writeFileSync(sessionFile,
+		`${JSON.stringify({ type: "session", version: 3, id: "s1-" + STUB_BLOCK, cwd: seatCwd })}\n`
+		+ `${JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "assistant", content: [{ type: "text", text: "ready" }], stopReason: "stop" } })}\n`);
+	const normalizedSession = realpathSync(sessionFile);
+	const seatRecordKey = createHash("sha256").update(normalizedSession).digest("hex").slice(0, 16);
+	const seatRecords = join(home, ".local", "state", "omp-kit", "seat", "records");
+	mkdirSync(seatRecords, { recursive: true });
+	writeFileSync(join(seatRecords, `${seatRecordKey}.json`), JSON.stringify({ schema: 1, pane_id: STUB_BLOCK,
+		repo: seatCwd, session_id: "s1-" + STUB_BLOCK, session_file: normalizedSession, pid: null, mode: "tui", tui: true,
+		session_modes: { goal: { status: "inactive" } }, goal: null, idle: true, has_pending_messages: false,
+		editor_text: null, editor_sha256: null, async_jobs: null, updated_at: 8649000000000 }));
 	const bin = join(home, "bin");
 	writeStubBin(bin);
-	writeFileSync(join(home, "fleet-watch.json"), `${JSON.stringify({ imessage: { handle, seat: "leadsession", pane: "%1" } })}\n`);
+	writeFileSync(join(home, "fleet-watch.json"), `${JSON.stringify({ imessage: { handle, seat: "leadsession", pane: `tern:${STUB_BLOCK}`, cwd: seatCwd } })}\n`);
+	writeFileSync(join(home, ".config", "omp-kit", "fleet-liveset.v1.json"), `${JSON.stringify({ schema_version: 1, enforcement: "enforce",
+		rows: [{ project: seatCwd, seat: `tern:${STUB_BLOCK}`, live: true, reason: "fixture", decision_id: "fixture-1" }] })}\n`);
 	// IMSGLIVE1: a running bridge already has a cursor. Seed a prior row and
 	// point the cursor at it so existing delivery tests exercise new arrivals,
 	// not bridge start; unprimed homes test the fresh-cursor path instead.
@@ -115,7 +152,10 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 		OMP_KIT_FLEET_WATCH_CONFIG: join(home, "fleet-watch.json"),
 		OMP_KIT_IMSG_BIN: join(bin, "imsg"),
 		IMSG_STUB_STATE: state,
-		TMUX_TMPDIR: join(home, "tmux"),
+		TERN_CTL_BIN: join(bin, "tern"),
+		TERN_STUB_BLOCK: STUB_BLOCK,
+		TERN_STUB_CWD: seatCwd,
+		TERN_STUB_SESSION_FILE: sessionFile,
 		AGENT_NAME: "TestBridge",
 		// The service run path gates on host load (SKIPPED-LOAD at 2.5x cores); pin it so a busy host
 		// cannot turn IMSGRUN1's native-body assertion into a skip (IMSGLOADPIN1, 2026-12-17).
@@ -125,6 +165,11 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
 	};
+	delete env.TERN_PANE;
+	delete env.TERN_WINDOW_KEY;
+	delete env.TERN_DAEMON_SOCKET;
+	delete env.OMP_KIT_IMESSAGE_CWD;
+	delete env.OMP_KIT_IMESSAGE_PROJECT;
 	return { home, state, env };
 }
 

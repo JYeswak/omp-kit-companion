@@ -12,7 +12,7 @@ import { afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type * as Diagnostics from "../../src/diagnostics.ts";
-import { proveTernCliSend } from "../../src/send.ts";
+import { deliverToTernSeat } from "../../src/tern-native.ts";
 import type { TernObserverIo } from "../../src/plane-tern.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { OwnedTmp } from "../../src/kitlib/tmp.ts";
@@ -129,12 +129,16 @@ test("without a Tern host, a tern: send refuses gracefully with zero sends", asy
 		readSessionFile: () => null,
 		wait: async () => {},
 	};
-	const result = await proveTernCliSend({
-		session: "", pane: "tern:999001", message: "hello", dropDir, io,
-		noBeadReason: "test-no-tern-host", env: {},
+	// RIPSEND1: the native surface needs a bound session ("" is discovery-only), so the
+	// no-host scenario binds one; the refusal under test is the throwing Tern binary.
+	// A host that cannot be resolved at all is PLANE_SEAT_UNBOUND (no live seat is bound),
+	// not a maybe-existing seat gone unreadable; refusal with zero sends is preserved.
+	const result = await deliverToTernSeat({
+		seat: { session: "test", pane: "tern:999001", windowKey: "", cwd: "/fixture/project" },
+		text: "hello", dropDir, io, env: {}, wait: async () => {},
 	});
 	expect(result.status).toBe("REFUSED");
-	expect(result.code).toBe("OBSERVATION_UNKNOWN");
+	expect(result.code).toBe("PLANE_SEAT_UNBOUND");
 	expect(result.sends).toBe(0);
 }, 120_000);
 

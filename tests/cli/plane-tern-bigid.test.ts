@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { discoverTernSeatFromInspection, identifyTernSeat, parseTernInspection, parseTernProcess,
 	resolveTernWindow } from "../../src/plane-tern.ts";
 import type { TernObserverIo } from "../../src/plane-tern.ts";
-import { deliverToTernSeat, routeSendTarget } from "../../src/send.ts";
+import { deliverToTernSeat } from "../../src/tern-native.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 const first = "9297212626436099";
@@ -56,16 +56,20 @@ function fixtureIo(id: string): { io: TernObserverIo; sent: string[][]; readSele
 			if (argv[0] === "am") return { code: 0, out: JSON.stringify({ agent_name: "BigIdSeat", pane_id: argv[argv.indexOf("--pane") + 1],
 				project_key: repo, binding: "verified-live" }) };
 			if (argv[1] === "ctl" && env?.TERN_WINDOW_KEY !== "2") return { code: 1, out: "incorrect control window" };
-			if (argv.includes("carly") && argv.includes("ok")) return { code: 0, out: `{"ok":true}` };
-			if (argv.includes("carly") && argv.includes("lua")) {
-				const groups = argv.at(-1)!.split("string.char(").slice(1)
-					.map(group => Buffer.from(group.slice(0, group.indexOf(")")).split(",").map(Number)).toString("utf8"));
-				const [target, payload] = groups;
-				sent.push([target!, "ask", payload!]);
+			if (argv.includes("send")) {
+				// RIPSEND1: the retired lua/carly submit is the native turn: `tern send <block> paste` + `keys Enter`.
+				const verb = argv[argv.indexOf("send") + 2];
+				const target = argv[argv.indexOf("send") + 1];
+				const payload = argv[argv.indexOf("send") + 3];
 				if (target !== id) return { code: 1, out: "wrong block" };
-				appendFileSync(file,
-					JSON.stringify({ type: "message", id: "m3", parentId: "m2", message: { role: "user", content: payload } }) + "\n");
-				return { code: 0, out: "" };
+				if (verb === "paste") {
+					sent.push([target!, verb!]);
+					appendFileSync(file,
+						JSON.stringify({ type: "message", id: "m3", parentId: "m2", message: { role: "user", content: payload } }) + "\n");
+					return { code: 0, out: "" };
+				}
+				if (verb === "keys" && payload === "Enter") { sent.push([target!, verb!]); return { code: 0, out: "" }; }
+				return { code: 1, out: "unexpected send" };
 			}
 			return { code: 1, out: "unexpected command" };
 		},
@@ -107,21 +111,26 @@ test("TERNBIGID1: send routes and submits to each exact pane, proving only its o
 	for (const [index, id] of [first, second].entries()) {
 		resetJournals();
 		const { io, sent } = fixtureIo(id);
-		expect(routeSendTarget(`tern:${id}`)).toEqual({ route: "tern" });
 		const result = await deliverToTernSeat({ seat: seat(id), text: "big-id regression", dropDir: join(tmp.path, `drop-${index}`), io,
-			composer: () => ({ state: "EMPTY" }), env: {}, wait: async () => {}, pollMs: 1, deadlineMs: 50 });
+			env: {}, wait: async () => {}, pollMs: 1, deadlineMs: 50 });
 		expect(result).toMatchObject({ status: "OK", code: "PROVEN", sessionFile: files[index], sends: 1 });
-		expect(sent.map(args => args.slice(0, 2))).toEqual([[id, "ask"]]);
+		expect(sent).toEqual([[id, "paste"], [id, "keys"]]);
 		expect(readFileSync(files[1 - index]!, "utf8")).not.toContain("big-id regression");
 	}
 });
 
-test("TERNBIGID1: ids inside quoted titles are inert; invalid numeric tokens stay invalid", () => {
+test("TERNBIGID1: ids inside quoted titles are inert; invalid numeric tokens stay invalid", async () => {
 	const title = 'contains "id":9297212626436099 and \\"pane\\":9297212626436100';
 	const raw = inspection().replace('"name":"Default"', `"name":${JSON.stringify(title)}`);
 	expect(parseTernInspection(raw, { ...seat(first), session: title })).toMatchObject({ status: "FOUND", sessionName: title });
 	for (const token of ["9297212626436099.5", "9297212626436099e1", "-9297212626436099", "01"]) {
 		expect(parseTernInspection(inspection().replace(`"id":${first}`, `"id":${token}`), seat(first)).status).not.toBe("FOUND");
 	}
-	for (const id of ["0", "01", "+1", "1e3", "1.5", "1\n"]) expect(routeSendTarget(`tern:${id}`).route).toBe("refused");
+	for (const id of ["0", "01", "+1", "1e3", "1.5", "1\n"]) {
+		const { io, sent } = fixtureIo(first);
+		const result = await deliverToTernSeat({ seat: { ...seat(first), pane: `tern:${id}` }, text: "big-id regression",
+			dropDir: join(tmp.path, "drop-refused"), io, env: {}, wait: async () => {}, pollMs: 1, deadlineMs: 50 });
+		expect(result).toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", sends: 0 });
+		expect(sent).toEqual([]);
+	}
 });

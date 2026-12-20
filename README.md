@@ -183,8 +183,8 @@ to bind an approved receipt to goal dispatch.
 ### Fleet operations
 
 ```sh
-omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id or --no-bead-reason
 omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
+omp-kit fleet tern-window --json                # read-only: unique local Tern desktop window key
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 omp-kit scratch plan --json                  # reap report over scratch roots
 omp-kit ci status --json                     # cached CI, never calls GitHub
@@ -531,7 +531,6 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit ovnfs-land` | `ovnfs-land --repo PATH --checkout PATH --base SHA --apply --yes` | Serialize a committed worker checkout into main | `omp-kit help ovnfs-land` |
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage kit launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |
-| `omp-kit send` | `send SESSION PANE MESSAGE [--no-bead-reason TEXT] [--drop-dir PATH]` | Tags agent text; bare slash commands; refuses forgeries | `omp-kit send s %1 "status" --json` |
 | `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: commit ancestry, path holders and remaining seconds, a fetched remote tip; unknown is never free or unchanged | `omp-kit help state` |
 | `omp-kit brief` | `brief --repo PATH [--paths PATH...]` \| `brief frontier` \| `brief build` | Gate contract, frontier or ops brief | `omp-kit brief frontier` |
 | `omp-kit sha` | `sha SHA [--repo PATH]...` | Which fleet repos hold a commit; exit 0 found, 1 absent | `omp-kit sha dd82fb4e --json` |
@@ -540,12 +539,11 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
-| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
+| `omp-kit fleet` | `fleet liveset\|tern-window\|flush-pending\|respawn` | Compare desired and observed seats, read the local Tern window key, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all`, `reservations [--check-staged] [--stale N]` | Board file reservations, one leased task per glob; `omp-kit release` frees, `omp-kit reservations` lists (`--stale N`: older holds, owner/path/age) | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
-| `omp-kit tern-ref` | `tern-ref build\|query\|validate\|drift [--root DIR]` | Version-pinned local Tern Plugin SDK reference, with blind-label eval and drift re-index | `omp-kit tern-ref query --query 'restyle without rebuild'` |
 | `omp-kit infra` | `infra pin\|check\|promote\|undo\|upgrade-plan\|upgrade-verify` | Pin, test, promote toolchain; gate upgrades | `omp-kit infra pin --json` |
 | `omp-kit ci` | `ci status\|wait --repo OWNER/REPO --sha SHA [--workflow NAME] [--since ISO8601] [--timeout-s N]` | Cached CI status (`UNAVAILABLE` past 180 s); wait exits 0 success, 1 failure, 3 timeout | `omp-kit ci status --json` |
 | `omp-kit tick`, `omp-kit loop` | `tick run\|report\|prove\|selftest`, `loop --check-prompts\|--contract` | Chief tick and learning loop from the installed kit | `omp-kit tick run --json` |

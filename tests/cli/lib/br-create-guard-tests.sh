@@ -153,13 +153,14 @@ rows = [{"id":f"sweep-{i:02}","title":f"Work item {i}","status":"open","priority
          "created_at":stamp,"created_by":"TestShim"} for i in range(20)]
 json.dump({"issues":rows,"total":len(rows),"offset":0,"has_more":False}, open(sys.argv[1], "w"))
 PY
-printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"%%57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"
+printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"tern:57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"
 : > "$TMP/argv"
 : > "$OMP_KIT_SEND_LOG"
 BR_CREATE_MUTATE_FIXTURE=1 BR_CREATE_ID=sweep-20 BR_CREATE_TITLE="planned sweep item" \
 	BR_CREATE_PRIORITY=2 BR_CREATE_CREATED="$TMP/sweep-created" br_create_valid --title "planned sweep item" > "$TMP/out" 2>&1
 got_rc=$?
-if [ "$got_rc" = "0" ] && grep -Fq "fixture-director" "$OMP_KIT_SEND_LOG" \
+if [ "$got_rc" = "0" ] && grep -Fxq "57" "$OMP_KIT_SEND_LOG" \
+	&& grep -Fxq "paste" "$OMP_KIT_SEND_LOG" \
 	&& grep -Fq "sweep-19" "$OMP_KIT_SEND_LOG" && grep -Fq "planned sweep item" "$OMP_KIT_SEND_LOG"; then
 	pass=$((pass + 1))
 else

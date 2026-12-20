@@ -161,7 +161,7 @@ export function readBridgeConfig(home: string, env: NodeJS.ProcessEnv = process.
 /**
  * IMSGLIVE1: where one bridge text goes. A `tern:<id>` pane is a Tern seat
  * and delivers through the Tern send with the bridge cwd and identity
- * project; anything else is a tmux pane for the legacy proveSend path.
+ * project; anything else is a tmux-shaped pane and bridgeDeliver refuses it with SEND_RETIRED (zero sends).
  */
 export interface BridgeSendTarget {
 	route: "tern" | "tmux";
