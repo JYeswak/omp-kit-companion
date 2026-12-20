@@ -444,18 +444,14 @@ Without this link, `doctor` stays `DEGRADED`; its `recommended_action` names the
 JSON (`--json`): `ok`, `tool_version`, `data`, `meta`, `warnings`, `commands`,
 `errors`. `omp-kit help COMMAND` shows grammar.
 
-Workers record lessons and check-ins without `--commit`. The publication option is
-for the lead: `--commit` needs a clean `.omp/lessons.jsonl` on shared `main`,
-runs normal commit/push hooks, and never adopts peers' staged or uncommitted
-rows. Without `--done`, check-ins require complete native activity coverage and
-refuse unavailable sources, never invent zero activity. Use repeatable `--done`
-for explicit reports.
+Workers record lessons and check-ins without `--commit`. Lead-only `--commit`
+needs a clean `.omp/lessons.jsonl` on shared `main`, runs normal hooks and
+never adopts peer edits. Check-ins refuse incomplete native activity coverage
+unless you provide an explicit report with repeatable `--done`.
 
-Source work uses an isolated checkout: `ovnfs new --name <name> --rev origin/main`
-from the canonical repo, then edit and commit inside it. Hand the candidate to
-the lead, who runs `omp-kit land --checkout <name> --bead <id> --review auto --message "<msg> [test]" --apply --yes`.
-Land takes reservations at integration, not as worker isolation. The lead's
-publication and recovery adapters below do not replace the worker checkout route.
+From the canonical repo, use `ovnfs new --name <name> --rev origin/main`.
+Edit and commit there; the lead reserves paths at integration and runs
+`omp-kit land --checkout <name> --bead <id> --review auto --message "<msg> [test]" --apply --yes`.
 
 On a macOS agent login, `omp-kit browser ensure --launch --json` starts or
 reuses the shared Chrome on `127.0.0.1:9225`, using `Profile 2` in
@@ -542,6 +538,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
+| `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; report and keep unique edits unless HEAD's receipt marks them `keep-origin`. | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
 | `omp-kit infra` | `infra pin\|check\|promote\|undo\|upgrade-plan\|upgrade-verify` | Pin, test, promote toolchain; gate upgrades | `omp-kit infra pin --json` |
