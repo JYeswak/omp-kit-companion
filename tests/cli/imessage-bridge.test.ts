@@ -1,8 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import {
@@ -32,11 +31,6 @@ afterAll(() => {
 	// Do not kill every live group in this shared Bun process: other test files own the fake Board server.
 	scratch.cleanup();
 });
-
-/** NATIVESEND1a: answer the legacy tmux bridge route's kit-seat requests with a delivered receipt. */
-function startSeatConsumer(home: string): void {
-	void run([process.execPath, join(import.meta.dir, "seat-consumer-fixture.ts"), home], { deadline_s: fixtureDeadlineS(120) });
-}
 
 const HANDLE = "+15551234567";
 const OTHER = "+19998887777";
@@ -70,25 +64,7 @@ case "$mode" in
 	*) printf '{"error":"unknown mode"}\\n'; exit 1;;
 esac
 `);
-	writeFileSync(join(dir, "tmux"), `#!/bin/sh
-state="\${IMSG_STUB_STATE:?}"
-if [ "$1" = "capture-pane" ]; then
-	marker=""
-	if [ -f "$state/marker" ]; then marker="$(cat "$state/marker")"; fi
-	printf 'relay active\\nlast delivered [%s]\\nseat idle\\n' "$marker"
-	exit 0
-fi
-printf 'stub-tmux: %s\\n' "$*" >> "$state/tmux.log"
-exit 0
-`);
-	writeFileSync(join(dir, "ntm"), `#!/bin/sh
-state="\${IMSG_STUB_STATE:?}"
-printf 'ntm-send-call\n' >> "$state/sends.log"
-marker="$(printf '%s' "$*" | sed -n 's/.*\\[\\(kit-send-[0-9a-f][0-9a-f]*\\)\\].*/\\1/p')"
-if [ -n "$marker" ]; then printf '%s' "$marker" > "$state/marker"; fi
-exit 0
-`);
-	for (const name of ["imsg", "tmux", "ntm"]) chmodSync(join(dir, name), 0o755);
+	chmodSync(join(dir, "imsg"), 0o755);
 }
 
 /** Real imsg 0.20.0 shapes, one JSON object per line. */
@@ -100,19 +76,6 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 	const home = join(scratch.path, tag);
 	const state = join(home, "stub-state");
 	mkdirSync(state, { recursive: true });
-	mkdirSync(join(home, "tmux"), { recursive: true });
-	const seatSession = join(home, "seat-session.jsonl");
-	writeFileSync(seatSession, JSON.stringify({ type: "session", version: 3, id: "s1", cwd: home }) + "\n");
-	const seatFile = realpathSync(seatSession);
-	const recordPath = join(home, ".local", "state", "omp-kit", "seat", "records", `${createHash("sha256").update(seatFile).digest("hex").slice(0, 16)}.json`);
-	mkdirSync(join(home, ".local", "state", "omp-kit", "seat", "records"), { recursive: true });
-	const seatRecord = {
-		schema: 1, pane_id: "1", repo: realpathSync(home), session_id: "seat-session-1", session_file: seatFile,
-		pid: null, mode: "tui", tui: true, session_modes: null, goal: null, idle: true, has_pending_messages: false,
-		editor_text: null, editor_sha256: null, async_jobs: null, updated_at: Date.now(),
-	};
-	writeFileSync(recordPath, JSON.stringify(seatRecord));
-	startSeatConsumer(home);
 	const bin = join(home, "bin");
 	writeStubBin(bin);
 	writeFileSync(join(home, "fleet-watch.json"), `${JSON.stringify({ imessage: { handle, seat: "leadsession", pane: "%1" } })}\n`);
@@ -136,7 +99,6 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 		OMP_KIT_FLEET_WATCH_CONFIG: join(home, "fleet-watch.json"),
 		OMP_KIT_IMSG_BIN: join(bin, "imsg"),
 		IMSG_STUB_STATE: state,
-		TMUX_TMPDIR: join(home, "tmux"),
 		AGENT_NAME: "TestBridge",
 		// The service run path gates on host load (SKIPPED-LOAD at 2.5x cores); pin it so a busy host
 		// cannot turn IMSGRUN1's native-body assertion into a skip (IMSGLOADPIN1, 2026-12-17).
@@ -170,20 +132,21 @@ const allowedRows = [{ guid: "g1", sender: HANDLE, text: "ping from phone", is_f
 const otherRows = [{ guid: "g9", sender: OTHER, text: "sneaky other sender body", is_from_me: false, is_group: false }];
 const groupChats = [{ id: 99, is_group: true, participants: [HANDLE, OTHER] }];
 
-test("IMSGCHIEF1 poll delivers exactly one proven prompt from the allowed handle", async () => {
-	const { state, env } = makeHome("cli-allowed", allowedRows);
-	const { result, json, out, err } = await runCli(env, "imessage", "poll");
-	expect(`${result.rc} ${out} ${err}`).toContain('"overall":"OK"');
-	expect(json?.data).toMatchObject({ delivered: 1, dropped: 0 });
-	expect(lines(join(state, "sends.log")).length).toBe(1);
+test("IMSGCHIEF1 poll refuses a retired tmux target without consuming the allowed message", async () => {
+	const { home, env } = makeHome("cli-allowed", allowedRows);
+	const { result, json } = await runCli(env, "imessage", "poll");
+	expect(result.rc).toBe(1);
+	expect(json?.data).toMatchObject({ status: "DELIVERY_FAILED", delivery_code: "TMUX_SEND_DISABLED",
+		delivered: 0, dropped: 0, last_key: "g1" });
+	const cursor = join(home, ".local", "state", "omp-kit", "jobs", "imessage-bridge.cursor.json");
+	expect(JSON.parse(readFileSync(cursor, "utf8")).last_key).toBe("bridge-prior-0");
 });
 
 test("IMSGCHIEF1 poll drops another sender by hash and never touches the seat", async () => {
-	const { home, state, env } = makeHome("cli-other", otherRows);
+	const { home, env } = makeHome("cli-other", otherRows);
 	const { result, json, out, err } = await runCli(env, "imessage", "poll");
 	expect(`${result.rc} ${out} ${err}`).toContain('"overall":"OK"');
 	expect(json?.data).toMatchObject({ delivered: 0, dropped: 1 });
-	expect(lines(join(state, "sends.log")).length).toBe(0);
 	const drops = lines(join(home, ".local", "state", "omp-kit", "jobs", "imessage-bridge.drops.jsonl"));
 	expect(drops.length).toBe(1);
 	expect(drops[0]).toContain(createHash("sha256").update(OTHER, "utf8").digest("hex"));
@@ -194,17 +157,16 @@ test("IMSGCHIEF1 format-variant handles meet after normalization", async () => {
 	const rows = [{ guid: "g2", sender: "+15551234567", text: "variant formats", is_from_me: false, is_group: false }];
 	const chats = [{ id: 7, is_group: false, participants: ["5551234567"] }];
 	const { env } = makeHome("cli-variant", rows, chats, "+1 (555) 123-4567");
-	const { result, json, out, err } = await runCli(env, "imessage", "poll");
-	expect(`${result.rc} ${out} ${err}`).toContain('"overall":"OK"');
-	expect(json?.data).toMatchObject({ delivered: 1, dropped: 0 });
+	const { result, json } = await runCli(env, "imessage", "poll");
+	expect(result.rc).toBe(1);
+	expect(json?.data).toMatchObject({ status: "DELIVERY_FAILED", delivery_code: "TMUX_SEND_DISABLED", delivered: 0, dropped: 0 });
 });
 
 test("IMSGCHIEF1 group chat with the handle never opens the relay", async () => {
-	const { state, env } = makeHome("cli-group", allowedRows, groupChats);
+	const { env } = makeHome("cli-group", allowedRows, groupChats);
 	const { result, json, out, err } = await runCli(env, "imessage", "poll");
 	expect(`${result.rc} ${out} ${err}`).toContain('"overall":"FINDINGS"');
 	expect(json?.data).toMatchObject({ status: "NO_CHAT" });
-	expect(lines(join(state, "sends.log")).length).toBe(0);
 });
 
 test("IMSGCHIEF1 reply is sent once with a receipt", async () => {
@@ -221,14 +183,13 @@ test("IMSGCHIEF1 reply is sent once with a receipt", async () => {
 	expect(replies.every(line => line.includes('"status":"SENT"'))).toBe(true);
 });
 
-test("IMSGCHIEF1 restart does not redeliver", async () => {
-	const { state, env } = makeHome("cli-restart", allowedRows);
-	const first = await runCli(env, "imessage", "poll");
-	expect(`${first.result.rc}`).toBe("0");
-	const second = await runCli(env, "imessage", "poll");
-	expect(`${second.result.rc} ${second.out} ${second.err}`).toContain('"overall":"OK"');
-	expect(second.json?.data).toMatchObject({ delivered: 0, dropped: 0 });
-	expect(lines(join(state, "sends.log")).length).toBe(1);
+test("IMSGCHIEF1 restart can retry a message refused by the retired target without losing it", async () => {
+	const { env } = makeHome("cli-restart", allowedRows);
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const poll = await runCli(env, "imessage", "poll");
+		expect(poll.json?.data).toMatchObject({ status: "DELIVERY_FAILED", delivery_code: "TMUX_SEND_DISABLED",
+			delivered: 0, last_key: "g1" });
+	}
 });
 
 test("IMSGCHIEF1 notify-blocked pushes once per key", async () => {
@@ -543,10 +504,10 @@ test("IMSGSELF1 self-chat detection needs the own-account signal", () => {
 test("IMSGSELF1 cli send prefixes in self-chat mode and poll never replays it", async () => {
 	const selfChats = [{ id: 1, is_group: false, identifier: HANDLE, account_login: OTHER, participants: [HANDLE], service: "iMessage" }];
 	const selfHist = [{ guid: "c1", sender: HANDLE, destination_caller_id: HANDLE, text: "cli note", is_from_me: true, is_group: false }];
-	const { home, state, env } = makeHome("cli-self", selfHist, selfChats);
+	const { home, state, env } = makeHome("cli-self", selfHist, selfChats, HANDLE, false);
 	const poll = await runCli(env, "imessage", "poll");
 	expect(`${poll.result.rc} ${poll.out} ${poll.err}`).toContain('"overall":"OK"');
-	expect(poll.json?.data).toMatchObject({ delivered: 1, self_chat: true });
+	expect(poll.json?.data).toMatchObject({ delivered: 0, self_chat: true, last_key: "c1" });
 	const sent = await runCli(env, "imessage", "send", "on it");
 	expect(`${sent.result.rc} ${sent.out} ${sent.err}`).toContain('"overall":"OK"');
 	expect(sent.json?.data).toMatchObject({ self_chat: true, prefixed: true });
@@ -573,7 +534,7 @@ test("IMSGSELF1 cli send prefixes in self-chat mode and poll never replays it", 
 		? pushLast.text
 		: null;
 	expect(pushText).toBe(`${REPLY_PREFIX}blocked on you`);
-});
+}, fixtureDeadlineS(20) * 1000);
 
 test("IMSGLIVE1 fresh cursor delivers nothing pre-existing", async () => {
 	const tag = "live-fresh";
@@ -752,13 +713,12 @@ test("IMSGLIVE1 ternSteerQueued admits only dispatched pendings", () => {
 // lockedRun with a native body and no configured program; routing it to the configured-command
 // runner crashed every tick with HANDLER_FAILED on job.program.argv (planted negative: pre-fix).
 test("IMSGRUN1 service run imessage-bridge reaches the native bridge body and records its receipt", async () => {
-	const { home, state, env } = makeHome("svc-run", allowedRows);
+	const { home, env } = makeHome("svc-run", allowedRows);
 	chmodSync(join(home, ".local", "state", "omp-kit"), 0o700);
 	const { result, json, out, err } = await runCli(env, "service", "run", "imessage-bridge");
 	expect(`${out}\n${err}`).not.toContain("job.program.argv");
-	expect(`${result.rc} ${out} ${err}`).toContain('"overall":"OK"');
-	expect(json?.data).toMatchObject({ job: "imessage-bridge", delivered: 1 });
-	expect(lines(join(state, "sends.log")).length).toBe(1);
+	expect(result.rc).toBe(1);
+	expect(json?.data).toMatchObject({ job: "imessage-bridge", status: "DELIVERY_FAILED", delivered: 0 });
 	const receipt = JSON.parse(readFileSync(join(home, ".local", "state", "omp-kit", "jobs", "imessage-bridge.json"), "utf8")) as Record<string, unknown>;
-	expect(receipt.exit).toBe(0);
+	expect(receipt.exit).toBe(1);
 });

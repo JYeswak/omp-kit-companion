@@ -1,12 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { resolveTmuxSocket } from "./tmux-socket.ts";
 import { admitActuator } from "./actuator-admission.ts";
 import type { AdmissionInput } from "./actuator-admission.ts";
-import { paneRunsShell, refuseShellPayload } from "./tern-native.ts";
+import { refuseShellPayload } from "./tern-native.ts";
 import { findSeatRecordForPane, NO_SEAT, SEAT_ACCEPTED_UNOBSERVED, SEAT_RECEIPT_TIMEOUT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, resolveDaemonSocket, resolveTernWindow, ternPaneId } from "./plane-tern.ts";
 import { parseSessionView, readSessionView, sessionViewOfText, SESSION_TAIL_WINDOW_BYTES, type SessionJournalView } from "./session-journal.ts";
@@ -14,16 +12,11 @@ import { inspectTernWindow, type WindowInspect } from "./tern-native.ts";
 import type { TernObserveOptions, TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { parsePsStart } from "./scratch.ts";
-import { gateFleetWake, livesetProject, loadFleetLiveset, tmuxLivesetTarget } from "./fleet-liveset.ts";
+import { gateFleetWake, livesetProject, loadFleetLiveset } from "./fleet-liveset.ts";
 import type { LivesetRefusal } from "./fleet-liveset.ts";
 
-export const SEND_POLL_MS = 1500;
-export const SEND_DEADLINE_MS = 15000;
-export const SEND_MAX_SENDS = 2;
-
-export interface SendExec {
-	run(argv: string[], env?: NodeJS.ProcessEnv): { code: number; out: string };
-}
+const SEND_POLL_MS = 1500;
+const SEND_DEADLINE_MS = 15000;
 
 export interface ProvenSend {
 	status: "OK" | "PENDING_SUBMIT" | "NOT_DELIVERED" | "DELIVERED" | "UNDELIVERED" | "BEAD_REQUIRED" | "TMUX_AMBIGUOUS" | "ADMISSION_REFUSED";
@@ -127,16 +120,6 @@ export function fleetBeadPrefixes(env: NodeJS.ProcessEnv, dirs: readonly string[
 		if (prefix) prefixes.add(prefix);
 	}
 	return prefixes;
-}
-
-function defaultExec(): SendExec {
-	return {
-		run(argv, env) {
-			const options = { encoding: "utf8" as const, maxBuffer: 4 * 1024 * 1024, ...(env ? { env } : {}) };
-			const run = spawnSync(argv[0]!, argv.slice(1), options);
-			return { code: run.status ?? 1, out: String(run.stdout ?? "") };
-		},
-	};
 }
 
 const waitFor = async (ms: number) => {
@@ -250,46 +233,6 @@ async function acquirePaneLock(lockPath: string, attempts: number, pollMs: numbe
 }
 
 /**
- * Sweep pattern (regex-engineering §7: required `kit-send-<12hex>` matches;
- * `kit-send-xyz`/short/upper reject; a 13-hex run matches its first 12, kept
- * because only our markers carry the literal prefix and a sweep only
- * reports; 88 KB near-miss scans in 0.1 ms; regexploit silent).
- */
-const SWEPT_MARKER = /kit-send-[0-9a-f]{12}/g;
-
-export interface SweptPane {
-	pane: string;
-	markers: string[];
-}
-
-/**
- * Fleet sweep (ompkit-fp72.21 item 7): capture each pane and report markers
- * still sitting in a composer region. Scrollback history never counts;
- * failed captures are skipped, never reported.
- */
-export async function sweepUnsentMarkers(args: {
-	runTmux: (argv: string[]) => { code: number; out: string };
-	panes: string[];
-}): Promise<{ panes: number; unsent: SweptPane[] }> {
-	const unsent: SweptPane[] = [];
-	let panes = 0;
-	for (const pane of args.panes) {
-		const got = args.runTmux(["capture-pane", "-p", "-S", "-200", "-t", pane]);
-		if (got.code !== 0) continue;
-		panes++;
-		const regionLines = composerRegionLines(got.out);
-		if (regionLines.length === 0) continue;
-		const region = regionLines.join("\n");
-		const markers: string[] = [];
-		for (const found of region.match(SWEPT_MARKER) ?? []) {
-			if (!markers.includes(found)) markers.push(found);
-		}
-		if (markers.length > 0) unsent.push({ pane, markers });
-	}
-	return { panes, unsent };
-}
-
-/**
  * ompkit-kdbz.2.4 GOALSEND (AM55009/55134, corrected by 55136): classify a
  * leading `/goal` slash control. A bare `/goal OBJECTIVE` is a provable
  * no-op into an active goal (plain /goal refuses while a goal is active;
@@ -322,34 +265,29 @@ function seatProvenance(text: string, env: NodeJS.ProcessEnv): { text: string; r
 	return { refused: false, text: `${name ? `[from agent ${name} via omp-kit send]` : "[from an unnamed agent or kit service via omp-kit send]"}\n${text}` };
 }
 
-/**
- * Send via ntm and prove the marker landed in the target pane's capture.
- * A work dispatch citing no bead is refused before anything reaches tmux
- * unless `noBeadReason` records the exception.
- */
+/** Send one kit-seat request to a native Tern block and prove it with a typed receipt. */
 export async function proveSend(input: {
 	session: string;
 	pane: string;
 	message: string;
 	dropDir: string;
 	noBeadReason?: string;
-	/** Tracker prefixes a cited id must carry; default: fleetBeadPrefixes over the sender cwd and the target pane cwd. */
 	knownPrefixes?: ReadonlySet<string>;
-	exec?: SendExec;
 	env?: NodeJS.ProcessEnv;
 	pollMs?: number;
 	deadlineMs?: number;
 	wait?: (ms: number) => Promise<void>;
-	/**
-	 * ompkit-bj08.5: pause/custody admission snapshot from the caller. When
-	 * present it is consulted before anything reaches tmux; a refusal sends
-	 * nothing, writes no drop file and performs zero exec calls. Absent, the
-	 * legacy path runs (operator invocation carries no pause declaration).
-	 */
-		admission?: AdmissionInput;
-		now?: () => number;
+	admission?: AdmissionInput;
+	now?: () => number;
 }): Promise<ProvenSend> {
-	const provenance = seatProvenance(input.message, input.env ?? process.env);
+	const route = routeSendTarget(input.pane);
+	if (route.route !== "tern") {
+		const code = route.route === "refused" ? route.code : "TMUX_SEND_DISABLED";
+		const detail = route.route === "refused" ? route.detail : "Tmux pane sends are disabled; address a native seat as tern:<decimal block id>. Nothing was sent.";
+		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids: [], no_bead_reason: null, tmux_socket: null, code, detail };
+	}
+	const env = input.env ?? process.env;
+	const provenance = seatProvenance(input.message, env);
 	if (provenance.refused) {
 		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids: [], no_bead_reason: null, tmux_socket: null,
 			detail: provenance.detail };
@@ -369,113 +307,45 @@ export async function proveSend(input: {
 			detail: `GOAL_REQUIRES_SET_FORM: bare /goal directive refused: goal delivery requires /goal set BODY; nothing was sent` };
 	}
 
-	const exec = input.exec ?? defaultExec();
-	const env = input.env ?? process.env;
-	const selection = resolveTmuxSocket(env, (socket, probeEnv) =>
-		exec.run(["tmux", "-S", socket, "list-sessions"], probeEnv).code === 0);
-	const tmuxArgs = selection.status === "RESOLVED" ? selection.tmuxArgs : [];
-	const sendEnv = selection.status === "RESOLVED" && selection.tmuxTmpdir
-		? { ...env, TMUX_TMPDIR: selection.tmuxTmpdir }
-		: env;
-	const runTmux = (args: string[]) => exec.run(["tmux", ...tmuxArgs, ...args], sendEnv);
-	// SENDX1 (ompkit-fp72.39): verify against the pane that was typed into.
-	// ntm resolves `--panes=<pane>` inside SESSION, but an unqualified index
-	// resolves against the caller's window, so captures must use the target
-	// resolved once here: global %ids pass through, anything already
-	// qualified passes through, anything else resolves via display-message
-	// with a qualified fallback that still beats an unqualified index.
-	const paneTarget = (() => {
-		if (/^%\d+$/.test(input.pane) || input.pane.includes(":")) return input.pane;
-		const probed = runTmux(["display-message", "-p", "-t", `${input.session}:${input.pane}`, "#{pane_id}"]);
-		const id = probed.code === 0 ? /%\d+/.exec(probed.out)?.[0] : undefined;
-		return id ?? `${input.session}:${input.pane}`;
-	})();
-	const liveset = loadFleetLiveset(env);
-	const currentTmuxTarget = () => tmuxLivesetTarget(args => {
-		const got = runTmux(args);
-		return got.code === 0 ? got.out : null;
-	}, paneTarget);
-	const checkTmuxWake = (policy: typeof liveset) => {
-		const target = policy.issue || selection.status !== "RESOLVED" ? { project: null, seat: null } : currentTmuxTarget();
-		return gateFleetWake(policy, target, { action: "send", incomplete: target.project === null || !target.seat });
-	};
-	const recheckTmuxWake = () => {
-		const policy = loadFleetLiveset(env);
-		return policy.enforcement === "enforce" ? checkTmuxWake(policy) : null;
-	};
-	const beads = beadAdmission(input.message, input.knownPrefixes, env, input.noBeadReason, () => [process.cwd(),
-		selection.status === "RESOLVED" ? runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_path}"]).out.trim() : ""]);
-	const { bead_ids, no_bead_reason } = beads;
-	const tmux_socket = selection.status === "RESOLVED" ? selection.socket : null;
-	if (beads.required) {
-		return { status: "BEAD_REQUIRED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-			detail: beads.detail };
-	}
-	if (selection.status === "AMBIGUOUS") {
-		return { status: "TMUX_AMBIGUOUS", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket: null,
-			detail: `multiple live tmux servers found (${selection.sockets.join(", ")}); nothing was sent` };
-	}
-	const initialHold = liveset.enforcement === "enforce" ? checkTmuxWake(liveset) : null;
-	if (initialHold) return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason,
-		tmux_socket, liveset_code: initialHold.code, detail: initialHold.detail };
-	const pollMs = input.pollMs ?? SEND_POLL_MS;
-	const deadlineMs = input.deadlineMs ?? SEND_DEADLINE_MS;
-	const wait = input.wait ?? waitFor;
 	const now = input.now ?? Date.now;
-	// SENDGATE1 (ompkit-send-payload-gate-6hk3): a destructive payload into a
-	// shell pane executes there, bypassing every command gate; keep the payload
-	// rule ahead of the no-seat gate so a fire row keeps its naming rule.
-	const paneCmd = runTmux(["display-message", "-p", "-t", paneTarget, "#{pane_current_command}"]);
-	const targetRunsShell = paneCmd.code === 0 && paneRunsShell(paneCmd.out);
-	const payloadHit = refuseShellPayload(input.message);
-	if (payloadHit && targetRunsShell) {
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-			code: payloadHit.rule,
-			detail: `send payload refused by ${payloadHit.rule}: target pane runs a shell; nothing was sent` };
-	}
-	// NATIVESEND1a (ompkit-5197gm.8): a repo send never types into a pane.
-	// A bare shell (even with a published record) has no seat to address.
-	if (targetRunsShell) {
-		const shellName = paneCmd.out.trim() || "unknown shell";
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-			code: NO_SEAT,
-			detail: `NO_SEAT: target pane ${paneTarget} runs a shell (${shellName}), not an omp seat; nothing was typed and no request file was written` };
+	const stateDir = seatChannelStateDir(env, env.HOME ?? homedir());
+	const seat = findSeatRecordForPane(stateDir, input.pane, { now });
+	const beads = beadAdmission(input.message, input.knownPrefixes, env, input.noBeadReason,
+		() => seat.status === "FRESH" ? [process.cwd(), seat.record.repo] : [process.cwd()]);
+	const metadata = { bead_ids: beads.bead_ids, no_bead_reason: beads.no_bead_reason, tmux_socket: null };
+	if (beads.required) {
+		return { ...metadata, status: "BEAD_REQUIRED", marker: "", sends: 0, drop_path: null, detail: beads.detail };
 	}
 	const payloadKind = classifyTernPayload(input.message);
 	if (payloadKind.kind === "slash") {
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
+		return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null,
 			code: "SLASH_UNPROVABLE",
-			detail: `SLASH_UNPROVABLE: a slash control is not a kit-seat message (composer slash expansion is not this channel); nothing was sent` };
+			detail: "SLASH_UNPROVABLE: a slash control is not a kit-seat message (composer slash expansion is not this channel); nothing was sent" };
 	}
 	if (payloadKind.kind === "shell-escape") {
 		const rule = refuseShellPayload(payloadKind.command);
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-			code: rule ? rule.rule : "OMP_SHELL_ESCAPE",
-			detail: `payload would run as a shell/Python command in the OMP composer; nothing was sent` };
+		return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null,
+			code: rule?.rule ?? "OMP_SHELL_ESCAPE",
+			detail: "payload would run as a shell/Python command in the OMP composer; nothing was sent" };
 	}
-	if (selection.status === "UNAVAILABLE") {
-		const dropMarker = `kit-send-${randomBytes(6).toString("hex")}`;
-		const dropPath = dropMessage(input.dropDir, input.session, input.pane, dropMarker, input.message);
-		return { status: "NOT_DELIVERED", marker: "", sends: 0, drop_path: dropPath, bead_ids, no_bead_reason, tmux_socket: null,
-			detail: `no live tmux server found; candidates checked: ${selection.candidates.join(", ")}; message written to ${dropPath}` };
-	}
-	const stateDir = seatChannelStateDir(env, env.HOME ?? homedir());
-	const seat = findSeatRecordForPane(stateDir, paneTarget, { now });
 	if (seat.status !== "FRESH") {
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason, tmux_socket,
-			code: NO_SEAT,
-			detail: `NO_SEAT: no fresh kit-seat record for pane ${paneTarget} (${seat.reason}); nothing was typed and no request file was written` };
+		return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, code: NO_SEAT,
+			detail: `NO_SEAT: no fresh kit-seat record for ${input.pane} (${seat.reason}); no request file was written` };
 	}
-	const liveHold = recheckTmuxWake();
-	if (liveHold) {
-		return { status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, bead_ids, no_bead_reason,
-			tmux_socket, liveset_code: liveHold.code, detail: liveHold.detail };
+	const policy = loadFleetLiveset(env);
+	if (policy.enforcement === "enforce") {
+		const project = livesetProject(seat.record.repo);
+		const hold = gateFleetWake(policy, { project, seat: input.pane }, { action: "send", incomplete: project === null });
+		if (hold) {
+			return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, liveset_code: hold.code, detail: hold.detail };
+		}
 	}
 	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
-	// USERPROV1: a seat message is agent-authored, never a human instruction.
-	const text = `${provenance.text}\n[${marker}]`;
-	const outcome = await sendSeatChannelMessage({ stateDir, record: seat.record, content: text, pollMs, deadlineMs, wait, now });
-	const shared = { marker: outcome.status === "REFUSED" ? "" : marker, bead_ids, no_bead_reason, tmux_socket,
+	const outcome = await sendSeatChannelMessage({
+		stateDir, record: seat.record, content: `${provenance.text}\n[${marker}]`, now,
+		pollMs: input.pollMs ?? SEND_POLL_MS, deadlineMs: input.deadlineMs ?? SEND_DEADLINE_MS, wait: input.wait ?? waitFor,
+	});
+	const shared = { ...metadata, marker: outcome.status === "REFUSED" ? "" : marker,
 		request_path: "requestPath" in outcome ? outcome.requestPath : null,
 		receipt_path: outcome.receiptPath };
 	if (outcome.status === "DELIVERED") {
@@ -493,9 +363,7 @@ export async function proveSend(input: {
 		detail: `${outcome.detail}; recovery copy written to ${dropPath}` };
 }
 
-/** One bead-citation admission for every send path: a work dispatch must cite a bead id of a known tracker, or carry
- * an explicit reason. `dirs` names the sender and target cwds whose trackers supply the prefixes; it runs only for a
- * dispatch with no caller-supplied prefixes (the tmux path pays for a pane query only then). */
+/** A work dispatch must cite a bead of a tracker known to the sender or target, or carry an explicit reason. */
 function beadAdmission(message: string, known: ReadonlySet<string> | undefined, env: NodeJS.ProcessEnv,
 	noBeadReason: string | undefined, dirs: () => string[]): { dispatch: boolean; bead_ids: string[]; no_bead_reason: string | null; required: boolean; detail: string } {
 	const isDispatch = dispatchBeads(message).dispatch;
