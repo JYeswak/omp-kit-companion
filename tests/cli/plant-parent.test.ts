@@ -36,7 +36,14 @@ async function fixture(): Promise<{ dir: string; cleanup: () => void }> {
 	mkdirSync(join(dir, "tests", "cli"), { recursive: true });
 	writeFileSync(join(dir, "src", "mod.ts"), "export const version = 1;\n");
 	writeFileSync(join(dir, "tests", "cli", "relative.test.ts"), 'const mod = await import("../../src/mod.ts");\nvoid mod;\n');
-	writeFileSync(join(dir, "tests", "cli", "envvar.test.ts"), 'const mod = await import(process.env.MOD ?? "../../src/mod.ts");\nvoid mod;\n');
+	writeFileSync(join(dir, "tests", "cli", "envvar.test.ts"), [
+		'import { expect, test } from "bun:test";',
+		'import { readFileSync } from "node:fs";',
+		'test("parent copy", () => {',
+		'\texpect(readFileSync(process.env.MOD ?? "../../src/mod.ts", "utf8")).toBe("export const version = 1;\\n");',
+		'});',
+		'',
+	].join("\n"));
 	await git(dir, ["add", "."]);
 	await git(dir, ["commit", "-qm", "base [test]"]);
 	writeFileSync(join(dir, "src", "mod.ts"), "export const version = 2;\n");
@@ -64,12 +71,12 @@ test("PLANTENVUNUSED1: a test file that never names ENVVAR is refused and never 
 test("PLANTENVUNUSED1: a test file that names ENVVAR still gets the parent copy and its own status", async () => {
 	const fx = await fixture();
 	try {
-		const script = 'test -f "$MOD" && grep -q "version = 1" "$MOD"';
-		const r = await run(["sh", HELPER, "src/mod.ts", "MOD", "--", "sh", "-c", script, "tests/cli/envvar.test.ts"], {
+		const r = await run(["sh", HELPER, "src/mod.ts", "MOD", "--", "bun", "test", "tests/cli/envvar.test.ts"], {
 			cwd: fx.dir,
 			deadline_s: fixtureDeadlineS(30),
 		});
-		expect(decode(r.stderr)).toBe("");
+		expect(decode(r.stderr)).toContain("1 pass");
+		expect(decode(r.stderr)).toContain("0 fail");
 		expect(r.rc).toBe(0);
 		expect(existsSync(join(fx.dir, "src", "mod.plant-parent.ts"))).toBe(false);
 		expect(readFileSync(join(fx.dir, "src", "mod.ts"), "utf8")).toBe("export const version = 2;\n");
