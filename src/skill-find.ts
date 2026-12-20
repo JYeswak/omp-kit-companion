@@ -195,17 +195,28 @@ function readHead(path: string): string {
 
 type Listed = { name: string; description: string; filePath: string; source: string };
 
-/** `omp skill list --json`: OMP's own resolution of providers, collisions and enabled/ignored settings. */
+/** `omp skill list --json`: keep OMP's provider winners, not its explicit aliases for shadowed skills. */
 export function parseSkillList(stdout: string): Listed[] {
 	let parsed: unknown;
 	try { parsed = JSON.parse(stdout); } catch { throw new SkillFindError("DISCOVERY_FAILED", "omp skill list did not return JSON"); }
-	const skills = typeof parsed === "object" && parsed !== null && "skills" in parsed ? parsed.skills : parsed;
+	const envelope = typeof parsed === "object" && parsed !== null ? parsed : null;
+	const skills = envelope && "skills" in envelope ? envelope.skills : parsed;
 	if (!Array.isArray(skills)) throw new SkillFindError("DISCOVERY_FAILED", "omp skill list JSON has no skills array");
+	// OMP reports each shadowed alias by its losing file path. Resolve precedence before
+	// reading frontmatter: neither YAML fallback nor rank score may re-admit that file.
+	let shadowed: Set<string> | undefined;
+	if (envelope && "warnings" in envelope && Array.isArray(envelope.warnings)) {
+		for (const warning of envelope.warnings) {
+			if (typeof warning?.skillPath === "string" && typeof warning.message === "string" && warning.message.startsWith("name collision: ")) {
+				(shadowed ??= new Set()).add(warning.skillPath);
+			}
+		}
+	}
 	const out: Listed[] = [];
 	for (const row of skills) {
 		if (typeof row !== "object" || row === null) continue;
 		const { name, description, filePath, source } = row as Record<string, unknown>;
-		if (typeof name !== "string" || typeof filePath !== "string" || !isAbsolute(filePath)) continue;
+		if (typeof name !== "string" || typeof filePath !== "string" || !isAbsolute(filePath) || shadowed?.has(filePath)) continue;
 		out.push({ name, description: typeof description === "string" ? description : "", filePath, source: typeof source === "string" ? source : "unknown" });
 	}
 	return out;
@@ -485,9 +496,10 @@ export async function loadIndex(options: LoadOptions = {}): Promise<{ index: Ski
 	const cwd = roots === undefined ? homedir() : undefined;
 	// Match the native selector inputs, not the cache path or profile label alone.
 	// Hash this allowlist; do not serialize the environment into the index.
+	// Old native caches can include shadowed aliases; they are not valid for the winners-only scope.
 	const scope = roots === undefined
 		? createHash("sha256").update(JSON.stringify([
-			"omp", profile ?? discoveryEnv.OMP_PROFILE ?? discoveryEnv.PI_PROFILE,
+			"omp-provider-winners", profile ?? discoveryEnv.OMP_PROFILE ?? discoveryEnv.PI_PROFILE,
 			cwd, discoveryEnv.HOME, discoveryEnv.OMP_KIT_OMP ?? "omp", discoveryEnv.PATH,
 			discoveryEnv.PI_CONFIG_DIR, discoveryEnv.PI_CODING_AGENT_DIR, discoveryEnv.PI_CONFIG_FILES,
 			discoveryEnv.XDG_DATA_HOME, discoveryEnv.XDG_STATE_HOME, discoveryEnv.XDG_CACHE_HOME,
