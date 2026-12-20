@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { boundFixturePlan, planningFixtureParent } from "./planning-convert.helpers.ts";
 
 // plant-parent seam: the module path is runtime-selected so the planted run
 // loads the parent copy via PLANNING_CONVERT_MODULE (dynamic import required).
@@ -74,14 +75,14 @@ test("over one product file: pure helper names only the wide executable bead", (
   expect(report[0]!.product_files).toEqual(["src/a.ts", "src/b.ts"]);
 });
 
-test("over one product file: dry-run JSON and text both list the wide bead and exit 0", () => {
+test("over one product file: dry-run JSON and text both list the wide bead and exit 0", async () => {
   const repoRoot = resolve(import.meta.dir, "../..");
   const scratch = join(repoRoot, "var", "agent-tmp", "planning-width-" + process.pid);
   mkdirSync(scratch, { recursive: true });
   const planPath = join(scratch, "width.md");
-  writeFileSync(planPath, widthPlan());
+  writeFileSync(planPath, boundFixturePlan(widthPlan(), scratch, planningFixtureParent(scratch), "width1"));
   const dbDir = join(scratch, "width-db");
-  const result = widthMod.runPlanningConvert({ planPath, mission: "width1", cwd: repoRoot, dbDir });
+  const result = await widthMod.runPlanningConvert({ planPath, mission: "width1", cwd: scratch, dbDir });
   expect(result.code).toBe(0);
   expect(result.data.overall).toBe("CLEAN");
   expect(result.data.beads_over_one_product_file).toHaveLength(1);

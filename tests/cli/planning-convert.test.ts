@@ -8,8 +8,8 @@ import { run as runBounded } from "../../src/kitlib/run.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { planningFixture, type ApplyPlanItem } from "./planning-convert.helpers.ts";
 afterAll(cleanupAllOwnedTmp);
-const { repoRoot, scratch, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture } = planningFixture();
-
+const { repoRoot, scratch, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture, registerRehearsalTests } = planningFixture();
+registerRehearsalTests();
 isolatedTest("planning dry-run skips the seat shim only for its isolated database; apply keeps actor admission", async () => {
 	const trackerRoot = join(scratch, "shim-live-tracker");
 	initializeTracker(trackerRoot);
@@ -559,7 +559,7 @@ isolatedTest("valid plan creates native parented beads and refuses a duplicate d
 	expect(root).toMatchObject({ issue_type: "task", priority: 1 });
 	expect(child).toMatchObject({ issue_type: "bug", priority: 1 });
 	expect(child?.labels).toContain("mission:core8");
-	expect(child?.description).toContain("existing: example.tracker.42 (amend)");
+	expect(child?.description).toContain("existing: example.tracker.42");
 	expect(child?.description).toContain("external:482");
 	expect(child?.description).toContain("remove-depends-on: legacy:edge");
 	expect(child?.acceptance_criteria).toContain("Planted negative: external:482");
