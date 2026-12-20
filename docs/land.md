@@ -285,11 +285,18 @@ are recorded in `exact_parent_queue` beside `exact_parent_rebase` and
 `exact_parent_receipt`. A candidate whose sole parent is already the tip lands
 through the ordinary exact-parent path unchanged.
 
-One queue run at a time: admission is recorded under
-`<gitdir>/omp-kit/land-queue.json` before the first gate, and a second
-`--queue` admission while that run is live is refused `LAND_QUEUE_BUSY`,
-naming the candidate and pid, so main cannot move under a candidate that is
-already testing. A record whose process is gone is ignored and replaced.
+Each `--queue` land records a durable ticket before its first gate and waits
+for the earlier tickets to finish. Position counts the current holder as
+first. Progress goes to stderr, leaving `--json` stdout as one response.
+On admission, `data.land_queue` records the position and holder at join.
+If the wait expires, `LAND_QUEUE_WAIT_TIMEOUT` names the ticket, last
+observed position and holder (candidate and PID), also in `data.land_queue`.
+That ticket leaves the queue without publishing. Set
+`OMP_KIT_LAND_QUEUE_WAIT_S` to limit the wait (default 2400 seconds, maximum
+7200, also capped by the exact-parent gate budget). A duplicate live ticket
+is refused. A stale ticket is retired only when its process incarnation is
+proven gone; if ownership cannot be proved, land refuses rather than
+skipping it.
 `--approved-diff` without `--queue` is `LAND_QUEUE_APPROVAL_UNUSED`, and
 `--queue` without `--exact-parent` is `LAND_QUEUE_REQUIRES_EXACT_PARENT`.
 

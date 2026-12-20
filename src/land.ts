@@ -1,6 +1,7 @@
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
-import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
+import { ArtifactError, readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
@@ -33,7 +34,7 @@ import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
-import { normalizeStart } from "./kitlib/proc.ts";
+import { incarnationSync, isDead, normalizeStart, probeIncarnation, safePid, type Incarnation } from "./kitlib/proc.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
@@ -2859,25 +2860,11 @@ function findAdoptableStrandedTip(repo: string, paths: string[]): StrandedTip | 
 	return { candidate: tip, base: parentList[0], message: message.out };
 }
 
-// LANDSIBLING1 (ompkit-1ra0d.218.2): publish one reviewed commit whose sole parent is fresh origin/main while the
-// canonical local main keeps unpushed commits that must stay held. The commit is pushed from a private ovnfs
-// checkout whose own main is that commit, so the on-main pre-push member admits it unrelaxed. A real ovnfs
-// checkout carries no hooks directory, so no pre-push member runs there; the repository's own gate is run on the
-// candidate first, in the canonical repository (exactParentCandidateGate). Custody and actual-parent gates are the
-// ones the other land modes run. Afterwards the canonical main takes origin's commit by an ordinary converge,
-// which merges it and leaves every held commit where it was.
+// LANDSIBLING1: gate in the canonical repo; push from a private ovnfs main, then converge without losing held commits.
 const EXACT_PARENT_EXCLUSIVE = ["--paths", "--patch", "--base", "--message", "--review", "--bead", "--checkout", "--keep-checkout"] as const;
 
-/**
- * LANDQUEUE1 (ompkit-land-queue-37n99): the landable shape is a commit whose sole parent is the live origin/main
- * tip, so a reviewed candidate falls out of shape the moment main moves, and every re-parent mints a new sha that
- * voids the approval and the hosted CI bound to the old one. The queue keeps the approval bound to the *patch*:
- * the caller passes the digest of the reviewed diff, the queue re-parents onto fresh origin/main, refuses when the
- * trunk changed a reviewed path (the successor would then carry trunk content the reviewer never saw), runs the
- * parent's gate on the successor and publishes it, recording both shas and both digests.
- */
+// LANDQUEUE1: carry approval only for the reviewed patch, not a successor that inherited an edit to a reviewed path.
 const LAND_QUEUE_APPROVAL = /^[0-9a-f]{64}$/;
-const LAND_QUEUE_STATE_FILE = "land-queue.json";
 
 type LandQueueRecord = {
 	approved_diff_sha256: string;
@@ -2890,80 +2877,127 @@ type LandQueueRecord = {
 	retest?: RetestRecord;
 };
 
-type LandQueueState = { pid?: number; candidate?: string; since?: string };
+type QueueHolder = { pid: number; candidate: string; since: string };
+type QueueProgress = { ticket: string | null; position: number | null; holder: QueueHolder | null };
+type QueueAdmission = { release: () => void; joined: QueueProgress } | { refusal: CliResult };
+const LAND_QUEUE_WAIT_ENV = "OMP_KIT_LAND_QUEUE_WAIT_S";
 
-function landQueueStatePath(repo: string): string | null {
-	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
-	if (gitDir.code !== 0 || gitDir.interrupted || gitDir.out.trim() === "") return null;
-	return join(gitDir.out.trim(), "omp-kit", LAND_QUEUE_STATE_FILE);
-}
-
-function processAlive(pid: unknown): boolean {
-	if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+function readQueueHolder(path: string): (QueueHolder & { start?: string }) | null {
 	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-function readLandQueueState(path: string): LandQueueState | null {
-	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-		return parsed !== null && typeof parsed === "object" ? (parsed as LandQueueState) : null;
-	} catch {
-		return null;
-	}
-}
-
-/** Admit one queue run: a second admission while a live run holds the queue is refused by name, never waited on. */
-function admitLandQueue(repo: string, candidate: string): { release: () => void } | { refusal: CliResult } {
-	const path = landQueueStatePath(repo);
-	if (path === null)
-		return { refusal: refused("LAND_QUEUE_STATE_UNAVAILABLE", "The queue state directory could not be resolved", "Repair the repository (git rev-parse --absolute-git-dir) and retry; nothing was published.") };
-	const held = readLandQueueState(path);
-	if (held !== null && processAlive(held.pid)) {
-		return { refusal: refused(
-			"LAND_QUEUE_BUSY",
-			`The land queue is already running ${String(held.candidate ?? "a candidate")} (pid ${String(held.pid)}, since ${String(held.since ?? "unknown")}); main must not move under a candidate that is already testing`,
-			"Wait for that queue run to publish or refuse, then admit this candidate; nothing was published.",
-		) };
-	}
-	try {
-		mkdirSync(dirname(path), { recursive: true });
-		const pending = `${path}.${process.pid}.tmp`;
-		writeFileSync(pending, JSON.stringify({ pid: process.pid, candidate, since: new Date().toISOString() } satisfies LandQueueState), { flag: "wx", mode: 0o600 });
-		renameSync(pending, path);
+		const { bytes } = readLocalArtifact(path, { allowedRoot: dirname(path), maxBytes: 4096 });
+		const row = JSON.parse(new TextDecoder().decode(bytes)) as Partial<QueueHolder & Incarnation> | null;
+		if (typeof row?.candidate !== "string" || typeof row.since !== "string") throw new Error(`Invalid queue record: ${path}`);
+		return { pid: safePid(row.pid), candidate: row.candidate, since: row.since, start: row.start };
 	} catch (error) {
-		return { refusal: refused("LAND_QUEUE_STATE_UNAVAILABLE", `The queue admission could not be recorded: ${previewText(error instanceof Error ? error.message : String(error), 300)}`, "Repair the repository's Git directory and retry; nothing was published.") };
+		if (error instanceof ArtifactError && error.code === "MISSING") return null;
+		throw error;
 	}
-	return {
-		release: () => {
-			try {
-				const current = readLandQueueState(path);
-				if (current !== null && current.pid === process.pid) rmSync(path, { force: true });
-			} catch { /* a stale admission record is refused by the next live check */ }
-		},
+}
+
+const sameQueueHolder = (a: QueueHolder | null, b: QueueHolder) => a?.pid === b.pid && a.candidate === b.candidate && a.since === b.since;
+const queuePosition = ({ ticket, position, holder }: QueueProgress) =>
+	`ticket ${ticket ?? "not assigned"}, position ${position ?? "unknown"}, holder ${holder ? `${holder.candidate} (pid ${holder.pid})` : "none observed"}`;
+
+function queueRefusal(code: string, detail: string, state?: QueueProgress): { refusal: CliResult } {
+	const result = refused(code, detail, "Inspect the land queue and retry after the blocker clears; nothing was published.");
+	return { refusal: state ? { ...result, data: { ...result.data, land_queue: state } } : result };
+}
+
+async function queueOwnerStatus(owner: Incarnation, deadline: number) {
+	return probeIncarnation(owner, { ps: async (pid) => {
+		const run = await kitlibRun(["ps", "-o", "stat=", "-o", "lstart=", "-p", String(pid)], {
+			deadline_s: admissionRemaining(deadline), max_output_bytes: 4096, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+		});
+		return { rc: run.rc, timed_out: run.timed_out, stdout: new TextDecoder().decode(run.stdout) };
+	} });
+}
+
+/** The holder keeps the head ticket until release. Only enqueue, promotion and dead-owner retirement take the lock. */
+async function admitLandQueue(repo: string, candidate: string): Promise<QueueAdmission> {
+	const gitDir = git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const owner = incarnationSync(process.pid);
+	if (gitDir.code !== 0 || gitDir.interrupted || !gitDir.out.trim() || owner === null) throw new Error("Cannot resolve the Git directory or queue caller's process incarnation");
+	const dir = join(gitDir.out.trim(), "omp-kit"), path = join(dir, "land-queue.json"), tickets = join(dir, "land-queue-tickets");
+	const record = { pid: owner.pid, candidate, since: new Date().toISOString() };
+	const deadline = performance.now() + Math.min(parentGateDeadlineMs(Number(process.env[LAND_QUEUE_WAIT_ENV])), parentGateDeadlineMs(Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV])));
+	const write = (target: string, row: QueueHolder) => atomicReplaceBytes(target, new TextEncoder().encode(JSON.stringify(row)), { mode: 0o600, durability: "full" });
+	let ticket: string | null = null, reaped: string | null = null, joined: QueueProgress | undefined;
+	let observed: QueueProgress = { ticket: null, position: null, holder: null };
+	let promoting = false, admitted = false;
+	const retire = () => {
+		if (promoting && sameQueueHolder(readQueueHolder(path), record)) rmSync(path, { force: true });
+		if (ticket !== null) rmSync(join(tickets, ticket), { force: true });
 	};
+	try {
+		mkdirSync(tickets, { recursive: true, mode: 0o700 });
+		while (admissionRemaining(deadline) > 0) {
+			const lock = await privateLock({ namespace: "land-queue", name: "mutation" }, { state_dir: join(dir, "locks"), deadline_s: admissionRemaining(deadline) });
+			let blocker: { id: string; owner: QueueHolder & Incarnation } | undefined;
+			let duplicate = false, changed = false;
+			try {
+				let holder = readQueueHolder(path);
+				const pending = readdirSync(tickets).filter((name) => !name.startsWith(".")).sort().flatMap((id) => {
+					if (!/^[0-9]{16}\.[0-9a-f-]{36}$/.test(id)) throw new Error(`Invalid queue ticket name: ${id}`);
+					const file = join(tickets, id), row = readQueueHolder(file);
+					if (!row) return [];
+					if (typeof row.start !== "string" || !row.start.trim()) throw new Error(`Missing process incarnation for ${id}`);
+					if (id !== reaped) return [{ id, owner: { ...row, start: row.start } }];
+					if (sameQueueHolder(holder, row)) { rmSync(path, { force: true }); holder = null; }
+					rmSync(file, { force: true });
+					return [];
+				});
+				if (holder && (!pending[0] || !sameQueueHolder(holder, pending[0].owner))) {
+					holder = readQueueHolder(path); // The previous owner can remove its holder and ticket between reads.
+					if (holder) return queueRefusal("LAND_QUEUE_OWNER_UNKNOWN", `Cannot prove the incarnation of holder ${holder.candidate} (pid ${holder.pid})`);
+				}
+				if (ticket === null) {
+					blocker = pending.find((entry) => entry.owner.candidate === candidate);
+					duplicate = blocker !== undefined;
+					if (!duplicate && admissionRemaining(deadline) > 0) {
+						const order = BigInt(pending.at(-1)?.id.split(".", 1)[0] ?? "0") + 1n;
+						ticket = `${String(order).padStart(16, "0")}.${randomUUID()}`;
+						const row = { ...record, start: owner.start };
+						write(join(tickets, ticket), row);
+						pending.push({ id: ticket, owner: row });
+					}
+				}
+				if (ticket !== null) {
+					const position = pending.findIndex((entry) => entry.id === ticket) + 1;
+					if (!position) throw new Error(`Queue ticket ${ticket} disappeared`);
+					changed = position !== observed.position || holder?.pid !== observed.holder?.pid || holder?.since !== observed.holder?.since;
+					observed = { ticket, position, holder };
+					joined ??= observed;
+					if (position === 1 && holder === null && admissionRemaining(deadline) > 0) {
+						promoting = true;
+						write(path, record);
+					} else if (position > 1) blocker = pending[0];
+				}
+			} finally { lock.release(); }
+			if (changed) console.error(`omp-kit land: ${queuePosition(observed)}`);
+			if (promoting && joined && admissionRemaining(deadline) > 0) {
+				admitted = true;
+				return { joined, release: () => { try { retire(); } catch (error) { console.error(`omp-kit land: queue release failed: ${previewText(String(error), 300)}`); } } };
+			}
+			if (blocker && admissionRemaining(deadline) > 0) {
+				const probe = await queueOwnerStatus(blocker.owner, deadline);
+				if (isDead(probe)) { reaped = blocker.id; continue; }
+				if (admissionRemaining(deadline) === 0) break;
+				if (probe.state === "unknown") return queueRefusal("LAND_QUEUE_OWNER_UNKNOWN", `Cannot prove the incarnation of ${blocker.owner.candidate} (pid ${blocker.owner.pid}): ${probe.evidence.reason}`, observed);
+				if (duplicate) return queueRefusal("LAND_QUEUE_DUPLICATE", `${candidate} already has queue ticket ${blocker.id}`);
+			}
+			if (promoting) break;
+			await Bun.sleep(Math.min(500, admissionRemaining(deadline) * 1000));
+		}
+	} catch (error) {
+		if (!(error instanceof PrivateLockError && error.code === "DEADLINE")) throw error;
+	} finally { if (!admitted) retire(); }
+	return queueRefusal("LAND_QUEUE_WAIT_TIMEOUT", `Land queue wait expired: ${queuePosition(observed)}`, observed);
 }
 
 const LAND_EXACT_GATE_DEADLINE_ENV = "OMP_KIT_LAND_EXACT_GATE_DEADLINE_S";
 
-/**
- * LANDVERDICT1 (ompkit-eqtl3): read the gate's verdict from the log of the LAST attempt, not from wherever the newest
- * failure happens to sit.
- *
- * Three ways the old reading reported a failure that did not happen:
- *  - a quiet-window re-exec puts two attempts in one log, and `findLast(RED|...)` returns the first attempt's RED
- *    even when the second attempt ended GREEN;
- *  - a `GREEN` line past the 8 MiB capture cap was discarded as if the gate had never passed;
- *  - a `GREEN`/`RED` line from another candidate (a retried land in the same log) counted as this one's.
- *
- * The rule now: the last verdict line is the verdict, it must name THIS candidate when it is GREEN, and a contradiction
- * (a GREEN line with a non-zero exit) or a truncated capture with no verdict is UNJUDGED - it judged nothing, so no
- * bead's rework is charged for it.
- */
+// LANDVERDICT1: the last attempt decides. A missing verdict in truncated output is unjudged;
+// GREEN qualifies only this candidate and only with a successful exit.
 export type GateVerdict = { green: boolean; verdict: string; attempt: number; failing: string[] };
 
 export function readGateVerdict(input: {
@@ -2980,12 +3014,8 @@ export function readGateVerdict(input: {
 	const attempt = Math.max(1, seen.length);
 	const last = seen.length > 0 ? seen[seen.length - 1]! : "";
 	const namesCandidate = last.includes(`commit=${input.candidate}`) || last.includes(`commit=${input.candidate.slice(0, 10)}`);
-	// NAMEFAIL1: a refusal that names no test cannot be acted on. The gate prints `(fail) NAME` rows for the
-	// tests it ran; a re-exec appends attempts, so only the rows after the last verdict line are this attempt's.
+	// NAMEFAIL1: recover failures from after the previous verdict by index; verdict text can repeat.
 	const ansi = /\x1b\[[0-9;]*m/g;
-	// The last attempt starts after the PREVIOUS verdict line: the attempt's `(fail)` rows precede its verdict.
-	// Index the lines themselves - two attempts' verdict lines are frequently identical text, so lastIndexOf on the
-	// value would point at the last attempt's own line and hide every row.
 	const starts: number[] = [];
 	input.lines.forEach((line, index) => {
 		if (verdictLine.test(line)) starts.push(index);
@@ -3000,9 +3030,7 @@ export function readGateVerdict(input: {
 				.filter((name) => name !== ""),
 		),
 	];
-	// WAVENAME1 (ompkit-motsg): a load wave refuses a file it judged without an assertion, so it prints
-	// `LOADGATE1-FAIL file=<path> load1=<n> ceiling=<n>` and deliberately no `(fail)` row (fresh-gate-load pins
-	// that: a copy killed without an assertion must not blame a test that never ran). Name the wave the same way.
+	// WAVENAME1: a load-killed file has a wave diagnostic, not an assertion failure.
 	if (failing.length === 0) {
 		const wave = attempt_lines.findLast((line) => line.startsWith("LOADGATE1-FAIL "));
 		const file = wave?.match(/file=(\S+)/)?.[1];
@@ -3017,21 +3045,13 @@ export function readGateVerdict(input: {
 	if (input.killed === true) return no("the gate's process was killed");
 	const greenLine = last.startsWith("FRESH-GATE: GREEN") && namesCandidate;
 	if (greenLine && input.rc === 0) return { green: true, verdict: last, attempt, failing };
-	// A GREEN line with a non-zero exit stays a refusal of the publication: the exit says "do not push", and the
-	// fixture contract (land-sibling, land-exact-parent) pins that as LAND_PUBLICATION_REFUSED. It is named in the
-	// verdict so a reader sees the contradiction without having to reproduce it.
+	// An unsuccessful exit refuses publication even if the gate printed GREEN.
 	if (greenLine && input.rc !== 0)
 		return no(`FRESH-GATE: RED: the gate printed a GREEN for this candidate but exited ${String(input.rc)}, and a non-zero exit refuses the publication`);
 	if (input.truncated === true && !greenLine)
 		return no("FRESH-GATE: UNJUDGED the gate's output was truncated before a verdict, so it was not judged");
-	// MOUNTNOTLOCAL1: a fixture root on a network mount cannot install a SQLite database - `br` needs an atomic
-	// no-replace install and NFS returns EOPNOTSUPP (os error 45) - so the run fails at phase level while no
-	// assertion was judged. Measured both directions on 2026-12-09 at depth 1 and at depth 5, same argv: NFS rc 7
-	// "Filesystem does not support the atomic no-replace operation", local disk rc 0.
-	//
-	// The rule excuses the run only when the errno accounts for EVERY failure row and no row carries an assertion
-	// comparison: a named test with `Expected`/`Received` is a real break and stays RED even if a mount error is
-	// also present. UNJUDGED advances nothing and closes nothing - it changes who is blamed, not what passed.
+	// MOUNTNOTLOCAL1: NFS can refuse br's atomic no-replace install. Call it unjudged only
+	// if it accounts for every failure and no assertion ran (2026-12-09: NFS rc 7, local rc 0).
 	const mountSignature = /os error 45|EOPNOTSUPP|ENOTSUP|Operation not supported|does not support the atomic no-replace/g;
 	const mountHits = input.lines.reduce((n, line) => n + (line.match(mountSignature)?.length ?? 0), 0);
 	const failRows = input.lines.filter((line) => line.startsWith("(fail) "));
@@ -3082,13 +3102,7 @@ export function parentAdmission(repo: string, base: string, startedAt: number): 
 	return { readable: true, deadlineAt: startedAt + parentGateDeadlineMs(requested) };
 }
 
-/**
- * LANDADMITCAP1 (ompkit-wib7m): the budget in milliseconds for a parent gate that advertises
- * `# omp-kit land-admission v1`, from the caller's declared `OMP_KIT_LAND_EXACT_GATE_DEADLINE_S`.
- * Default 2400 s, capped at 7200 s. The 30 s LAND_ADMISSION_LIMIT_MS in parentAdmission() only bounds
- * reading the policy line; capping the gate itself at it made an approved commit unlandable on a host
- * busy enough to need more than 30 s.
- */
+// LANDADMITCAP1: the caller's budget for a parent advertising land-admission v1, distinct from the 30 s policy-read cap.
 export function parentGateDeadlineMs(requestedSeconds: number | undefined): number {
 	const seconds = requestedSeconds !== undefined && Number.isSafeInteger(requestedSeconds) && requestedSeconds > 0
 		? Math.min(7200, requestedSeconds) : 2400;
@@ -3472,13 +3486,15 @@ export async function acquireLandTipLock(
 	};
 }
 
-/** LANDQUEUE1: one queue run at a time, admitted before the first gate so a second admission is refused by name. */
-async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
+async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, candidate: string | null, native?: LandServicePlatform): Promise<CliResult> {
 	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped, native);
-	const admission = admitLandQueue(repo, String(request.flags.get("--exact-parent") ?? ""));
+	if (!candidate) return refused("LAND_EXACT_PARENT_UNKNOWN", "The queued commit could not be resolved", "Fetch the reviewed commit into this repository and retry; nothing was published.");
+	const admission = await admitLandQueue(repo, candidate)
+		.catch((error) => queueRefusal("LAND_QUEUE_STATE_UNAVAILABLE", previewText(String(error), 300)));
 	if ("refusal" in admission) return admission.refusal;
 	try {
-		return await landExactParentRun(repo, request, holds, ciScoped, native);
+		const result = await landExactParentRun(repo, request, holds, ciScoped, native);
+		return { ...result, data: { ...result.data, land_queue: admission.joined } };
 	} finally {
 		admission.release();
 	}
@@ -3494,10 +3510,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		timing.total = total;
 		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
 	};
-	// The first attempt reads one exact candidate/parent and runs the parent's
-	// own gate without the publication lease. This result never leaves the
-	// current command. A stale candidate must still reach the normal reparent
-	// decision; all other refusals can return before acquiring the lease.
+	// Gate before taking the tip lease; only a stale-parent refusal continues to the reparent decision.
 	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
 	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
 	const waitStarted = performance.now();
@@ -3525,16 +3538,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 	return finish(result, timing.total);
 }
 
-/**
- * LANDREBASE1 (ompkit-t5bco): when origin/main moves under a finished exact-parent land, the reviewed diff
- * is usually still the exact bytes that gate approved and only its parent is stale. Instead of handing the
- * work back for a hand rebase and a second full gate, land rebases that identical patch onto the fresh tip
- * and lands it. The reviewed bytes stay the contract: the rebase is proved patch-identical with
- * `git range-diff` and refused otherwise, so nothing is ever quietly re-reviewed. Both tip refusals count —
- * the parent check before the gate and the publication check that catches a tip moving under the gate —
- * because they are one fact git can fix. Two retries: a third tip move inside one land is a signal about
- * the queue, not a reason to keep grinding.
- */
+// LANDREBASE1: either tip check can trigger a patch-identical reparent. A third tip move refuses instead of retrying.
 export const LAND_REBASE_MAX_RETRIES = 2;
 
 /** `reviewed_diff_sha256` and `published_diff_sha256` are the full-index diffs either side of the rebase.
@@ -3589,8 +3593,7 @@ async function landExactParentBody(
 			let inheritedPaths: string[] = [];
 			// LANDAUTHCOMPOSE1: a CI-scoped successor inherits the approval only when its patch is byte-identical and no reviewed path moved on trunk; otherwise it is held for its own review and CI.
 			if (ciScoped && request.flags.has("--queue")) {
-				// LANDQUEUE1: the queue lands the successor the HOLD below would hand back, because the approval is
-				// bound to the reviewed *patch* and the queue runs the parent's gate on the successor it publishes.
+				// LANDQUEUE1: carry patch approval, then gate the successor before publication.
 				const approved = String(request.flags.get("--approved-diff") ?? "").trim();
 				if (!LAND_QUEUE_APPROVAL.test(approved))
 					return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", "Pass the sha256 of `git diff <candidate>^ <candidate> --` that the reviewer approved; nothing was published.");
@@ -3607,9 +3610,7 @@ async function landExactParentBody(
 				const reviewedDigest = createHash("sha256").update(reviewedBytes.out).digest("hex");
 				if (reviewedDigest !== approved)
 					return refused("LAND_QUEUE_DIFF_CHANGED", `The reviewed patch of ${candidate.slice(0, 12)} hashes to ${reviewedDigest}, not the approved ${approved}`, "Approve the exact diff the queue would publish, or pass the digest of the diff that was reviewed; nothing was published.");
-				// Paths whose base-side content moved on trunk while the reviewed patch also touches them: the
-				// publications still carry those trunk bytes, but only as trunk context — the reviewed patch's stable
-				// patch-id and every selected test on the successor's tree must agree before publication.
+				// A trunk change to any reviewed path invalidates queue approval even if the patch applies.
 				const touched = candidateTouchedPaths(repo, candidate) ?? [];
 				inheritedPaths = touched.filter((path) => {
 					const atBase = treeBlob(repo, rebased.record.base, path);
@@ -3681,10 +3682,7 @@ async function landExactParentBody(
 		result = "code" in retry ? retry :
 			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
 	}
-	// Candidate pins are observed under the publication lease; a pin that already existed at acquisition
-	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
-	// where it is. `unpin` also records a delete that failed — a stale `.lock` is exactly the residue a killed
-	// land leaves — so the refusal can name it.
+	// Preserve pre-existing pins (kept checkouts can depend on them); report failed deletions of our pins.
 	const survivors: string[] = [];
 	const unpin = (commit: string): void => {
 		const ref = `refs/omp-kit/land-candidates/${commit}`;
@@ -4337,7 +4335,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 	if (request.flags.get("--exact-parent") !== undefined) {
 		const named = request.flags.get("--exact-parent");
 		const resolved = typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
-		const candidate = resolved !== null && resolved.code === 0 ? resolved.out.trim() : null;
+		const candidate = resolved !== null && resolved.code === 0 && !resolved.interrupted ? resolved.out.trim() || null : null;
 		// Whether a CI reading exists at all decides what a re-parent may do later: in a repository that
 		// declares no pull-request CI (J-34 inapplicable) a rebase keeps its historical behaviour, and in a
 		// CI-scoped one a re-parent must stop with a typed HOLD. Capture it here, where the reading already
@@ -4370,7 +4368,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 			}
 		}
-		return landExactParentCommand(repo, request, holds, ciScoped, native);
+		return landExactParentCommand(repo, request, holds, ciScoped, candidate, native);
 	}
 	if (request.flags.get("--patch") !== undefined) { console.error("omp-kit land: --patch is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landPatchCommand(repo, request, holds); }
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) { console.error("omp-kit land: --review/--bead is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landReviewOwned(repo, request, defaultLandReviewDeps, holds); }
