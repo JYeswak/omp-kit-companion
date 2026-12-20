@@ -23,6 +23,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
+import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAcceptance, isDispatchFile, qualifyRetry, streakOf, type RoundCapRow, type SizingBead, type SizingDecision } from "./pipeline-round-cap.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -341,6 +342,8 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	attempt?: number;
 	/** Archive a terminal ledger as <bead>.attempt<N>.json and start attempt N+1 (NEWATTEMPT1). */
 	newAttempt?: boolean;
+	splitInto?: readonly string[];
+	planningMiss?: string;
 	/** With --new-attempt: adopt the archived attempt's approved candidate instead of rebuilding it (ompkit-zakmy). Refused unless its diff still matches the recorded approval digest. */
 	reuseCandidate?: boolean;
 	/** With --reuse-candidate: adopt this operator-named commit instead of the ledger's candidate (ompkit-o0c6z); the fresh review is its only approval. */
@@ -3271,7 +3274,7 @@ function beadRow(doc: unknown): Record<string, unknown> {
 }
 
 /** Read the bead's own fields (acceptance + description + labels) from the tracker. BEADREADNOLOCK1: the lock wait is bounded, the data source is unchanged, and the flag trails the subcommand because a fixture tracker dispatches on `$1`/`$2` (a leading flag broke the FRONTENDGATE1 control). */
-export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields> {
+export async function readBeadFields(env: Env, bead: string, timeoutS: number): Promise<BeadFields & { sizing: SizingBead }> {
 	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000"], { env, timeoutS });
 	if (show.rc !== 0) {
 		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
@@ -3307,7 +3310,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number): 
 		unreplayable,
 		assignee,
 		status,
-		externalRef, plantParentDecl: parsePlantParent(description),
+		externalRef, plantParentDecl: parsePlantParent(description), sizing: { id: row["id"], description, acceptanceText, dependents: row["dependents"] },
 		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: liveParsed.boxes,
 		liveUnrunnable: liveParsed.unrunnable,
@@ -5823,32 +5826,46 @@ export async function moveReservation(ledger: PipelineLedger, env: Env, to: stri
 	event(ledger, `reserved ${paths.join(", ")} for ${ledger.bead} under ${to}`);
 }
 
-/**
- * `pipeline run --new-attempt` (NEWATTEMPT1): the operator's one-command rerun
- * of a BLOCKED/PARKED bead. The ledger is terminal and the bead is `blocked`
- * (or `open` for a refusal that never claimed it); this keeps what the dead
- * attempt built, reopens the bead, files the ledger as <bead>.attempt<N>.json
- * and returns the number the next attempt runs under. Anything that could
- * strand unique bytes or take a bead someone else holds refuses first, with
- * nothing changed:
- *  - the ledger is CLOSED or not terminal: there is nothing to retry or a run
- *    is in flight;
- *  - the bead is not `open` or `blocked` (claimed, in review, closed...);
- *  - the run's models or parent cannot be resolved.
- * The builder checkout's head is saved as refs/omp-kit/pipeline/<bead>/attempt<N>
- * in the repo (uncommitted work is snapshotted first, as custody release does)
- * and only then is the checkout removed; a checkout that cannot be proven safe
- * stays, and the next attempt works in its own checkout name.
- */
-/** What --reuse-candidate carries from the archived attempt into the new one: the approved commit, the base it was approved on, and the digest the approval binds. */
+/** What --reuse-candidate carries from the archived attempt: the approved commit, base and diff digest. */
 export interface ReuseSource {
 	candidate: string;
 	base: string;
 	diffSha256: string;
 }
 
-async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: string, opts: PipelineRunOptions, timeoutS: number): Promise<{ attempt: number; reuse: ReuseSource | null }> {
-	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt refused for ${existing.bead}: ${why}; nothing changed`);
+const retryRefusal = (bead: string, why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt refused for ${bead}: ${why}; no new dispatch`);
+type DispatchArchive = { number: number; ledger: PipelineLedger | null };
+
+async function retrySizing(env: Env, opts: PipelineRunOptions, timeoutS: number, fields: SizingBead, archives: DispatchArchive[], active: PipelineLedger | null) {
+	return qualifyRetry({
+		bead: opts.bead, dispatches: archives.length + Number(active !== null),
+		fields, original: firstDispatchAcceptance(archives, active), children: opts.splitInto ?? [], miss: opts.planningMiss,
+		refuse: why => retryRefusal(opts.bead, why),
+		readChild: async id => {
+			try {
+				ledgerPathFor(opts.resultDir, id);
+				return (await readBeadFields(env, id, timeoutS)).sizing;
+			} catch (error) {
+				if (error instanceof PipelineRefusal) throw retryRefusal(opts.bead, error.message);
+				throw error;
+			}
+		},
+		readComments: async () => {
+			const comments = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "list", opts.bead, "--json"], { env, timeoutS });
+			if (comments.rc !== 0) throw retryRefusal(opts.bead, `cannot read oversize-justified notes (tracker rc ${comments.rc}): ${comments.stderr.slice(0, 200)}`);
+			return comments.stdout;
+		},
+	});
+}
+
+async function recordSplit(env: Env, bead: string, text: string, seat: string, timeoutS: number): Promise<void> {
+	const comment = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "add", bead, text, "--actor", seat], { env, timeoutS });
+	if (comment.rc !== 0) throw retryRefusal(bead, `cannot record the split (tracker rc ${comment.rc}): ${comment.stderr.slice(0, 200)}`);
+}
+
+/** Preserve and archive a terminal retry before starting the next dispatch. */
+async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: string, opts: PipelineRunOptions, timeoutS: number, archives: DispatchArchive[]): Promise<{ attempt: number; reuse: ReuseSource | null }> {
+	const refuse = (why: string): PipelineRefusal => retryRefusal(existing.bead, why);
 	if (existing.state === "CLOSED") throw refuse("its ledger is CLOSED, so there is nothing to retry");
 	if (!isTerminal(existing.state)) throw refuse(`its ledger is ${existing.state}, a run in flight; use pipeline resume`);
 	const seat = seatOf(opts, env);
@@ -5859,21 +5876,14 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	const attempt = existing.attempt;
 	const archive = join(dirname(path), `${existing.bead}.attempt${String(attempt)}.json`);
 	if (existsSync(archive)) throw refuse(`${archive} already exists`);
-	const { status, paths: beadPaths } = await readBeadFields(env, existing.bead, timeoutS);
+	const { status, paths: beadPaths, sizing } = await readBeadFields(env, existing.bead, timeoutS);
 	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
+	const decision = await retrySizing(env, opts, timeoutS, sizing, archives, existing);
 	const candidate = existing.shas.candidate;
-
-	// --reuse-candidate (ompkit-zakmy): the archived attempt's approved commit
-	// is adopted only when its bytes still match the recorded approval digest.
-	// Anything else (no candidate, no approval binding it, an unreadable or
-	// changed diff) refuses here with nothing archived and nothing reopened,
-	// so a stale or edited candidate is rebuilt, never adopted.
+	// Validate reuse before touching the tracker, ledger or checkouts.
 	let reuse: ReuseSource | null = null;
 	if (opts.reuseCandidate === true && opts.reuseSha !== undefined) {
-		// --reuse-sha (ompkit-o0c6z): an operator-named commit, typically a parked
-		// builder's head or its reworked successor. It must not be on main yet, must
-		// share history with it, and may touch only the bead's paths; the fresh
-		// conveyor review is its approval, bound to the adopted commit and digest.
+		// An operator-named commit still gets a fresh review bound to its diff.
 		const reuseRefuse = (why: string): PipelineRefusal => new PipelineRefusal("NEW_ATTEMPT_REFUSED", `--new-attempt --reuse-candidate --reuse-sha refused for ${existing.bead}: ${why}; nothing changed`);
 		const named = await runGit(env, opts.repo, ["rev-parse", "--verify", "--quiet", `${opts.reuseSha}^{commit}`], timeoutS);
 		const sha = named.stdout.trim();
@@ -5938,6 +5948,8 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
 	}
 
+	if (decision?.split) await recordSplit(env, opts.bead, decision.text, seat, timeoutS);
+	if (decision !== null) event(existing, decision.text);
 	if (status === "blocked") {
 		const reopen = await sh([bin(env, "PIPELINE_BR", "br"), "update", existing.bead, "--status", "open", "--assignee", "", "--transition-comment", `pipeline run --new-attempt: attempt ${String(attempt + 1)} replaces ${existing.state}`, "--actor", seat], { env, timeoutS });
 		if (reopen.rc !== 0) throw refuse(`the tracker would not reopen the blocked bead (rc ${String(reopen.rc)}): ${reopen.stderr.slice(0, 200)}`);
@@ -6159,10 +6171,21 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	mkdirSync(opts.resultDir, { recursive: true });
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
 	let existing = readLedger(path);
+	const archives = existing === null || opts.newAttempt ? archivedDispatches(path, opts.bead, readLedger) : [];
 	let nextAttempt: number | undefined;
+	let recoveredSizing: SizingDecision | null = null;
 	let pendingReuse: ReuseSource | null = null;
+	if (existing === null && archives.length > 0) {
+		// A stop between archive and fresh ledger write cannot reset the dispatch count.
+		if (!opts.newAttempt) throw retryRefusal(opts.bead, "archived dispatches exist without a live ledger; use --new-attempt");
+		if (opts.reuseCandidate) throw retryRefusal(opts.bead, "candidate reuse needs a terminal live ledger");
+		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		if (fields.status !== "open") throw retryRefusal(opts.bead, "recovery from archive needs an open bead");
+		recoveredSizing = await retrySizing(env, opts, timeoutS, fields.sizing, archives, null);
+		nextAttempt = archives.at(-1)!.number + 1;
+	} else if (existing === null && opts.splitInto?.length) throw retryRefusal(opts.bead, "--split-into needs an earlier dispatch");
 	if (existing !== null && opts.newAttempt === true) {
-		const prepared = await prepareNewAttempt(env, existing, path, opts, timeoutS);
+		const prepared = await prepareNewAttempt(env, existing, path, opts, timeoutS, archives);
 		nextAttempt = prepared.attempt;
 		pendingReuse = prepared.reuse;
 		existing = null;
@@ -6265,12 +6288,11 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 			const selected = selectDistinctReviewerModel(models.builder[0] as string, models.reviewer, reviewLabRules);
 			if (selected.index > 0) models.reviewer.unshift(...models.reviewer.splice(selected.index, 1));
 		}
-		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: opts.attempt ?? nextAttempt }, env, seat, lead, models, reviewLabRules);
-		// Kept on the ledger, not in memory: a deferral or a resume adopts it later instead of starting a builder.
-		if (pendingReuse !== null) ledger.reuseSource = pendingReuse;
-		// Not admissible, or a packet no role could be sent within budget:
-		// record it on the bead and stop. No reservation was taken, nothing
-		// was spawned, and no Board post fires: skipping wakes nobody.
+		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: nextAttempt ?? opts.attempt }, env, seat, lead, models, reviewLabRules);
+		event(ledger, acceptanceBaseline(fields.sizing.acceptanceText));
+		if (pendingReuse !== null) ledger.reuseSource = pendingReuse; // A deferred run can still adopt the candidate.
+		if (recoveredSizing?.split) await recordSplit(env, opts.bead, recoveredSizing.text, seat, timeoutS);
+		if (recoveredSizing !== null) event(ledger, recoveredSizing.text);
 		const refusal: { state: PipelineState; detail: string } | null = admiss.ok
 			? packetBudgetProblem(ledger, fields.acceptance, opts.resultDir)
 			: { state: "BLOCKED:needs-spec", detail: admiss.reason };
@@ -6732,41 +6754,12 @@ export interface StreakSummary {
 	next: number | null;
 }
 
-/**
- * The streak a close-count milestone is measured against: consecutive terminal ledgers, in
- * updatedAt order, each CLOSED with `roles.verifier.outcome === "PASS"`. Any other terminal state
- * breaks the run, because it needed a touch the plain close did not.
- */
-function streakOf(terminals: { at: string; closed: boolean; bead: string }[]): StreakSummary {
-	// A bead is the unit, not a ledger file: `--new-attempt` archives `<bead>.attempt<N>.json` beside the
-	// live ledger, so counting files would let one hard bead contribute several entries to a "20 in a row"
-	// run. Keep each bead's LATEST terminal only. (Measured on the live dir: 20 distinct beads in the last
-	// 20 terminal files today, so the defect was latent rather than active - which is why it is fixed in
-	// code and not by a note.)
-	const latest = new Map<string, { at: string; closed: boolean }>();
-	for (const t of terminals) {
-		const seen = latest.get(t.bead);
-		if (seen === undefined || seen.at < t.at) latest.set(t.bead, { at: t.at, closed: t.closed });
-	}
-	let current = 0;
-	let best = 0;
-	for (const t of [...latest.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
-		if (t.closed) {
-			current += 1;
-			if (current > best) best = current;
-		} else {
-			current = 0;
-		}
-	}
-	return { current, best, next: STREAK_MILESTONES.find((m) => m > best) ?? null };
-}
-
-export function renderStats(resultDir: string): { rows: StatsRow[]; streak: StreakSummary; text: string } {
+export function renderStats(resultDir: string): { rows: StatsRow[]; streak: StreakSummary; beadsAtRoundCap: RoundCapRow[]; text: string } {
 	let entries: string[] = [];
 	try {
 		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json"));
 	} catch {
-		return { rows: [], streak: { current: 0, best: 0, next: STREAK_MILESTONES[0] ?? null }, text: "pipeline stats: result dir unreadable" };
+		return { rows: [], streak: { current: 0, best: 0, next: STREAK_MILESTONES[0] ?? null }, beadsAtRoundCap: [], text: "pipeline stats: result dir unreadable" };
 	}
 	interface Acc {
 		attempted: number;
@@ -6776,11 +6769,9 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 		closeTokens: number[];
 	}
 	const terminals: { at: string; closed: boolean; bead: string }[] = [];
+	const dispatches = new Map<string, number>();
 	const acc = new Map<string, Acc>();
-	// One arm, one row: `openai/gpt-6-luna` and `openai/gpt-6-luna:high` are the same model family
-	// chosen by the same routing decision, and splitting them fragments the sample (measured on the
-	// live dir: 5 + 28 rows for one arm, which reported 0.40 and 0.21 instead of one 0.27). Effort is
-	// still visible in the ledgers; the question this table answers is which family to route to.
+	// One arm, one row: effort suffixes in the ledger do not fragment the model-family sample.
 	const key = (model: string, role: string): string => `${modelFamily(model)}	${role}`;
 	const get = (model: string, role: string): Acc => {
 		const existing = acc.get(key(model, role));
@@ -6803,6 +6794,7 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 	for (const entry of entries.sort()) {
 		const ledger = readLedger(join(resultDir, entry));
 		if (ledger === null) continue;
+		if (isDispatchFile(entry, ledger.bead)) dispatches.set(ledger.bead, (dispatches.get(ledger.bead) ?? 0) + 1);
 		const closed = ledger.state === "CLOSED";
 		if (isTerminal(ledger.state)) {
 			terminals.push({ at: ledger.updatedAt, bead: ledger.bead, closed: closed && ledger.roles.verifier.outcome === "PASS" });
@@ -6863,15 +6855,17 @@ export function renderStats(resultDir: string): { rows: StatsRow[]; streak: Stre
 			medianTokensPerVerifiedClose: median,
 		});
 	}
-	const streak = streakOf(terminals);
+	const streak = streakOf(terminals, STREAK_MILESTONES);
+	const beadsAtRoundCap = atRoundCap(dispatches);
+	const sizingLine = `beads >=3 attempts: ${beadsAtRoundCap.length}${beadsAtRoundCap.length ? ` (${beadsAtRoundCap.map(row => `${row.bead}=${row.attempts}`).join(", ")})` : ""}`;
 	const streakLine = `streak: current=${streak.current} best=${streak.best} next=${streak.next ?? "none"}`;
 	// Reviewer rows come from the reviewer's own evidence record when it exists; this line says how
 	// many did, how many had only a ledger, and how many of the two records disagreed (never hidden).
 	const recordsLine = `records: unit=reviewer-ledgers reconciled=${reconciled} ledgerOnly=${ledgerOnly} disagree=${disagreed}`;
 	const text = rows.length === 0
-		? "pipeline stats: no role attempts"
-		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine, recordsLine].join("\n");
-	return { rows, streak, text };
+		? `pipeline stats: no role attempts\n${sizingLine}`
+		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine, recordsLine, sizingLine].join("\n");
+	return { rows, streak, beadsAtRoundCap, text };
 }
 
 export const PIPELINE_SERVE_LABEL = "com.omp-kit.pipeline-serve";
@@ -7027,6 +7021,11 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 		return refusal("INVALID_FLAG", "token budgets need positive numbers", "Pass --builder-max-tokens/--reviewer-max-tokens/--verifier-max-tokens N; nothing ran.");
 	}
 	const newAttempt = boolFlag(request, "--new-attempt");
+	const rawSplit = flag(request, "--split-into"), planningMiss = flag(request, "--planning-miss");
+	const splitInto = rawSplit?.split(",").map(value => value.trim());
+	if (request.flags.has("--split-into") && (!newAttempt || splitInto === undefined || splitInto.includes("")) || request.flags.has("--planning-miss") && splitInto === undefined) {
+		return refusal("INVALID_FLAG", "a split needs --new-attempt --split-into ID,ID --planning-miss TEXT", "Pass the linked child bead IDs and a one-line planning miss; nothing ran.");
+	}
 	const reuseCandidate = boolFlag(request, "--reuse-candidate");
 	if (reuseCandidate && !newAttempt) {
 		return refusal("INVALID_FLAG", "pipeline run --reuse-candidate needs --new-attempt", "Pass --new-attempt with --reuse-candidate; nothing ran.");
@@ -7051,7 +7050,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
 			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
-			newAttempt,
+			newAttempt, splitInto, planningMiss,
 			reuseCandidate,
 			...(reuseSha === undefined ? {} : { reuseSha }),
 			builderMaxTokens,
@@ -7735,9 +7734,9 @@ async function runStats(request: ParsedCommand): Promise<CliOk> {
 	if (resultRoot === undefined) {
 		return refusal("MISSING_FLAG", "pipeline stats needs --result-root DIR", "Pass --result-root <dir>; nothing ran.");
 	}
-	const { rows, text } = renderStats(resultRoot);
+	const { rows, beadsAtRoundCap, text } = renderStats(resultRoot);
 	if (request.json || request.robot) {
-		return { code: 0, data: { overall: "OK", rows, text }, verification: "PERFORMED" };
+		return { code: 0, data: { overall: "OK", rows, beadsAtRoundCap, text }, verification: "PERFORMED" };
 	}
 	return { code: 0, data: { overall: "OK", text }, verification: "PERFORMED" };
 }

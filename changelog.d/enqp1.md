@@ -1,0 +1,2 @@
+- `omp-kit pipeline run` now refuses a third dispatch unless the bead records why it cannot be split or the operator names linked child beads that preserve every original acceptance box and cites the box that exposed the planning miss.
+- `omp-kit pipeline stats` now lists beads with at least three surviving dispatches and their counts, independent of how many builder rounds ran inside each dispatch.
