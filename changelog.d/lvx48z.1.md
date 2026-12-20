@@ -1,0 +1,1 @@
+- The hosted long test suite now runs the conveyor tests and names any tracked conveyor test file missing an executed test case from its reports.

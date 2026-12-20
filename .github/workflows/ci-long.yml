@@ -218,8 +218,7 @@ jobs:
     # steps, except the three version literals (TypeScript servers, br, reviewed
     # OMP fixture) are probed at runtime — the shell reads them out of ci.yml and
     # omp-compat.json instead of copying them here, so ci.yml stays the single
-    # version source. Everything else (matrix, conditions, ignores, JUnit names)
-    # is verbatim; drift between the two copies is a defect.
+    # version source. The long core also runs the registered conveyor oracle roots.
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -357,28 +356,32 @@ jobs:
             package/src/memory-backend/settings.ts \
             package/src/memory-backend/resolve.ts \
             package/src/config/settings.ts
-      - name: Exercise the core CLI and native matcher contracts
+      - name: Exercise the core CLI, native matcher and conveyor oracle contracts
         if: startsWith(matrix.suite, 'core')
+        shell: bash
         env:
           OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
           SUITE: ${{ matrix.suite }}
           CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
-        # Keep the paths and ignore globs in sync with the shard coverage check in the cli-contracts job.
+        # Both core modes consume the same planner; the long gate checks actual conveyor JUnit.
         # scripts/test-quarantine.ts runs bun test once with a JUnit reporter and never retries: a quarantined
         # test still runs and is reported, and any other failing test fails the step as before.
         run: |
           set -eu
+          roots="$(python3 -B .github/long-tier-tools.py lane-roots)"
+          set --
+          while IFS= read -r root; do set -- "$@" "./$root"; done <<< "$roots"
           if [ "$SUITE" = core ]; then
             mkdir -p "$RUNNER_TEMP/test-reports"
             bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-core.xml" \
               --report "$RUNNER_TEMP/test-reports/quarantine-core.json" -- \
-              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts'
+              bun test "$@" --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts'
           else
             shard="${SUITE#core-}"
             mkdir -p "$RUNNER_TEMP/core-shard"
             bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/core-shard/junit-$shard.attempt-$GITHUB_RUN_ATTEMPT.xml" \
               --report "$RUNNER_TEMP/core-shard/quarantine-$SUITE.json" -- \
-              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
+              bun test "$@" --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
               --path-ignore-patterns="$PACKAGE_LIVE_TEST" \
               --shard="$shard/$CORE_SHARDS" --timings=.github/core-test-timings.json
           fi
@@ -602,3 +605,5 @@ jobs:
           retention-days: 7
       - name: Require JUnit evidence for every in-scope long entry
         run: python3 -B .github/long-tier-tools.py check --junit-dir "$RUNNER_TEMP/long-junit"
+      - name: Require executed conveyor oracle cases
+        run: python3 -B .github/long-tier-tools.py fast-cover --strict-coverage --pipeline-junit-dir "$RUNNER_TEMP/long-junit"
