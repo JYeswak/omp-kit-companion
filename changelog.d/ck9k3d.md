@@ -1,0 +1,1 @@
+- `omp-kit verify` now replays planted checks that only mention or test `plant-parent.sh` at the parent revision. Only a check run by the harness itself is judged from its bound receipt.

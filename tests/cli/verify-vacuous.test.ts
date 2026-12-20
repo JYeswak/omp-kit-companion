@@ -1,11 +1,10 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { readFileSync } from "node:fs";
 
 jest.setTimeout(fixtureDeadlineS(120) * 1_000);
 beforeAll(installFixtureIdentity);
@@ -15,11 +14,16 @@ const wireBase = ownedTmp("verify-vacuous-wire").path;
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 
 /** Two-commit fixture repo: commit 1 is the pre-change parent, commit 2 names kit-1. */
-async function twoCommitRepo(name: string, second: Record<string, string>): Promise<{ dir: string; bound: string }> {
+async function twoCommitRepo(name: string, second: Record<string, string>, plantHarness = false): Promise<{ dir: string; bound: string }> {
 	const dir = join(wireBase, name);
 	mkdirSync(join(dir, "scripts"), { recursive: true });
 	writeFileSync(join(dir, "scripts", "check.sh"), "#!/bin/sh\nif [ -f flag ]; then echo ' 1 pass'; exit 0; else echo ' 1 fail'; exit 1; fi\n");
-	const env = { ...(process.env as Record<string, string>), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+	if (plantHarness) {
+		for (const file of ["plant-parent.sh", "kitlib-proc.sh"]) {
+			writeFileSync(join(dir, "scripts", file), readFileSync(new URL(`../../scripts/${file}`, import.meta.url)));
+		}
+	}
+	const env = { ...(process.env as Record<string, string>), GIT_CEILING_DIRECTORIES: wireBase, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 	const git = async (args: string[]): Promise<string> => {
 		const r = await run(["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", ...args], { cwd: dir, deadline_s: fixtureDeadlineS(60), env });
 		if (r.rc !== 0) throw new Error(`git ${args.join(" ")} rc ${r.rc}: ${decode(r.stderr).slice(0, 200)}`);
@@ -115,13 +119,50 @@ test("only a [build] box starting with planted: is a witness; controls are never
 	expect(isControlBox(boxes[1]!)).toBe(false);
 });
 
-test("a witness through plant-parent.sh is judged from its bound receipt, a plain command needs a parent replay", () => {
-	expect(typeof witnessRunsAgainstParent).toBe("function");
-	if (typeof witnessRunsAgainstParent !== "function") return;
-	expect(witnessRunsAgainstParent("sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test t")).toBe(true);
-	expect(witnessRunsAgainstParent("VERIFY_MODULE=/x/foo.plant-parent.ts bun test t")).toBe(true);
-	expect(witnessRunsAgainstParent("echo $PLANT_PARENT")).toBe(true);
-	expect(witnessRunsAgainstParent("bun test tests/cli/verify-vacuous.test.ts")).toBe(false);
+test("a witness through plant-parent.sh is judged from its bound receipt, a plain command needs a parent replay", async () => {
+	const { dir, bound } = await twoCommitRepo("harness-runner", { flag: "marker\n" }, true);
+	const command = `sh scripts/plant-parent.sh flag X -- sh -c 'if test -e "$X"; then exit 0; fi; echo "1 fail"; exit 1'`;
+	const acceptance = `- [ ] [b] [build] planted: the flag is absent at the parent \`${command}\` -> rc 1`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.log).toContain("DISCRIMINATING from its bound receipt");
+	expect(res.log).not.toContain("witness parent exported");
+	expect(res.code).toBe("CLOSED");
+});
+
+test("harness subject is replayed at parent", async () => {
+	const { dir, bound } = await twoCommitRepo("harness-subject", { flag: "marker\n" }, true);
+	const command = `sh -c 'PLANT_PARENT=0000000 sh scripts/plant-parent.sh flag X -- true 2>/dev/null; test "$?" -eq 3 && sh scripts/check.sh'`;
+	const acceptance = `- [ ] [a] [build] planted: handle harness refusal and check the flag \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.log).toContain("parent replay DISCRIMINATING");
+	expect(res.log).toContain("DISCRIMINATING: fails at the parent, passes at the landed commit");
+	expect(res.code).toBe("CLOSED");
+});
+
+test("plant-parent requires the runner in command position with its operands", () => {
+	const runner = "scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test t";
+	for (const command of [runner, `sh ${runner}`, `bash ${runner}`, `A=1 B="two words" sh ./${runner}`, `PLANT_PARENT=HEAD~1 bash ${runner}`]) {
+		expect(witnessRunsAgainstParent(command), command).toBe(true);
+	}
+	for (const command of [
+		"bun test tests/cli/verify-vacuous.test.ts",
+		"VERIFY_MODULE=foo.plant-parent.ts bun test t",
+		"VERIFY_MODULE=foo.plant-absent.ts bun test t",
+		"WARN_PLANT_PARENT=1 bun test t",
+		"echo $PLANT_PARENT",
+		`sh -c '${runner}'`,
+		`printf '%s' ${runner}`,
+		`PLANT_PARENT=0000000 sh scripts/plant-parent.sh f X -- true; test "$?" -eq 3`,
+		"sh scripts/plant-parent.sh f X true",
+		"sh scripts/plant-parent.sh f X --",
+		"sh scripts/plant-parent.sh f 3INVALID -- true",
+	]) {
+		expect(witnessRunsAgainstParent(command), command).toBe(false);
+	}
 });
 
 test("an identical pass at parent and landed commit is VACUOUS; a parent assertion failure discriminates", () => {
