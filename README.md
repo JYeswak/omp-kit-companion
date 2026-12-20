@@ -552,11 +552,12 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit schema` | `schema` | Envelope, command data, exit codes, grammar | `omp-kit schema --json` |
 | `omp-kit robot-docs` | `robot-docs guide` | Automation guidance from live grammar | `omp-kit robot-docs guide` |
 
-`verify` provisions the exact export's locked dependencies, including literal npm
-`--prefix`/`-C` targets. A declared Yarn `packageManager` uses Corepack; make it
-available on the verifier's runtime PATH (Node 25 and later do not bundle it).
-Replays carry the explicit verifier actor. Environment-only failures leave the
-target tracker unchanged; actual assertion failures still become `REWORK`.
+`verify` provisions the export's locked dependencies, including literal npm
+`--prefix`/`-C` targets. For a declared Yarn `packageManager`, put Corepack on
+the verifier's PATH (not bundled in Node 25+). Replays use the verifier actor.
+A load failure traced to a declared dependency outside the export reports
+`ENVIRONMENT` and leaves the tracker unchanged; assertion failures still become
+`REWORK`.
 
 ### Subcommands
 

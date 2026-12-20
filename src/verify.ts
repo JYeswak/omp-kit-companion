@@ -44,6 +44,7 @@ import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts";
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
+import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.ts";
 import { jsonDocument } from "./output-json.ts";
 import { checkPublishedCommits, preflightBead } from "./preflight.ts";
 import { checkTrackerDesignClose, isUiLabelList } from "./frontend-looks.ts";
@@ -995,14 +996,13 @@ function prependProvisionedBin(lockDir: string, env: Record<string, string>, log
 }
 /**
  * VERIFYNODEPS1 (ompkit-1ra0d.172): only a package.json that declares dependencies needs a lockfile.
- * A manifest with no dependency map (the kit's own repo) has nothing to resolve, so its boxes run as before.
- * An unreadable or unparsable manifest counts as declaring them: it cannot be proven dependency-free.
+ * A missing or empty declaration is dependency-free; an unreadable manifest is not.
  */
 export function declaresDependencies(path: string): boolean {
 	if (!existsSync(path)) return false;
 	try {
 		const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-		return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((key) => {
+		return DEPENDENCY_FIELDS.some((key) => {
 			const map = manifest[key];
 			return map !== null && typeof map === "object" && Object.keys(map).length > 0;
 		});
@@ -1745,7 +1745,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			evidence = `; ${output.complete ? "complete" : "INCOMPLETE"} child output ${output.bytes} bytes: ${path}`;
 		}
 		const environment = !v.pass && replay.rc !== null && replay.rc !== 0 && !replay.timed_out && !replay.killed && !replay.truncated && !replay.total_truncated
-			? ompEnvironmentFailure(out, replayEnv) : null;
+			? ompEnvironmentFailure(out, replayEnv) ?? (JS_RUNTIME.test(command) ? await dependencyEscape(out, exportDir, replayEnv) : null) : null;
 		if (environment !== null) {
 			if (reused) process.stderr.write(`verify progress ${tag(box)} command=${JSON.stringify(named)} elapsed=${elapsedMs}ms verdict=ENVIRONMENT\n`);
 			else process.stderr.write(`; completed_elapsed=${elapsedMs}ms final_verdict=ENVIRONMENT\n`);
