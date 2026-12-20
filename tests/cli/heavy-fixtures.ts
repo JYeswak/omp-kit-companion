@@ -146,7 +146,21 @@ export async function waitForRunningRow(root: string, label: string, timeoutMs: 
 		}
 		await Bun.sleep(50);
 	}
-	throw new Error(`no running ledger row labelled ${label} within ${timeoutMs}ms`);
+	throw new Error(`no running ledger row labelled ${label} within ${timeoutMs}ms` + rowsSeen(directory));
+}
+
+/** The rows the jobs directory held when the wait expired: names, labels and states only. */
+function rowsSeen(directory: string): string {
+	let names: string[] = [];
+	try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort(); } catch { return " (no jobs directory)"; }
+	if (names.length === 0) return " (jobs directory empty)";
+	const rows = names.map((name) => {
+		try {
+			const row = JSON.parse(readFileSync(join(directory, name), "utf8")) as Record<string, unknown>;
+			return `${String(row.label ?? "?")}:${String(row.state ?? "?")}`;
+		} catch { return `${name}:unreadable`; }
+	});
+	return ` (rows seen: ${rows.join(", ")})`;
 }
 
 export function fakeSbh(dir: string, code: number, name = "fakebin"): string {
