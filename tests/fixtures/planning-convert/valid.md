@@ -23,7 +23,7 @@ labels: plan:core8, mission:core8, project:omp-kit-companion, G2
 depends-on: root-task, external:482
 relates: old:reference
 remove-depends-on: legacy:edge
-existing: example.tracker.42 (amend)
+existing: example.tracker.42
 discovered-from: fixture issue
 WHAT: (a) The native blocking dependency resolves to root-task only.
 WHY: External identifiers provide context and must not become plan edges.

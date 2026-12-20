@@ -128,6 +128,8 @@ export function checkPlanUnknowns(source: string): Finding[] {
 		}
 		register = undefined;
 		if (line.startsWith("Planning-Review:")) continue;
+		// Native IDs are structured values, not unresolved prose (a generated ID can end in "-tbd").
+		if (fence && /^(?:existing|parent): [A-Za-z0-9]+[-.][A-Za-z0-9.-]+(?: \(amend\))?$/.test(line)) continue;
 		const text = unformat(line.replace(listPrefix, "").trim());
 		if (undecided(text) || /^Unknown[ \t]*:/i.test(text) || (inUnknownSection && !fence && listPrefix.test(line) && !missing(text)))
 			findings.push({ line: lineNumber, code: "PLAN_UNKNOWN_UNDISPOSITIONED", message: "missing disposition: " + line.slice(0, 180) });

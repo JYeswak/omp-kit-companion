@@ -8,8 +8,8 @@ import { run as runBounded } from "../../src/kitlib/run.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { planningFixture, type ApplyPlanItem } from "./planning-convert.helpers.ts";
 afterAll(cleanupAllOwnedTmp);
-const { repoRoot, scratch, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture } = planningFixture();
-
+const { repoRoot, scratch, validPlan, negativePlan, childEnv, isolatedTest, runCli, nativeOutput, nativeJson, issueRows, median, planSource, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, amendPlanSource, writeAmendPlan, amendAcceptanceV1, amendAcceptanceV2, concurrentWriteFixture, registerRehearsalTests } = planningFixture();
+registerRehearsalTests();
 isolatedTest("planning dry-run skips the seat shim only for its isolated database; apply keeps actor admission", async () => {
 	const trackerRoot = join(scratch, "shim-live-tracker");
 	initializeTracker(trackerRoot);
@@ -531,7 +531,7 @@ isolatedTest("planning convert apply creates new targets beneath one core8 epic 
 isolatedTest("planning convert exposes separate dry-run, apply and read-only admission modes", () => {
 	const planning = COMMANDS.find((command) => command.name === "planning");
 	const convert = planning?.subcommands?.find((command) => command.name === "convert");
-	expect(convert?.usage).toBe("planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]");
+	expect(convert?.usage).toBe("planning convert --plan PATH --mission M (--dry-run --db DIR [--tracker-root DIR] | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]");
 	expect(convert?.flags.map((flag) => flag.name)).toEqual(["--admit", "--plan", "--mission", "--dry-run", "--db", "--apply", "--tracker-root", "--actor", "--yes", "--amend-acceptance"]);
 	expect(convert?.mutation).toBe(true);
 });
@@ -559,7 +559,7 @@ isolatedTest("valid plan creates native parented beads and refuses a duplicate d
 	expect(root).toMatchObject({ issue_type: "task", priority: 1 });
 	expect(child).toMatchObject({ issue_type: "bug", priority: 1 });
 	expect(child?.labels).toContain("mission:core8");
-	expect(child?.description).toContain("existing: example.tracker.42 (amend)");
+	expect(child?.description).toContain("existing: example.tracker.42");
 	expect(child?.description).toContain("external:482");
 	expect(child?.description).toContain("remove-depends-on: legacy:edge");
 	expect(child?.acceptance_criteria).toContain("Planted negative: external:482");
@@ -602,7 +602,7 @@ isolatedTest("planted negatives are named and the human report survives a nonzer
 	expect(result.stdout).toContain("Dependency cycles");
 	expect(result.stdout).toContain("count 1; clean false");
 	expect(result.stdout).toContain("Unparseable blocks");
-	const malformedLine = readFileSync(negativePlan, "utf8").split("\n").findIndex((line) => line === "### malformed-item") + 1;
+	const malformedLine = readFileSync(result.planPath ?? negativePlan, "utf8").split("\n").findIndex((line) => line === "### malformed-item") + 1;
 	expect(result.stdout).toContain("line " + malformedLine);
 
 	const lint = nativeOutput(["lint"], dbDir);
