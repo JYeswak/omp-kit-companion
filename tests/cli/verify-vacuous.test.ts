@@ -268,6 +268,10 @@ test("grep-l witness: empty parent output stays UNJUDGED", () => {
 });
 
 test("mixed-tree witness: added test failing on parent source discriminates and closes", async () => {
+	// The parent export has no mixed-tree helpers; a static import would fail module loading instead of an assertion.
+	const m = await import("../../src/verify.ts");
+	expect(typeof m.judgeMixedWitness).toBe("function");
+	expect(typeof m.witnessTestPaths).toBe("function");
 	expect(typeof witnessVerifyBead).toBe("function");
 	if (typeof witnessVerifyBead !== "function") return;
 	const addedTest = [
@@ -294,6 +298,10 @@ test("mixed-tree witness: added test failing on parent source discriminates and 
 });
 
 test("mixed-tree planted: added test passing on parent source stays UNJUDGED without tracker act", async () => {
+	// The parent export has no mixed-tree helpers; a static import would fail module loading instead of an assertion.
+	const m = await import("../../src/verify.ts");
+	expect(typeof m.judgeMixedWitness).toBe("function");
+	expect(typeof m.witnessTestPaths).toBe("function");
 	expect(typeof witnessVerifyBead).toBe("function");
 	if (typeof witnessVerifyBead !== "function") return;
 	const addedTest = [
