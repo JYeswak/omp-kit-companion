@@ -158,6 +158,75 @@ export function prPushDeadlineSeconds(): number {
 	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
 	return Number.isSafeInteger(value) ? Math.min(7200, Math.max(1, value)) : 2400;
 }
+export type CandidatePrepushVerdict = { kind: "pass" } | { kind: "red" | "unjudged" | "unqualified" | "malformed" | "unavailable"; detail: string };
+
+/** A candidate gate is admissible only when one terminal names the exact HEAD and exits cleanly. */
+export function candidatePrepushVerdict(
+	output: string,
+	candidate: string,
+	rc: number | null,
+	complete: boolean,
+): CandidatePrepushVerdict {
+	const terminals = output.split("\n").filter((line) =>
+		/^FRESH-GATE: (?:GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
+	if (!complete) return { kind: "unavailable", detail: "gate output was incomplete" };
+	if (terminals.length === 0) {
+		return rc === 0
+			? { kind: "unjudged", detail: "gate exited successfully without a verdict" }
+			: { kind: "unavailable", detail: "gate did not produce a verdict" };
+	}
+	if (terminals.length !== 1) return { kind: "malformed", detail: "gate produced multiple verdicts" };
+	const terminal = terminals[0]!;
+	if (!terminal.includes(`commit=${candidate}`)) return { kind: "malformed", detail: "verdict names a different candidate" };
+	if (terminal.startsWith("FRESH-GATE: GREEN ")) {
+		return rc === 0 ? { kind: "pass" } : { kind: "malformed", detail: "GREEN verdict had a non-zero exit" };
+	}
+	if (terminal.startsWith("FRESH-GATE: UNJUDGED")) return { kind: "unjudged", detail: terminal };
+	if (terminal.startsWith("FRESH-GATE: UNQUALIFIED")) return { kind: "unqualified", detail: terminal };
+	return { kind: "red", detail: terminal };
+}
+
+async function exactCandidatePrepushGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
+	const present = gitOut(repo, ["cat-file", "-e", `${candidate}:scripts/fresh-gate.sh`]);
+	if (present.rc !== 0) return null; // Keep the established manual-hook route for repositories without this module.
+	const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);
+	if (headBefore.rc !== 0 || headBefore.out.trim() !== candidate) {
+		return refusal(2, { code: "PR_CANDIDATE_GATE_MALFORMED", message: "The candidate HEAD changed before its pre-push proof", remediation: "Restore the exact candidate HEAD and retry; nothing was pushed." }, { sha: candidate });
+	}
+	const baseCommit = hostedBaseCommit(repo, base);
+	if (baseCommit === null) {
+		return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The hosted ${base} tip could not be read for the candidate pre-push proof`, remediation: "Restore access to the hosted base and retry; nothing was pushed." }, { sha: candidate });
+	}
+	let result: GhRun;
+	try {
+		const run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", baseCommit], {
+			cwd: repo, env: inheritedEnv(), deadline_s: prPushDeadlineSeconds(), max_output_bytes: 8 * 1024 * 1024,
+		});
+		result = { rc: run.rc, stdout: run.stdout, stderr: run.stderr };
+		if (run.timed_out || run.killed || run.truncated || run.total_truncated) {
+			return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The exact candidate pre-push proof did not complete for ${candidate}`, remediation: "Restore gate capacity and retry the same candidate; nothing was pushed." }, { sha: candidate });
+		}
+	} catch (error) {
+		return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The exact candidate pre-push proof could not run: ${error instanceof Error ? error.message : String(error)}`, remediation: "Restore scripts/fresh-gate.sh and its runtime, then retry; nothing was pushed." }, { sha: candidate });
+	}
+	const headAfter = gitOut(repo, ["rev-parse", "HEAD"]);
+	if (headAfter.rc !== 0 || headAfter.out.trim() !== candidate) {
+		return refusal(2, { code: "PR_CANDIDATE_GATE_MALFORMED", message: "The candidate HEAD changed while its pre-push proof ran", remediation: "Restore the exact candidate HEAD and retry; nothing was pushed." }, { sha: candidate });
+	}
+	const verdict = candidatePrepushVerdict(
+		`${decoder.decode(result.stdout)}\n${decoder.decode(result.stderr)}`,
+		candidate,
+		result.rc,
+		result.rc !== null,
+	);
+	if (verdict.kind === "pass") return null;
+	const CODE = { red: "PR_CANDIDATE_GATE_RED", unjudged: "PR_CANDIDATE_GATE_UNJUDGED", unqualified: "PR_CANDIDATE_GATE_UNQUALIFIED", malformed: "PR_CANDIDATE_GATE_MALFORMED", unavailable: "PR_CANDIDATE_GATE_UNAVAILABLE" } as const;
+	return refusal(2, {
+		code: CODE[verdict.kind],
+		message: `The exact candidate ${candidate} did not pass its pre-push proof: ${verdict.detail}`,
+		remediation: "Repair the candidate gate result and retry the same HEAD; nothing was pushed or reviewed.",
+	}, { sha: candidate, prepush: verdict.kind });
+}
 
 function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_S): GhRun | null {
 	// OMP_KIT_GH names the GitHub CLI binary; tests point it at a stub so no run reaches GitHub.
@@ -679,6 +748,8 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names the
 	// push verb and the head ref, and requires the shared deadline helper on it, so a later edit cannot
 	// quietly restore a literal bound.
+	const candidateGate = await exactCandidatePrepushGate(repo, sha, base);
+	if (candidateGate !== null) return candidateGate;
 	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
 	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });

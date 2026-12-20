@@ -1,0 +1,1 @@
+- `omp-kit pr open` now runs the exact candidate through `scripts/fresh-gate.sh` before pushing or requesting review, and refuses with typed red, unjudged, malformed or unavailable proof results.
