@@ -5,9 +5,9 @@
 import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { buildNativeInterruptTurn, buildNativeSendTurn, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
+import { buildNativeInterruptTurn, buildNativeSendTurn, buildTernProofKey, deliverFirstSeatGoal, proveTernEntry, ternCtlBin, type TernPendingRecord, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
-import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
+import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, resolveTernWindow, ternPaneId } from "./plane-tern.ts";
 import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
 import { fleetWatchConfigPath } from "./service.ts";
 import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
@@ -25,7 +25,7 @@ import { expectedStartupSeats, validatePlanStartup } from "./plan-start.ts";
 import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
-import { deliverFirstSeats, type FirstSeatDelivery } from "./project-add-liveness.ts";
+import { deliverFirstSeats, reportUnproven, type FirstSeatDelivery } from "./project-add-liveness.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -853,27 +853,58 @@ if (rosterNames !== null) {
 	receipt.workerPanes = panes.workerPanes;
 	receipt.tab = panes.tab;
 
-	// 6. First goals with proof, reusing the kit's send proof machinery (never ad hoc).
-	const io = input.deps?.io;
+	// Record the created panes before asking any seat to act, so a refused goal
+	// still leaves an undoable registration.
+	const registrationPath = receiptPath(paths.stateRoot, receiptId);
+	receipt.files = receipt.files.map((file) => ({ ...file, after: readBytes(file.path) }));
+	try {
+		atomicReplaceBytes(registrationPath, Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
+	} catch (error) {
+		return failed("PROJECT_RECEIPT_UNWRITABLE", `project receipt update failed: ${error instanceof Error ? error.message : String(error)}`, "Record the created panes before attempting recovery.", receiptId);
+	}
+
+	const io = input.deps?.io ?? defaultTernIo();
 	const observe = input.deps?.observe ?? defaultObserve;
 	const wait = input.deps?.wait;
 	const pollMs = input.pollMs ?? 50;
 	const deadlineMs = input.deadlineMs ?? 20_000;
-	const goalText = `/goal set ${directorGoal(input, session, repo)}`;
+	const pane = `tern:${panes.coordinatorPane}`;
 	const heldAfterTurnOn = checkWake(agents, true);
-	const heldDirector = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: director, seat: `tern:${panes.coordinatorPane}` },
+	const heldDirector = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: director, seat: pane },
 		{ action: "project-add first goal" });
 	if (heldDirector) return failed(heldDirector.code, heldDirector.detail, LIVESET_REMEDIATION, receiptId);
 	if (heldAfterTurnOn) return { ...heldAfterTurnOn, receiptId };
-	const seats: FirstSeatDelivery[] = [
-		{ label: "goal", code: "PROJECT_GOAL_UNPROVEN", agent: director, pane: `tern:${panes.coordinatorPane}`, text: goalText },
-		...workers.map((name, index) => ({ label: `orientation ${String(index)}`, code: "PROJECT_ORIENTATION_UNPROVEN", agent: name, pane: `tern:${panes.workerPanes[index]!}`, text: workerOrientation(input, session, repo, index, workers.length) })),
-	];
+	// Turn-on creates Tern seats. A virgin seat may not have a journal or
+	// channel record yet: ask its native Tern agent, never type into its pane.
+	const objective = directorGoal(input, session, repo);
+	const seat = { session, pane, cwd: repo };
+	const text = `/goal set ${objective}`;
+	const armed = await deliverFirstSeatGoal({ seat, text, io, observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }) });
+	const unproven = "PROJECT_GOAL_UNPROVEN";
+	if (armed.status !== "OK") {
+		const delivery = armed.status === "REFUSED" ? null : await reportUnproven({
+			unproven: [{ label: "goal", code: unproven, seat, data: text, detail: armed.detail }],
+			io, observe, receipt, receiptPath: registrationPath,
+		});
+		if (delivery?.kind === "partial") return { ok: false, code: unproven, detail: delivery.detail, remediation: delivery.remediation, receiptId, partial: true };
+		return failed(unproven, `goal has no consumption proof: ${armed.detail}`, "Inspect the Tern seat and its agent endpoint; do not resend an unproven goal.", receiptId);
+	}
+	const { sessionFile, offset } = armed;
+	const goalId = sessionFile === null || offset === null ? null : readGoalIdAt({ io, sessionFile, offset });
+	if (goalId === null || sessionFile === null || offset === null) return failed(unproven, "the armed goal could not be read back", "Inspect the seat journal; do not resend an unproven goal.", receiptId);
+	try {
+		// Independent receipt: the installed registration/undo schema stays unchanged.
+		const goalReceipt = { schema_version: 1, kind: "project-add-goal", status: "ARMED", transport: "tern-ctl",
+			receiptId, pane, goalId, objective, sessionFile, offset } as const;
+		atomicReplaceBytes(join(paths.stateRoot, `project-add-goal-${receiptId}.json`), Buffer.from(JSON.stringify(goalReceipt) + "\n"), { mode: 0o600, durability: "full" });
+	} catch (error) {
+		return failed("PROJECT_RECEIPT_UNWRITABLE", `goal armed but its receipt could not be written: ${error instanceof Error ? error.message : String(error)}`, "Inspect the seat journal; the goal was already armed.", receiptId);
+	}
+	const seats: FirstSeatDelivery[] = workers.map((name, index) => ({ label: `orientation ${String(index)}`, code: "PROJECT_ORIENTATION_UNPROVEN", agent: name, pane: `tern:${panes.workerPanes[index]!}`, text: workerOrientation(input, session, repo, index, workers.length) }));
 	const deliveries = await deliverFirstSeats({
 		seats, session, repo, io, observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
-		receipt, receiptPath: join(paths.stateRoot, `project-add-${receiptId}.json`),
+		receipt, receiptPath: registrationPath,
 		gate: (seat) => {
-			if (seat.label === "goal") return null;
 			const held = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: seat.agent, seat: seat.pane }, { action: "project-add orientation" });
 			return held === null ? null : { code: held.code, detail: held.detail };
 		},
@@ -895,7 +926,7 @@ if (rosterNames !== null) {
 	receipt.state = "APPLIED";
 	receipt.files = receipt.files.map((file) => ({ ...file, after: readBytes(file.path) }));
 	try {
-		atomicReplaceBytes(join(paths.stateRoot, `project-add-${receiptId}.json`), Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
+		atomicReplaceBytes(registrationPath, Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
 	} catch (error) {
 		return failed("PROJECT_RECEIPT_UNWRITABLE", `project receipt update failed: ${error instanceof Error ? error.message : String(error)}`, "The project is live; record the receipt id by hand.", receiptId);
 	}
@@ -1284,129 +1315,6 @@ function isResumedModeChange(value: unknown): boolean {
 	return record.goal !== null && record.goal.status === "active" && typeof record.goal.id === "string" && record.goal.id !== "";
 }
 
-/**
- * PROJECTGOAL1 resume leg: send `/goal resume` through the native turn and
- * prove the return to active goal mode from the bound journal. `/goal set`
- * on a paused goal only warns, so a paused seat resumes first; `/goal drop`
- * is never sent (its confirm picker has nobody to answer it over the native
- * turn). Gate first (zero sends on refuse), then the same
- * observe/identify/binding checks the proven send path performs, then a
- * cursor-pinned poll for an active goal entry descending from the pre-send
- * journal. A goal-state pause never refuses here: resuming clears it.
- */
-export async function deliverGoalResume(input: {
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
-	const failed = (code: string, detail: string, remediation: string) => ({ ok: false as const, code, detail, remediation });
-	const gate = input.gate ?? {};
-	if (gate.pullEnabled === false) return failed("GATE_PULL_DISABLED", "pullEnabled is false; zero sends", "Re-enable pulls for the project, then set the goal again.");
-	const io = input.io;
-	const pollMs = input.pollMs ?? 50;
-	const deadlineMs = input.deadlineMs ?? 20_000;
-	const wait = input.wait ?? (async (ms: number) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); });
-	const paneId = ternPaneId(input.seat.pane);
-	if (typeof input.seat.session !== "string" || !input.seat.session.trim() || paneId === null) {
-		return failed("PLANE_SEAT_UNBOUND", "seat needs a configured session and exact pane id; zero sends", "Repair the project registration; the goal was not changed.");
-	}
-	let observation;
-	try {
-		observation = await observeTernSeat(input.seat, io, {});
-	} catch (error) {
-		return failed("OBSERVATION_UNKNOWN", `seat observation failed: ${error instanceof Error ? error.message : String(error)}`, "Inspect the seat host; the goal was not changed.");
-	}
-	if (observation.state === "DEAD") return failed("SEAT_DEAD", "seat pane is dead; zero sends", "Restart the seat, then set the goal again.");
-	if (observation.state !== "IDLE" || observation.runtimeBinding === null) {
-		return failed("OBSERVATION_UNKNOWN", `seat not provably idle (${observation.reason ?? "unknown"}); zero sends`, "Wait for the seat to settle, then set the goal again.");
-	}
-	if (typeof input.seat.identityProject !== "string") {
-		return failed("PLANE_SEAT_UNBOUND", "caller Agent Mail project is unavailable; zero sends", "Repair the project registration; the goal was not changed.");
-	}
-	const identity = await identifyTernSeat({ ...input.seat, identityProject: input.seat.identityProject }, io, {});
-	if (identity.status !== "IDENTIFIED" || identity.runtimeBinding === null) {
-		return failed(identity.status === "REFUSED" ? identity.code : "IDENTITY_UNKNOWN", `seat identity not bound (${identity.reason}); zero sends`, "Inspect the seat and Agent Mail; the goal was not changed.");
-	}
-	const ob = observation.runtimeBinding;
-	const ib = identity.runtimeBinding;
-	if (ob.sessionFile !== ib.sessionFile || ob.sessionUuid !== ib.sessionUuid
-		|| ob.paneId !== ib.paneId || ob.sessionId !== ib.sessionId
-		|| ob.foregroundPid !== ib.foregroundPid || ob.foregroundStarted !== ib.foregroundStarted) {
-		return failed("SEAT_REBOUND", "observe/identify runtime bindings differ; seat moved, zero sends", "Wait for the seat to settle, then set the goal again.");
-	}
-	const sessionFile = ob.sessionFile;
-	const journalView = readSessionView(io, sessionFile);
-	if (journalView === null) return failed("ELIGIBILITY_UNKNOWN", "session file unreadable; zero sends", "Inspect the seat host; the goal was not changed.");
-	const journal = parseSessionView(journalView);
-	if (journal.status !== "KNOWN") return failed("ELIGIBILITY_UNSETTLED", "turn not settled; zero sends", "Wait for the seat to settle, then set the goal again.");
-	const cursorBytes = journalView.fileSize;
-	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
-	const lua = buildNativeSendTurn(paneId, "/goal resume");
-	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
-	const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
-		{ action: "project goal resume" });
-	if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
-	let dispatched = false;
-	try {
-		dispatched = io.run([ternCtlBin(), "ctl", "carly", "lua", lua]).code === 0;
-	} catch {
-		dispatched = false;
-	}
-	if (!dispatched) return failed("SEND_AMBIGUOUS", "resume dispatch failed, effect unknown; proof never attempted", "Inspect the seat; the goal was not changed.");
-	const polls = Math.max(1, Math.ceil(deadlineMs / pollMs));
-	for (let poll = 0; poll < polls; poll++) {
-		if (poll > 0) await wait(pollMs);
-		let size: number | null = null;
-		try {
-			size = statSync(sessionFile).size;
-		} catch {
-			size = null;
-		}
-		if (size === null || size < cursorBytes) {
-			return failed("PROJECT_GOAL_UNPROVEN", "journal shrank during resume proof; the resume is unproven", "Inspect the seat journal; the goal was not changed.");
-		}
-		if (size === cursorBytes) continue;
-		const current = readSessionView(io, sessionFile);
-		if (current === null) continue;
-		const bytes = current.tail;
-		const base = current.tailStart;
-		const parents = new Map<string, string | null>();
-		const start = Math.max(0, cursorBytes - base);
-		let position = start;
-		while (position < bytes.length) {
-			const newline = bytes.indexOf(0x0a, position);
-			if (newline < 0) break;
-			if (newline > position) {
-				try {
-					const record = JSON.parse(bytes.subarray(position, newline).toString("utf8")) as { id?: unknown; parentId?: unknown };
-					if (typeof record === "object" && record !== null && typeof record.id === "string" && record.id !== "") {
-						parents.set(record.id, typeof record.parentId === "string" ? record.parentId : null);
-						if (isResumedModeChange(record)) {
-							let ancestor: string | null = typeof record.parentId === "string" ? record.parentId : null;
-							for (let hops = 0; hops <= parents.size; hops++) {
-								if (ancestor === null) break;
-								if (knownIds.has(ancestor)) {
-									return { ok: true, proof: { sessionFile, offset: base + position, entryId: record.id } };
-								}
-								if (!parents.has(ancestor)) break;
-								ancestor = parents.get(ancestor) ?? null;
-							}
-						}
-					}
-				} catch {
-					/* Unparseable tail lines never prove. */
-				}
-			}
-			position = newline + 1;
-		}
-	}
-	return failed("PROJECT_GOAL_UNPROVEN", "resume unproven: no active goal mode_change after the resume send", "Inspect the seat journal; the goal was not changed.");
-}
-
 /** A post-cursor goal_paused mode_change proves a pause. */
 function isPausedModeChange(value: unknown): boolean {
 	const record = goalRecordOf(value);
@@ -1434,16 +1342,8 @@ function isGoallessModeChange(value: unknown): boolean {
  */
 export const GOAL_DROP_ASK = "Drop your current goal now by calling your own goal tool with op=drop. The tool needs no confirmation and opens no picker; do not send slash-command text.";
 
-/**
- * GOALPARK1 park leg: interrupt the running agent (Esc), then send the park
- * payload through the native turn, proven by a post-cursor park entry with
- * the same ancestry walk the resume leg uses. Gate first (zero sends on
- * refuse), then the same observe/identify/binding checks the proven send
- * path performs. Pause sends `/goal pause` (no confirm, like resume);
- * drop sends the tool-call ask (never `/goal drop` text).
- */
-async function deliverGoalParkLeg(input: {
-	kind: "pause" | "drop";
+type TernGoalLeg = { kind: "resume" | "pause" | "drop" } | { kind: "set"; objective: string; stateRoot: string; beforeEffect: () => GoalRefusal | null };
+type TernGoalTarget = {
 	seat: TernSeatBinding;
 	io: TernObserverIo;
 	gate?: TernSendGate;
@@ -1451,10 +1351,13 @@ async function deliverGoalParkLeg(input: {
 	pollMs?: number;
 	deadlineMs?: number;
 	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
-	const failed = (code: string, detail: string, remediation: string) => ({ ok: false as const, code, detail, remediation });
+};
+
+/** A Tern ask is transport admission; only the bound journal proves a goal change. */
+async function deliverTernGoalLeg(input: TernGoalTarget & TernGoalLeg): Promise<{ ok: true; proof: GoalResumeProof } | GoalRefusal> {
+	const failed = failGoal;
 	const gate = input.gate ?? {};
-	const verb = input.kind === "pause" ? "pause" : "drop";
+	const verb = input.kind;
 	if (gate.pullEnabled === false) return failed("GATE_PULL_DISABLED", "pullEnabled is false; zero sends", `Re-enable pulls for the project, then ${verb} the goal again.`);
 	const io = input.io;
 	const pollMs = input.pollMs ?? 50;
@@ -1494,35 +1397,66 @@ async function deliverGoalParkLeg(input: {
 	const journal = parseSessionView(journalView);
 	if (journal.status !== "KNOWN") return failed("ELIGIBILITY_UNSETTLED", "turn not settled; zero sends", `Wait for the seat to settle, then ${verb} the goal again.`);
 	const cursorBytes = journalView.fileSize;
-	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
-	const interrupt = buildNativeInterruptTurn(paneId);
-	if (interrupt === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
-	if (input.kind === "drop") {
-		const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
-			{ action: "project goal drop" });
-		if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
-	}
-	let interrupted = false;
-	try {
-		interrupted = io.run([ternCtlBin(), "ctl", "carly", "lua", interrupt]).code === 0;
-	} catch {
-		interrupted = false;
-	}
-	if (!interrupted) return failed("SEND_AMBIGUOUS", `${verb} interrupt dispatch failed, effect unknown; proof never attempted`, "Inspect the seat; the goal was not changed.");
-	const payload = input.kind === "pause" ? "/goal pause" : GOAL_DROP_ASK;
+	const payload = input.kind === "drop" ? GOAL_DROP_ASK : input.kind === "set" ? `/goal set ${input.objective}` : `/goal ${verb}`;
 	const lua = buildNativeSendTurn(paneId, payload);
 	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
-	let dispatched = false;
-	try {
-		dispatched = io.run([ternCtlBin(), "ctl", "carly", "lua", lua]).code === 0;
-	} catch {
-		dispatched = false;
+	const key = input.kind === "set" ? buildTernProofKey(journalView, journal, { kind: "goal-set", payload, marker: "", objective: input.objective }) : null;
+	const knownIds = key === null ? recordIdsOf(journalView.tail.toString("utf8")) : null;
+	const env = input.env ?? process.env;
+	const scope = resolveTernWindow(input.seat, io, env);
+	if (!scope.ok) return failed(scope.code, `${scope.reason}; zero sends`, "Inspect the seat host; the goal was not changed.");
+	const ctlEnv = scope.kind === "key" ? { TERN_PANE: "", TERN_WINDOW_KEY: scope.windowKey } : undefined;
+	if (input.kind !== "pause") {
+		const held = gateFleetWake(loadFleetLiveset(env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
+			{ action: `project goal ${verb}` });
+		if (held) return failed(held.code, held.detail, LIVESET_REMEDIATION);
 	}
-	if (!dispatched) return failed("SEND_AMBIGUOUS", `${verb} dispatch failed, effect unknown; proof never attempted`, "Inspect the seat; the goal was not changed.");
-	const isParked = input.kind === "pause" ? isPausedModeChange : isGoallessModeChange;
-	const unproven = input.kind === "pause"
-		? "pause unproven: no goal_paused mode_change after the pause send"
-		: "drop unproven: no goal-less mode_change after the drop request";
+	if (input.kind === "set") {
+		const refusal = input.beforeEffect();
+		if (refusal !== null) return refusal;
+	}
+	let pending: string | null = null;
+	if (input.kind === "set" && key !== null) {
+		const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+		const seatKey = `${input.seat.session}/${input.seat.pane}@${input.seat.windowKey}`.replace(/[^A-Za-z0-9]+/g, "_");
+		pending = join(dirname(input.stateRoot), "tern-pending", `${seatKey}.${hash(key.sessionId).slice(0, 16)}.json`);
+		const attempt: TernPendingRecord = { ...key, marker: `goal-${randomUUID()}`, seatKey, sessionSha: journalView.sha256,
+			textSha256: hash(payload), createdAt: new Date().toISOString(), foregroundStarted: ob.foregroundStarted };
+		// Share the native send pending record and acknowledgement path: an
+		// ambiguous set must not queue a second goal on the same incarnation.
+		let fd: number | undefined;
+		try {
+			mkdirSync(dirname(pending), { recursive: true, mode: 0o700 });
+			fd = openSync(pending, "wx", 0o600);
+			writeFileSync(fd, JSON.stringify(attempt) + "\n");
+			fdatasyncSync(fd);
+			const dir = openSync(dirname(pending), "r");
+			try { fdatasyncSync(dir); } finally { closeSync(dir); }
+		} catch (error) {
+			if (fd !== undefined) unlinkSync(pending);
+			const exists = (error as NodeJS.ErrnoException).code === "EEXIST";
+			return failed(exists ? "SUPPRESSED_PENDING" : "PENDING_WRITE_FAILED", `${pending}: ${exists ? "an earlier attempt is still pending" : "could not persist the attempt"}; zero sends`, "Inspect the pending record before asking the seat again.");
+		} finally {
+			if (fd !== undefined) closeSync(fd);
+		}
+		if (readSessionView(io, sessionFile)?.sha256 !== journalView.sha256) {
+			unlinkSync(pending);
+			return failed("SEAT_REBOUND", "session moved between observe and effect; zero sends", "Wait for the seat to settle.");
+		}
+	}
+	const ctl = [ternCtlBin(), "ctl", "carly"];
+	try {
+		if (input.kind === "pause" || input.kind === "drop") {
+			const interrupt = buildNativeInterruptTurn(paneId);
+			if (interrupt === null || io.run([...ctl, "lua", interrupt], ctlEnv).code !== 0)
+				return failed("SEND_AMBIGUOUS", `${verb} interrupt dispatch failed; effect unknown`, "Inspect the seat; do not resend blindly.");
+		}
+		if (io.run([...ctl, "lua", lua], ctlEnv).code !== 0)
+			return failed("SEND_AMBIGUOUS", `${verb} dispatch failed; effect unknown`, "Inspect the seat; do not resend blindly.");
+	} catch {
+		return failed("SEND_AMBIGUOUS", `${verb} dispatch failed; effect unknown`, "Inspect the seat; do not resend blindly.");
+	}
+	const matches = input.kind === "pause" ? isPausedModeChange : input.kind === "drop" ? isGoallessModeChange : isResumedModeChange;
 	const polls = Math.max(1, Math.ceil(deadlineMs / pollMs));
 	for (let poll = 0; poll < polls; poll++) {
 		if (poll > 0) await wait(pollMs);
@@ -1533,11 +1467,19 @@ async function deliverGoalParkLeg(input: {
 			size = null;
 		}
 		if (size === null || size < cursorBytes) {
-			return failed("PROJECT_GOAL_UNPROVEN", `journal shrank during ${verb} proof; the ${verb} is unproven`, "Inspect the seat journal; the goal was not changed.");
+			return failed("PROJECT_GOAL_UNPROVEN", `journal shrank during ${verb} proof; its effect is unknown`, "Inspect the seat journal; do not resend blindly.");
 		}
 		if (size === cursorBytes) continue;
-		const current = readSessionView(io, sessionFile);
+		const current = key === null ? readSessionView(io, sessionFile) : readSessionView(io, sessionFile, { start: key.prefixStart, cursor: key.cursorBytes });
 		if (current === null) continue;
+		if (key !== null) {
+			const proof = proveTernEntry(current, key);
+			if (proof.status === "PROVEN") {
+				if (pending !== null) rmSync(pending, { force: true });
+				return { ok: true, proof: { sessionFile, offset: proof.offset, entryId: proof.entryId } };
+			}
+			continue;
+		}
 		const bytes = current.tail;
 		const base = current.tailStart;
 		const parents = new Map<string, string | null>();
@@ -1551,11 +1493,11 @@ async function deliverGoalParkLeg(input: {
 					const record = JSON.parse(bytes.subarray(position, newline).toString("utf8")) as { id?: unknown; parentId?: unknown };
 					if (typeof record === "object" && record !== null && typeof record.id === "string" && record.id !== "") {
 						parents.set(record.id, typeof record.parentId === "string" ? record.parentId : null);
-						if (isParked(record)) {
+						if (matches(record)) {
 							let ancestor: string | null = typeof record.parentId === "string" ? record.parentId : null;
 							for (let hops = 0; hops <= parents.size; hops++) {
 								if (ancestor === null) break;
-								if (knownIds.has(ancestor)) {
+								if (knownIds?.has(ancestor)) {
 									return { ok: true, proof: { sessionFile, offset: base + position, entryId: record.id } };
 								}
 								if (!parents.has(ancestor)) break;
@@ -1570,40 +1512,20 @@ async function deliverGoalParkLeg(input: {
 			position = newline + 1;
 		}
 	}
-	return failed("PROJECT_GOAL_UNPROVEN", unproven, "Inspect the seat journal; the goal was not changed.");
+	const recovery = pending === null ? "" : `; pending record ${pending}`;
+	return failed("PROJECT_GOAL_UNPROVEN", `no matching goal mode change after the ${verb} request${recovery}`, "Inspect the seat journal; do not resend an unproven goal request.");
 }
 
-/**
- * GOALPARK1 pause leg: interrupt (Esc), then native `/goal pause`, proven by
- * a post-cursor goal_paused mode_change.
- */
-export async function deliverGoalPause(input: {
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
-	return deliverGoalParkLeg({ ...input, kind: "pause" });
+export function deliverGoalResume(input: TernGoalTarget) {
+	return deliverTernGoalLeg({ ...input, kind: "resume" });
 }
 
-/**
- * GOALPARK1 drop leg: interrupt (Esc), then ask the seat to call its own
- * goal tool with op=drop, proven by a post-cursor goal-less mode_change.
- * `/goal drop` text is never sent.
- */
-export async function deliverGoalDrop(input: {
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
-	return deliverGoalParkLeg({ ...input, kind: "drop" });
+export function deliverGoalPause(input: TernGoalTarget) {
+	return deliverTernGoalLeg({ ...input, kind: "pause" });
+}
+
+export function deliverGoalDrop(input: TernGoalTarget) {
+	return deliverTernGoalLeg({ ...input, kind: "drop" });
 }
 
 function readGoalIdAt(input: { io: TernObserverIo; sessionFile: string; offset: number }): string | null {
@@ -1697,7 +1619,7 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 	let admissionRefusal: GoalRefusal | undefined;
 	// PLANSTART1: the shared bound PLANVERDICT1 admission is re-checked at the
 	// send boundary, so a verdict that turned red after planning still sends nothing.
-	const beforeEffect = selection === undefined && input.planStart === undefined ? undefined : () => {
+	const beforeEffect = () => {
 		if (input.planStart !== undefined) {
 			const start = planStartGate(input.planStart.verdict);
 			if (!start.ok) {
@@ -1714,24 +1636,22 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 		binding = checked.binding;
 		return null;
 	};
-	const sent = await deliverToTernSeat({
-		seat, text: `/goal set ${payload.text}`,
-		...(beforeEffect === undefined ? {} : { beforeEffect }),
-		dropDir: located.paths.stateRoot, io, env: input.env,
-		pollMs, deadlineMs, untilDeliveredMs: deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
+	const sent = await deliverTernGoalLeg({
+		kind: "set", objective: payload.text, stateRoot: located.paths.stateRoot, beforeEffect, seat, io, env: input.env,
+		pollMs, deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
 	});
 	if (admissionRefusal) return admissionRefusal;
-	if (sent.status === "REFUSED" && sent.code.startsWith("LIVESET_")) return failGoal(sent.code, sent.detail, LIVESET_REMEDIATION);
-	if (sent.status !== "OK" || sent.sessionFile === null) {
+	if (!sent.ok && sent.code.startsWith("LIVESET_")) return sent;
+	if (!sent.ok) {
 		const reread = await readDirectorGoalState({ session: input.session, pane, repo: located.entry.repo, env: input.env, io });
 		const state = reread.ok
 			? (reread.state.activeGoal === null ? "the seat is now goal-less" : `the seat still carries goal ${JSON.stringify(reread.state.activeGoal.objective)}`)
 			: "the seat state could not be re-read";
-		return { ...failGoal("PROJECT_GOAL_UNPROVEN", `set unproven: ${sent.detail}; ${state}`, "Inspect the seat journal, then set the goal again with project goal."), partial: true };
+		return { ...failGoal("PROJECT_GOAL_UNPROVEN", `set unproven: ${sent.detail}; ${state}`, sent.remediation), partial: true };
 	}
-	const goalId = readGoalIdAt({ io, sessionFile: sent.sessionFile, offset: sent.offset ?? -1 });
+	const goalId = readGoalIdAt({ io, sessionFile: sent.proof.sessionFile, offset: sent.proof.offset });
 	if (goalId === null) {
-		return { ...failGoal("PROJECT_GOAL_UNPROVEN", `set proven at offset ${sent.offset ?? 0} but the new goal id could not be read back`, "Inspect the seat journal, then set the goal again with project goal."), partial: true };
+		return { ...failGoal("PROJECT_GOAL_UNPROVEN", `set proven at offset ${sent.proof.offset} but the new goal id could not be read back`, "Inspect the seat journal; do not resend an unproven goal request."), partial: true };
 	}
 	if (selection && !binding)
 		return { ...failGoal("PLAN_ADMISSION_UNKNOWN", "Goal send returned without its required admission check", "Inspect the native goal journal; do not retry an unknown effect."), partial: true };
