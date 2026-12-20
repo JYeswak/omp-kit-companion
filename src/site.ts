@@ -85,8 +85,8 @@ export async function siteRenderCommand(request: ParsedCommand): Promise<CliResu
 export async function siteCheckCommand(request: ParsedCommand): Promise<CliResult> {
 	const [page] = positionals(request);
 	const story = typeof request.flags.get("--story") === "string" ? String(request.flags.get("--story")) : null;
-	if (!page) return refusal("SITE_ARGS", "site check needs <page.html>", "omp-kit site check out.html --story lessons.json");
-	const args = [join(siteDir(), "check.mjs"), page, ...(story ? ["--story", story] : []), ...(request.flags.has("--browser") ? ["--browser"] : [])];
+	if (!page && !story) return refusal("SITE_ARGS", "site check needs <page.html> or --story <lessons.json>", "omp-kit site check out.html --story lessons.json");
+	const args = [join(siteDir(), "check.mjs"), ...(page ? [page] : []), ...(story ? ["--story", story] : []), ...(request.flags.has("--browser") ? ["--browser"] : [])];
 	const res = await bun(args);
 	const parsed = asRecord(res.stdout);
 	if (typeof parsed.ok !== "boolean") {
@@ -280,6 +280,7 @@ export const siteCommand: Command = {
 	subcommands: [
 		{ name: "render", description: "Fill the spec-v1 grammar from content; refuse a slot the content cannot fill", usage: "site render <content.json> <out.html>", argument: "CONTENT OUT", maxArguments: 2, flags: [], example: "omp-kit site render content.json out.html", runnable: false, dataSchema: baseSchema },
 		{ name: "check", description: "Run every markup rule from refusals.json against a rendered page, plus the credit rules against the story data", usage: "site check [<page.html>] [--story <lessons.json>] [--browser]", argument: "PAGE", maxArguments: 1, flags: [
+			{ name: "--story", value: "FILE", description: "The story data (lessons.json): check its install items and their credits on the page" },
 			{ name: "--browser", description: "Also measure the four rules that need a browser (overflow at 200%, faces, fold, reduced motion); reports UNVERIFIED without Playwright" },
 		], example: "omp-kit site check out.html --story lessons.json", runnable: false, dataSchema: baseSchema },
 		{ name: "credits", description: "Check a story's install items: author, source and license on every one, and Jeffrey Emanuel's paid service on a JSM-library skill", usage: "site credits <lessons.json>", argument: "STORY", maxArguments: 1, flags: [], example: "omp-kit site credits lessons.json", runnable: false, dataSchema: baseSchema },

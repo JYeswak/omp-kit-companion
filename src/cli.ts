@@ -536,7 +536,7 @@ function parse(args: readonly string[]): ParseResult {
 // BOXRECORD1 (ompkit-89qba): verify --record likewise stands alone, proposing a box with no bead.
 // BOXRECORD-FINDING1 (ompkit-284oo): --record stands alone and refuses verifier flags; see the verify handler.
 const declaredFlags = (parent ? [...parent.flags, ...command.flags] : command.flags).map((flag) => flag.name);
-if (command.argument && !rest.length && command.name !== "help" && command.name !== "heavy" && !rchLease && !flags.has("--help") && !(flags.has("--all") && declaredFlags.includes("--all")) && !(flags.has("--record") && declaredFlags.includes("--record"))) return { failure: refusal("MISSING_ARGUMENT", `${command.name} needs ${command.argument}`, `Run omp-kit help ${command.name}.`), json };
+if (command.argument && !rest.length && command.name !== "help" && command.name !== "heavy" && !rchLease && !flags.has("--help") && !(flags.has("--all") && declaredFlags.includes("--all")) && !(flags.has("--record") && declaredFlags.includes("--record")) && !(command.name === "check" && flags.has("--story") && declaredFlags.includes("--story"))) return { failure: refusal("MISSING_ARGUMENT", `${command.name} needs ${command.argument}`, `Run omp-kit help ${command.name}.`), json };
 	const scope = flags.get("--scope");
 	if (typeof scope === "string") {
 		const grammar = (parent ? [...parent.flags, ...command.flags] : command.flags).find((flag) => flag.name === "--scope")?.value;

@@ -73,7 +73,11 @@ export function derivedProblems(read: (rel: string) => string, exists: (rel: str
 		// The credit is a leading comment block, not a mention anywhere in the prose: an introduction
 		// that happens to name him is not a credit header and must not satisfy this.
 		const head = read(row.file).split("\n").slice(0, 40).join("\n");
-		const block = (head.match(/<!--([\s\S]*?)-->/) ?? [])[1] ?? "";
+		const open = "<!" + "--";
+		const close = "--" + ">";
+		const start = head.indexOf(open);
+		const end = start === -1 ? -1 : head.indexOf(close, start + open.length);
+		const block = start === -1 || end === -1 ? "" : head.slice(start + open.length, end);
 		if (!block) problems.push(`${at}: no credit comment block in the first 40 lines`);
 		else {
 			if (!block.includes(row.author)) problems.push(`${at}: the credit block does not name ${row.author}`);
@@ -90,7 +94,7 @@ test("CREDIT1-derived: every kit file derived from Jeffrey Emanuel's work is cre
 
 test("CREDIT1-derived-refuses: an unheaded file, an unknown status and a pending row with no decision are refused by name", () => {
 	const stripped = derivedProblems((rel) => (rel === "skills/jeff-planning-enhanced/SKILL.md"
-		? readShipped(rel).replace(/<!--[\s\S]*?-->\n/, "")
+		? readShipped(rel).replace(new RegExp("<!" + "--" + "[\\s\\S]*?" + "--" + ">" + "\\n"), "")
 		: readShipped(rel)));
 	expect(stripped.some((p) => p.includes("skills/jeff-planning-enhanced/SKILL.md"))).toBe(true);
 	const badStatus = derivedProblems((rel) => (rel === MANIFEST ? readShipped(rel).replace('"redistribution": "allowed"', '"redistribution": "probably-fine"') : readShipped(rel)));

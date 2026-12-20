@@ -7,7 +7,7 @@
   also carries `paid_service_url: "https://jeffreys-skills.md"`. `site render` refuses a story that
   breaks the contract and emits the credits section itself (framing sentence plus one credited line per
   item); it refuses content that hand-writes `id="credits"`. `site check --story lessons.json` re-proves
-  the same rules on the data and the page, and `frontend check` runs them on `install` in
+  the same rules on the data and the page without needing a page positional, and `frontend check` runs them on `install` in
   `frontend.foundations.json`. New refusal codes: `CREDIT_MISSING`, `CREDIT_LICENSE_INVALID`,
   `CREDIT_PAID_SERVICE_MISSING`, `CREDIT_SECTION_RESERVED`, `CREDIT_NO_SECTION`,
   `CREDIT_PAGE_OMITS_AUTHOR`. The planted negatives for all six run in `omp-kit site selftest`.
