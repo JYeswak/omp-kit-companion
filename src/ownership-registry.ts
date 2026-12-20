@@ -92,11 +92,11 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 	{
 		id: "pane-send-lock", title: "Pane send lock ~/.local/state/omp-kit/send-locks/<session>-<pane>.lock (holder pid)",
 		rows: [8], class: "RELEASE", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
-		writers: ["src/send.ts"],
+		writers: ["external: retired pane-send lock helper (no live writer; native tern send holds no lock)"],
 		cancel: "the sender removes the lock when the send ends",
 		crash: "a holder that is gone (ESRCH) is taken over and the lock removed",
 		respawn: "a short-lived CLI lock, not a seat",
-		terminal: { outcome: "self-heals", producer: "src/send.ts acquirePaneLock takeover" },
+		terminal: { outcome: "self-heals", producer: "retired pane-send lock helper takeover (native tern send holds no lock)" },
 		census: "send-locks", ownerBead: "ompkit-774u.12.6",
 	},
 	{

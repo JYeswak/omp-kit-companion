@@ -1561,9 +1561,9 @@ function orchestrationSeat(name: string, sessions: Record<string, unknown>, chie
 	});
 }
 
-const SENDERS: Record<string, true> = { tern: true, "omp-kit": true, ntm: true };
+const SENDERS: Record<string, true> = { tern: true, ntm: true };
 
-/** True when a command types a `/goal` line into any pane: `tern send`, `omp-kit send` or `ntm send` with an argument
+/** True when a command types a `/goal` line into any pane: `tern send` or `ntm send` with an argument
 that starts with `/goal` (after whitespace), through env assignments, wrappers and nested `sh -c` (depth 3). */
 export function sendsGoalLine(command: string, depth = 0): boolean {
 	for (const raw of shellCommands(command)) {

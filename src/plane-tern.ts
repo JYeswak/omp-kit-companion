@@ -373,7 +373,7 @@ export function ternWindowEnv(resolution: Extract<TernWindowResolution, { ok: tr
 // TERNID1: the lossless decoder lives in extensions/tern-json.ts so unbundled extensions can share it.
 export { parseTernJson } from "../extensions/tern-json.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
-import { inspectTernWindow, ternWindowCommand, type TernWindowScope, type WindowInspect } from "./tern-window.ts";
+import { inspectTernWindow, ternWindowCommand, type TernWindowScope, type WindowInspect } from "./tern-native.ts";
 
 function parseJson(raw: unknown): { value: unknown } | { error: string } {
 	if (typeof raw !== "string") return { value: raw };

@@ -53,7 +53,7 @@ import { applyBrowserReap, collectBrowserProcesses, inspectBrowserProcesses, pla
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { inspectOmpSessions } from "./session-doctor.ts";
 import { censusLoad, loadAlert } from "./load-doctor.ts";
-import { desktopTernWindow } from "./tern-window.ts";
+import { deliverToTernSeat, desktopTernWindow, ternSteerQueued } from "./tern-native.ts";
 import { defaultTernIo } from "./plane-tern.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
 import { inspectStaleWorktree } from "./stale-worktree-doctor.ts";
@@ -103,7 +103,6 @@ import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
-import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
@@ -122,7 +121,7 @@ import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./hold
 import { checkInfraCandidate, diffInfraPins, loadGate, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
 import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPins, installedDependents, planUpgrade, verifyDependents } from "./infra-upgrade.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
-import { acknowledgeTernPending, proveSend, proveTernCliSend, routeSendTarget, ternSendSeat, ternSteerQueued } from "./send.ts";
+import type { TernSeatBinding } from "./plane-tern.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { auditReservationAge } from "./reservation-age.ts";
@@ -271,16 +270,11 @@ export function registerCommandHandler(path: string, handler: CommandHandler): v
 /** oq1h.6: grammar paths whose handler shells out to a native binary, with the binaries probed on PATH. Drain verbs read a beads tracker and emit br reclaim commands, so they gate on the tracker CLI. */
 const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"save": ["am"],
-	"send": ["ntm", "tmux"],
 	"rch lease": ["rch"],
 	"fleet flush-pending": ["tmux"],
 	"fleet respawn": ["tmux"],
 	"fleet liveset": ["tern"],
 	"fleet tern-window": ["tern"],
-	"tern-ref build": ["tern"],
-	"tern-ref query": ["tern"],
-	"tern-ref validate": ["tern"],
-	"tern-ref drift": ["tern"],
 	"planning convert": ["br"],
 	"beads migrate": ["br", "python3"],
 	"beads clean-closes": ["br"],
@@ -522,13 +516,6 @@ function parse(args: readonly string[]): ParseResult {
 		if (rest.length) return { failure: refusal("UNEXPECTED_ARGUMENT", "Pass the paths to save after `--`", "Use omp-kit save -m MSG -- PATH...; nothing was committed."), json };
 		if (!flags.has("--help") && typeof flags.get("--message") !== "string") return { failure: refusal("MISSING_VALUE", "save needs -m MSG", "Use omp-kit save -m MSG -- PATH...; nothing was committed."), json };
 		if (!flags.has("--help") && (!childArgs || childArgs.length === 0)) return { failure: refusal("MISSING_ARGUMENT", "save needs `-- PATH...`", "Pass each reserved path after `--`; nothing was committed."), json };
-	} else if (command.name === "send" && !parent) {
-		// Sending keeps exactly three positionals; acknowledgement is a separate, zero-positional operation.
-		// The imessage send subcommand (`imessage send TEXT`) carries one positional and skips this gate.
-		if (!flags.has("--help") && rest.length !== (flags.has("--ack-pending") ? 0 : 3)) {
-			return { failure: refusal("MISSING_ARGUMENT", "send needs SESSION PANE MESSAGE, or --ack-pending RECORD alone",
-				"Run omp-kit help send; nothing was sent or cleared."), json };
-		}
 	} else if ((!command.argument && rest.length) || (command.argument && rest.length > (command.maxArguments ?? (command.name === "help" ? 2 : 1)))) {
 		return { failure: refusal("UNEXPECTED_ARGUMENT", `Unexpected argument: ${rest[0]}`, `Run omp-kit help ${command.name}.`), json };
 	}
@@ -4375,116 +4362,6 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 	return refusal("UNKNOWN_SERVICE_COMMAND", `Unknown service subcommand: ${sub}`, "Run omp-kit help service for exact grammar.");
 }
 
-/** Acknowledgement has no transport dependency and never shares the sending branch. */
-function acknowledgePendingSendCommand(request: ParsedCommand, path: string, dropDir: string): CliResult {
-	if (request.argument || [...request.flags.keys()].some((name) => name !== "--ack-pending" && name !== "--drop-dir" && name !== "--json")) {
-		return refusal("PENDING_ACK_ARGUMENTS", "Acknowledgement cannot include a message or send flags",
-			"Run omp-kit send --ack-pending RECORD [--drop-dir PATH]; nothing was sent or cleared.");
-	}
-	const ack = acknowledgeTernPending(path, dropDir);
-	if (!ack.ok) return refusal(ack.code, ack.detail, "Inspect the exact pending record; an attempt that may still land is acknowledgeable only after its window.");
-	return { code: 0, data: { overall: "OK", status: "ACKNOWLEDGED", session: ack.sessionId, pane: ack.seatKey,
-		marker: ack.marker, sends: 0, pending_path: path, detail: ack.detail }, verification: "UNVERIFIED" };
-}
-
-/** SEND1: send a fleet message and prove the marker landed; exit code is delivery, not the send call. */
-async function sendCommand(request: ParsedCommand): Promise<CliResult> {
-	try {
-		serviceHome();
-	} catch {
-		return { code: 3, data: { overall: "UNAVAILABLE" },
-			errors: [{ code: "HOME_UNAVAILABLE", message: "Send needs an absolute HOME",
-				remediation: "Run with an absolute HOME; nothing was sent." }], verification: "UNVERIFIED" };
-	}
-	const stateRoot = receiptStateRoot();
-	if (!stateRoot) return refusal("INVALID_STATE_ROOT", "A canonical absolute HOME and state root are required",
-		"Set an absolute HOME and XDG_STATE_HOME, or leave XDG_STATE_HOME unset; nothing was sent.");
-	const dropFlag = request.flags.get("--drop-dir");
-	if (typeof dropFlag === "string" && !isAbsolute(dropFlag)) {
-		return refusal("INVALID_DROP_DIR", "The drop folder requires a canonical absolute path",
-			"Pass an absolute --drop-dir; nothing was sent.");
-	}
-	const dropDir = typeof dropFlag === "string" ? dropFlag : join(stateRoot, "send-drop");
-	const ackFlag = request.flags.get("--ack-pending");
-	if (typeof ackFlag === "string") return acknowledgePendingSendCommand(request, ackFlag, dropDir);
-	// The parser joins the three positionals; session and pane never contain
-	// spaces, so the first two tokens delimit and the remainder is the message.
-	const [session, pane, ...messageParts] = (request.argument ?? "").split(" ").filter(part => part !== "");
-	if (!session || !pane || messageParts.length === 0) {
-		return refusal("MISSING_ARGUMENT", "send needs SESSION PANE MESSAGE", "Run omp-kit send SESSION PANE MESSAGE; nothing was sent.");
-	}
-	const reasonFlag = request.flags.get("--no-bead-reason");
-	const untilFlag = request.flags.get("--until-delivered");
-	let untilDeliveredMs: number | undefined;
-	if (typeof untilFlag === "string") {
-		if (!/^[0-9]+$/.test(untilFlag)) return refusal("INVALID_UNTIL_DELIVERED", "The deferred-delivery bound needs non-negative integer seconds",
-			"Pass --until-delivered <seconds>; nothing was sent.");
-		untilDeliveredMs = Number(untilFlag) * 1000;
-	}
-	const noBeadReason = typeof reasonFlag === "string" ? reasonFlag : undefined;
-	// SEND1 Tern route (rz5.125) + TERNADDR1 (ompkit-fixjo): a tern:<block> pane is a Tern seat; tmux is never consulted.
-	const route = routeSendTarget(pane);
-	if (route.route === "refused") return refusal(route.code, route.detail, "Address a Tern seat as tern:<decimal block id> from `tern inspect --json`; nothing was sent.");
-	if (route.route === "tern") {
-		let config: unknown = null;
-		try { config = JSON.parse(readFileSync(fleetWatchConfigPath(serviceHome()), "utf8")); } catch { config = null; }
-		const flag = (name: string): string | undefined => { const value = request.flags.get(name); return typeof value === "string" ? value : undefined; };
-		const seat = ternSendSeat(config, session, pane, { cwd: flag("--cwd"), ternSession: flag("--tern-session"), windowKey: flag("--window-key") });
-		const tern = await proveTernCliSend({ session: seat.session, pane, message: messageParts.join(" "), dropDir, cwd: seat.cwd,
-			windowKey: seat.windowKey, noBeadReason, untilDeliveredMs });
-		if (tern.status === "REFUSED") return refusal(tern.code, tern.detail, tern.code === "TERN_WINDOW_UNBOUND"
-			? "Open the fleet Tern window with `tern --control EP` and pass --window-key EP (or set windowKey in fleet-watch.json); nothing was sent."
-			: tern.code === "REPLACED_UNPROVEN" ? tern.detail : "Nothing was sent; fix the named cause and resend.");
-		const data = { session, pane, status: tern.status, tern_code: tern.code, queue_states: tern.queue_states,
-			marker: tern.marker, sends: tern.sends, drop_path: tern.drop_path, detail: tern.detail, session_file: tern.sessionFile,
-			offset: tern.offset, bead_ids: tern.bead_ids, no_bead_reason: tern.no_bead_reason };
-		if (tern.status === "OK") return { code: 0, data: { overall: "OK", ...data }, verification: "UNVERIFIED" };
-		return { code: 1, data: { overall: tern.status, ...data }, verification: "UNVERIFIED",
-			errors: [{ code: tern.status, message: tern.detail,
-				remediation: tern.drop_path ? `Relay the message manually; the full text is at ${tern.drop_path}.` : "Retry the send; no drop file was written." }] };
-	}
-	const result = await proveSend({ session, pane, message: messageParts.join(" "), noBeadReason,
-		untilDeliveredMs,
-		dropDir,
-		admission: {
-			launcherBinding: "none",
-			authority: "ACTIVE",
-			authorityConfirmed: true,
-			authorityGeneration: `send/${session}/${pane}`,
-			launchers: [],
-			keeper: null,
-			packet: { action: "send", ownedAction: "send", generation: `send/${session}/${pane}` },
-			governedActions: ["send"],
-		} });
-	if (result.status === "BEAD_REQUIRED") {
-		return refusal("BEAD_REQUIRED", "A work dispatch must cite a bead id (kernel inv 4: beads are the execution substrate)",
-			"Nothing was sent: cite the bead from br ready, or create it first; for a deliberate exception pass --no-bead-reason \"<why>\".");
-	}
-	if (result.liveset_code) {
-		if (result.sends === 0) return refusal(result.liveset_code, result.detail, LIVESET_REMEDIATION);
-		return { code: 1, data: { overall: "REFUSED", ...result }, verification: "UNVERIFIED",
-			errors: [{ code: result.liveset_code, message: result.detail, remediation: "Inspect the existing draft and any recovery copy; no further keys were sent." }] };
-	}
-	if (result.status === "ADMISSION_REFUSED") {
-		return refusal("ADMISSION_REFUSED", result.detail, "The send was refused by pause/custody admission; nothing was sent.");
-	}
-	const beads = { bead_ids: result.bead_ids, no_bead_reason: result.no_bead_reason };
-	if (result.status === "TMUX_AMBIGUOUS") {
-		return { code: 1, data: { overall: "REFUSED", session, pane, status: result.status, tmux_socket: null, marker: "", sends: 0, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED",
-			errors: [{ code: "TMUX_AMBIGUOUS", message: result.detail,
-				remediation: "Set TMUX or TMUX_TMPDIR to select the intended server; nothing was sent." }] };
-	}
-	if (result.status === "OK") {
-		return { code: 0, data: { overall: "OK", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED" };
-	}
-	if (result.status === "DELIVERED") {
-		return { code: 0, data: { overall: "OK", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: null, detail: result.detail, ...beads }, verification: "UNVERIFIED" };
-	}
-	return { code: 1, data: { overall: "NOT_DELIVERED", session, pane, status: result.status, tmux_socket: result.tmux_socket, marker: result.marker, sends: result.sends, drop_path: result.drop_path, detail: result.detail, ...beads }, verification: "UNVERIFIED",
-		errors: [{ code: "NOT_DELIVERED", message: result.detail,
-			remediation: result.drop_path ? `Relay the message manually; the full text is at ${result.drop_path}.` : "Retry the send; no drop file was written." }] };
-}
-
 const INFRA_BINARIES: Record<string, string> = { bun: "bun", "typescript-language-server": "typescript-language-server" };
 
 function testRoleScript(name: string): string {
@@ -4857,8 +4734,6 @@ registerCommandHandler("heavy check-lease", async ({ argument, flags }): Promise
 		errors: [{ code: "HEAVY_LEASE_UNPROVED", message: `No live inherited heavy-work lease for ${requested}`,
 			remediation: "Run this check under the admitted heavy-work command. No slot was acquired." }] };
 });
-registerCommandHandler("send", sendCommand);
-
 /** IMSGCHIEF1: shared resolve for the imessage verbs: absolute HOME, state root, config, imsg. */
 function imessageBase(request: ParsedCommand): { home: string; stateRoot: string; config: BridgeConfig; imsgBin: string } | CliResult {
 	let home: string;
@@ -4886,29 +4761,25 @@ function imessageBase(request: ParsedCommand): { home: string; stateRoot: string
 
 /**
  * IMSGLIVE1: one bridge text to the lead seat. A `tern:<id>` pane delivers
- * through the Tern send (the same path `omp-kit send <session> tern:<id>
- * --cwd <cwd>` uses) with the bridge cwd and identity project; anything
- * else keeps the legacy tmux proveSend path.
+ * through the native seat write (`tern send <block> paste` + `keys Enter`,
+ * proven from the seat session file) with the bridge cwd and identity
+ * project. Any other pane is not a Tern seat: the retired tmux send cannot
+ * address it, so the message is refused with zero sends and the cursor
+ * keeps it for retry once the bridge points at a `tern:<id>` pane.
  */
 function bridgeDeliver(dropDir: string, config: BridgeConfig): (text: string) => Promise<{ ok: boolean; marker: string; code: string; queued?: boolean }> {
 	const target = resolveBridgeSendTarget(config);
-	if (target.route === "tern") {
-		return async text => {
-			const proved = await proveTernCliSend({ session: target.session, pane: target.pane, message: text, dropDir,
-				...(target.cwd === undefined ? {} : { cwd: target.cwd }),
-				...(target.identityProject === undefined ? {} : { identityProject: target.identityProject }),
-				noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env });
-			// A dispatched native steer with proof pending is queued at the
-			// seat's next turn boundary: the cursor advances so the next
-			// tick never re-steers it. Any other non-OK keeps the cursor.
-			const queued = ternSteerQueued(proved.status, proved.code);
-			return { ok: proved.status === "OK", marker: proved.marker, code: proved.code, ...(queued ? { queued: true as const } : {}) };
-		};
-	}
+	if (target.route !== "tern") return async () => ({ ok: false, marker: "", code: "SEND_RETIRED" });
+	const seat: TernSeatBinding = { session: target.session, pane: target.pane, windowKey: "",
+		cwd: target.cwd ?? process.cwd(),
+		...(target.identityProject === undefined ? {} : { identityProject: target.identityProject }) };
 	return async text => {
-		const proved = await proveSend({ session: target.session, pane: target.pane, message: text, dropDir,
-			noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env });
-		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.liveset_code ?? proved.status };
+		const proved = await deliverToTernSeat({ seat, text, dropDir, io: defaultTernIo(), env: process.env });
+		// A dispatched native steer with proof pending is queued at the
+		// seat's next turn boundary: the cursor advances so the next
+		// tick never re-steers it. Any other non-OK keeps the cursor.
+		const queued = ternSteerQueued(proved.status, proved.code);
+		return { ok: proved.status === "OK", marker: proved.marker, code: proved.code, ...(queued ? { queued: true as const } : {}) };
 	};
 }
 
@@ -5639,6 +5510,15 @@ async function fleetCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("fleet flush-pending", fleetCommand);
 registerCommandHandler("fleet liveset", fleetCommand);
+registerCommandHandler("fleet tern-window", (request) => {
+	const binary = request.flags.get("--tern");
+	const native = defaultTernIo().run([typeof binary === "string" ? binary : "tern", "inspect", "--json"]);
+	const desktop = desktopTernWindow(native);
+	if (!desktop.ok) return { code: 3, data: {},
+		errors: [{ code: desktop.code, message: desktop.reason, remediation: "Use an explicit Tern selector or start exactly one local desktop window." }],
+		verification: "UNVERIFIED" };
+	return { code: 0, data: { window_key: desktop.key, text: desktop.key }, verification: "PERFORMED" };
+});
 registerCommandHandler("fleet kit-load", request => {
 	const argument = request.argument ?? "";
 	const pid = Number(argument);
@@ -5659,15 +5539,6 @@ registerCommandHandler("fleet kit-load", request => {
 		data: { overall, expected_version: expected, loaded,
 			text: loaded ? `${overall}: PID ${pid} loaded Kit ${loaded.version} at activation ${loaded.activationId}` : `UNKNOWN: no matching Kit activation for PID ${pid}` },
 		verification: overall === "UNKNOWN" ? "UNVERIFIED" : "PERFORMED" };
-});
-registerCommandHandler("fleet tern-window", (request) => {
-	const binary = request.flags.get("--tern");
-	const native = defaultTernIo().run([typeof binary === "string" ? binary : "tern", "inspect", "--json"]);
-	const desktop = desktopTernWindow(native);
-	if (!desktop.ok) return { code: 3, data: {},
-		errors: [{ code: desktop.code, message: desktop.reason, remediation: "Use an explicit Tern selector or start exactly one local desktop window." }],
-		verification: "UNVERIFIED" };
-	return { code: 0, data: { window_key: desktop.key, text: desktop.key }, verification: "PERFORMED" };
 });
 
 /** Live RespawnDeps for fleet respawn: ps start times, pane agent identity
@@ -5954,7 +5825,6 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 	return runPlanningScore({ kitRoot, ...(typeof repoFlag === "string" ? { repoPath: repoFlag } : {}), fleet: request.flags.has("--fleet"), cwd: process.cwd(), home: process.env.HOME, record: request.flags.has("--record") });
 }
 registerTernHandlers(registerCommandHandler);
-for (const subcommand of ["build", "query", "validate", "drift"]) registerCommandHandler(`tern-ref ${subcommand}`, ternRefCommand);
 registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand);
 function planningConvertCommand(request: ParsedCommand): CliResult {
 	const planFlag = request.flags.get("--plan");
@@ -6636,10 +6506,7 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	if (path === "lessons add" || path === "checkin") return lessonRecordCommand(request);
 	if (path === "lessons doctor") return lessonsDoctorCommand(request);
 	const handler = handlers.get(path);
-	// Pending acknowledgement only edits the send ledger; it neither observes nor actuates a terminal.
-	const missingTool = (path === "send" && flags.has("--ack-pending"))
-		|| (path === "fleet tern-window" && flags.has("--tern")) ? undefined
-		: TOOL_GATED_COMMANDS[path]?.find((tool) => !toolPresent(tool));
+	const missingTool = TOOL_GATED_COMMANDS[path]?.find((tool) => !toolPresent(tool));
 	if (missingTool) {
 		// Absent consent refuses before any dependency verdict: without --yes nothing mutates either way, so the refusal must not depend on which native tools this host has. The --yes and preview paths keep the tool refusal.
 		if (handler && command.mutation && flags.has("--apply") && !flags.has("--yes")) {

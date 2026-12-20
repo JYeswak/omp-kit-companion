@@ -77,14 +77,15 @@ Stranded-work visibility remains on demand via `omp-kit doctor --scope work`
 ## iMessage bridge routing
 
 `omp-kit imessage poll` relays Joshua's handle into the lead seat from the
-`imessage` object: `handle`, `seat` and `pane`, with `OMP_KIT_IMESSAGE_HANDLE`
-(`_SEAT`, `_PANE`) overrides. Two optional keys route a Tern seat: `cwd` is
-the seat's working directory for the Tern send and `project` is its Agent
-Mail project for `resolve-pane` (overrides `OMP_KIT_IMESSAGE_CWD`,
+`imessage`object: `handle`, `seat` and `pane`, with `OMP_KIT_IMESSAGE_HANDLE`
+(_SEAT`, `_PANE`) overrides. Two optional keys route a Tern seat: `cwd` is
+the seat's working directory for the native seat write and `project` is its
+Agent Mail project for `resolve-pane` (overrides `OMP_KIT_IMESSAGE_CWD`,
 `OMP_KIT_IMESSAGE_PROJECT`; both must be absolute paths). A
-`pane: "tern:<id>"` delivers through the same Tern send path as
-`omp-kit send <session> tern:<id> --cwd <cwd>` with `project` as the
-identity project; any other pane keeps the tmux send. A first poll with no
+`pane: "tern:<id>"` delivers through the native seat write (`tern send
+<block> paste` + `keys Enter`, proven from the seat session file) with
+`project` as the identity project; any other pane is refused with zero
+sends (the tmux send is retired). A first poll with no
 cursor file starts at the current newest row and delivers nothing: only rows
 arriving after the bridge starts reach the seat. History arrives
 newest-first; rows before the cursor are the new arrivals and deliver

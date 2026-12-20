@@ -400,16 +400,6 @@ const serviceData: DataSchema = { type: "object", required: ["overall", "job"], 
 	} } },
 	receipt: { type: "object" }, detail: { type: "string" }, text: { type: "string" },
 } };
-const sendData: DataSchema = { type: "object", required: ["overall", "session", "pane", "status"], properties: {
-	overall: { enum: ["OK", "NOT_DELIVERED", "PENDING_CONSUME", "UNAVAILABLE", "UNVERIFIED"] },
-	session: { type: "string" }, pane: { type: "string" },
-	status: { enum: ["OK", "DELIVERED", "NOT_DELIVERED", "UNDELIVERED", "PENDING_SUBMIT", "PENDING_CONSUME", "ACKNOWLEDGED"] },
-	marker: { type: ["string", "null"] }, sends: { type: ["number", "null"] },
-	drop_path: { type: ["string", "null"] }, detail: { type: "string" },
-	bead_ids: { type: "array", items: { type: "string" } }, no_bead_reason: { type: ["string", "null"] },
-	session_file: { type: ["string", "null"] }, offset: { type: ["number", "null"] }, tern_code: { type: "string" },
-	pending_path: { type: "string" },
-} };
 const shaData: DataSchema = { type: "object", required: ["overall", "sha", "hits"], properties: {
 	overall: { enum: ["OK", "NOT_FOUND"] },
 	sha: { type: "string" }, repos: { type: "array", items: { type: "string" } },
@@ -1215,30 +1205,6 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 			runnable: true, dataSchema: memoryAuditData },
 	], example: "omp-kit memory audit --store-root /private/isolated/mnemopi --yes --json", runnable: true },
 	TERN_COMMAND,
-	{ name: "tern-ref", description: "Build, query, validate, or drift-check the version-pinned local Tern Plugin SDK reference", usage: "tern-ref build|query|validate|drift", flags: [], example: "omp-kit tern-ref build --json", subcommands: [
-		{ name: "build", description: "Crawl docs, chunk tern.d.luau per member, index nomic+qwen, and write the version-keyed manifest", usage: "tern-ref build [--root DIR] [--site URL] [--force]", flags: [
-			{ name: "--root", value: "DIR", description: "State root holding version dirs; defaults to the platform state dir" },
-			{ name: "--site", value: "URL", description: "Docs start URL; defaults to https://docs.stencil.so/tern/index.html" },
-			{ name: "--force", description: "Rebuild even when this version's manifest exists" },
-		], example: "omp-kit tern-ref build --json", runnable: false, mutation: true },
-		{ name: "query", description: "Search the pinned reference index", usage: "tern-ref query (--query TEXT | --queries FILE) [--root DIR] [--backend nomic|qwen] [--k N]", flags: [
-			{ name: "--root", value: "DIR", description: "State root holding version dirs; defaults to the platform state dir" },
-			{ name: "--query", value: "TEXT", description: "Question or exact-token query" },
-			{ name: "--queries", value: "FILE", description: "Frozen queries JSONL; runs each and returns per-qid hits" },
-			{ name: "--backend", value: "MODEL", description: "nomic or qwen; defaults to the eval-chosen manifest model" },
-			{ name: "--k", value: "N", description: "Top-k hits; defaults to 10" },
-		], example: "omp-kit tern-ref query --query 'how do I restyle without rebuilding' --json", runnable: false },
-		{ name: "validate", description: "Gate retrieval quality on the frozen set and prove claims against an isolated tern serve", usage: "tern-ref validate [--root DIR] [--checks FILE] [--queries FILE --label-models A,B]", flags: [
-			{ name: "--root", value: "DIR", description: "State root holding version dirs; defaults to the platform state dir" },
-			{ name: "--checks", value: "FILE", description: "Runtime checks JSONL with one planted false claim" },
-			{ name: "--queries", value: "FILE", description: "Frozen retrieval queries for the blind-label eval" },
-			{ name: "--label-models", value: "A,B", description: "Two labeller models from different families; required with --queries" },
-		], example: "omp-kit tern-ref validate --checks tests/cli/fixtures/tern-ref-checks.jsonl --json", runnable: false, mutation: true },
-		{ name: "drift", description: "Re-crawl, re-index on ETag or version change, and list beads citing changed chunks", usage: "tern-ref drift [--root DIR] [--site URL]", flags: [
-			{ name: "--root", value: "DIR", description: "State root holding version dirs; defaults to the platform state dir" },
-			{ name: "--site", value: "URL", description: "Docs start URL; defaults to https://docs.stencil.so/tern/index.html" },
-		], example: "omp-kit tern-ref drift --json", runnable: false, mutation: true },
-	], runnable: false, mutation: true },
 	{ name: "test", description: "Run bundled matcher conformance, external G1-G3 packs, a public-synthetic external G4 marker fixture, a required-capability check, per-profile integration proof, per-profile MCP callable proof, strict zero-break metamorphic relations, mutation adequacy, or repeat flake verdicts",
 		usage: "test [--project PATH] [--full] [--record] [--capabilities ABS_JSON] | [--rules ABS_DIR --cases ABS_FILE [--live-fixture ABS_JSON]] | [--integrations [--profile A,B] [--plan] [--out ABS_FILE] [--keep]] | [--mcp --profiles all|A,B [--servers A,B] [--call SERVER:TOOL:JSON [--expect SERVER:REGEX]]... [--startup-timeout-ms N] [--call-timeout-ms N]] | [--metamorphic [--rules ABS_DIR --cases ABS_FILE]] | [--mutants [--mutant-budget-secs N] [--rules ABS_DIR --cases ABS_FILE]] | [--repeat N [--scenario ID] [--baseline ABS_JSON]]", flags: [
 		{ name: "--project", value: "PATH", description: "Inspect project overrides without executing project code (bundled mode only)" },
@@ -1397,15 +1363,6 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		], example: "omp-kit service logs omp-watch --json", runnable: false, dataSchema: serviceData },
 		{ name: "run", description: "Execute one job now (what launchd runs); writes a receipt (omp-watch tests OMP, scratch-reaper applies scratch quarantine/deletion)", usage: "service run JOB", argument: "JOB", flags: [], example: "omp-kit service run omp-watch --json", runnable: false, dataSchema: serviceData },
 	], example: "omp-kit service list --json", runnable: false, dataSchema: serviceData },
-	{ name: "send", description: "Send a message to a fleet pane and prove it landed (marker poll up to 15 s, one retry, drop-folder fallback; tern:<id> resolves a live Tern block from inspection at send time)", usage: "send SESSION PANE MESSAGE | send --ack-pending RECORD", flags: [
-		{ name: "--drop-dir", value: "PATH", description: "Drop folder for undelivered messages (default: state-root send-drop)" },
-		{ name: "--ack-pending", value: "RECORD", description: "Acknowledge the exact REPLACED_UNPROVEN pending-record path, ledger it and clear suppression; never sends or proves consumption; cannot include a message" },
-		{ name: "--no-bead-reason", value: "TEXT", description: "Send a work dispatch that cites no bead id; the reason is recorded in the result" },
-		{ name: "--until-delivered", value: "SECONDS", description: "Bound in seconds for a busy-seat send (default 300 for Tern sends and dispatches, off for other tmux sends; 0 refuses immediately)" },
-		{ name: "--cwd", value: "PATH", description: "Absolute repository cwd the tern:<id> seat is bound to (default: the session's cwd or repo in fleet-watch.json)" },
-		{ name: "--tern-session", value: "NAME", description: "Tern session name or id holding the tern:<id> block (default: the session's ternSession in fleet-watch.json)" },
-		{ name: "--window-key", value: "EP", description: "Control endpoint of the Tern window holding the block, as opened with `tern --control EP` (default: the session's windowKey in fleet-watch.json; none is TERN_WINDOW_UNBOUND)" },
-	], example: "omp-kit send omp-test %54 \"status update\" --json", runnable: false, dataSchema: sendData },
 	{ name: "brief", description: "Derive a build contract from installed gates and source checks; review landed-line deletion candidates without authorizing them", usage: "brief --repo PATH [--paths PATH...] [--json]", flags: [
 		{ name: "--repo", value: "PATH", description: "Repository whose current installed gates define the contract" },
 		{ name: "--paths", value: "PATH", repeatable: true, description: "Repository-relative working paths to review with the stale-worktree judge; repeatable" },

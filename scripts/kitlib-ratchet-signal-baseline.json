@@ -41,13 +41,12 @@
    "tests/cli/work-doctor.test.ts": 1,
    "tests/e2e/cc14-daemon-kind.sh": 1,
    "tests/e2e/real-home-journey.sh": 1,
-   "tests/e2e/tern-ref.e2e.sh": 1,
    "tests/scripts/pysafe_test.py": 6,
    "tests/scripts/suite_metrics_test.py": 7
   }
  },
  "schema": 1,
  "totals": {
-  "unsafe-signal-pid": 101
+  "unsafe-signal-pid": 100
  }
 }

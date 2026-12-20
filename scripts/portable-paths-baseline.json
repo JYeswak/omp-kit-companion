@@ -16,11 +16,10 @@
     "extensions/zeststream-cast-spawn-cap.ts": 1,
     "scripts/pysafe.py": 1,
     "scripts/readme-check.ts": 1,
-    "src/skill-stations.ts": 2,
-    "src/tern-ref.ts": 1
+    "src/skill-stations.ts": 2
   },
   "schema": 1,
   "totals": {
-    "portable-paths": 21
+    "portable-paths": 20
   }
 }

@@ -62,7 +62,7 @@ const VOLATILE_CACHE_DIR_NAMES: Record<string, true> = {
  * append their own records, seats' `omp-kit send` drops land in send-drop, scratch accounting churns on its own
  * clock, the installed kit-update job records its own runs, and live seats rewrite their own runtime state on
  * their own clock: goal-state records (extensions/kit-goal-state.ts), the imessage-bridge relay cursors and
- * delivery ledgers (src/imessage-bridge.ts), and the send plane's locks and pending proofs (src/send.ts).
+ * delivery ledgers (src/imessage-bridge.ts), and the native seat-write proofs (src/tern-native.ts).
  * UPDPOST1 (0.2.138 and 0.2.139 installs ended PARTIAL on these): the chief's tick and fleet-guard state (chief/),
  * the model-evidence ledgers (model-evidence/) and the native-tool attempt counters (native-tool-attempts.json),
  * all rewritten every few seconds by running seats and chief ticks, never by an install.

@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { deliverToTernSeat, type TernDeliverResult } from "./send.ts";
+import { deliverToTernSeat, type TernDeliverResult } from "./tern-native.ts";
 import type { TernSeatBinding } from "./plane-tern.ts";
 import { ownerRoleFor } from "./intake-route.ts";
 import { INTAKE_LEDGER_REL, type BrRunner } from "./intake-record.ts";

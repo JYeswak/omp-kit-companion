@@ -9,11 +9,31 @@
  * named panes with apply=true, strictly serially (one pane fully verified
  * before the next starts), and only when a fresh re-read still says READY.
  */
-import { composerHasText } from "./send.ts";
 import { paneIsBusy } from "./fleet-watch.ts";
 import type { FleetIo, FleetProcess } from "./fleet-flywheel-doctor.ts";
 import { gateFleetWake, livesetProject } from "./fleet-liveset.ts";
 import type { LivesetRefusal } from "./fleet-liveset.ts";
+
+/** Composer region of a tmux pane capture: after the latest border above a ❯ prompt. */
+function composerRegionLines(capture: string): string[] {
+	const lines = capture.split("\n");
+	let composerStart = -1;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!.trimStart();
+		if (line.startsWith("╭──")) composerStart = i + 1;
+		if (line.startsWith("─") && lines[i + 1]?.trimStart().startsWith("❯")) composerStart = i + 1;
+	}
+	if (composerStart < 0) return [];
+	const tail = lines.slice(composerStart);
+	const promptAt = tail.findIndex((line) => /^\s*❯/.test(line));
+	if (promptAt < 0) return tail;
+	const region: string[] = [tail[promptAt]!.replace(/^\s*❯\s?/, "")];
+	for (let i = promptAt + 1; i < tail.length; i++) {
+		if (/^\s*─/.test(tail[i]!)) break;
+		region.push(tail[i]!);
+	}
+	return region;
+}
 export type RespawnVerdict =
 	| "READY"
 	| "SKIP-BUSY"
@@ -241,7 +261,7 @@ function buildRow(
 		return { ...row, verdict: "SKIP-FROZEN", reason: `capture of ${pane.id} failed; reported only` };
 	}
 	const idle = !paneIsBusy(capture);
-	const draft = composerHasText(capture);
+	const draft = composerRegionLines(capture).join("\n").trim().length > 0;
 	const settled: Omit<RespawnRow, "verdict" | "reason"> = { ...row, idle, composerDraft: draft, stale: startedAt < relinkAtMs };
 	if (!idle) {
 		return { ...settled, verdict: "SKIP-BUSY", reason: `pane shows a spinner; reported only` };

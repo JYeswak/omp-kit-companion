@@ -25,7 +25,7 @@
    "installer/install.py": 4,
    "scripts/bead_lint.py": 1,
    "scripts/br-create-lint.py": 1,
-   "scripts/br_create_guard_core.py": 2,
+   "scripts/br_create_guard_core.py": 1,
    "scripts/context-inventory.ts": 1,
    "scripts/converge-mutants.ts": 1,
    "scripts/differential-fuzz.ts": 2,
@@ -96,13 +96,11 @@
    "src/runtime.ts": 2,
    "src/scratch.ts": 2,
    "src/secrets-doctor.ts": 7,
-   "src/send.ts": 1,
    "src/service-run.ts": 1,
    "src/service.ts": 2,
    "src/services.ts": 3,
    "src/session-doctor.ts": 1,
    "src/stale-worktree-doctor.ts": 1,
-   "src/tern-ref.ts": 4,
    "src/tern/transport.ts": 1,
    "src/test-runner.ts": 1,
    "src/tmux-socket.ts": 2,
@@ -227,7 +225,6 @@
    "tests/cli/scratch-seat-owner.test.ts": 4,
    "tests/cli/scratch.test.ts": 8,
    "tests/cli/secrets-doctor.test.ts": 2,
-   "tests/cli/send.test.ts": 12,
    "tests/cli/service-daemon.test.ts": 2,
    "tests/cli/service-fleet.test.ts": 2,
    "tests/cli/service-run.test.ts": 6,
@@ -267,6 +264,6 @@
  },
  "schema": 1,
  "totals": {
-  "raw-spawn": 734
+  "raw-spawn": 716
  }
 }

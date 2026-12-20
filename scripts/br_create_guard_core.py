@@ -13,6 +13,7 @@ from typing import NoReturn
 import unicodedata
 
 import kitlib_lock  # sibling in scripts/ and in every release (KL08 persistent private resource locks)
+import kitlib_run  # sibling in scripts/ and in every release (bounded leaf tern send)
 
 SIMILARITY_THRESHOLD = 0.30
 MIN_SHARED_TOKENS = 3
@@ -508,17 +509,20 @@ def send_sweep_page(policy: tuple[int, tuple[str, str] | None], issues: list[dic
               file=sys.stderr)
         return
     session, pane = coordinator
-    command = ["omp-kit", "send", session, pane, message, "--no-bead-reason",
-               "creation-sweep-review", "--until-delivered", "15", "--json"]
+    block = f"{session}/{pane}"
+    cwd = os.environ["BR_SHIM_PROJECT"]
     try:
-        result = subprocess.run(command, cwd=os.environ["BR_SHIM_PROJECT"], capture_output=True,  # pysafe: leaf omp-kit send with --until-delivered 15; timeout bounds the wait, DEVNULL stdin
-                                text=True, timeout=30, stdin=subprocess.DEVNULL)
-        receipt = json.loads(result.stdout) if result.stdout else {}
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+        pasted = kitlib_run.run(["tern", "send", block, "paste", message], deadline_s=30, cwd=cwd)
+        entered = (kitlib_run.run(["tern", "send", block, "keys", "Enter"], deadline_s=30, cwd=cwd)
+                   if pasted.rc == 0 else None)
+    except (OSError, ValueError) as error:
         print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED {error}; review list follows:\n{message}",
               file=sys.stderr)
         return
-    if result.returncode or receipt.get("status") != "OK" or receipt.get("overall") != "OK":
-        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED rc={result.returncode} "
-              f"receipt={result.stdout.strip()[:300]} stderr={result.stderr.strip()[:300]}\n{message}",
+    if pasted.rc != 0 or entered is None or entered.rc != 0:
+        failed = entered if entered is not None else pasted
+        stdout = failed.stdout.decode("utf-8", "replace").strip()[:300]
+        stderr = failed.stderr.decode("utf-8", "replace").strip()[:300]
+        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED rc={failed.rc} timed_out={failed.timed_out} "
+              f"stdout={stdout} stderr={stderr}\n{message}",
               file=sys.stderr)

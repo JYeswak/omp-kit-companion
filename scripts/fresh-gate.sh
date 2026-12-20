@@ -1714,8 +1714,6 @@ gate_focused() {
 				needs_live=1 ;;
 			tests/live/*)
 				needs_live=1 ;;
-			tests/test-preload.ts)
-				focus_tests="$focus_tests tests/cli/send-consumed.test.ts" ;;
 			esac
 	done
 # CI installs apt shellcheck (currently v0.9.0) while developers run newer

@@ -27,7 +27,6 @@ import {
 import type { SeatRecordState, TernObserverIo } from "../../src/plane-tern.ts";
 import type { SessionJournalResult } from "../../src/session-journal.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { buildTernProofKey, proveTernEntry } from "../../src/send.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 /** Every journal fixture this file parses; the bounded-tail equivalence test at the end replays them all. */
@@ -439,8 +438,9 @@ test("SENDFAST1: a working seat whose seat record is busy reads BUSY with its ru
 });
 
 // SENDFAST1.leaf (ompkit-fp72.135.3.84): live 2026-10-30, OMP wrote activeLeafId b4e742ec on two auto-thinking usage
-// entries forked beside a `memory` usage; the branch then grew below b4e742ec, and the stale hint made every later
-// idle send prove UNCERTAIN ENTRY_OFF_ACTIVE_BRANCH (then SUPPRESSED_PENDING). Shape replayed from that journal.
+// entries forked beside a `memory` usage; the branch then grew below b4e742ec. The retired send.ts prover judged
+// proof from the resolved leaf; the native surface proves cursor-bounded instead, so only the parser's leaf
+// resolution is asserted here. Shape replayed from that journal.
 describe("SENDFAST1.leaf", () => {
 	const entry = (fields: Record<string, unknown>) => JSON.stringify(fields);
 	const msg = (id: string, parentId: string, role: string, content: string, stop?: string) =>
@@ -457,31 +457,17 @@ describe("SENDFAST1.leaf", () => {
 	// The sibling and fork fixtures end on a branch that is not active. A bounded tail cut so narrow that it has lost
 	// the hint sees only that branch's last message and decides BUSY, so they are parsed outside the tail-equivalence
 	// corpus (parseSessionJournalImpl); the linear fixture stays in it.
-	const keyFor = (text: string, marker: string, parse: (t: string) => SessionJournalResult = parseSessionJournal) => {
-		const j = parse(text);
-		if (j.status !== "KNOWN") throw new Error(`fixture not KNOWN: ${JSON.stringify(j)}`);
-		return { leaf: j.leafId, key: buildTernProofKey(text, j, { kind: "message", payload: `hi\n[${marker}]`, marker, objective: "" }) };
-	};
-	const marked = (id: string, parentId: string, marker: string) =>
-		entry({ type: "message", id, parentId, message: { role: "user", content: `hi\n[${marker}]` } }) + "\n";
-
-	test("SENDFAST1.leaf: a stale hint followed by a linear chain resolves to its tip, so the next USER entry is PROVEN", () => {
-		const before = journalOf(hinted);
-		const { leaf, key } = keyFor(before, "kit-send-leaf1");
-		// Planted: the hint taken as the leaf (the old code) leaves this entry UNCERTAIN ENTRY_OFF_ACTIVE_BRANCH.
-		expect(proveTernEntry(before + marked("live", "x1", "kit-send-leaf1"), key))
-			.toEqual({ status: "PROVEN", offset: Buffer.byteLength(before), entryId: "live", steering: false });
-		expect(leaf).toBe("x1");
+	test("SENDFAST1.leaf: a stale hint followed by a linear chain resolves to its tip", () => {
+		const j = parseSessionJournal(journalOf(hinted));
+		// Planted: the hint taken as the leaf (the old code) resolved here instead of the tip.
+		expect(j).toMatchObject({ leafId: "x1" });
 	});
 
-	test("SENDFAST1.leaf: a marker on a genuine sibling branch stays UNCERTAIN ENTRY_OFF_ACTIVE_BRANCH", () => {
+	test("SENDFAST1.leaf: a genuine sibling branch does not move the resolved leaf", () => {
 		// s1 is a real message forked below a1 after the main chain: not the active branch.
-		const before = journalOf([...hinted, msg("s1", "a1", "user", "aside")]);
-		const { leaf, key } = keyFor(before, "kit-send-leaf2", parseSessionJournalImpl);
-		// Planted: a leaf taken as the newest entry (s1) would turn this off-branch entry into PROVEN.
-		expect(proveTernEntry(before + marked("live", "s1", "kit-send-leaf2"), key))
-			.toEqual({ status: "UNCERTAIN", reason: "ENTRY_OFF_ACTIVE_BRANCH" });
-		expect(leaf).toBe("x1");
+		const j = parseSessionJournalImpl(journalOf([...hinted, msg("s1", "a1", "user", "aside")]));
+		// Planted: a leaf taken as the newest entry (s1) resolved here.
+		expect(j).toMatchObject({ leafId: "x1" });
 	});
 
 	test("SENDFAST1.leaf: a fork after the hint stops the walk at the fork, resolving to neither branch", () => {
@@ -490,10 +476,6 @@ describe("SENDFAST1.leaf", () => {
 		const j = parseSessionJournalImpl(before);
 		// Planted: taking either child of the fork (u2 or u3) as the leaf fails here.
 		expect(j).toMatchObject({ leafId: "m1" });
-		if (j.status !== "KNOWN") return;
-		const key = buildTernProofKey(before, j, { kind: "message", payload: "hi\n[kit-send-leaf3]", marker: "kit-send-leaf3", objective: "" });
-		expect(proveTernEntry(before + marked("live", "u3", "kit-send-leaf3"), key))
-			.toEqual({ status: "UNCERTAIN", reason: "ENTRY_OFF_ACTIVE_BRANCH" });
 	});
 });
 
@@ -1190,7 +1172,7 @@ test("WAKEWINDOW1: widening does not turn a hidden unresolved async job into IDL
 		window: { anchored: true, leafProven: true } });
 });
 
-test("SESSIONCAP2: a busy journal above 512 MiB stays bounded and preserves appended-message proof", () => {
+test("SESSIONCAP2: a busy journal above 512 MiB stays bounded and keeps appended messages readable", () => {
 	const path = join(tailTmp.path, "busy-above-512m.jsonl");
 	const fd = openSync(path, "w");
 	try {
@@ -1216,13 +1198,10 @@ test("SESSIONCAP2: a busy journal above 512 MiB stays bounded and preserves appe
 	expect(view.readSteps?.reduce((total, step) => total + step.bytesRead, 0))
 		.toBeLessThanOrEqual(SESSION_TAIL_WINDOW_BYTES + SESSION_HEAD_BYTES + 1);
 	if (journal.status !== "KNOWN") throw new Error("SESSIONCAP2 active turn was not proven");
-	const sent = { kind: "message" as const, marker: "kit-send-sessioncap2", objective: "",
-		payload: "Read the pending mail.\nkit-send-sessioncap2" };
-	const key = buildTernProofKey(view, journal, sent);
-	const wrongPayload = buildTernProofKey(view, journal, { ...sent, payload: sent.payload + " different" });
-	appendFileSync(path, nativeMessage("large-delivered", "large-assistant", 4, userText(sent.payload)) + "\n");
+	const payload = "Read the pending mail.\nkit-send-sessioncap2";
+	appendFileSync(path, nativeMessage("large-delivered", "large-assistant", 4, userText(payload)) + "\n");
 	const fresh = readSessionView(defaultTernIo(), path);
 	if (fresh === null) throw new Error("SESSIONCAP2 appended journal was unreadable");
-	expect(proveTernEntry(fresh, key)).toMatchObject({ status: "PROVEN", offset: view.fileSize, entryId: "large-delivered" });
-	expect(proveTernEntry(fresh, wrongPayload).status).toBe("ABSENT");
+	expect(fresh.fileSize).toBeGreaterThan(view.fileSize);
+	expect(sessionJournalDecision(parseSessionView(fresh))).toBe("BUSY");
 }, fixtureDeadlineS(30) * 1000);

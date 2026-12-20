@@ -634,7 +634,7 @@ class Allowlist(unittest.TestCase):
         # the dead tracker-recovery code (ompkit-1ra0d.123), independent of Git history:
         # commit-gate archives have no HEAD. A shrink moves this pin; nothing else may.
         self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                         "b60d6021a43d6be51c8ae5fa7b19256a9edea6b929eccad50105c8301a6f2d83")
+                         "47ff60fc4a97a0f247a12d13bf911d32213ea6f265983aafa52a4862572e2e38")
         self.assertEqual(set(json.loads(raw)["counts"]), {"raw-spawn"})
 
 
