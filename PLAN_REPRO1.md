@@ -1,5 +1,7 @@
 # REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command
 
+Planning-Review: PASS — commit e7beb86b6ad7c34fa650e1970fd7289cb3f38077, plan sha256 3e81e76928afe94925ff956032b781a4d844f1b2380e5970e9eec479115dc87d, evidence /Users/josh/Developer/omp-kit/var/agent-tmp/annus-parity.19711/plan-review-published.md
+
 ## What it is
 
 Successor planning candidate for `omp-kit site repro` (J-2026-12-19-12, Board #202292, `ompkit-kkjdg4`). It adopts the earlier inventory, permission and artifact manifests, exact byte/pixel proof, generator, preview and brand pipeline rather than reopening the fixed-count draft. The former 15-site list, proprietary logged-in replicas, and tolerance floor are out. The frozen revision `c0fe0117919ff80f9d0516439d493e1febc50bc3` / SHA-256 `f7b6267860f3498890e904ec014697fd5397c161be663fc311fdc6d17f09c70f` remains rejected and unmodified. UNVERIFIED: this candidate owns only this plan file. Its checkout parent is commit 5167162f32cdc763b9cefe3260f3118bd4b67a07 (on origin/main, not an ancestor of v0.2.224; see Pin corrections). It carries no private source, approvals, keys, or product implementation. Board #202292, J-2026-12-19-12, ompkit-kkjdg4.
