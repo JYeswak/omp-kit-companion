@@ -3285,7 +3285,7 @@ export async function exactParentCandidateGate(
 		// The gate's range is the exact parent land verified (--base), never a guess from the newest local tag: a checkout older than the daily cut would otherwise judge commits whose changelog fragments the cut already folded.
 		// REUSEMEASURE1 (PLAN D D1): name the producer of this run, so the ledger's `origin` key can separate
 		// land-gate runs from every other caller of fresh-gate.sh without guessing from timing.
-		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, deadlineS - 600)) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
+		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
 		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
 		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
