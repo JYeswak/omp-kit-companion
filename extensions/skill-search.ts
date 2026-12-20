@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { DEFAULT_LIMIT, MAX_LIMIT, SkillFindError, loadIndex, renderPlain } from "../src/skill-find.ts";
-import { hybridSearch, vectorPath } from "../src/skill-embed.ts";
 import { logSkillSearch } from "../src/skill-canary.ts";
 
 /** The slice of the host's tool context this tool reads. */
@@ -18,7 +17,7 @@ export default function skillSearch(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "skill_search",
 		label: "Find a skill",
-		description: "Find an installed skill for a task. Returns skill:// URIs ranked by BM25 over every skill's name, description and trigger phrases, including skills not listed in <skills>.\n\n"
+		description: "Find an installed skill for a task. Returns skill:// URIs ranked by BM25 over the native skill set, including skills not listed in <skills>.\n\n"
 			+ "Use it when the task names a domain, tool or workflow and no listed skill clearly fits, and before deciding that no skill applies. Query with the task's own nouns and verbs, not a skill name. "
 			+ "Then `read skill://NAME` for the best hit. `no strong match` means only a weak wording overlap: read a hit only if its description fits, otherwise proceed without a skill. Read-only; indexes user-level skills.",
 		approval: "read",
@@ -31,11 +30,11 @@ export default function skillSearch(pi: ExtensionAPI): void {
 		async execute(_id, { query, limit = DEFAULT_LIMIT }, _signal, _onUpdate, ctx?: ToolContext) {
 			try {
 				const { index, status } = await loadIndex();
-				const { result, embed } = await hybridSearch(index, query, limit, vectorPath(status.cache_path));
-				if (await logSkillSearch(query, result, embed.note, ctx?.sessionManager?.getSessionId?.()) === "dropped") queryLogDropped += 1;
+				const result = index.search(query, limit);
+				if (await logSkillSearch(query, result, undefined, ctx?.sessionManager?.getSessionId?.()) === "dropped") queryLogDropped += 1;
 				return {
-					content: [{ type: "text" as const, text: renderPlain(result, status, embed) }],
-					details: { strong: result.strong, hits: result.hits.length, mode: result.mode, embed_ms: embed.ms, source: status.source, reason: status.reason, stale: status.stale, skills: status.skills, query_log_dropped: queryLogDropped },
+					content: [{ type: "text" as const, text: renderPlain(result, status) }],
+					details: { strong: result.strong, hits: result.hits.length, source: status.source, reason: status.reason, stale: status.stale, skills: status.skills, query_log_dropped: queryLogDropped },
 				};
 			} catch (error) {
 				throw new Error(error instanceof SkillFindError ? `${error.code}: ${error.message}` : `skill_search failed: ${error instanceof Error ? error.message : String(error)}`);
