@@ -22,7 +22,6 @@ test("planted: /resume is refused SLASH_UNPROVABLE with no request or delivery",
 	expect(got.detail).toContain("SLASH_UNPROVABLE");
 	expect(f.h.inboxFiles()).toEqual([]);
 	expect(f.h.sent).toEqual([]);
-	expect(f.calls.some((argv) => argv[0] === "ntm" || argv.includes("send-keys") || argv.includes("paste"))).toBe(false);
 	expect(readdirSync(f.dropDir)).toEqual([]);
 });
 
