@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, parse, relative, resolve, sep } from "node:path";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import type { PresentationResult } from "./output.ts";
 import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts"; import { checkPlanCitations, emptyPlanCitationReport, type PlanCitationReport } from "./planning-cite.ts"; import { planningSkillsLines, readSkillsBesidePlan, type PlanSkillFinding } from "./planning-skills.ts"; import { checkPlanMustEnforcers, type PlanMustReport } from "./planning-must-enforcer.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -8,9 +8,10 @@ import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
 import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts";
 import { checkPlanningStations, planningStationLines, type PlanningStationReport } from "./planning-stations.ts";
-import { decodeNativeDependencies, decodeNativeList, decodeNativeShow, decodeNativeShowRow, isJsonRecord, type NativeIssue, type NativeIssueDetails } from "./planning-native.ts";
+import { decodeNativeDependencies, decodeNativeList, decodeNativeShow, decodeNativeShowRow, isJsonRecord, safeDbDirectory, safeTrackerRoot, type TrackerLocation, type NativeIssue, type NativeIssueDetails } from "./planning-native.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
-import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
+import { boxRole, commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
+import { rehearsePlan, type RehearsalBox } from "./planning-rehearse.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
 type PlanItem = {
 	slug: string;
@@ -34,9 +35,10 @@ type PlanItem = {
 	outputs: string[];
 	inputs: string[];
 	oracles: string[];
+	rehearsal: { repo: string; tracker: string; land: string; parentCommit: string; paths: string[] };
 };
 type UnparseableBlock = { line: number; slug: string | null; heading: string; reasons: string[] };
-type ItemFinding = { line?: number; slug?: string; code: string; message: string };
+type ItemFinding = { line?: number; slug?: string; parent?: string | null; box?: number | null; code: string; message: string };
 type CoverageFinding = { slug: string; line: number; letter: string; missing_positive: boolean; missing_planted_negative: boolean };
 type PlanCycle = { slugs: string[]; path: string[] };
 type CapturedCommand = { exit_code: number | null; stdout: string; stderr: string; error: string | null };
@@ -115,6 +117,7 @@ type ConvertReport = {
 	uncovered_what_letters: CoverageFinding[];
 	unparseable_blocks: UnparseableBlock[];
 	item_findings: ItemFinding[];
+	rehearsal_boxes?: RehearsalBox[];
 	br_lint_exit_code: number | null;
 	br_lint_finding_count: number | null;
 	br_lint_clean: boolean | null;
@@ -154,7 +157,7 @@ type BlockHeader = { slug: string; title: string; inlineType: string | null; inl
 const BR_TIMEOUT_MS = 60_000;
 const BR_MAX_BUFFER = 64 * 1024 * 1024;
 const ADMISSION_SHOW_BATCH = 256; // Bound each argv and detail response; ordinary missions fit one show.
-const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM", "OUTPUT", "INPUT", "ORACLE"] as const;
+const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM", "OUTPUT", "INPUT", "ORACLE", "repo", "tracker", "land", "parent-commit", "paths", "plant-parent"] as const;
 const ALLOWED_LABEL_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:";
 const ALLOWED_SLUG_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-";
 const VALID_TYPES = ["task", "feature", "bug", "epic"];
@@ -314,6 +317,11 @@ function parseBlock(lines: string[], header: BlockHeader, line: number): { item:
 		outputs: parseDelimited(fieldValue(fields, "OUTPUT")),
 		inputs: parseDelimited(fieldValue(fields, "INPUT")),
 		oracles: parseDelimited(fieldValue(fields, "ORACLE")),
+		rehearsal: {
+			repo: fieldValue(fields, "repo"), tracker: fieldValue(fields, "tracker"), land: fieldValue(fields, "land"),
+			parentCommit: fieldValue(fields, "parent-commit") || /^Source checked at ([a-f0-9]+);/.exec(fieldValue(fields, "NO-CLAIM"))?.[1] || "",
+			paths: [...fieldValue(fields, "paths").split(/\s+/), fieldValue(fields, "plant-parent").split(/\s+/)[0] ?? ""].filter(Boolean),
+		},
 	};
 	return { item, reasons: [] };
 }
@@ -523,10 +531,11 @@ function coverageFindings(items: PlanItem[]): CoverageFinding[] {
 			continue;
 		}
 		const boxes = acceptanceBoxes(item.acceptance);
+		const isNegative = (box: AcceptanceBox) => boxRole(box.text) === "witness" || box.text.toLowerCase().includes("planted negative");
 		for (const letter of letters) {
 			const matching = boxes.filter((box) => Boolean(box.scopeMask & (1 << (letter.charCodeAt(0) - 97))));
-			const hasNegative = matching.some((box) => box.text.toLowerCase().includes("planted negative"));
-			const hasPositive = matching.some((box) => !box.text.toLowerCase().includes("planted negative"));
+			const hasNegative = matching.some(isNegative);
+			const hasPositive = matching.some((box) => !isNegative(box));
 			if (!hasPositive || !hasNegative) findings.push({ slug: item.slug, line: item.line, letter, missing_positive: !hasPositive, missing_planted_negative: !hasNegative });
 		}
 	}
@@ -602,6 +611,11 @@ function descriptionFor(item: PlanItem, planPath: string, textOnlyDependencies: 
 		["existing", item.existing],
 		["parent", item.parent],
 		["discovered-from", item.discoveredFrom],
+		["repo", item.rehearsal.repo],
+		["tracker", item.rehearsal.tracker],
+		["land", item.rehearsal.land],
+		["parent-commit", item.rehearsal.parentCommit],
+		["paths", item.rehearsal.paths.join(" ")],
 		["relates", item.relates],
 		["remove-depends-on", item.removeDependsOn],
 		["depends-on references kept as text", textOnlyDependencies.join(", ")],
@@ -613,76 +627,25 @@ function descriptionFor(item: PlanItem, planPath: string, textOnlyDependencies: 
 	return sections.join("\n").trim();
 }
 
-function safeDbDirectory(path: string, cwd: string): { directory: string; database: string } | { error: string } {
-	const directory = resolve(cwd, path);
-	if (directory.split(sep).includes(".beads")) return { error: "--db must not be inside a `.beads` tracker directory" };
-	if (directory === parse(directory).root) return { error: "--db must name a dedicated isolated directory" };
-	let current = parse(directory).root;
-	for (const component of directory.slice(current.length).split(sep)) {
-		if (!component) continue;
-		current = join(current, component);
-		try {
-			if (lstatSync(current).isSymbolicLink()) return { error: "--db path contains a symbolic link" };
-		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") break;
-			return { error: "--db path cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
-		}
+function amendTargetFinding(items: PlanItem[], tracker: TrackerLocation | undefined, reader: string | undefined): ItemFinding | null {
+	const amend = items.filter(item => item.existing.endsWith(" (amend)"));
+	if (!amend.length) return null;
+	for (const item of amend) {
+		const fields = { slug: item.slug, line: item.line, parent: item.rehearsal.parentCommit || null, box: null };
+		if (!tracker || !reader)
+			return { ...fields, code: "AMEND_TRACKER_REQUIRED", message: "An explicit (amend) requires --tracker-root with a readable native database." };
+		const id = item.existing.slice(0, -8);
+		const read = runSync([reader, "show", "--db", tracker.database, ...NATIVE_ARGS, "--json", "--", id], {
+			cwd: tracker.commandCwd, env: { ...process.env, RUST_LOG: "warn" }, deadline_s: 3, max_output_bytes: 2 << 20,
+		});
+		const decoded = read.rc === 0 && !read.truncated ? decodeNativeShow(new TextDecoder().decode(read.stdout), id) : null;
+		if (!decoded?.issue || decoded.error)
+			return { ...fields, code: "AMEND_TARGET_UNREADABLE", message: `Cannot read ${id} from the selected live tracker; it will not be created.` };
+		if (decoded.issue.status !== "open")
+			return { ...fields, code: "AMEND_TARGET_NOT_OPEN", message: `Live target ${id} must be OPEN; observed ${decoded.issue.status}.` };
 	}
-	try {
-		const stat = lstatSync(directory);
-		if (stat.isSymbolicLink() || !stat.isDirectory()) return { error: "--db must be a real directory, not a file or link" };
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-			return { error: "--db directory cannot be inspected: " + (error instanceof Error ? error.message : String(error)) };
-		try {
-			mkdirSync(directory, { recursive: true, mode: 0o700 });
-		} catch (createError) {
-			return { error: "cannot create isolated --db directory: " + (createError instanceof Error ? createError.message : String(createError)) };
-		}
-	}
-	try {
-		const names = readdirSync(directory);
-		const unexpected = names.filter((name) => name !== ".owner");
-		if (unexpected.length) return { error: "--db directory is not fresh; unexpected entries: " + unexpected.join(", ") };
-		if (names.includes(".owner")) {
-			const owner = lstatSync(join(directory, ".owner"));
-			if (!owner.isFile() || owner.isSymbolicLink()) return { error: "--db .owner must be a regular file" };
-		}
-	} catch (error) {
-		return { error: "--db directory cannot be inspected: " + (error instanceof Error ? error.message : String(error)) };
-	}
-	return { directory, database: join(directory, ".beads", "beads.db") };
+	return null;
 }
-
-function safeTrackerRoot(path: string, cwd: string): { trackerRoot: string; commandCwd: string; database: string } | { error: string } {
-	if (!path.trim()) return { error: "--tracker-root requires a non-empty directory" };
-	const trackerRoot = resolve(cwd, path);
-	let current = parse(trackerRoot).root;
-	for (const component of trackerRoot.slice(current.length).split(sep)) {
-		if (!component) continue;
-		current = join(current, component);
-		try {
-			if (lstatSync(current).isSymbolicLink()) return { error: "--tracker-root path contains a symbolic link" };
-		} catch (error) {
-			return { error: "--tracker-root path cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
-		}
-	}
-	try {
-		const rootStat = lstatSync(trackerRoot);
-		if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { error: "--tracker-root must be a real directory, not a file or link" };
-		const isBeadsDirectory = parse(trackerRoot).base === ".beads";
-		const beadsDirectory = isBeadsDirectory ? trackerRoot : join(trackerRoot, ".beads");
-		const beadsStat = isBeadsDirectory ? rootStat : lstatSync(beadsDirectory);
-		if (beadsStat.isSymbolicLink() || !beadsStat.isDirectory()) return { error: "--tracker-root must contain a real `.beads` directory" };
-		const database = join(beadsDirectory, "beads.db");
-		const databaseStat = lstatSync(database);
-		if (databaseStat.isSymbolicLink() || !databaseStat.isFile()) return { error: "--tracker-root must contain a regular `.beads/beads.db` file" };
-		return { trackerRoot, commandCwd: isBeadsDirectory ? parse(trackerRoot).dir : trackerRoot, database };
-	} catch (error) {
-		return { error: "--tracker-root cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
-	}
-}
-
 
 function runBrCommand(args: string[], database: string, cwd: string, input?: string, actor = "planning-convert-dry-run"): CapturedCommand {
 	try {
@@ -872,7 +835,9 @@ function reportText(data: ConvertReport): string {
 	if (data.planning_stations) lines.push(...planningStationLines(data.planning_stations));
 	lines.push("", "Item findings:");
 	if (!data.item_findings.length) lines.push("(none)");
-	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "") + " " + finding.code + ": " + finding.message);
+	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "")
+		+ (finding.box != null ? ` box ${finding.box}` : "") + (finding.parent ? ` at ${finding.parent}` : "") + " " + finding.code + ": " + finding.message);
+	if (data.rehearsal_boxes) lines.push(`Rehearsed acceptance boxes: ${data.rehearsal_boxes.length} (parent evidence, not candidate verification)`);
 	lines.push("", "Claim citations:"); const claim = data.claim_citations ?? emptyPlanCitationReport(); if (!claim.findings.length) lines.push("(none)"); else for (const finding of claim.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); const must = data.plan_must_enforcers; lines.push("", "Must/enforcer checks:"); if (!must || !must.findings.length) lines.push("(none)"); else for (const finding of must.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); lines.push("", "Beads over one product file:");
 	const widthEntries = data.beads_over_one_product_file ?? [];
 	if (!widthEntries.length) lines.push("(none)");
@@ -938,7 +903,7 @@ function finish(data: ConvertReport, code: BrExitCode): PresentationResult {
 		: reportText(data);
 	const command = data.admission ? "omp-kit planning convert --admit --plan PATH --mission M --tracker-root DIR"
 		: data.apply ? "omp-kit planning convert --plan PATH --mission M --apply --tracker-root DIR --actor ACTOR"
-		: "omp-kit planning convert --plan PATH --mission M --dry-run --db DIR";
+		: "omp-kit planning convert --plan PATH --mission M --dry-run --db DIR [--tracker-root DIR]";
 	return { code, data, verification: code === 0 ? "PERFORMED" : "UNVERIFIED", commands: [command] };
 }
 
@@ -1379,6 +1344,15 @@ function runPlanningConvertApply(
 		};
 	};
 
+	const explicitAmend = items.filter(item => item.existing.endsWith(" (amend)"));
+	if (explicitAmend.length) {
+		const br = resolveRealBr(process.env.PATH);
+		const finding = amendTargetFinding(explicitAmend, tracker, br.ok ? br.path : undefined);
+		if (finding) {
+			data.item_findings.push(finding);
+			return refuse(finding.message);
+		}
+	}
 	let parentCreated = false;
 	if (newItems.some((item) => !item.parent) && !parentId) {
 		const result = runApplyBr(["create", "--title", data.mission + " applied plan", "--type", "epic", "--priority", "0",
@@ -1529,16 +1503,17 @@ function runPlanningConvertApply(
 
 export type PlanningConvertOptions = { planPath: string; mission: string; cwd?: string } & (
 	| { apply: true; trackerRoot: string; actor: string; amendAcceptance?: boolean; dbDir?: never }
-	| { apply?: false; dbDir: string; actor?: never; amendAcceptance?: never; trackerRoot?: never }
+	| { apply?: false; dbDir: string; actor?: never; amendAcceptance?: never; trackerRoot?: string }
 );
-export function runPlanningConvert(options: PlanningConvertOptions): PresentationResult {
+export async function runPlanningConvert(options: PlanningConvertOptions): Promise<PresentationResult> {
 	const cwd = resolve(options.cwd ?? process.cwd());
 	const planPath = resolve(cwd, options.planPath);
 	const mission = options.mission.trim();
 	const requestedDb = options.apply ? options.trackerRoot : options.dbDir;
 	const initial = baseReport(planPath, mission, requestedDb);
 	initial.apply = options.apply === true;
-	if (options.apply) initial.tracker_root = options.trackerRoot;
+	if (options.apply) initial.writes_landed = [];
+	if (options.trackerRoot) initial.tracker_root = options.trackerRoot;
 	const refuse = (code: string, message: string): PresentationResult => {
 		initial.overall = "REFUSED";
 		initial.item_findings = [{ code, message }];
@@ -1574,15 +1549,35 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	});
 	if (!items.length && !parsed.unparseable.length)
 		return refuse("NO_PLAN_ITEMS", "no executable plan items found: executable items must sit inside a fenced ```text block");
-	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
-	initial.planning_stations = checkPlanningStations(source, items, cwd, parsed.reviewLines.length > 0);
-	if (initial.planning_stations.status === "FAIL") return finish(initial, 1);
-	const database = safeDbDirectory(requestedDb, cwd);
-	if ("error" in database) {
+	if (!options.apply) {
+		initial.planning_stations = checkPlanningStations(source, items, cwd, parsed.reviewLines.length > 0);
+		if (initial.planning_stations.status === "FAIL") return finish(initial, 1);
+	}
+	const database = options.apply ? null : safeDbDirectory(requestedDb, cwd);
+	if (database && "error" in database) {
 		initial.overall = "REFUSED";
 		initial.db_refusal = database.error;
 		return finish(initial, 1);
 	}
+	const tracker = options.trackerRoot ? safeTrackerRoot(options.trackerRoot, cwd) : undefined;
+	if (tracker && "error" in tracker) return refuse("TRACKER_UNREADABLE", tracker.error);
+	const planRehearsal = await rehearsePlan(items.map(item => ({
+		slug: item.slug, line: item.line, ...item.rehearsal, boxes: parseBoxes(canonicalAcceptance(item.acceptance)),
+	})), cwd, tracker ? parse(tracker.commandCwd).base : undefined);
+	initial.rehearsal_boxes = planRehearsal.results;
+	const refusePreflight = (finding: ItemFinding) => {
+		initial.item_findings = [...findings, finding];
+		initial.overall = "REFUSED";
+		return finish(initial, 1);
+	};
+	if (planRehearsal.finding) return refusePreflight(planRehearsal.finding);
+	const readBr = tracker && items.some(item => item.existing.endsWith(" (amend)")) ? resolveRealBr(process.env.PATH) : undefined;
+	const targetFinding = amendTargetFinding(items, tracker, readBr?.ok ? readBr.path : undefined);
+	if (targetFinding) return refusePreflight(targetFinding);
+	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
+	if (!database) return refuse("INVALID_DB", "Missing isolated projection database.");
+	try { mkdirSync(database.directory, { recursive: true, mode: 0o700 }); }
+	catch (error) { return refuse("INVALID_DB", error instanceof Error ? error.message : String(error)); }
 	const resolvedBr = resolveRealBr(process.env.PATH);
 	if (!resolvedBr.ok) {
 		initial.overall = "REFUSED";

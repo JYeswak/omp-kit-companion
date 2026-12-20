@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runPlanningConvert } from "../../src/planning-convert.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { boundFixturePlan, planningFixtureParent } from "./planning-convert.helpers.ts";
 
 const failureClass = "BLOCKED:admit:preflight";
 const fullRoute = ["build", "review", "push/PR", "CI", "land", "verify", "close", "release", "install", "live use", "rollback"];
@@ -49,7 +50,7 @@ function failureTable(row: string): string {
 ${row}\n\n`;
 }
 
-function checkPlan(markdown: string, states = ["CLOSED", failureClass, "BUILDING"]) {
+async function checkPlan(markdown: string, states = ["CLOSED", failureClass, "BUILDING"]) {
 	const scratch = ownedTmp("planning-stations-fixture", { autoCleanup: false });
 	try {
 		// Dry-run databases reject symlink ancestors; macOS TMPDIR can start with /var.
@@ -61,8 +62,8 @@ function checkPlan(markdown: string, states = ["CLOSED", failureClass, "BUILDING
 			writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: cwd, attempt: 1, state }));
 		}
 		const planPath = join(cwd, "PLAN.md");
-		writeFileSync(planPath, markdown);
-		return runPlanningConvert({ planPath, mission: "stations", cwd, dbDir: join(cwd, "db") });
+		writeFileSync(planPath, boundFixturePlan(markdown, cwd, planningFixtureParent(cwd), "stations"));
+		return await runPlanningConvert({ planPath, mission: "stations", cwd, dbDir: join(cwd, "db") });
 	} finally {
 		scratch.cleanup();
 	}
@@ -74,11 +75,11 @@ function coveredPlan(row: string, stations = fullRoute): string {
 
 const deadline = fixtureDeadlineS(15) * 1000;
 
-test("PLANSTATIONS1 regression: an empty default ledger does not block an unreviewed draft without a station section", () => {
+test("PLANSTATIONS1 regression: an empty default ledger does not block an unreviewed draft without a station section", async () => {
 	const previous = process.env.PIPELINE_RESULT_DIR;
 	delete process.env.PIPELINE_RESULT_DIR;
 	try {
-		const result = checkPlan(inputs, []);
+		const result = await checkPlan(inputs, []);
 		expect(result.data).toMatchObject({ planning_stations: { status: "NOT_MEASURED", findings: [] } });
 		expect(result.code).toBe(0);
 	} finally {
@@ -86,8 +87,8 @@ test("PLANSTATIONS1 regression: an empty default ledger does not block an unrevi
 	}
 }, deadline);
 
-test("PLANSTATIONS1 control: proof at every applicable station and a ready prerequisite cover the observed failure", () => {
-	const result = checkPlan(coveredPlan(mitigation));
+test("PLANSTATIONS1 control: proof at every applicable station and a ready prerequisite cover the observed failure", async () => {
+	const result = await checkPlan(coveredPlan(mitigation));
 	expect(result.data).toMatchObject({
 		planning_stations: {
 			status: "PASS", sampled_attempts: 2, observed_close_rate: 0.5, end_states: { CLOSED: 1, [failureClass]: 1 },
@@ -98,19 +99,19 @@ test("PLANSTATIONS1 control: proof at every applicable station and a ready prere
 		},
 	});
 	expect(result.code).toBe(0);
-	const missing = checkPlan(coveredPlan(mitigation, fullRoute.filter((station) => station !== "verify")));
+	const missing = await checkPlan(coveredPlan(mitigation, fullRoute.filter((station) => station !== "verify")));
 	expect(missing.code).toBe(1);
 	expect(missing.data).toMatchObject({ planning_stations: { findings: [{ code: "PLAN_STATION_PROOF_MISSING", slug: "ship", station: "verify" }] } });
 }, deadline);
 
-test("PLANSTATIONS1 planted: the BAR's prose-only CI/land row cannot stand in for named proof", () => {
-	const result = checkPlan(headings + "CI/land: we will watch it closely and fix issues as they come.\n\n" + failureTable(mitigation) + inputs);
+test("PLANSTATIONS1 planted: the BAR's prose-only CI/land row cannot stand in for named proof", async () => {
+	const result = await checkPlan(headings + "CI/land: we will watch it closely and fix issues as they come.\n\n" + failureTable(mitigation) + inputs);
 	expect(result.code).toBe(1);
 	expect(result.data).toMatchObject({ planning_stations: { status: "FAIL", findings: expect.arrayContaining([expect.objectContaining({ code: "PLAN_STATION_PROOF_MISSING", slug: "ship", station: "land" })]) } });
 }, deadline);
 
-test("PLANSTATIONS1 planted: missing section, unrelated mitigation, and a three-field residual cannot cover a failure class", () => {
-	const noTable = checkPlan(inputs);
+test("PLANSTATIONS1 planted: missing section, unrelated mitigation, and a three-field residual cannot cover a failure class", async () => {
+	const noTable = await checkPlan(inputs);
 	expect(noTable.code).toBe(1);
 	expect(noTable.data).toMatchObject({ planning_stations: { status: "FAIL", findings: expect.arrayContaining([expect.objectContaining({ code: "PLAN_STATION_SECTION_MISSING" })]) } });
 	for (const plan of [
@@ -118,23 +119,23 @@ test("PLANSTATIONS1 planted: missing section, unrelated mitigation, and a three-
 		coveredPlan(mitigation).replace("depends-on: (none)", "depends-on: runner-repair"),
 		coveredPlan(residual.replace("Release lead", "-")),
 	]) {
-		const result = checkPlan(plan);
+		const result = await checkPlan(plan);
 		expect(result.code).toBe(1);
 		expect(result.data).toMatchObject({ planning_stations: { status: "FAIL", uncovered_failure_classes: [failureClass] } });
 	}
 }, deadline);
 
-test("PLANSTATIONS1 control: a full residual covers the material class but a fabricated baseline does not pass", () => {
+test("PLANSTATIONS1 control: a full residual covers the material class but a fabricated baseline does not pass", async () => {
 	const plan = coveredPlan(residual);
-	expect(checkPlan(plan).code).toBe(0);
-	const result = checkPlan(plan.replace("50% -> 80%", "100% -> 100%"));
+	expect((await checkPlan(plan)).code).toBe(0);
+	const result = await checkPlan(plan.replace("50% -> 80%", "100% -> 100%"));
 	expect(result.code).toBe(1);
 	expect(result.data).toMatchObject({ planning_stations: { status: "FAIL", findings: [expect.objectContaining({ code: "PLAN_STATION_CLOSE_BASELINE_MISMATCH" })] } });
 }, deadline);
 
-test("PLANSTATIONS1 control: exactly five percent stays in the histogram without requiring mitigation", () => {
+test("PLANSTATIONS1 control: exactly five percent stays in the histogram without requiring mitigation", async () => {
 	const plan = headings.replace("50% -> 80%", "95% -> 98%") + stationTable() + inputs;
-	const result = checkPlan(plan, [...Array<string>(19).fill("CLOSED"), failureClass, "DEFERRED:ci"]);
+	const result = await checkPlan(plan, [...Array<string>(19).fill("CLOSED"), failureClass, "DEFERRED:ci"]);
 	expect(result.code).toBe(0);
 	expect(result.data).toMatchObject({ planning_stations: {
 		status: "PASS", sampled_attempts: 20, observed_close_rate: 0.95,

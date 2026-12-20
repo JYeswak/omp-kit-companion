@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { readPlanningAdmission } from "../../src/planning-convert.ts";
+import { checkPlanUnknowns } from "../../src/planning-source.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { planningFixture } from "./planning-convert.helpers.ts";
 
@@ -31,6 +32,13 @@ const CONTROL = [
 ].join("\n");
 
 afterAll(cleanupAllOwnedTmp);
+
+test("PLANREHEARSE1 a native target ID ending in tbd does not hide a real plan unknown", () => {
+	const source = "```text\nexisting: core8-tbd (amend)\nparent: core8-tbd\nWHY: Decide later.\n```";
+	expect(checkPlanUnknowns(source)).toEqual([
+		{ line: 4, code: "PLAN_UNKNOWN_UNDISPOSITIONED", message: "missing disposition: WHY: Decide later." },
+	]);
+});
 
 async function convert(name: string, extra: string) {
 	const planPath = join(f.scratch, name + ".md");

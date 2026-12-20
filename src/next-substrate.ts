@@ -168,9 +168,20 @@ function kitVersion() {
 	return manifest.version;
 }
 
-async function cachedDryRun(runtime: NextRuntime, repo: string, plan: PlanningFacts, reviewDigest: string, version: string) {
+async function cachedDryRun(runtime: NextRuntime, repo: string, plan: PlanningFacts, reviewDigest: string, version: string, trackerRoot: string, hasExisting: boolean) {
 	const root = realpathSync(runtime.scratchRoot ?? localScratchRoot(ownedTmpRoot()).root);
-	const key = sha256(JSON.stringify([2, repo, plan.path, plan.mission, version, plan.sha, reviewDigest]));
+	const project = async (dbPath: string) => {
+		const findings = dryFindings(await planningReport(runtime, repo, plan, ["--dry-run", "--db", dbPath, "--tracker-root", trackerRoot], 25));
+		if (document(repo, plan.path)?.sha !== plan.sha || reviewFacts(repo, plan.reviews).digest !== reviewDigest)
+			throw Error("plan or review files changed during conversion");
+		return findings;
+	};
+	// Status of a native amendment target can change without changing the plan or review bytes.
+	if (hasExisting) {
+		const db = ownedTmp("next-convert-db", { root });
+		try { return await project(db.path); } finally { db.cleanup(); }
+	}
+	const key = sha256(JSON.stringify([3, repo, trackerRoot, plan.path, plan.mission, version, plan.sha, reviewDigest]));
 	const label = `next-convert-${key.slice(0, 32)}`;
 	const now = runtime.now();
 	const dir = opendirSync(root);
@@ -193,9 +204,7 @@ async function cachedDryRun(runtime: NextRuntime, repo: string, plan: PlanningFa
 		// The cache outlives this invocation; only the small normalized result does, never the projected tracker.
 		const db = ownedTmp("next-convert-db", { root: cache.path });
 		try {
-			const findings = dryFindings(await planningReport(runtime, repo, plan, ["--dry-run", "--db", db.path], 25));
-			if (document(repo, plan.path)?.sha !== plan.sha || reviewFacts(repo, plan.reviews).digest !== reviewDigest)
-				throw Error("plan or review files changed during conversion");
+			const findings = await project(db.path);
 			const pending = join(cache.path, "result.pending");
 			writeFileSync(pending, JSON.stringify({ key, at: runtime.now(), ...findings }), { flag: "wx", mode: 0o600 });
 			renameSync(pending, join(cache.path, "result.json"));
@@ -273,7 +282,7 @@ export async function readStage(repo: string, runtime: NextRuntime, version: str
 			note(read, at, "reviews", source, { ...reviews, valid: review.valid, declared: review.declared });
 			if (!input.converted.length && (review.valid || input.rows.length > 0 && review.existing.length > 0 && !repointed)) {
 				required = "dry_run"; source = "planning convert --dry-run (owned scratch)";
-				const dry = await cachedDryRun(runtime, repo, plan, reviews.digest, version ?? kitVersion());
+				const dry = await cachedDryRun(runtime, repo, plan, reviews.digest, version ?? kitVersion(), input.trackerRoot, review.existing.length > 0);
 				input.dryRunClean = dry.clean;
 				note(read, at, "dry_run", source, dry);
 				if (review.existing.length && !review.valid) {

@@ -25,11 +25,11 @@ const LEGACY_PLAN = [
 	"",
 ].join("\n");
 
-test("zero items from a legacy-shaped plan is REFUSED with NO_PLAN_ITEMS", () => {
+test("zero items from a legacy-shaped plan is REFUSED with NO_PLAN_ITEMS", async () => {
 	const dir = ownedTmp("planning-zero-items").path;
 	const plan = join(dir, "plan.md");
 	writeFileSync(plan, LEGACY_PLAN);
-	const result = mod.runPlanningConvert({ planPath: plan, mission: "core8", cwd: dir, dbDir: join(dir, "db") });
+	const result = await mod.runPlanningConvert({ planPath: plan, mission: "core8", cwd: dir, dbDir: join(dir, "db") });
 	const data = result.data as { overall: unknown; items_parsed: unknown; unparseable_blocks: unknown; item_findings: { code: string; message: string }[] };
 	expect(result.code).not.toBe(0);
 	expect(data.overall).toBe("REFUSED");
