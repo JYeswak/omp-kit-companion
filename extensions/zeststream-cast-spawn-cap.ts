@@ -85,6 +85,12 @@ function commandFromToolCall(event: ToolCallEvent): string | undefined {
   return text(object(event.input)?.command);
 }
 
+// Match the two literal substring patterns in zeststream-cast-spawn-cap.sh's evaluate().
+export function needsSpawnCapCheck(command: string): boolean {
+  return (command.includes("ntm add zeststream-cast") || command.includes("ntm.real add zeststream-cast"))
+    && command.includes("--cod");
+}
+
 export function buildSpawnCapPayload(command: string): SpawnCapPayload {
   return {
     tool_name: "Bash",
@@ -175,6 +181,7 @@ export function createSpawnCapToolBridge(runGate: SpawnCapRunner = makeSpawnCapR
       if (event.type !== "tool_call" || event.toolName !== "bash") return undefined;
       const command = commandFromToolCall(event);
       if (!command) return { block: true, reason: "OMP spawn-cap bridge: Bash call has no command; refusing" };
+      if (!needsSpawnCapCheck(command)) return undefined;
 
       let decision: { kind: "allow" } | { kind: "deny"; reason: string };
       try {
@@ -211,8 +218,8 @@ export function createSpawnCapUserBashBridge(runGate: SpawnCapRunner = makeSpawn
     async handle(event: UserBashEvent): Promise<UserBashResult | undefined> {
       if (event.type !== "user_bash") return undefined;
       const command = text(event.command);
-      const cwd = text(event.cwd);
-      if (!command) return deniedUserBashResult("OMP spawn-cap bridge: user_bash has no command; refusing", cwd);
+      if (!command) return deniedUserBashResult("OMP spawn-cap bridge: user_bash has no command; refusing", text(event.cwd));
+      if (!needsSpawnCapCheck(command)) return undefined;
 
       let decision: { kind: "allow" } | { kind: "deny"; reason: string };
       try {
@@ -221,7 +228,7 @@ export function createSpawnCapUserBashBridge(runGate: SpawnCapRunner = makeSpawn
         decision = { kind: "deny", reason: "zeststream-cast spawn cap failed; refusing the Bash call" };
       }
       if (decision.kind === "allow") return undefined;
-      return deniedUserBashResult(decision.reason, cwd);
+      return deniedUserBashResult(decision.reason, text(event.cwd));
     },
   };
 }
@@ -274,7 +281,7 @@ async function selftest(): Promise<boolean> {
         const bridge = createSpawnCapUserBashBridge(async () => allowResult());
         const result = await bridge.handle({
           type: "user_bash",
-          command: "printf safe",
+          command: "ntm add zeststream-cast --cod=1",
           excludeFromContext: false,
           cwd: "/tmp",
         });
@@ -292,7 +299,7 @@ async function selftest(): Promise<boolean> {
         }));
         const result = await bridge.handle({
           type: "user_bash",
-          command: "printf safe",
+          command: "ntm add zeststream-cast --cod=1",
           excludeFromContext: false,
           cwd: "/tmp",
         });
