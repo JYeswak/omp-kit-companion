@@ -1,7 +1,7 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, jest, mock, onTestFinished, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyChangePaths, readApproval } from "../../src/approval-binding.ts";
+import * as approvalBinding from "../../src/approval-binding.ts";
 import { recordApproval, reviewApproveCommand } from "../../src/approval-command.ts";
 import type { BeadFacts } from "../../src/approval-command.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -19,6 +19,7 @@ import { cliPath, repoRoot } from "./private-index-land.helpers.ts";
 
 jest.setTimeout(120_000);
 
+const { classifyChangePaths, readApproval } = approvalBinding;
 const BEAD = "ompkit-fixture1";
 const BOXES = "- [ ] [a] [build] the parser keeps a value: `bun test tests/a.test.ts` -> rc 0\n- [ ] [b] [build] planted: the parser rejects a bad value: `bun test tests/b.test.ts` -> rc 1\n";
 
@@ -68,6 +69,14 @@ test("admission_source_classification keeps gate approval scoped to the admissio
 });
 
 test("test_only_approval_refused_for_gate_source while explicit test,gate approval records", async () => {
+	const parentBindingPath = process.env.APPROVAL_BINDING_MODULE;
+	if (parentBindingPath !== undefined) {
+		// Swap the real binding for this case so the command reads the classifier planted by plant-parent.sh.
+		const current = { ...approvalBinding };
+		const parent = await import(parentBindingPath);
+		mock.module("../../src/approval-binding.ts", () => parent);
+		onTestFinished(() => mock.module("../../src/approval-binding.ts", () => current));
+	}
 	const f = fixture("heavy.ts");
 	const flags = new Map<string, string | true>([
 		["--export", f.touchesTests], ["--project", f.repo], ["--actor", "Reviewer"], ["--approve-classes", "test"],
