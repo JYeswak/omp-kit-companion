@@ -13,7 +13,7 @@
 # the change is committed (shared mode, where HEAD is already the parent) exports
 # PLANT_PARENT=<parent sha>.
 #
-# Three distinct outcomes, so a vacuous pass is impossible:
+# Four distinct outcomes, so a vacuous pass is impossible:
 #   1. the parent ref does not resolve (shallow clone, no history) or its tree
 #      cannot be read: exit 3 with PLANT_HISTORY_UNREADABLE on stderr. CMD never runs.
 #   2. FILE exists at the parent: its content is written beside FILE as
@@ -24,6 +24,12 @@
 #   3. FILE is absent at the parent (a new module): CMD runs with
 #      ENVVAR=$PWD/dir/stem.plant-absent.ext, a path that does not exist, and CMD's
 #      exit status is returned (the test fails because the module does not exist).
+#   4. CMD names a test file (*.test.*) that does not mention ENVVAR: the test
+#      ignores the variable (a relative import or a fallback to the live module),
+#      so the planted copy would never load and the planted run would equal the
+#      control. Exit 4 with PLANT_ENVVAR_UNUSED on stderr, naming the file. CMD
+#      never runs. This is a text check of each named test file that exists: a
+#      test that mentions ENVVAR but still falls back stays undetected.
 # Exit 2 is a usage error. The copy is removed on exit, SIGINT, SIGTERM and SIGHUP;
 # on a signal CMD is sent SIGTERM first and the status is 128+signal.
 
@@ -35,6 +41,7 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 
 usage() {
 	printf 'usage: sh scripts/plant-parent.sh FILE ENVVAR -- CMD [ARG...]\n' >&2
+	printf 'exit 4 PLANT_ENVVAR_UNUSED: CMD names a test file that never mentions ENVVAR\n' >&2
 	exit 2
 }
 
@@ -62,6 +69,23 @@ while :; do
 		*) break ;;
 	esac
 done
+
+# 4. Before planting, refuse a named test file that never mentions ENVVAR: the
+# test would import the live module and the planted run would equal the control.
+unused=
+for arg in "$@"; do
+	case $arg in
+		*.test.ts | *.test.tsx | *.test.js | *.test.mjs | *.test.mts | *.test.cjs | *.test.sh) ;;
+		*) continue ;;
+	esac
+	[ -f "$arg" ] || continue
+	grep -F -q -- "$ENVVAR" "$arg" 2>/dev/null && continue
+	unused=${unused}${unused:+, }$arg
+done
+if [ -n "$unused" ]; then
+	printf 'PLANT_ENVVAR_UNUSED: %s does not mention %s, so the planted copy would never be loaded (a relative import or a fallback to the live module); the planted run would equal the control. Name %s in the test (for example process.env.%s).\n' "$unused" "$ENVVAR" "$ENVVAR" "$ENVVAR" >&2
+	exit 4
+fi
 
 ref=${PLANT_PARENT:-HEAD~1}
 unreadable() {
