@@ -371,6 +371,8 @@ for hold in data["holds"]:
     if any(separator in value for value in (path, holder, hold_id) for separator in ("\t", "\n", "\r")):
         sys.stderr.write("malformed Board hold characters\n")
         sys.exit(2)
+    if not hold.get("exclusive"):
+        continue
     if holder.lower() == agent.lower():
         continue
     if until <= now_ms:

@@ -2,10 +2,10 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { KNOWN_JOBS, plistPath, renderLaunchdPlist } from "../../src/service.ts";
+import { KNOWN_JOBS, plistPath, renderLaunchdPlist, renderSystemdUnits } from "../../src/service.ts";
 
-// AMWATCH2 (ompkit-1ra0d.190): the load-watch job carries the Agent Mail probe target in its rendered job file, and a re-render
-// from a shell without it keeps what is installed, so an update never silently reverts the probe to its list-projects default.
+// NOAM2 (ompkit-tnqyr.6): the load-watch Agent Mail probe target and RSS ceiling were retired with the
+// Agent Mail store. Rendering ignores those variables and a re-render drops values an older job file installed.
 afterAll(cleanupAllOwnedTmp);
 const KEYS = ["OMP_KIT_AM_PROBE_PROJECT", "OMP_KIT_AM_PROBE_AGENT", "OMP_KIT_AM_RSS_CEILING_BYTES"] as const;
 const saved = new Map(KEYS.map(key => [key, process.env[key]]));
@@ -18,113 +18,72 @@ afterEach(() => {
 
 const LAUNCHER = "/fixture/bin/omp-kit";
 const PROJECT = "/fixture/project";
+const GIB24 = String(24 * 1024 * 1024 * 1024);
 const loadWatch = KNOWN_JOBS["load-watch"]!;
-const render = (home: string, job = loadWatch) => renderLaunchdPlist(home, job, LAUNCHER, null).text;
+const plistRender = (home: string, job = loadWatch) => renderLaunchdPlist(home, job, LAUNCHER, null).text;
+const systemdRender = (home: string, job = loadWatch) => renderSystemdUnits(home, job, LAUNCHER, null).service;
 const freshHome = () => ownedTmp("load-watch-env").path;
-function setProbe(project: string | undefined, agent: string | undefined) {
-	for (const [key, value] of [["OMP_KIT_AM_PROBE_PROJECT", project], ["OMP_KIT_AM_PROBE_AGENT", agent]] as const) {
+const systemdPath = (home: string) => join(home, ".config", "systemd", "user", `omp-kit-${loadWatch.name}.service`);
+const mentionsRetired = (text: string) => KEYS.some(key => text.includes(key));
+function setEnv(project: string | undefined, agent: string | undefined, ceiling: string | undefined) {
+	for (const [key, value] of [
+		["OMP_KIT_AM_PROBE_PROJECT", project],
+		["OMP_KIT_AM_PROBE_AGENT", agent],
+		["OMP_KIT_AM_RSS_CEILING_BYTES", ceiling],
+	] as const) {
 		if (value === undefined) delete process.env[key]; else process.env[key] = value;
 	}
 }
-function install(home: string, text: string) {
+function installPlist(home: string, text: string) {
 	const path = plistPath(home, loadWatch.label);
 	mkdirSync(join(path, ".."), { recursive: true });
 	writeFileSync(path, text);
 }
-const carries = (text: string) => text.includes("<key>OMP_KIT_AM_PROBE_PROJECT</key>") && text.includes(`<string>${PROJECT}</string>`)
-	&& text.includes("<key>OMP_KIT_AM_PROBE_AGENT</key>") && text.includes("<string>PeachLeopard</string>");
-
-test("AMWATCH2: a load-watch install from a shell naming the probe target renders both variables", () => {
-	setProbe(PROJECT, "PeachLeopard");
-	expect(carries(render(freshHome()))).toBe(true);
-});
-
-test("AMWATCH2: a re-render from a shell without them keeps the installed probe target", () => {
-	const home = freshHome();
-	setProbe(PROJECT, "PeachLeopard");
-	install(home, render(home));
-	setProbe(undefined, undefined);
-	expect(carries(render(home))).toBe(true);
-});
-
-test("AMWATCH2 planted: without any setting or installed value no probe variable is rendered, and other jobs never get one", () => {
-	const home = freshHome();
-	setProbe(undefined, undefined);
-	expect(render(home)).not.toContain("OMP_KIT_AM_PROBE");
-	setProbe(PROJECT, "PeachLeopard");
-	expect(render(home, KNOWN_JOBS["scratch-reaper"]!)).not.toContain("OMP_KIT_AM_PROBE");
-});
-
-test("AMWATCH2: two empty explicit values clear an installed probe target", () => {
-	const home = freshHome();
-	setProbe(PROJECT, "PeachLeopard");
-	install(home, render(home));
-	setProbe("", "");
-	expect(render(home)).not.toContain("OMP_KIT_AM_PROBE");
-});
-
-test("AMWATCH2 planted: an explicit half-set, relative path, option-like or over-long agent is refused loudly", () => {
-	const home = freshHome();
-	const refused = (project: string, agent: string | undefined) => {
-		setProbe(project, agent);
-		try { render(home); return null; } catch (error) { return error instanceof Error ? error.message.split(":")[0] : String(error); }
-	};
-	expect(refused(PROJECT, undefined)).toBe("AM_PROBE_INVALID");
-	expect(refused("relative/project", "PeachLeopard")).toBe("AM_PROBE_INVALID");
-	expect(refused(PROJECT, "-PeachLeopard")).toBe("AM_PROBE_INVALID");
-	expect(refused(PROJECT, "a".repeat(65))).toBe("AM_PROBE_INVALID");
-	expect(refused(PROJECT + "/../project", "PeachLeopard")).toBe("AM_PROBE_INVALID");
-	setProbe(PROJECT, "a".repeat(64));
-	expect(render(home)).toContain(`<string>${"a".repeat(64)}</string>`);
-});
-
-// AMCEILKEEP1 (ompkit-yf8sg): the 0.2.145 install re-rendered load-watch without the hand-set Agent Mail RSS ceiling, the 6 GiB
-// default applied to a 6.7 GB server, and am-watch killed Agent Mail at 22:27:38Z. A re-render keeps the installed ceiling.
-const CEILING = "OMP_KIT_AM_RSS_CEILING_BYTES";
-const GIB24 = String(24 * 1024 * 1024 * 1024);
-function setCeiling(value: string | undefined) {
-	if (value === undefined) delete process.env[CEILING]; else process.env[CEILING] = value;
-}
-function ceilingOf(text: string): string | null {
-	const open = `<key>${CEILING}</key>`;
-	const at = text.indexOf(open);
-	if (at < 0) return null;
-	const rest = text.slice(at + open.length);
-	const start = rest.indexOf("<string>");
-	const end = rest.indexOf("</string>");
-	return start < 0 || end < start ? null : rest.slice(start + "<string>".length, end);
+function installSystemd(home: string, text: string) {
+	const path = systemdPath(home);
+	mkdirSync(join(path, ".."), { recursive: true });
+	writeFileSync(path, text);
 }
 
-test("AMCEILKEEP1: an install from a shell naming the ceiling renders it, and a re-render from a shell without it keeps it", () => {
+test("retired load-watch Agent Mail variables never render in a plist or systemd unit", () => {
+	setEnv(PROJECT, "PeachLeopard", GIB24);
 	const home = freshHome();
-	setCeiling(GIB24);
-	install(home, render(home));
-	expect(ceilingOf(render(home))).toBe(GIB24);
-	setCeiling(undefined);
-	expect(ceilingOf(render(home))).toBe(GIB24);
+	expect(mentionsRetired(plistRender(home))).toBe(false);
+	expect(mentionsRetired(systemdRender(home))).toBe(false);
+	expect(mentionsRetired(plistRender(home, KNOWN_JOBS["scratch-reaper"]!))).toBe(false);
+	expect(mentionsRetired(systemdRender(home, KNOWN_JOBS["scratch-reaper"]!))).toBe(false);
 });
 
-test("AMCEILKEEP1 control: an explicit new ceiling replaces the installed one, and an empty string clears it", () => {
+test("a re-render drops retired load-watch Agent Mail variables installed by an older job file", () => {
 	const home = freshHome();
-	setCeiling(GIB24);
-	install(home, render(home));
-	setCeiling("8589934592");
-	expect(ceilingOf(render(home))).toBe("8589934592");
-	setCeiling("");
-	expect(ceilingOf(render(home))).toBeNull();
+	const oldPlist = plistRender(home).replace("\t\t<key>OMP_KIT_JOB</key>",
+		`\t\t<key>OMP_KIT_AM_PROBE_PROJECT</key>\n\t\t<string>${PROJECT}</string>\n` +
+		`\t\t<key>OMP_KIT_AM_PROBE_AGENT</key>\n\t\t<string>PeachLeopard</string>\n` +
+		`\t\t<key>OMP_KIT_AM_RSS_CEILING_BYTES</key>\n\t\t<string>${GIB24}</string>\n` +
+		"\t\t<key>OMP_KIT_JOB</key>");
+	installPlist(home, oldPlist);
+	const oldUnit = systemdRender(home).replace("Environment=OMP_KIT_JOB=",
+		`Environment=OMP_KIT_AM_PROBE_PROJECT=${PROJECT}\n` +
+		"Environment=OMP_KIT_AM_PROBE_AGENT=PeachLeopard\n" +
+		`Environment=OMP_KIT_AM_RSS_CEILING_BYTES=${GIB24}\n` +
+		"Environment=OMP_KIT_JOB=");
+	installSystemd(home, oldUnit);
+	setEnv(undefined, undefined, undefined);
+	expect(mentionsRetired(plistRender(home))).toBe(false);
+	expect(mentionsRetired(systemdRender(home))).toBe(false);
 });
 
-test("AMCEILKEEP1 planted: no ceiling anywhere renders none, other jobs never get one, an explicit non-integer is refused and an unusable installed value is dropped", () => {
+test("retired load-watch values are ignored even when explicit or installed values are unusable", () => {
 	const home = freshHome();
-	setCeiling(undefined);
-	expect(ceilingOf(render(home))).toBeNull();
-	setCeiling(GIB24);
-	expect(render(home, KNOWN_JOBS["scratch-reaper"]!)).not.toContain(CEILING);
-	for (const bad of ["0", "-1", "6GiB", "1e9", "12.5", "99999999999999999999"]) {
-		setCeiling(bad);
-		expect(() => render(home)).toThrow("AM_CEILING_INVALID");
-	}
-	setCeiling(undefined);
-	install(home, render(home).replace("<key>OMP_KIT_JOB</key>", `<key>${CEILING}</key>\n\t\t<string>junk</string>\n\t\t<key>OMP_KIT_JOB</key>`));
-	expect(ceilingOf(render(home))).toBeNull();
+	const oldPlist = plistRender(home).replace("\t\t<key>OMP_KIT_JOB</key>",
+		"\t\t<key>OMP_KIT_AM_RSS_CEILING_BYTES</key>\n\t\t<string>junk</string>\n\t\t<key>OMP_KIT_JOB</key>");
+	installPlist(home, oldPlist);
+	const oldUnit = systemdRender(home).replace("Environment=OMP_KIT_JOB=",
+		"Environment=OMP_KIT_AM_RSS_CEILING_BYTES=junk\nEnvironment=OMP_KIT_JOB=");
+	installSystemd(home, oldUnit);
+	setEnv("relative/project", "-agent", "junk");
+	expect(() => plistRender(home)).not.toThrow();
+	expect(mentionsRetired(plistRender(home))).toBe(false);
+	expect(() => systemdRender(home)).not.toThrow();
+	expect(mentionsRetired(systemdRender(home))).toBe(false);
 });

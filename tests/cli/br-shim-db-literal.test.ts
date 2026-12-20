@@ -10,10 +10,14 @@ const root = resolve(import.meta.dir, "../..");
 const shimSource = readFileSync(join(root, "scripts/br-shim.sh"), "utf8");
 const CHECK = /# DBLITERAL1 \(ompkit-nxlx1\)[\s\S]*?\ndone\n/;
 
-function fixture(source = shimSource) {
+function fixture(source = shimSource, reservations?: string) {
 	const scratch = ownedTmp("br-shim-db-literal");
 	const repo = join(scratch.path, "repo");
 	mkdirSync(join(repo, ".beads"), { recursive: true });
+	if (reservations !== undefined) {
+		mkdirSync(join(scratch.path, "bin"), { recursive: true });
+		writeFileSync(join(scratch.path, "bin/omp-kit"), reservations, { mode: 0o755 });
+	}
 	const calls = join(scratch.path, "calls.log");
 	const fakeBr = join(scratch.path, "br-real");
 	writeFileSync(fakeBr, `#!/bin/sh
@@ -63,6 +67,29 @@ test("DBLITERAL1 control: an ordinary tracker path still reaches br", async () =
 		const r = await f.call(["--db", ".beads/beads.db", "list"]);
 		expect(r.rc, r.output).toBe(0);
 		expect(f.ran()).toContain("--db .beads/beads.db list");
+	} finally {
+		f.scratch.cleanup();
+	}
+});
+
+test("BRSHIMNONEXCLUSIVE1 non-exclusive Board holds on both tracker paths never refuse a write", async () => {
+	const holds = {
+		ok: true, data: { overall: "OK", channel: "res/fixture", holds: [
+			{ id: "42", path: ".beads/issues.jsonl", holder: "OtherWorker", exclusive: false, until: 4102444799000, granted_ms: 1 },
+			{ id: "43", path: ".beads/beads.db", holder: "OtherWorker", exclusive: false, until: 4102444799000, granted_ms: 1 },
+		] },
+	};
+	const f = fixture(shimSource, `#!/bin/sh
+if [ "\${1:-}" = "reservations" ]; then printf '%s\\n' '${JSON.stringify(holds)}'; exit 0; fi
+exit 9
+`);
+	try {
+		const db = join(f.repo, ".beads/beads.db");
+		const updated = await f.call(["--db", db, "update", "X", "--status", "open"]);
+		expect(updated.rc, updated.output).toBe(0);
+		expect(f.ran()).toContain("update X --status open");
+		const flushed = await f.call(["--db", db, "sync", "--flush-only"]);
+		expect(flushed.rc, flushed.output).toBe(0);
 	} finally {
 		f.scratch.cleanup();
 	}

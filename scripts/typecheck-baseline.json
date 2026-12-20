@@ -9,8 +9,6 @@
   "extensions/fleet-guard.ts": 1,
   "extensions/gate-events.test.ts": 1,
   "extensions/jev-memory-filter.ts": 1,
-  "extensions/kit-agent-mail-guard.test.ts": 2,
-  "extensions/kit-agent-mail-guard.ts": 2,
   "extensions/kit-composer-state.test.ts": 1,
   "extensions/kit-flywheel-guard-priorart.test.ts": 1,
   "extensions/kit-flywheel-guard.test.ts": 2,

@@ -2177,12 +2177,7 @@ export async function runSkillMine(options: SkillMineOptions): Promise<SkillMine
 	let mailElapsed = 0;
 	if (enabled.includes("mail")) {
 		const sourceStart = Date.now();
-		// The live probe runs inside mail's window: clamp it to the remaining
-		// share and skip it when the share is already spent.
-		const probeTimeoutS = sourceTimeoutS(mailDeadline, 20);
-		const liveRoot = probeTimeoutS === null ? null : await liveMailRoot(options, probeTimeoutS);
-		const mailArchive = options.mailArchive ?? liveRoot ?? undefined;
-		mail = mineMail(mailArchive === undefined ? options : { ...options, mailArchive }, sinceMs, mailDeadline);
+		mail = mineMail(options, sinceMs, mailDeadline);
 		mailElapsed = Date.now() - sourceStart;
 		mail.status = { ...mail.status, elapsed_ms: mailElapsed, budget_ms: shares.mail };
 	} else {

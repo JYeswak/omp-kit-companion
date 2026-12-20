@@ -93,7 +93,7 @@ async function claim(options: Scenario = {}) {
 			...["k-1", "k-2"].flatMap(first => ["k-1", "k-2"].map(second => ["show", first, second, "--json", ...readFlags])),
 			["list", "--status", "all", "--fields", "id,status,assignee,labels", "--json", "--limit", "0", ...readFlags],
 			["blocked", "--json", "--limit", "0", ...readFlags],
-			["list", "--assignee", "CutClaimShellFixture", "--status", "in_progress", "--json", ...readFlags],
+			["list", "--assignee", "CutClaimShellFixture", "--status", "in_progress", "--status", "rework", "--json", ...readFlags],
 			["where"],
 			...["k-1", "k-2"].map(id => ["update", id, "--claim", ...(options.claimArgs ?? []), "--actor", "CutClaimShellFixture"]),
 		];

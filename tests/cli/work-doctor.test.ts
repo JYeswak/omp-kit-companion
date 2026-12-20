@@ -4,9 +4,10 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSyn
 import { join, resolve } from "node:path";
 import { runtimeTempRoot } from "../../src/runtime.ts";
 import { inspectWorkFleet } from "../../src/work-doctor.ts";
-import { projectSlug } from "../../src/reservation-age.ts";
+import { boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
 import { run } from "../../src/kitlib/run.ts";
-import { runFixture } from "./fixture-process.ts";
+import { fakeBoard } from "./lib/fake-board.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 const decoder = new TextDecoder();
 const fixtures: string[] = [];
@@ -146,7 +147,7 @@ test("work scope --project overrides --root and scans only the selected repo", a
 	expect(envelope.data.repos.map((repo: { path: string }) => repo.path)).toEqual([target]);
 }, 30_000);
 
-test("work scope reports only old dirty files with matching active reservations", async () => {
+test("work scope reports only old dirty files with matching active Board reservations", async () => {
 	const root = ownedTmp("work-doctor-age", { root: runtimeTempRoot() }).path;
 	fixtures.push(root);
 	const target = join(root, "stale-edits");
@@ -178,49 +179,61 @@ test("work scope reports only old dirty files with matching active reservations"
 	utimesSync(stalePath, staleMtime, staleMtime);
 	utimesSync(freshPath, freshMtime, freshMtime);
 	utimesSync(freePath, freeMtime, freeMtime);
-	const archiveRoot = join(root, "mail-storage");
-	const projectDir = join(archiveRoot, "projects", projectSlug(target));
-	const reservations = join(projectDir, "file_reservations");
-	mkdirSync(reservations, { recursive: true });
-	writeFileSync(join(projectDir, "project.json"), JSON.stringify({ slug: projectSlug(target), human_key: target }));
-	const expires = new Date(nowMs + 60 * 60_000).toISOString();
-	for (const [index, file] of [[0, "stale.txt"], [1, "fresh.txt"]] as const) {
-		writeFileSync(join(reservations, "hold-" + index + ".json"), JSON.stringify({
-			id: index + 1, agent_name: index === 0 ? "OldHolder" : "FreshHolder", path_pattern: file, exclusive: true,
-			reason: "ompkit-rc-epic-land-fix-release-dogfood-rz5.106.4",
-			created_ts: new Date(nowMs - 10 * 60_000).toISOString(), expires_ts: expires,
-		}));
+	const seedDir = join(root, "board-seed");
+	mkdirSync(seedDir, { recursive: true });
+	const until = 4102444799000;
+	const grantedMs = String(nowMs - 10 * 60_000);
+	writeFileSync(join(seedDir, `${boardChannelFileKey("__default")}.json`), JSON.stringify([
+		{ id: 41, path: "stale.txt", holder: "OldHolder", exclusive: true, until, labels: { granted_ms: grantedMs } },
+		{ id: 42, path: "fresh.txt", holder: "FreshHolder", exclusive: true, until, labels: { granted_ms: grantedMs } },
+	]));
+	const board = fakeBoard(seedDir);
+	const configHome = join(root, "config");
+	const boardState = join(root, "board-state");
+	mkdirSync(join(configHome, "board", "local"), { recursive: true });
+	mkdirSync(boardState, { recursive: true });
+	writeFileSync(join(configHome, "board", "local", "fixture.json"), JSON.stringify({ url: board.url, token: "fixture-token" }));
+	const savedEnv = { BOARD_URL: process.env.BOARD_URL, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, FLEET_BOARD_RES_STATE: process.env.FLEET_BOARD_RES_STATE };
+	process.env.BOARD_URL = board.url;
+	process.env.XDG_CONFIG_HOME = configHome;
+	process.env.FLEET_BOARD_RES_STATE = boardState;
+	try {
+		const before = [stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }));
+		const statusBefore = git(target, "status", "--porcelain=v1");
+		const report = await inspectWorkFleet({ roots: [root], concurrency: 4, perRepoTimeoutMs: 5_000, nowMs, staleEditLimitMinutes: 30 });
+		const row = report.repos.find((entry) => entry.path === target)!;
+		const stale = row.stale_uncommitted_edits;
+		expect(stale).toHaveLength(1);
+		expect(stale?.[0]).toMatchObject({ path: "stale.txt", path_pattern: "stale.txt", agent_name: "OldHolder", bead: "", age_minutes: 31 });
+		expect(row.findings).toContain("stale_uncommitted_edits");
+		expect([stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }))).toEqual(before);
+		expect(git(target, "status", "--porcelain=v1")).toBe(statusBefore);
+		const cliNowMs = Date.now();
+		for (const [path, minutes] of [[stalePath, 31], [freshPath, 29], [freePath, 60]] as const) {
+			const modified = new Date(cliNowMs - minutes * 60_000);
+			utimesSync(path, modified, modified);
+		}
+		const beforeCli = [stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }));
+		const statusBeforeCli = git(target, "status", "--porcelain=v1");
+		const entry = resolve(import.meta.dir, "../../src/cli.ts");
+		const cli = await run([process.execPath, entry, "doctor", "--scope", "work", "--root", root, "--json"], {
+			cwd: target, deadline_s: fixtureDeadlineS(),
+			env: { ...gitEnv, HOME: root, BOARD_URL: board.url, XDG_CONFIG_HOME: configHome, FLEET_BOARD_RES_STATE: boardState, OMP_KIT_WORK_STALE_EDIT_MINUTES: "45" },
+		});
+		expect(cli.rc, decoder.decode(cli.stderr)).toBe(0);
+		const envelope = JSON.parse(decoder.decode(cli.stdout));
+		expect(envelope.data.stale_edit_limit_minutes).toBe(45);
+		const cliRow = envelope.data.repos.find((entry: { path: string }) => entry.path === target);
+		expect(cliRow.reservation_scan_status, JSON.stringify(cliRow)).toBe("OK");
+		expect(cliRow.stale_uncommitted_edits).toEqual([]);
+		expect([stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }))).toEqual(beforeCli);
+		expect(git(target, "status", "--porcelain=v1")).toBe(statusBeforeCli);
+	} finally {
+		board.stop();
+		for (const [key, value] of Object.entries(savedEnv)) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
 	}
-	git(target, "config", "--local", "--replace-all", "omp-kit.agent-mail-storage-root", archiveRoot);
-	const before = [stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }));
-	const statusBefore = git(target, "status", "--porcelain=v1");
-	const report = await inspectWorkFleet({ roots: [root], concurrency: 4, perRepoTimeoutMs: 5_000, nowMs, staleEditLimitMinutes: 30 });
-	const row = report.repos.find((entry) => entry.path === target)!;
-	const stale = (row as any).stale_uncommitted_edits;
-	expect(stale).toHaveLength(1);
-	expect(stale[0]).toMatchObject({ path: "stale.txt", agent_name: "OldHolder", bead: "ompkit-rc-epic-land-fix-release-dogfood-rz5.106.4", age_minutes: 31 });
-	expect(row.findings).toContain("stale_uncommitted_edits");
-	expect([stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }))).toEqual(before);
-	expect(git(target, "status", "--porcelain=v1")).toBe(statusBefore);
-	const cliNowMs = Date.now();
-	for (const [path, minutes] of [[stalePath, 31], [freshPath, 29], [freePath, 60]] as const) {
-		const modified = new Date(cliNowMs - minutes * 60_000);
-		utimesSync(path, modified, modified);
-	}
-	const beforeCli = [stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }));
-	const statusBeforeCli = git(target, "status", "--porcelain=v1");
-	const entry = resolve(import.meta.dir, "../../src/cli.ts");
-	const cli = await run([process.execPath, entry, "doctor", "--scope", "work", "--root", root, "--json"], {
-		cwd: target, deadline_s: 20, env: { ...gitEnv, HOME: root, OMP_KIT_WORK_STALE_EDIT_MINUTES: "45" },
-	});
-	expect(cli.rc, decoder.decode(cli.stderr)).toBe(0);
-	const envelope = JSON.parse(decoder.decode(cli.stdout));
-	expect(envelope.data.stale_edit_limit_minutes).toBe(45);
-	const cliRow = envelope.data.repos.find((entry: { path: string }) => entry.path === target);
-	expect(cliRow.reservation_scan_status, JSON.stringify(cliRow)).toBe("OK");
-	expect(cliRow.stale_uncommitted_edits).toEqual([]);
-	expect([stalePath, freshPath, freePath].map((path) => ({ bytes: readFileSync(path), mtime: statSync(path).mtimeMs }))).toEqual(beforeCli);
-	expect(git(target, "status", "--porcelain=v1")).toBe(statusBeforeCli);
 });
 
 test("work scope exposes no clean-looking values when Git status times out", async () => {
