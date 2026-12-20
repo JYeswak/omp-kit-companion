@@ -1,0 +1,1 @@
+- `omp-kit planning score` now flags underpowered rate comparisons, milestones without kill criteria, and risky changes without a rollback trigger, exact backout command, or rehearsable check. It checks the declared evidence without running commands from the plan.
