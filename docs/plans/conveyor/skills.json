@@ -1,0 +1,2265 @@
+{
+  "kind": "planning-skills",
+  "plan": "docs/plans/conveyor/PLAN_CONVEYOR_v6.md",
+  "plan_sha256": "e2ad839ef45a19e838f387a6063de6428cb752f761357d3d434b1e81bf418709",
+  "corpus_fingerprint": "c4c0031993ba967625bd86c6508b61d26a7ac18bceb1f3ffa32d4a2148bb00f2",
+  "sections": [
+    {
+      "section_id": "s001",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / What it is",
+      "text_sha256": "36165e0ce63c323d1e878f6104e2ffdf36da0112b54d6e4073f15173c1a84992",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "cfs-replayable-acceptance",
+          "score": 4.917
+        },
+        {
+          "skill": "lead-qualification",
+          "score": 4.682
+        },
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "score": 2.989
+        },
+        {
+          "skill": "github-issues",
+          "score": 2.966
+        },
+        {
+          "skill": "franken-tts-voice-cloning",
+          "score": 2.506
+        },
+        {
+          "skill": "alps-sync-repair",
+          "score": 2.299
+        },
+        {
+          "skill": "orchestrator-validation-discipline",
+          "score": 2.191
+        },
+        {
+          "skill": "alps-daily-review",
+          "score": 2.043
+        },
+        {
+          "skill": "nps-analysis",
+          "score": 1.99
+        },
+        {
+          "skill": "caveman-evidence-review",
+          "score": 1.808
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "cfs-replayable-acceptance",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply cfs-replayable-acceptance's must-have items to this section",
+              "covered_by": null,
+              "reason": "This is the companion conveyor plan, not a CFS bead. CFS policy is a fixture consumer in T10/T15; plan admission uses the kit-owned acceptance grammar and discriminator."
+            }
+          ]
+        },
+        {
+          "skill": "lead-qualification",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply lead-qualification's must-have items to this section",
+              "covered_by": null,
+              "reason": "This plan qualifies conveyor attempts and source artifacts, not sales leads or prospects."
+            }
+          ]
+        },
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply substrate-iteration-meta-pattern's must-have items to this section",
+              "covered_by": "Tests T11/T22; effect-fence [a] build control and P-H06: previous-generation readback must never grant authority after takeover",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s002",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Who uses it",
+      "text_sha256": "4d6de4c23dbdf870bc907b0a6052c3b5e0c9f7853eaff515c2577a91ff8b82f7",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "omp-kit-chief",
+          "score": 4.864
+        },
+        {
+          "skill": "background-omp-workers",
+          "score": 3.909
+        },
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "score": 2.989
+        },
+        {
+          "skill": "convergence-rate-detector",
+          "score": 2.322
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "jev-computer-use",
+          "score": 1.341
+        },
+        {
+          "skill": "interior-home-3d-reconstruction-from-videos",
+          "score": 1.267
+        },
+        {
+          "skill": "fleet-round",
+          "score": 1.237
+        },
+        {
+          "skill": "lead-qualification",
+          "score": 1.237
+        },
+        {
+          "skill": "triage-surviving-report",
+          "score": 1.229
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "omp-kit-chief",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply omp-kit-chief's must-have items to this section",
+              "covered_by": null,
+              "reason": "This section identifies roles, not a change to the chief tick or a new supervision runbook."
+            }
+          ]
+        },
+        {
+          "skill": "background-omp-workers",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply background-omp-workers's must-have items to this section",
+              "covered_by": null,
+              "reason": "The user map describes existing role participants, not a new background-worker dispatch tool; production role lifecycle is tested under the native driver in T04."
+            }
+          ]
+        },
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply substrate-iteration-meta-pattern's must-have items to this section",
+              "covered_by": "Tests T11/T22; effect-fence [a] build control and P-H06: previous-generation readback must never grant authority after takeover",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s003",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / End state",
+      "text_sha256": "8e9683ec6d38dbfa7c8ca288e56e3c6df2f2f658a61980ff77b0bc6765e93288",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "touchdesigner-mcp",
+          "score": 4.408
+        },
+        {
+          "skill": "excalidraw",
+          "score": 3.792
+        },
+        {
+          "skill": "database-modeling",
+          "score": 2.333
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "technical-writing",
+          "score": 1.374
+        },
+        {
+          "skill": "voice-ai",
+          "score": 1.273
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "touchdesigner-mcp",
+          "author": "kshitijk4poor",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply touchdesigner-mcp's must-have items to this section",
+              "covered_by": null,
+              "reason": "The end-state drawing is Mermaid in Markdown; there is no TouchDesigner project or realtime visual system."
+            }
+          ]
+        },
+        {
+          "skill": "excalidraw",
+          "author": "Hermes Agent",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply excalidraw's must-have items to this section",
+              "covered_by": null,
+              "reason": "The requested end-state diagram is embedded Mermaid; there is no Excalidraw artifact or renderer."
+            }
+          ]
+        },
+        {
+          "skill": "database-modeling",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply database-modeling's must-have items to this section",
+              "covered_by": null,
+              "reason": "The end-state diagram is a flow of existing native authorities and typed receipts; this section does not design or migrate a relational store."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s004",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Constraints",
+      "text_sha256": "d6a0893d352680c1142d4672ad61146806862be335e18219ad50fe441948ddd2",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "score": 5.978
+        },
+        {
+          "skill": "triage-surviving-report",
+          "score": 2.216
+        },
+        {
+          "skill": "fleet-round",
+          "score": 1.652
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "atlas-arc",
+          "score": 1.325
+        },
+        {
+          "skill": "incident-response",
+          "score": 1.259
+        },
+        {
+          "skill": "epoch-key-lifecycle",
+          "score": 1.237
+        },
+        {
+          "skill": "rfp-response",
+          "score": 1.229
+        },
+        {
+          "skill": "goal-build",
+          "score": 1.201
+        },
+        {
+          "skill": "jsm-rule-overlays",
+          "score": 1.201
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "substrate-iteration-meta-pattern",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply substrate-iteration-meta-pattern's must-have items to this section",
+              "covered_by": "Tests T11/T22; effect-fence [a] build control and P-H06: previous-generation readback must never grant authority after takeover",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "triage-surviving-report",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply triage-surviving-report's must-have items to this section",
+              "covered_by": null,
+              "reason": "Constraints refer to internal failure classification and release replay, not a vulnerability bounty submission or triager workflow."
+            }
+          ]
+        },
+        {
+          "skill": "fleet-round",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "apply fleet-round's must-have items to this section",
+              "covered_by": null,
+              "reason": "These are constraints on one conveyor program; no fleet coordination round or report barrier is added."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s005",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Evidence and measurement conventions",
+      "text_sha256": "618aa46acbc5b02c144fed4d6237d03e8b6e25f31c5a331cbd1a68413637921d",
+      "traits": [
+        "cli",
+        "frontend",
+        "python"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": null,
+              "reason": "Evidence and measurement conventions retain historical observations, not a new executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "Evidence and measurement conventions retain historical observations, not a new executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "Evidence and measurement conventions retain historical observations, not a new executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": null,
+              "reason": "Evidence and measurement conventions retain historical observations, not a new executable surface."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s006",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Evidence and measurement conventions / Station pass-rate method",
+      "text_sha256": "2714f2dbd8e82f9da0c6748ff887a971e7c836af8cbea3434b4299ae39eba7ec",
+      "traits": [],
+      "ranked": [],
+      "chosen": []
+    },
+    {
+      "section_id": "s007",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Station map",
+      "text_sha256": "0a1783130d082652d372482e26801531796f1c66876c5c43949cb6ee90457d37",
+      "traits": [
+        "backend",
+        "cli",
+        "python",
+        "reproducible",
+        "schema",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "oracle-lane [a] build controls and P-ORACLE-LANE: exercise .github/long-tier-tools.py strict coverage; Tests T20 and claim-readiness [a] build controls: Python/TS native parity",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": "Tests T14 (G2/G3); release-repro [a] build control and P-H20: exact two-host release evidence and wrong artifact-byte refusal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s008",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Failure table",
+      "text_sha256": "30b2b81a6747faa9cee42f10ef54063e3448b66ecb615c11f3987e4842f67f99",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "python",
+        "reproducible",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "oracle-lane [a] build controls and P-ORACLE-LANE: exercise .github/long-tier-tools.py strict coverage; Tests T20 and claim-readiness [a] build controls: Python/TS native parity",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": "Tests T14 (G2/G3); release-repro [a] build control and P-H20: exact two-host release evidence and wrong artifact-byte refusal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s009",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Failure table / Declared gaps, secondary outcomes and historical strata",
+      "text_sha256": "63edf94395bd23dfd7ffe23ae52fe98395950e4a7dcb92d3acb2b62efd0e51c8",
+      "traits": [
+        "backend",
+        "frontend",
+        "installer",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "installer-workmanship",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an install/uninstall box, or a written reason no installer ships",
+              "covered_by": null,
+              "reason": "No new installer or uninstall flow ships. T14, T17 and install-wake [a] exercise acceptance of the incumbent signed installer/updater, rollback and exact installed readback."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s010",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Writer, recovery and close contracts",
+      "text_sha256": "455adea09eb8e67d71e7e02088442426d0485bc4635536c43d573384ca8b005b",
+      "traits": [
+        "schema",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "epoch-key-lifecycle",
+          "score": 5.213
+        },
+        {
+          "skill": "consent-management",
+          "score": 3.08
+        },
+        {
+          "skill": "network-optimization",
+          "score": 2.682
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "info-source-watchtower",
+          "score": 1.374
+        },
+        {
+          "skill": "cfs-mattermost",
+          "score": 1.333
+        },
+        {
+          "skill": "atlas-arc",
+          "score": 1.325
+        },
+        {
+          "skill": "network-security-isp",
+          "score": 1.259
+        },
+        {
+          "skill": "skill-library-stewardship",
+          "score": 1.244
+        },
+        {
+          "skill": "petdex",
+          "score": 1.229
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "epoch-key-lifecycle",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply epoch-key-lifecycle's must-have items to this section",
+              "covered_by": null,
+              "reason": "The lease generation is a native fencing integer, not a derived cryptographic key or key lifecycle; effect-fence P-H06 tests stale lease generation."
+            }
+          ]
+        },
+        {
+          "skill": "consent-management",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply consent-management's must-have items to this section",
+              "covered_by": null,
+              "reason": "Authority and release approvals here are native operation guards; no personal-data preference or consent system is introduced."
+            }
+          ]
+        },
+        {
+          "skill": "network-optimization",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply network-optimization's must-have items to this section",
+              "covered_by": null,
+              "reason": "The writer contract uses native CAS and readback; it makes no changes to network capacity, link budgets or path selection."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s011",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Writer, recovery and close contracts / Published-unclosed stock",
+      "text_sha256": "61dba35c2bd5176069fcc97e2b8764cd349391e24028926464f9ae890023ba81",
+      "traits": [
+        "cli"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s012",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Gate inventory and safe cuts",
+      "text_sha256": "8f0a4ef8466d8c6d9f196b9795a9cce21d5607c78be2cffa5968da65e13cfd94",
+      "traits": [
+        "backend",
+        "cli",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s013",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Per-repo qualification",
+      "text_sha256": "62333ea199960effcceeb9f917f74fe6148bd5d3ac700d5396a7212495b12a26",
+      "traits": [
+        "schema"
+      ],
+      "ranked": [
+        {
+          "skill": "planning-arc",
+          "score": 2.506
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "planning-arc",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply planning-arc's must-have items to this section",
+              "covered_by": null,
+              "reason": "This section qualifies the implementation and its evidence, not a new procedure for moving from an idea to beads. The existing planning arc remains the method for this reviewed plan."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s014",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Tests",
+      "text_sha256": "ceee0748137ba3f9ad8428fb8a819a70780a0955d3f8deaa1902932c61583e15",
+      "traits": [
+        "cli",
+        "frontend",
+        "installer",
+        "python",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "installer-workmanship",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an install/uninstall box, or a written reason no installer ships",
+              "covered_by": null,
+              "reason": "No new installer or uninstall flow ships. T14, T17 and install-wake [a] exercise acceptance of the incumbent signed installer/updater, rollback and exact installed readback."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "oracle-lane [a] build controls and P-ORACLE-LANE: exercise .github/long-tier-tools.py strict coverage; Tests T20 and claim-readiness [a] build controls: Python/TS native parity",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s015",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Formal invariants (J-2026-12-19-33/-34)",
+      "text_sha256": "c35a465514ca45cb245ca2458ff3d96ab35ca51e3f428d6a13bc92bf6a6b3ca3",
+      "traits": [
+        "cli",
+        "frontend",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s016",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Proof and test methods: verified frontier research",
+      "text_sha256": "8f2cbe9bc5057e9578df1fdcbf27a85434461ff36114d951e2c9fc37a0d924b7",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "reproducible",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "zeststream-rch",
+          "score": 3.895
+        },
+        {
+          "skill": "planning-arc",
+          "score": 2.506
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "zeststream-rch",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply zeststream-rch's must-have items to this section",
+              "covered_by": null,
+              "reason": "The proof-method section requires pinned two-host evidence but does not add or change a Rust build or RCH controller. T14 consumes the existing two-host reproducibility receipt."
+            }
+          ]
+        },
+        {
+          "skill": "planning-arc",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply planning-arc's must-have items to this section",
+              "covered_by": null,
+              "reason": "This section qualifies the implementation and its evidence, not a new procedure for moving from an idea to beads. The existing planning arc remains the method for this reviewed plan."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": "Tests T14 (G2/G3); release-repro [a] build control and P-H20: exact two-host release evidence and wrong artifact-byte refusal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s017",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Conversion, dependencies and rollout",
+      "text_sha256": "8fca81b26656cbd6c15c8fc0bb6f7d57f30751b9ef55130a1deee5433128b3ab",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "python",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "oracle-lane [a] build controls and P-ORACLE-LANE: exercise .github/long-tier-tools.py strict coverage; Tests T20 and claim-readiness [a] build controls: Python/TS native parity",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s018",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Conversion, dependencies and rollout / External ownership (observed read-only)",
+      "text_sha256": "b88955abcc5ddb825247ecfff718650016c0563259697f3ccc32b227bcbbd02f",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": null,
+              "reason": "External ownership is a read-only handoff inventory; the referenced producers own their shipped surface."
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": null,
+              "reason": "External ownership is a read-only handoff inventory; the referenced producers own their shipped surface."
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "External ownership is a read-only handoff inventory; the referenced producers own their shipped surface."
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "External ownership is a read-only handoff inventory; the referenced producers own their shipped surface."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s019",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Conversion, dependencies and rollout / Converter items",
+      "text_sha256": "19aa62dec09e369b2ef5c92bd889c981b68be564311b94a034fb95303f555c90",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "python",
+        "reproducible",
+        "rust",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "translation-validation-for-lowering",
+          "score": 3.154
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "jev-computer-use",
+          "score": 1.341
+        },
+        {
+          "skill": "testing-metamorphic",
+          "score": 1.341
+        },
+        {
+          "skill": "document-to-latex",
+          "score": 1.215
+        },
+        {
+          "skill": "blogwatcher",
+          "score": 1.205
+        },
+        {
+          "skill": "beads-workflow",
+          "score": 1.161
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "translation-validation-for-lowering",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply translation-validation-for-lowering's must-have items to this section",
+              "covered_by": "Tests T16/T18 and proof-differential [a] build control and named plant: replay pinned model vectors through production adapters; compare raw typed decisions and reasons against the owned oracle and kill missing-reason/wrong-seam mutations. No compiler lowering is added.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "jev-computer-use",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply jev-computer-use's must-have items to this section",
+              "covered_by": null,
+              "reason": "Build items do not drive a desktop, windows or native UI; published and installed effects are observed through bounded native CLI interfaces."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "service-job [a] build control and P-H24: locked service handoff, lost pause/version checks, bounded shutdown and no concurrent start",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: installed help, valid argv, typed refusal output and an unchanged isolated tracker",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "cli-check-wire [a] build control and P-CLI-CHECK-WIRE: valid argv, unknown option refusal, native help and exact output at the existing command",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "cli-check-wire and cli-cohort-wire [a] build controls and named plants: existing installed command help, exit/refusal, exact result, no ambient tracker and read-only behavior",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "oracle-lane [a] build controls and P-ORACLE-LANE: exercise .github/long-tier-tools.py strict coverage; Tests T20 and claim-readiness [a] build controls: Python/TS native parity",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": "Tests T14 (G2/G3); release-repro [a] build control and P-H20: exact two-host release evidence and wrong artifact-byte refusal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "rust-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a clippy/test box for the Rust surface, or a written reason no Rust surface ships",
+              "covered_by": null,
+              "reason": "No Rust source is added or changed by these items. The Rust port plan is a documentation path of oracle-lane; executable source here is TS, Python, shell/CI and Lean."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08: match the declared role output contract to roleResultSchema validation and refuse malformed/stale role output",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "Tests T04/T18; role-origin [a] build control and P-D08/P-FUZZ-ROLE-ORIGIN: valid same-child contract specimen, malformed-schema refusal and replay with seeded bad JSON",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Tests T00–T22: gate rung and killing plant per row; oracle-lane [a] build controls and P-ORACLE-LANE: exact selected case and uncovered fixture on planner lane removal",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Tests T04, T11 and T18 plus the post-table harness rules: controlled barriers, fixture-only clock, fixed seeds and scoped deadlines; effect-fence [a] build P-H06",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "spec-parser [a] build control and named parent plant: affected Bun tests for the shared TypeScript acceptance grammar and undeclared scope; Tests T01/T18",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s020",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Carry-over and disposition of all 281 beads",
+      "text_sha256": "65f69796df0307547c399c93aa047dd208650932477ac849196e3aa90caf7e06",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": null,
+              "reason": "This is a carry-over inventory with no new CLI, backend or user surface."
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": null,
+              "reason": "This is a carry-over inventory with no new CLI, backend or user surface."
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a carry-over inventory with no new CLI, backend or user surface."
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a carry-over inventory with no new CLI, backend or user surface."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s021",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Carry-over and disposition of all 281 beads / Appendix A — exact bead IDs by primary disposition",
+      "text_sha256": "28e44405dfe722bb0fc3aa1c4e24d3f2d8bfc068a4fcf3d2915107b3cf4ec169",
+      "traits": [],
+      "ranked": [],
+      "chosen": []
+    },
+    {
+      "section_id": "s022",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Round-one review decisions",
+      "text_sha256": "d358a4bb033aacadee74528fffbf4477b02ecd2a4e460a8ece88e4519b2b070a",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "python",
+        "reproducible"
+      ],
+      "ranked": [
+        {
+          "skill": "shap",
+          "score": 1.357
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "shap",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply shap's must-have items to this section",
+              "covered_by": null,
+              "reason": "Historical review decisions are not model attribution or feature-importance analysis."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s023",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Round-two review dispositions",
+      "text_sha256": "2dea6a92f1a95774bc62a34864378c37fb3d9d8740627745792e8687bde3f66b",
+      "traits": [
+        "frontend",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s024",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Round-three review dispositions",
+      "text_sha256": "84227a20675916d888c2448fd0033b10604797d542300c3d4dd14395ecec0efe",
+      "traits": [
+        "schema",
+        "tests_table"
+      ],
+      "ranked": [
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "kev",
+          "score": 1.325
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "kev",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply kev's must-have items to this section",
+              "covered_by": null,
+              "reason": "The review does not deploy a Kev decision backend; actual decisions remain kit-native and bound to causal receipts."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions; the named test changes are owned by the converter items and Tests table."
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions; the named test changes are owned by the converter items and Tests table."
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions; the named test changes are owned by the converter items and Tests table."
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions; the named test changes are owned by the converter items and Tests table."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s025",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Round-four review dispositions",
+      "text_sha256": "4a61972dc48ec6a04c786f3229b873855aa8d10390bae941cf8181452ce889ef",
+      "traits": [
+        "cli",
+        "frontend"
+      ],
+      "ranked": [
+        {
+          "skill": "etl-pipeline",
+          "score": 2.247
+        },
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "binary-hardening-audit",
+          "score": 1.325
+        },
+        {
+          "skill": "search-tool-routing-doctrine",
+          "score": 1.273
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "etl-pipeline",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply etl-pipeline's must-have items to this section",
+              "covered_by": null,
+              "reason": "The review disposition reports scope and validation deltas, not a new ETL job, connector or warehouse route."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "binary-hardening-audit",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply binary-hardening-audit's must-have items to this section",
+              "covered_by": null,
+              "reason": "This disposition records comparisons and case fixes, not a mitigation audit of a native binary."
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": null,
+              "reason": "This is a record of earlier review decisions, not an additional executable surface."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s026",
+      "heading_path": "Conveyor: from replayable bead to independently verified close — v6 / Round 5 GapGrill disposition",
+      "text_sha256": "1d777b9a0eebeea05f2107ae89f6bda3d4c348f82100d0d9624a10694f8e5b67",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "frontend-foundations",
+          "score": 1.374
+        },
+        {
+          "skill": "documentation-standards",
+          "score": 1.341
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "No frontend, site, view or UI is in the 68-item scope. New operator behavior uses native CLI help/JSON and service readback."
+            }
+          ]
+        },
+        {
+          "skill": "documentation-standards",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply documentation-standards's must-have items to this section",
+              "covered_by": null,
+              "reason": "This is a historical independent review disposition, not an API reference, runbook or new documentation standard."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
