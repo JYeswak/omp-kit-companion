@@ -1,0 +1,1 @@
+- `omp-kit land` sends oversized re-parented test selections to the configured Linux workers and checks the results against the exact successor tree. Small selections and platform-only tests still run locally; incomplete remote results cannot carry approval to the successor.
