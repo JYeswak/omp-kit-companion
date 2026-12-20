@@ -1,0 +1,1 @@
+- `omp-kit planning convert --admit` no longer asks for citations for command operands in complete acceptance boxes or for declared target paths. Current claims in acceptance wording and plan prose still require evidence.

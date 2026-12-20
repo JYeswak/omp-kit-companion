@@ -24,12 +24,15 @@
  *
  * Paths mentioned without a line are checked for existence only (no line-count read); a missing
  * file is an unresolved citation naming that file. Tokens in flag-operand position
- * (`--content payload.json`) and bare version tokens are not file citations. Fenced blocks other
- * than ```text/```markdown are skipped.
+ * (`--content payload.json`) and bare version tokens are not file citations. Complete fenced
+ * examples in other languages are skipped. In a text work item, path declarations and typed
+ * acceptance commands describe targets; their surrounding prose remains subject to the check.
  */
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { runSync } from "./kitlib/run.ts";
+import { shellTokens } from "./fleet-guard/scratch.ts";
+import { commandOf, parseBoxes, unreplayableReason } from "./verify.ts";
 
 export type CitationFindingCode = "CITATION_MISSING" | "CITATION_UNRESOLVED" | "TARGET_MARKED_FACT" | "TARGET_UNMARKED" | "PLAN_CITATION_MALFORMED";
 export type CitationFinding = { code: CitationFindingCode; line: number; claim: string; message: string; artifact?: string };
@@ -230,6 +233,41 @@ function checkSentence(sentence: string, lineNumber: number, root: string, gitCa
 			message: "load-bearing claim has no resolvable citation (path:line, commit, tracker id, command+output+date, or hash): " + sentence });
 	}
 }
+// The converter owns full item validation. Citation checking also runs on draft items;
+// require a work-item heading and a complete text fence before interpreting any fields.
+const ITEM_HEADING_RE = /^###[ \t]+[a-z0-9][a-z0-9-]*(?<!-)[ \t]+\S/;
+const FENCE_LANGUAGE_RE = /^```([^`\s]*)$/;
+const ITEM_FIELD_RE = /^(type|priority|labels|depends-on|relates|remove-depends-on|existing|parent|discovered-from|WHAT|WHY|ACCEPTANCE|NO-CLAIM|OUTPUT|INPUT|ORACLE|paths|plant-parent):/;
+const PLANT_PARENT_VALUE_RE = /^\S+[ \t]+[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:[ \t]+\[[^\]]*\])?$/;
+const BOX_RC_RE = /^->[ \t]+rc[ \t]+[0-9]+$/;
+
+function repeatsExpectedOperand(words: string, command: string): boolean {
+	// A subjectless check like “exists at new.test.ts” can restate the command's
+	// expected operand. A claim with its own subject or an explicit FACT is prose.
+	const predicate = PRESENT_PREDICATE_RE.exec(words);
+	if (predicate?.index !== 0) return false;
+	const operand = words.slice(predicate[0].length).trimStart().replace(/^(?:at|in)[ \t]+/, "");
+	return /^[^\s`]+$/.test(operand) && hasArtifactReference(operand)
+		&& shellTokens(command).some((token) => token.text === operand);
+}
+
+function boxCitationProse(line: string, acceptance: boolean, report: PlanCitationReport): string {
+	if (!line.startsWith("- [")) return line;
+	const [box] = parseBoxes(line);
+	if (!box) return line;
+	const body = box.body.replace(/^(?:control|planted)[ \t]*:[ \t]*/i, "");
+	const fallback = markerOf(body) === null ? line : body;
+	if (!acceptance || box.checked || box.letter === null || box.letter === "v" || box.phase === null) return fallback;
+	const command = commandOf(body);
+	const start = body.indexOf("`");
+	if (!command?.trim() || start <= 0) return fallback;
+	const outcome = body.slice(start + command.length + 2).trimStart();
+	if (!BOX_RC_RE.test(outcome) || unreplayableReason(box) !== null) return fallback;
+	const words = body.slice(0, start).trimEnd();
+	report.target_statements++;
+	return repeatsExpectedOperand(words, command) ? "" : words;
+}
+
 export function checkPlanCitations(planText: unknown, options: CitationCheckOptions = {}): PlanCitationReport {
 	const report = emptyPlanCitationReport();
 	try {
@@ -238,23 +276,52 @@ export function checkPlanCitations(planText: unknown, options: CitationCheckOpti
 		if (!planText.trim()) return report;
 		const root = resolve(options.root ?? process.cwd());
 		const gitCache: GitCache = { repo: null, commits: new Map() };
+		let fenceEnd = -1;
 		let skipFence = false;
+		let workItem = false;
+		let acceptance = false;
 		const lines = planText.split(/\r?\n/);
 		for (let index = 0; index < lines.length; index++) {
-			const line = lines[index]!;
+			const line = lines[index]!.trim();
 			report.lines_scanned++;
-			const fence = /^\s*```([^\s`]*)/.exec(line);
-			if (fence) {
-				if (!skipFence) {
-					const language = (fence[1] ?? "").toLowerCase();
-					skipFence = language !== "" && language !== "text" && language !== "markdown" && language !== "md";
-				} else skipFence = false;
+			if (index === fenceEnd) continue;
+			if (index > fenceEnd && line.startsWith("```")) {
+				const language = FENCE_LANGUAGE_RE.exec(line)?.[1]?.toLowerCase();
+				let complete = language !== undefined;
+				fenceEnd = index + 1;
+				for (; fenceEnd < lines.length; fenceEnd++) {
+					const boundary = lines[fenceEnd]!.trim();
+					if (boundary === "```") break;
+					if (boundary.startsWith("```")) complete = false;
+				}
+				complete &&= fenceEnd < lines.length;
+				skipFence = complete && language !== "" && language !== "text" && language !== "markdown" && language !== "md";
+				workItem = complete && line === "```text" && ITEM_HEADING_RE.test(lines[index + 1]!.trim());
+				acceptance = false;
 				continue;
 			}
-			if (skipFence || !line.trim()) continue;
+			if ((index < fenceEnd && skipFence) || !line) continue;
 			if (/^\s*Planning-Review\s*:/i.test(line)) continue;
 			if (/^\s*(?:<!--|\||-{3,}\s*$)/.test(line)) continue;
-			for (const sentence of splitSentences(line)) checkSentence(sentence, index + 1, root, gitCache, report);
+			let prose = line;
+			if (index < fenceEnd && workItem) {
+				const field = ITEM_FIELD_RE.exec(line);
+				if (field) {
+					const key = field[1];
+					prose = line.slice(field[0].length).trimStart();
+					const declaration = key === "paths" ? prose !== "" : key === "plant-parent" && PLANT_PARENT_VALUE_RE.test(prose);
+					if (declaration) {
+						report.target_statements++;
+						for (const sentence of splitSentences(prose)) {
+							if (markerOf(sentence) === "FACT") checkSentence(sentence, index + 1, root, gitCache, report);
+						}
+						continue;
+					}
+					acceptance = key === "ACCEPTANCE";
+				}
+			}
+			prose = boxCitationProse(prose, index < fenceEnd && workItem && acceptance, report);
+			for (const sentence of splitSentences(prose)) checkSentence(sentence, index + 1, root, gitCache, report);
 		}
 		if (report.findings.length) report.status = "FAIL";
 		return report;
