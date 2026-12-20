@@ -33,11 +33,14 @@ export type WriterObservation = {
 	interrupted: boolean;
 	notifyPath: string | null;
 };
+type UnmeasuredWrite = { dir: string; reason: "incomplete-read"; interrupted: true };
 export type DiskTickResult = {
 	stage: DiskStage;
 	freePct: number | null;
 	reaper: ReaperObservation;
 	writer: WriterObservation | null;
+	/** An interrupted measurement, not a signal sent to a process. */
+	unmeasured?: UnmeasuredWrite[];
 	receiptPath: string;
 };
 
@@ -129,16 +132,16 @@ function reaper(root: string, freePct: number, options: DiskStageOptions): Reape
 // root-limited read indistinguishable from zero bytes, so a pre-existing directory that merely
 // became readable scored its whole size as growth and was named the top writer (measured
 // 2026-12-14: chmod 000 -> 755 on one 8 KiB subdir gave bytes 8192, interrupted false).
-function directoryBytes(root: string): { bytes: number; partial: string[] } {
+function directoryBytes(root: string): { bytes: number; complete: boolean } {
 	let total = 0;
-	const partial: string[] = [];
+	let complete = true;
 	const pending = [root];
 	for (let scanned = 0; pending.length > 0 && scanned < 100_000; scanned++) {
 		const current = pending.pop()!;
 		let names: string[];
 		try { names = readdirSync(current); } catch (error) {
 			// A vanished dir (concurrent scratch release) is genuinely gone; anything else is a gap.
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") partial.push(current);
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
 			continue;
 		}
 		for (const name of names) {
@@ -150,11 +153,11 @@ function directoryBytes(root: string): { bytes: number; partial: string[] } {
 				else if (item.isFile()) total += item.size;
 			} catch (error) {
 				// Vanished entries are fine; an unreadable one makes this dir a lower bound, not a total.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") partial.push(current);
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") complete = false;
 			}
 		}
 	}
-	return { bytes: total, partial };
+	return { bytes: total, complete: complete && pending.length === 0 };
 }
 
 function snapshotWrites(root: string, roots: readonly string[], nowMs: number): Snapshot {
@@ -173,13 +176,14 @@ function snapshotWrites(root: string, roots: readonly string[], nowMs: number): 
 			const path = join(watchRoot, name);
 			try {
 				if (!lstatSync(path).isDirectory()) continue;
-			} catch { /* vanished entry */ continue; }
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") unreadable.push(path);
+				continue;
+			}
 			const measured = directoryBytes(path);
 			dirs[path] = measured.bytes;
-			// The comparison unit is the top-level entry, so a gap ANYWHERE inside it makes that
-			// entry a lower bound. Recording the nested path instead never matched the key and let a
-			// nested unreadable directory score its whole size as growth (found in review, 2026-12-14).
-			if (measured.partial.length > 0) unreadable.push(path);
+			// Measure and exclude at the same granularity: the top-level entry.
+			if (!measured.complete) unreadable.push(path);
 		}
 	}
 	const current = { ts: nowMs, dirs, unreadable, rootsUnread };
@@ -201,6 +205,9 @@ function readSnapshots(root: string): Snapshot[] {
 				// history but mark it legacy so it can never authorize an attribution.
 				if (!("unreadable" in value) || !Array.isArray(value.unreadable)) return [{ ...snapshot, legacy: true }];
 				snapshot.unreadable = value.unreadable.filter((item): item is string => typeof item === "string");
+				if ("rootsUnread" in value && Array.isArray(value.rootsUnread)) {
+					snapshot.rootsUnread = value.rootsUnread.filter((item): item is string => typeof item === "string");
+				}
 				return [snapshot];
 			} catch { return []; }
 		});
@@ -222,24 +229,32 @@ function processAlive(pid: number | null): boolean {
 	try { process.kill(pid, 0); return true; } catch (error) { return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-function topWriter(root: string, roots: readonly string[], nowMs: number): Omit<WriterObservation, "interrupted" | "notifyPath"> | null {
-	const snapshots = readSnapshots(root);
-	// Legacy rows carry no completeness record and partial rows under-count by an unknown amount:
-	// neither may be the subtraction base, because `bytes - 0` there is a measurement gap scored as
-	// growth. Only a complete baseline can authorize naming a writer.
-	// A baseline pass that could not read a whole watch root knows nothing about that root's entries,
-	// so it cannot be the subtraction base at all. A per-dir gap is handled below, entry by entry.
-	const baseline = snapshots
-		.filter(item => nowMs - item.ts >= WRITER_WINDOW_MS && item.legacy !== true && (item.rootsUnread ?? []).length === 0)
-		.sort((left, right) => right.ts - left.ts)[0];
-	if (!baseline) return null;
-	const current = snapshotWrites(root, roots, nowMs);
-	const gaps = new Set(current.unreadable ?? []);
+function writerBaseline(root: string, nowMs: number): Snapshot | undefined {
+	let baseline: Snapshot | undefined;
+	for (const snapshot of readSnapshots(root)) {
+		if (snapshot.legacy || nowMs - snapshot.ts < WRITER_WINDOW_MS) continue;
+		if (!baseline || snapshot.ts > baseline.ts) baseline = snapshot;
+	}
+	return baseline;
+}
+
+function measurementGaps(current: Snapshot, baseline?: Snapshot): Set<string> | undefined {
+	let gaps: Set<string> | undefined;
+	for (const paths of [current.unreadable, current.rootsUnread, baseline?.unreadable, baseline?.rootsUnread]) {
+		if (paths?.length) {
+			gaps ??= new Set();
+			for (const path of paths) gaps.add(path);
+		}
+	}
+	return gaps;
+}
+
+function topWriter(current: Snapshot, baseline: Snapshot | undefined, gaps: Set<string> | undefined): Omit<WriterObservation, "interrupted" | "notifyPath"> | null {
+	// With a whole root missing, no fleet-wide top writer can be measured.
+	if (!baseline || baseline.rootsUnread?.length || current.rootsUnread?.length) return null;
 	let selected: { dir: string; bytes: number } | null = null;
 	for (const [dir, bytes] of Object.entries(current.dirs)) {
-		// A dir this pass could not read, or could not read at the baseline, has no measured delta.
-		if (gaps.has(dir)) continue;
-		if ((baseline.unreadable ?? []).includes(dir)) continue;
+		if (gaps?.has(dir)) continue;
 		const growth = bytes - (baseline.dirs[dir] ?? 0);
 		if (growth > (selected?.bytes ?? 0)) selected = { dir, bytes: growth };
 	}
@@ -276,21 +291,28 @@ export function runDiskStageTick(options: DiskTickOptions = {}): DiskTickResult 
 		const receiptPath = receipt(root, "unknown", freePct, "observer-unavailable");
 		return { stage: "unknown", freePct, reaper: empty, writer: null, receiptPath };
 	}
-	if (stage === "ok" || stage === "warn") {
-		snapshotWrites(root, roots, options.nowMs ?? Date.now());
-		const receiptPath = receipt(root, stage, freePct, stage === "warn" ? "warn" : "none");
-		return { stage, freePct, reaper: { action: stage === "warn" ? "WARN" : "NOOP", command: null, code: null, stdout: "", stderr: "" }, writer: null, receiptPath };
+	const nowMs = options.nowMs ?? Date.now();
+	const pressured = stage === "stop" || stage === "critical";
+	const action = pressured
+		? reaper(root, freePct, options)
+		: { action: stage === "warn" ? "WARN" as const : "NOOP" as const, command: null, code: null, stdout: "", stderr: "" };
+	const baseline = stage === "critical" ? writerBaseline(root, nowMs) : undefined;
+	const current = snapshotWrites(root, roots, nowMs);
+	const gaps = measurementGaps(current, baseline);
+	const detail = gaps && { unmeasured: Array.from(gaps, (dir): UnmeasuredWrite => ({ dir, reason: "incomplete-read", interrupted: true })) };
+	if (!pressured) {
+		const receiptPath = receipt(root, stage, freePct, stage === "warn" ? "warn" : "none", detail);
+		return { stage, freePct, reaper: action, writer: null, ...detail, receiptPath };
 	}
-	const action = reaper(root, freePct, options);
-	const candidate = stage === "critical" ? topWriter(root, roots, options.nowMs ?? Date.now()) : null;
+	const candidate = stage === "critical" ? topWriter(current, baseline, gaps) : null;
 	let writer: WriterObservation | null = null;
 	if (candidate) {
 		const interrupted = interrupt(candidate.pid);
 		const notifyPath = notify(root, candidate, freePct);
 		writer = { ...candidate, interrupted, notifyPath };
 	}
-	const receiptPath = receipt(root, stage, freePct, stage === "critical" ? "interrupt-top-writer" : "stop-plus-reaper", { reaper: action, writer });
-	return { stage, freePct, reaper: action, writer, receiptPath };
+	const receiptPath = receipt(root, stage, freePct, stage === "critical" ? "interrupt-top-writer" : "stop-plus-reaper", { reaper: action, writer, ...detail });
+	return { stage, freePct, reaper: action, writer, ...detail, receiptPath };
 }
 
 export type DiskTickOptions = DiskStageOptions & { path?: string; watchRoots?: readonly string[] };
