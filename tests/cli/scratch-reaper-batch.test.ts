@@ -2,11 +2,12 @@
 // since 2026-11-04, one full-system lsof snapshot per dir). applyScratch now covers a budgeted slice
 // per run and persists its scan cursor, so successive runs advance to full coverage.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import { applyScratch, fileReaperCursorStore, reapLogPath, type ApplyDeps, type LivenessDeps, type ReaperCursorStore, type ScratchRunner } from "../../src/scratch.ts";
+import { applyScratch, fileReaperCursorStore, isInspectionUnknown, quarantineDir, quarantineEntryFor, reapLogPath, type ApplyDeps, type LivenessDeps, type ReaperCursorStore, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { worldBase } from "./scratch-world.ts";
 
 const companion = resolve(import.meta.dir, "../..");
 const scratchParent = join(companion, "var", "agent-tmp");
@@ -135,6 +136,68 @@ test("REAPTIMEOUT1 mutant: with cursor persistence disabled, the same census nev
 	for (const dir of dead) expect(existsSync(dir)).toBe(true);
 	for (const dir of kept) expect(existsSync(dir)).toBe(true);
 }, fixtureDeadlineS() * 1000);
+
+test.each(["before rename", "after rename", "hard failure"] as const)(
+	"SCRATCHREAP2 expiry preserves unproven entries and reclaims other bytes: %s", async fault => {
+		// plant-parent.sh selects the old production module without altering the checkout.
+		const planted = process.env.SCRATCHREAP_MODULE;
+		const apply: typeof applyScratch = planted === undefined ? applyScratch : (await import(planted)).applyScratch;
+		const tmp = ownedTmp("reaper-expiry-timeout", { root: worldBase() });
+		owned.push(tmp);
+		const home = tmp.path;
+		const root = join(home, "var", "agent-tmp");
+		mkdirSync(root, { recursive: true });
+		process.env.OMP_KIT_SCRATCH_ROOTS = root;
+		process.env.XDG_STATE_HOME = join(home, "state");
+		mkdirSync(join(home, "state", "omp-kit"), { recursive: true, mode: 0o700 });
+		const now = Date.now();
+		const old = new Date(now - 80 * 3600 * 1000);
+		const qt = quarantineDir(home);
+		const makeExpired = (label: string, payload: string): string => {
+			const path = join(qt, quarantineEntryFor(label, old));
+			mkdirSync(path, { recursive: true });
+			writeFileSync(join(path, "data"), payload);
+			utimesSync(join(path, "data"), old, old);
+			utimesSync(path, old, old);
+			return path;
+		};
+		const held = makeExpired("a-held", "keep until proven");
+		const healthy = makeExpired("b-healthy", "reclaim now");
+		const before = lstatSync(held);
+		const hard = fault === "hard failure";
+		const run: ScratchRunner = args => {
+			if (args.join(" ") === "lsof -nP -Fn") return { code: null, stdout: "", stderr: "", timedOut: true };
+			if (args.includes("-F0p")) {
+				const path = args.at(-1)!;
+				if ((path === held) === (fault !== "after rename") && lstatSync(path, { throwIfNoEntry: false })?.ino === before.ino)
+					return hard ? { code: 2, stdout: "", stderr: "lsof: cannot read inode evidence" }
+						: { code: null, stdout: "", stderr: "", timedOut: true };
+			}
+			return clearRun();
+		};
+		const deps: ApplyDeps = { run: clearRun, liveness, home, now, systemTempBases: [], lsofTimeoutMs: 1000, scopedLsof: () => [] };
+		const result = apply(home, { ...deps, run });
+		expect(readFileSync(join(held, "data"), "utf8")).toBe("keep until proven");
+		expect(lstatSync(held).ino).toBe(before.ino);
+		expect(existsSync(healthy)).toBe(false);
+		expect(result.expired.filter(isInspectionUnknown).map(row => row.dir)).toEqual(hard ? [] : [held]);
+		expect(result.receipt).toMatchObject({
+			deleted_gb: Buffer.byteLength("reclaim now") / 1_000_000_000,
+			failed_count: hard ? 1 : 0,
+			refused_count: hard ? 0 : 1,
+			lsof_snapshot_failure: expect.stringContaining("lsof-timeout"),
+		});
+		if (!hard) {
+			expect(result.scanComplete).toBe(false);
+			const log = readFileSync(reapLogPath(home), "utf8").trim().split("\n").map(line => JSON.parse(line));
+			expect(log).toContainEqual(expect.objectContaining({ event: "quarantine-keep", dir: held, reason: "quarantine-inode-proof-timeout" }));
+			const next = apply(home, deps);
+			expect(next.scanComplete).toBe(true);
+			expect(next.receipt.deleted_gb).toBe(Buffer.byteLength("keep until proven") / 1_000_000_000);
+			expect(existsSync(held)).toBe(false);
+		}
+	},
+);
 
 test("SCRATCHREAP2 bounded batches persist completed progress", () => {
   const { root, home, repo, kept, dead } = world();
