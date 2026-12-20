@@ -66,7 +66,7 @@ function designProject() {
 	};
 	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
 	const decisions = JSON.stringify({ story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
-		[`F${i}`, { choice: "default", verifier: { argv: ["true"] } }])) });
+		[`F${i}`, { choice: "default", verifier: { argv: ["python3", "-c", "import sys; sys.exit(0)"] } }])) });
 	git("init", "--quiet", "--template=");
 	mkdirSync(join(cwd, "dist", "screenshots"), { recursive: true });
 	writeFileSync(join(cwd, "dist", "screenshots", "desktop.png"), DESIGN_PAGE);
@@ -92,13 +92,13 @@ test("DESIGNGATE1 named-only check passes, a planted F29 refusal fails, and --lo
 	const decisions = JSON.parse(readFileSync(cfs, "utf8"));
 	rmSync(operator);
 	await runDesignCheck(target);
-	decisions.foundations.F29.verifier.argv = ["false"];
+	decisions.foundations.F29.verifier.argv = ["python3", "-c", "import sys; sys.exit(1)"];
 	writeFileSync(cfs, JSON.stringify(decisions));
 	const check = (...flags: string[]) => runFixtureAsync([process.execPath, DESIGN_CLI, "frontend", "check", "--json", ...flags], target);
 	const red = await check();
 	expect(red.rc).toBe(1);
 	expect(Buffer.from(red.stdout).toString()).toContain("F29: verifier failed (exit 1");
-	decisions.foundations.F29.verifier.argv = ["true"];
+	decisions.foundations.F29.verifier.argv = ["python3", "-c", "import sys; sys.exit(0)"];
 	writeFileSync(operator, JSON.stringify(decisions));
 	await runDesignCheck(target, "--look", "operator");
 	const ambiguous = await check();
@@ -179,6 +179,23 @@ test("DESIGNGATE1: only an observed successful UI edit without fresh receipts wi
 	await h.emit("session_switch", {}, ctx);
 	expect(await claim()).toBeUndefined();
 }, fixtureDeadlineS(20) * 1000);
+
+test("DESIGNGATE1: a label update cannot shed the UI gate before close", async () => {
+	const labelled = () => {
+		const data = row("k-ui", "RubyMeadow", []);
+		const [bead] = JSON.parse(data.stdout);
+		bead.labels = ["ui"];
+		return { ...data, stdout: JSON.stringify([bead]) };
+	};
+	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: call => table({ "k-ui": labelled() })(call) });
+	const removed = await toolCall(h, project(), "br update k-ui --remove-label ui");
+	expect(removed?.block, removed?.reason).toBe(true);
+	expect(removed?.reason).toContain("DESIGNGATE1");
+	expect(removed?.reason).toContain("ui/frontend label");
+	const replaced = await toolCall(h, project(), "br update k-ui --set-labels bug");
+	expect(replaced?.block, replaced?.reason).toBe(true);
+	expect(replaced?.reason).toContain("DESIGNGATE1");
+});
 
 const done = { author: "RubyMeadow", text: "DONE export a9998f478ee0: [a] rc 0; [b] rc 0" };
 

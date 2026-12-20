@@ -625,9 +625,9 @@ export interface TrackerRequest {
 	db?: string;
 	/** Identities this command line itself claims (flags and inline env assignments). */
 	identities: string[];
-	operation: "close" | "claim" | "start" | "block" | "release" | "review" | "custody" | "design-record";
+	operation: "close" | "claim" | "start" | "block" | "release" | "review" | "custody" | "design-record" | "label";
 	/** Labels this command adds or sets (comma-split). */
-	addLabels: string[];
+	addLabels: string[]; removeLabels?: string[]; replacesLabels?: boolean;
 	/** Effective command-line BR_ACTOR/--actor selection, not --agent-name attribution. */
 	actor: string | null;
 	/** `--assignee` value: null when omitted, "" when explicitly cleared. */
@@ -1089,7 +1089,7 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 		let reason: string | null = null;
 		let comment: string | null = null;
 		let commentFile: string | null = null;
-		const addLabels: string[] = [];
+		const addLabels: string[] = []; const removeLabels: string[] = []; let replacesLabels = false;
 		let claim = false;
 		let force = false;
 		let readOnly = false;
@@ -1122,7 +1122,7 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 				if (flag === "--reason") reason = value;
 				if (addingComment && (flag === "-m" || flag === "--message" || flag === "--content")) comment = value;
 				if (addingComment && (flag === "-f" || flag === "--file")) commentFile = value;
-				if (flag === "--add-label" || flag === "--set-labels" || flag === "--labels") addLabels.push(...value.split(",").map(label => label.trim()).filter(label => label !== ""));
+				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label") removeLabels.push(...labels); else { addLabels.push(...labels); if (flag !== "--add-label") replacesLabels = true; } }
 				continue;
 			}
 			if (subcommand === undefined) subcommand = word;
@@ -1133,7 +1133,7 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 			const text = comment ?? ids.slice(2).join(" ");
 			if (commentFile !== null || VERIFY_RECORD_HEAD.test(text.trimStart()) || shellExpands(text)) {
 				requests.push({ bin: argv[0]!, ids: [ids[1]], cwd: line.cwd, db, identities, operation: "design-record",
-					actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: null, reason: null, argv, force, addLabels,
+					actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: null, reason: null, argv, force, addLabels, removeLabels, replacesLabels,
 					designRecord: { text, file: commentFile } });
 			}
 			continue;
@@ -1147,9 +1147,9 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 						: subcommand === "update" && (nativeStatus === "in_review" || nativeStatus === "inreview") ? "review"
 							: subcommand === "update" && nativeStatus === "open" ? "release"
 								: subcommand === "reopen" ? "release"
-									: subcommand === "update" && assignee !== null ? "custody" : null;
+									: subcommand === "update" && assignee !== null ? "custody" : subcommand === "update" && (replacesLabels || removeLabels.length > 0) ? "label" : null;
 		if (operation === null) continue;
-		requests.push({ bin: argv[0]!, ids, cwd: line.cwd, db, identities, operation, actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: nativeStatus ?? null, reason, argv, force, addLabels });
+		requests.push({ bin: argv[0]!, ids, cwd: line.cwd, db, identities, operation, actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: nativeStatus ?? null, reason, argv, force, addLabels, removeLabels, replacesLabels });
 	}
 	return requests;
 }
@@ -1255,13 +1255,11 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 		const commentTexts = field(row, "comments");
 		let authorship: BeadStateWithAuthorship["authorship"];
 		const labels = field(row, "labels");
-		if ((request.operation === "close" || request.operation === "design-record") &&
+		if ((request.operation === "close" || request.operation === "design-record" || request.operation === "label") &&
 			labels !== undefined && (!Array.isArray(labels) || labels.some(label => typeof label !== "string"))) {
 			return { ok: false, why: `${id} returned unreadable labels` };
 		}
-		if (request.operation === "design-record") {
-			return { ok: true, id: canonical, status, assignee: owner || null, updatedAt: null, ui: isUiLabelList(labels) };
-		}
+		if (request.operation === "design-record" || request.operation === "label") return { ok: true, id: canonical, status, assignee: owner || null, updatedAt: null, ui: isUiLabelList(labels) };
 		const readLabelsForClose = request.operation === "close" && isUiLabelList(labels);
 		if (request.operation === "close") {
 			const rawCreator = field(row, "created_by");
@@ -2626,6 +2624,8 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 	const released = new Set(requests.filter(request => request.operation === "release").flatMap(request => request.ids));
 	const closeNotes: string[] = [];
 	for (const request of requests) {
+		if (request.replacesLabels === true || (request.removeLabels?.length ?? 0) > 0) for (const id of request.ids) { const found = await readBeadState(deps.exec, request, id); if (!found.ok) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: cannot read labels for ${id}: ${found.why}. No label update was executed.` };
+			if (found.ui && ((request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") || (request.replacesLabels === true && !isUiLabelList(request.addLabels)))) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${found.id}: removing or replacing the ui/frontend label would shed the exact-build UI evidence gate; keep the label and close through the design check. No label update was executed.` }; }
 		if (request.operation === "design-record") {
 			const id = request.ids[0]!;
 			const refuse = (reason: string) => ({ block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${id}: ${reason}. No verification record was written.` });
@@ -2670,7 +2670,7 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
-		if (request.operation !== "close") {
+		if (request.operation !== "close" && request.operation !== "label") {
 			const refusal = await checkNativeClaim(request, deps);
 			if (refusal !== undefined) return refusal;
 			continue;
