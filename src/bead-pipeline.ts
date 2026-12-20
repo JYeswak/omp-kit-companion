@@ -20,8 +20,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { killLiveGroups, run, runSync, type RunResult } from "./kitlib/run.ts";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { killLiveGroups, run, runSync, type RunOptions, type RunResult, type RunTimings } from "./kitlib/run.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { readLocalArtifact } from "./kitlib/artifact.ts";
+import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
 import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAcceptance, isDispatchFile, qualifyRetry, streakOf, type RoundCapRow, type SizingBead, type SizingDecision } from "./pipeline-round-cap.ts";
 import { machineBounds } from "./kitlib/machine.ts";
@@ -527,20 +530,16 @@ interface ChildRun {
 	timedOut: boolean;
 }
 
-async function sh(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number; stdin?: string }): Promise<ChildRun> {
-	const result = await run(argv, {
-		cwd: opts.cwd,
-		env: opts.env,
-		deadline_s: opts.timeoutS,
-		max_output_bytes: 4 << 20,
-		...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
-	});
+type ShellOptions = { env: Env; timeoutS: number } & Pick<RunOptions, "cwd" | "stdin" | "inherit_fds" | "signal" | "timings">;
+
+async function sh(argv: string[], { timeoutS, ...options }: ShellOptions): Promise<ChildRun> {
+	const result = await run(argv, { ...options, deadline_s: timeoutS, max_output_bytes: 4 << 20 });
 	const decode = new TextDecoder();
 	return {
 		rc: result.rc,
 		stdout: decode.decode(result.stdout),
 		stderr: decode.decode(result.stderr),
-		timedOut: result.timed_out || result.killed,
+		timedOut: result.timed_out || (options.timings?.exited_ms == null && result.killed),
 	};
 }
 
@@ -573,7 +572,7 @@ async function awaitCheckoutVisible(ledger: PipelineLedger, env: Env, checkoutPa
 }
 
 /** `sh` for a process the driver starts in a role checkout: a spawn that fails ENOENT is a recorded BLOCKED:spawn-failed, never an unhandled exception. */
-async function shSpawn(argv: string[], opts: { cwd?: string; env: Env; timeoutS: number }, what: string): Promise<ChildRun> {
+async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promise<ChildRun> {
 	try {
 		return await sh(argv, opts);
 	} catch (error) {
@@ -1756,7 +1755,7 @@ export interface RolePrompt {
 	text: string;
 }
 
-const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile, then exit without further output. Schema:`;
+const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile (write a sibling temporary file, then rename), then exit. Schema:`;
 const SCHEMA_TAIL = `"independence":{"wroteChange":false,"wroteFixture":false,"priorRoles":[]},"commands":[{"cmd":"...","rc":0,"outputSha256":"..."}],"control":{"cmd":"<passing control>","rc":0},"planted":{"cmd":"<planted failure>","rc":1},"usage":{"calls":<model calls you made>,"tokens":<tokens used, or null>},"findings":["..."]`;
 const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero), or exit 0 when the gate contract says it is a mutation test that passes; otherwise the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.`;
 const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
@@ -1899,27 +1898,11 @@ export function roleTimeout(role: PacketRole, timeoutS: number, env: Env, replay
 	const key = role === "reviewer" ? "PIPELINE_REVIEWER_TIMEOUT_S" : "PIPELINE_VERIFIER_TIMEOUT_S";
 	const override = Number(env[key] ?? "");
 	if (Number.isFinite(override) && override > 0) return Math.min(override, timeoutS);
-	const share = Math.max(60, Math.floor(timeoutS / 3));
+	const share = Math.min(timeoutS, Math.max(60, Math.floor(timeoutS / 3)));
 	if (!Number.isFinite(replaySeconds) || replaySeconds <= 0) return share;
 	return Math.min(timeoutS, Math.max(share, Math.ceil(2 * replaySeconds + REPLAY_JUDGMENT_MARGIN_S)));
 }
 
-/**
- * Single-shot headless role spawn (res-R1-omp over LANDPIPE1's bare argv).
- *
- * omp's default `async.printWake: true` turns a bare `omp -p @file` into a
- * loop whenever the agent backgrounds work, and text mode then prints the
- * last turn instead of the first - which can swap a reviewer verdict. Every
- * role therefore spawns pinned: `--mode json --no-title` (machine-readable
- * events, no title call), `--yolo` (unattended approvals; deny rules still
- * apply), `--max-time` (wall bound), `--cwd` (the role's checkout; a temp dir
- * for the read-only reviewer, whose SHA the driver checks itself), and a
- * `--config` overlay that sets `async.printWake: false`,
- * `todo.reminders: false` and `goal.continuationModes: []`. Never
- * `--wait-async` (it re-arms the wake the overlay disables). `--max-cost`
- * rides along only when PIPELINE_ROLE_MAX_COST sets a budget. The overlay
- * also carries the role's TTSR mode (see resolveRoleTtsr).
- */
 /**
  * The role's TTSR interrupt mode, from the one setting PIPELINE_ROLE_TTSR.
  * `interrupt`: mid-stream rule interrupts (the status quo ante); `warn`: the
@@ -2193,13 +2176,27 @@ function fillRoleIdentity(ledger: PipelineLedger, role: PacketRole, file: RoleFi
 	}
 }
 
-/** A result file for this bead and role that parses and carries a verdict; an omitted bead or agent is the driver's to fill, a different one is not valid. */
-function validRoleResult(resultFile: string, bead: string, role: PacketRole, label: string): boolean {
+// The inherited fd keeps the exact bead fenced until its native processes stop, even if the driver dies first.
+const roleLeases = new WeakMap<PipelineLedger, number>();
+
+interface FinalizedRoleResult {
+	raw: string;
+	file: RoleFile;
+	bytes: Uint8Array;
+}
+
+function readFinalRoleResult(path: string, deadlineMs: number): FinalizedRoleResult | null {
 	try {
-		const parsed = JSON.parse(readFileSync(resultFile, "utf8")) as Partial<RoleFile> | null;
-		return parsed !== null && typeof parsed === "object" && typeof parsed.verdict === "string" && (parsed.bead ?? bead) === bead && parsed.role === role && (parsed.agent ?? label) === label;
+		const before = lstatSync(path);
+		if (!before.isFile() || Math.max(before.mtimeMs, before.ctimeMs) > deadlineMs) return null;
+		const artifact = readLocalArtifact(path, { allowedRoot: dirname(path), maxBytes: 4 << 20 });
+		const after = lstatSync(path);
+		if (artifact.ino !== before.ino || artifact.dev !== before.dev || after.ino !== before.ino || after.ctimeMs !== before.ctimeMs) return null;
+		const raw = new TextDecoder().decode(artifact.bytes);
+		const file = JSON.parse(raw) as RoleFile;
+		return file !== null && typeof file === "object" && !Array.isArray(file) ? { raw, file, bytes: artifact.bytes } : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 
@@ -2242,7 +2239,8 @@ async function spawnRole(
 		}
 	}
 	const label = opts?.label ?? ledger.labels[role];
-	const { packet } = buildBeadPacket({ ...input, role, output: input.output });
+	const target = input.output.resultFile;
+	if (existsSync(target)) unlinkSync(target);
 	let promptBytes = 0;
 	const owned = ownedTmp(`pipeline-${role}`);
 	try {
@@ -2255,15 +2253,15 @@ async function spawnRole(
 		if (!existsSync(overlayFile)) {
 			throw new PipelineRefusal("OVERLAY_MISSING", `refusing to spawn ${role}: the single-shot overlay was not written; a bare omp -p is a loop, not one shot`);
 		}
-		// The read-only reviewer runs in the temp dir: the prompt forbids edits
-		// and the driver checks the candidate SHA itself. Builder and verifier
-		// run in their own ovnfs checkouts.
+		// Only the builder and verifier get a checkout; the reviewer sees the scoped packet.
 		const spawnCwd = role === "reviewer" ? owned.path : cwd;
 		const maxCost = env["PIPELINE_ROLE_MAX_COST"]?.trim() || undefined;
-		// One spawn of the role on the ledger's current model; the prompt is
-		// rebuilt each time so its stated identity names the model that runs.
-		const runOnce = async (): Promise<ChildRun> => {
+		const runOnce = async (): Promise<{ result: ChildRun; artifact: FinalizedRoleResult | null }> => {
 			const model = spawnModel ?? ledger.models[role];
+			// A path per physical launch, not per role/attempt; even a fallback has a new destination.
+			const resultFile = join(owned.path, `${randomUUID()}.result.json`);
+			const output = { ...input.output, resultFile };
+			const { packet } = buildBeadPacket({ ...input, role, output });
 			let prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
 			if (opts?.promptSuffix !== undefined) prompt += opts.promptSuffix;
 			promptBytes = new TextEncoder().encode(prompt).length;
@@ -2271,45 +2269,51 @@ async function spawnRole(
 			const schemaFile = writeRoleSchemaFile(owned.path, role);
 			const argv = buildRoleSpawnArgv({ ompBin: bin(env, "PIPELINE_OMP", "omp"), promptFile, overlayFile, cwd: spawnCwd, model, label, timeoutS, schemaFile, ...(maxCost === undefined ? {} : { maxCost }) });
 			ledger.roles[role].argv = [...argv];
-			// A result file left by an earlier attempt must never pass for this one.
-			if (existsSync(input.output.resultFile)) unlinkSync(input.output.resultFile);
+			const fd = roleLeases.get(ledger);
+			const timings: RunTimings = { spawn_started_ms: null, started_ms: null, exited_ms: null };
+			const wallDeadline = Date.now() + timeoutS * 1000;
+			const activeDeadline = performance.now() + timeoutS * 1000;
+			const stop = new AbortController();
+			// A suspend or forward clock jump may expire wall custody before the active timer. Never renew it.
+			const wallProbe = setInterval(() => {
+				if (Date.now() >= wallDeadline && performance.now() < activeDeadline) stop.abort();
+			}, 250);
 			ledger.activeRoles.push(role);
 			try {
 				const result = await shSpawn(argv, {
-					cwd: spawnCwd,
-					env: { ...env, AGENT_NAME: label },
-					timeoutS,
+					cwd: spawnCwd, env: { ...env, AGENT_NAME: label }, timeoutS, timings,
+					signal: stop.signal, ...(fd === undefined ? {} : { inherit_fds: [fd] }),
 				}, `role ${role} (${label}) in ${spawnCwd}`);
 				ledger.roles[role].stderrTail = result.stderr.slice(-4000);
-				return result;
+				return { result, artifact: readFinalRoleResult(resultFile, wallDeadline) };
+			} catch (error) {
+				if (!stop.signal.aborted || error !== stop.signal.reason) throw error;
+				return { result: { rc: null, stdout: "", stderr: "", timedOut: true }, artifact: null };
 			} finally {
+				clearInterval(wallProbe);
 				ledger.activeRoles = ledger.activeRoles.filter((name) => name !== role);
 			}
 		};
-		let runResult = await runOnce();
-		// A role that exited on a provider refusal or a provider-unavailable
-		// error without a result is respawned on the next listed model with the
-		// same packet and checkout. A role that ran and wrote a verdict
-		// (REWORK/FAIL included), a timeout and a clean exit never fall back.
-		while (
-			runResult.rc !== 0 && !runResult.timedOut
-			&& !validRoleResult(input.output.resultFile, ledger.bead, role, label)
-			&& (providerUnavailable(childErrorText(runResult)) || providerRefused(childErrorText(runResult)))
-			&& advanceSpawn() !== null
-		) {
-			runResult = await runOnce();
+		let observed = await runOnce();
+		const hasVerdict = (): boolean => {
+			const file = observed.artifact?.file;
+			return file !== undefined && typeof file.verdict === "string"
+				&& (file.bead ?? ledger.bead) === ledger.bead && file.role === role && (file.agent ?? label) === label;
+		};
+		// A provider failure without a verdict may fall back; a timeout or clean exit never does.
+		while (observed.result.rc !== 0 && !observed.result.timedOut && !hasVerdict()) {
+			const text = childErrorText(observed.result);
+			if ((!providerUnavailable(text) && !providerRefused(text)) || advanceSpawn() === null) break;
+			observed = await runOnce();
 		}
+		const { result: runResult, artifact } = observed;
 		const model = spawnModel ?? ledger.models[role];
 		const combined = `${runResult.stdout}\n${runResult.stderr}`;
-		// A valid result file for this attempt is the role's verdict; limit
-		// strings only matter when it wrote none, and then only in the child's
-		// error lines, never in the free text of its work.
-		if (!validRoleResult(input.output.resultFile, ledger.bead, role, label) && providerRefused(childErrorText(runResult))) {
+		if (!runResult.timedOut && !hasVerdict() && providerRefused(childErrorText(runResult))) {
 			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; ${roleRetryHint(role, model, ledger.boardChannel)}; parking with custody released and partials kept`);
 		}
-		// The result file is the role's contract; the process exit is bookkeeping. A role that wrote this attempt's
-		// valid verdict but had not exited by the deadline keeps it (the child was stopped; its rc is the kill's).
-		const lateAccepted = runResult.timedOut && validRoleResult(input.output.resultFile, ledger.bead, role, label);
+		// SIGTERM/grace is for group cleanup, never more time to submit a verdict.
+		const lateAccepted = runResult.timedOut && hasVerdict();
 		if (runResult.rc === 3 && /cost-gate|max-cost/i.test(combined)) {
 			const channel = ledger.boardChannel === null ? "; pass --board-channel CHANNEL or PIPELINE_BOARD_CHANNEL so the pod hears of the park" : "";
 			throw new PipelineRefusal("BLOCKED:role-max-cost", `role ${role} (${label} on ${model}) hit the --max-cost cap; raise PIPELINE_ROLE_MAX_COST or shrink the bead${channel}`);
@@ -2318,12 +2322,7 @@ async function spawnRole(
 			event(ledger, `role ${role} (${label}) wrote its result but did not exit within ${timeoutS}s; result accepted, process stopped`);
 		} else {
 			if (runResult.timedOut) {
-				// ROLETIMEOUTRESCUE1 (ompkit-qbpbh): a builder killed at its wall deadline may already have
-				// committed. Measured 2026-12-17: ompkit-jyrsu committed 1e41880009 on the ledger's parent and
-				// died 36 s later while cleaning; because the result file is written last the ledger recorded
-				// candidateSha null and the candidate became invisible. The refusal now names that commit and
-				// its kept snapshot. It is NOT adopted here (no result means no measured boxes/control/planted);
-				// adoption needs the driver replay that ompkit-qbpbh specifies.
+				// Preserve a timed-out builder's commit for replay; do not adopt it as a verdict.
 				let committedNote = "";
 				if (role === "builder") {
 					const head = await runGit(env, spawnCwd, ["rev-parse", "HEAD"], 15);
@@ -2339,30 +2338,22 @@ async function spawnRole(
 				throw new PipelineRefusal("ROLE_TIMEOUT", `role ${role} (${label} on ${model}) did not exit within ${timeoutS}s; ${roleRetryHint(role, model, ledger.boardChannel)}${committedNote}`);
 			}
 			if (runResult.rc !== 0) {
-				if (isRoleSchemaRefusal(runResult.rc, validRoleResult(input.output.resultFile, ledger.bead, role, label))) {
+				if (isRoleSchemaRefusal(runResult.rc, hasVerdict())) {
 					throw new PipelineRefusal(ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage(role, label, model, input.output.resultFile, ledger.boardChannel));
 				}
 				throw new PipelineRefusal("ROLE_FAILED", `role ${role} (${label} on ${model}) exited ${String(runResult.rc)}: ${roleFailedReason(runResult)}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 			}
 		}
-		let raw: string;
-		let file: RoleFile;
-		try {
-			raw = readFileSync(input.output.resultFile, "utf8");
-			file = JSON.parse(raw) as RoleFile;
-		} catch {
-			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) exited 0 but wrote no readable result file at ${input.output.resultFile}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
+		if (artifact === null) {
+			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) exited 0 but wrote no readable current result at ${target}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
 		}
-		if (file === null || typeof file !== "object" || Array.isArray(file)) {
-			throw new PipelineRefusal("ROLE_NO_RESULT", `role ${role} (${label} on ${model}) wrote a result file that is not a JSON object at ${input.output.resultFile}; ${roleRetryHint(role, model, ledger.boardChannel)}`);
-		}
+		const { raw, file } = artifact;
+		atomicReplaceBytes(resolve(target), artifact.bytes, { mode: 0o600, durability: "none" });
 		fillRoleIdentity(ledger, role, file, spawnModel !== undefined || opts?.label !== undefined ? { agent: label, model } : undefined);
 		// Ledger tokens come from the measured JSON event stream; the result
 		// file's self-report is the fallback, UNKNOWN when neither exists.
 		const stream = parseRoleUsage(runResult.stdout);
 		recordUsage(ledger.roles[role], file, stream);
-		// Typed independence (idea 3): workspace per role, and whether the
-		// role saw the builder's result file (packets never carry it).
 		ledger.roles[role].workspace = spawnCwd;
 		ledger.roles[role].sawBuilderResult = false;
 		// Agent-reported verdicts are audit only: recorded, never satisfying.
@@ -6077,14 +6068,24 @@ function armSignalRelease(release: () => Promise<void>): () => void {
  */
 export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
 	let disarm = (): void => {};
+	let lease: PrivateLock | undefined;
+	const env = { ...(opts.env ?? cleanEnv(process.env)) };
 	try {
-		return await runBeadPipelineArmed(opts, (fn) => { disarm = fn; });
+		env["PIPELINE_OMP"] = resolveOmpBin(env);
+		const path = ledgerPathFor(opts.resultDir, opts.bead);
+		mkdirSync(opts.resultDir, { recursive: true });
+		lease = await privateLock({ namespace: "conveyor-driver", path }, {
+			deadline_s: 0, inherit: true, state_dir: resolve(opts.resultDir, ".role-locks"),
+		});
+		return await runBeadPipelineArmed(opts, env, lease.fd, (fn) => { disarm = fn; });
 	} catch (error) {
+		if (error instanceof PrivateLockError && error.code === "DEADLINE") {
+			throw new PipelineRefusal("ROLE_IN_FLIGHT", `bead ${opts.bead} still has an owned driver or role in flight`);
+		}
 		if (!(error instanceof PipelineCancelled)) throw error;
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
 		const ledger = readLedger(path);
 		// Checkouts this run made after the cancel swept: remove them here, the only place that knows them.
-		const env = opts.env ?? cleanEnv(process.env);
 		const lateTimeoutS = opts.timeoutS ?? DEFAULT_TIMEOUT_S;
 		for (const late of error.late) {
 			let snapshot: SealedSnapshot | null = null;
@@ -6108,16 +6109,12 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		};
 	} finally {
 		disarm();
+		lease?.release();
 	}
 }
 
-async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: () => void) => void): Promise<PipelineResult> {
-	const rawEnv = opts.env ?? cleanEnv(process.env);
-	const env: Env = { ...rawEnv };
-	// PIPEOMPPATH1: no bead is claimed, reserved or checked out by a pipeline that cannot spawn its roles.
-	env["PIPELINE_OMP"] = resolveOmpBin(env);
+async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd: number, onArm: (disarm: () => void) => void): Promise<PipelineResult> {
 	const timeoutS = opts.timeoutS ?? Number(env["PIPELINE_TIMEOUT_S"] ?? String(DEFAULT_TIMEOUT_S)) ?? DEFAULT_TIMEOUT_S;
-	mkdirSync(opts.resultDir, { recursive: true });
 	const path = ledgerPathFor(opts.resultDir, opts.bead);
 	let existing = readLedger(path);
 	const archives = existing === null || opts.newAttempt ? archivedDispatches(path, opts.bead, readLedger) : [];
@@ -6272,6 +6269,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, onArm: (disarm: ()
 	}
 	const finish = (state: PipelineState, detail: string): Promise<PipelineResult> => terminal(env, ledger, path, state, detail, timeoutS);
 	const persist = (): void => writeLedgerAtomic(path, ledger);
+	roleLeases.set(ledger, leaseFd);
 	const deferHere = (deferral: Deferral): Promise<PipelineResult> => deferOrBlock({ env, ledger, path, timeoutS, resumed: resumedDeferral }, deferral);
 	onArm(armSignalRelease(async () => {
 		const cancel = readCancelRequest(path, ledger.attempt);

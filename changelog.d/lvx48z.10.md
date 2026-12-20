@@ -1,0 +1,1 @@
+- Pipeline roles accept only results finalized for the current launch before its deadline. A stalled role cannot keep running past its wall budget or let another driver start the same bead while it is still in flight.
