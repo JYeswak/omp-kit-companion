@@ -4,6 +4,64 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.224] - 2026-12-20
+
+### Added
+
+- **Plan register checker enforces typed dispositions for every plan unknown.**
+  `scripts/check-plan-register.py` proves each of the 20 consolidated questions and every
+  open shape (stale-epoch refusal, quiescence bar, tick/event ordering) in
+  `docs/rust-port/REQUIREMENTS.md` carries a stable id and exactly one disposition, that
+  each disposition resolves (`--resolve`) to a live bead, a named gate, or a recorded
+  assumption with a falsifier, and that `docs/rust-port/ROUND-LOG.md` names each review
+  round's model, verdict, and disposition (`--rounds`). A fixture row with a TBD cell or
+  an unresolved bead id is refused naming the row.
+- Bead: ompkit-0ckbe.16
+- **site: dependency_tree, the 24th catalogue item — a parent-pointer hierarchy.**
+  `dependency_tree` takes nodes with a parent pointer, lays depth by parent chain and siblings in
+  input order, and derives the edges. Its accessible equivalent is a nested list naming each node's
+  depth. Two roots, an unknown parent, a parent cycle or a two-node tree refuse with the named code.
+- Bead: ompkit-btjz7n
+- **PLANREG1: typed dispositions for every plan unknown, and a round log that names the
+  open review gate.** `docs/rust-port/REQUIREMENTS.md` registers the plan's 20 questions
+  plus the stale-epoch, quiescence, tick/event, and review-evidence shapes with stable
+  `REQ`/`UNK`/`DEC` ids and one disposition each; `docs/rust-port/ROUND-LOG.md` records
+  the seven sequential authoring passes as authoring (not evidence) with the blind
+  multi-lab blend round still owed under `DEC-01`.
+
+### Changed
+
+- feat(send): repo sends now go through the addressed seat's `kit-seat` request/receipt channel instead of typing into a pane: one request file, a typed receipt verified against the exact request bytes, `OK` only on observed delivery, `PENDING_SUBMIT` when accepted but unobserved, and `NOT_DELIVERED` with a recovery copy and no resend. A bare shell pane or a pane without a fresh seat heartbeat is refused `NO_SEAT` with nothing typed and no request file; slash controls are refused `SLASH_UNPROVABLE`.
+- The kit-seat sender half lives in `src/seat-channel.ts`; `src/send.ts` drops its ntm paste, tmux `send-keys` and deferred-Enter paths, and the first-goal delivery for a virgin seat uses the native Tern ctl turn (no paste fallback). CLI send output and schema surface the named `code`, `request_path` and `receipt_path`; the iMessage bridge tmux route polls the receipt at 100 ms.
+- `omp-kit site new <archetype>` now writes the two decisions the story gate reads before any page, not
+  just the content scaffold: the `story` spine (one thesis and 3-7 beats, each carrying finding, evidence,
+  turningPoint, cost and visual) and `frontend.foundations.json` with all 30 foundations decided at
+  `default`, the verifier commands to implement, and the seeded `questionsNotAsked` pass. A scaffolded
+  spine is blank on purpose, so `omp-kit frontend check` refuses it until it is written; the nine
+  foundations the reference table marks as human judgment stay NEEDS_JUDGE, which the owner approves by
+  the digests the check prints. New flags: `--foundations` (create or merge that file), `--beats` (3-7,
+  default 3), `--story` (a written spine, or a whole decisions document, used instead of the scaffold),
+  `--beat` (which beat a section answers) and `--replace-story`. A differing `--story` against an already
+  written spine is refused, so a scaffold never overwrites the owner's story.
+- Every section the scaffold writes now names its beat (`beat-1`) and anchors to it
+  (`beat-1-claim`), so a page's sections and its story beats are the same names in the same order; the
+  scaffold's `scaffold` block records the beat and the decisions file it binds to.
+- `omp-kit site metrics` no longer counts a browser rule it could not measure as a failed page. The
+  browser tier's UNVERIFIED rules were folded into `first_pass_yield`, so a clean cohort read 0% wherever
+  Playwright was absent and the coverage gap hid inside the yield. The yield now counts only failing
+  static rules plus hand edits, and the report carries `browser_unverified_sites` as coverage beside it.
+
+### Fixed
+
+- **fleet-guard: refusal instructions point at Board reserve.** `WRITE_OWN_NO_IDENTITY`
+  now tells callers to set `AGENT_NAME` to their Board seat identity and reserve with
+  `omp-kit reserve <path> --reason <bead> --project <repo>`; the `WRITE_OWN_UNRESERVED`
+  and `BYPASS_ENV` refusals give the same Board-native reserve command instead of the
+  retired Agent Mail `am file_reservations reserve` and MCP `file_reservation_paths`
+  instructions. Guard checks, refusal codes, reservations, and hazard controls are
+  unchanged.
+- Bead: ompkit-7q5ng
+
 ## [0.2.223] - 2026-12-20
 
 ### Added
