@@ -619,7 +619,7 @@ function luaCharInserts(varName: string, text: string): string[] {
  * get refuses non-agent targets; ask queues atomically until sendable.
  * Admission and journal consumption remain separate kit obligations.
  */
-export function buildNativeSendTurn(block: string, payload: string): string | null {
+export function buildNativeSendTurn(block: string, payload: string | { goal: "resume" }): string | null {
 	if (!/^[0-9]+$/.test(block)) return null;
 	return [
 		`local b = {}`,
@@ -627,7 +627,7 @@ export function buildNativeSendTurn(block: string, payload: string): string | nu
 		`local blk = table.concat(b)`,
 		`local agent = cx.agents:get(blk)`,
 		`local p = {}`,
-		...luaCharInserts("p", payload),
+		...luaCharInserts("p", typeof payload === "string" ? payload : `/goal ${payload.goal}`),
 		`cx.agents:ask(agent, table.concat(p))`,
 	].join("\n");
 }
@@ -1131,38 +1131,7 @@ export function acknowledgeTernPending(path: string, dropDir: string, now = Date
 		marker: rec.marker, sessionId: rec.sessionId, seatKey: rec.seatKey };
 }
 
-/**
- * Deliver text to a bound Tern seat with session-file proof (2.4 [a]).
- *
- * Flow: GOALSEND form and payload class (an OMP shell escape is refused
- * outright, SENDGATE1) -> gate flags -> exact seat binding -> observe
- * (messages admit busy seats into the native queue; goal controls wait for idle;
- * a destructive payload to a pane not proven to run OMP is refused by rule
- * id) -> identify -> observe/identify/configured-pane fence (SENDX1) ->
- * eligibility from the very snapshot observe hashed -> refuse slash
- * controls with no proof contract -> lock the pane -> reconcile pending records
- * (old incarnations can be acknowledged with a recovery copy; still-unproven
- * current attempts suppress) -> persist the attempt durably -> re-read (incarnation pre-filter, not
- * atomicity) -> ONE native admission turn plus its `carly ok` verdict (GOALSENDLAND1:
- * the lua exit alone never proves the turn ran) -> poll for proof (an admitted steer
- * waits up to the caller's until-delivered bound, capped by the proof deadline
- * of default 20 s, so it covers a busy seat's next turn boundary). Every
- * post-dispatch outcome names the targeted pane, session file and native verdict.
- *
- * Statuses: OK (entry proven; offset is its byte offset in sessionFile),
- * PENDING_CONSUME (an effect may have happened and is unproven; pending
- * retained, never auto-resent, drop copy written), NOT_DELIVERED (nothing
- * typed: lock contention or until-delivered exhaustion; drop copy written),
- * REFUSED (zero effects, decided before any actuation).
- *
- * Actuation transport lessons (verified live 2026-10-16 on owned panes):
- * the turn travels as one plain argv string; the payload rides as chunked
- * `string.char(...)` byte codes (<=100 per call: carly's Lua caps a call at
- * 255 registers, WAKELUAREG1) assembled with `table.insert`/`table.concat`
- * so no text can disturb parsing; the block is the bare decimal pane id.
- * Tern binary resolves from `TERN_CTL_BIN` or `$HOME/.local/bin/tern`.
- */
-export async function deliverToTernSeat(input: {
+interface TernDeliveryInput {
 	seat: TernSeatBinding;
 	text: string;
 	dropDir: string;
@@ -1185,7 +1154,19 @@ export async function deliverToTernSeat(input: {
 	composer?: (sessionFile: string) => ComposerVerdict;
 	/** Test-only v0.2.95 mutant: replaced journals remain pending, with no acknowledgement transition. */
 	testOnlyPendingSettlement?: "v0.2.95";
-}): Promise<TernDeliverResult> {
+}
+
+/** Set a bound goal with the same admission, pending recovery and journal proof as a Tern send. */
+export function deliverTernGoalSet({ objective, ...input }: Omit<TernDeliveryInput, "text"> & { objective: string }): Promise<TernDeliverResult> {
+	return deliverToTernSeat({ ...input, text: `/goal set ${objective.trim()}` });
+}
+
+/**
+ * Bind and observe the seat, acquire its pane lock, settle prior attempts, persist
+ * this attempt, then ask once through native Carly. Only the bound journal proves
+ * delivery; an unknown effect leaves its pending record and recovery copy.
+ */
+export async function deliverToTernSeat(input: TernDeliveryInput): Promise<TernDeliverResult> {
 	const observe = input.observe ?? observeTernSeat;
 	const identify = input.identify ?? identifyTernSeat;
 	const wait = input.wait ?? (async (ms: number) => { await new Promise<void>((resolve) => setTimeout(resolve, ms)); });

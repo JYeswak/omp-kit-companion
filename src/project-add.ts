@@ -5,7 +5,7 @@
 import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { buildNativeInterruptTurn, buildNativeSendTurn, deliverToTernSeat, ternCtlBin, type TernSendGate } from "./send.ts";
+import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverTernGoalSet, ternCtlBin, type TernSendGate } from "./send.ts";
 import type { TernObserverIo, TernSeatBinding } from "./plane-tern.ts";
 import { defaultTernIo, identifyTernSeat, observeTernSeat, parseSessionView, readSessionView, ternPaneId } from "./plane-tern.ts";
 import { boardProfileNames, nativeSeatNames, rosterSeatNames } from "./project-add-native.ts";
@@ -25,7 +25,7 @@ import { expectedStartupSeats, validatePlanStartup } from "./plan-start.ts";
 import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
-import { deliverFirstSeats, type FirstSeatDelivery } from "./project-add-liveness.ts";
+import { deliverFirstSeats, reportUnproven, type FirstSeatDelivery } from "./project-add-liveness.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -853,27 +853,58 @@ if (rosterNames !== null) {
 	receipt.workerPanes = panes.workerPanes;
 	receipt.tab = panes.tab;
 
-	// 6. First goals with proof, reusing the kit's send proof machinery (never ad hoc).
-	const io = input.deps?.io;
+	// Record the created panes before asking any seat to act, so a refused goal
+	// still leaves an undoable registration.
+	const registrationPath = receiptPath(paths.stateRoot, receiptId);
+	receipt.files = receipt.files.map((file) => ({ ...file, after: readBytes(file.path) }));
+	try {
+		atomicReplaceBytes(registrationPath, Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
+	} catch (error) {
+		return failed("PROJECT_RECEIPT_UNWRITABLE", `project receipt update failed: ${error instanceof Error ? error.message : String(error)}`, "Record the created panes before attempting recovery.", receiptId);
+	}
+
+	const io = input.deps?.io ?? defaultTernIo();
 	const observe = input.deps?.observe ?? defaultObserve;
 	const wait = input.deps?.wait;
 	const pollMs = input.pollMs ?? 50;
 	const deadlineMs = input.deadlineMs ?? 20_000;
-	const goalText = `/goal set ${directorGoal(input, session, repo)}`;
+	const pane = `tern:${panes.coordinatorPane}`;
 	const heldAfterTurnOn = checkWake(agents, true);
-	const heldDirector = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: director, seat: `tern:${panes.coordinatorPane}` },
+	const heldDirector = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: director, seat: pane },
 		{ action: "project-add first goal" });
 	if (heldDirector) return failed(heldDirector.code, heldDirector.detail, LIVESET_REMEDIATION, receiptId);
 	if (heldAfterTurnOn) return { ...heldAfterTurnOn, receiptId };
-	const seats: FirstSeatDelivery[] = [
-		{ label: "goal", code: "PROJECT_GOAL_UNPROVEN", agent: director, pane: `tern:${panes.coordinatorPane}`, text: goalText },
-		...workers.map((name, index) => ({ label: `orientation ${String(index)}`, code: "PROJECT_ORIENTATION_UNPROVEN", agent: name, pane: `tern:${panes.workerPanes[index]!}`, text: workerOrientation(input, session, repo, index, workers.length) })),
-	];
+	// Turn-on creates Tern seats. A virgin seat may not have a journal or
+	// channel record yet: ask its native Tern agent, never type into its pane.
+	const objective = directorGoal(input, session, repo);
+	const seat = { session, pane, cwd: repo };
+	const text = `/goal set ${objective}`;
+	const armed = await deliverFirstSeatGoal({ seat, text, io, observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }) });
+	const unproven = "PROJECT_GOAL_UNPROVEN";
+	if (armed.status !== "OK") {
+		const delivery = armed.status === "REFUSED" ? null : await reportUnproven({
+			unproven: [{ label: "goal", code: unproven, seat, data: text, detail: armed.detail }],
+			io, observe, receipt, receiptPath: registrationPath,
+		});
+		if (delivery?.kind === "partial") return { ok: false, code: unproven, detail: delivery.detail, remediation: delivery.remediation, receiptId, partial: true };
+		return failed(unproven, `goal has no consumption proof: ${armed.detail}`, "Inspect the Tern seat and its agent endpoint; do not resend an unproven goal.", receiptId);
+	}
+	const { sessionFile, offset } = armed;
+	const goalId = sessionFile === null || offset === null ? null : readGoalIdAt({ io, sessionFile, offset });
+	if (goalId === null || sessionFile === null || offset === null) return failed(unproven, "the armed goal could not be read back", "Inspect the seat journal; do not resend an unproven goal.", receiptId);
+	try {
+		// Independent receipt: the installed registration/undo schema stays unchanged.
+		const goalReceipt = { schema_version: 1, kind: "project-add-goal", status: "ARMED", transport: "tern-ctl",
+			receiptId, pane, goalId, objective, sessionFile, offset } as const;
+		atomicReplaceBytes(join(paths.stateRoot, `project-add-goal-${receiptId}.json`), Buffer.from(JSON.stringify(goalReceipt) + "\n"), { mode: 0o600, durability: "full" });
+	} catch (error) {
+		return failed("PROJECT_RECEIPT_UNWRITABLE", `goal armed but its receipt could not be written: ${error instanceof Error ? error.message : String(error)}`, "Inspect the seat journal; the goal was already armed.", receiptId);
+	}
+	const seats: FirstSeatDelivery[] = workers.map((name, index) => ({ label: `orientation ${String(index)}`, code: "PROJECT_ORIENTATION_UNPROVEN", agent: name, pane: `tern:${panes.workerPanes[index]!}`, text: workerOrientation(input, session, repo, index, workers.length) }));
 	const deliveries = await deliverFirstSeats({
 		seats, session, repo, io, observe, pollMs, deadlineMs, ...(wait === undefined ? {} : { wait }),
-		receipt, receiptPath: join(paths.stateRoot, `project-add-${receiptId}.json`),
+		receipt, receiptPath: registrationPath,
 		gate: (seat) => {
-			if (seat.label === "goal") return null;
 			const held = gateFleetWake(loadFleetLiveset(input.env, home), { project: repo, agent: seat.agent, seat: seat.pane }, { action: "project-add orientation" });
 			return held === null ? null : { code: held.code, detail: held.detail };
 		},
@@ -895,7 +926,7 @@ if (rosterNames !== null) {
 	receipt.state = "APPLIED";
 	receipt.files = receipt.files.map((file) => ({ ...file, after: readBytes(file.path) }));
 	try {
-		atomicReplaceBytes(join(paths.stateRoot, `project-add-${receiptId}.json`), Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
+		atomicReplaceBytes(registrationPath, Buffer.from(JSON.stringify(receipt, null, 2) + "\n"), { mode: 0o600, durability: "full" });
 	} catch (error) {
 		return failed("PROJECT_RECEIPT_UNWRITABLE", `project receipt update failed: ${error instanceof Error ? error.message : String(error)}`, "The project is live; record the receipt id by hand.", receiptId);
 	}
@@ -1284,17 +1315,7 @@ function isResumedModeChange(value: unknown): boolean {
 	return record.goal !== null && record.goal.status === "active" && typeof record.goal.id === "string" && record.goal.id !== "";
 }
 
-/**
- * PROJECTGOAL1 resume leg: send `/goal resume` through the native turn and
- * prove the return to active goal mode from the bound journal. `/goal set`
- * on a paused goal only warns, so a paused seat resumes first; `/goal drop`
- * is never sent (its confirm picker has nobody to answer it over the native
- * turn). Gate first (zero sends on refuse), then the same
- * observe/identify/binding checks the proven send path performs, then a
- * cursor-pinned poll for an active goal entry descending from the pre-send
- * journal. A goal-state pause never refuses here: resuming clears it.
- */
-export async function deliverGoalResume(input: {
+type TernGoalLegInput = {
 	seat: TernSeatBinding;
 	io: TernObserverIo;
 	gate?: TernSendGate;
@@ -1302,7 +1323,12 @@ export async function deliverGoalResume(input: {
 	pollMs?: number;
 	deadlineMs?: number;
 	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
+};
+
+type TernGoalLegResult = { ok: true; proof: GoalResumeProof } | GoalRefusal;
+
+/** Resume a paused goal with a native Tern control and prove the transition in its bound journal. */
+export async function deliverGoalResume(input: TernGoalLegInput): Promise<TernGoalLegResult> {
 	const failed = (code: string, detail: string, remediation: string) => ({ ok: false as const, code, detail, remediation });
 	const gate = input.gate ?? {};
 	if (gate.pullEnabled === false) return failed("GATE_PULL_DISABLED", "pullEnabled is false; zero sends", "Re-enable pulls for the project, then set the goal again.");
@@ -1345,7 +1371,7 @@ export async function deliverGoalResume(input: {
 	if (journal.status !== "KNOWN") return failed("ELIGIBILITY_UNSETTLED", "turn not settled; zero sends", "Wait for the seat to settle, then set the goal again.");
 	const cursorBytes = journalView.fileSize;
 	const knownIds = recordIdsOf(journalView.tail.toString("utf8"));
-	const lua = buildNativeSendTurn(paneId, "/goal resume");
+	const lua = buildNativeSendTurn(paneId, { goal: "resume" });
 	if (lua === null) return failed("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends", "Repair the project registration; the goal was not changed.");
 	const held = gateFleetWake(loadFleetLiveset(input.env), { project: livesetProject(observation.fg?.cwd ?? ob.cwd), seat: `tern:${paneId}`, agent: observation.fg?.agentName ?? null },
 		{ action: "project goal resume" });
@@ -1434,24 +1460,8 @@ function isGoallessModeChange(value: unknown): boolean {
  */
 export const GOAL_DROP_ASK = "Drop your current goal now by calling your own goal tool with op=drop. The tool needs no confirmation and opens no picker; do not send slash-command text.";
 
-/**
- * GOALPARK1 park leg: interrupt the running agent (Esc), then send the park
- * payload through the native turn, proven by a post-cursor park entry with
- * the same ancestry walk the resume leg uses. Gate first (zero sends on
- * refuse), then the same observe/identify/binding checks the proven send
- * path performs. Pause sends `/goal pause` (no confirm, like resume);
- * drop sends the tool-call ask (never `/goal drop` text).
- */
-async function deliverGoalParkLeg(input: {
-	kind: "pause" | "drop";
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
+/** Interrupt before the native pause or non-modal drop ask, then prove it in the bound journal. */
+async function deliverGoalParkLeg(input: TernGoalLegInput & { kind: "pause" | "drop" }): Promise<TernGoalLegResult> {
 	const failed = (code: string, detail: string, remediation: string) => ({ ok: false as const, code, detail, remediation });
 	const gate = input.gate ?? {};
 	const verb = input.kind === "pause" ? "pause" : "drop";
@@ -1573,36 +1583,11 @@ async function deliverGoalParkLeg(input: {
 	return failed("PROJECT_GOAL_UNPROVEN", unproven, "Inspect the seat journal; the goal was not changed.");
 }
 
-/**
- * GOALPARK1 pause leg: interrupt (Esc), then native `/goal pause`, proven by
- * a post-cursor goal_paused mode_change.
- */
-export async function deliverGoalPause(input: {
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
+export async function deliverGoalPause(input: TernGoalLegInput): Promise<TernGoalLegResult> {
 	return deliverGoalParkLeg({ ...input, kind: "pause" });
 }
 
-/**
- * GOALPARK1 drop leg: interrupt (Esc), then ask the seat to call its own
- * goal tool with op=drop, proven by a post-cursor goal-less mode_change.
- * `/goal drop` text is never sent.
- */
-export async function deliverGoalDrop(input: {
-	seat: TernSeatBinding;
-	io: TernObserverIo;
-	gate?: TernSendGate;
-	env?: NodeJS.ProcessEnv;
-	pollMs?: number;
-	deadlineMs?: number;
-	wait?: (ms: number) => Promise<void>;
-}): Promise<{ ok: true; proof: GoalResumeProof } | { ok: false; code: string; detail: string; remediation: string }> {
+export async function deliverGoalDrop(input: TernGoalLegInput): Promise<TernGoalLegResult> {
 	return deliverGoalParkLeg({ ...input, kind: "drop" });
 }
 
@@ -1714,8 +1699,8 @@ export async function applyProjectGoal(input: ProjectGoalInput): Promise<{ ok: t
 		binding = checked.binding;
 		return null;
 	};
-	const sent = await deliverToTernSeat({
-		seat, text: `/goal set ${payload.text}`,
+	const sent = await deliverTernGoalSet({
+		seat, objective: payload.text,
 		...(beforeEffect === undefined ? {} : { beforeEffect }),
 		dropDir: located.paths.stateRoot, io, env: input.env,
 		pollMs, deadlineMs, untilDeliveredMs: deadlineMs, gate: sendGate, ...(wait === undefined ? {} : { wait }),
