@@ -1,0 +1,1 @@
+- When a claim hits the work-in-progress limit, the refusal gives a release command for a specific held bead and its current revision. Releasing rework clears the assignee without reopening the bead or losing review feedback.

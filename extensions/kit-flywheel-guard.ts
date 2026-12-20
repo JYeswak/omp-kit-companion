@@ -553,15 +553,11 @@ function trackerRefForCwd(cwd: string, env: Record<string, string | undefined>):
 	return trackerOf({ bin: "br", rest: [], cwd }, env);
 }
 
-/**
- * The guard's `br list` of every non-closed bead assigned to `name`; callers keep the owned (in_progress/rework) rows
- * client-side. Naming `--status rework` fails VALIDATION_FAILED on a tracker that never declared that custom status
- * (stock br 0.7.x), which turned every claim on such a tracker into CLAIM_REFUSED tool_read_failure (ompkit-lxo83).
- */
+// Filter holding states after `br list`: stock br rejects `--status rework` if the tracker
+// has not declared it, which would refuse every claim on that tracker (ompkit-lxo83).
 function ownedListArgs(tracker: TrackerRef, name: string): string[] {
 	return ["list", "--assignee", name, "--limit", "0", "--json", "--no-auto-import", "--no-auto-flush", ...(tracker.db ? ["--db", tracker.db] : [])];
 }
-
 
 /** One owned (in_progress/rework) bead row: id and status, title when the row has one. */
 export interface OwnedBeadRow {
@@ -570,13 +566,10 @@ export interface OwnedBeadRow {
 	title: string | null;
 }
 
-type OwnedBeadRows = { ok: true; rows: OwnedBeadRow[] } | { ok: false; why: string };
+type OwnedBeadRevision = OwnedBeadRow & { updatedAt: string | null };
+type OwnedBeadRows = { ok: true; rows: OwnedBeadRevision[] } | { ok: false; why: string };
 
-/**
- * Owned (in_progress/rework) bead rows assigned to `name` in one tracker, by
- * the guard's own bounded read. A failed read reports its path-ready reason
- * (exit code or timeout), never throws, so the compaction summary names it.
- */
+/** Read bounded owned rows; report tracker failures to compaction instead of throwing. */
 async function readOwnedBeads(exec: FlywheelExec, tracker: TrackerRef, name: string): Promise<OwnedBeadRows> {
 	const args = ownedListArgs(tracker, name);
 	let result: FlywheelExecResult;
@@ -598,7 +591,7 @@ async function readOwnedBeads(exec: FlywheelExec, tracker: TrackerRef, name: str
 	} catch {
 		return { ok: false, why: "unparseable output (exit code 0)" };
 	}
-	const rows: OwnedBeadRow[] = [];
+	const rows: OwnedBeadRevision[] = [];
 	for (const row of issues) {
 		const status = field(row, "status");
 		const assignee = field(row, "assignee");
@@ -607,7 +600,9 @@ async function readOwnedBeads(exec: FlywheelExec, tracker: TrackerRef, name: str
 		if (typeof assignee !== "string" || assignee.trim().toLowerCase() !== name.trim().toLowerCase()) continue;
 		if (typeof id !== "string" || id === "") continue;
 		const title = field(row, "title");
-		rows.push({ id, status, title: typeof title === "string" && title !== "" ? title : null });
+		const updatedAt = field(row, "updated_at");
+		rows.push({ id, status, title: typeof title === "string" && title !== "" ? title : null,
+			updatedAt: typeof updatedAt === "string" && updatedAt !== "" ? updatedAt : null });
 	}
 	return { ok: true, rows };
 }
@@ -1597,6 +1592,18 @@ function refuseClaim(refusal: PullRefusal): FlywheelToolCallResult {
 	return { block: true, reason: JSON.stringify({ guard: "kit-flywheel-guard", code: "CLAIM_REFUSED", refusal }) };
 }
 
+function claimReleaseRemedy(holdings: readonly OwnedBeadRevision[], request: TrackerRequest): string {
+	const selected = holdings.find(row => row.updatedAt !== null);
+	if (!selected?.updatedAt) return "read a held bead's current revision before attempting a release";
+	const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
+	// Strict rework has no edge to open. Clearing only custody leaves it available
+	// for a future claim without losing the review feedback or original acceptance.
+	const status = selected.status === "in_progress" ? " --status open" : "";
+	const db = request.db === undefined ? "" : ` --db ${quote(request.db)}`;
+	const actor = request.actor === null ? "" : ` --actor ${quote(request.actor)}`;
+	return `release ${selected.id} (br update ${quote(selected.id)}${status} --assignee "" --if-unchanged ${quote(selected.updatedAt)}${db}${actor})`;
+}
+
 /** Native claim semantics are separate from non-author close identity policy. */
 async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDeps): Promise<FlywheelToolCallResult | undefined> {
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() ?? null;
@@ -1620,9 +1627,7 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 			class: "tool_read_failure", bead: id, actor: "UNKNOWN native controller",
 			next: `restore the native lookup for ${id} before claiming: ${found.why}`,
 		});
-		// CLAIMCASE1 (ompkit-nx77d): a seat whose registered spelling differs only in case from the
-		// stored assignee owns the bead; readOwnedBeads and the release checks already compare
-		// assignees case-insensitively, and only this claim comparison was raw string equality.
+		// CLAIMCASE1 (ompkit-nx77d): use the same case-insensitive ownership as list and release.
 		if (found.assignee !== null && found.assignee.toLowerCase() !== actor.toLowerCase()) return refuseClaim({
 			class: "unsafe_custody", bead: found.id, actor: found.assignee,
 			next: `${found.assignee} retains ${found.id}; read fresh native ready work instead of taking another holder's claim`,
@@ -1650,7 +1655,7 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 		const others = held.rows.filter(row => !request.ids.some(wanted => wanted.toLowerCase() === row.id.toLowerCase()));
 		const limit = await wipLimitForTracker(bound.db ?? bound.cwd, deps.env);
 		if (others.length >= limit) return refuseClaim({ class: "unsafe_custody", bead: request.ids[0] ?? null, actor,
-			next: `${actor} already holds ${others.length} in_progress bead(s) (limit ${limit}): ${others.slice(0, 8).map(row => row.id).join(", ")}; release one (br update <id> --status open --assignee "" --if-unchanged <updated_at>) or land it before claiming another implementation` });
+			next: `${actor} already holds ${others.length} active bead(s) (limit ${limit}): ${others.slice(0, 8).map(row => row.id).join(", ")}; ${claimReleaseRemedy(others, bound)} or land held work before claiming another implementation` });
 	}
 	return undefined;
 }
@@ -1851,13 +1856,8 @@ export async function readBeadStateForRelease(exec: FlywheelExec, request: Pick<
 }
 
 export const REVIEW_CANDIDATE_OPEN = "REVIEW_CANDIDATE_OPEN"; // REVIEWSTATE1: parking a bead with an open candidate PR back to open is refused.
-/**
- * DRAIN1 (ompkit-kdbz.1.1) atomic parking: releasing a live held claim writes OPEN plus a cleared
- * assignee under the seen revision; a bare release is noted (RELEASE_NOTICE), third-party parks of live
- * claims stay PARTIAL_RELEASE_REFUSED, and repairs of ownerless or already-open beads pass untouched.
- * REVIEWSTATE1 (ompkit-o9i8g6.2): parking a bead with an open candidate pull request back to open is
- * refused (REVIEW_CANDIDATE_OPEN naming the pull request); closed and already-open beads pass untouched.
- */
+/** DRAIN1: park a held claim by setting open and clearing its assignee under CAS.
+ * REVIEWSTATE1: refuse parking an open candidate PR; allow already-open repairs. */
 async function checkRelease(request: TrackerRequest, deps: TrackerMutationDeps): Promise<FlywheelToolCallResult | undefined> {
 	if (request.ids.length === 0) return refuseRelease(request, "name an explicit bead id; a last-touched release cannot be verified as atomic.");
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() || null;
@@ -1898,18 +1898,9 @@ async function deadHolderReclaimBlocker(request: TrackerRequest, holder: string,
 	return `${holder} is ${verdict.liveness} (${verdict.evidence.join("; ")}).`;
 }
 
-/**
- * DRAIN1 follow-up (ompkit-kdbz.1.1 AC2): a bare custody write (`br update
- * <id> --assignee ...` with no classified status) on a live held claim is
- * checked before mutation. Clearing the assignee without parking the status
- * leaves an ownerless in_progress bead -- the genuine BuildNext3
- * ompkit-fp72.95 shape (assignee_changed BuildNext3 -> None, status
- * untouched) -- and reassigning outside claim/park splits custody from the
- * one-active check. GATEDEMOTE1: the holder's own shapes are a RELEASE_NOTICE
- * and proceed; unverifiable writes (no explicit id, unreadable bead) and a
- * third-party custody write of a live claim stay refused (unknown state and
- * write-ownership conflicts). Repairs of ownerless or already-open beads pass.
- */
+/** DRAIN1 (ompkit-kdbz.1.1 AC2): clearing custody alone strands in_progress work (ompkit-fp72.95).
+ * GATEDEMOTE1 warns the holder, but refuses third-party or unverifiable custody writes.
+ * A guarded rework release preserves its claimable status; ownerless repairs also pass. */
 async function checkCustody(request: TrackerRequest, deps: TrackerMutationDeps): Promise<FlywheelToolCallResult | undefined> {
 	if (request.ids.length === 0) return refuseRelease(request, "name an explicit bead id; an id-less custody write cannot be verified as atomic.");
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() || null;
@@ -1923,6 +1914,10 @@ async function checkCustody(request: TrackerRequest, deps: TrackerMutationDeps):
 			return refuseRelease(request, `${before}: only the holder changes custody of a live claim; a third-party custody write is refused, route the transfer through ${found.assignee}.`);
 		}
 		if (request.assignee === "") {
+			if (found.status === "rework" && request.status === null) {
+				if (request.ifUnchanged !== null) continue;
+				return releaseNotice(request, `${before}: releasing rework should name the seen revision (--if-unchanged ${found.updatedAt ?? "<updated_at>"}) and keep the rework status.`);
+			}
 			return releaseNotice(request, `${before}: clearing the assignee without parking the status leaves an ownerless ${found.status} bead; park atomically (br update ${found.id} --status open --assignee "" --if-unchanged ${found.updatedAt ?? "<updated_at>"}) instead.`);
 		}
 		return releaseNotice(request, `${before}: reassigning a live claim outside claim/park splits custody from the one-active check; the holder parks atomically (br update ${found.id} --status open --assignee "" --if-unchanged ${found.updatedAt ?? "<updated_at>"}) and the next worker claims with --claim instead.`);

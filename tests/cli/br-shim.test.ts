@@ -82,7 +82,7 @@ async function claim(options: Scenario = {}) {
 			...["k-1", "k-2"].flatMap(first => ["k-1", "k-2"].map(second => ["show", first, second, "--json", ...readFlags])),
 			["list", "--status", "all", "--fields", "id,status,assignee,labels", "--json", "--limit", "0", ...readFlags],
 			["blocked", "--json", "--limit", "0", ...readFlags],
-			["list", "--assignee", "CutClaimShellFixture", "--status", "in_progress", "--json", ...readFlags],
+			["list", "--assignee", "CutClaimShellFixture", "--status", "in_progress", "--status", "rework", "--json", ...readFlags],
 			["where"],
 			...["k-1", "k-2"].map(id => ["update", id, "--claim", ...(options.claimArgs ?? []), "--actor", "CutClaimShellFixture"]),
 		];
@@ -309,6 +309,7 @@ test("PUBLISHGATE1 actual br shim holds close until origin/main contains cited c
 		const guard = join(scripts, "close-guard.sh");
 		writeFileSync(shim, readFileSync(join(root, "scripts/br-shim.sh"), "utf8"), { mode: 0o755 });
 		writeFileSync(guard, readFileSync(join(root, "scripts/close-guard.sh"), "utf8"), { mode: 0o755 });
+		copyFileSync(join(root, "scripts", "pysafe.py"), join(scripts, "pysafe.py"));
 		writeFileSync(join(scripts, "br-update-lint.py"), `#!/usr/bin/env python3
 import os, runpy, sys
 real = ${JSON.stringify(join(root, "scripts/br-update-lint.py"))}
@@ -351,9 +352,7 @@ esac
 		};
 		const update = (reason: string) => runShim(["update", "k-pub", "--status", "in_review", "--transition-comment", reason]);
 		const close = (reason: string) => runShim(["close", "k-pub", "--reason", reason]);
-		// HANDOFFUNPUB1 (ompkit-1ra0d.157): the in_review update is a builder handoff, not a
-		// publication claim: a cited sha that resolves in the cited repository is admitted before
-		// push. Only close demands origin/main ancestry, so only it refuses here.
+		// HANDOFFUNPUB1: in_review accepts a local SHA; only close demands origin/main ancestry.
 		const handoff = await update(`DONE k-pub ${sha} evidence`);
 		expect(handoff.rc, handoff.output).toBe(0);
 		expect(handoff.output).toContain("close-guard: OK");
