@@ -11,8 +11,8 @@ import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands.ts";
 import type * as LandModule from "../../src/land.ts";
-import { cleanMergeQueueReparent, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
-import { run } from "../../src/kitlib/run.ts";
+import { cleanMergeQueueReparent, retestReparentedCandidate, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
+import { run, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "../cli/land-exact-parent.helpers.ts";
@@ -264,7 +264,7 @@ test("planted refuse: a changed hunk after re-base refuses with the git range-di
 	expect((await gitIn(fixture.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"])).trim()).toBe("");
 });
 
-test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent refuses without publishing", () => {
+function expectRedRetestRefusesPublication(remote = false): void {
 	const setup = exactParentSetup();
 	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
 	mkdirSync(join(setup.work, "scripts"), { recursive: true });
@@ -275,7 +275,39 @@ test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent
 		`test("planted red selected re-test", () => { throw new Error("red selected re-test"); });`,
 		"",
 	].join("\n"));
-	git(setup.work, ["add", "--", "scripts/affected-tests.ts", "tests/reparent-red.test.ts"]);
+	if (remote) {
+		mkdirSync(join(setup.work, ".github"), { recursive: true });
+		writeFileSync(join(setup.work, ".github", "core-test-timings.json"), JSON.stringify({
+			version: 1, files: { "tests/reparent-red.test.ts": 610_000 },
+		}));
+		writeFileSync(join(setup.work, "scripts", "suite-metrics.py"), 'print("e" * 64)\n');
+		writeFileSync(join(setup.work, "scripts", "full-suite-verdict-store.py"),
+			'import sys\nfrom pathlib import Path\nif sys.argv[1] == "timings": print(Path(sys.argv[-1]) / "timings")\n');
+		// Coordinator stand-in at the process boundary. Land still exports, selects, matches exact
+		// rows, adjudicates the completed red result, and refuses to advance its real fixture remote.
+		writeFileSync(join(setup.work, "scripts", "full-suite-remote.py"), [
+			"import json, sys",
+			"from pathlib import Path",
+			"def arg(flag): return sys.argv[sys.argv.index(flag) + 1]",
+			'out = Path(arg("--out"))',
+			'if sys.argv[1] == "plan":',
+			'    files = Path(arg("--files")).read_text().splitlines()',
+			'    shard = dict(worker="fixture-linux", files=files, runtime="fixture-linux/runtime", verdict="FAIL")',
+			'    plan = {name: arg("--" + name) for name in ("repo", "commit", "tree", "role", "checks")}',
+			'    (out / "plan.json").write_text(json.dumps(dict(plan, local_required=[], shards=[shard])))',
+			'else:',
+			'    plan = json.loads((out / "plan.json").read_text())',
+			'    shard, = plan["shards"]',
+			'    path, = shard["files"]',
+			'    row = dict(path=path, runner="bun", worker=shard["worker"], origin="remote", complete=True,',
+			'               rc=1, test_count=1, test_failures=1, timed_out=False, killed=False,',
+			'               closure=dict(kind="whole-source-tree", tree=plan["tree"]))',
+			'    (out / "shards.json").write_text(json.dumps([shard]))',
+			'    (out / "rows.json").write_text(json.dumps([row]))',
+			"",
+		].join("\n"));
+	}
+	git(setup.work, ["add", "--", "."]);
 	git(setup.work, ["commit", "-m", "feat: peer advance with a red selected test [test]"]);
 	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
 	git(setup.work, ["switch", "-q", "main"]);
@@ -295,7 +327,132 @@ test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent
 	const runResult = exactParentRun(setup, setup.reviewed);
 	expect(runResult.status, JSON.stringify(runResult.body)).not.toBe(0);
 	expect(responseCode(runResult.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_RETEST_FAILED");
-	expect(JSON.stringify(runResult.body)).toContain("red selected re-test");
+	expect(JSON.stringify(runResult.body)).toContain(remote ? "red remote re-test: tests/reparent-red.test.ts (rc 1)" : "red selected re-test");
 	expect(remoteHead(setup.work)).toBe(peer);
 	expectUnpublished(setup, setup.reviewed);
+}
+
+test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent refuses without publishing", () => expectRedRetestRefusesPublication());
+
+type SelectedFixtureMode = "green" | "prior-tree" | "partial" | "skipped" | "cancelled";
+
+type SelectedFixture = { work: string; base: string; candidate: string; priorTree: string; tree: string };
+
+async function selectedFixture(files: Record<string, number>): Promise<SelectedFixture> {
+	const work = ownedTmp("land-selected-remote-fixture").path;
+	const commit = async (message: string): Promise<string> => {
+		await gitIn(work, ["add", "-A"]);
+		await gitIn(work, ["commit", "-q", "-m", message]);
+		return await gitIn(work, ["rev-parse", "HEAD"]);
+	};
+	await gitIn(work, ["init", "-q", "-b", "main"]);
+	await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
+	await gitIn(work, ["config", "user.name", "fixture"]);
+	for (const dir of ["scripts", "tests", ".github"]) mkdirSync(join(work, dir));
+	const selector = join(work, "scripts", "affected-tests.ts");
+	const selected = Object.keys(files);
+	writeFileSync(selector, `console.log(${JSON.stringify(selected.join("\n"))});\n`);
+	for (const file of selected) {
+		writeFileSync(join(work, file), file.endsWith(".sh")
+			? "test \"$(cat reviewed.txt)\" = 'reviewed bytes'\n"
+			: 'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\ntest("successor bytes", () => expect(readFileSync("reviewed.txt", "utf8")).toBe("reviewed bytes\\n"));\n');
+	}
+	writeFileSync(join(work, ".github", "core-test-timings.json"), JSON.stringify({ version: 1, files }));
+	for (const file of ["suite-metrics.py", "full-suite-verdict-store.py", "full-suite-remote.py"]) {
+		writeFileSync(join(work, "scripts", file), "raise AssertionError('only the injected coordinator may execute')\n");
+	}
+	const base = await commit("feat: successor base [test]");
+	const priorTree = await gitIn(work, ["rev-parse", `${base}^{tree}`]);
+	writeFileSync(selector, 'throw new Error("candidate must not replace the base selector");\n');
+	writeFileSync(join(work, "reviewed.txt"), "reviewed bytes\n");
+	const candidate = await commit("feat: re-parented candidate [test]");
+	const tree = await gitIn(work, ["rev-parse", `${candidate}^{tree}`]);
+	writeFileSync(join(work, "reviewed.txt"), "working copy must not be used\n");
+	return { work, base, candidate, priorTree, tree };
+}
+
+function selectedRunner(fixture: SelectedFixture, mode: SelectedFixtureMode, local: string[] = []) {
+	const calls: string[] = [];
+	const planned: string[] = [];
+	const checks = "e".repeat(64);
+	const worker = "fixture-linux";
+	const runtime = "bun-1.4.5/linux-x64/env-fixture";
+	const encoder = new TextEncoder();
+	const result = (text = "", rc = 0, cancelled = false): RunResult => ({
+		rc, stdout: encoder.encode(text), stderr: new Uint8Array(), timed_out: cancelled, killed: cancelled,
+		truncated: false, total_truncated: false, elapsed_s: 0, captured_bytes: text.length,
+		streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null,
+	});
+	const execute: typeof run = async (argv, options) => {
+		const arg = (flag: string) => String(argv[argv.indexOf(flag) + 1]);
+		if (argv.includes("full-suite-verdict-store")) {
+			if (argv.includes("timings")) return result(join(fixture.work, "timings"));
+			if (argv.includes("local-required")) return result(local.join("\n"));
+		}
+		if (argv.includes("suite-metrics") && argv.includes("identity")) return result(checks);
+		if (argv.includes("full-suite-remote")) {
+			const dir = arg("--out");
+			if (argv.includes("plan")) {
+				calls.push("plan");
+				expect(arg("--commit")).toBe(fixture.candidate);
+				expect(arg("--tree")).toBe(fixture.tree);
+				expect(arg("--checks")).toBe(checks);
+				expect(argv.includes("--selection")).toBe(true);
+				const localFiles = readFileSync(arg("--local-required"), "utf8").trim().split("\n").filter(Boolean);
+				expect(localFiles).toEqual(local);
+				const fileList: string = readFileSync(arg("--files"), "utf8");
+				planned.push(...fileList.trim().split("\n").filter((file) => !local.includes(file)));
+				writeFileSync(join(dir, "plan.json"), JSON.stringify({
+					repo: fixture.work, commit: fixture.candidate, tree: fixture.tree, role: "main", checks,
+					local_required: local, shards: [{ worker, files: planned }], tool_pins: { bun: "1.4.5" },
+				}));
+				return result();
+			}
+			calls.push("run");
+			if (mode === "cancelled") return result("", 1, true);
+			const files = mode === "partial" ? planned.slice(1) : planned;
+			writeFileSync(join(dir, "shards.json"), JSON.stringify([{ worker, runtime, files, verdict: "PASS" }]));
+			writeFileSync(join(dir, "rows.json"), JSON.stringify(files.map((path) => ({
+				path, runner: path.endsWith(".sh") ? "sh" : "bun", worker, origin: "remote",
+				closure: { kind: "whole-source-tree", tree: mode === "prior-tree" ? fixture.priorTree : fixture.tree },
+				complete: true, rc: 0, test_count: mode === "skipped" ? 0 : 1, test_failures: 0,
+				timed_out: false, killed: false,
+			}))));
+			return result();
+		}
+		if (argv[0] === "bun" && argv[1] === "test") calls.push(String(argv.at(-1)));
+		return run(argv, options);
+	};
+	return { execute, calls, planned };
+}
+
+test("LANDRETESTREMOTE1 small local and exact remote selections preserve publication rules", async () => {
+	const fast = await selectedFixture({ "tests/small.test.ts": 500 });
+	const local = selectedRunner(fast, "green");
+	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, local.execute))
+		.toMatchObject({ status: "PASS", selected: ["tests/small.test.ts"], ran: 1 });
+	expect(local.calls).toEqual(["./tests/small.test.ts"]);
+
+	const paths = ["tests/a-long.test.ts", "tests/b-script.test.sh", "tests/z-mac.test.ts"];
+	// A single measured long file is enough to offload, not a test-count threshold.
+	const large = await selectedFixture({ [paths[1]!]: 500, [paths[2]!]: 500, [paths[0]!]: 610_000 });
+	const remote = selectedRunner(large, "green", paths.slice(2));
+	expect(await retestReparentedCandidate(large.work, large.base, large.candidate, remote.execute))
+		.toMatchObject({ status: "PASS", selected: paths, ran: 3 });
+	expect(remote.planned).toEqual(paths.slice(0, 2));
+	expect(remote.calls.filter((call) => call.startsWith("./"))).toEqual(["./tests/z-mac.test.ts"]);
+
+	expectRedRetestRefusesPublication(true);
+});
+
+test("LANDRETESTREMOTE1 planted exhausted or foreign result leaves land unqualified", async () => {
+	const files = { "tests/a.test.ts": 350_000, "tests/b.test.ts": 320_000 };
+	const fixture = await selectedFixture(files);
+	for (const mode of ["prior-tree", "partial", "skipped", "cancelled"] as const) {
+		const remote = selectedRunner(fixture, mode);
+		const result = await retestReparentedCandidate(fixture.work, fixture.base, fixture.candidate, remote.execute);
+		expect(result, `oversized selection with ${mode} cannot qualify the successor`)
+			.toMatchObject({ status: "UNRUN", selected: Object.keys(files), ran: 0, failed: 0 });
+		expect(remote.calls).toEqual(["plan", "run"]);
+	}
 });
