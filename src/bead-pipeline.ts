@@ -49,7 +49,7 @@ import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
 import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
-import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts";
+import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts"; import { pipelineSelfdrivePass } from "./selfdrive.ts";
 
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
@@ -7226,7 +7226,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			provider = undefined;
 		}
 	}
-	const once = boolFlag(request, "--once");
+	const once = boolFlag(request, "--once"), selfdrive = boolFlag(request, "--selfdrive");
 	const intervalRaw = flag(request, "--interval-s") ?? base.env["PIPELINE_SERVE_INTERVAL_S"];
 	const intervalS = intervalRaw === undefined ? 60 : Number(intervalRaw);
 	const intervalMs = (Number.isFinite(intervalS) && intervalS > 0 ? intervalS : 60) * 1000;
@@ -7391,13 +7391,12 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			source: opened.source, spend: opened.spend,
 		};
 	};
-	try {
-		// Without --once the pool never returns: it serves until the process is stopped.
-		const { beads, needsSpec, source, spend } = await servePool();
+	// Without --once the pool never returns: it serves until the process is stopped.
+	try { const selfdrivePass = await pipelineSelfdrivePass({ enabled: selfdrive, repo, seat: seat.trim(), resultDir: base.resultDir, env: base.env, timeoutS: base.timeoutS, pane: flag(request, "--selfdrive-pane") ?? base.env["PIPELINE_SELFDRIVE_PANE"] }); if (selfdrivePass !== null && !selfdrivePass.ok) return selfdrivePass.refusal; const { beads, needsSpec, source, spend } = await servePool();
 		return {
 			code: 0,
 			data: {
-				overall: "SERVED", source,
+				overall: "SERVED", source, ...(selfdrivePass === null || !selfdrivePass.ok ? {} : { selfdrive: selfdrivePass.result }),
 				beads: beads.map((result) => ({ bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal })),
 				deferred: beads.flatMap((result) => (result.deferred === undefined ? [] : [{ bead: result.bead, ...result.deferred }])),
 				needs_spec: needsSpec,
