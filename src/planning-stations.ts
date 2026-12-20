@@ -142,7 +142,7 @@ export function checkPlanningStations(source: string, items: readonly WorkItem[]
 	} catch (error) {
 		findings.push({ code: "PLAN_STATION_LEDGER_UNREADABLE", message: `cannot read ${resultDir}: ${error instanceof Error ? error.message : String(error)}` });
 	}
-	if (heading < 0 && histogram === null && !reviewed && !configured && !findings.length) return report;
+	if (heading < 0 && (histogram?.sampled_attempts ?? 0) === 0 && !reviewed && !configured && !findings.length) return report;
 	if (histogram !== null) Object.assign(report, histogram);
 	if (report.sampled_attempts > 0) report.observed_close_rate = (report.end_states.CLOSED ?? 0) / report.sampled_attempts;
 	else if (!findings.length) findings.push({ code: "PLAN_STATION_LEDGER_EMPTY", message: `no terminal conveyor attempts for this repository in ${resultDir}; supply the native result directory via PIPELINE_RESULT_DIR` });

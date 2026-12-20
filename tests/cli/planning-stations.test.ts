@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runPlanningConvert } from "../../src/planning-convert.ts";
@@ -52,15 +52,17 @@ ${row}\n\n`;
 function checkPlan(markdown: string, states = ["CLOSED", failureClass, "BUILDING"]) {
 	const scratch = ownedTmp("planning-stations-fixture", { autoCleanup: false });
 	try {
-		const resultDir = join(scratch.path, "var", "pipeline");
+		// Dry-run databases reject symlink ancestors; macOS TMPDIR can start with /var.
+		const cwd = realpathSync(scratch.path);
+		const resultDir = join(cwd, "var", "pipeline");
 		mkdirSync(resultDir, { recursive: true });
 		for (const [index, state] of states.entries()) {
 			const bead = `stations-${index}`;
-			writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: scratch.path, attempt: 1, state }));
+			writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: cwd, attempt: 1, state }));
 		}
-		const planPath = join(scratch.path, "PLAN.md");
+		const planPath = join(cwd, "PLAN.md");
 		writeFileSync(planPath, markdown);
-		return runPlanningConvert({ planPath, mission: "stations", cwd: scratch.path, dbDir: join(scratch.path, "db") });
+		return runPlanningConvert({ planPath, mission: "stations", cwd, dbDir: join(cwd, "db") });
 	} finally {
 		scratch.cleanup();
 	}
@@ -71,6 +73,18 @@ function coveredPlan(row: string, stations = fullRoute): string {
 }
 
 const deadline = fixtureDeadlineS(15) * 1000;
+
+test("PLANSTATIONS1 regression: an empty default ledger does not block an unreviewed draft without a station section", () => {
+	const previous = process.env.PIPELINE_RESULT_DIR;
+	delete process.env.PIPELINE_RESULT_DIR;
+	try {
+		const result = checkPlan(inputs, []);
+		expect(result.data).toMatchObject({ planning_stations: { status: "NOT_MEASURED", findings: [] } });
+		expect(result.code).toBe(0);
+	} finally {
+		if (previous !== undefined) process.env.PIPELINE_RESULT_DIR = previous;
+	}
+}, deadline);
 
 test("PLANSTATIONS1 control: proof at every applicable station and a ready prerequisite cover the observed failure", () => {
 	const result = checkPlan(coveredPlan(mitigation));
