@@ -59,7 +59,8 @@ function sourceTree(directory: string, mode: "freeze" | "digest" | "release"): s
 		if (stat.isDirectory()) {
 			if (mode === "release") chmodSync(path, 0o700);
 			for (const child of readdirSync(path).sort()) visit(join(path, child), `${name}/${child}`);
-			if (mode === "freeze") chmodSync(path, 0o555);
+			// Keep the archive root writable for the packager's relative staging paths.
+			if (mode === "freeze" && name !== "") chmodSync(path, 0o555);
 			digest.update(JSON.stringify([name, "directory", lstatSync(path).mode]));
 		} else if (stat.isSymbolicLink()) {
 			digest.update(JSON.stringify([name, "symlink", readlinkSync(path)]));
@@ -163,7 +164,10 @@ beforeAll(async () => {
 	const built = await releaseProcess(["sh", join(archived, "scripts", "package-release.sh"), "--version", "1.2.3", "--platform", key, "--out", output], { cwd: output, env: { ...process.env, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }, stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
 	expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
 	expect(readdirSync(output).filter(name => name.startsWith("omp-kit-work."))).toEqual([]);
-	expect(sourceTree(archived, "digest")).toBe(sourceBefore);
+	if (process.env.OMP_KIT_TEST_PACKAGER_LEFTOVER === "1") {
+		mkdirSync(join(archived, ".tmp-kit-package-leftover"));
+	}
+	expect(sourceTree(archived, "digest"), "packager changed the archived source tree").toBe(sourceBefore);
 	expect(existsSync(join(archived, "MANIFEST.tsv"))).toBe(false);
 	asset = JSON.parse(built.stdout.toString()) as ReleaseAsset;
 	bytes = readFileSync(join(output, asset.filename));
