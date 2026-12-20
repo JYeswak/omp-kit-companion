@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { censusLoad, parsePsSnapshot } from "../../src/load-doctor.ts";
 import { fixture, configure, invoke, forgeHealthyStatfs, seedJob } from "./heavy-fixtures.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -33,14 +33,16 @@ test("census names leftover owners, zombie parents and aged per-session MCP cand
 	expect(report.cause_classes).toContain("leftover-process");
 });
 
-test("measurement above threshold diagnoses before deferring; admitted control executes", async () => {
+test("an occupied slot at high load diagnoses before deferring; the same load admits with a free slot", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 5 });
+	configure(root, { slots: 1 });
+	const jobs = await seedJob(root, { id: "measurement-holder" });
 	const marker = join(root, "measured");
 	const args = ["heavy", "--no-wait", "--label", "measurement", "--", process.execPath, "-e", `require('fs').writeFileSync(${JSON.stringify(marker)}, 'measured')`];
 	const refused = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
 	expect(refused.code, refused.stderr).toBe(75);
 	expect(refused.stderr).toContain("LOAD_DIAGNOSIS");
+	expect(refused.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
 	expect(refused.stderr).toContain('"pid":');
 	expect(refused.stderr).toContain('"owner_kind":');
 	expect(refused.stderr).not.toContain('"command":');
@@ -51,14 +53,15 @@ test("measurement above threshold diagnoses before deferring; admitted control e
 	const census = JSON.parse(readFileSync(join(root, "state/omp-kit/load/census.json"), "utf8"));
 	expect(census.machine.load1).toBe(100000);
 	expect(census.processes).toContainEqual(expect.objectContaining({ command: expect.any(String), owner: expect.any(String) }));
-	const admitted = await invoke(root, args);
+	unlinkSync(join(jobs, "measurement-holder.json"));
+	const admitted = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
 	expect(admitted.code, admitted.stderr).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("measured");
 }, fixtureDeadlineS(60) * 1000);
 
-test("high load stops only an expired incarnation-bound kit job, never an unregistered or reused pid", async () => {
+test("high-load contention stops only an expired incarnation-bound kit job, never an unregistered or reused pid", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 5 });
+	configure(root, { slots: 1 });
 	const launch = async () => {
 		const ready = Promise.withResolvers<number>();
 		const controller = new AbortController();
@@ -81,6 +84,7 @@ test("high load stops only an expired incarnation-bound kit job, never an unregi
 		await seedJob(root, { id: "reused", pid: foreign.pid, process_start: "Thu Jan 1 00:00:00 1970" });
 		const result = await invoke(root, ["heavy", "--no-wait", "--", "true"], { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
 		expect(result.code, result.stderr).toBe(75);
+		expect(result.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
 		expect(result.stderr).toContain(`LOAD_ACTION stopped-expired-kit-job pid=${expired.pid}`);
 		expect(result.stderr).not.toContain(privateLabel);
 		expect((await expired.exited).rc).toBe(-15);
@@ -92,21 +96,17 @@ test("high load stops only an expired incarnation-bound kit job, never an unregi
 	}
 }, fixtureDeadlineS(60) * 1000);
 
-test("one queued measurement diagnoses high load then executes only after load recovers", async () => {
+test("a free slot starts measurement even when the OS supplies no load sample", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 20 });
-	const preload = join(root, "load-transition.ts");
+	configure(root, { slots: 2 });
+	const preload = join(root, "load-unavailable.ts");
 	writeFileSync(preload, `import ${JSON.stringify(forgeHealthyStatfs)};
 import { mock } from 'bun:test';
 import * as os from 'node:os';
-const real = { ...os };
-let reads = 0;
-mock.module('node:os', () => ({ ...real, loadavg: () => [++reads === 1 ? 100000 : 0, 0, 0] }));
+mock.module('node:os', () => ({ ...os, loadavg: () => [] }));
 `);
-	const result = await invoke(root, ["heavy", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "" }, { preload });
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "" }, { preload });
 	expect(result.code, result.stderr).toBe(0);
-	expect(result.stderr).toContain("LOAD_DIAGNOSIS load1=100000");
 	expect(result.stdout).toBe("MEASUREMENT_RAN\n");
-	const report = JSON.parse(readFileSync(join(root, "state/omp-kit/load/census.json"), "utf8"));
-	expect(report.machine.load1).toBe(100000);
+	expect(existsSync(join(root, "state/omp-kit/load/census.json"))).toBe(false);
 }, fixtureDeadlineS(60) * 1000);

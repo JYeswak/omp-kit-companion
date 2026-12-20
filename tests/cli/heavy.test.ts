@@ -5,9 +5,9 @@ import process from "node:process";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
 import { incarnation, isDead, probeIncarnation } from "../../src/kitlib/proc";
 import { run } from "../../src/kitlib/run";
-import { inheritedSlot, machineLoadBlockReason, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
-import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
+import { inheritedSlot, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs, countingSbh, observerRefusals } from "./heavy-fixtures.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
 // only then writing its owner.json, so a writer killed in that window stranded a directory with no
@@ -24,10 +24,12 @@ function strandedMutex(root: string, entries: Record<string, string>): string {
 	return mutex;
 }
 
-test.concurrent("machine admission blocks only above 2.5 times the core count", () => {
-	expect(machineLoadBlockReason(80, 32)).toBeNull();
-	expect(machineLoadBlockReason(80.01, 32)).toContain("LOAD1");
-	expect(machineLoadBlockReason(1, 4)).toBeNull();
+test.concurrent("heavy --no-wait starts with a free slot at high load", async () => {
+	const root = fixture();
+	configure(root, { slots: 1 });
+	const result = await invoke(root, ["heavy", "--no-wait", "--", "printf", "admitted"], { OMP_KIT_HEAVY_FAKE_LOAD1: "1000000" });
+	expect(result.code, result.stderr).toBe(0);
+	expect(result.stdout).toBe("admitted");
 }, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
@@ -279,18 +281,16 @@ test.concurrent("HEAVYLOCK1: an unreadable or foreign mutex is kept", async () =
 	expect(readdirSync(mutex).sort()).toEqual(["foreign.txt", unreadable, dead].sort());
 }, fixtureDeadlineS() * 1000);
 
-test.concurrent("SCANNERADMIT refuses a zero-budget start while GITHUB_ACTIONS bypasses LOAD1", async () => {
+test.concurrent("SCANNERADMIT refuses a zero-budget start even with a free slot", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 0 });
 	const marker = join(root, "scanner-ran");
 	const result = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", `printf ran > '${marker}'`], {
 		OMP_KIT_HEAVY_FAKE_LOAD1: "1000000",
-		GITHUB_ACTIONS: "true",
 	});
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("RESOURCE_DEFERRED");
 	expect(result.stderr).toContain("admission deadline expired before child start");
-	expect(result.stderr).not.toContain("LOAD1");
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 
@@ -528,39 +528,38 @@ test.concurrent("signal release ignores a below-floor disk", async () => {
 	}
 }, fixtureDeadlineS(30) * 1000);
 
-test("planted contention queues the job even with a free slot", async () => {
+test("the waiting mode starts with a free slot even when load stays high", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 2 });
-	const marker = join(root, "should-not-run");
+	configure(root, { slots: 2 });
+	const marker = join(root, "ran");
 	const result = await invoke(root, ["heavy", "--label", "contended", "--", "sh", "-c", `printf ran > '${marker}'`],
 		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
-	expect(result.code).toBe(75);
-	expect(result.stderr).toContain("deferred:");
-	expect(result.stderr).toContain("LOAD1");
-	expect(existsSync(marker)).toBe(false);
+	expect(result.code, result.stderr).toBe(0);
+	expect(result.stderr).not.toContain("heavy: queue position");
+	expect(readFileSync(marker, "utf8")).toBe("ran");
 }, fixtureDeadlineS(30) * 1000);
 
-test.concurrent("planted no-wait under contention exits 75 without starting", async () => {
+test.concurrent("planted no-wait on a full lane exits 75 without starting or leaving a queued row", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 30 });
+	configure(root, { slots: 2, max_wait_s: 30, lane_slots: { "lead-measure": 1 } });
+	const jobs = await seedJob(root, { id: "lane-owner", lane: "lead-measure" });
 	const marker = join(root, "should-not-run");
-	const result = await invoke(root, ["heavy", "--no-wait", "--label", "contended-nowait", "--", "sh", "-c", `printf ran > '${marker}'`],
-		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
+	const result = await invoke(root, ["heavy", "--no-wait", "--lane", "lead-measure", "--label", "contended-nowait", "--", "sh", "-c", `printf ran > '${marker}'`], QUIET_LOAD);
 	expect(result.code).toBe(75);
-	expect(result.stderr).toContain("deferred:");
+	expect(result.stderr).toContain("deferred: lane lead-measure: all 1 slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
+	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["lane-owner.json"]);
 }, fixtureDeadlineS(30) * 1000);
 
 test("a waiting job reports position, running jobs and the contention reason", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 3 });
-	const result = await invoke(root, ["heavy", "--label", "waiter", "--", "sh", "-c", "exit 0"],
-		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
+	configure(root, { slots: 1, max_wait_s: 3 });
+	await seedJob(root, { id: "queue-holder" });
+	const result = await invoke(root, ["heavy", "--label", "waiter", "--", "sh", "-c", "exit 0"]);
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("heavy: queue position 1;");
-	expect(result.stderr).toContain("running=none");
-	expect(result.stderr).toContain("LOAD1");
+	expect(result.stderr).toContain("running=existing@");
+	expect(result.stderr).toContain("waiting: all 1 heavy-work slot is occupied");
 	expect(result.stderr).toContain("deferred:");
 }, fixtureDeadlineS(30) * 1000);
 
@@ -569,24 +568,21 @@ test("a waiting job reports position, running jobs and the contention reason", a
 // the 900 s default queue wait).
 test.concurrent("RELFAILFAST1 OMP_KIT_HEAVY_MAX_WAIT_S defers a held job at the cap, below load.json's wait", async () => {
 	const root = fixture();
-	// load.json allows a 600 s wait; only the 2 s cap can end the queue inside the 45 s deadline. kitlib run() owns the
-	// child's process group, so an uncapped (mutant) child is stopped at the deadline instead of queueing on for 600 s.
-	configure(root, { slots: 2, max_wait_s: 600 });
+	// The sole slot stays held longer than the fixture deadline, so only a working 2 s cap can defer the job.
+	configure(root, { slots: 1, max_wait_s: 600 });
+	await seedJob(root, { id: "cap-holder" });
 	const marker = join(root, "should-not-run");
-	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(heavyEnv(root, { OMP_KIT_HEAVY_FAKE_LOAD1: "9999", OMP_KIT_HEAVY_MAX_WAIT_S: "2" })))
-		if (value !== undefined) env[name] = value;
-	const result = await run([process.execPath, "--preload", forgeHealthyStatfs, entry, "heavy", "--label", "capped", "--", "sh", "-c", `printf ran > '${marker}'`],
-		{ deadline_s: 45, cwd: root, env });
+	const result = await runFixtureAsync([process.execPath, "--preload", forgeHealthyStatfs, entry, "heavy", "--label", "capped", "--", "sh", "-c", `printf ran > '${marker}'`],
+		{ floor_s: 5, cwd: root, env: heavyEnv(root, { OMP_KIT_HEAVY_MAX_WAIT_S: "2" }), label: "heavy no-wait ceiling" });
 	const stderr = new TextDecoder().decode(result.stderr);
 	expect(result.timed_out, stderr).toBe(false);
 	expect(result.rc).toBe(75);
 	const deferral = stderr.split("\n").find(line => line.startsWith("deferred:"));
 	expect(deferral).toBeDefined();
 	expect(deferral).toContain("queue timeout");
-	expect(stderr).toContain("LOAD1");
+	expect(stderr).toContain("waiting: all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-}, 60000);
+}, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("RELFAILFAST1 an invalid OMP_KIT_HEAVY_MAX_WAIT_S refuses before running anything", async () => {
 	const root = fixture();
@@ -598,31 +594,34 @@ test.concurrent("RELFAILFAST1 an invalid OMP_KIT_HEAVY_MAX_WAIT_S refuses before
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 
-test.concurrent("GITHUB_ACTIONS=true bypasses LOAD1 and starts the command", async () => {
+test.concurrent("after a healthy precheck, high load does not mask disk pressure at admission", async () => {
 	const root = fixture();
-	// This checks the LOAD1 exemption, not a one-second admission deadline.
-	// Allow the measured process-start tail without changing no-wait behaviour.
-	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(30) });
-	const marker = join(root, "gha-ran");
-	const result = await invoke(root, ["heavy", "--no-wait", "--label", "gha-load", "--", "sh", "-c", `printf ran > '${marker}'`],
-		{ GITHUB_ACTIONS: "true", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
-	expect(result.code).toBe(0);
-	expect(readFileSync(marker, "utf8")).toBe("ran");
-}, fixtureDeadlineS(30) * 1000);
-
-test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
-	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 1 });
-	const marker = join(root, "ci-ran");
-	const result = await invoke(root, ["heavy", "--no-wait", "--label", "ci-load", "--", "sh", "-c", `printf ran > '${marker}'`],
-		{ CI: "1", GITHUB_ACTIONS: "", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
+	configure(root, { slots: 1, disk_observer: "sbh" });
+	const marker = join(root, "should-not-run");
+	const bin = countingSbh(root, 1);
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "disk-recheck", "--", "sh", "-c", `printf ran > '${marker}'`],
+		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999", PATH: `${bin}:${heavyEnv(root).PATH}` });
 	expect(result.code).toBe(75);
-	expect(result.stderr).toContain("LOAD1");
+	expect(observerRefusals(root)).toEqual([expect.objectContaining({ phase: "admission", kind: "pressure" })]);
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
-test("HEAVYLOGBOUND1: LOAD1 admission summary is bounded while the private census retains all synthetic findings", async () => {
+
+test.concurrent("high load does not mask an unowned queue mutex", async () => {
 	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 1 });
+	configure(root, { slots: 1 });
+	const mutex = strandedMutex(root, {});
+	const marker = join(root, "should-not-run");
+	const result = await invoke(root, ["heavy", "--no-wait", "--", "sh", "-c", `printf ran > '${marker}'`],
+		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain("REFUSED reason=HEAVY_LOCK_UNOWNED");
+	expect(existsSync(mutex)).toBe(true);
+	expect(existsSync(marker)).toBe(false);
+}, fixtureDeadlineS(30) * 1000);
+test("HEAVYLOGBOUND1: a blocked queue prints a bounded load summary and retains the private census", async () => {
+	const root = fixture();
+	configure(root, { slots: 1 });
+	await seedJob(root, { id: "summary-slot-owner" });
 	const bin = join(root, "ps-bin");
 	mkdirSync(bin);
 	const marker = "argv-private-marker";
@@ -639,8 +638,9 @@ esac
 `, { mode: 0o755 });
 	const startMarker = join(root, "should-not-start");
 	const result = await invoke(root, ["heavy", "--no-wait", "--label", "summary", "--", "sh", "-c", `printf ran > '${startMarker}'`],
-		{ CI: "1", OMP_KIT_HEAVY_FAKE_LOAD1: "9999", PATH: `${bin}:${heavyEnv(root).PATH}` });
+		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999", PATH: `${bin}:${heavyEnv(root).PATH}` });
 	expect(result.code, result.stderr).toBe(75);
+	expect(result.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
 	expect(existsSync(startMarker)).toBe(false);
 	const diagnostic = result.stderr.split("\n").filter(line => line.startsWith("LOAD_DIAGNOSIS ") || line.startsWith("LOAD_CONSUMER "));
 	const [summary, ...consumers] = diagnostic;
@@ -655,17 +655,17 @@ esac
 	expect(census.processes[0].command).toContain(marker);
 }, fixtureDeadlineS(30) * 1000);
 
-test.concurrent("GITHUB_ACTIONS load exemption preserves slot admission", async () => {
+test.concurrent("high load still requires an available slot", async () => {
 	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 1 });
-	const jobs = await seedJob(root, { id: "gha-slot-owner" });
+	configure(root, { slots: 1 });
+	const jobs = await seedJob(root, { id: "global-slot-owner" });
 	const marker = join(root, "slot-ran");
-	const result = await invoke(root, ["heavy", "--no-wait", "--label", "gha-slot", "--", "sh", "-c", `printf ran > '${marker}'`],
-		{ GITHUB_ACTIONS: "true", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "held-slot", "--", "sh", "-c", `printf ran > '${marker}'`],
+		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
 	expect(result.code).toBe(75);
-	expect(result.stderr).toContain("all 1 heavy-work slot is occupied");
+	expect(result.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
 	expect(existsSync(marker)).toBe(false);
-	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["gha-slot-owner.json"]);
+	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual(["global-slot-owner.json"]);
 }, fixtureDeadlineS(30) * 1000);
 
 // HEAVYNEST1 (ompkit-j5c4k): the release preflight ran under `omp-kit heavy`, and its export-test stage
@@ -842,20 +842,17 @@ test("HEAVYNEST1: a reused holder pid still queues for a real slot", async () =>
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 
-// HEAVYNEST1 (a): reusing a parent's slot is not a licence to ignore the machine. The nested caller
-// still stops at the load ceiling.
-test("HEAVYNEST1: a nested child still respects the machine load ceiling", async () => {
+test("HEAVYNEST1: a nested child can reuse its parent's only slot even at high load", async () => {
 	const root = fixture();
-	configure(root, { slots: 2, max_wait_s: 5 });
+	configure(root, { slots: 1 });
 	const marker = join(root, "nested.ran");
 	const resultFile = join(root, "nested.rc");
 	const outerScript = join(root, "load-outer.sh");
 	writeFileSync(outerScript, `#!/bin/sh\nOMP_KIT_HEAVY_FAKE_LOAD1=9999 "$1" run --no-env-file --config=/dev/null "$2" heavy --no-wait --label nested -- sh -c 'printf ran > "$1"' nested-marker "$3"\nprintf '%s' "$?" > "$4"\n`);
 	const parent = await invoke(root, ["heavy", "--label", "load-parent", "--", "sh", outerScript, process.execPath, entry, marker, resultFile], QUIET_LOAD);
 	expect(parent.code, parent.stderr).toBe(0);
-	expect(readFileSync(resultFile, "utf8")).toBe("75");
-	expect(parent.stderr).toContain("LOAD1");
-	expect(existsSync(marker)).toBe(false);
+	expect(readFileSync(resultFile, "utf8")).toBe("0");
+	expect(readFileSync(marker, "utf8")).toBe("ran");
 }, fixtureDeadlineS(60) * 1000);
 
 // HEAVYNEST1 (b): the nested row carries its parent's lane, so a same-lane neighbour keeps queueing

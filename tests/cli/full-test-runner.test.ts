@@ -8,6 +8,7 @@ import { POSTCHECK_STAGES, classifyLadder, currentStageReport, describeFullTestP
 import { LADDER_CASE_SCOPES, LADDER_NONCASE_SCOPES, readTestCaseReports, summarizeTestCaseReports } from "../../src/test-case-report.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { configure, entry as cli, forgeHealthyStatfs as forgedHealthyDisk, heavyEnv, seedJob } from "./heavy-fixtures.ts";
 
 const names = ["manifest", "harness-gate", "harness-selftest", "flywheel-invariants", "regex-budget", "claim-selftest", "cli-crosscheck", "metamorphic-ratchet", "readiness-selftest", "e2e-live", "e2e-plant"];
 const successful = names.map(name => `GREEN ${name} producer_rc=0 duration_ms=120`).join("\n");
@@ -42,31 +43,28 @@ test("mid-ladder RED exposes its producer status and keeps later stages NOT_RUN"
  expect(result.failures).not.toContain("Live scenario rows missing: scenario-one, scenario-two");
 });
 
-// ompkit-2pkp1: on a loaded host `omp-kit heavy` refuses a ladder stage (rc 75, RESOURCE_DEFERRED) before it runs anything.
-function deferredStageRun(command: string[], extraEnv: Record<string, string> = {}) {
- const temp = ownedTmp("omp-kit-ladder-deferral").path;
+// ompkit-2pkp1: when the only slot is held, `omp-kit heavy` can defer a ladder stage before it runs anything.
+async function deferredStageRun(command: string[], holdSlot = false) {
+ const { path: temp, cleanup } = ownedTmp("omp-kit-ladder-deferral");
  try {
+  if (holdSlot) { configure(temp, { slots: 1 }); await seedJob(temp, { id: "stage-holder" }); }
   const script = fileURLToPath(new URL("../../scripts/ladder.sh", import.meta.url));
-  const env = { ...process.env, HOME: temp, XDG_CONFIG_HOME: join(temp, "config"), XDG_STATE_HOME: join(temp, "state"),
-   XDG_DATA_HOME: join(temp, "data"), XDG_CACHE_HOME: join(temp, "cache"), TMPDIR: temp, TMUX_PANE: "", GITHUB_ACTIONS: "", ...extraEnv };
-  const child = Bun.spawnSync(["/bin/sh", script, "--selftest-timing", temp, ...command.map(part => part.replaceAll("$TEMP", temp))],
-   { env, stdout: "pipe", stderr: "pipe" });
-  return { code: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString(), ran: existsSync(join(temp, "ran")) };
- } finally { rmSync(temp, { recursive: true, force: true }); }
+  const child = await runFixtureAsync(["/bin/sh", script, "--selftest-timing", temp, ...command.map(part => part.replaceAll("$TEMP", temp))],
+   { env: heavyEnv(temp, { TMPDIR: temp, OMP_KIT_DISK_OBSERVER: "statfs" }), cwd: temp, floor_s: 5, label: "ladder stage deferral" });
+  return { code: child.rc, stdout: Buffer.from(child.stdout).toString(), stderr: Buffer.from(child.stderr).toString(), ran: existsSync(join(temp, "ran")) };
+ } finally { cleanup(); }
 }
-const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const forgedHealthyDisk = fileURLToPath(new URL("./fixtures/forge-healthy-statfs.ts", import.meta.url));
 
-test("planted: a stage heavy defers under load is DEFERRED, never FAIL and never PASS", () => {
- const run = deferredStageRun([process.execPath, "--preload", forgedHealthyDisk, cli, "heavy", "--no-wait", "--label", "harness-gate", "--",
-  "/bin/sh", "-c", "printf ran > \"$TEMP/ran\""], { OMP_KIT_HEAVY_FAKE_LOAD1: "1000000", OMP_KIT_DISK_OBSERVER: "statfs" });
+test("planted: a stage heavy defers on a held slot is DEFERRED, never FAIL and never PASS", async () => {
+ const run = await deferredStageRun([process.execPath, "--preload", forgedHealthyDisk, cli, "heavy", "--no-wait", "--label", "harness-gate", "--",
+  "/bin/sh", "-c", "printf ran > \"$TEMP/ran\""], true);
  expect(run.code, run.stdout + run.stderr).toBe(75);
- expect(run.stdout).toContain("RESOURCE_DEFERRED: LOAD1 1000000.00 exceeds");
+ expect(run.stdout).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
  expect(run.ran).toBe(false);
  const report = classifyLadder({ code: 1, stdout: run.stdout, stderr: run.stderr }, ["scenario-one"]);
  expect(report.stages.manifest).toMatchObject({ status: "DEFERRED", producer_rc: 75 });
- expect(report.stages.manifest.reason).toStartWith("omp-kit heavy deferred the stage before it ran: LOAD1 1000000.00 exceeds");
- expect(report.failures).toEqual([expect.stringMatching(/^Stage manifest deferred by heavy admission \(producer_rc=75\): LOAD1 1000000\.00 exceeds/)]);
+ expect(report.stages.manifest.reason).toStartWith("omp-kit heavy deferred the stage before it ran: all 1 heavy-work slot is occupied");
+ expect(report.failures).toEqual([expect.stringContaining("Stage manifest deferred by heavy admission (producer_rc=75): all 1 heavy-work slot is occupied")]);
  expect(report.live_scenarios.status).toBe("NOT_RUN");
  expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: report.failures, stages: report.stages }))
   .toEqual({ status: "DEFERRED", exitCode: 3 });
@@ -75,10 +73,10 @@ test("planted: a stage heavy defers under load is DEFERRED, never FAIL and never
   .toEqual({ status: "FAIL", exitCode: 1 });
  expect(fullTestVerdict({ passed: true, blocked: false, cause: null, failures: report.failures, stages: report.stages }).status).toBe("DEFERRED");
  expect(fullTestVerdict({ passed: true, blocked: false, cause: null, failures: [], stages: report.stages }).status).not.toBe("PASS");
-}, 30_000);
+}, fixtureDeadlineS(30) * 1000);
 
-test("control: a stage whose own command exits 75 without heavy's refusal stays FAIL", () => {
- const run = deferredStageRun(["/bin/sh", "-c", "printf 'deferred: my own words\\n'; exit 75"]);
+test("control: a stage whose own command exits 75 without heavy's refusal stays FAIL", async () => {
+ const run = await deferredStageRun(["/bin/sh", "-c", "printf 'deferred: my own words\\n'; exit 75"]);
  expect(run.code).toBe(75);
  const report = classifyLadder({ code: 1, stdout: run.stdout, stderr: run.stderr }, []);
  expect(report.stages.manifest).toMatchObject({ status: "FAIL", producer_rc: 75 });
@@ -767,16 +765,16 @@ test("postcheck ladder returns the first heavy refusal without starting G4", asy
   writeFileSync(join(root, "scripts/build-manifest.sh"), 'exit 0\n');
   writeFileSync(join(root, "scripts/e2e-live.sh"), 'touch "$FIXTURE_WORK/ran"\n');
   writeFileSync(join(root, "bin/omp-kit"), '#!/bin/sh\nexec "$FIXTURE_BUN" --preload "$FIXTURE_DISK" "$FIXTURE_CLI" "$@"\n', { mode: 0o700 });
+  configure(root, { slots: 1 });
+  await seedJob(root, { id: "postcheck-holder" });
   const run = await runFixtureAsync(["/bin/sh", ladder, "--postcheck"], {
    cwd: root, floor_s: 5, label: "postcheck returns first heavy refusal",
-   env: { ...process.env, HOME: root, XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, TMPDIR: root,
-    FIXTURE_WORK: join(root, "work"), FIXTURE_BUN: process.execPath, FIXTURE_DISK: forgedHealthyDisk, FIXTURE_CLI: cli,
-    OMP_KIT_LADDER_FROM: "", OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_FAKE_LOAD1: "1000000",
-    OMP_KIT_HEAVY_MAX_WAIT_S: "2", GITHUB_ACTIONS: "", TMUX_PANE: "", OMP_KIT_TEST_CASE_REPORT_DIR: "" },
+   env: heavyEnv(root, { TMPDIR: root, FIXTURE_WORK: join(root, "work"), FIXTURE_BUN: process.execPath, FIXTURE_DISK: forgedHealthyDisk,
+    FIXTURE_CLI: cli, OMP_KIT_LADDER_FROM: "", OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_MAX_WAIT_S: "2", OMP_KIT_TEST_CASE_REPORT_DIR: "" }),
   });
   const stdout = Buffer.from(run.stdout).toString();
   expect(run.rc, stdout).toBe(1);
-  expect(stdout).toMatch(/^RESOURCE_DEFERRED: LOAD1 1000000\.00 exceeds .+ \(--no-wait\)$/m);
+  expect(stdout).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied (--no-wait)");
   expect(existsSync(join(root, "work", "ran"))).toBe(false);
   const report = classifyLadder({ code: run.rc, stdout, stderr: "" }, ["live"], undefined, undefined, POSTCHECK_STAGES);
   expect(report.stages["e2e-live"]).toMatchObject({ status: "DEFERRED", producer_rc: 75 });
