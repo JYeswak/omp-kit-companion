@@ -7,6 +7,8 @@ export const RELEASE_DATA = {
 	rxReferenceConditions: "scripts/fixtures/rx-reference-conditions.json",
 	rxManagerReferenceConditions: "scripts/fixtures/rx-manager-reference-conditions.json",
 	rxReferenceWire: "scripts/fixtures/rx-reference-wire.txt",
+	loopStages: "loop/STAGES.md",
+	loopTemplate: "loop/TEMPLATE.md",
 } as const;
 
 export const RELEASE_DATA_FILES = Object.values(RELEASE_DATA);
