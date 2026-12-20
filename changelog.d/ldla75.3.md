@@ -1,0 +1,1 @@
+- Annus Wave 1 parity compare checks local build sha256 against pinned reference bytes and compares decoded pixels at 390x844 and 1440x900, refusing `REFERENCE_BYTE_DIFFERENCE` and `DECODED_PIXEL_DIFFERENCE`.
