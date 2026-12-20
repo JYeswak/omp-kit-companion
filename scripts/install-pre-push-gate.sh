@@ -33,6 +33,7 @@ case "$HOOKS" in
 esac
 DEST="$HOOKS/hooks.d/pre-push/40-omp-kit-fresh-gate"
 BOARD_MEMBER="$HOOKS/hooks.d/pre-commit/50-omp-kit-board-reservations"
+BACKUP="$TARGET/var/agent-tmp/hook-backups"
 missing=""
 case "$MODE" in
 	install|check-compatible)
@@ -53,6 +54,96 @@ case "$MODE" in
 		;;
 esac
 
+# Retire only the explicitly marked block from the legacy bootstrap installer.
+# Inspect both runners before writing either: a malformed second runner must
+# not leave a half-migrated chain or move away the member it still calls.
+storage_bootstraps() {
+	found=0
+	for phase in pre-commit pre-push; do
+		runner="$HOOKS/$phase"
+		[ -f "$runner" ] || continue
+		if grep -qE 'omp-kit agent-mail storage-root bootstrap|10-omp-kit-storage-root' "$runner"; then
+			found=1
+		fi
+	done
+	[ "$found" = 1 ] || return 0
+	python3 -B - "$1" "$HOOKS" "$BACKUP" <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+mode, hooks_path, backup_path = sys.argv[1:]
+checking = mode == "check"
+hooks, backups = Path(hooks_path), Path(backup_path)
+begin = b"# omp-kit agent-mail storage-root bootstrap begin"
+end = b"# omp-kit agent-mail storage-root bootstrap end"
+retired = "10-omp-kit-storage-root"
+limit = 1024 * 1024
+changes, problems = [], []
+for phase in ("pre-commit", "pre-push"):
+    runner = hooks / phase
+    if not runner.is_file():
+        continue
+    member = hooks / "hooks.d" / phase / retired
+    try:
+        with runner.open("rb") as source:
+            original = source.read(limit + 1)
+        if len(original) > limit:
+            raise ValueError("chain runner exceeds 1 MiB")
+        if begin not in original and end not in original and retired.encode() not in original:
+            continue
+        lines = original.splitlines(keepends=True)
+        markers = [(index, line.rstrip(b"\r\n")) for index, line in enumerate(lines)
+                   if line.rstrip(b"\r\n") in (begin, end)]
+        if [marker for _, marker in markers] != [begin, end]:
+            raise ValueError("incomplete or duplicate storage-root bootstrap markers")
+        (first, _), (last, _) = markers
+        if (f"# mcp-agent-mail chain-runner ({phase})".encode() not in original
+                or retired.encode() not in b"".join(lines[first + 1:last])):
+            raise ValueError("unrecognized storage-root bootstrap")
+        updated = b"".join(lines[:first] + lines[last + 1:])
+        if retired.encode() in updated:
+            raise ValueError("storage-root bootstrap reference outside its markers")
+        if checking:
+            if not member.is_file() or not os.access(member, os.X_OK):
+                raise ValueError("bootstrap calls a missing or non-executable member")
+        else:
+            if runner.is_symlink():
+                raise ValueError("refusing to patch a linked chain runner")
+            changes.append((runner, original, updated, stat.S_IMODE(runner.stat().st_mode)))
+    except (OSError, ValueError) as error:
+        problems.append(f"{runner} ({member}): {error}")
+if problems:
+    for problem in problems:
+        print(f"install-pre-push-gate: {'STALE' if checking else 'REFUSED'} {problem}", file=sys.stderr)
+    raise SystemExit(3 if checking else 2)
+
+def write_new(path, content, permissions):
+    with path.open("xb") as output:
+        output.write(content)
+        os.fchmod(output.fileno(), permissions)
+
+if changes:
+    backups.mkdir(parents=True, exist_ok=True)
+for runner, original, updated, permissions in changes:
+    stamp = f"{os.getpid()}.{time.time_ns()}"
+    backup = backups / f"{runner.name}-storage-root-bootstrap.{stamp}"
+    write_new(backup, original, permissions)
+    replacement = runner.with_name(f"{runner.name}.retire-storage-root.{stamp}")
+    output = replacement.open("xb")
+    try:
+        with output:
+            output.write(updated)
+            os.fchmod(output.fileno(), permissions)
+        replacement.replace(runner)
+    finally:
+        replacement.unlink(missing_ok=True)
+    print(f"install-pre-push-gate: retired {retired} bootstrap in {runner}; backup {backup}")
+PY
+}
+
 check_member() {
 	if [ ! -f "$1" ]; then
 		printf 'install-pre-push-gate: MISSING installed member: %s\n' "$1" >&2
@@ -68,6 +159,7 @@ case "$MODE" in
 		stale=0
 		[ -n "$missing" ] || check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
 		check_member "$BOARD_MEMBER" "$ROOT/scripts/check-staged-board-reservations.sh" || stale=1
+		storage_bootstraps check || stale=1
 		[ "$stale" = 0 ] || exit 3
 		if [ "$MODE" = check-compatible ]; then
 			for path in "$BOARD_MEMBER" "$DEST"; do
@@ -113,6 +205,8 @@ if [ "$MODE" = install ]; then
 			exit 2
 		fi
 	done
+else
+	storage_bootstraps retire || exit 2
 fi
 install_member() {
 	mkdir -p "$(dirname "$2")"
@@ -127,7 +221,6 @@ install_member check-staged-board-reservations.sh "$BOARD_MEMBER"
 printf 'installed board reservation member: %s\n' "$BOARD_MEMBER"
 # An explicit foreign install never moves an existing hook.
 [ "$MODE" != install ] || exit 0
-BACKUP="$TARGET/var/agent-tmp/hook-backups"
 for old in pre-commit/50-agent-mail.py pre-push/50-agent-mail.py pre-commit/10-omp-kit-storage-root pre-push/10-omp-kit-storage-root; do
 	if [ -e "$HOOKS/hooks.d/$old" ]; then
 		mkdir -p "$BACKUP"
