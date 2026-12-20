@@ -238,8 +238,15 @@ function checkSentence(sentence: string, lineNumber: number, root: string, gitCa
 const ITEM_HEADING_RE = /^###[ \t]+[a-z0-9][a-z0-9-]*(?<!-)[ \t]+\S/;
 const FENCE_LANGUAGE_RE = /^```([^`\s]*)$/;
 const ITEM_FIELD_RE = /^(type|priority|labels|depends-on|relates|remove-depends-on|existing|parent|discovered-from|WHAT|WHY|ACCEPTANCE|NO-CLAIM|OUTPUT|INPUT|ORACLE|paths|plant-parent):/;
+const DECLARED_PATH_TOKEN_RE = /^[\w@+{}.-]+(?:\/[\w@+{}.-]+)*\/?$/;
 const PLANT_PARENT_VALUE_RE = /^\S+[ \t]+[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:[ \t]+\[[^\]]*\])?$/;
 const BOX_RC_RE = /^->[ \t]+rc[ \t]+[0-9]+$/;
+
+function isDeclaredPathToken(token: string): boolean {
+	// A bare word or a word followed only by a sentence-ending period is not a path.
+	return DECLARED_PATH_TOKEN_RE.test(token)
+		&& (token.includes("/") || (token.includes(".") && !token.endsWith(".")));
+}
 
 function repeatsExpectedOperand(words: string, command: string): boolean {
 	// A subjectless check like “exists at new.test.ts” can restate the command's
@@ -309,7 +316,9 @@ export function checkPlanCitations(planText: unknown, options: CitationCheckOpti
 				if (field) {
 					const key = field[1];
 					prose = line.slice(field[0].length).trimStart();
-					const declaration = key === "paths" ? prose !== "" : key === "plant-parent" && PLANT_PARENT_VALUE_RE.test(prose);
+					const declaration = key === "paths"
+						? prose.split(/\s+/).every(isDeclaredPathToken)
+						: key === "plant-parent" && PLANT_PARENT_VALUE_RE.test(prose);
 					if (declaration) {
 						report.target_statements++;
 						for (const sentence of splitSentences(prose)) {

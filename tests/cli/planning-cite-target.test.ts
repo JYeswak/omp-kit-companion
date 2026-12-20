@@ -46,6 +46,29 @@ test("PLANCITETARGET1 checks D-F01 and keeps explicit markers and independent bo
 	expect(report.findings).toEqual([unresolved(4), missing(5), unresolved(6), unresolved(8), unresolved(9, "missing-prospective/reads/elsewhere.ts")]);
 });
 
+test("PLANCITETARGET1 checks prose on a paths declaration", () => {
+	const report = check(opening, heading, "WHAT:",
+		"paths: src/definitely-missing-file.ts already exists and passes today",
+		"paths: src/a.ts src/b.ts already exists and passes today",
+		"paths: src/definitely-missing-file.ts exists.",
+		"paths: a/b.ts c/d.md",
+		closing);
+	expect(report.findings).toEqual([
+		unresolved(4, "src/definitely-missing-file.ts"),
+		unresolved(5, "src/a.ts"), unresolved(5, "src/b.ts"),
+		unresolved(6, "src/definitely-missing-file.ts"),
+	]);
+	expect(report.target_statements).toBe(1);
+});
+
+test("PLANCITETARGET1 checks prose after a plant-parent file and symbol", () => {
+	const report = check(opening, heading, "WHAT:",
+		"plant-parent: src/definitely-missing-file.ts symbol and it exists today",
+		closing);
+	expect(report.findings).toEqual([unresolved(4, "src/definitely-missing-file.ts")]);
+	expect(report.target_statements).toBe(0);
+});
+
 test("PLANCITETARGET1 does not exploit malformed fences or boxes to exempt a claim", () => {
 	const obligation = box("the regression passes");
 	for (const lines of [
@@ -102,7 +125,7 @@ test("PLANCITETARGET1 stops the exemption at field and fence boundaries", () => 
 		`paths: ${next} missing-prospective/uses/tool.ts`);
 	expect(report.findings).toEqual([missing(3), missing(4), missing(5), unresolved(7), unresolved(8), unresolved(11), unresolved(13), missing(14),
 		unresolved(15), unresolved(15, "missing-prospective/uses/tool.ts")]);
-	expect(report.target_statements).toBe(8);
+	expect(report.target_statements).toBe(6);
 });
 
 test("PLANCITETARGET1 distinguishes prose and malformed fences from closed code examples", () => {
