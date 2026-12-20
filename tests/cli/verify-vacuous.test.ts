@@ -14,10 +14,14 @@ const wireBase = ownedTmp("verify-vacuous-wire").path;
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 
 /** Two-commit fixture repo: commit 1 is the pre-change parent, commit 2 names kit-1. */
-async function twoCommitRepo(name: string, second: Record<string, string>, plantHarness = false): Promise<{ dir: string; bound: string }> {
+async function twoCommitRepo(name: string, second: Record<string, string>, plantHarness = false, first: Record<string, string> = {}): Promise<{ dir: string; bound: string }> {
 	const dir = join(wireBase, name);
 	mkdirSync(join(dir, "scripts"), { recursive: true });
 	writeFileSync(join(dir, "scripts", "check.sh"), "#!/bin/sh\nif [ -f flag ]; then echo ' 1 pass'; exit 0; else echo ' 1 fail'; exit 1; fi\n");
+	for (const [file, contents] of Object.entries(first)) {
+		mkdirSync(join(dir, file, ".."), { recursive: true });
+		writeFileSync(join(dir, file), contents);
+	}
 	if (plantHarness) {
 		for (const file of ["plant-parent.sh", "kitlib-proc.sh"]) {
 			writeFileSync(join(dir, "scripts", file), readFileSync(new URL(`../../scripts/${file}`, import.meta.url)));
@@ -34,7 +38,10 @@ async function twoCommitRepo(name: string, second: Record<string, string>, plant
 	await git(["commit", "-qm", "base [test]"]);
 	// Commit 2 is the landed change: it always carries a marker so the commit is non-empty.
 	writeFileSync(join(dir, "marker.txt"), `probe ${name}\n`);
-	for (const [file, contents] of Object.entries(second)) writeFileSync(join(dir, file), contents);
+	for (const [file, contents] of Object.entries(second)) {
+		mkdirSync(join(dir, file, ".."), { recursive: true });
+		writeFileSync(join(dir, file), contents);
+	}
 	await git(["add", "-A"]);
 	await git(["commit", "-qm", "probe [test]\n\nBead: kit-1"]);
 	const bound = await git(["rev-parse", "HEAD"]);
@@ -204,6 +211,7 @@ test("parentShowsTestFailure needs a real assertion signal, not a bare nonzero",
 	expect(parentShowsTestFailure("not ok 1 - the named test\n")).toBe(true);
 	expect(parentShowsTestFailure("AssertionError: expected true to be false")).toBe(true);
 	expect(parentShowsTestFailure(" 10 pass\n 0 fail\n")).toBe(false);
+	expect(parentShowsTestFailure(" 1 pass\n 0 fail\n 1 expect() calls\n")).toBe(false);
 	expect(parentShowsTestFailure("bun: command not found")).toBe(false);
 	expect(parentShowsTestFailure("")).toBe(false);
 });
@@ -257,6 +265,58 @@ test("grep-l witness: empty parent output stays UNJUDGED", () => {
 	const command = "rg -l 'WITNESS_PATTERN' src";
 	expect(judgeWitness("witness", true, { pass: false, rc: 0, out: "" }, command)).toBe("UNJUDGED");
 	expect(judgeWitness("witness", true, { pass: false, rc: 0, out: "\n  \n" }, command)).toBe("UNJUDGED");
+});
+
+test("mixed-tree witness: added test failing on parent source discriminates and closes", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const addedTest = [
+		'import { expect, test } from "bun:test";',
+		'import { enabled } from "../src/feature.js";',
+		'test("feature enabled", () => expect(enabled).toBe(true));',
+		"",
+	].join("\n");
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-witness",
+		{ "src/feature.js": "export const enabled = true;\n", "tests/witness.test.ts": addedTest },
+		false,
+		{ "src/feature.js": "export const enabled = false;\n" },
+	);
+	const command = "bun test tests/witness.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: new feature test fails on parent source \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain("mixed-tree");
+	expect(res.log).toContain("DISCRIMINATING");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
+});
+
+test("mixed-tree planted: added test passing on parent source stays UNJUDGED without tracker act", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const addedTest = [
+		'import { expect, test } from "bun:test";',
+		'import { enabled } from "../src/feature.js";',
+		'test("feature enabled", () => expect(enabled).toBe(true));',
+		"",
+	].join("\n");
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-planted",
+		{ "tests/witness.test.ts": addedTest },
+		false,
+		{ "src/feature.js": "export const enabled = true;\n" },
+	);
+	const command = "bun test tests/witness.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: new feature test also passes on parent source \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("UNKNOWN");
+	expect(res.acts).toEqual([]);
+	expect(res.log).toContain("UNJUDGED witness discrimination");
+	expect(res.log).not.toContain("VACUOUS_WITNESS");
 });
 
 test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {
