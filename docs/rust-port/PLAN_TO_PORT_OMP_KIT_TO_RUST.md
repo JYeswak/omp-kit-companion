@@ -486,12 +486,12 @@ Disk is the binding constraint (§7.1 telemetry) and gets explicit floors, mirro
 
 Hosted CI (`.github/workflows/ci.yml`: `ubuntu-24.04` + `macos-15` matrix, sharded core suites, service-receipt and release-train jobs) keeps three jobs and gains a fourth, narrow one:
 
-1. **TS suite authority** — unchanged. The frozen TS driver, golden fixtures, and conformance baselines are produced and guarded here.
+1. **TS suite authority.** The frozen TS driver, golden fixtures, and conformance baselines remain the oracle. `ci-long.yml` includes the tracked `tests/pipeline/` oracles in its existing core matrix. Strict `fast-cover` requires an executed case in the long-tier JUnit reports for each tracked conveyor test file; a timing-manifest entry is not evidence of execution.
 2. **Fast Rust signal** — G1–G6 on hosted runners (stable signal for quick feedback; thresholds as env vars at the workflow top per oracle-gates §2, forensics uploaded `if: always()`).
 3. **macOS service contracts** — unchanged; the Rust macOS binary still comes from Contabo (§7.3), never from a hosted `cargo build`, so there is exactly one build path.
 4. **Binding verdicts stay on Contabo.** A hosted green is signal; only the rch run on a healthy worker, recorded by the conveyor (land/verify receipts + nightly evidence pack), gates a bead or the cutover. This split is deliberate: hosted runners cannot run the Lab/native proofs or the same-ledger hyperfine battery against the TS reference, and dual binding truths would recreate the two-oracle problem §4.4 was written to avoid.
 
-The `AGENTS.md` oracle line for the Rust tree reads: *oracle is the frozen TS driver outputs (golden ledgers/CLI JSON in `tests/pipeline/` + `docs/rust-port/`); gates live in `.github/workflows/ci.yml` (G1–G6 signal) and the conveyor land/verify lanes plus nightly (G1–G11 binding).*
+The `AGENTS.md` oracle line for the Rust tree reads: *oracle is the frozen TS driver outputs (golden ledgers/CLI JSON in `tests/pipeline/` + `docs/rust-port/`); hosted signals are the TS oracle lane in `.github/workflows/ci-long.yml` and G1–G6 in `.github/workflows/ci.yml`; the conveyor land/verify lanes plus nightly remain binding (G1–G11).*
 
 ### 7.6 What changes in the conveyor itself (admit, build, land, verify)
 

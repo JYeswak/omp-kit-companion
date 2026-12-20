@@ -13,6 +13,7 @@ reports/
 
 # Source-locked build dependencies are generated locally, not release source.
 /node_modules/
+/formal/conveyor/.lake/
 # COMPDIRT1 (ompkit-m2ww.1): generated junk, never committed (AC3)
 __pycache__/
 *.pyc
