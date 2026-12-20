@@ -192,3 +192,37 @@ test("VACUOUSBOX2 wiring: a witness that fails at the parent with an assertion s
 	expect(res.code).toBe("CLOSED");
 	expect(res.log).toContain("DISCRIMINATING");
 });
+
+test("grep-l witness: parent listing 8 matching files discriminates; empty, non-grep and usage errors stay UNJUDGED", () => {
+	expect(typeof judgeWitness).toBe("function");
+	if (typeof judgeWitness !== "function") return;
+	const command = "rg -l 'WITNESS_PATTERN' src";
+	const listing = Array.from({ length: 8 }, (_, i) => `src/file-${i + 1}.ts`).join("\n") + "\n";
+	expect(judge("rc 1", 1, "").pass).toBe(true);
+	const parent = judgeReplay("rc 1", { ...done, rc: 0 }, listing, command);
+	expect(parent.pass).toBe(false);
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 0, out: listing }, command)).toBe("DISCRIMINATING");
+	expect(judgeWitness("witness", true, { pass: false, rc: 0, out: listing }, "grep -rl 'WITNESS_PATTERN' src")).toBe("DISCRIMINATING");
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 0, out: listing }, "cat files.txt")).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 0, out: listing }, "rg -n 'WITNESS_PATTERN' src")).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 2, out: listing }, command)).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 127, out: listing }, command)).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 0, out: "usage: rg [OPTIONS]\n" }, command)).toBe("UNJUDGED");
+});
+
+test("grep-l witness: empty parent output stays UNJUDGED", () => {
+	expect(typeof judgeWitness).toBe("function");
+	if (typeof judgeWitness !== "function") return;
+	const command = "rg -l 'WITNESS_PATTERN' src";
+	expect(judgeWitness("witness", true, { pass: false, rc: 0, out: "" }, command)).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: false, rc: 0, out: "\n  \n" }, command)).toBe("UNJUDGED");
+});
+
+test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {
+	expect(typeof judgeWitness).toBe("function");
+	if (typeof judgeWitness !== "function") return;
+	const command = "rg -l 'WITNESS_PATTERN' src";
+	const parent = judgeReplay("rc 1", { ...done, rc: 1 }, "", command);
+	expect(parent.pass).toBe(true);
+	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 1, out: "" }, command)).toBe("VACUOUS");
+});

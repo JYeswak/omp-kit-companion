@@ -375,22 +375,14 @@ export function parentShowsTestFailure(out: string): boolean {
 	);
 }
 
-/**
- * VACUOUSBOX2 (ompkit-2yhml): compare a witness's judged outcome at the landed
- * commit with its judged outcome at the resolved parent. VACUOUS names a
- * witness that passes identically at both, so its green replay proves nothing
- * about the change. DISCRIMINATING names a witness whose parent run failed
- * with an observed test assertion while the landed run passes. UNJUDGED names
- * every other pair (no parent evidence, an unreadable parent, a setup error
- * with no assertion, an incomplete run): the caller blocks the close without
- * moving the tracker, never a pass. SKIP names boxes this gate never judges:
- * controls, non-witnesses, and witnesses the export did not pass (the normal
- * fail path already owns those).
- */
+/** VACUOUSBOX2 (ompkit-2yhml): witness at landed vs parent. VACUOUS passes identically; DISCRIMINATING
+ * fails at the parent (test assertion or grep/rg -l listing) and passes here; UNJUDGED blocks otherwise;
+ * SKIP never judges controls, non-witnesses, or witnesses the export did not pass. */
 export function judgeWitness(
 	role: BoxRole,
 	landedPass: boolean,
 	parent: { pass: boolean | null; rc: number | null; out: string } | null,
+	command?: string,
 ): WitnessVerdict {
 	if (role !== "witness") return "SKIP";
 	if (!landedPass) return "SKIP";
@@ -400,6 +392,14 @@ export function judgeWitness(
 	if (parent.rc === 3 || PARENT_UNREADABLE.test(parent.out)) return "UNJUDGED";
 	if (parent.rc === 2 || parent.rc === 127) return "UNJUDGED";
 	if (parent.rc === null || parent.rc < 0) return "UNJUDGED";
+	const words = command?.trim().split(/\s+/) ?? [];
+	const at = words.findIndex(w => !/^[A-Za-z_]\w*=/.test(w));
+	const exe = words[at]?.replace(/^['"]|['"]$/g, "");
+	const grepListing = /(?:^|\/)(?:rg|grep|egrep|fgrep)$/.test(exe ?? "")
+		&& words.slice(at + 1).some(w => /^(?:-[A-Za-z]*l[A-Za-z]*|--files-with-matches)$/.test(w));
+	const lines = parent.out.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map(l => l.trim()).filter(l => l !== "");
+	const pathLines = lines.length > 0 && lines.every(l => !/\s/.test(l) && !l.startsWith("-") && (l.includes("/") || /\.[A-Za-z0-9][\w.-]*$/.test(l)));
+	if (grepListing && parent.rc === 0 && pathLines) return "DISCRIMINATING";
 	return parentShowsTestFailure(parent.out) ? "DISCRIMINATING" : "UNJUDGED";
 }
 
@@ -1858,7 +1858,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 					continue;
 				}
 				const innerPassed = cached.rc === 0 && !parentShowsTestFailure(cached.out);
-				const verdict = judgeWitness("witness", true, { pass: innerPassed, rc: cached.rc, out: cached.out });
+				const verdict = judgeWitness("witness", true, { pass: innerPassed, rc: cached.rc, out: cached.out }, named);
 				const sha = createHash("sha256").update(cached.stdout).update(cached.stderr).digest("hex");
 				if (verdict === "DISCRIMINATING") log.push(`${tag(w)} DISCRIMINATING from its bound receipt ${JSON.stringify(named)} -> parent-run assertion failed as expected; rc ${cached.rc}; output_sha256 ${sha}`);
 				else if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent and the landed commit (bound receipt rc ${cached.rc}; output_sha256 ${sha})`);
@@ -1891,7 +1891,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			const out = text(result.stdout) + text(result.stderr);
 			const complete = result.rc !== null && result.rc >= 0 && !result.timed_out && !result.killed && !result.truncated && !result.total_truncated;
 			const parentVerdict = complete ? judgeReplay(expected, result, out) : null;
-			const verdict = judgeWitness("witness", true, parentVerdict === null ? { pass: null, rc: result.rc, out } : { pass: parentVerdict.pass, rc: result.rc, out });
+			const verdict = judgeWitness("witness", true, parentVerdict === null ? { pass: null, rc: result.rc, out } : { pass: parentVerdict.pass, rc: result.rc, out }, named);
 			const sha = createHash("sha256").update(result.stdout).update(result.stderr).digest("hex");
 			log.push(`${tag(w)} parent replay ${verdict} ${JSON.stringify(named)} -> ${parentVerdict === null ? "incomplete run" : parentVerdict.detail}; rc ${result.rc}; output_sha256 ${sha} (${Date.now() - started} ms)`);
 			if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent (${witnessParent}) and the landed commit`);
