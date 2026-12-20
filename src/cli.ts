@@ -107,7 +107,7 @@ import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
 import { runPlanningProcessCompareCli } from "./planning-version.ts";
-import { runPlanningKickoff } from "./planning-kickoff.ts";
+import { runPlanningKickoff } from "./planning-kickoff.ts"; import { runPlanningAdoptCommand } from "./planning-adopt.ts";
 import { runPlanningReviews } from "./planning-reviews.ts";
 import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
@@ -6024,7 +6024,7 @@ function planningKickoffCommand(request: ParsedCommand): CliResult {
 		return refusal("INVALID_FLAG", "--file requires a non-empty kickoff Markdown path", "Use omp-kit planning kickoff check --file PATH.");
 	return runPlanningKickoff({ file: fileFlag, cwd: process.cwd() });
 }
-registerCommandHandler("planning kickoff", planningKickoffCommand);
+registerCommandHandler("planning kickoff", planningKickoffCommand); registerCommandHandler("planning adopt", runPlanningAdoptCommand);
 function planningReviewsCommand(request: ParsedCommand): CliResult {
 	const plan = request.flags.get("--plan");
 	const findings = request.flags.get("--findings");
