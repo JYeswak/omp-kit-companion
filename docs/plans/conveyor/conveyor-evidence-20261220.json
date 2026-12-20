@@ -1,0 +1,191 @@
+{
+ "window": "2026-12-06..2026-12-20 (ledger mtime, 14 days)",
+ "roots": [
+  "/Users/josh/Developer/omp-kit-companion/var/pipeline",
+  "/Users/josh/Developer/omp-kit/var/pipeline",
+  "/Users/josh/Developer/clutterfreespaces.ios/var/pipeline",
+  "/Users/josh/Developer/skill-library-growth/var/pipeline"
+ ],
+ "runs": 357,
+ "by_class": {
+  "PARKED": 58,
+  "BLOCKED": 243,
+  "CLOSED": 22,
+  "CANCELLED": 23,
+  "DEFERRED": 11
+ },
+ "by_repo": {
+  "omp-kit-companion": {
+   "PARKED": 33,
+   "BLOCKED": 147,
+   "CLOSED": 21,
+   "CANCELLED": 20,
+   "DEFERRED": 10
+  },
+  "omp-kit": {
+   "DEFERRED": 1,
+   "BLOCKED": 20,
+   "PARKED": 4,
+   "CANCELLED": 1
+  },
+  "clutterfreespaces.ios": {
+   "PARKED": 20,
+   "BLOCKED": 65,
+   "CANCELLED": 2,
+   "CLOSED": 1
+  },
+  "skill-library-growth": {
+   "BLOCKED": 11,
+   "PARKED": 1
+  }
+ },
+ "by_day": {
+  "12-14": {
+   "PARKED": 2,
+   "BLOCKED": 3
+  },
+  "12-15": {
+   "BLOCKED": 23,
+   "DEFERRED": 1,
+   "CANCELLED": 1,
+   "PARKED": 1
+  },
+  "12-16": {
+   "BLOCKED": 91,
+   "PARKED": 29,
+   "CANCELLED": 5,
+   "DEFERRED": 2,
+   "CLOSED": 1
+  },
+  "12-17": {
+   "PARKED": 23,
+   "CLOSED": 4,
+   "BLOCKED": 52,
+   "CANCELLED": 7,
+   "DEFERRED": 1
+  },
+  "12-18": {
+   "BLOCKED": 67,
+   "PARKED": 3,
+   "CLOSED": 17,
+   "CANCELLED": 10,
+   "DEFERRED": 7
+  },
+  "12-19": {
+   "BLOCKED": 7
+  }
+ },
+ "top_end_states": [
+  [
+   "BLOCKED:needs-spec",
+   41
+  ],
+  [
+   "PARKED:budget-exhausted",
+   37
+  ],
+  [
+   "BLOCKED:ROLE_TIMEOUT",
+   34
+  ],
+  [
+   "BLOCKED:pr-open",
+   25
+  ],
+  [
+   "CANCELLED:operator",
+   23
+  ],
+  [
+   "BLOCKED:land-1",
+   21
+  ],
+  [
+   "BLOCKED:plan-gate",
+   18
+  ],
+  [
+   "BLOCKED:replay-fail",
+   17
+  ],
+  [
+   "BLOCKED:pr-land-unverified",
+   17
+  ],
+  [
+   "PARKED:provider-refusal",
+   17
+  ],
+  [
+   "BLOCKED:packet-invalid",
+   10
+  ],
+  [
+   "BLOCKED:ROLE_NO_RESULT",
+   9
+  ],
+  [
+   "BLOCKED:ROLE_FAILED",
+   8
+  ],
+  [
+   "DEFERRED:reservation",
+   8
+  ],
+  [
+   "BLOCKED:BUILDER_NOT_DONE",
+   6
+  ],
+  [
+   "BLOCKED:admit:preflight",
+   5
+  ],
+  [
+   "PARKED:pr-ci-red",
+   4
+  ],
+  [
+   "BLOCKED:SECOND_REVIEW_STALE",
+   4
+  ],
+  [
+   "BLOCKED:IN_REVIEW_FAILED",
+   4
+  ],
+  [
+   "BLOCKED:pr-ci-unavailable",
+   3
+  ],
+  [
+   "BLOCKED:reviewer-gate",
+   3
+  ],
+  [
+   "BLOCKED:CANDIDATE_ESCAPES_PATHS",
+   3
+  ],
+  [
+   "BLOCKED:packet-over-budget",
+   2
+  ],
+  [
+   "DEFERRED:admit:load",
+   2
+  ],
+  [
+   "BLOCKED:reuse-format",
+   2
+  ]
+ ],
+ "plan_gate_commit": "afda4be13c 2026-12-17 feat(pipeline): admit a bead only after a fresh bound plan verdict and a non-author slice review",
+ "today": "2026-12-20 ompkit-105foo run: BLOCKED:plan-gate reasons SLICE_UNRESOLVED, VERDICT_MISSING (no plan verdict record exists in omp-kit-companion)",
+ "open_conveyor_or_pipeline_beads": 281,
+ "beads": {
+  "SERVEON1 ompkit-fzkta": "open, RoseSquirrel-w1",
+  "CONVEYID1 ompkit-n40nm": "open",
+  "TRUNK1 ompkit-y6j5k": "open",
+  "PIPECFS1 ompkit-9npah": "closed 12-17",
+  "AUTHORVERIFY1 ompkit-az30ri": "closed 12-19"
+ },
+ "manual_route": "J-2026-12-18-39 made the checked manual route normal until 80% of a repo's runs over 7 days close with no hand rescue; chief tick 06:04Z: 30 beads closed in 24h across the three day goals, by the manual route"
+}
