@@ -16,6 +16,35 @@ All script paths below are relative to this skill directory
 client file the skill ever needs is an optional overlay; everything else
 resolves inside the skill.
 
+## Quality is measured, not judged
+
+A pinned build passed 12 of 12 verifiers while its pages stayed unreadable.
+Measured by `scripts/copy-check.mjs`, its general page held 5,173 open
+words. Its sentences ran to 50 words. Its technical page held 9,371. A
+rewrite cut them to 2,483 and 5,534, with no general sentence over 20
+words. A blind cold-reader panel read the old build beside each round of
+the rewrite. In the first two rounds, three of four readers stopped early
+on the old build. Both general readers finished the rewrite (2026-12-15,
+blind files and reports in the site repository's
+`reviews/cold-reader-panel-2026-12-15/`).
+
+Words are a ceiling, not the goal. Define each term a general reader meets
+at first use, in plain words. On 2026-12-15 a rewrite that cut the
+definitions lost two of three new general readers to the longer old page.
+With the definitions back, three more new readers all preferred it.
+
+Measure what can be measured. Word counts, sentence length, punctuation,
+contrast and timing each get a verifier. For F18, declare
+`node <skill>/scripts/copy-check.mjs --budget copy.budget.json` as the
+verifier in `frontend.foundations.json`. It replaces the placeholder
+`verifiers/F18.mjs` that init writes. The gate then fails the build when
+it exits nonzero. Start the budget from
+`references/copy.budget.example.json`; page paths are relative to the
+budget file. Open words may not grow between publishes without the
+owner's yes. Pass the last published report with
+`--baseline <report.json>`. Copy-check then fails on growth, and on a
+budget page the report lacks.
+
 ## The workflow, in order
 
 0. **Story before pixels (Joshua, 2026-12-18, J-2026-12-18-27).** Before any

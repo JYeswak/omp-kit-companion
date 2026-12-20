@@ -1,0 +1,1 @@
+{"version":1,"pages":[{"file":"index.html","reader":"general"}],"readers":{"general":{"max_open_words":1200,"max_section_open_words":220,"max_sentence_words":20,"max_median_sentence_words":12,"max_paragraph_words":30,"forbid_in_prose":[";"," / ","→","(",")","—"],"max_duplicate_sentences":0}},"banned_phrases":["seamless"],"exempt":[]}

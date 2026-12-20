@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "notes": [
+    "Replace the pages with your own built files. Each page names the reader whose budget it follows.",
+    "A site that needs other ceilings sets them here and says why in these notes."
+  ],
+  "pages": [
+    { "file": "dist/index.html", "reader": "general" },
+    { "file": "dist/docs.html", "reader": "technical" }
+  ],
+  "readers": {
+    "general": {
+      "max_open_words": 1500,
+      "max_section_open_words": 220,
+      "max_sentence_words": 20,
+      "max_median_sentence_words": 12,
+      "max_paragraph_words": 45,
+      "forbid_in_prose": [";", " / ", "→", "(", ")", "—"],
+      "max_duplicate_sentences": 0
+    },
+    "technical": {
+      "max_open_words": 3500,
+      "max_section_open_words": 700,
+      "max_sentence_words": 30,
+      "max_median_sentence_words": 18,
+      "max_paragraph_words": 80,
+      "forbid_in_prose": ["—"],
+      "max_duplicate_sentences": 0
+    }
+  },
+  "banned_phrases": [
+    "it's worth noting", "in today's", "delve", "unlock", "seamless", "leverage", "game-changer",
+    "not just", "robust", "cutting-edge"
+  ],
+  "exempt": [
+    "table", "pre", "code", "nav", "svg", "noscript", "option", "cite",
+    "[hidden]", "[aria-hidden=true]", "[data-copy-exempt]", ".sr-only"
+  ]
+}
