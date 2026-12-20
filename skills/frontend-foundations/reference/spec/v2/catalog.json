@@ -172,6 +172,44 @@
    "planted_negative": "an unlabelled edge; an empty node set; a one-node diagram; under the joint density floor"
   },
   {
+   "id": "dependency_tree",
+   "version": 1,
+   "class": "diagram_set",
+   "tier": "explanation",
+   "status": "advertised",
+   "role": "informative",
+   "what_it_shows": "how parts nest: each node's parent, how deep it sits, and the order its siblings keep",
+   "data": {
+    "title": "string, the accessible name",
+    "kind": "dependency_tree",
+    "nodes": "[{id,label,parent|null,state}]",
+    "note": "string, optional caption line"
+   },
+   "rest": "static SVG bytes identical across renders",
+   "motion": {
+    "contract": "no motion of its own; a page may reveal it once on entry and reduced motion shows all",
+    "consequence": "the reader sees depth before breadth"
+   },
+   "a11y": {
+    "equivalent": "nested list: the root, then each child under its parent with its depth named; R40 count = nodes",
+    "name": "data.title",
+    "hidden": false
+   },
+   "density": {
+    "min_primitives": 15,
+    "min_labels_when_text": 4,
+    "min_h": 280
+   },
+   "refusals": [
+    "R19_RAW_LITERAL",
+    "R36_FILLER_VISUAL",
+    "R40_EQUIVALENT_MISMATCH",
+    "R41_ROLE_ARIA_MISMATCH",
+    "R42_DUPLICATE_VISUAL_DATA"
+   ],
+   "planted_negative": "two roots; a parent that does not exist; a parent cycle; a node set under the joint density floor"
+  },
+  {
    "id": "sequence_rail",
    "version": 1,
    "class": "diagram_set",

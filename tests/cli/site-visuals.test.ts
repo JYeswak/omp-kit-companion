@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { renderSite } from "../../scripts/site/render.mjs";
 
 // Dynamic import only for the plant-parent seam: scripts/plant-parent.sh sets HEROFLOWLIVE_VISUALS_MODULE to
@@ -58,6 +59,64 @@ describe("v2 diagram items", () => {
 
 	test("an unknown item id is refused against the catalogue, not rendered blank", () => {
 		expect(renderVisual("nope", {}).code).toBe("R34_VISUAL_NOT_IN_CATALOG");
+	});
+});
+
+const treeNodes = [
+	{ id: "root", label: "kit", parent: null },
+	{ id: "a", label: "census", parent: "root" },
+	{ id: "b", label: "board", parent: "root" },
+	{ id: "a1", label: "replay", parent: "a" },
+	{ id: "a2", label: "cascade", parent: "a" },
+	{ id: "b1", label: "claims", parent: "b" },
+	{ id: "a1x", label: "windows", parent: "a1" },
+	{ id: "a1y", label: "reads", parent: "a1" },
+];
+
+describe("DEPENDENCYTREE1 dependency_tree, the 24th catalogue item", () => {
+	test("DEPENDENCYTREE1 an 8-node parent-pointer tree renders byte-identical with a nested-list equivalent naming each depth", () => {
+		const data = { title: "how the kit's parts nest", kind: "dependency_tree", nodes: treeNodes };
+		const r = renderVisual("dependency_tree", data);
+		expect(r.ok).toBe(true);
+		expect(r.primitives).toBe(23);
+		expect(r.labels).toBe(8);
+		expect(r.equivalent.kind).toBe("list");
+		expect(r.equivalent.count).toBe(8);
+		expect(r.equivalent.rows[0]).toBe("kit (root)");
+		expect(r.equivalent.rows[1]).toBe("— census (depth 1)");
+		expect(r.equivalent.rows[2]).toBe("— — replay (depth 2)");
+		expect(r.equivalent.rows[3]).toBe("— — — windows (depth 3)");
+		expect(r.equivalent.rows[4]).toBe("— — — reads (depth 3)");
+		expect(r.svg).toBe(renderVisual("dependency_tree", data).svg);
+		expect(r.svg).not.toContain("<image");
+		expect(r.svg).not.toContain("<script");
+	});
+
+	test("DEPENDENCYTREE1 two roots, an unknown parent or a parent cycle refuse R40_EQUIVALENT_MISMATCH", () => {
+		const base = { title: "bad", nodes: treeNodes };
+		expect(renderVisual("dependency_tree", { ...base, nodes: [...treeNodes, { id: "x", label: "other", parent: null }] }).code).toBe("R40_EQUIVALENT_MISMATCH");
+		expect(renderVisual("dependency_tree", { ...base, nodes: [...treeNodes, { id: "x", label: "orphan", parent: "missing" }] }).code).toBe("R40_EQUIVALENT_MISMATCH");
+		const cycle = [...treeNodes, { id: "c1", label: "c1", parent: "c2" }, { id: "c2", label: "c2", parent: "c1" }];
+		expect(renderVisual("dependency_tree", { ...base, nodes: cycle }).code).toBe("R40_EQUIVALENT_MISMATCH");
+	});
+
+	test("DEPENDENCYTREE1 a one-node tree is refused thin as R36_FILLER_VISUAL and a two-node tree falls under the density floor", () => {
+		const one = renderVisual("dependency_tree", { title: "one", nodes: [{ id: "a", label: "a", parent: null }] });
+		expect(one.ok).toBe(false);
+		expect(one.code).toBe("R36_FILLER_VISUAL");
+		const two = renderVisual("dependency_tree", { title: "two", nodes: [{ id: "a", label: "a", parent: null }, { id: "b", label: "b", parent: "a" }] });
+		expect(two.ok).toBe(false);
+		expect(two.code).toBe("R_DENSITY_UNDER_FLOOR");
+	});
+
+	test("DEPENDENCYTREE1 the catalogue lists dependency_tree as an advertised v1 diagram_set at the explanation tier", () => {
+		const catalog = JSON.parse(readFileSync(new URL("../../skills/frontend-foundations/reference/spec/v2/catalog.json", import.meta.url), "utf8"));
+		const item = catalog.items.find((i: { id: string }) => i.id === "dependency_tree");
+		expect(item?.version).toBe(1);
+		expect(item?.class).toBe("diagram_set");
+		expect(item?.status).toBe("advertised");
+		expect(item?.role).toBe("informative");
+		expect(item?.a11y.equivalent).toContain("nested list");
 	});
 });
 

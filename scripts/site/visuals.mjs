@@ -257,7 +257,85 @@ export function renderDiagram(id, data) {
 	};
 }
 
+/**
+ * The dependency tree: every node names its parent, so the drawing is a hierarchy rather than a graph.
+ * Depth comes from the parent chain (the same longest-path rule `place` uses), siblings keep input
+ * order, and the equivalent is a nested list so a reader hears depth rather than a flat node list.
+ * A second root, a parent that is not a node and a parent cycle are refused: each would draw a shape
+ * the data does not describe.
+ */
+export function renderTree(id, data) {
+	const nodes = (Array.isArray(data.nodes) ? data.nodes : []).map((n) => ({ ...n, id: String(n.id) }));
+	if (nodes.length < 2) return { ok: false, code: 'R36_FILLER_VISUAL', detail: 'a tree needs at least two nodes' };
+	const byId = new Map();
+	for (const n of nodes) {
+		if (byId.has(n.id)) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: `duplicate node id ${n.id}` };
+		byId.set(n.id, n);
+	}
+	const isRoot = (n) => n.parent === null || n.parent === undefined;
+	const roots = nodes.filter(isRoot);
+	if (roots.length !== 1) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: `${roots.length} roots; a tree has exactly one` };
+	const edges = [];
+	for (const n of nodes) {
+		if (isRoot(n)) continue;
+		const parent = String(n.parent);
+		if (!byId.has(parent)) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: `${n.id} names a parent that is not a node: ${parent}` };
+		edges.push({ from: parent, to: n.id });
+	}
+	for (const n of nodes) {
+		const seen = new Set();
+		let at = n;
+		while (!isRoot(at)) {
+			if (seen.has(at.id)) return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: `a parent cycle passes through ${at.id}` };
+			seen.add(at.id);
+			at = byId.get(String(at.parent));
+		}
+	}
+	const { positions, at, w, h } = place(nodes, edges, 'col');
+	const H = h + (data.note ? 22 : 0);
+	const out = [];
+	out.push(`<g role="presentation">`);
+	drawNodes(positions, at, out);
+	let n = 0;
+	drawEdges(edges, positions, at, out, () => ++n);
+	if (data.note) out.push(labelAt(T.pad, H - 4, data.note, { cls: 'note-label' }));
+	out.push(`</g>`);
+	const kids = new Map();
+	for (const e of edges) {
+		if (!kids.has(e.from)) kids.set(e.from, []);
+		kids.get(e.from).push(e.to);
+	}
+	const name = (nodeId) => String(byId.get(nodeId)?.label ?? nodeId);
+	const eq = [];
+	const walk = (nodeId, depth) => {
+		eq.push(`${'— '.repeat(depth)}${name(nodeId)}${depth === 0 ? ' (root)' : ` (depth ${depth})`}`);
+		for (const child of kids.get(nodeId) ?? []) walk(child, depth + 1);
+	};
+	walk(roots[0].id, 0);
+	// With one parent per node a cycle cannot hang off the root: it forms a component of its own, which the
+	// walk never reaches. Count what the walk visited rather than trusting the cycle probe above.
+	if (eq.length !== nodes.length) {
+		const seenIds = new Set(eq.map((row) => row.replace(/^— /g, '').replace(/ \((root|depth \d+)\)$/, '')));
+		const unreachable = nodes.filter((n) => !seenIds.has(String(n.label ?? n.id))).map((n) => n.id);
+		return { ok: false, code: 'R40_EQUIVALENT_MISMATCH', detail: `unreachable from the root (a cycle or a second component): ${unreachable.join(', ')}` };
+	}
+	const labels = nodes.map((x) => String(x.label ?? '')).filter(Boolean);
+	const primitives = (out.join('').match(/<(rect|line|circle|path|polyline|polygon|ellipse)\b/g) || []).length;
+	if (primitives < 15) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `primitives ${primitives} < 15` };
+	if (labels.length < 4) return { ok: false, code: 'R_DENSITY_UNDER_FLOOR', detail: `live labels ${labels.length} < 4` };
+	return {
+		ok: true, id, width: w, height: H,
+		svg: `<svg viewBox="0 0 ${w} ${H}" width="${w}" height="${H}" role="img" aria-label="${ESC(data.title ?? id)}">${out.join('')}</svg>`,
+		equivalent: { kind: 'list', rows: eq, count: eq.length },
+		labels: labels.length,
+		primitives,
+		role: 'informative',
+		title: data.title ?? id,
+	};
+}
+
 const DIAGRAMS = new Set(['arch_map', 'sequence_rail', 'state_ladder', 'contrast_pair']);
+const TREES = new Set(['dependency_tree']);
 const EXHIBITS = new Set(['hero_flow', 'figure_flow']);
 const PLATES = new Set(['plate_section', 'plate_close']);
 
@@ -299,6 +377,7 @@ export function renderVisual(id, data) {
 	if (SCENES[id]) return renderScene(id, data);
 	if (EXHIBITS.has(id)) return renderExhibit(id, data);
 	if (PLATES.has(id)) return renderPlate(id, data);
+	if (TREES.has(id)) return renderTree(id, data);
 	if (DIAGRAMS.has(id)) return renderDiagram(id, data);
 	if (INSTRUMENTS.has(id)) return renderInstrumentItem(id, data);
 	return { ok: false, code: 'R34_VISUAL_NOT_IN_CATALOG', detail: `no item '${id}' in the catalogue` };
