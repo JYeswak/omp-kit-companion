@@ -12,13 +12,15 @@ function runReviewer(timeout: string | undefined, command: string) {
 	try {
 		writeFileSync(join(scratch.path, "omp"), `#!/bin/sh\n${command}\n`, { mode: 0o700 });
 		const run = runFixture([process.execPath, "--no-env-file", "-e", `
-			import { defaultLandReviewDeps } from "./src/land.ts";
+			// plant-parent.sh selects the parent module at runtime.
+			const { defaultLandReviewDeps } = await import(process.env.LAND_MODULE_PATH ?? "./src/land.ts");
 			console.log(JSON.stringify(defaultLandReviewDeps.runReviewer("Review this fixture")));
 		`], {
 			cwd: repo,
 			env: {
 				PATH: `${scratch.path}:/usr/bin:/bin`,
 				TMPDIR: scratch.path,
+				LAND_MODULE_PATH: process.env.LAND_MODULE_PATH ?? join(repo, "src/land.ts"),
 				OMP_KIT_LAND_REVIEW_TIMEOUT_S: timeout,
 			},
 		});
