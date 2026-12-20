@@ -1,0 +1,1 @@
+- The planning skill now shows how to turn a reviewed plan into an admissible bead graph, rehearse the tracker changes in scratch, and hand off only the admitted work.

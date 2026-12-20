@@ -34,7 +34,7 @@ This 12-step checklist is the fleet's operational checklist under the stamped pl
 1. **Start from what exists.** Read the code, the open beads, older plans and past sessions (`cass_search`). An adopted plan whose beads already exist is a starting state, not an unknown one (CrimsonHorizon's SELFDRIVE1 challenge: CFS would have been sent nothing).
 2. **Kickoff:** what it is, who uses it, the end state, the constraints. `omp-kit planning kickoff check --file <plan dir>/KICKOFF.md` must pass.
 3. **The plan lives in the repo.** It states the why, each user's workflow, every command an agent or person will run (the `## Verbs` table, step 2b), how each part fails and how that failure is detected and recovered, and what the substrate does when the beads run out (J-2026-12-18-13). An owner's approval of one choice is a step in the plan, not its end: on 2026-12-18 OrangeRiver stopped at Joshua's mock pick with no plan or beads after it (#183810).
-3b. **Bake the applicable skills in early (Joshua, 2026-12-18, J-2026-12-18-46).** "we have a lot of skills that we should be baking early on into our plans - language best practices, schema processes, agent-ergonomics ... and more ... the skills will continue to evolve over time with new skills, etc. so this has to be a fast repeatable process with tooling." Before the first review round, list the skills whose job the plan touches: the language's best-practices skill (`rust-best-practices`, `typescript-best-practices`, `python-best-practices`), schemas (`schema-validator-duo`, `testing-schema-pinned-fixtures`), any CLI (`agent-ergonomics-and-intuitiveness-maximization-for-cli-tools`, `canonical-cli-scoping`, `shippable-cli-bar`), any installer (`installer-workmanship`), any front end or back end (`frontend-foundations`, `backend-foundations`), plus the two-machine byte-exact build (how-we-work section 2). For each one, its must-have items become acceptance boxes in the plan or carry a written reason they don't apply. Until PLANSKILLS1 `ompkit-ilz0d2` ships `omp-kit planning skills`, run `omp-kit skills find "<plan section>" --limit 10` per section and record the list. The planning process itself is versioned (PLANVERSION1 `ompkit-20flav`, J-2026-12-18-47): a change to these steps is a candidate version, kept only if it beats the current one on the fixed plan battery.
+3b. **Bake the applicable skills in early (Joshua, 2026-12-18, J-2026-12-18-46).** "we have a lot of skills that we should be baking early on into our plans - language best practices, schema processes, agent-ergonomics ... and more ... the skills will continue to evolve over time with new skills, etc. so this has to be a fast repeatable process with tooling." Before the first review round, list the skills whose job the plan touches: the language's best-practices skill (`rust-best-practices`, `typescript-best-practices`, `python-best-practices`), schemas (`schema-validator-duo`, `testing-schema-pinned-fixtures`), any CLI (`agent-ergonomics-and-intuitiveness-maximization-for-cli-tools`, `canonical-cli-scoping`, `shippable-cli-bar`), any installer (`installer-workmanship`), any front end or back end (`frontend-foundations`, `backend-foundations`), plus the two-machine byte-exact build (how-we-work section 2). For each one, its must-have items become acceptance boxes in the plan or carry a written reason they don't apply. PLANSKILLS1 (`ompkit-ilz0d2`): run `omp-kit planning skills --plan "$PLAN" --json` to write `skills.json` beside the plan. The planning process itself is versioned (PLANVERSION1 `ompkit-20flav`, J-2026-12-18-47): a change to these steps is a candidate version, kept only if it beats the current version on the fixed plan battery.
 3c. **Design the tests in the plan, before any bead (Joshua, 2026-12-18, J-2026-12-18-50).** "if we know what we're testing, why and how our CI is going to be super user friendly and installable from the gates, i think it will save us a lot of time too." The plan has a `## Tests` table with one row per behaviour:
    - **What:** the behaviour.
    - **Why:** the defect or hazard it catches, so the row can be tested by a planted defect.
@@ -65,14 +65,128 @@ This 12-step checklist is the fleet's operational checklist under the stamped pl
 6. **Consumer challenge.** A seat from the project that will use the plan runs it against its real repo and answers "would this have worked last night?" (CrimsonHorizon, CHALLENGE-crimson.md).
 7. **Stop** when material objections are resolved and further rounds find only small things: about 5 rounds for a simple plan, 8 to 10 for a big one. A round count or a small diff alone never makes a plan ready.
 
-**Before beads**
-8. **Four checks:** an obscure task given alone to a fresh agent can be built as written; the dependency graph has no cycles and no task nothing consumes; a sample of decisions each states why; the last round's changes were small.
-9. **`omp-kit planning convert --plan <file> --mission <m> --dry-run --db <dir>` is CLEAN.** Every item has acceptance boxes written as commands with the expected exit code, one planted box that catches a defect, its own file paths, and work that fits one conveyor run (about 30 minutes). The default bead is one product file plus its own test file plus its own changelog.d fragment; more files only when the change must land atomically and the bead says why; prefer expand-contract to keep cross-cutting changes per-file; `planning convert --dry-run` reports beads over one product file (`beads_over_one_product_file`). (J-2026-12-18-25)
-10. **Independent sign-off.** A seat that neither wrote nor admitted the plan records a pass bound to the exact plan revision (PLANSTATION1 `ompkit-23a46` enforces it once it lands).
-11. **Then convert once** (`--apply`, step 4), check coverage of every plan item and verb (step 5), polish in place 6 to 9 rounds with another lab doing the last one (step 6), confirm `br dep cycles` is empty, then `--admit`.
-12. **Never:** ask Joshua which bead to start; build from an approved mockup with no plan; review or admit your own plan; regenerate the bead graph.
+### Before beads — the fleet's plan-to-DAG recipe
+
+**1. Write converter items in the reviewed plan, not tracker commands.** Use [Jeffrey Emanuel's conversion prompt](references/prompts.md#conversion) to elaborate the whole plan into self-contained items; replace its instruction to write beads with “write the fenced items below.” Each item starts immediately after its own literal ` ```text ` fence with `### slug — Title` (em dash; lowercase slug). `depends-on:` is mandatory even for a root: write `depends-on: (none)` and omit `INPUT:` for a root. Use priority `0`–`4`, type `task`, `feature`, `bug` or `epic`, and the exact `mission:M` label. A bug adds `## Steps to Reproduce`; an epic adds `## Success Criteria` and produces no executable output. For a new item write exactly `existing: (new)`; otherwise give its real native ID. Write `discovered-from: (none)` if there is no origin. For each required dependency list the local producer slug in `depends-on:` and `producer-slug/output-id` in `INPUT:`. Put informational outside IDs under `relates:`, not `depends-on:`.
+
+```text
+### render — Render the validated report
+type: task
+priority: 1
+labels: mission:reports, reports
+depends-on: validate
+existing: (new)
+discovered-from: (none)
+WHAT: (a) Show the validated total and never substitute the raw total. Covers R2.
+paths: src/render.py tests/test_render.py
+plant-parent: src/render.py render_report [a]
+WHY: Readers use the validated number to reconcile their report.
+OUTPUT: rendered-report
+INPUT: validate/validated-report
+ORACLE: oracle/report-cases.json
+ACCEPTANCE:
+- [ ] [a] [build] control: Validated-total specimen: `python3 -m pytest -q tests/test_render.py::test_validated_total` -> rc 0
+- [ ] [a] [build] planted: Planted negative: detect substituting the raw total: `python3 -m pytest -q tests/test_render.py::test_detects_raw_total_mutant` -> rc 0
+NO-CLAIM: Does not publish reports.
+```
+
+Every executable item names at least one distinct `OUTPUT:` and a real nonempty original `ORACLE:` relative to the plan directory, outside the builder's write paths. Under `WHAT:` put separate repo-relative `paths:` and `plant-parent: path symbol [scope]` lines. The path and symbol must actually exist at the pinned parent; for a new file use the existing caller/seam whose observable behavior will change. Default to one product file, its test, and its fragment when required; explain atomic exceptions. For every lettered scope write a `control:` and a box beginning `planted: Planted negative:` — **both words** matter: the conveyor needs `planted:` first and the converter recognizes the phrase `planted negative` anywhere in the box. Use exactly one backticked command immediately followed by ASCII `->` and one verifier expectation such as `rc 0` or `2 pass 0 fail`; keep all explanatory prose before the command. The candidate must pass and the parent must fail the intended assertion, or use a causal parent-bound/in-tree mutant test. See companion `docs/admission-repair.md` §3 and `src/verify.ts`: no test matched, import failure, and bare nonzero exit are not witnesses.
+
+Name the specimen in box prose rather than asserting current behavior. Known defect PLANCITETARGET1 (`ompkit-n8jywy`, D-F01) in `src/planning-cite.ts`: dry-run and `--admit` also scan box and `paths:` lines in `text` fences as prose, so `control: Accept a positive count:` can get `CITATION_MISSING`. `control: Positive-count specimen:` says the same thing without claiming it is already built. Keep the command and outcome; don't invent citations or weaken the box. Cite actual current facts and mark plans `TARGET:` or `HYPOTHESIS:`.
+
+For code, run the same selected assertion on both trees: `sh scripts/plant-parent.sh src/module.ts MODULE_OVERRIDE -- bun test tests/module.test.ts -t '^rejects broken input$'` must report an assertion failure at the parent; the candidate command without the helper must pass and match a test. For docs/skills, a bare `rg -q` miss exits 1 but verify judges it `UNJUDGED`. Use `sh -c 'rg -q "<pattern>" <file> || { echo "not ok 1 - <rule> missing"; exit 1; }'` as the discriminator with candidate expectation `-> rc 0` (observed `DISCRIMINATING` on `ompkit-h5v4b7`). The `not ok` asserts what failed; missing setup is not a defect witness.
+
+**Worked format, not approval:** in companion `var/agent-tmp/conveyor-plan/PLAN_CONVEYOR_v2.md:442–460`, `plan-check` declares `depends-on: oracle-lane, ompkit-23a46` and `OUTPUT: plan-check-receipt`; keep the artifact idea, but use `INPUT: oracle-lane/oracle-lane-receipt` for the local edge and separately reconcile the external ID. In `var/agent-tmp/planlink-plan/PLAN_PLANLINK_v2.md:350–371`, `readiness-cutover` declares `labels: kind:tooling, mission:planlink` and `OUTPUT: readiness-contract`; fix `existing: (none)` for new work, `Control.`/`Planted negative.` to `control:`/`planted:`, and move explanatory suffixes before the command. Both revisions can convert CLEAN even when their boxes are not admitted.
+
+**2. Dry-run, then lint and check every projected bead for conveyor admission.** Set `PLAN`, `MISSION`, `REPO`, `TRACKER`, `ACTOR` and `PARENT` to the actual paths, slug, registered writer, and pinned `origin/main` SHA. Set `KIT` with the release check below. Allocate owned scratch via `omp-kit scratch new --label plan-convert --json`; set `SCRATCH` to `.data.dir`, retain the release capability privately, and use an unused child `db` per attempt. Run from the owning repo:
+
+```sh
+REPORT=$(omp-kit planning convert --plan "$PLAN" --mission "$MISSION" --dry-run --db "$SCRATCH/db" --json)
+convert_rc=$?
+printf 'convert_rc=%s\n%s\n' "$convert_rc" "$REPORT"
+```
+
+Require rc 0, `.data.overall == "CLEAN"`, exact item/edge counts and zero unparsed items, uncovered scopes or cycles. Read `beads_over_one_product_file` and justify exceptions. CLEAN checks projection and native template `br lint`, not the stricter box lint, conveyor grammar, tracker mapping, or executed acceptance. No installed admission-only conveyor verb exists yet (`PIPECHECK1 ompkit-dv2n6`); `verify --record` proposes one box, and `planning convert --admit` checks a different boundary.
+
+Resolve the installed kit root first. A binary-only release (including 0.2.224) omits the TypeScript sources; set `KIT_SOURCE` to an absolute, unmodified companion source checkout at the installed tag, not mutable `main`. If neither source is available, stop before applying. The checker below uses the conveyor's exported box/path predicates; it skips epics and does not execute commands, start a run, or certify the separate parent-witness declaration.
+
+```sh
+KIT_BIN=$(realpath "$(command -v omp-kit)") || exit 1
+KIT=$(dirname "$(dirname "$KIT_BIN")") || exit 1
+if [ ! -f "$KIT/src/bead-pipeline.ts" ]; then
+  VERSION=$(omp-kit --version) || exit 1
+  VERSION=${VERSION#omp-kit }
+  KIT=${KIT_SOURCE:?Set KIT_SOURCE to the checked-out companion release source}
+  case "$KIT" in /*) ;; *) exit 1 ;; esac
+  HEAD_SHA=$(git -C "$KIT" rev-parse --verify HEAD) || exit 1
+  RELEASE_SHA=$(git -C "$KIT" rev-parse --verify "refs/tags/v$VERSION^{commit}") || exit 1
+  [ "$HEAD_SHA" = "$RELEASE_SHA" ] || exit 1
+  [ -z "$(git -C "$KIT" status --porcelain --untracked-files=no)" ] || exit 1
+fi
+test -f "$KIT/src/kitlib/readonly-br.ts" &&
+test -f "$KIT/scripts/box-lint.ts" &&
+test -f "$KIT/src/bead-pipeline.ts" || exit 1
+printf '%s\n' "$REPORT" | bun -e '
+const [, kit, repo, parent] = process.argv;
+const {data} = await Bun.stdin.json();
+if (data.overall !== "CLEAN" || !data.created_items.length) process.exit(1);
+const {resolveRealBr} = await import(`${kit}/src/kitlib/readonly-br.ts`);
+const br = resolveRealBr(process.env.PATH);
+if (!br.ok) throw Error(br.reason);
+const {judgeItem} = await import(`${kit}/scripts/box-lint.ts`);
+const {readBeadFields, admissibility, acceptanceUncoveredAtParent} = await import(`${kit}/src/bead-pipeline.ts`);
+process.chdir(data.db_dir);
+const env = {...process.env, PIPELINE_BR: br.path, BEADS_DB: data.database_path, BEADS_DIR: `${data.db_dir}/.beads`};
+for (const {id, slug} of data.created_items) {
+  const row = Bun.spawnSync([br.path, "show", id, "--db", data.database_path, "--no-auto-import", "--no-auto-flush", "--json"]);
+  if (row.exitCode !== 0) throw Error(`Cannot read isolated ${id}`);
+  const issue = JSON.parse(row.stdout.toString())[0];
+  if (issue.issue_type === "epic") continue;
+  const boxLint = judgeItem({id, acceptance: issue.acceptance_criteria, baseline: null}, {admission: true});
+  const fields = await readBeadFields(env, id, 10);
+  const newPaths = await acceptanceUncoveredAtParent(env, repo, id, fields.paths, fields.acceptance.boxes, parent, 10);
+  const verdict = admissibility({...fields, newPaths});
+  console.log(JSON.stringify({slug, id, boxLint, ...verdict}));
+  if (!boxLint.replayable || boxLint.refused.length || boxLint.legacy.length || !verdict.ok) process.exitCode = 1;
+}' "$KIT" "$REPO" "$PARENT"
+```
+
+**3. Four checks → independent sign-off.** (1) Give an obscure item alone to a fresh agent; it can act without questions. (2) Check zero cycles and no unconsumed nonterminal deliverables; each edge carries a required artifact. (3) Sample decisions for the reason, not just the choice. (4) The last changes are small and no material objection remains. A non-author/non-admitter signs the exact versioned repo plan (file + SHA), evidence and disposition; reject stale or self-review. Outside all item fences record exactly one line, replacing the sample values:
+
+```text
+Planning-Review: {"author":"plan-author","reviewer":"independent-reviewer","evidence":"review.md","elapsed_minutes":12,"budget_minutes":30,"open_objections":[],"marginal_value":"No material objection remains; all changed items were checked.","delivery":{"kind":"independent"}}
+```
+
+Use `independent` only without integration/release milestones; otherwise set `delivery` to `{"kind":"release","integration":"integration-slug","release":"release-slug","optional":[]}`. Release depends on integration; both must transitively reach every other required executable item, and optional work cannot block either. Evidence is an original nonempty file beside the plan; bind the signed input without a self-referential SHA and freeze the final admitted bytes.
+
+**4. Rehearse apply and admit in scratch, then apply once to the real tracker.** Create a separate fresh native tracker for all-new items. For a mixed graph rehearse against a verified isolated snapshot of the existing IDs and graph, never the live tracker.
+
+```sh
+REHEARSAL="$SCRATCH/rehearsal"
+mkdir "$REHEARSAL"
+(cd "$REHEARSAL" && br --db "$REHEARSAL/.beads/beads.db" init --prefix "$MISSION" --json)
+omp-kit planning convert --plan "$PLAN" --mission "$MISSION" --apply --tracker-root "$REHEARSAL" --actor "$ACTOR" --yes --json
+omp-kit planning convert --plan "$PLAN" --mission "$MISSION" --admit --tracker-root "$REHEARSAL" --actor "$ACTOR" --json
+```
+
+Expect all intended new items created (N of N on an all-new plan), zero unexpected foreign rows, exact reuse and dependency IDs, and a scratch admission verdict `PASS`. A fleet rehearsal (conveyor-plan R2) had dry-run CLEAN yet scratch apply rc 0/CLEAN with **0 created, 63 foreign**; box lint refused **157/157** boxes and scratch admit reported **451** diagnostics. Fix the plan and repeat the rehearsal in fresh scratch; never count scratch as a live write. After proof run the same `--apply` once with `--tracker-root "$TRACKER"`. Use the owning tracker's normal save route (`--apply` does not export JSONL); commit one `beads(<m>): convert` or `beads(<m>): reconcile`, not both.
+
+**5. Check coverage and polish these beads in place.** Use Jeffrey Emanuel's [coverage prompt and unit/e2e question](references/prompts.md#coverage) for the plan-to-bead walk in both directions. Trace every requirement, decision, test, failure mode and missing `## Verbs` row to a bead; check that the dependency graph preserves the plan's intent. Keep the exact plan file, revision and item on each build bead. Repair omissions or stale links in place. Give a fresh reviewer `omp-kit planning prompt polish --plan "$PLAN" --fleet`; preserve features and stop when no material objection remains, not on a round quota. Split a bead that cannot fit one reserve → edit → test → commit → push → release cycle or would hold paths for more than about 30 minutes. Another lab does the final pass. Record substantive cycles with `beads(<m>): coverage check N` and `beads(<m>): polish round N`; run `br dep cycles --json` in the owning tracker and rerun the read-only conveyor box check on any edited bead. Changes to admitted scope, acceptance or edges require a repaired plan and refreshed independent evidence.
+
+**6. Bind the native graph, then hand off.** `omp-kit planning convert --plan "$PLAN" --mission "$MISSION" --admit --tracker-root "$TRACKER" --actor "$ACTOR" --json`. Require admission verdict `PASS` and read `binding.proof`. Where configured, run `omp-kit planning score --repo "$REPO" --record --json` now to bind the current plan and graph for the conveyor; a diagnostic score alone never approves either. Obtain approval for `binding.receipt_sha256` before any plan-bound goal:
+`omp-kit project goal SESSION --set TEXT --plan-path "$PLAN" --mission "$MISSION" --tracker-root "$TRACKER" --admission-receipt SHA256 --apply --yes --json`.
+`project goal` resolves relative paths from the project repository; unbound goals report `admission: "not-bound"`. Ticking an unchanged box alone does not change its acceptance identity.
+The receipt binds plan, native identity/edges and original evidence; it does not run acceptance, authenticate reviewers, waive claim/build checks, or resume a paused goal. Intake asks “is there a plan for this?” and records the answer; missing readiness does not forbid creating a safe record (J-2026-12-19-31/-36; PLANLINK1 is the implementation, not an installed flag). Before claim/build, require a passing versioned plan link, prior art, a causal plant and replayable acceptance. Recover failure-born work by fixing its plan as well as the bead. Use `br ready --json` and the checked route in `~/.agents/AGENTS.md` → The conveyor: `omp-kit pipeline run --bead ID --repo "$REPO" --parent "$PARENT" --paths PATH --result-dir "$REPO/var/pipeline" --json` (repeat `--paths`); or the permitted manual route, with exact-diff non-author review, the repo’s land route, a `Bead:` trailer, and non-author `omp-kit verify ID --export LANDED_SHA`. Never self-admit, select from a live `bv` database, or bypass a failed gate.
+
+**When conversion refuses, fix the named class; don't switch to hand creation.**
+- `MODE_REQUIRED`, `MODE_CONFLICT`, `INVALID_FLAG` (including missing actor/tracker/DB), `UNKNOWN_FLAG` or confirmation refusal: use exactly one mode and only its documented flags. `INVALID_MISSION`, `INVALID_ACTOR`, `PLAN_READ_FAILED`: correct the mission slug, literal actor, or regular readable plan path. A DB refusal requires a fresh real owned directory, outside `.beads`; `BR_REAL_SHIM_ONLY`/`BR_REAL_ABSENT` require official native `br` on PATH. A tracker refusal requires the intended real root with `.beads/beads.db`. Never retry a dry-run into a live DB.
+- `NO_PLAN_ITEMS`, `NO_EXECUTABLE_ITEMS`, `UNPARSEABLE_BLOCK`, `DUPLICATE_IDENTIFIER`, `INVALID_LABEL`, `INVALID_TYPE`, `INVALID_PRIORITY`, `MISSING_BUG_REPRODUCTION`, `MISSING_EPIC_SUCCESS_CRITERIA`, `MISSION_LABEL_MISSING` or `MISSION_LABEL_CONFLICT`: fix the named fence or field. For `CITATION_MISSING`/`CITATION_UNRESOLVED`, cite real current facts or correct acceptance prose that asserts unbuilt behavior; for `TARGET_UNMARKED`/`TARGET_MARKED_FACT`, label target claims honestly. For `PLAN_CITATION_MALFORMED`, inspect the named read/parser error. For native init/create/dependency/lint/cycle/list errors, read each diagnostic before trying a fresh scratch DB.
+- `ACCEPTANCE_MISSING`, `VAGUE_ACCEPTANCE`, `VACUOUS_PLANTED_NEGATIVE`, `ACCEPTANCE_SCOPE_UNCOVERED`: repair the named scope, command/outcome or causal control/plant pair and rerun the conveyor checker. `OUTPUT_CONTRACT_MISSING`, `ORACLE_MISSING`, `ORACLE_UNREADABLE`: supply distinct artifact IDs and readable, original nonempty oracle bytes. `DEPENDENCY_CYCLE`, `DUPLICATE_EDGE`, `DANGLING_DEPENDENCY`, `NONLOCAL_DEPENDENCY`, `REQUIRED_INPUT_UNRESOLVED`, `REQUIRED_INPUT_EDGE_MISSING`, `UNNECESSARY_DEPENDENCY`, `UNSUPPORTED_NATIVE_EDGE`, `PROJECTION_EDGE_MISMATCH`: repair the specific scoped producer/consumer relationship in plan and native graph, then recheck cycles.
+- `REVIEW_INVALID`, `REVIEW_BUDGET_EXCEEDED`, `REVIEW_OBJECTIONS_OPEN`, `REVIEW_SELF_ADMIT`, `REVIEW_SELF_REVIEW`, `REVIEW_EVIDENCE_UNREADABLE`: resolve objections and obtain a real fresh independent record and evidence; do not relabel the reviewer or change the budget to get green. `DELIVERY_INVALID`, `DELIVERY_NODE_UNKNOWN`, `DELIVERY_OPTIONAL_BLOCKS`, `DELIVERY_REQUIRED_UNREACHABLE` (or release order failure): correct the explicit anchors and reachability.
+- `FOREIGN_TARGET`, `PROJECTION_NOT_LANDED`, `PROJECTION_IDENTITY_MISMATCH`, `REUSED_CONTENT_MISMATCH` or `STALE_ACCEPTANCE`: read `br show ID --json` in the selected tracker; reconcile identity, parent, immutable/terminal targets and the approved boxes. `--amend-acceptance` is for an explicitly authorized amendment of a named existing target, not an automatic retry. If `apply_failure` reports a partial or ambiguous write, read back `apply_writes` and native IDs/edges before any repair; never rerun blind. `PLAN_GRAPH_UNREADABLE`, `TRACKER_UNREADABLE`, `TRACKER_READ_FAILED`, `BR_UNAVAILABLE`, `ADMISSION_INPUT_DRIFT`, or another UNKNOWN: restore the exact readable inputs/tools, stabilize the snapshot, rerun the read-only check, and keep build stopped without proof.
 
 ### Planning commands
+- `omp-kit planning skills --plan PATH [--root DIR]... [--refresh] [--json]`
 - `omp-kit planning score [--repo PATH] [--fleet] [--record] [--json]`
 - `omp-kit planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR | --admit --tracker-root DIR) [--json]` (`--dry-run` reports `beads_over_one_product_file`; `--admit` refuses `REVIEW_OBJECTIONS_OPEN`)
 - `omp-kit planning round --plan PATH --mission M --reviewer-model MODEL --out DIR [--json]`
@@ -105,7 +219,7 @@ Stamped 2026-12-18: 9 consensus rows + Joshua rows J2-J6 (J1 merged into row 8).
 
 ## When to skip
 
-A small, local change (one bead, one file, an obvious fix) gets no plan: write the bead and build it. Planning overhead must not exceed the cost of the work.
+An intake question or non-build task is not a reason to generate a plan or a DAG. For a small build, use the smallest qualifying reviewed, versioned plan slice rather than a whole new mission plan; don't skip the plan link at claim/build (J-2026-12-19-31/-36).
 
 ## The pipeline
 
@@ -118,8 +232,7 @@ One owner integrates the plan and its revisions. The commit tags below feed `omp
   whose `omp-kit planning score` is FAIL blocks seats and dispatch until it passes. Until the
   mechanism lands (PLANGATE1 `ompkit-1ra0d.252`, the build gate at `project add`/goal delivery,
   and PLANARC-OMPKIT1 `ompkit-1ra0d.254` taking the omp-kit plan through the arc), `planning score`
-  stays diagnostic and this line records the agreed policy, not an enforced state. A small, local
-  one-bead change still skips the plan (see "When to skip").
+  stays diagnostic; follow Before beads for the checked claim/build route.
 
 ### 0. Ship guard **[fleet]**
 Before opening new work, inspect main CI and delivery evidence. A high planning-to-code commit ratio is a prompt to investigate delays, not a launch decision. On 10-04/05 omp-kit made 117 tracker commits against four code commits while main stayed red.
@@ -172,50 +285,11 @@ Commit: `plan(<mission>): review round N`. For big plans, optionally get competi
 
 **The bar is versioned (Joshua, 2026-12-18, J-2026-12-18-53).** A change to the planning bar or planning process ships only as a candidate version under PLANVERSION1 (`ompkit-20flav`): it must beat the current version on the fixed battery, and needs Joshua again only if it removes one of his rows; research and frontier lab practice can evolve it, because v1 is not a freeze.
 
-### 4. Convert or reconcile to beads once
-For a new mission, run this conversion once. For an existing mission, reconcile the current graph against the bridge plan: add only missing beads and polish in place; do not regenerate the graph.
+### 4–7. Convert, check coverage, polish, and build
 
-```
-OK so now read ALL of [YOUR_PLAN_FILE].md; please take ALL of that and elaborate on it and use it to create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid, with detailed comments so that the whole thing is totally self-contained and self-documenting (including relevant background, reasoning/justification, considerations, etc.-- anything we'd want our "future self" to know about the goals and intentions and thought process and how it serves the over-arching goals of the project.). The beads should be so detailed that we never need to consult back to the original markdown plan document. Put each bead's tests and acceptance criteria in its acceptance field (`br create/update --acceptance-criteria`), not in the description; the description does not restate them. Remember to ONLY use the `br` tool to create and modify the beads and add the dependencies. Use ultrathink.
-```
+Use [Before beads](#before-beads--the-fleets-plan-to-dag-recipe). When superseding a plan, preserve the carry-over check: every item of the old plan is CARRIED (bead ID), BUILT (source), DROPPED (decision owner) or GAP (file or decide it). Verify each candidate gap against source before filing; a supersession stamp alone says nothing about whether work survived. Park valid out-of-mission records with a reason; don't delete them.
 
-New beads name their tests in their body; acceptance lives only in the `acceptance_criteria` field. Existing beads retain their filled field; do not copy acceptance into the description. Each bead names its plan file and section, with precise dependencies (Jeff: "self-contained, granular, hierarchical beads with corresponding tests and acceptance criteria"). A new mission commits one `beads(<m>): convert`; an existing mission commits one `beads(<m>): reconcile`. The scorer treats either as the single conversion event and rejects both.
-
-**Existing repos.** The mission plan is a bridge from today's reality to the mission. Reconcile it against the existing graph rather than regenerating that graph. Link an existing bead covered by the plan to its plan section, or replace it and close the old bead as superseded. Park an existing bead not covered by the plan with a reason; do not delete it. List older plan documents the new plan supersedes and add a "superseded by" line at the top of each. Parked non-plan beads do not count toward polish metrics.
-
-**Superseding a plan needs a carry-over ledger, not just a stamp (2026-12-06, c2612a).** Before adding the "superseded by" line, list every item of each older plan as CARRIED (bead id), BUILT (where it exists), DROPPED (who decided) or GAP, and file or decide each GAP. A zero keyword count is a lead, not proof: read the source of each candidate gap before filing it (three rows counted as gaps turned out to be built). The c2612a plan stamped three older plans and lost items silently: the whole home reached the first package as 2 rooms of 59, and about 40 lessons stayed only in a stamped file. Ledger: `plans/capture-to-house/CARRYOVER.md` in that repo.
-
-### 5. Check coverage against the plan
-The plan is the oracle. Jeff's exact prompt, from his slb session:
-
-```
-ok now I want you to go back over the entire long markdown plan document and verify that we truly have captured ALL features, functionality, requirements, detailed, rationale, etc from the plan document in our beads. Use ultrathink. Also make sure that you have really correctly overlaid the entire dependency structure in all its nuanced complexity across all the beads.
-```
-
-**[fleet]** Same pass: every `## Verbs` row marked missing has a bead, and every bead that adds a resource names its lifecycle, day-2 and failure-mode verbs.
-
-Commit: `beads(<mission>): coverage check N`.
-
-### 6. Polish in place while it addresses a material gap
-Print the pinned polish prompt and give it to the owner:
-
-```sh
-omp-kit planning prompt polish --fleet        # --fleet appends the fleet addendum (acceptance lives only in its field)
-```
-
-The prompt is Jeff's, byte for byte; `--fleet` adds one **[fleet]** sentence after it, outside the pinned text. Record material changes with `beads(<mission>): polish round N`; do not manufacture rounds. Keep acceptance only in `acceptance_criteria`, and stop by the round rule in step 3.
-
-If unit and e2e coverage is unclear, run once: "Do we have full unit test coverage without using mocks/fake stuff? What about complete e2e integration test scripts with great, detailed logging? If not, then create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid with detailed comments."
-
-**Bead size (every polish round).** A bead must fit one reserve → edit → test → commit → push → release cycle of minutes, not hours. Split any bead whose work would hold files longer than about 30 minutes, or touch more than a handful of files, into sibling beads with precise dependencies. Large beads are what keep files reserved and edits uncommitted for hours in a shared checkout.
-
-### 7. Build, continuously
-Workers claim ready beads with `bv` and build (`multi-agent-swarm-workflow`, `vibing-with-ntm`: fungible agents, the "code first" doctrine, no per-change full builds). There is no planning freeze for unrelated beads. When code reveals a plan error, fix the plan and the affected beads in place (one owner), and keep building the rest.
-Workers claim ready beads from `bv --robot-next --robot-not-ready-labels human-gate,owner-decision,kind:process` (RERUN-REQUESTs first); hold at most one bead at a time. Before claiming, run `scripts/dispatch-check.sh --db <db>`. It compares BV's ID with the first open, ready, unassigned `br scheduler` recommendation after excluding those same not-ready labels. Exit 0 prints the exact `CLAIM_TOP=<id>`; use that ID in the same atomic transition and record `CLAIM_SOURCE: BV_ROBOT_NEXT <id>`: `br update <id> --claim --actor <agent> --transition-comment "CLAIM_SOURCE: BV_ROBOT_NEXT <id>"`. Any nonzero result is fail-closed: do not claim from robot-next; preserve the diagnostic and route the mismatch for review. For a RERUN-REQUEST, use `CLAIM_SOURCE: RERUN-REQUEST <message-id>`. Record other sources (for example, `DISPATCH` or `FLEET_WATCH_BR_READY_FALLBACK`) in the transition comment too; they remain denominator/nonqualifying, as do missing or late records. A later standalone comment does not qualify **[fleet: one owner, one claim; parallel claims split focus and stall the ready queue]**.
-
-Every change follows Jeff's cycle (agent-flywheel.com `/complete-guide`): "Pull latest, reserve files, edit and test, commit immediately, push, release reservation." All agents commit directly to main; "push after every commit (unpushed commits are invisible to other agents)." Reserve at the moment you edit, not for the whole bead, and release on push. A background child does not register or reserve for itself; it reports to its parent. Never stash, revert, overwrite or otherwise disturb another agent's work. One designated committer agent sweeps every 1–2 hours and commits whatever is left in logical groups without editing code ("Designating one agent prevents merge conflicts").
-
-**Designated-committer save sweep [fleet].** The 1–2h sweep above runs packaged, not from memory: the committer reads the audit boundary (`omp-kit doctor --scope work --fleet --json`, per-repo `conditions`), plans with `src/save-sweep.ts` (`planRepoSweep`), and executes only what the plan permits. One committer per repo is named in the fleet overlay (`fleet.toml` repo `committer`; cadence `[fleet] sweep_interval_minutes`, 60–120); two committers for one repo refuse. Agent-decided holds (live Agent Mail id) strand byte-identical and uncommitted; holds with no AM id or addressed to Josh strand explicitly; UNKNOWN/unreadable repos refuse. The packaged sweep never force-releases a live reservation, never edits file contents, pushes only when the branch exists on an owned remote, releases only its own reservations after push, and re-audits (`reauditSweep`) to AM-id holds or UNKNOWNs. No second sweeper role or daemon.
+Do not freeze unrelated, already-admitted work. If implementation disproves a premise, one owner repairs the plan and affected beads in place; hold dependent work until the repaired scope is admitted. Jeffrey Emanuel's reserve → edit → test → commit → push → release cycle comes from the [Agentic Coding Flywheel Complete Guide](https://agent-flywheel.com/complete-guide). Use `omp-kit-guide` for the repo's save, reservation and committer rules; legacy direct-to-main sweeps and live `bv` claim examples are not fleet build routes.
 
 ### 8. Verify against the beads — this is not a review round
 Close needs the bead's own tests and acceptance passing at the exact pushed SHA, graded by someone other than the implementer **[fleet: uds's exact-SHA route and independent grade]**. Periodically, `reality-check-for-project` asks whether the code delivers the plan; after closes, `beads-compliance-and-completion-verification` audits that closed means done.
@@ -277,53 +351,4 @@ The scorer measures presence, not meaning or correctness. `planning score --json
 
 ## Native admission
 
-Use the exact reviewed revision. Put one record outside the plan item fences:
-
-```text
-Planning-Review: {"reviewer":"independent-reviewer","evidence":"review.md","elapsed_minutes":12,"budget_minutes":30,"open_objections":[],"marginal_value":"Both objections were tested; another pass would not change the decision.","delivery":{"kind":"release","integration":"integrate","release":"publish","optional":["maintenance"]}}
-```
-
-Set `evidence` to the original nonempty review record, relative to the plan
-directory. Record the reviewer and observed marginal value, not a round count.
-The command binds the evidence bytes but does not authenticate the reviewer.
-Use `"delivery":{"kind":"independent"}` only for work with no integration
-and release milestones. For release work, name the two executable plan
-slugs and explicitly list any optional executable work (`[]` if none).
-The release must depend on integration, and every other required executable
-bead must be a prerequisite of both, directly or transitively. Optional
-work cannot block either milestone. The receipt records the native milestone
-IDs and the verified required and optional bead IDs.
-
-- Each executable bead declares `OUTPUT: output-id` and `ORACLE: path` for
-  the original oracle files under the plan directory. Items may list multiple
-  values separated by commas. Epics aggregate work and cannot produce executable
-  artifacts.
-- Consumers declare `INPUT: producer-slug/output-id` and list that producer
-  in `depends-on:`. A blocking edge without a required artifact is refused.
-  For example, integration consumes `build/signed-archive`; unrelated maintenance
-  does not need an edge. Each `WHAT` scope carries a
-  positive and a planted-negative box replayable by `omp-kit verify`.
-  The negative must change the executed input or expected outcome, not
-  merely rename the same command and expectation.
-- Reconcile the graph, then run `omp-kit planning convert --admit --plan PATH
-  --mission M --tracker-root DIR --json`. `PASS` binds actual bead IDs, edges,
-  declared artifact and acceptance contracts, oracle bytes and review evidence.
-  Read `binding.proof`: admission does not run acceptance or the oracle,
-  establish authoritative requirement-to-assertion coverage, authenticate
-  review, or grant dispatch/release authority. Independently review scope and
-  exercise the original oracle separately. `FAIL` names the defect; `UNKNOWN`
-  means a required read could not be established. No tracker write occurs.
-  Ticking an unchanged box alone does not change its acceptance identity.
-- Approve `binding.receipt_sha256`, not the score, before `project goal` with
-  `--plan-path`, `--mission`, `--tracker-root` and `--admission-receipt`. The
-  receipt is rechecked under the dispatch lock; it does not resume a paused
-  goal, attest downstream release permission, or serialize other tracker writers.
-
-```sh
-omp-kit project goal SESSION --set TEXT --plan-path PLAN.md --mission M \
-  --tracker-root DIR --admission-receipt SHA256 --apply --yes --json
-```
-
-Relative paths resolve from the project repository on `project goal`.
-The proved goal objective includes the receipt. Unbound goals report
-`admission: "not-bound"`.
+See [Before beads](#before-beads--the-fleets-plan-to-dag-recipe), step 6.

@@ -39,3 +39,27 @@ Fleet addendum (not part of the pinned prompt; appended only by `--fleet`, after
 ```text
 Put each bead's tests and acceptance criteria in its acceptance field (`br create/update --acceptance-criteria`), not in the description; the description does not restate them.
 ```
+
+## conversion
+
+Jeffrey Emanuel's plan-to-beads conversion prompt, from the [Agentic Coding Flywheel Complete Guide](https://agent-flywheel.com/complete-guide) workflow. Elaborate the whole plan into self-contained items; on the fleet, replace the instruction to write beads with “write the fenced items below” and follow [Before beads, step 1](../SKILL.md#before-beads--the-fleets-plan-to-dag-recipe). Do not run a second bulk conversion.
+
+```text
+OK so now read ALL of [YOUR_PLAN_FILE].md; please take ALL of that and elaborate on it and use it to create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid, with detailed comments so that the whole thing is totally self-contained and self-documenting (including relevant background, reasoning/justification, considerations, etc.-- anything we'd want our "future self" to know about the goals and intentions and thought process and how it serves the over-arching goals of the project.). The beads should be so detailed that we never need to consult back to the original markdown plan document. Remember to ONLY use the `br` tool to create and modify the beads and add the dependencies. Use ultrathink.
+```
+
+## coverage
+
+Jeffrey Emanuel's coverage prompt, from the [Agentic Coding Flywheel Complete Guide](https://agent-flywheel.com/complete-guide) workflow. Use this to review the existing graph, not to write it a second time.
+
+```text
+ok now I want you to go back over the entire long markdown plan document and verify that we truly have captured ALL features, functionality, requirements, detailed, rationale, etc from the plan document in our beads. Use ultrathink. Also make sure that you have really correctly overlaid the entire dependency structure in all its nuanced complexity across all the beads.
+```
+
+When unit or end-to-end coverage is unclear, ask once:
+
+```text
+Do we have full unit test coverage without using mocks/fake stuff? What about complete e2e integration test scripts with great, detailed logging? If not, then create a comprehensive and granular set of beads for all this with tasks, subtasks, and dependency structure overlaid with detailed comments.
+```
+
+Repair the plan and affected beads in place under [Before beads](../SKILL.md#before-beads--the-fleets-plan-to-dag-recipe).
