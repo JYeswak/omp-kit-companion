@@ -1,5 +1,5 @@
 // headline.mjs — HEADLINECHECK1 (ompkit-headlinecheck1-x0f32).
-// Ports the shipped Beyond the Prompt checker (check_headline.py) verbatim:
+// Ports the shipped Beyond the Prompt checker (check_headline.py):
 // a published headline is a claim the body pays off, enforced by a check
 // that fails a build shipping a caption or a question. Predicate words and
 // order match the Python source; the gate calls checkHeadlines() once per
@@ -8,7 +8,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { HTML5_ENTITIES, INVALID_CHARREFS } from "./html5entities.mjs";
 
-const H1_SOURCE = "<h1[^>]*>(.*?)</h1>";
 const TAGS_SOURCE = "<[^>]+>";
 const INTERROGATIVE_SOURCE =
   "^(what|why|how|who|whom|when|where|which|is|are|was|were|do|does|did|can|could|" +
@@ -22,15 +21,6 @@ const WEAK_ONLY_SOURCE = "^(looked|seemed|felt|said|thought|built|made)$";
 const DEVICE_SOURCE =
   "\\b(ipad|iphone|ipod|macbook|laptop|desktop|chrome|safari|firefox|figma|notion|slack|" +
   "vercel|netlify|github|google|apple)\\b";
-
-// Fresh RegExp per call: the module keeps no shared lastIndex, so repeated
-// calls over the same text behave identically (Python re has no such state).
-// The lazy H1 body plus the negated attribute class keep the 200 KB near
-// miss linear: a missing </h1> fails each position fast with no nested
-// quantifiers to blow up on.
-function h1Re() {
-  return new RegExp(H1_SOURCE, "gis");
-}
 
 // Mirrors CPython html.unescape exactly (tables in ./html5entities.mjs):
 // numeric charrefs with or without `;`, `&#[xX]` hex, the full HTML5 named
@@ -66,11 +56,29 @@ function unescapeEntities(s) {
 // Exactly one <h1>: tags stripped, entities unescaped, trimmed. Two or zero
 // is a refusal naming the count (mirrors text_of raising SystemExit).
 export function headlineOf(html) {
-  const found = [...html.matchAll(h1Re())];
-  if (found.length !== 1) {
-    throw new Error(found.length + " <h1> elements, need exactly 1");
+  // Fold only the tag's ASCII spelling; Unicode lowercasing can shift offsets.
+  const scan = html.replace(/H1/g, "h1");
+  let count = 0;
+  let firstStart = 0;
+  let firstEnd = 0;
+  for (let offset = 0; ;) {
+    const open = scan.indexOf("<h1", offset);
+    if (open === -1) break;
+    const openEnd = scan.indexOf(">", open + 3);
+    if (openEnd === -1) break;
+    const close = scan.indexOf("</h1>", openEnd + 1);
+    if (close === -1) break; // No later opener can have a closer either.
+
+    if (++count === 1) {
+      firstStart = openEnd + 1;
+      firstEnd = close;
+    }
+    offset = close + 5;
   }
-  return unescapeEntities(found[0][1].replace(new RegExp(TAGS_SOURCE, "g"), "")).trim();
+  if (count !== 1) {
+    throw new Error(count + " <h1> elements, need exactly 1");
+  }
+  return unescapeEntities(html.slice(firstStart, firstEnd).replace(new RegExp(TAGS_SOURCE, "g"), "")).trim();
 }
 
 // Same reasons, in the same order and with the same predicate words, as
