@@ -28,7 +28,7 @@ afterAll(() => {
 test("DESIGNGATE1 native verify replays the exact export but cannot close UI without an independent screenshot and a current receipt", async () => {
 	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
 	const decisions = { story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
-		[`F${i}`, { choice: "default", verifier: { argv: ["true"] } }])) };
+		[`F${i}`, { choice: "default", verifier: { argv: ["sh", "-c", "exit 0"] } }])) };
 	const { dir, sha } = await repo("verify-ui-evidence", {
 		"../cfs.frontend.foundations.json": JSON.stringify(decisions),
 		"../.gitignore": "/dist/\n/var/\n",

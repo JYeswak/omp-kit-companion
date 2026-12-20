@@ -67,7 +67,7 @@ function designProject(judged = false) {
 	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
 	const decisions = JSON.stringify({ story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
 		[`F${i}`, { choice: "default", ...(judged && i === 0 ? { judge: "Compare the rendered control and planted blank page" }
-			: { verifier: { argv: ["true"] } }) }])) });
+			: { verifier: { argv: ["sh", "-c", "exit 0"] } }) }])) });
 	git("init", "--quiet", "--template=");
 	mkdirSync(join(cwd, "dist", "screenshots"), { recursive: true });
 	writeFileSync(join(cwd, "dist", "screenshots", "desktop.png"), DESIGN_PAGE);
