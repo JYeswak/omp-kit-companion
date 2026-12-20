@@ -1,0 +1,1 @@
+- `omp-kit pr open` now proves the exact candidate through `scripts/fresh-gate.sh` before pushing or requesting review, preserves the manual hook route when that module is incomplete, and refuses typed red, unjudged, unqualified, malformed or unavailable proof results.
