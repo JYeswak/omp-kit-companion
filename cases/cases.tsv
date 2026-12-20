@@ -507,6 +507,30 @@ kit-tool-route-edit	fire	tool	bash	-	perl -pi -e 's/old/new/' src/sample.ts	perl
 kit-tool-route-edit	quiet	tool	bash	-	python3 -c 'from pathlib import Path; p=Path("notes.txt"); p.write_text(p.read_text().replace("old", "new"))'	non-source rewrite stays quiet	{"tracked":{}}
 kit-tool-route-wait	fire	tool	bash	-	while ! test -f ready; do sleep 1; done	sleep polling loop routes	{"tracked":{}}
 kit-tool-route-wait	quiet	tool	bash	-	for i in 1 2; do printf 'sleep 1'; done	quoted sleep inside a loop stays quiet	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ] && break; sleep 1; done	load polling: sample, test a number, then sleep	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	until [ "$(sysctl -n vm.loadavg | awk '{print $2}')" -lt 2 ]; do\n  printf 'waiting\\n'\n  sleep 1\n done	load polling: the header samples and tests before a multiline body	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	for i in 1 2; do l=$(uptime | awk -F ': ' '{print int($NF)}'); (( l >= 0 )); sleep 0; done	load polling: an arithmetic comparison in a for loop	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	while :; do read -r l rest < /proc/loadavg; test "$l" -lt 2 && break; sleep 1; done	load polling: Linux procfs read and numeric test	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	sysctl -n vm.loadavg	a one-shot load diagnostic stays quiet	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do l=$cached; [ "$l" = 0 ] && break; sleep 1; done	no load read in the loop	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); [ "$l" = ready ] && break; sleep 1; done	no numeric decision	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ] && break; done	no sleep command	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ] && break; printf 'sleep 1'; done	sleep text is not a command	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do printf 'sysctl -n vm.loadavg'; [ "$l" = 0 ] && break; sleep 1; done	load-read text is not a command	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); printf '[ "$l" = 0 ]'; sleep 1; done	numeric test text is not a decision	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	printf '%s' 'while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ] && break; sleep 1; done'	the entire loop is a quoted example	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	for i in 1 2; do l=$(sysctl -n vm.loadavg); done; while :; do [ "$l" = 0 ] && break; sleep 1; done	the load read in a separate loop does not count	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	for i in 1 2; do l=$(uptime | awk -F ': ' '{print int($NF)}'); (( i >= 0 )); sleep 0; done	the numeric decision must use the sample, not the loop counter	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	for i in 1 2; do l=$(uptime | awk -F ': ' '{print int($NF)}'); (( l = 0 )); sleep 0; done	an arithmetic assignment is not a comparison	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	for i in 1; do l=$(sysctl -n vm.loadavg); for j in 1; do [ "$l" = 0 ]; sleep 0; done; done	the inner loop compares a sample it did not read	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ]; sleep 0; for i in a; do printf %s "$i"; done; done	the outer loop owns all three operations before the inner loop	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	for j in 1; do while :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ]; sleep 0; done; done	a qualifying inner loop is recognized without borrowing outer operations	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	for j in 1; do l=$(sysctl -n vm.loadavg); for i in a; do printf %s "$i"; done; [ "$l" = 0 ]; sleep 0; done	an unrelated inner loop is skipped between the outer operations	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	for j in 1; do l=$(sysctl -n vm.loadavg); for i in a; do for k in b; do printf %s "$k"; done; done; [ "$l" = 0 ]; sleep 0; done	two levels of unrelated child loops do not hide the qualifying outer loop	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	cat <<'EXAMPLE'\nwhile :; do l=$(sysctl -n vm.loadavg); [ "$l" = 0 ]; sleep 0; done\nEXAMPLE	a literal heredoc does not execute its example loop	{"tracked":{}}
+kit-tool-route-wait	quiet	tool	bash	-	for i in 1; do printf %s l=$(sysctl -n vm.loadavg); [ "$l" = 0 ]; sleep 0; done	assignment-shaped printf operand does not assign l	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	min_load=0; for i in 1; do l=$(uptime | awk -F ': ' '{print int($NF)}'); (( l >= min_load )); sleep 0; done	an arithmetic threshold can be a variable	{"tracked":{}}
+kit-tool-route-wait	fire	tool	bash	-	for i in 1; do l=$(uptime | awk -F ': ' '{print int($NF)}'); printf %s done; (( l >= 0 )); sleep 0; done	done as a command argument is not a loop delimiter	{"tracked":{}}
 kit-test-skip	quiet	tool	edit	tests/test_contract.py	@unittest.skipUnless(OVNFS, "ovnfs not installed")	FALSEREFUSE1: skipUnless names a missing tool; not a bare skip	
 kit-test-skip	quiet	tool	edit	tests/test_contract.py	@unittest.skipUnless(os.path.isfile(OVNFS), "ovnfs CLI not installed")	FALSEREFUSE1: skipUnless on a path check	
 kit-test-skip	quiet	tool	edit	tests/test_contract.py	@unittest.skipUnless(sys.platform == "darwin", "posix only")	FALSEREFUSE1: skipUnless names a platform	
