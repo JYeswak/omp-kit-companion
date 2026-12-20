@@ -1,9 +1,9 @@
 // HEADLINECHECK1 (ompkit-headlinecheck1-x0f32): the shipped Beyond the Prompt
 // headline checker ported into the kit frontend gate as the `headline` check.
-// The planted-parent seam: scripts/plant-parent.sh rewrites HEADLINE_MODULE to
-// the parent copy of headline.mjs, which does not exist there, so the planted
-// box reddens on the counted assertion below (the catch keeps a missing module
-// inside the test instead of a load error outside it).
+// scripts/plant-parent.sh sets HEADLINE_MODULE to the parent copy of headline.mjs.
+// The original HEADLINECHECK1 parent has no module; the HEADLINEQUAD1 parent
+// has the lazy regex and fails the timing assertion. Keep missing-module
+// failures inside test assertions rather than failing during test loading.
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -120,6 +120,32 @@ test(
   },
   fixtureDeadlineS(30) * 1000
 );
+
+function assertQuadraticBudget() {
+  expect(mod).not.toBeNull();
+  const { checkHeadline, headlineOf } = headlineMod();
+  const pages = ["<h1>".repeat(40_000), "<h1".repeat(60_000)];
+  const timings = pages.map((html) => {
+    const started = performance.now();
+    expect(() => headlineOf(html)).toThrow("0 <h1>");
+    return performance.now() - started;
+  });
+  // Measure both shapes before asserting so a regression reports both costs.
+  expect(Math.max(...timings), `160 KB and 180 KB scans (ms): ${timings.map((ms) => ms.toFixed(2)).join(", ")}`)
+    .toBeLessThan(250);
+
+  const html = '<!-- İ --><H1 id="hero">\nReady means someone <em>else</em> can check it.&#32;</H1>';
+  const headline = headlineOf(html);
+  expect(headline).toBe(GOOD_TECH);
+  expect(checkHeadline(headline)).toEqual([]);
+  expect(checkHeadline(INTERROGATIVE)).toEqual([
+    "is a question; state the claim the page proves",
+    "is a single phrase; a headline needs a turn (two clauses or a colon)",
+  ]);
+}
+
+test("HEADLINECHECK1 quadratic control", assertQuadraticBudget, fixtureDeadlineS(60) * 1000);
+test("HEADLINECHECK1 quadratic planted", assertQuadraticBudget, fixtureDeadlineS(60) * 1000);
 
 test(
   "HEADLINECHECK1 gate",
