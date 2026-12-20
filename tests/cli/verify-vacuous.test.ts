@@ -216,6 +216,61 @@ test("parentShowsTestFailure needs a real assertion signal, not a bare nonzero",
 	expect(parentShowsTestFailure("")).toBe(false);
 });
 
+test.each([
+	["Bun test row", "(fail) the flag exists [0.42ms]"],
+	["Bun summary", " 1 fail"],
+	["pytest test row", "FAILED tests/test_flag.py::test_flag - ValueError: missing flag"],
+	["pytest summary", "===== 1 failed in 0.04s ====="],
+	["unittest summary", "FAILED (failures=1)"],
+	["node:test/TAP test row", "    not ok 1 - the flag exists"],
+	["Jest summary", "Tests:       1 failed, 3 passed, 4 total"],
+	["Cargo summary", "test result: FAILED."],
+	["Go test row", "    --- FAIL: TestFlag (0.00s)"],
+])("VERIFYCLOSE1 planted runner evidence: %s discriminates", (_runner, out) => {
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out })).toBe("DISCRIMINATING");
+});
+
+test("VERIFYCLOSE1 planted: opaque parent failure warns in the result and close comment", async () => {
+	const { dir, bound } = await twoCommitRepo("opaque-parent-wire", { flag: "marker\n" });
+	const acceptance = "- [ ] [a] [build] planted: the flag exists `test -f flag` -> rc 0";
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.replays[0]).toMatchObject({ pass: true, rc: 0 });
+	expect(res.log).toContain('parent replay UNJUDGED "test -f flag" -> rc 1, expected 0; rc 1;');
+	expect(res.log).toContain("WITNESS_UNJUDGED");
+	expect(br.state()).toMatchObject({ status: "closed", closed_transition: expect.stringContaining("WITNESS_UNJUDGED") });
+});
+
+test("VERIFYCLOSE1 planted: an unavailable parent warns but does not close without approval", async () => {
+	const { dir, bound } = await twoCommitRepo("shallow-parent-wire", { flag: "marker\n" });
+	writeFileSync(join(dir, ".git", "shallow"), `${bound}\n`);
+	const acceptance = "- [ ] [a] [build] planted: the flag exists `test -f flag` -> rc 0";
+	const br = fakeBr(inReview(acceptance));
+	const input = { bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" };
+
+	const unapproved = await witnessVerifyBead({ ...input, env: { ...br.env, XDG_STATE_HOME: ownedTmp("verify-unapproved").path } });
+	expect(unapproved.code).toBe("APPROVAL_MISSING");
+	expect(br.acts()).toEqual([]);
+
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead(input);
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain("the pre-change parent could not be resolved");
+	expect(res.log).toContain("WITNESS_UNJUDGED");
+});
+
+test("VERIFYCLOSE1 missing planted: an approved bead with no witness still closes without a warning", async () => {
+	const { dir, bound } = await twoCommitRepo("no-plant-wire", { flag: "marker\n" });
+	const acceptance = "- [ ] [a] [build] control: the flag exists `test -f flag` -> rc 0";
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).not.toContain("WITNESS_UNJUDGED");
+});
+
 test("VACUOUSBOX2 wiring: a planted witness passing identically at the parent is refused VACUOUS_WITNESS with nothing moved", async () => {
 	// `true` passes at every tree, so the witness proves nothing about the change.
 	expect(typeof witnessVerifyBead).toBe("function");
@@ -293,7 +348,7 @@ test("mixed-tree witness: added test failing on parent source discriminates and 
 	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
 });
 
-test("mixed-tree planted: added test passing on parent source stays UNJUDGED without tracker act", async () => {
+test("mixed-tree planted: added test passing on parent source is VACUOUS without tracker act", async () => {
 	expect(typeof witnessVerifyBead).toBe("function");
 	if (typeof witnessVerifyBead !== "function") return;
 	const addedTest = [
@@ -313,10 +368,10 @@ test("mixed-tree planted: added test passing on parent source stays UNJUDGED wit
 	const br = fakeBr(inReview(acceptance));
 	approveFixture("kit-1", acceptance, dir, bound);
 	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
-	expect(res.code).toBe("UNKNOWN");
+	expect(res.code).toBe("VACUOUS_WITNESS");
 	expect(res.acts).toEqual([]);
-	expect(res.log).toContain("UNJUDGED witness discrimination");
-	expect(res.log).not.toContain("VACUOUS_WITNESS");
+	expect(res.log).toContain("mixed-tree replay VACUOUS");
+	expect(res.log).not.toContain("WITNESS_UNJUDGED");
 });
 
 test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {
