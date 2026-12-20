@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { next, type Adapters, type Observation } from "../../src/next.ts";
 import { run } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
 // HOMEISO1 (ompkit-vsg6s.2): each CLI call runs under its own empty HOME. Inheriting the runner's real HOME read
@@ -38,20 +38,25 @@ test("next summarizes large facts without changing its decision or hiding full f
 		triage: adapter("triage"), git: adapter("git"), changes: adapter("changes"), acks: adapter("acks"),
 		scratch: adapter("scratch"), pulse: adapter("pulse"), sitrep: adapter("sitrep"),
 	};
-	const options = { role: "worker", agent: "Me", repo: "/stock" };
-	const compact = await next(options, adapters);
-	const full = await next({ ...options, fullFacts: true }, adapters);
-	expect(compact.code).toBe(0);
-	expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(65536);
-	expect(compact.data.next_action).toEqual(full.data.next_action);
-	expect(compact.data.next_action).toEqual({ station: "finish", why: "held in_progress work-0: finish or release before another claim (source: test issues)", commands: ["cd '/stock' && br show 'work-0' --no-auto-import --no-auto-flush --json"] });
-	expect(compact.data.actions).toEqual(full.data.actions);
-	expect(compact.data.applicable_skills).toEqual(full.data.applicable_skills);
-	expect(compact.data.adapters).toEqual(full.data.adapters);
-	expect(compact.warnings).toEqual(full.warnings);
-	expect(compact.data.facts?.issues).toEqual({ status: "KNOWN", source: "test issues", value: { count: 1200, ids: issues.slice(0, 10).map(row => row.id), ids_omitted: 1190 } });
-	expect(full.data.facts?.issues.value).toEqual(issues);
-	expect(full.data.facts?.changes.value).toEqual(values.changes);
+	const repo = ownedTmp("next-facts-repo");
+	try {
+		const init = await runFixtureAsync(["git", "init", "--quiet"], { cwd: repo.path, env: { ...process.env, GIT_CEILING_DIRECTORIES: repo.path } });
+		expect(init.rc).toBe(0);
+		const options = { role: "worker", repo: repo.path };
+		const compact = await next(options, adapters);
+		const full = await next({ ...options, fullFacts: true }, adapters);
+		if (compact.code !== 0 || full.code !== 0) throw Error("expected next results");
+		expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(65536);
+		expect(compact.data.stage).toBe("no plan");
+		expect(compact.data.next_action?.station).toBe("plan-kickoff");
+		expect(compact.data.next_action).toEqual(full.data.next_action);
+		expect(compact.data.facts_digest).toBe(full.data.facts_digest);
+		expect(compact.data.applicable_skills).toEqual(full.data.applicable_skills);
+		expect(compact.warnings).toEqual(full.warnings);
+		expect(compact.data.facts.issues).toBeUndefined(); // No tracker is required before there is a plan.
+		expect(compact.data.facts.changes?.value).toEqual({ count: 1, ids: ["src/example.ts"], ids_omitted: 0 });
+		expect(full.data.facts.changes?.value).toEqual(values.changes);
+	} finally { repo.cleanup(); }
 });
 
 test("next help advertises explicit full-facts opt-in", async () => {

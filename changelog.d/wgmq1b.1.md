@@ -1,0 +1,1 @@
+- `omp-kit next` reports the current planning or build stage and at most one mission-scoped action. It explains missing required evidence and unavailable live targets without changing the plan or tracker.
