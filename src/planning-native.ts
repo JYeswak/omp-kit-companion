@@ -1,3 +1,73 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { join, parse, resolve, sep } from "node:path";
+
+export function safeDbDirectory(path: string, cwd: string): { directory: string; database: string } | { error: string } {
+	const directory = resolve(cwd, path);
+	if (directory.split(sep).includes(".beads")) return { error: "--db must not be inside a `.beads` tracker directory" };
+	if (directory === parse(directory).root) return { error: "--db must name a dedicated isolated directory" };
+	let current = parse(directory).root;
+	for (const component of directory.slice(current.length).split(sep)) {
+		if (!component) continue;
+		current = join(current, component);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return { error: "--db path contains a symbolic link" };
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "ENOENT") break;
+			return { error: "--db path cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
+		}
+	}
+	try {
+		const stat = lstatSync(directory);
+		if (stat.isSymbolicLink() || !stat.isDirectory()) return { error: "--db must be a real directory, not a file or link" };
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+			return { error: "--db directory cannot be inspected: " + (error instanceof Error ? error.message : String(error)) };
+		return { directory, database: join(directory, ".beads", "beads.db") };
+	}
+	try {
+		const names = readdirSync(directory);
+		const unexpected = names.filter((name) => name !== ".owner");
+		if (unexpected.length) return { error: "--db directory is not fresh; unexpected entries: " + unexpected.join(", ") };
+		if (names.includes(".owner")) {
+			const owner = lstatSync(join(directory, ".owner"));
+			if (!owner.isFile() || owner.isSymbolicLink()) return { error: "--db .owner must be a regular file" };
+		}
+	} catch (error) {
+		return { error: "--db directory cannot be inspected: " + (error instanceof Error ? error.message : String(error)) };
+	}
+	return { directory, database: join(directory, ".beads", "beads.db") };
+}
+
+export type TrackerLocation = { trackerRoot: string; commandCwd: string; database: string };
+export function safeTrackerRoot(path: string, cwd: string): TrackerLocation | { error: string } {
+	if (!path.trim()) return { error: "--tracker-root requires a non-empty directory" };
+	const trackerRoot = resolve(cwd, path);
+	let current = parse(trackerRoot).root;
+	for (const component of trackerRoot.slice(current.length).split(sep)) {
+		if (!component) continue;
+		current = join(current, component);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return { error: "--tracker-root path contains a symbolic link" };
+		} catch (error) {
+			return { error: "--tracker-root path cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
+		}
+	}
+	try {
+		const rootStat = lstatSync(trackerRoot);
+		if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { error: "--tracker-root must be a real directory, not a file or link" };
+		const isBeadsDirectory = parse(trackerRoot).base === ".beads";
+		const beadsDirectory = isBeadsDirectory ? trackerRoot : join(trackerRoot, ".beads");
+		const beadsStat = isBeadsDirectory ? rootStat : lstatSync(beadsDirectory);
+		if (beadsStat.isSymbolicLink() || !beadsStat.isDirectory()) return { error: "--tracker-root must contain a real `.beads` directory" };
+		const database = join(beadsDirectory, "beads.db");
+		const databaseStat = lstatSync(database);
+		if (databaseStat.isSymbolicLink() || !databaseStat.isFile()) return { error: "--tracker-root must contain a regular `.beads/beads.db` file" };
+		return { trackerRoot, commandCwd: isBeadsDirectory ? parse(trackerRoot).dir : trackerRoot, database };
+	} catch (error) {
+		return { error: "--tracker-root cannot be safely inspected: " + (error instanceof Error ? error.message : String(error)) };
+	}
+}
+
 type Priority = 0 | 1 | 2 | 3 | 4;
 const ALLOWED_PRIORITIES: Priority[] = [0, 1, 2, 3, 4];
 export const isJsonRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

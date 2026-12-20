@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { CliResult, ParsedCommand } from "../../src/cli.ts";
 import { planningSkillsCommand } from "../../src/planning-skills-cli.ts";
@@ -19,6 +19,7 @@ import {
 import { scorePlanningFleet, scorePlanningSnapshot, type PlanningScoreTuning } from "../../src/planning-score.ts";
 import { runPlanningConvert } from "../../src/planning-convert.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { boundFixturePlan, planningFixtureParent } from "./planning-convert.helpers.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -307,16 +308,19 @@ function setupCliFixture(label: string) {
 	return { dir, skillsRoot, planPath, cacheDir: join(dir, "cache") };
 }
 
-function runConvertWithStationLedger(planPath: string, dbDir: string) {
+async function runConvertWithStationLedger(planPath: string, dbDir: string) {
 	const cwd = resolve(planPath, "..");
+	const product = join(cwd, basename(dbDir) + "-product");
+	const frozenPlan = join(cwd, basename(dbDir) + "-plan.md");
+	writeFileSync(frozenPlan, boundFixturePlan(readFileSync(planPath, "utf8"), product, planningFixtureParent(product), "core8"));
 	const resultDir = dbDir + "-pipeline";
 	mkdirSync(resultDir);
 	const bead = "core8-fixture";
-	writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: cwd, attempt: 1, state: "CLOSED" }));
+	writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: product, attempt: 1, state: "CLOSED" }));
 	const previous = process.env.PIPELINE_RESULT_DIR;
 	process.env.PIPELINE_RESULT_DIR = resultDir;
 	try {
-		return runPlanningConvert({ planPath, mission: "core8", dbDir, cwd });
+		return await runPlanningConvert({ planPath: frozenPlan, mission: "core8", dbDir, cwd: product });
 	} finally {
 		if (previous === undefined) delete process.env.PIPELINE_RESULT_DIR;
 		else process.env.PIPELINE_RESULT_DIR = previous;
@@ -537,7 +541,7 @@ test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprin
 	const unknownEvidence = unknownScore.metrics.plan_skills?.evidence as { findings?: PlanSkillFinding[] } | undefined;
 	expect((unknownEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && /not in the installed skill corpus/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([unknownScore], tuning).status).toBe("FAIL");
-	const convertUnknown = withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-unknown")));
+	const convertUnknown = await withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-unknown")));
 	expect(convertUnknown.code).toBe(0);
 	const unknownData = convertUnknown.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(unknownData.overall).toBe("CLEAN");
@@ -557,7 +561,7 @@ test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprin
 	const staleEvidence = staleScore.metrics.plan_skills?.evidence as { findings?: PlanSkillFinding[] } | undefined;
 	expect((staleEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_UNCOVERED" && /corpus_fingerprint/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([staleScore], tuning).status).toBe("FAIL");
-	const convertStale = withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-stale")));
+	const convertStale = await withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-stale")));
 	expect(convertStale.code).toBe(0);
 	const staleData = convertStale.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(staleData.overall).toBe("CLEAN");
@@ -622,7 +626,7 @@ test("PLANSKILLS1-no-cache: absent skill cache fails closed on score, fleet and 
 	expect((ghostEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_UNCOVERED" && /cannot verify the installed corpus|skill cache unavailable/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([ghostScore], tuning).status).toBe("FAIL");
 
-	const convert = withNoCacheEnv(emptyCache, () => runConvertWithStationLedger(ncPlan, join(nocacheDir, "db")));
+	const convert = await withNoCacheEnv(emptyCache, () => runConvertWithStationLedger(ncPlan, join(nocacheDir, "db")));
 	expect(convert.code).toBe(0);
 	const data = convert.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(data.overall).toBe("CLEAN");
@@ -658,12 +662,12 @@ test("PLANSKILLS1-meta: nested metadata author/source and author:null are writte
 	expect(nullAuthor?.source).toBe("root:meta-skills");
 });
 
-test("PLANSKILLS1-convert: dry-run reports SKILL_UNCOVERED in planning_skills and text without changing overall or exit", () => {
+test("PLANSKILLS1-convert: dry-run reports SKILL_UNCOVERED in planning_skills and text without changing overall or exit", async () => {
 	const dir = scratchDir("convert");
 	const planPath = join(dir, "plan.md");
 	const plan = readFileSync(join(repoRoot, "tests/fixtures/planning-convert/valid.md"), "utf8");
 	writeFileSync(planPath, plan + "\n" + stationPreMortem("root-task", "child-bug"));
-	const result = withCacheEnv(join(dir, "cache"), () => runConvertWithStationLedger(planPath, join(dir, "db")));
+	const result = await withCacheEnv(join(dir, "cache"), () => runConvertWithStationLedger(planPath, join(dir, "db")));
 	expect(result.code).toBe(0);
 	expect(result.data).toMatchObject({ planning_stations: { status: "PASS", sampled_attempts: 1 } });
 	const data = result.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };

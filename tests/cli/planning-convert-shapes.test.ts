@@ -2,9 +2,16 @@
 import { afterAll, expect } from "bun:test";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
+import { COMMANDS } from "../../src/commands.ts";
 import { planningFixture } from "./planning-convert.helpers.ts";
 afterAll(cleanupAllOwnedTmp);
 const { scratch, isolatedTest, runCli, nativeOutput, nativeJson, writePlan, initializeTracker, createNativeIssue, showNativeIssue, applyResult, applyArgs, nativeShapeFixture } = planningFixture();
+
+isolatedTest("planning convert documents the dry-run tracker as read-only, independent from the projection", () => {
+	const command = COMMANDS.find(entry => entry.name === "planning")?.subcommands?.find(entry => entry.name === "convert");
+	expect(command?.usage).toContain("--dry-run --db DIR [--tracker-root DIR]");
+	expect(command?.flags?.find(entry => entry.name === "--tracker-root")?.description).toContain("read-only");
+});
 for (const nullableText of [false, true]) {
 	isolatedTest(`planning convert applies with native sparse optional fields (${nullableText ? "null text" : "omitted"})`, async () => {
 		const trackerRoot = join(scratch, "apply-sparse-" + nullableText);
