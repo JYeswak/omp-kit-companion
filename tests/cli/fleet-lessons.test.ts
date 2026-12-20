@@ -421,7 +421,7 @@ test("A11 scheduled learning writes a real fleet report instead of accepting mat
 		const child = Bun.spawn([executable, "service", "run", "fleet-lessons", "--json"], {
 			cwd: home, env: { ...fixtureEnv, XDG_STATE_HOME: join(home, ".local", "state"),
 				PATH: LAUNCHER_TABLE + delimiter + fixtureEnv.PATH,
-				OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "10000", AGENT_NAME: "A11Fixture", ...extra },
+				OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "10000", AGENT_NAME: "A11Fixture", ...extra },
 			stdout: "pipe", stderr: "pipe",
 		});
 		const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -560,7 +560,7 @@ test("a fleet lessons OFF transition before child execution is no-run, not a suc
 	const child = Bun.spawn([process.execPath, join(kitRoot, "src", "cli.ts"), "service", "run", "fleet-lessons", "--json"], {
 		cwd: home, env: { ...process.env, HOME: home, TMPDIR: home, XDG_STATE_HOME: join(home, ".local", "state"),
 			PATH: LAUNCHER_TABLE + delimiter + (process.env.PATH ?? "/usr/bin:/bin"),
-			OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "10000", AGENT_NAME: "A11OffFixture" },
+			OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "10000", AGENT_NAME: "A11OffFixture" },
 		stdout: "pipe", stderr: "pipe",
 	});
 	const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -715,7 +715,7 @@ test("service bodies refuse unsupported jobs while omp-watch still executes the 
 	async function runJob(job: string) {
 		const child = Bun.spawn([process.execPath, "--preload", preload, join(repoRoot, "src", "cli.ts"), "service", "run", job, "--json"], {
 			cwd: home, env: { ...env, PATH: LAUNCHER_TABLE + delimiter + fixturePath,
-				OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "60000", AGENT_NAME: "A11BodyFixture" },
+				OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "60000", AGENT_NAME: "A11BodyFixture" },
 			stdout: "pipe", stderr: "pipe",
 		});
 		const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

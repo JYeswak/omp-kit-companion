@@ -339,6 +339,7 @@ test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files li
 	childEnv.LOOP_CLOSE_LEDGER = ledgerPath;
 	childEnv.LOOP_CLOSE_REPO = repo;
 	childEnv.OMP_KIT_LOAD_OVERRIDE = "0/8";
+	childEnv.OMP_KIT_CPU_BUSY_FAKE = "0.1";
 	childEnv.OMP_KIT_TEST_LABEL_NAMESPACE = `com.omp-kit.test.loopclose${Math.random().toString(36).slice(2, 8)}`;
 	const init = await run(["br", "init", "--db", join(repo, ".beads", "beads.db")], { cwd: repo, deadline_s: fixtureDeadlineS(60), env: childEnv });
 	expect(init.rc).toBe(0);
@@ -431,7 +432,7 @@ function wireServiceEnv(home: string, configPath: string, extra: Record<string, 
 	for (const key of ["BEADS_DIR", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT",
 		"LOOP_CLOSE_REPO", "LOOP_CLOSE_LEDGER"]) delete env[key];
 	return { ...env, HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), TMPDIR: join(home, "tmp"),
-		OMP_KIT_FLEET_WATCH_CONFIG: configPath, OMP_KIT_LOAD_OVERRIDE: "0/8",
+		OMP_KIT_FLEET_WATCH_CONFIG: configPath, OMP_KIT_LOAD_OVERRIDE: "0/8", OMP_KIT_CPU_BUSY_FAKE: "0.1",
 		OMP_KIT_TEST_LABEL_NAMESPACE: `com.omp-kit.test.loopwire${Math.random().toString(36).slice(2, 8)}`, ...extra };
 }
 

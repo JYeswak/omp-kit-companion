@@ -84,9 +84,9 @@ test("RELPRIORITY1 native lease check admits only a real ancestor with the reque
 test("RELPRIORITY1 keeps the ordinary machine load ceiling", async () => {
 	const root = fixture();
 	configure(root, { slots: 1 });
-	const result = await runProbe(root, Math.max(100, cpus().length * 2.5 + 1));
+	const result = await runProbe(root, Math.ceil(cpus().length * 3.75));
 	expect(result).toMatchObject({ code: 75, timeout: false, ran: false });
-	expect(result.stderr).toContain("LOAD1");
+	expect(result.stderr).toContain("at or above hard bound");
 }, deadline);
 
 test("RELPRIORITY1 takes the free slot ahead of older normal waiters without widening capacity", async () => {

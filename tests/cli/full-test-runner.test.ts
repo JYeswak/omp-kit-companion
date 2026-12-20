@@ -61,12 +61,12 @@ test("planted: a stage heavy defers under load is DEFERRED, never FAIL and never
  const run = deferredStageRun([process.execPath, "--preload", forgedHealthyDisk, cli, "heavy", "--no-wait", "--label", "harness-gate", "--",
   "/bin/sh", "-c", "printf ran > \"$TEMP/ran\""], { OMP_KIT_HEAVY_FAKE_LOAD1: "1000000", OMP_KIT_DISK_OBSERVER: "statfs" });
  expect(run.code, run.stdout + run.stderr).toBe(75);
- expect(run.stdout).toContain("RESOURCE_DEFERRED: LOAD1 1000000.00 exceeds");
+ expect(run.stdout).toContain("RESOURCE_DEFERRED: load 1000000 at or above hard bound");
  expect(run.ran).toBe(false);
  const report = classifyLadder({ code: 1, stdout: run.stdout, stderr: run.stderr }, ["scenario-one"]);
  expect(report.stages.manifest).toMatchObject({ status: "DEFERRED", producer_rc: 75 });
- expect(report.stages.manifest.reason).toStartWith("omp-kit heavy deferred the stage before it ran: LOAD1 1000000.00 exceeds");
- expect(report.failures).toEqual([expect.stringMatching(/^Stage manifest deferred by heavy admission \(producer_rc=75\): LOAD1 1000000\.00 exceeds/)]);
+ expect(report.stages.manifest.reason).toStartWith("omp-kit heavy deferred the stage before it ran: load 1000000 at or above hard bound");
+ expect(report.failures).toEqual([expect.stringMatching(/^Stage manifest deferred by heavy admission \(producer_rc=75\): load 1000000 at or above hard bound/)]);
  expect(report.live_scenarios.status).toBe("NOT_RUN");
  expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: report.failures, stages: report.stages }))
   .toEqual({ status: "DEFERRED", exitCode: 3 });
@@ -776,7 +776,7 @@ test("postcheck ladder returns the first heavy refusal without starting G4", asy
   });
   const stdout = Buffer.from(run.stdout).toString();
   expect(run.rc, stdout).toBe(1);
-  expect(stdout).toMatch(/^RESOURCE_DEFERRED: LOAD1 1000000\.00 exceeds .+ \(--no-wait\)$/m);
+  expect(stdout).toMatch(/^RESOURCE_DEFERRED: load 1000000 at or above hard bound .+ \(--no-wait\)$/m);
   expect(existsSync(join(root, "work", "ran"))).toBe(false);
   const report = classifyLadder({ code: run.rc, stdout, stderr: "" }, ["live"], undefined, undefined, POSTCHECK_STAGES);
   expect(report.stages["e2e-live"]).toMatchObject({ status: "DEFERRED", producer_rc: 75 });

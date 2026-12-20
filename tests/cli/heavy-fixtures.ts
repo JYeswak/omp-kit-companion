@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { ownedTmp } from "../../src/kitlib/tmp";
 import { readJsonl } from "../../src/kitlib/jsonl";
+import { incarnation, probeIncarnation, safePid } from "../../src/kitlib/proc";
+import { run } from "../../src/kitlib/run";
 import type { diskVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
@@ -76,8 +78,10 @@ export async function seedJob(root: string, input: { id: string; pid?: number; p
 
 // Slot-logic tests pin the heavy-specific load seam so the
 // slot behavior under test, not ambient runner load, decides the outcome.
-// The LOAD1 gate itself stays covered by the machineLoadBlockReason tests.
-export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5" };
+// The admission predicate itself stays covered by the machineLoadBlockReason
+// and admission-cpu tests. ADMITFIX1 (ompkit-yqqzg): the CPU leg is pinned
+// idle here too, so a busy host cannot refuse slot-logic fixtures.
+export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5", OMP_KIT_CPU_BUSY_FAKE: "0.1" };
 
 // Integration suites drive real child processes (slot handoff, signal
 // delivery); fake timers cannot stand in, so coordination waits poll the job
@@ -191,3 +195,36 @@ export function countingSbh(dir: string, laterCode: number): string {
 }
 
 export const forgeHealthyStatfs = resolve(import.meta.dir, "fixtures", "forge-healthy-statfs.ts");
+
+export function slowAdmissionSbh(dir: string, sleepS: string): string {
+	const bin = join(dir, "slow-sbh-bin");
+	const mark = join(dir, "slow-sbh-first-call");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "sbh"), `#!/bin/sh\nif [ "$1 $2 $3" = "check --need 10G" ]; then\n  if [ -r '${mark}' ]; then sleep ${sleepS}; else : > '${mark}'; fi\nfi\nexit 0\n`);
+	chmodSync(join(bin, "sbh"), 0o755);
+	return bin;
+}
+
+/**
+ * ompkit-5m6ej subjects, through kitlib run: /bin/sh forks two sleeps, writes their pids, then exec's into sleep, which
+ * never reaps. The first sleep is killed and stays a zombie; the second stays live. `stop` aborts the run's whole group.
+ */
+async function subjects(root: string): Promise<{ live: { pid: number; start: string }; zombie: { pid: number; start: string }; stop: () => Promise<void> }> {
+	const out = join(root, "subject-pids");
+	const controller = new AbortController();
+	const tree = run(["/bin/sh", "-c", 'sleep 30 & z=$!; sleep 30 & l=$!; echo "$z $l" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30', "subjects", out],
+		{ deadline_s: fixtureDeadlineS(60), signal: controller.signal }).catch(() => { /* aborted by stop */ });
+	const stop = async () => { controller.abort(new Error("subjects done")); await tree; };
+	// Real-clock poll for a file a real child writes; no fake timer reaches another process.
+	for (let tries = 0; !existsSync(out) && tries < 200; tries++) await Bun.sleep(25);
+	if (!existsSync(out)) { await stop(); throw new Error("subject tree did not start"); }
+	const [zombiePid, livePid] = readFileSync(out, "utf8").trim().split(" ").map(Number) as [number, number];
+	const [zombieSeen, liveSeen] = [await incarnation(zombiePid), await incarnation(livePid)];
+	if (zombieSeen === null || liveSeen === null) { await stop(); throw new Error("no incarnation for a subject"); }
+	process.kill(safePid(zombiePid), "SIGKILL");
+	// Real-clock poll: the OS marks the killed child Z on its own schedule, which no fake timer drives.
+	for (let tries = 0; tries < 60 && (await probeIncarnation(zombieSeen)).state !== "zombie"; tries++) await Bun.sleep(50);
+	return { live: liveSeen, zombie: zombieSeen, stop };
+}
+
+export { subjects };

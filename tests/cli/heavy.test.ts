@@ -8,6 +8,7 @@ import { run } from "../../src/kitlib/run";
 import { inheritedSlot, machineLoadBlockReason, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs } from "./heavy-fixtures.ts";
+import { slowAdmissionSbh, subjects } from "./heavy-fixtures.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
 // only then writing its owner.json, so a writer killed in that window stranded a directory with no
@@ -24,10 +25,12 @@ function strandedMutex(root: string, entries: Record<string, string>): string {
 	return mutex;
 }
 
-test.concurrent("machine admission blocks only above 2.5 times the core count", () => {
-	expect(machineLoadBlockReason(80, 32)).toBeNull();
-	expect(machineLoadBlockReason(80.01, 32)).toContain("LOAD1");
-	expect(machineLoadBlockReason(1, 4)).toBeNull();
+test.concurrent("machine admission follows CPU saturation with a load1 hard bound", () => {
+	expect(machineLoadBlockReason(80, 32, 0.1)).toBeNull();
+	expect(machineLoadBlockReason(80.01, 32, 0.1)).toBeNull();
+	expect(machineLoadBlockReason(80.01, 32, 0.9)).toContain("cpu");
+	expect(machineLoadBlockReason(150, 32, 0.05)).toContain("hard bound");
+	expect(machineLoadBlockReason(1, 4, 0.1)).toBeNull();
 }, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
@@ -307,10 +310,10 @@ test.concurrent("heavy streams the child and preserves its exit code", async () 
  	configure(root, { slots: 1, max_wait_s: 1 });
  	const result = await invoke(root, ["heavy", "--label", "tiny", "--", "sh", "-c", "printf child; exit 23"], QUIET_LOAD);
  
- 	expect(result.code).toBe(23);
- 	expect(result.stdout).toBe("child");
- 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
-}, fixtureDeadlineS(30) * 1000);
+	expect(result.code).toBe(23);
+	expect(result.stdout).toBe("child");
+	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
+ }, fixtureDeadlineS(30) * 1000);
 
 test.concurrent("no-wait defers on a full machine slot without starting the command", async () => {
 	const root = fixture();
@@ -346,28 +349,6 @@ test.concurrent("process-reused ledger entries are reaped before admission", asy
 	expect(readdirSync(jobs).filter((name) => name.endsWith(".json"))).toEqual([]);
 }, fixtureDeadlineS(30) * 1000);
 
-/**
- * ompkit-5m6ej subjects, through kitlib run: /bin/sh forks two sleeps, writes their pids, then exec's into sleep, which
- * never reaps. The first sleep is killed and stays a zombie; the second stays live. `stop` aborts the run's whole group.
- */
-async function subjects(root: string): Promise<{ live: { pid: number; start: string }; zombie: { pid: number; start: string }; stop: () => Promise<void> }> {
-	const out = join(root, "subject-pids");
-	const controller = new AbortController();
-	const tree = run(["/bin/sh", "-c", 'sleep 30 & z=$!; sleep 30 & l=$!; echo "$z $l" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30', "subjects", out],
-		{ deadline_s: 60, signal: controller.signal }).catch(() => { /* aborted by stop */ });
-	const stop = async () => { controller.abort(new Error("subjects done")); await tree; };
-	// Real-clock poll for a file a real child writes; no fake timer reaches another process.
-	for (let tries = 0; !existsSync(out) && tries < 200; tries++) await Bun.sleep(25);
-	if (!existsSync(out)) { await stop(); throw new Error("subject tree did not start"); }
-	const [zombiePid, livePid] = readFileSync(out, "utf8").trim().split(" ").map(Number) as [number, number];
-	const [zombieSeen, liveSeen] = [await incarnation(zombiePid), await incarnation(livePid)];
-	if (zombieSeen === null || liveSeen === null) { await stop(); throw new Error("no incarnation for a subject"); }
-	process.kill(zombiePid, "SIGKILL");
-	// Real-clock poll: the OS marks the killed child Z on its own schedule, which no fake timer drives.
-	for (let tries = 0; tries < 60 && (await probeIncarnation(zombieSeen)).state !== "zombie"; tries++) await Bun.sleep(50);
-	return { live: liveSeen, zombie: zombieSeen, stop };
-}
-
 test.concurrent("5m6ej planted: a zombie ledger row is reaped before admission; control: a live row with a raw multi-space lstart holds its slot", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 1 });
@@ -391,6 +372,20 @@ test.concurrent("5m6ej planted: a zombie ledger row is reaped before admission; 
 		await stop();
 	}
 }, 60_000);
+
+test("WAITBUDGET1: a slow first admission attempt does not spend the wait budget", async () => {
+	const root = fixture(); configure(root, { slots: 1, max_wait_s: 1, disk_observer: "sbh" });
+	const bin = slowAdmissionSbh(root, "2"); const marker = join(root, "waitbudget-ran");
+	const result = await invoke(root, ["heavy", "--", "sh", "-c", `printf ran > '${marker}'`], { PATH: `${bin}:${process.env.PATH ?? ""}:/usr/bin:/bin` });
+	expect(result.code, result.stderr).toBe(0); expect(existsSync(marker)).toBe(true);
+}, fixtureDeadlineS(60) * 1000);
+
+test("WAITBUDGET1: the wait budget still expires while a live holder keeps the only slot", async () => {
+	const root = fixture(); configure(root, { slots: 1, max_wait_s: 1, disk_observer: "sbh" });
+	const bin = slowAdmissionSbh(root, "0.1"); await seedJob(root, { id: "live-holder" });
+	const result = await invoke(root, ["heavy", "--", "sh", "-c", "printf ran"], { PATH: `${bin}:${process.env.PATH ?? ""}:/usr/bin:/bin` });
+	expect(result.code).toBe(75); expect(result.stderr).toContain("queue timeout");
+}, fixtureDeadlineS(60) * 1000);
 
 test.concurrent("a zero wait budget returns 75 when admission remains blocked", async () => {
 	const root = fixture();
@@ -536,7 +531,7 @@ test("planted contention queues the job even with a free slot", async () => {
 		{ OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("deferred:");
-	expect(result.stderr).toContain("LOAD1");
+	expect(result.stderr).toContain("hard bound");
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 
@@ -560,7 +555,7 @@ test("a waiting job reports position, running jobs and the contention reason", a
 	expect(result.code).toBe(75);
 	expect(result.stderr).toContain("heavy: queue position 1;");
 	expect(result.stderr).toContain("running=none");
-	expect(result.stderr).toContain("LOAD1");
+	expect(result.stderr).toContain("hard bound");
 	expect(result.stderr).toContain("deferred:");
 }, fixtureDeadlineS(30) * 1000);
 
@@ -584,7 +579,7 @@ test.concurrent("RELFAILFAST1 OMP_KIT_HEAVY_MAX_WAIT_S defers a held job at the 
 	const deferral = stderr.split("\n").find(line => line.startsWith("deferred:"));
 	expect(deferral).toBeDefined();
 	expect(deferral).toContain("queue timeout");
-	expect(stderr).toContain("LOAD1");
+	expect(stderr).toContain("hard bound");
 	expect(existsSync(marker)).toBe(false);
 }, 60000);
 
@@ -617,7 +612,7 @@ test.concurrent("CI=1 alone does not bypass LOAD1 admission", async () => {
 	const result = await invoke(root, ["heavy", "--no-wait", "--label", "ci-load", "--", "sh", "-c", `printf ran > '${marker}'`],
 		{ CI: "1", GITHUB_ACTIONS: "", OMP_KIT_HEAVY_FAKE_LOAD1: "9999" });
 	expect(result.code).toBe(75);
-	expect(result.stderr).toContain("LOAD1");
+	expect(result.stderr).toContain("hard bound");
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 test("HEAVYLOGBOUND1: LOAD1 admission summary is bounded while the private census retains all synthetic findings", async () => {
@@ -854,7 +849,7 @@ test("HEAVYNEST1: a nested child still respects the machine load ceiling", async
 	const parent = await invoke(root, ["heavy", "--label", "load-parent", "--", "sh", outerScript, process.execPath, entry, marker, resultFile], QUIET_LOAD);
 	expect(parent.code, parent.stderr).toBe(0);
 	expect(readFileSync(resultFile, "utf8")).toBe("75");
-	expect(parent.stderr).toContain("LOAD1");
+	expect(parent.stderr).toContain("hard bound");
 	expect(existsSync(marker)).toBe(false);
 }, fixtureDeadlineS(60) * 1000);
 
@@ -887,7 +882,7 @@ test("HEAVYNEST1: a nested child keeps its parent's lane", async () => {
 		const finished = await parent;
 		expect(finished.code, finished.stderr).toBe(0);
 	}
-}, fixtureDeadlineS(30) * 1000);
+}, fixtureDeadlineS(60) * 1000);
 // HEAVYNEST1 (b): with the parent row gone, the surviving nested row still occupies that lane.
 test("HEAVYNEST1: a nested child keeps its lane after its parent slot is gone", async () => {
 	const root = fixture();
@@ -1092,4 +1087,7 @@ exit 0
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(30) * 1000);
+// The owned-tmp sweep removes every fixture this file created; on a loaded host that walk is the
+// same order of work as the tests it cleans up, so it gets the same load-scaled budget instead of
+// the default hook timeout (measured: 32.6 s at load 60 and the hook was reported as the failure).
+afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(120) * 1000);

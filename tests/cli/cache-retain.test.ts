@@ -159,7 +159,7 @@ test("CACHERETAIN1 the actual scheduled service body removes an expired fixture 
 	const old = f.file(".omp/cache/expired.bin", 120, "expired");
 	const fresh = f.file(".omp/cache/fresh.bin", 0, "fresh");
 	const result = await run([process.execPath, join(ROOT, "src/cli.ts"), "service", "run", "cache-retain", "--json"], {
-		cwd: ROOT, env: { ...process.env, HOME: f.home, XDG_STATE_HOME: join(f.home, ".local/state"), OMP_KIT_LOAD_OVERRIDE: "0/32" },
+		cwd: ROOT, env: { ...process.env, HOME: f.home, XDG_STATE_HOME: join(f.home, ".local/state"), OMP_KIT_LOAD_OVERRIDE: "0/32", OMP_KIT_CPU_BUSY_FAKE: "0.1" },
 		deadline_s: 150, max_output_bytes: 1 << 20,
 	});
 	expect(result.rc, new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr)).toBe(0);
@@ -341,7 +341,7 @@ test("CACHERETAIN1 a forged delegated worker cannot remove an expired cache entr
 	const old = f.file(".omp/cache/expired.bin", 120, "not authorized");
 	const result = await run([process.execPath, join(ROOT, "src/cli.ts"), "service", "run", "cache-retain", "--json"], {
 		cwd: ROOT, env: { ...process.env, HOME: f.home, XDG_STATE_HOME: join(f.home, ".local/state"),
-			OMP_KIT_CACHE_RETAIN_CLAIM: "forged", OMP_KIT_LOAD_OVERRIDE: "0/32" },
+			OMP_KIT_CACHE_RETAIN_CLAIM: "forged", OMP_KIT_LOAD_OVERRIDE: "0/32", OMP_KIT_CPU_BUSY_FAKE: "0.1" },
 		deadline_s: 20, max_output_bytes: 1 << 20,
 	});
 	expect(result.rc).toBe(2);
@@ -354,7 +354,7 @@ test("CACHERETAIN1 the real service deadline stops its worker before an expired 
 	const old = f.file(".omp/cache/expired.bin", 120, "not removed after timeout");
 	const result = await run([process.execPath, join(ROOT, "src/cli.ts"), "service", "run", "cache-retain", "--json"], {
 		cwd: ROOT, env: { ...process.env, HOME: f.home, XDG_STATE_HOME: join(f.home, ".local/state"),
-			OMP_KIT_LOAD_OVERRIDE: "0/32", OMP_KIT_RUN_CAP_MS: "1" },
+			OMP_KIT_LOAD_OVERRIDE: "0/32", OMP_KIT_CPU_BUSY_FAKE: "0.1", OMP_KIT_RUN_CAP_MS: "1" },
 		deadline_s: 20, max_output_bytes: 1 << 20,
 	});
 	expect(result.rc).toBe(1);

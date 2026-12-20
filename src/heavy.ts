@@ -11,12 +11,13 @@ import type { ProbeState } from "./kitlib/proc.ts";
 import { run } from "./kitlib/run.ts";
 import type { RunTimings } from "./kitlib/run.ts";
 import { appendJsonl } from "./kitlib/jsonl.ts";
+import { loadBlockReason, sampleCpuBusy } from "./kitlib/load.ts";
 import { admitDiskWork } from "./disk-stage.ts";
 import { censusLoad, writeCensus } from "./load-doctor.ts";
 import type { LoadCensus, LoadJob } from "./load-doctor.ts";
 import labelBudgets from "../config/heavy-labels.json";
 
-const LOAD_PER_CORE_LIMIT = 2.5;
+// ADMITFIX1 (ompkit-yqqzg): HEAVY_LOAD1_LEGACY_FACTOR keeps the old fallback.
 const RELEASE_LOAD_LIMIT = 120;
 const RELEASE_WAIT_SECONDS = 3600;
 const STATUS_INTERVAL_MS = 30_000;
@@ -71,7 +72,7 @@ type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: st
 type DiskObserver = "sbh" | "statfs" | "auto";
 const DISK_OBSERVERS: readonly DiskObserver[] = ["sbh", "statfs", "auto"];
 type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number>; release_load1_max?: number };
-type MachineLoad = { load1: number; ncpu: number };
+type MachineLoad = { load1: number; ncpu: number; cpuBusy: number };
 type HeavySignal = "SIGINT" | "SIGTERM";
 type HeavyChild = { pid: number; exited: Promise<number>; kill(signal: HeavySignal | "SIGKILL"): void };
 const SIGNAL_EXIT_CODES: Record<HeavySignal, number> = { SIGINT: 130, SIGTERM: 143 };
@@ -140,11 +141,7 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 	return { slots, max_wait_s: maxWait, disk_observer: override ?? observer, disk_floor_pct: override === "statfs" ? null : floor, sbh_deadline_s: sbhDeadline, runtime_budget_s: runtimeBudgets as Record<string, number>, lane_slots: laneSlots as Record<string, number>, release_load1_max: releaseLoadLimit };
 }
 
-export function machineLoadBlockReason(load1: number, ncpu: number): string | null {
-	if (!Number.isFinite(load1) || !Number.isFinite(ncpu) || ncpu < 1) return "machine load unavailable";
-	const threshold = ncpu * LOAD_PER_CORE_LIMIT;
-	return load1 > threshold ? `LOAD1 ${load1.toFixed(2)} exceeds ${threshold.toFixed(2)} (${ncpu} cores × ${LOAD_PER_CORE_LIMIT})` : null;
-}
+export function machineLoadBlockReason(load1: number, ncpu: number, cpuBusy: number = sampleCpuBusy()): string | null { return loadBlockReason(load1, ncpu, cpuBusy); }
 
 /**
  * Test-only load injection for planted contention cases. Production never
@@ -755,7 +752,7 @@ function holderDescription(job: HeavyJob): string {
 
 function jobLoadBlockReason(load: MachineLoad, config: HeavyConfig, priority: HeavyJob["priority"]): string | null {
 	if (process.env.GITHUB_ACTIONS === "true") return null;
-	const normal = machineLoadBlockReason(load.load1, load.ncpu);
+	const normal = machineLoadBlockReason(load.load1, load.ncpu, load.cpuBusy);
 	if (priority !== "release" || normal === "machine load unavailable") return normal;
 	const limit = config.release_load1_max ?? RELEASE_LOAD_LIMIT;
 	return load.load1 >= limit ? `LOAD1 ${load.load1.toFixed(2)} reaches release ceiling ${limit.toFixed(2)}` : null;
@@ -958,7 +955,9 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	}
 
 	const waitSeconds = priority === "release" ? RELEASE_WAIT_SECONDS : config.max_wait_s;
-	const deadline = Date.now() + Math.min(waitSeconds, waitCapS ?? waitSeconds) * 1000;
+	const waitBudgetS = waitCapS === null ? waitSeconds : Math.min(waitSeconds, waitCapS);
+	// WAITBUDGET1 (ompkit-yqqzg): max_wait_s bounds waiting; zero budget never starts.
+	let waitDeadline: number | null = waitBudgetS <= 0 ? Date.now() : null;
 	let nextStatus = 0;
 	let nextDiagnosis = 0;
 	let signal: HeavySignal | null = null;
@@ -977,7 +976,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	process.on("SIGTERM", onTerminate);
 	try {
 		while (true) {
-			if (rowCreated && Date.now() >= deadline) {
+			if (rowCreated && waitDeadline !== null && Date.now() >= waitDeadline) {
 				await removeQueuedJob(storage, job.id, owner);
 				process.stderr.write("RESOURCE_DEFERRED: queue timeout\n");
 				process.stderr.write("deferred: queue timeout\n");
@@ -994,7 +993,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				const fresh = loadConfig(observerOverride);
 				config = { ...config, disk_observer: fresh.disk_observer, disk_floor_pct: fresh.disk_floor_pct, sbh_deadline_s: fresh.sbh_deadline_s };
 			}
-			const acquired = await acquireLock(storage.lock, owner, deadline, options.noWait);
+			const acquired = await acquireLock(storage.lock, owner, waitDeadline ?? Date.now() + waitBudgetS * 1000, options.noWait);
 			// HEAVYLOCK1: a lock with no provable holder cannot be waited out — no deadline makes it
 			// readable — so it is refused by name for the doctor and the chief instead of a silent 75.
 			if (acquired === "unowned") {
@@ -1018,7 +1017,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 					rowCreated = true;
 					waitingJobs = [...waitingJobs, job];
 				}
-				load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
+				load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length, cpuBusy: sampleCpuBusy() };
 				reason = admissionReason(waitingJobs, id, config, load);
 				if (!reason) {
 					const disk = await diskVerdict({ config, cwd: job.cwd });
@@ -1036,7 +1035,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 					reason = "inherited slot is no longer held";
 				}
 				// This deadline covers admission only; runtime starts when the child does.
-				if (!reason && observerFailure === null && Date.now() >= deadline) {
+				if (!reason && observerFailure === null && waitDeadline !== null && Date.now() >= waitDeadline) {
 					reason = "admission deadline expired before child start";
 				}
 				if (!reason && observerFailure === null) {
@@ -1101,7 +1100,8 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				await removeQueuedJob(storage, id, owner);
 				return signal ? SIGNAL_EXIT_CODES[signal] : result;
 			}
-			if (options.noWait || Date.now() >= deadline) {
+			if (waitDeadline === null) waitDeadline = Date.now() + waitBudgetS * 1000;
+			if (options.noWait || Date.now() >= waitDeadline) {
 				await removeQueuedJob(storage, id, owner);
 				process.stderr.write(`RESOURCE_DEFERRED: ${reason ?? "admission unavailable"}${options.noWait ? " (--no-wait)" : " (queue timeout)"}\n`);
 				process.stderr.write(`deferred: ${reason ?? "admission unavailable"}${options.noWait ? " (--no-wait)" : " (queue timeout)"}\n`);
@@ -1112,7 +1112,7 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				process.stderr.write(`${statusLine(waitingJobs, id, reason ?? "waiting for admission")}\n`);
 				nextStatus = now + STATUS_INTERVAL_MS;
 			}
-			await Bun.sleep(Math.min(QUEUE_POLL_MS, Math.max(1, deadline - Date.now())));
+			await Bun.sleep(Math.min(QUEUE_POLL_MS, Math.max(1, waitDeadline - Date.now())));
 		}
 	} catch (error) {
 		if (rowCreated) await removeQueuedJob(storage, id, owner);
