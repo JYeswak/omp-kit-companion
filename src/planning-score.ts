@@ -2,11 +2,12 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
-import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue } from "./planning-end-state.ts";
+import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue, type EndStatePut as MetricWriter } from "./planning-end-state.ts";
 import { readUserFleetRepos } from "./fleet-user-config.ts";
 import { PLANNING_PROCESS_VERSION, planningProcessVersionFailure } from "./planning-version.ts";
 import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
 import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts"; import { scorePlanSkillsMetric } from "./planning-skills.ts";
+import { planSuccessorLines, scorePlanSuccessor } from "./planning-successor.ts";
 export type PlanningStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
 export type PlanningMetric = { value: unknown; target: unknown; status: PlanningStatus; weight: number; evidence?: Record<string, unknown> };
 export type PlanningBead = Record<string, unknown>;
@@ -135,7 +136,7 @@ const MAX_RECEIPT_BYTES = 1_048_576;
 const PLAN_CONFIG_REL = join(".omp", "plan.toml");
 const DEFAULT_PLAN_MISSION = "plan";
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
-const SCORE_METRIC_NAMES = ["plan_present","plan_rounds","plan_last_diff","converted_once","coverage_checks","polish_rounds","polish_last_changed","bead_self_contained","bead_breadth","plan_to_code_hours","plan_ship_ratio_7d","main_green","plan_end_state","plan_end_state_visual","claim_citations","plan_skills"] as const;
+const SCORE_METRIC_NAMES = ["plan_present","plan_rounds","plan_last_diff","converted_once","coverage_checks","polish_rounds","polish_last_changed","bead_self_contained","bead_breadth","plan_to_code_hours","plan_ship_ratio_7d","main_green","plan_end_state","plan_end_state_visual","claim_citations","plan_skills","plan_successor"] as const;
 const HISTORICAL_METRICS = ["plan_present", "plan_rounds", "plan_last_diff", "converted_once", "coverage_checks", "polish_rounds", "polish_last_changed", "plan_to_code_hours"] as const;
 const CODE_EXTENSIONS = new Set([".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".mjs", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx", ".vue"]);
 const ROOT_BREADTH_EXTENSIONS: Record<string, true> = {
@@ -562,7 +563,6 @@ function scoreOverall(metrics: Record<string, PlanningMetric>): { status: Planni
 		active.some((item) => item.status === "UNKNOWN") ? "UNKNOWN" : active.length ? "PASS" : "NOT_APPLICABLE";
 	return { status, weighted_score: weighted };
 }
-type MetricWriter = (name: string, value: unknown, target: unknown, status: PlanningStatus, evidence?: Record<string, unknown>) => void;
 function beadQualityTarget(target: (name: string, fallback: number | boolean) => number | boolean): Record<string, unknown> {
 	// Legacy overrides remain visible for migration, but cannot waive completeness.
 	return { median_chars: target("bead_self_contained_median_chars", 300), acceptance_present_share: 1, deps_per_bead: "telemetry only" };
@@ -712,6 +712,7 @@ export function scorePlanningSnapshot(snapshot: PlanningScoreSnapshot, tuning: P
 	scoreBeadQuality(snapshot, target, put);
 	scoreBeadBreadth(snapshot, target, put);
 	scoreEndStateMetrics(snapshot, target, put); scoreClaimCitations(snapshot, target, put); scorePlanSkillsMetric(snapshot, target, put);
+	scorePlanSuccessor(snapshot.planText, stage, put);
 	const planShip = planShipRatio(snapshot, tuning);
 	put("plan_ship_ratio_7d", planShip.value, "<= " + String(target("plan_ship_ratio_7d", 2)), planShip.status, planShip.evidence);
 	const ci = localMainGreenOrHosted(snapshot.ci);
@@ -907,10 +908,9 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 			const missionRow = rows.find((row) => row.mission === planConfig.mission);
 			if (missionRow === undefined)
 				return unavailable("the configured mission could not be scored", "Fix the planning-score configuration, then rerun planning score --repo PATH --record.");
-			const recordedConfig = loadPlanningScoreConfig(kitRoot, recordRepo, home);
 			const recordValue = recordPlanVerdict({
 				repoRoot: recordRepo, planPath: planConfig.planPath, trackerIssuesPath: join(".beads", "issues.jsonl"),
-				mission: planConfig.mission, score: missionRow, tuning: recordedConfig.tuning, processVersion: PLANNING_PROCESS_VERSION,
+				mission: planConfig.mission, score: missionRow, tuning: loadPlanningScoreConfig(kitRoot, recordRepo, home).tuning, processVersion: PLANNING_PROCESS_VERSION,
 			});
 			recorded = {
 				path: PLAN_VERDICT_RECORD_REL, mission: recordValue.mission, status: recordValue.status,
@@ -918,7 +918,7 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 			};
 		}
 		const jsonl = [...rows, overall].map(row => ({ ...row, process_version: PLANNING_PROCESS_VERSION, purpose: SCORE_PURPOSE }));
-		const text = [...rows.map((row) => row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score === null ? "UNKNOWN" : row.weighted_score) + ")"),
+		const text = [...rows.flatMap((row) => [row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score ?? "UNKNOWN") + ")", ...planSuccessorLines(row.metrics.plan_successor?.evidence)]),
 			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")",
 			...(recorded === undefined ? [] : [`recorded verdict: ${recorded.path} (mission ${recorded.mission}, status ${recorded.status})`]),
 			"Planning score is diagnostic only; it cannot admit a plan."].join("\n");
@@ -939,7 +939,7 @@ function singleRepoEntry(options: PlanningScoreOptions, fleet: readonly FleetRep
 		...(planConfig ? { planConfig: expandPath(planConfig, home, options.cwd ?? process.cwd()) } : {}) }];
 }
 function targetForMetric(name: string, tuning: PlanningScoreTuning): unknown {
-	if (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations") return tuning.targets[name] ?? true; if (name === "plan_skills") return tuning.targets[name] ?? true;
+	if (name === "plan_successor") return true; if (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations" || name === "plan_skills") return tuning.targets[name] ?? true;
 	if (name === "bead_self_contained") return beadQualityBounds((key, fallback) => tuning.targets[key] ?? fallback);
 	if (name === "bead_breadth") return {
 		max_files: tuning.targets.bead_breadth_max_files ?? 5,
@@ -1234,7 +1234,7 @@ function validateTuning(raw: Record<string, unknown>): PlanningScoreTuning | nul
 	for (const key of requiredTargets) if (numberValue(targets[key]) === null) return null;
 	if (!positiveInteger(targets.bead_breadth_max_files) || !positiveInteger(targets.bead_breadth_max_components)) return null;
 	for (const name of SCORE_METRIC_NAMES) {
-		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations" || name === "plan_skills")) continue;
+		if (weights[name] === undefined && (name === "plan_end_state" || name === "plan_end_state_visual" || name === "claim_citations" || name === "plan_skills" || name === "plan_successor")) continue;
 		if (numberValue(weights[name]) === null || numberValue(weights[name])! <= 0) return null;
 	}
 	if (typeof targets.plan_present !== "boolean" || typeof targets.main_green !== "boolean") return null;

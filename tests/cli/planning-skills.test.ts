@@ -49,6 +49,12 @@ function writeFamilyCorpus(root: string): void {
 
 const CLI_PLAN = `# PLAN — a new command
 
+- Successor trigger: bead demo-trigger
+
+## Stage: Implementation
+
+- Next action: omp-kit pipeline run --bead demo-build
+
 ## What it is
 
 A small CLI that reads a plan file and prints a report. The verbs table below is the whole surface.
@@ -356,6 +362,7 @@ test("PLANSKILLS1-new-skill: adding a matching SKILL.md changes the section rank
 test("traits and the splitter are deterministic and ordered", () => {
 	const sections = splitPlanSections(CLI_PLAN);
 	expect(sections.map((section) => section.heading_path)).toEqual([
+		"PLAN — a new command / Stage: Implementation",
 		"PLAN — a new command / What it is",
 		"PLAN — a new command / Verbs",
 		"PLAN — a new command / Tests",
