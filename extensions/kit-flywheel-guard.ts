@@ -1089,7 +1089,7 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 		let reason: string | null = null;
 		let comment: string | null = null;
 		let commentFile: string | null = null;
-		const addLabels: string[] = []; const removeLabels: string[] = []; let replacesLabels = false;
+		const addLabels: string[] = []; const removeLabels: string[] = []; let replacesLabels = false, hasRemoveLabelFlag = false;
 		let claim = false;
 		let force = false;
 		let readOnly = false;
@@ -1122,13 +1122,13 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 				if (flag === "--reason") reason = value;
 				if (addingComment && (flag === "-m" || flag === "--message" || flag === "--content")) comment = value;
 				if (addingComment && (flag === "-f" || flag === "--file")) commentFile = value;
-				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels" || flag === "-l" || flag === "--label") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label" || ((flag === "-l" || flag === "--label") && ids[0] === "remove")) removeLabels.push(...labels); else { addLabels.push(...labels); if (flag === "--set-labels" || flag === "--labels") replacesLabels = true; } }
+				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels" || flag === "-l" || flag === "--label") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label" || ((flag === "-l" || flag === "--label") && ids[0] === "remove")) { hasRemoveLabelFlag = true; removeLabels.push(...labels); } else { addLabels.push(...labels); if (flag === "--set-labels" || flag === "--labels") replacesLabels = true; } }
 				continue;
 			}
 			if (subcommand === undefined) subcommand = word;
 			else ids.push(word);
 		}
-		if (subcommand === "label" && (ids[0] === "add" || ids[0] === "remove" || ids[0] === "rename")) { const action = ids.shift(); if (action === "rename") { const old = ids.shift(), next = ids.shift(); if (old) removeLabels.push(old); if (next) addLabels.push(next); ids.length = 0; } else if (action === "remove") { if (removeLabels.length === 0) removeLabels.push(...ids.slice(1)); if (addLabels.length === 0) { const first = ids[0]; ids.length = 0; if (first) ids.push(first); } } subcommand = "update"; } if (readOnly) continue;
+		if (subcommand === "label" && (ids[0] === "add" || ids[0] === "remove" || ids[0] === "rename")) { const action = ids.shift(); if (action === "rename") { const old = ids.shift(), next = ids.shift(); if (old) removeLabels.push(old); if (next) addLabels.push(next); ids.length = 0; } else if (action === "remove" && !hasRemoveLabelFlag) removeLabels.push(...ids.splice(1)); subcommand = "update"; } if (readOnly) continue;
 		if (subcommand === "comments" && ids[0] === "add" && ids[1]) {
 			const text = comment ?? ids.slice(2).join(" ");
 			if (commentFile !== null || VERIFY_RECORD_HEAD.test(text.trimStart()) || shellExpands(text)) {

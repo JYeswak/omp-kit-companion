@@ -180,14 +180,15 @@ test("DESIGNGATE1: only an observed successful UI edit without fresh receipts wi
 	expect(await claim()).toBeUndefined();
 }, fixtureDeadlineS(20) * 1000);
 
+function uiLabelledRow(): FlywheelExecResult {
+	const data = row("k-ui", "RubyMeadow", []);
+	const [bead] = JSON.parse(data.stdout);
+	bead.labels = ["ui"];
+	return { ...data, stdout: JSON.stringify([bead]) };
+}
+
 test("DESIGNGATE1: a label update cannot shed the UI gate before close", async () => {
-	const labelled = () => {
-		const data = row("k-ui", "RubyMeadow", []);
-		const [bead] = JSON.parse(data.stdout);
-		bead.labels = ["ui"];
-		return { ...data, stdout: JSON.stringify([bead]) };
-	};
-	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: call => table({ "k-ui": labelled() })(call) });
+	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "PeachLeopard" }, respond: table({ "k-ui": uiLabelledRow() }) });
 	const removed = await toolCall(h, project(), "br update k-ui --remove-label ui");
 	expect(removed?.block, removed?.reason).toBe(true);
 	expect(removed?.reason).toContain("DESIGNGATE1");
@@ -195,9 +196,20 @@ test("DESIGNGATE1: a label update cannot shed the UI gate before close", async (
 	const replaced = await toolCall(h, project(), "br update k-ui --set-labels bug");
 	expect(replaced?.block, replaced?.reason).toBe(true);
 	expect(replaced?.reason).toContain("DESIGNGATE1");
-	const labelRemoved = await toolCall(h, project(), "br label remove k-ui -l ui");
-	expect(labelRemoved?.block, labelRemoved?.reason).toBe(true);
-	expect(labelRemoved?.reason).toContain("DESIGNGATE1");
+	for (const args of ["-l ui", "ui"]) {
+		const labelRemoved = await toolCall(h, project(), `br label remove k-ui ${args}`);
+		expect(labelRemoved?.block, labelRemoved?.reason).toBe(true);
+		expect(labelRemoved?.reason).toContain("DESIGNGATE1");
+	}
+});
+
+test.each(["-l ui", "--label=ui", "--remove-label ui"])("DESIGNGATE1: batch label removal (%s) checks later UI beads", async args => {
+	const h = await createFlywheelHost(base, {
+		env: { AGENT_NAME: "PeachLeopard" },
+		respond: table({ "k-task": row("k-task", "RubyMeadow", []), "k-ui": uiLabelledRow() }),
+	});
+	const result = await toolCall(h, project(), `br label remove k-task k-ui ${args}`);
+	expect(result).toMatchObject({ block: true, reason: expect.stringContaining("DESIGNGATE1: k-ui: removing or replacing") });
 });
 
 const done = { author: "RubyMeadow", text: "DONE export a9998f478ee0: [a] rc 0; [b] rc 0" };
