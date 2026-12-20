@@ -56,6 +56,7 @@ const CLASS_RULES: readonly (readonly [ChangeClass, RegExp])[] = [
 	// The close gate itself and the land path are gate code (AGENTS.md rule 2): a change to them carries the same
 	// authority as a gate script, so a `test` approval alone never admits it (gate-challenger finding, 23:57Z).
 	["gate", /^(src\/(preflight|verify|land|land-reparent|land-close|approval-binding|approval-command|self-replay-receipt|cli|commands)\.ts|scripts\/.*(gate|selftest|check-|pre-commit|pre-push|hooks?|lint))/],
+	["gate", /^src\/(?:heavy|kitlib\/load|service-run|bead-pipeline)\.ts$/],
 	["authority", /^(extensions|rules|\.omp|\.github\/workflows|\.beads)\//],
 ];
 
