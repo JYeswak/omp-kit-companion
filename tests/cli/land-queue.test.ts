@@ -1,17 +1,17 @@
 // Affected-test source dependencies: src/land.ts, src/commands.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { cliPath, command, git, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
+import { cliPath, command, commandEnvironment, git, remoteHead, repoRoot, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate, type ExactParentSetup } from "./land-exact-parent.helpers.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 setDefaultTimeout(Math.max(240_000, Math.round(fixtureDeadlineS(120) * 1000)));
 
 /** A gh stand-in that reads a green pull request for one sha; the same seam pr-ci-gate.test.ts uses. */
-function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string }>): string {
-	const script = join(fakeBin, "gh");
+function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string }>, name = "gh"): string {
+	const script = join(fakeBin, name);
 	const list = JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
 	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
 	const rows = JSON.stringify(checks.map((row) => ({ workflow: "ci.yml", state: row.bucket === "pass" ? "SUCCESS" : "IN_PROGRESS", ...row })));
@@ -197,27 +197,152 @@ test("exact-parent-preserved: a candidate whose sole parent is the tip still lan
 	}
 });
 
-test("one-at-a-time: a second queue admission during a gate run is refused by name", () => {
-	const setup = exactParentSetup();
-	const tip = advanceOrigin(setup, "peer.txt", (file) => writeFileSync(file, "peer advance\n"));
-	const digest = diffDigest(setup.work, setup.reviewed);
-	const nested = join(scratch, `land-queue-nested-${globalThis.fixtureNumber++}.json`);
+function contender(setup: ExactParentSetup, path: string): string {
+	git(setup.work, ["switch", "-q", "-c", path, setup.base]);
+	writeFileSync(join(setup.work, path), `${path}\n`);
+	git(setup.work, ["add", "--", path]);
+	git(setup.work, ["commit", "-m", `feat(land): ${path} [test]`]);
+	const sha = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	setup.hold.push({ agent: "DarkFern", path, exclusive: true, remaining_seconds: 3600 });
+	return sha;
+}
+
+type QueuedLand = { result: Promise<{ status: number | null; body: Record<string, unknown>; stderr: string }>; settled: () => boolean };
+
+function startQueuedLand(setup: ExactParentSetup, sha: string, waitS?: number): QueuedLand {
+	const planted = process.env.OMP_KIT_LAND_QUEUE_MODULE;
+	// In the planted subprocess, substitute the whole parent module before the real CLI imports its handler.
+	// Both versions use the production parser, publication route and JSON envelope.
+	const entry = planted === undefined ? [cliPath] : ["-e", `
+		import { mock } from "bun:test";
+		const parent = await import(process.env.OMP_KIT_LAND_QUEUE_MODULE);
+		mock.module(${JSON.stringify(join(repoRoot, "src/land.ts"))}, () => parent);
+		const { runCli } = await import(${JSON.stringify(cliPath)});
+		process.exitCode = await runCli(process.argv.slice(1));
+	`, "--"];
+	const env = commandEnvironment(setup.work, setup.hold, {
+		amDir: setup.fakeBin, gitEnv: { ...setup.env, OMP_KIT_LAND_QUEUE_WAIT_S: waitS === undefined ? "" : String(waitS),
+			OMP_KIT_GH: ghStub(setup.fakeBin, sha, [{ name: "verify", bucket: "pass" }], `gh-${sha}`) },
+	});
+	let settled = false;
+	const result = runFixtureAsync(["bun", ...entry, "land", "--exact-parent", sha, "--queue", "--approved-diff",
+		diffDigest(setup.work, sha), "--apply", "--yes", "--json"], { cwd: setup.work, env: stringEnvironment(env), floor_s: 30 })
+		.then((run) => {
+			const stderr = new TextDecoder().decode(run.stderr);
+			const body = JSON.parse(new TextDecoder().decode(run.stdout)) as Record<string, unknown>;
+			return { status: run.rc, body, stderr };
+		}).finally(() => { settled = true; });
+	return { result, settled: () => settled };
+}
+
+function holdFirstGate(setup: ExactParentSetup) {
+	const marker = join(scratch, `queue-gated-${globalThis.fixtureNumber++}`);
+	const release = `${marker}.release`;
 	writeExactParentGate(setup.work, [
-		`cd ${JSON.stringify(setup.work)} || exit 1`,
-		`${JSON.stringify(process.execPath)} ${JSON.stringify(cliPath)} land --exact-parent ${setup.reviewed} --queue --approved-diff ${digest} --apply --yes --json > ${JSON.stringify(nested)} 2>&1 || true`,
+		`if [ "$2" = "${setup.reviewed}" ]; then`,
+		`  touch ${JSON.stringify(marker)} || exit 1`,
+		`  while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done`,
+		`fi`,
 		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
 	].join("\n"));
-	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
-	try {
-		const run = queueRun(setup, setup.reviewed, digest);
-		expect(run.status, JSON.stringify(run.body)).toBe(0);
-		expect(remoteHead(setup.work)).not.toBe(tip);
-		const second = JSON.parse(readFileSync(nested, "utf8")) as Record<string, unknown>;
-		expect(responseCode(second)).toBe("LAND_QUEUE_BUSY");
-		expect(JSON.stringify(second)).toContain(setup.reviewed.slice(0, 12));
-	} finally {
-		delete process.env.OMP_KIT_GH;
+	return { marker, release: () => writeFileSync(release, "") };
+}
+
+function pendingTickets(setup: ExactParentSetup): string[] {
+	const dir = join(setup.work, ".git", "omp-kit", "land-queue-tickets");
+	return existsSync(dir) ? readdirSync(dir).filter((name) => !name.startsWith(".")) : [];
+}
+
+async function waitForLand(run: QueuedLand, condition: () => boolean, description: string) {
+	const deadline = performance.now() + fixtureDeadlineS(5) * 1000;
+	// Real child processes publish the filesystem condition; advancing a fake JS clock cannot observe it.
+	while (!condition() && !run.settled() && performance.now() < deadline) await Bun.sleep(25);
+	if (run.settled()) {
+		const ended = await run.result;
+		expect(ended.status, JSON.stringify(ended.body)).toBe(0);
 	}
+	expect(condition(), description).toBe(true);
+}
+
+test("LANDFIFO two concurrent queued lands publish in ticket order", async () => {
+	const setup = exactParentSetup();
+	const later = contender(setup, "later.txt");
+	const gate = holdFirstGate(setup);
+	const first = startQueuedLand(setup, setup.reviewed);
+	let second: QueuedLand | undefined;
+	try {
+		await waitForLand(first, () => existsSync(gate.marker), "first land reached the actual-parent gate");
+		second = startQueuedLand(setup, later);
+		await waitForLand(second, () => pendingTickets(setup).length === 2, "second land joined behind the holder");
+		expect(remoteHead(setup.work)).toBe(setup.base);
+	} finally {
+		gate.release();
+		await Promise.all([first.result, second?.result]);
+	}
+	const a = await first.result;
+	const b = await second.result;
+	expect(a.status, JSON.stringify(a.body)).toBe(0);
+	expect(b.status, JSON.stringify(b.body)).toBe(0);
+	const published = a.body.data as QueueData;
+	const successor = b.body.data as QueueData;
+	expect(published.pushed_sha).toBe(setup.reviewed);
+	expect(successor).toMatchObject({ overall: "PUSHED", land_queue: { ticket: expect.any(String), position: 2, holder: { candidate: setup.reviewed } },
+		exact_parent_queue: { root_candidate: later, base: published.pushed_sha, approved_diff_sha256: diffDigest(setup.work, later) } });
+	expect(b.stderr).toContain("position 2");
+	expect(git(setup.bare, ["rev-list", "--reverse", `${setup.base}..main`]).trim().split("\n")).toEqual([published.pushed_sha, successor.pushed_sha]);
+	expect(git(setup.bare, ["show", `${successor.pushed_sha}:later.txt`])).toBe("later.txt\n");
+});
+
+test("LANDFIFO timed out ticket names position and holder and leaves the queue", async () => {
+	const setup = exactParentSetup();
+	const expires = contender(setup, "expires.txt");
+	const advances = contender(setup, "advances.txt");
+	const gate = holdFirstGate(setup);
+	const first = startQueuedLand(setup, setup.reviewed);
+	let later: QueuedLand | undefined;
+	try {
+		await waitForLand(first, () => existsSync(gate.marker), "first land reached the actual-parent gate");
+		const timedOut = await startQueuedLand(setup, expires, Math.ceil(fixtureDeadlineS(1))).result;
+		expect(timedOut.status).toBe(1);
+		expect(responseCode(timedOut.body), JSON.stringify(timedOut.body)).toBe("LAND_QUEUE_WAIT_TIMEOUT");
+		expect(timedOut.body.data).toMatchObject({ land_queue: { ticket: expect.any(String), position: 2, holder: { candidate: setup.reviewed, pid: expect.any(Number) } } });
+		expect(JSON.stringify(timedOut.body.errors)).toContain("position 2");
+		expect(JSON.stringify(timedOut.body.errors)).toContain(setup.reviewed);
+		expect(remoteHead(setup.work)).toBe(setup.base);
+		expect(pendingTickets(setup)).toHaveLength(1);
+		later = startQueuedLand(setup, advances);
+		await waitForLand(later, () => pendingTickets(setup).length === 2, "next land joined without the expired ticket");
+	} finally {
+		gate.release();
+		await Promise.all([first.result, later?.result]);
+	}
+	const a = await first.result;
+	const b = await later.result;
+	expect(a.status, JSON.stringify(a.body)).toBe(0);
+	expect(b.status, JSON.stringify(b.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe((b.body.data as QueueData).pushed_sha);
+	expectUnpublished(setup, expires);
+});
+
+test("LANDFIFO refuses a holder without incarnation evidence and reaps a proven reused PID", async () => {
+	const setup = exactParentSetup();
+	const queued = contender(setup, "after-restart.txt");
+	const dir = join(setup.work, ".git", "omp-kit");
+	const tickets = join(dir, "land-queue-tickets");
+	mkdirSync(tickets, { recursive: true });
+	// This PID is alive, but its present incarnation cannot be the one recorded in the old ticket.
+	const holder = { pid: process.pid, candidate: queued, since: "2000-01-01T00:00:00Z" };
+	writeFileSync(join(dir, "land-queue.json"), JSON.stringify(holder));
+	const ambiguous = await startQueuedLand(setup, queued).result;
+	expect(responseCode(ambiguous.body), JSON.stringify(ambiguous.body)).toBe("LAND_QUEUE_OWNER_UNKNOWN");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	const staleTicket = join(tickets, "0000000000000001.00000000-0000-4000-8000-000000000001");
+	writeFileSync(staleTicket, JSON.stringify({ ...holder, start: "Sat Jan 1 00:00:00 2000" }));
+	const retry = await startQueuedLand(setup, queued).result;
+	expect(retry.status, JSON.stringify(retry.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe(queued);
+	expect(existsSync(staleTicket)).toBe(false);
 });
 
 test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused by name", () => {
