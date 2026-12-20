@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readApproval } from "../../src/approval-binding.ts";
 import { recordApproval, reviewApproveCommand } from "../../src/approval-command.ts";
@@ -139,6 +139,20 @@ describe("AUTHORVERIFY1 review approve", () => {
 		expect(missing.ok).toBe(false);
 		if (!missing.ok) expect(missing.error.code).toBe("APPROVAL_BEAD_UNREADABLE");
 	});
+
+	test("APPROVEBIG1 refuses a readable commit whose parent tree is missing", async () => {
+		const f = fixture();
+		const parentTree = git(f.repo, ["rev-parse", `${f.srcOnly}^^{tree}`]).trim();
+		unlinkSync(join(f.repo, ".git", "objects", parentTree.slice(0, 2), parentTree.slice(2)));
+		const flags = new Map<string, string | true>([["--export", f.srcOnly], ["--project", f.repo], ["--actor", "Reviewer"]]);
+		const result = await reviewApproveCommand({ argument: BEAD, json: true, flags }, { env: f.env, readBead: beadOf("Author Seat") });
+		expect(result.code).toBe(2);
+		expect(result.errors?.[0]).toMatchObject({ code: "APPROVAL_BINDS_OTHER_DIFF" });
+		expect(result.errors?.[0]?.message).toContain("Cannot list changed paths");
+		expect(result.errors?.[0]?.message).toContain(parentTree);
+		expect(result.errors?.[0]?.remediation).toContain("Git");
+		expect(readApproval(f.env, BEAD)).toBeNull();
+	}, fixtureDeadlineS(30) * 1_000);
 
 	test("AUTHORVERIFY1 text mode prints the --approved-diff value and JSON mode stays data-only", async () => {
 		const f = fixture();

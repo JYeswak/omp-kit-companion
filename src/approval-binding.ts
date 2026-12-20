@@ -1,8 +1,11 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { runSync } from "./kitlib/run.ts";
-import { acceptanceDigest, sha256Hex } from "./self-replay-receipt.ts";
+import type { RunSyncOptions } from "./kitlib/run.ts";
+import { acceptanceDigest } from "./self-replay-receipt.ts";
 import type { ParsedBox } from "./self-replay-receipt.ts";
 import { resolveVerifyStateRoot } from "./verify-ledger.ts";
 
@@ -116,19 +119,67 @@ export function approvalCommand(bead: string, exportSha?: string | null): string
 
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
-/** One commit's tree, patch digest and changed paths; null when git cannot read the commit. */
-export function changeIdentity(repo: string, commit: string, env: Readonly<Record<string, string>> = process.env as Record<string, string>): ChangeIdentity | null {
-	const git = (args: string[]) => runSync(["git", "-C", repo, ...args], { deadline_s: 60, max_output_bytes: 1 << 22, env: { ...env } });
+// More than four times the observed 59.8 MB tracker export, without spooling a multi-GB patch.
+const PATCH_SPOOL_LIMIT = 256 * 1024 * 1024;
+
+export class ApprovalIdentityError extends Error {
+	constructor(message: string, readonly remediation: string, options?: ErrorOptions) {
+		super(message, options);
+	}
+}
+
+function hashPatch(repo: string, commit: string, options: RunSyncOptions, limit: number): string {
+	const command = ["git", "-C", repo, "diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--"];
+	let digest: string | undefined;
+	const result = runSyncToFile(command, { ...options, max_stdout_bytes: limit }, (fd, bytes) => {
+		const hash = createHash("sha256");
+		const chunk = Buffer.allocUnsafe(Math.min(bytes, 64 * 1024));
+		for (let offset = 0; offset < bytes;) {
+			const read = readSync(fd, chunk, 0, Math.min(chunk.length, bytes - offset), offset);
+			if (read === 0) throw new Error("patch spool ended before its reported size");
+			hash.update(chunk.subarray(0, read));
+			offset += read;
+		}
+		digest = hash.digest("hex");
+	});
+	// The file sink marks its kernel cap as truncated even when the pipe capture did not kill Git.
+	if (result.truncated && !result.killed)
+		throw new ApprovalIdentityError(`Patch for export ${commit} is at least ${limit} bytes; the patch spool limit is ${limit} bytes`,
+			"Split the export into smaller patches and approve the new commits.");
+	if (result.rc !== 0 || digest === undefined) {
+		const reason = result.timed_out ? "timed out" : result.truncated ? "Git diagnostics exceeded the capture limit"
+			: text(result.stderr).trim() || `Git exited with status ${result.rc} without a complete patch`;
+		throw new Error(reason);
+	}
+	return digest;
+}
+
+/** One commit's tree, patch digest and changed paths; null when git cannot read the commit tree. */
+export function changeIdentity(repo: string, commit: string, env: Readonly<Record<string, string>> = process.env as Record<string, string>, patchSpoolLimit = PATCH_SPOOL_LIMIT): ChangeIdentity | null {
+	const options = { deadline_s: 60, max_output_bytes: 1 << 22, env: { ...env } };
+	const git = (args: string[]) => runSync(["git", "-C", repo, ...args], options);
 	const tree = git(["rev-parse", `${commit}^{tree}`]);
 	if (tree.rc !== 0) return null;
-	const patch = git(["diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--"]);
 	const paths = git(["diff-tree", "--no-commit-id", "--root", "-r", "--name-only", commit, "--"]);
-	if (patch.rc !== 0 || paths.rc !== 0) return null;
+	if (paths.rc !== 0) {
+		const reason = paths.timed_out ? "timed out" : paths.truncated ? "changed paths or Git diagnostics exceeded 4 MiB"
+			: text(paths.stderr).trim() || `Git exited with status ${paths.rc}`;
+		throw new ApprovalIdentityError(`Cannot list changed paths for export ${commit}: ${reason}`,
+			"Resolve the reported Git path-list error before retrying. If the path list exceeds 4 MiB, split the export.");
+	}
+	let patchDigest: string;
+	try {
+		patchDigest = hashPatch(repo, commit, options, Math.min(patchSpoolLimit, PATCH_SPOOL_LIMIT));
+	} catch (error) {
+		if (error instanceof ApprovalIdentityError) throw error;
+		throw new ApprovalIdentityError(`Cannot hash the patch for export ${commit}: ${error instanceof Error ? error.message : String(error)}`,
+			"Resolve the reported Git or temporary storage error before retrying.", { cause: error });
+	}
 	const changed = text(paths.stdout).split("\n").map(line => line.trim()).filter(line => line !== "");
 	return {
 		commit,
 		tree: text(tree.stdout).trim(),
-		patch_sha256: sha256Hex(text(patch.stdout)),
+		patch_sha256: patchDigest,
 		paths: changed,
 		classes: classifyChangePaths(changed),
 	};
@@ -220,9 +271,16 @@ export const APPROVAL_CLOSE_CODES: readonly ApprovalCode[] = ["APPROVAL_MISSING"
  * the order they always had.
  */
 export function closeGate(input: { bead: string; assignee: string | null; boxes: readonly ParsedBox[]; repo: string; export: string; env: Readonly<Record<string, string>> }): ApprovalFinding | null {
+	let identity: ChangeIdentity | null;
+	try {
+		identity = changeIdentity(input.repo, input.export, input.env);
+	} catch (error) {
+		if (!(error instanceof ApprovalIdentityError)) throw error;
+		return { code: "APPROVAL_BINDS_OTHER_DIFF", detail: error.message, remedy: error.remediation, fix: [] };
+	}
 	const findings = approvalFindings({
 		bead: input.bead, assignee: input.assignee, actor: null, boxes: input.boxes,
-		record: readApproval(input.env, input.bead), identity: changeIdentity(input.repo, input.export, input.env),
+		record: readApproval(input.env, input.bead), identity,
 	});
 	return findings[0] ?? null;
 }
