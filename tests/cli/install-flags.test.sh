@@ -10,11 +10,10 @@ set -u
 # shellcheck source=tests/cli/git-env-fixtures.sh
 . "$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/git-env-fixtures.sh"
 SCRIPTS=$(CDPATH='' cd -- "$(dirname -- "$0")/../../scripts" && pwd)
-REPO_TMP=$(CDPATH='' cd -- "$(dirname -- "$0")/../../var/agent-tmp" && pwd -P)
 # Owned fixture root, removed on exit and on HUP/INT/TERM (kitlib, J-2026-10-22-06).
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$SCRIPTS/kitlib-tmp.sh"
-printenv TMPDIR >/dev/null || KITLIB_TMP_ROOT=$REPO_TMP
+printenv TMPDIR >/dev/null || KITLIB_TMP_ROOT="$SCRIPTS/../var/agent-tmp"
 kitlib_tmp TMP install-flags-test || exit 1
 TMP=$(CDPATH='' cd -- "$TMP" && pwd -P) || exit 1
 
@@ -92,7 +91,8 @@ printf 'dummy\n' > "$C/.git/hooks/hooks.d/pre-push/00-dummy"
 C_BEFORE=$(snapshot "$C")
 if sh "$SCRIPTS/install-pre-push-gate.sh" --check "$C" >"$TMP/check-missing.log" 2>&1; then rc=0; else rc=$?; fi
 ok "$rc" "3" "check-missing-rc"
-ok_grep "$TMP/check-missing.log" "MISSING installed member" "check-missing-names-member"
+ok_grep "$TMP/check-missing.log" "MISSING installed member: .*40-omp-kit-fresh-gate" "check-missing-names-fresh-gate"
+ok_grep "$TMP/check-missing.log" "MISSING installed member: .*50-omp-kit-board-reservations" "check-missing-names-board-member"
 ok "$(snapshot "$C")" "$C_BEFORE" "check-missing-writes-nothing"
 
 # 5. pre-push --check: FRESH member exits 0 with the fresh line, writes nothing.
@@ -139,6 +139,45 @@ ok "$([ -e "$K/.git/hooks/hooks.d/pre-commit/50-agent-mail.py" ] && echo present
 ok "$([ -e "$K/.git/hooks/hooks.d/pre-push/50-agent-mail.py" ] && echo present || echo absent)" "absent" "boardhook-no-agent-mail-prepush"
 ok "$(find "$K/var/agent-tmp/hook-backups" -type f | wc -l | tr -d ' ')" "3" "boardhook-old-members-backed-up-not-deleted"
 ok "$([ -e "$TMP/am-called" ] && echo called || echo never)" "never" "boardhook-installer-never-runs-am"
+
+# 9. A non-kit repo's own pre-push hook stays intact, and uncommitted kit
+# scripts cannot make the archive gate installable. The parent witness runs
+# this same fixture with the first parent's installer.
+FOREIGN_INSTALLER=${PLANT_INSTALLER:-"$SCRIPTS/install-pre-push-gate.sh"}
+X=$(new_repo foreign)
+git -C "$X" config core.hooksPath .githooks
+mkdir -p "$X/.githooks" "$X/scripts"
+cp -p "$K/.git/hooks/pre-commit" "$X/.githooks/pre-commit"
+cp -p "$R/.git/hooks/pre-push" "$X/.githooks/pre-push"
+for dep in fresh-gate.sh regexploit-gate.py suite-metrics.py; do cp "$SCRIPTS/$dep" "$X/scripts/$dep"; done
+if sh "$FOREIGN_INSTALLER" --install "$X" >"$TMP/foreign.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "0" "foreign-install-rc"
+ok_grep "$TMP/foreign.log" "SKIP 40-omp-kit-fresh-gate: missing from target HEAD: scripts/fresh-gate.sh, scripts/regexploit-gate.py, scripts/suite-metrics.py" "foreign-install-skip-with-reason"
+if sh "$FOREIGN_INSTALLER" --check-compatible "$X" >"$TMP/foreign-check.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "0" "foreign-install-passes-compatible-check"
+ok_grep "$TMP/foreign-check.log" "SKIP 40-omp-kit-fresh-gate" "foreign-check-names-skip"
+if [ ! -e "$X/.githooks/hooks.d/pre-push/40-omp-kit-fresh-gate" ] &&
+	[ -x "$X/.githooks/hooks.d/pre-commit/50-omp-kit-board-reservations" ] &&
+	cmp -s "$X/.githooks/pre-commit" "$K/.git/hooks/pre-commit" &&
+	cmp -s "$X/.githooks/pre-push" "$R/.git/hooks/pre-push"; then rc=0; else rc=1; fi
+ok "$rc" "0" "foreign-install-only-board-member-existing-hooks-intact"
+
+if sh "$FOREIGN_INSTALLER" --install "$R" >"$TMP/foreign-bespoke.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "2" "foreign-install-refuses-bespoke"
+ok_grep "$TMP/foreign-bespoke.log" "refusing to replace an existing non-chain pre-commit hook" "foreign-install-names-bespoke"
+ok "$(snapshot "$R")" "$BEFORE" "foreign-install-bespoke-writes-nothing"
+
+# Commit the same dependencies: the compatible installer now installs both.
+git -C "$X" add -- scripts &&
+	git -C "$X" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm dependencies ||
+	exit 1
+cp -p "$K/.git/hooks/pre-push" "$X/.githooks/pre-push"
+if sh "$FOREIGN_INSTALLER" --install "$X" >"$TMP/foreign-ready.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "0" "foreign-install-with-committed-dependencies"
+if sh "$FOREIGN_INSTALLER" --check-compatible "$X" >"$TMP/foreign-ready-check.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "0" "foreign-install-with-dependencies-passes-check"
+ok_grep "$TMP/foreign-ready-check.log" "compatible member fresh: .*40-omp-kit-fresh-gate" "foreign-check-names-fresh-gate"
+ok_grep "$TMP/foreign-ready-check.log" "compatible member fresh: .*50-omp-kit-board-reservations" "foreign-check-names-board-member"
 
 printf 'install-flags: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" = "0" ]
