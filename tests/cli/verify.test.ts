@@ -946,7 +946,7 @@ async function reviewBead(t: { dir: string; db: string }, title: string, ac: str
 
 const BUILD_BOXES = "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [build] `sh scripts/t.sh` -> prints 0 fail";
 
-test("CLOSEPASS1: two passing [build] boxes and an unticked [live] box close under br's real policy with no --force; box 3 moves word for word into one open live-readback child of the bead's active parent, related to it and named in the close reason; an all-[live] bead stays PENDING with no child", async () => {
+test("CLOSEPASS1: two passing [build] boxes and an unticked [live] box close under br's real policy with no --force; box 3 moves word for word into one open live-readback child of the bead's active parent, related to it and named in the close reason; an all-[live] bead is refused ACCEPTANCE_NOT_REPLAYABLE into needs-intake", async () => {
 	const code = await repo("closepass");
 	const t = await policyTracker("closepass-t");
 	const env = trackerEnv(t);
@@ -976,10 +976,10 @@ test("CLOSEPASS1: two passing [build] boxes and an unticked [live] box close und
 	expect((await row(t, epic)).status).toBe("open");
 	const allLive = await reviewBead(t, "closepass all live", live);
 	const pending = await verifyFixture({ bead: allLive, exportSha: code.sha, repo: code.dir, actor: "Peer", env, family: "same (bun)", lesson: "pending-phase fixture" });
-	expect(pending.code).toBe("PENDING");
+	expect(pending.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(pending.child).toBeUndefined();
-	expect(pending.acts).toEqual([]);
-	expect((await row(t, allLive)).status).toBe("in_review");
+	expect(pending.acts).toEqual([["br", "update", allLive, "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(await row(t, allLive), pending.log).toMatchObject({ status: "in_review", labels: ["needs-intake"] });
 	const children = JSON.parse((await brun(["list", "--status", "all", "--label", LIVE_READBACK_LABEL, "--limit", "0", "--json"], t.dir, env)).out) as { issues?: unknown[] } | unknown[];
 	expect((Array.isArray(children) ? children : children.issues ?? []).length).toBe(1);
 }, fixtureDeadlineS(120) * 1_000);
