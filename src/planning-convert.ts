@@ -6,6 +6,7 @@ import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type Plann
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
+import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
 import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
@@ -164,7 +165,6 @@ type BrExitCode = 0 | 1 | 2 | 3 | 4;
 const ALLOWED_PRIORITIES: Priority[] = [0, 1, 2, 3, 4];
 
 type BlockHeader = { slug: string; title: string; inlineType: string | null; inlinePriority: string | null; error: string | null };
-const MAX_PLAN_BYTES = 8 * 1024 * 1024;
 const BR_TIMEOUT_MS = 60_000;
 const BR_MAX_BUFFER = 64 * 1024 * 1024;
 const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM", "OUTPUT", "INPUT", "ORACLE"] as const;
@@ -174,11 +174,6 @@ const VALID_TYPES = ["task", "feature", "bug", "epic"];
 const REQUIRED_FIELDS = ["type", "priority", "labels", "depends-on", "existing", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM"];
 const NATIVE_ARGS = ["--no-auto-import", "--no-auto-flush", "--no-daemon", "--no-color"];
 const REVIEW_PREFIX = "Planning-Review:";
-function splitLines(value: string): string[] {
-	const lines = value.split("\n");
-	for (let index = 0; index < lines.length; index++) if (lines[index]!.endsWith("\r")) lines[index] = lines[index]!.slice(0, -1);
-	return lines;
-}
 function isSlug(value: string): boolean {
 	if (!value || value.startsWith("-") || value.endsWith("-")) return false;
 	for (const character of value) if (!ALLOWED_SLUG_CHARS.includes(character)) return false;
@@ -337,7 +332,7 @@ function parseBlock(lines: string[], header: BlockHeader, line: number): { item:
 }
 
 function parsePlan(source: string): ParsedPlan {
-	const lines = splitLines(source);
+	const lines = splitPlanLines(source);
 	const items: PlanItem[] = [];
 	const unparseable: UnparseableBlock[] = [];
 	const candidateSlugs = new Set<string>();
@@ -471,7 +466,7 @@ function acceptanceLine(line: string): AcceptanceBox | null {
 
 function acceptanceBoxes(value: string): AcceptanceBox[] {
 	const boxes: AcceptanceBox[] = [];
-	for (const line of splitLines(value)) {
+	for (const line of splitPlanLines(value)) {
 		const box = acceptanceLine(line);
 		if (box) boxes.push(box);
 		else if (line.trim() && boxes.length) boxes[boxes.length - 1]!.text += " " + line.trim();
@@ -493,7 +488,7 @@ function criterionText(box: AcceptanceBox): string {
 }
 
 function canonicalAcceptance(value: string): string {
-	const lines = splitLines(value);
+	const lines = splitPlanLines(value);
 	for (let index = 0; index < lines.length; index++) {
 		const box = acceptanceLine(lines[index]!);
 		if (box) lines[index] = (box.checked ? "- [x] " : "- [ ] ") + criterionText(box);
@@ -1059,7 +1054,7 @@ function finish(data: ConvertReport, code: BrExitCode): PresentationResult {
 			? `Plan admission PASS (native graph and revision binding): ${data.admission.binding.receipt_sha256}\n`
 				+ "Acceptance and oracle commands were not executed. This receipt does not establish requirement coverage, authenticate review, or authorize dispatch or release."
 			: [`Plan admission ${data.admission.verdict}`, ...data.admission.diagnostics.map(row =>
-				`${row.code}${row.slug ? " " + row.slug : ""}${row.target ? " [" + row.target + "]" : ""}: ${row.message}`)].join("\n")
+				`${row.code}${row.slug ? " " + row.slug : ""}${row.target ? " [" + row.target + "]" : ""}${row.line ? " (line " + row.line + ")" : ""}: ${row.message}`)].join("\n")
 		: reportText(data);
 	const command = data.admission ? "omp-kit planning convert --admit --plan PATH --mission M --tracker-root DIR"
 		: data.apply ? "omp-kit planning convert --plan PATH --mission M --apply --tracker-root DIR --actor ACTOR"
@@ -1205,7 +1200,7 @@ function runPlanningConvertApply(
 			if (details.status === "closed" || details.status === "tombstone") {
 				// A finished bead stays in the plan; it blocks nothing as long as the plan would not change it.
 				const contribution = data.mission + ":" + item.slug;
-				const recorded = splitLines(details.notes).some((line) => line.trim() === contribution);
+				const recorded = splitPlanLines(details.notes).some((line) => line.trim() === contribution);
 				const stored = acceptanceBoxes(details.acceptance_criteria).map(criterionText);
 				const missing = missingBoxTexts(acceptanceBoxes(item.acceptance).map(criterionText), stored);
 				if (!recorded || missing.length)
@@ -1229,7 +1224,7 @@ function runPlanningConvertApply(
 			for (const candidate of noteList.issues) {
 				const candidateDetails = loadDetails(candidate.id);
 				if (!candidateDetails) return refuse("cannot preflight contribution " + contribution + ": " + (detailsError ?? "br show failed"));
-				if (candidate.id !== issue.id && splitLines(candidateDetails.notes).some((line) => line.trim() === contribution))
+				if (candidate.id !== issue.id && splitPlanLines(candidateDetails.notes).some((line) => line.trim() === contribution))
 					return refuse("contribution " + contribution + " already belongs to tracker issue " + candidate.id);
 			}
 			targetBySlug.set(item.slug, { kind: "existing", id: issue.id, reused: false, details });
@@ -1247,7 +1242,7 @@ function runPlanningConvertApply(
 		for (const candidate of noteList.issues) {
 			const details = loadDetails(candidate.id);
 			if (!details) return refuse("cannot preflight note match for " + token + ": " + (detailsError ?? "br show failed"));
-			if (splitLines(details.notes).some((line) => line.trim() === token)) byNote.push(candidate);
+			if (splitPlanLines(details.notes).some((line) => line.trim() === token)) byNote.push(candidate);
 		}
 		const matches = new Map<string, NativeIssue>();
 		for (const issue of [...byExternalRef, ...byNote]) matches.set(issue.id, issue);
@@ -1386,7 +1381,7 @@ function runPlanningConvertApply(
 		amendmentGroups.set(target.id, group);
 	}
 	for (const [id, group] of amendmentGroups) {
-		const noteLines = splitLines(group.details.notes).map((line) => line.trim());
+		const noteLines = splitPlanLines(group.details.notes).map((line) => line.trim());
 		const acceptanceAdded: string[] = [];
 		const contributionsAdded: string[] = [];
 		const storedTexts = acceptanceBoxes(group.details.acceptance_criteria).map(criterionText);
@@ -1559,8 +1554,8 @@ function runPlanningConvertApply(
 						counts.set(text, count - 1);
 					}
 				}
-				const beforeNotes = splitLines(details.notes).map((line) => line.trim());
-				const afterNotes = splitLines(after.issue.notes).map((line) => line.trim());
+				const beforeNotes = splitPlanLines(details.notes).map((line) => line.trim());
+				const afterNotes = splitPlanLines(after.issue.notes).map((line) => line.trim());
 				const observedContributions = contributionsAdded.filter((token) => !beforeNotes.includes(token) && afterNotes.includes(token));
 				if (!observedAcceptance.length && !observedContributions.length) return { writes: [], error: null };
 				return {
@@ -1678,14 +1673,15 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	if (options.apply) initial.actor = options.actor;
 	let source: string;
 	try {
-		const stat = lstatSync(planPath);
-		if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PLAN_BYTES) throw new Error("--plan must be a regular file no larger than 8 MiB");
-		source = readFileSync(planPath, "utf8");
+		source = readConversionPlan(planPath);
 	} catch (error) {
 		initial.overall = "REFUSED";
 		initial.item_findings = [{ code: "PLAN_READ_FAILED", message: error instanceof Error ? error.message : String(error) }];
 		return finish(initial, 1);
 	}
+	const unknownFindings = checkPlanUnknowns(source);
+	if (unknownFindings.length)
+		return finish({ ...initial, overall: "REFUSED", item_findings: unknownFindings }, 1);
 	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd });
 	const items = parsed.items;
 	const findings = itemFindings(items, mission);
@@ -2043,7 +2039,7 @@ function readAdmissionOracles(items: PlanItem[], planDir: string, diagnostics: A
 
 /** Ticking a box is progress; edits to the criterion are a revision. */
 function admissionAcceptance(text: string): string {
-	return splitLines(canonicalAcceptance(text)).map(line => line.startsWith("- [x] ") ? "- [ ] " + line.slice(6) : line).join("\n").trim();
+	return splitPlanLines(canonicalAcceptance(text)).map(line => line.startsWith("- [x] ") ? "- [ ] " + line.slice(6) : line).join("\n").trim();
 }
 
 function observeAdmissionProjection(items: PlanItem[], mission: string, readNative: (args: string[]) => string, diagnostics: AdmissionDiagnostic[]): AdmissionProjection {
@@ -2096,7 +2092,7 @@ function observeAdmissionProjection(items: PlanItem[], mission: string, readNati
 			|| details.status !== listedIssue.status || details.issue_type !== listedIssue.issue_type)
 			throw new Error("Tracker issue changed during admission: " + id);
 		const token = mission + ":" + item.slug;
-		const hasIdentity = details.external_ref === token || splitLines(details.notes).some(note => note.trim() === token);
+		const hasIdentity = details.external_ref === token || splitPlanLines(details.notes).some(note => note.trim() === token);
 		const automaticParent = item.existing === "(new)" && !item.parent;
 		const expectedParent = item.parent ?? (automaticParent ? missionParents?.[0]?.id : undefined);
 		if (!hasIdentity || details.issue_type !== item.type || details.status === "tombstone"
@@ -2210,7 +2206,11 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	} catch (error) {
 		return unknown("PLAN_READ_FAILED", String(error));
 	}
-	try { checkAdmissionPlan(parsed, mission, diagnostics); for (const item of checkPlanCitations(source, { root: cwd }).findings) diagnostics.push({ code: item.code, line: item.line, message: item.message }); }
+	try {
+		checkAdmissionPlan(parsed, mission, diagnostics);
+		for (const finding of checkPlanUnknowns(source)) diagnostics.push(finding);
+		for (const item of checkPlanCitations(source, { root: cwd }).findings) diagnostics.push({ code: item.code, line: item.line, message: item.message });
+	}
 	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
 	const review = parseAdmissionReview(parsed.reviewLines);
 	if ("code" in review) return { verdict: "FAIL", diagnostics: [...diagnostics, review] };
