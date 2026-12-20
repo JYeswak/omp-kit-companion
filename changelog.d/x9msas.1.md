@@ -1,0 +1,1 @@
+- Add signed clean-Linux release receipts for independent verification of the documented installer and public test journey. A changed release archive is refused before installation.
