@@ -44,7 +44,7 @@
  * no open fds) like any other.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
 import { incarnationSync, safePid, type Incarnation } from "./proc.ts";
@@ -93,16 +93,20 @@ export function copyHostile(root: string): boolean {
 	return hostile;
 }
 
-export function localScratchRoot(preferred: string): { root: string; basis: string } {
-	if (!copyHostile(preferred)) return { root: preferred, basis: "preferred=copy-ok" };
-	for (const candidate of [ownedTmpRoot(), "/tmp", "/var/tmp"]) {
+export function localScratchRoot(
+	preferred: string,
+	opts: { fallbacks?: readonly string[]; hostile?: (root: string) => boolean } = {},
+): { root: string; basis: string } {
+	const hostile = opts.hostile ?? copyHostile;
+	if (!hostile(preferred)) return { root: preferred, basis: "preferred=copy-ok" };
+	for (const candidate of opts.fallbacks ?? [ownedTmpRoot(), "/tmp", "/var/tmp"]) {
 		let isDir = false;
 		try {
 			isDir = statSync(candidate).isDirectory();
 		} catch {
 			isDir = false;
 		}
-		if (isDir && !copyHostile(candidate)) return { root: candidate, basis: `moved-off-copy-hostile=${candidate}` };
+		if (isDir && !hostile(candidate)) return { root: realpathSync(candidate), basis: `moved-off-copy-hostile=${candidate}` };
 	}
 	return { root: preferred, basis: "no-local-root=copy-hostile" };
 }
