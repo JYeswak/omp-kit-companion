@@ -6,7 +6,6 @@
     "extensions/ee-ambient-session-start.ts": 1,
     "extensions/ee-failure-journal.ts": 1,
     "extensions/kit-flywheel-guard.ts": 2,
-    "extensions/kit-mail-wake.ts": 1,
     "extensions/kit-upgrade-notice.ts": 2,
     "extensions/rch-lane-bind-bridge.ts": 1,
     "extensions/rch-mutator.ts": 1,
@@ -20,6 +19,6 @@
   },
   "schema": 1,
   "totals": {
-    "portable-paths": 20
+    "portable-paths": 19
   }
 }

@@ -18,5 +18,7 @@
 - Doctor keeps the Board as the default mail backend (no `FLEET_MAIL_BACKEND` needed); the review-route and close fixtures answer the Board reservation read, and the spawn-env script suite keeps its Unix socket inside the short scratch path.
 - The SDK lifecycle test drives the Board-only inbox wake against a loopback Board (no `kit-agent-mail-guard` import, no `am` backend/read deps, no forbidden-tool refusal); its pause, composer, goal and activity-journal assertions stay.
 - Holder liveness reads live seats and Board reservations only; the Agent Mail store, its mail activity and its identity directory no longer participate.
-- `br-shim` reads Board reservations instead of `am file_reservations`, and the gate-plane fixture no longer fakes an `am` binary.
+- `br-shim` reads Board reservations instead of `am file_reservations`, preferring the `omp-kit` on `PATH` and falling back to the kit beside the shim; the gate-plane fixture no longer fakes an `am` binary.
 - Doctor reports the retired `am` mail backend as `MAIL_BACKEND_RETIRED` and keeps the Board as the default backend (`board`) when `FLEET_MAIL_BACKEND` is unset; `omp-kit next` prints no `am` action hint, the `--mail-archive` help and identity action drop their `am` directions, and the NOAM2 probe rejects `$(am …)` and mid-array `"am",` shapes.
+- Board holds marked non-exclusive no longer refuse tracker writes in `br-shim`, matching the Board conflict rules.
+- `skill-mine` reads only an explicit `--mail-archive` or the default mail archive; the retired live `am` probe is removed.

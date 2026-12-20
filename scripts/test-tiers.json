@@ -10,7 +10,6 @@
     "extensions/fleet-guard.test.ts",
     "extensions/fleet-policy.test.ts",
     "extensions/gate-events.test.ts",
-    "extensions/kit-agent-mail-guard.test.ts",
     "extensions/kit-callback.test.ts",
     "extensions/kit-composer-state.test.ts",
     "extensions/kit-flywheel-guard-closeauth.test.ts",
@@ -21,7 +20,6 @@
     "extensions/kit-guard-optin.test.ts",
     "extensions/kit-inbox-wake.test.ts",
     "extensions/kit-loop-guard.test.ts",
-    "extensions/kit-mail-wake.test.ts",
     "extensions/kit-save-guard-board.test.ts",
     "extensions/kit-seat-identity.test.ts",
     "extensions/kit-upgrade-notice-subagent.test.ts",
@@ -65,11 +63,8 @@
     "tests/cli/admit-deadlock.test.ts",
     "tests/cli/agent-chrome.test.ts",
     "tests/cli/agent-fix-beads.test.ts",
-    "tests/cli/agent-mail-guard-soft.test.ts",
-    "tests/cli/agent-mail-root-gate.test.ts",
     "tests/cli/agent-spawn-env.test.sh",
     "tests/cli/agent-trailer.test.sh",
-    "tests/cli/am-retain.test.ts",
     "tests/cli/apply-extensions.test.ts",
     "tests/cli/apply-plugin.test.ts",
     "tests/cli/apply-policy-fp72.135.1.23.test.ts",
@@ -524,7 +519,6 @@
     "tests/cli/stash-janitor.test.ts",
     "tests/cli/state-root.test.ts",
     "tests/cli/state.test.ts",
-    "tests/cli/storage-root-gate.test.sh",
     "tests/cli/suite-lease-owner.test.sh",
     "tests/cli/suite-runtime.test.sh",
     "tests/cli/sync-check.test.sh",
@@ -754,11 +748,7 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
-    "extensions/kit-agent-mail-guard.test.ts": {
-      "elapsed_s": 5.692,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
+
     "extensions/kit-callback.test.ts": {
       "elapsed_s": 0.527,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -809,11 +799,7 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
-    "extensions/kit-mail-wake.test.ts": {
-      "elapsed_s": 0.473,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
+
     "extensions/kit-save-guard-board.test.ts": {
       "elapsed_s": 1.299,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1029,16 +1015,6 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
-    "tests/cli/agent-mail-guard-soft.test.ts": {
-      "elapsed_s": 0.643,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/agent-mail-root-gate.test.ts": {
-      "elapsed_s": 1.235,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
     "tests/cli/agent-spawn-env.test.sh": {
       "elapsed_s": 0.643,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1049,11 +1025,7 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
-    "tests/cli/am-retain.test.ts": {
-      "elapsed_s": 1.633,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
+
     "tests/cli/apply-extensions.test.ts": {
       "elapsed_s": 6.813,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3311,11 +3283,6 @@
     },
     "tests/cli/state.test.ts": {
       "elapsed_s": 1.365,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/storage-root-gate.test.sh": {
-      "elapsed_s": 9.275,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },

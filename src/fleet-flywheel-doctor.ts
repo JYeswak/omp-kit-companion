@@ -31,7 +31,7 @@ export interface FleetIo {
 	openSessionFiles(pids: readonly number[]): Map<number, string[]>;
 	mtimeMs(path: string): number | null;
 	sleep(ms: number): void;
-	/** Agent Mail messages sent at or after sinceUs, grouped by project and sender; a string is the unavailability reason. */
+	/** Mail send census at or after sinceUs, grouped by project and sender; a string is the unavailability reason. */
 	mailSends(sinceUs: number): MailSends[] | string;
 	readFile(path: string): string | null;
 	git(repo: string, args: readonly string[]): string | null;
@@ -422,7 +422,7 @@ export function inspectCommunicationPurgatory(io: FleetIo): Finding[] {
 	const now = io.nowMs();
 	const since = now - PURGATORY_WINDOW_MS;
 	const sends = io.mailSends(since * 1000);
-	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Agent Mail store unavailable: ${sends}`, recommended_action: "Read mail activity from the local Board; the Agent Mail store is retired." }];
+	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Mail send census unavailable: ${sends}`, recommended_action: "No action required; communication purgatory needs a send census." }];
 	const rows: Finding[] = [];
 	let evaluated = 0;
 	for (const { repo, seat, count } of sends) {
@@ -484,11 +484,11 @@ function extractResultRef(text: string): { found: boolean; value: unknown } {
  * Retained evidence: a DONE/close comment in a known repo's tracker that cites a native full-test `result_ref`
  * (`result_ref: {json}`) is checked by verifyEvidenceReference against the retained bytes and the git-tracked
  * tracker pointer. A DONE that reports failures but carries no citation is incomplete too. Repos are the ones
- * that sent Agent Mail in the last 24 h; work is capped per repo and reads only readFile and git.
+ * in the mail send census from the last 24 h; work is capped per repo and reads only readFile and git.
  */
 export function inspectRetainedEvidence(io: FleetIo): Finding[] {
 	const sends = io.mailSends((io.nowMs() - EVIDENCE_WINDOW_MS) * 1000);
-	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Agent Mail store unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Read mail activity from the local Board; the Agent Mail store is retired." }];
+	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Mail send census unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Run retained-evidence checks on the host holding the repositories' .beads/issues.jsonl." }];
 	const repos = [...new Set(sends.map((row) => row.repo))].slice(0, EVIDENCE_MAX_REPOS);
 	const rows: Finding[] = [];
 	let verified = 0, citedChecked = 0, unreadable = 0;

@@ -123,10 +123,8 @@ function seat(home: string, board: { url: string }, extra: Partial<InboxWakeDeps
 	};
 	const deps: InboxWakeDeps = {
 		home,
-		env: { AGENT_NAME: AGENT, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", BOARD_COALESCE_MS: "0", ...env },
+		env: { AGENT_NAME: AGENT, AGENT_MAIL_PROJECT: "/repo", BOARD_COALESCE_MS: "0", ...env },
 		policyOn: async () => true,
-		// Never called on the board backend; its presence also skips the once-per-process load guard.
-		read: async () => { throw new Error("am read on the board backend"); },
 		boardClient: { url: board.url, token: TOKEN },
 		boardLoop: false,
 		...extra,
@@ -221,7 +219,7 @@ test.each(["env", "file"])("BOARDLOOP rejects non-loopback credentials from %s w
 	const configured = source === "env" ? { ...env, BOARD_URL: client.url, BOARD_TOKEN: client.token } : env;
 	const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ actor: ACTOR }));
 	try {
-		const s = seat(home, board, { boardClient: undefined }, configured);
+		const s = seat(home, board, { boardClient: client }, configured);
 		await s.start();
 		await s.tick();
 		expect(fetchSpy).not.toHaveBeenCalled();
@@ -354,16 +352,15 @@ describe("BOARDLIVE-S3 board wake", () => {
 		expect(s.sent).toHaveLength(1);
 	});
 
-	test("BOARDLIVE-S3 the am backend never contacts the board and keeps its own cursor file", async () => {
-		const { home, board } = setup([mention(1)]);
-		const reads: Array<number | null> = [];
-		const s = seat(home, board, {
-			read: async (_agent, _project, after) => { reads.push(after); return { events: [], next_cursor: 7, tail_cursor: 7 }; },
-		}, { FLEET_MAIL_BACKEND: "am" });
+	test("BOARDLIVE-S3 the retired am backend is absent: FLEET_MAIL_BACKEND=am still wakes through the Board", async () => {
+		const { home, board } = setup([mention(1, "old")]);
+		const s = seat(home, board, {}, { FLEET_MAIL_BACKEND: "am" });
 		await s.start();
+		board.events.push(mention(2, "board only"));
 		await s.tick();
-		expect(reads).toEqual([null, 7]);
-		expect(board.requests).toHaveLength(0);
+		expect(s.sent).toHaveLength(1);
+		expect(s.sent[0]!.content).toContain("board only");
+		expect(board.requests.length).toBeGreaterThan(0);
 	});
 });
 
@@ -459,9 +456,8 @@ async function taskSeat(home: string, board: { url: string }, clock: { ms: numbe
 	};
 	const deps: InboxWakeDeps = {
 		home,
-		env: { AGENT_NAME: agent, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", BOARD_COALESCE_MS: "0" },
+		env: { AGENT_NAME: agent, AGENT_MAIL_PROJECT: "/repo", BOARD_COALESCE_MS: "0" },
 		policyOn: async () => true,
-		read: async () => { throw new Error("am read on the board backend"); },
 		now: () => new Date(clock.ms),
 		boardClient: { url: board.url, token: TOKEN },
 		boardLoop: false,

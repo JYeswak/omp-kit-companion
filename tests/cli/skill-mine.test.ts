@@ -42,9 +42,6 @@ const BR_SH = `#!/bin/sh
 printf '%s\\n' "$*" >> "$(dirname "$0")/../br-calls.log"
 printf 'sk-test-1\\n'
 `;
-// Agent Mail is retired: the host `am` shim creates <HOME>/.local/state/omp-kit with mode 0755, which the kit's
-// state-root check then refuses. The fixture `am` exits 1, so the live-root probe finds no root and writes nothing.
-const AM_SH = "#!/bin/sh\nexit 1\n";
 
 // Live 0.11.0 shapes: wrapped turns with toolCall content items.
 const liveTurn = (role: string, content: unknown) => ({ type: "message", message: { role, content } });
@@ -75,7 +72,6 @@ function makeFixture(label: string, withCass = true): Fixture {
 	mkdirSync(bin, { recursive: true });
 	if (withCass) put(join(bin, "cass"), CASS_SH, 0o755);
 	put(join(bin, "br"), BR_SH, 0o755);
-	put(join(bin, "am"), AM_SH, 0o755);
 
 	const sessions = [
 		{ source_path: "sess-a1", workspace: projA },
@@ -1051,30 +1047,18 @@ test("SKILLMINEFAIR1: CLI --source splits commas, stays case-sensitive, and refu
 	expect(JSON.stringify(bare)).toMatch(/--source needs/);
 }, fixtureDeadlineS() * 1000);
 
-// SKILLMINEFAIR1 follow-up: the live `am` probe runs inside mail's window, so
-// it is clamped to mail's remaining share. A hanging `am` is killed at the
-// share and Git still mines its months.
-// Planted negative: the fixed 20 s probe burns the whole budget and Git mines 0 months.
-const HANG_AM_SH = `#!/bin/sh
-if [ "$1" = "robot" ]; then sleep 30; fi
-echo "unexpected am argv: $*" >&2; exit 2
-`;
-
-test("SKILLMINEFAIR1: a hanging am probe cannot consume Git's reserved share", async () => {
+// SKILLMINEFAIR1 follow-up: no --mail-archive is given and the default
+// archive is absent, so mail is UNAVAILABLE at once and Git still mines its
+// months inside its reserved share.
+test("SKILLMINEFAIR1: a missing mail archive cannot consume Git's reserved share", async () => {
 	const f = makeGitFixture("skill-mine-fair-amhang", "recurrence");
-	put(join(f.bin, "am"), HANG_AM_SH, 0o755);
 	const report = await runSkillMine({
 		...f.options, mailArchive: undefined, since: "365d", projects: [f.gitA, f.gitB],
 		wallBudgetS: 6, gitMonthsPerRun: 2,
 	});
-	// The killed probe reports no live root and no --mail-archive is given, so mail is UNAVAILABLE and the run
-	// reads DEGRADED (MINESTATUS1); Git still mined.
 	expect(report.sources.mail.status).toBe("UNAVAILABLE");
 	expect(report.sources.git.status).toBe("OK");
 	expect(report.overall).toBe("DEGRADED");
-	// No elapsed assertion: the git-months bound below is the load-independent
-	// proof (the fixed-20 s probe starves Git to 0 months). Mail timing rides
-	// on the clamped probe, not on a literal bound.
 	expect(report.coverage.git.months_mined.length).toBeGreaterThanOrEqual(1);
 	expect(report.coverage.budgets.git.budget_ms).toBe(2400);
 }, fixtureDeadlineS() * 1000);

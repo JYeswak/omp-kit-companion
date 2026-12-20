@@ -371,6 +371,8 @@ for hold in data["holds"]:
     if any(separator in value for value in (path, holder, hold_id) for separator in ("\t", "\n", "\r")):
         sys.stderr.write("malformed Board hold characters\n")
         sys.exit(2)
+    if not hold.get("exclusive"):
+        continue
     if holder.lower() == agent.lower():
         continue
     if until <= now_ms:
@@ -383,11 +385,13 @@ for row in rows:
     print(row)
 ' "$reservation_kitlib" "$tracker_project" "$AGENT_NAME" "$@"
 	}
+	# NOAM2: prefer the omp-kit on PATH, which the gate-plane probe points at a clean
+	# reservations wrapper; fall back to the kit beside the shim when PATH has none.
 	reservation_cli=""
-	if [ -x "$reservation_kit_root/bin/omp-kit" ]; then
-		reservation_cli="$reservation_kit_root/bin/omp-kit"
-	elif command -v omp-kit >/dev/null 2>&1; then
+	if command -v omp-kit >/dev/null 2>&1; then
 		reservation_cli=$(command -v omp-kit)
+	elif [ -x "$reservation_kit_root/bin/omp-kit" ]; then
+		reservation_cli="$reservation_kit_root/bin/omp-kit"
 	fi
 	if [ -n "$reservation_cli" ]; then
 		reservation_out=$(reservation_read "$reservation_cli" reservations --json --project "$tracker_project" 2>&1)
