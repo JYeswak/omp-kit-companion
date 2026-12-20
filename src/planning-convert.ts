@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import type { PresentationResult } from "./output.ts";
-import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts"; import { checkPlanCitations, emptyPlanCitationReport, type PlanCitationReport } from "./planning-cite.ts"; import { planningSkillsLines, readSkillsBesidePlan, type PlanSkillFinding } from "./planning-skills.ts";
+import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type PlanningScoreSnapshot } from "./planning-score.ts"; import { checkPlanCitations, emptyPlanCitationReport, type PlanCitationReport } from "./planning-cite.ts"; import { planningSkillsLines, readSkillsBesidePlan, type PlanSkillFinding } from "./planning-skills.ts"; import { checkPlanMustEnforcers, type PlanMustReport } from "./planning-must-enforcer.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
@@ -147,7 +147,7 @@ type ConvertReport = {
 	br_list_exit_code: number | null;
 	br_list_error: string | null;
 	planning_score_bead_metrics: PlanningBeadMetrics; claim_citations: PlanCitationReport;
-	beads_over_one_product_file: ProductFileWidthEntry[]; planning_skills?: PlanSkillFinding[];
+	beads_over_one_product_file: ProductFileWidthEntry[]; planning_skills?: PlanSkillFinding[]; plan_must_enforcers?: PlanMustReport;
 	planning_stations?: PlanningStationReport;
 	database_path?: string;
 	db_refusal?: string;
@@ -996,7 +996,7 @@ function reportText(data: ConvertReport): string {
 	lines.push("", "Item findings:");
 	if (!data.item_findings.length) lines.push("(none)");
 	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "") + " " + finding.code + ": " + finding.message);
-	lines.push("", "Claim citations:"); const claim = data.claim_citations ?? emptyPlanCitationReport(); if (!claim.findings.length) lines.push("(none)"); else for (const finding of claim.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); lines.push("", "Beads over one product file:");
+	lines.push("", "Claim citations:"); const claim = data.claim_citations ?? emptyPlanCitationReport(); if (!claim.findings.length) lines.push("(none)"); else for (const finding of claim.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); const must = data.plan_must_enforcers; lines.push("", "Must/enforcer checks:"); if (!must || !must.findings.length) lines.push("(none)"); else for (const finding of must.findings) lines.push("- (line " + finding.line + ") " + finding.code + ": " + finding.message); lines.push("", "Beads over one product file:");
 	const widthEntries = data.beads_over_one_product_file ?? [];
 	if (!widthEntries.length) lines.push("(none)");
 	else for (const entry of widthEntries) lines.push("- " + entry.slug + " (line " + entry.line + "): " + entry.product_files.join(", "));
@@ -1077,7 +1077,7 @@ function baseReport(planPath: string, mission: string, dbDir: string): ConvertRe
 		br_cycle_stdout: "", br_cycle_stderr: "", br_cycle_error: null,
 		br_list_exit_code: null, br_list_error: null,
 		planning_score_bead_metrics: { median_description_chars: null, planning_score_median_chars: null, acceptance_share: null, deps_per_bead: null, mission_beads: null },
-		beads_over_one_product_file: [], claim_citations: emptyPlanCitationReport(),
+		beads_over_one_product_file: [], claim_citations: emptyPlanCitationReport(), plan_must_enforcers: { status: "PASS", normative_sentences: 0, findings: [] },
 	};
 }
 
@@ -1681,7 +1681,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	const unknownFindings = checkPlanUnknowns(source);
 	if (unknownFindings.length)
 		return finish({ ...initial, overall: "REFUSED", item_findings: unknownFindings }, 1);
-	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd });
+	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd }); const mustReport = checkPlanMustEnforcers(source);
 	const items = parsed.items;
 	const findings = itemFindings(items, mission);
 	const coverage = coverageFindings(items);
@@ -1693,7 +1693,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		item_findings: findings,
 		uncovered_what_letters: coverage,
 		dependency_cycles: graph.cycles,
-		beads_over_one_product_file: productFileWidthReport(source), claim_citations: citationReport, planning_skills: readSkillsBesidePlan(planPath).findings,
+		beads_over_one_product_file: productFileWidthReport(source), claim_citations: citationReport, planning_skills: readSkillsBesidePlan(planPath).findings, plan_must_enforcers: mustReport,
 	});
 	if (!items.length && !parsed.unparseable.length)
 		return refuse("NO_PLAN_ITEMS", "no executable plan items found: executable items must sit inside a fenced ```text block");
@@ -1855,7 +1855,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	});
 	const clean = parsed.unparseable.length === 0 && findings.length === 0 && coverage.length === 0 && graph.cycles.length === 0 &&
 		createFailures.length === 0 && created.length === items.length && dependencyFailures.length === 0 &&
-		lintClean === true && cycleClean === true && listed?.exit_code === 0 && !listed.error && nativeList.error === null && citationReport.findings.length === 0;
+		lintClean === true && cycleClean === true && listed?.exit_code === 0 && !listed.error && nativeList.error === null && citationReport.findings.length === 0 && mustReport.findings.length === 0;
 	initial.overall = clean ? "CLEAN" : "FINDINGS";
 	return finish(initial, clean ? 0 : 1);
 }
