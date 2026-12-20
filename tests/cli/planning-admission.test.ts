@@ -9,7 +9,7 @@ import * as processRunner from "../../src/kitlib/run.ts";
 import type { PlanningAdmissionBinding, readPlanningAdmission } from "../../src/planning-convert.ts";
 import { loadPlanningScoreConfig, scorePlanningSnapshot } from "../../src/planning-score.ts";
 import { paneLockPath } from "../../src/send.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { planningFixture, type ApplyPlanItem } from "./planning-convert.helpers.ts";
 import { cli, dispatchedPayloads, goalFixture } from "./project-add.helpers.ts";
 
@@ -102,9 +102,16 @@ function admissionBudgetFixture(items: number, unrelated = 0) {
 		}),
 		...Array.from({ length: unrelated }, (_, i) => row(`core8-unrelated-${i}`)),
 	];
-	f.initializeTracker(trackerRoot);
+	const br = resolveRealBr(process.env.PATH);
+	if (!br.ok) throw new Error(br.reason);
+	const nativeArgs = ["--db", join(trackerRoot, ".beads", "beads.db"), "--no-auto-import", "--no-auto-flush", "--no-daemon", "--json", "--no-color"];
+	// Keep br's own import helpers off a possible ovnfs checkout mount as well as its database.
+	const fixtureEnv = { ...process.env, TMPDIR: trackerRoot, TMP: trackerRoot, TEMP: trackerRoot };
+	const init = runFixture([br.path, ...nativeArgs, "init", "--prefix", "core8"], { cwd: trackerRoot, env: fixtureEnv });
+	expect(init.rc, new TextDecoder().decode(init.stderr)).toBe(0);
 	writeFileSync(join(trackerRoot, ".beads", "issues.jsonl"), trackerRows.map(value => JSON.stringify(value)).join("\n") + "\n");
-	f.nativeOutput(["sync", "--import-only"], trackerRoot);
+	const imported = runFixture([br.path, ...nativeArgs, "sync", "--import-only"], { cwd: trackerRoot, env: fixtureEnv, floor_s: 30 });
+	expect(imported.rc, new TextDecoder().decode(imported.stderr)).toBe(0);
 	writeFileSync(planPath, plan);
 	seedEvidence(trackerRoot);
 	const projection = nodes.map(node => ({
@@ -162,8 +169,12 @@ test("control PLANADMITBUDGET1 unreadable and changing inputs", async () => {
 			if (mode === "timeout")
 				return run(["python3", "-c", "import sys,time; time.sleep(float(sys.argv[1]))", String(options.deadline_s + 1)], options);
 			if (mode === "truncated") return run(argv, { ...options, max_output_bytes: 128 });
-			if (mode === "partial" && argv.length - argv.indexOf("--") - 1 > 1) return run(argv.slice(0, -1), options);
 			const result = run(argv, options);
+			if (mode === "partial" && result.rc === 0) {
+				// Drop a row from either a singleton parent read or a candidate batch.
+				const rows = JSON.parse(new TextDecoder().decode(result.stdout));
+				return { ...result, stdout: new TextEncoder().encode(JSON.stringify(rows.slice(0, -1))) };
+			}
 			if (mode === "drift") writeFileSync(fixture.oraclePath, oracle + "# changed during native readback\n");
 			return result;
 		});
