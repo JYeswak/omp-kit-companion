@@ -176,7 +176,7 @@ const VALID_TYPES = ["task", "feature", "bug", "epic"];
 const REQUIRED_FIELDS = ["type", "priority", "labels", "depends-on", "existing", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM"];
 const NATIVE_ARGS = ["--no-auto-import", "--no-auto-flush", "--no-daemon", "--no-color"];
 const REVIEW_PREFIX = "Planning-Review:";
-function isSlug(value: string): boolean {
+export function isSlug(value: string): boolean {
 	if (!value || value.startsWith("-") || value.endsWith("-")) return false;
 	for (const character of value) if (!ALLOWED_SLUG_CHARS.includes(character)) return false;
 	return true;
@@ -1924,7 +1924,7 @@ function parseAdmissionReview(lines: string[]): { evidence: string; delivery: De
 		return { code: "DELIVERY_INVALID", message: "Declare delivery kind independent or release with distinct integration, release and optional slugs" };
 	return { evidence, delivery, reviewer: reviewer.trim(), author: typeof author === "string" ? author.trim() : null };
 }
-
+export function planningReviewStatus(source: string) { const { reviewLines, items } = parsePlan(source); return { declared: reviewLines.length > 0, valid: !("code" in parseAdmissionReview(reviewLines)), existing: items.filter(item => item.existing !== "(new)").map(item => [item.existing.endsWith(" (amend)") ? item.existing.slice(0, -8) : item.existing, item.slug] as const) }; }
 /** Detect duplicate replay observations despite changes to the checklist label or prose. */
 function duplicateNegativeScopes(item: PlanItem): string[] {
 	const controls = new Map<string, number>();
