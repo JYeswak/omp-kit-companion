@@ -5,7 +5,7 @@
 // process group under a root this test owns (made with ownedTmp itself) and
 // removes in `finally`, so the test leaves nothing behind.
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
@@ -235,10 +235,10 @@ describe("kitlib tmp in-process surface", () => {
 		cleanupAllOwnedTmp();
 	});
 
-	test("root defaults to os.tmpdir() and cleanupAllOwnedTmp removes every live dir", () => {
+	test("root defaults to the canonical os.tmpdir() and cleanupAllOwnedTmp removes every live dir", () => {
 		const first = ownedTmp("kitlib-default");
 		const second = ownedTmp("kitlib-default");
-		expect(first.path.startsWith(`${tmpdir().replace(/\/$/, "")}/kitlib-default.${process.pid}.`)).toBe(true); // tempsafe: conformance of the default os.tmpdir root
+		expect(first.path.startsWith(join(realpathSync(tmpdir()), `kitlib-default.${process.pid}.`))).toBe(true); // tempsafe: conformance of the default os.tmpdir root
 		expect(first.path).not.toBe(second.path);
 		cleanupAllOwnedTmp();
 		expect(existsSync(first.path) || existsSync(second.path)).toBe(false);
