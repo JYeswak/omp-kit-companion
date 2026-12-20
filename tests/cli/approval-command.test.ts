@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readApproval } from "../../src/approval-binding.ts";
+import { classifyChangePaths, readApproval } from "../../src/approval-binding.ts";
 import { recordApproval, reviewApproveCommand } from "../../src/approval-command.ts";
 import type { BeadFacts } from "../../src/approval-command.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -31,7 +31,7 @@ const git = (repo: string, args: string[]): string => {
 /** A tracker fixture: the bead the reviewer is approving, read by the injected reader instead of `br`. */
 const beadOf = (assignee: string | null): (() => Promise<BeadFacts>) => async () => ({ assignee, acceptance: BOXES });
 
-function fixture(): { repo: string; env: Record<string, string>; srcOnly: string; touchesTests: string } {
+function fixture(sourceAlongsideTests?: string): { repo: string; env: Record<string, string>; srcOnly: string; touchesTests: string } {
 	const root = ownedTmp("approval-command-test").path;
 	const repo = join(root, "repo");
 	mkdirSync(join(repo, "src"), { recursive: true });
@@ -47,6 +47,9 @@ function fixture(): { repo: string; env: Record<string, string>; srcOnly: string
 	git(repo, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "Bead: ompkit-fixture1 two"]);
 	const srcOnly = git(repo, ["rev-parse", "HEAD"]).trim();
 	writeFileSync(join(repo, "tests", "two.test.ts"), "// fixture\n");
+	if (sourceAlongsideTests !== undefined) {
+		writeFileSync(join(repo, "src", sourceAlongsideTests), "export const enabled = true;\n");
+	}
 	git(repo, ["add", "-A"]);
 	git(repo, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "tests change"]);
 	const touchesTests = git(repo, ["rev-parse", "HEAD"]).trim();
@@ -54,6 +57,38 @@ function fixture(): { repo: string; env: Record<string, string>; srcOnly: string
 	mkdirSync(home, { recursive: true });
 	return { repo, env: { HOME: home }, srcOnly, touchesTests };
 }
+
+test("admission_source_classification keeps gate approval scoped to the admission modules", () => {
+	for (const path of ["src/heavy.ts", "src/kitlib/load.ts", "src/service-run.ts", "src/bead-pipeline.ts"]) {
+		expect(classifyChangePaths([path]), path).toEqual(["gate"]);
+	}
+	for (const path of ["src/kitlib/run.ts", "src/heavy-report.ts", "src/heavy.ts.map", "src/nested/service-run.ts"]) {
+		expect(classifyChangePaths([path]), path).toEqual([]);
+	}
+});
+
+test("test_only_approval_refused_for_gate_source while explicit test,gate approval records", async () => {
+	const f = fixture("heavy.ts");
+	const flags = new Map<string, string | true>([
+		["--export", f.touchesTests], ["--project", f.repo], ["--actor", "Reviewer"], ["--approve-classes", "test"],
+	]);
+	const request = { argument: BEAD, json: true, flags };
+	const deps = { env: f.env, readBead: beadOf("Author Seat") };
+
+	const refused = await reviewApproveCommand(request, deps);
+	expect(refused.code).toBe(2);
+	expect(refused.errors?.[0]?.code).toBe("GATE_APPROVAL_REQUIRED");
+	expect(refused.errors?.[0]?.remediation).toContain("--approve-classes test,gate");
+	expect(readApproval(f.env, BEAD)).toBeNull();
+
+	flags.set("--approve-classes", "test,gate");
+	const approved = await reviewApproveCommand(request, deps);
+	expect(approved.code).toBe(0);
+	expect(readApproval(f.env, BEAD)).toMatchObject({
+		export: f.touchesTests,
+		approved_classes: ["test", "gate"],
+	});
+});
 
 describe("AUTHORVERIFY1 review approve", () => {
 	test("AUTHORVERIFY1 an author's own seat is refused as the reviewer", async () => {
