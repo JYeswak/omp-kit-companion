@@ -7,6 +7,7 @@ import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
 import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts";
+import { checkPlanningStations, planningStationLines, type PlanningStationReport } from "./planning-stations.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
 import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
@@ -147,6 +148,7 @@ type ConvertReport = {
 	br_list_error: string | null;
 	planning_score_bead_metrics: PlanningBeadMetrics; claim_citations: PlanCitationReport;
 	beads_over_one_product_file: ProductFileWidthEntry[]; planning_skills?: PlanSkillFinding[];
+	planning_stations?: PlanningStationReport;
 	database_path?: string;
 	db_refusal?: string;
 	apply?: boolean;
@@ -990,6 +992,7 @@ function reportText(data: ConvertReport): string {
 		if (entry.missing_planted_negative) missing.push("missing planted-negative");
 		lines.push("- " + entry.slug + " (line " + entry.line + ") WHAT " + entry.letter + ": " + missing.join(", "));
 	}
+	if (data.planning_stations) lines.push(...planningStationLines(data.planning_stations));
 	lines.push("", "Item findings:");
 	if (!data.item_findings.length) lines.push("(none)");
 	else for (const finding of data.item_findings) lines.push("- " + (finding.slug ?? "<plan>") + (finding.line ? " (line " + finding.line + ")" : "") + " " + finding.code + ": " + finding.message);
@@ -1659,25 +1662,21 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	const initial = baseReport(planPath, mission, requestedDb);
 	initial.apply = options.apply === true;
 	if (options.apply) initial.tracker_root = options.trackerRoot;
-	if (!mission || !isSlug(mission)) {
+	const refuse = (code: string, message: string): PresentationResult => {
 		initial.overall = "REFUSED";
-		initial.item_findings = [{ code: "INVALID_MISSION", message: "--mission must be a lowercase slug" }];
+		initial.item_findings = [{ code, message }];
 		return finish(initial, 1);
-	}
+	};
+	if (!isSlug(mission)) return refuse("INVALID_MISSION", "--mission must be a lowercase slug");
 	if (options.apply && (typeof options.actor !== "string" || !options.actor.trim() || options.actor !== options.actor.trim()
-		|| Array.from(options.actor).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127))) {
-		initial.overall = "REFUSED";
-		initial.item_findings = [{ code: "INVALID_ACTOR", message: "--apply requires an explicit non-empty --actor without surrounding whitespace or control characters" }];
-		return finish(initial, 1);
-	}
+		|| Array.from(options.actor).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)))
+		return refuse("INVALID_ACTOR", "--apply requires an explicit non-empty --actor without surrounding whitespace or control characters");
 	if (options.apply) initial.actor = options.actor;
 	let source: string;
 	try {
 		source = readConversionPlan(planPath);
 	} catch (error) {
-		initial.overall = "REFUSED";
-		initial.item_findings = [{ code: "PLAN_READ_FAILED", message: error instanceof Error ? error.message : String(error) }];
-		return finish(initial, 1);
+		return refuse("PLAN_READ_FAILED", error instanceof Error ? error.message : String(error));
 	}
 	const unknownFindings = checkPlanUnknowns(source);
 	if (unknownFindings.length)
@@ -1696,12 +1695,11 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		dependency_cycles: graph.cycles,
 		beads_over_one_product_file: productFileWidthReport(source), claim_citations: citationReport, planning_skills: readSkillsBesidePlan(planPath).findings,
 	});
-	if (!items.length && !parsed.unparseable.length) {
-		initial.item_findings = [...findings, { code: "NO_PLAN_ITEMS", message: "no executable plan items found: executable items must sit inside a fenced ```text block" }];
-		initial.overall = "REFUSED";
-		return finish(initial, 1);
-	}
+	if (!items.length && !parsed.unparseable.length)
+		return refuse("NO_PLAN_ITEMS", "no executable plan items found: executable items must sit inside a fenced ```text block");
 	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
+	initial.planning_stations = checkPlanningStations(source, items, cwd, parsed.reviewLines.length > 0);
+	if (initial.planning_stations.status === "FAIL") return finish(initial, 1);
 	const database = safeDbDirectory(requestedDb, cwd);
 	if ("error" in database) {
 		initial.overall = "REFUSED";
