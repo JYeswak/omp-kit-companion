@@ -8,7 +8,7 @@ const LOAD_DOCTOR_MODULE = process.env.LOAD_DOCTOR_MODULE ?? "../../src/load-doc
 const { censusLoad, loadAlert, measureCpuMs, parseDiskIops, parseMemoryPressure, parsePsSnapshot, parseTmuxSnapshot, writeCensus } = await import(LOAD_DOCTOR_MODULE);
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
-import { configure, entry, fixture, forgeHealthyStatfs, heavyEnv } from "./heavy-fixtures.ts";
+import { configure, entry, fixture, forgeHealthyStatfs, heavyEnv, seedJob } from "./heavy-fixtures.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -136,11 +136,12 @@ exit 1\n`);
 	expect(observe().heavy_jobs).toEqual([]);
 	expect(readFileSync(log, "utf8")).toContain("release-ready-observed");
 
-	// Plant high load in the native admission path, not in an alternate launcher.
+	// Occupy the sole real slot in the native admission path, not in an alternate launcher.
 	const ran = readFileSync(marker, "utf8");
-	git("commit", "-q", "--allow-empty", "-m", "new head under load");
+	await seedJob(root, { id: "qualification-holder" });
+	git("commit", "-q", "--allow-empty", "-m", "new head with the slot held");
 	const next = git("rev-parse", "HEAD");
-	start(next, { OMP_KIT_HEAVY_MAX_WAIT_S: "1", OMP_KIT_HEAVY_FAKE_LOAD1: "1000000" });
+	start(next, { OMP_KIT_HEAVY_MAX_WAIT_S: "1" });
 	await waitFor(() => readFileSync(log, "utf8").includes(`qualification did not complete for ${next} rc=75`));
 	// This admission fixture does not own a one-hour notification. Mark the
 	// fixture request's overdue delivery so its detached worker can exit.
@@ -148,7 +149,7 @@ exit 1\n`);
 	try { db.run("UPDATE requests SET overdue=1 WHERE sha=?", [next]); } finally { db.close(); }
 	await waitFor(() => readFileSync(log, "utf8").includes("reconciliation finished"));
 	const refused = readFileSync(log, "utf8");
-	expect(refused).toContain("RESOURCE_DEFERRED");
+	expect(refused).toContain("RESOURCE_DEFERRED: queue timeout");
 	expect(refused).not.toContain("qualification finished");
 	expect(refused).not.toContain("release-ready-observed");
 	expect(readFileSync(marker, "utf8")).toBe(ran);

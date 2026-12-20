@@ -1,11 +1,14 @@
 /** R-006 passes when discovery preserves legacy exits and publishes contextual custody/heavy exits,
  * including child passthrough semantics (42 must remain a child code, not a kit category).
  * The child control only exits 42; no custody mutation or build is executed. */
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { join, resolve } from "node:path";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { configure, fixture, invoke, seedJob } from "./heavy-fixtures.ts";
+
+afterAll(cleanupAllOwnedTmp);
 
 const entry = resolve(import.meta.dir, "../../src/cli.ts");
 
@@ -64,26 +67,19 @@ for (const verb of ["schema", "capabilities"]) {
 		} finally { tmp.cleanup(); }
 	}, 40_000);
 }
-// `heavy --no-wait` refuses with 75 (EX_TEMPFAIL) when machine load is over its bound; the 2026-11-04 e7e84913 verdict
-// got that 75 at a load the lead's own burner trial caused. The case pins heavy's admission load through its test seam
-// OMP_KIT_HEAVY_FAKE_LOAD1 (src/heavy.ts testFakeLoad) instead of reading live machine load, and a planted overload on
-// the same command proves the production --no-wait refusal is still 75 and never runs the child.
-async function heavyExit(fakeLoad1: string) {
- const tmp = ownedTmp("ergo1-child-exit");
- try {
-  const child = await run([process.execPath, entry, "heavy", "--disk-observer", "statfs", "--no-wait", "--max-runtime", "5", "--", process.execPath, "-e", "process.exit(42)"], {
-   cwd: tmp.path, env: { ...process.env, HOME: tmp.path, XDG_CONFIG_HOME: join(tmp.path, "config"), XDG_STATE_HOME: join(tmp.path, "state"),
-    OMP_KIT_HEAVY_FAKE_LOAD1: fakeLoad1, GITHUB_ACTIONS: "" },
-   deadline_s: fixtureDeadlineS(15),
-  });
-  return { rc: child.rc, stdout: new TextDecoder().decode(child.stdout) };
- } finally { tmp.cleanup(); }
-}
-test("heavy preserves a harmless child's exit 42", async () => {
- const child = await heavyExit("0");
- expect(child.rc).toBe(42);
+const childExit = ["heavy", "--no-wait", "--max-runtime", "5", "--", process.execPath, "-e", "process.exit(42)"];
+test("heavy preserves a harmless child's exit 42 even at high load", async () => {
+ const root = fixture();
+ configure(root, { slots: 1 });
+ const child = await invoke(root, childExit, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
+ expect(child.code, child.stderr).toBe(42);
  expect(child.stdout).toBe("");
-}, fixtureDeadlineS(20) * 1000);
-test("planted: heavy --no-wait over the load bound refuses 75 before the child runs", async () => {
- expect((await heavyExit("100000")).rc).toBe(75);
-}, fixtureDeadlineS(20) * 1000);
+}, fixtureDeadlineS(30) * 1000);
+test("planted: heavy --no-wait on a held slot refuses 75 before the child runs", async () => {
+ const root = fixture();
+ configure(root, { slots: 1 });
+ await seedJob(root, { id: "exit-contract-holder" });
+ const child = await invoke(root, childExit);
+ expect(child.code, child.stderr).toBe(75);
+ expect(child.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
+}, fixtureDeadlineS(30) * 1000);
