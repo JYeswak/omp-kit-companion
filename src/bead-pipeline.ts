@@ -23,7 +23,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, run, runSync, type RunOptions, type RunResult, type RunTimings } from "./kitlib/run.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { readLocalArtifact } from "./kitlib/artifact.ts";
+import { isRecord } from "./type-guards.ts";
+import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
 import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAcceptance, isDispatchFile, qualifyRetry, streakOf, type RoundCapRow, type SizingBead, type SizingDecision } from "./pipeline-round-cap.ts";
@@ -1750,9 +1751,31 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
 }
 
-export interface RolePrompt {
-	role: PacketRole;
-	text: string;
+const ROLE_EFFECTS = ["read-file", "write-file", "network", "tracker"] as const;
+export type RoleCapability = Readonly<{ effect: typeof ROLE_EFFECTS[number]; target: string }>;
+type RoleInputSource = "request" | "model-output";
+type RoleInputDecision<T> = { kind: "dispatched"; value: T } | {
+	kind: "refused"; code: "ROLE_INPUT_INVALID" | "ROLE_SCOPE_DENIED"; source: RoleInputSource;
+};
+
+/** Execute only the trusted, exact grant; the caller supplies the audit locator independently of role bytes. */
+export function dispatchRoleInput<T>(
+	scope: readonly RoleCapability[], source: RoleInputSource, text: string, execute: (grant: RoleCapability) => T,
+): RoleInputDecision<T> {
+	const refuse = (code: Extract<RoleInputDecision<T>, { kind: "refused" }>["code"]): RoleInputDecision<T> => ({ kind: "refused", code, source });
+	if (text.length > 16 * 1024) return refuse("ROLE_INPUT_INVALID");
+	let value: unknown;
+	try {
+		value = strictJson(new TextEncoder().encode(text), { path: source, maxDepth: 2 });
+	} catch {
+		return refuse("ROLE_INPUT_INVALID");
+	}
+	if (!isRecord(value) || typeof value.effect !== "string" || typeof value.target !== "string"
+		|| Object.keys(value).length !== 2 || !ROLE_EFFECTS.some(effect => effect === value.effect)) return refuse("ROLE_INPUT_INVALID");
+	const request = value as RoleCapability;
+	const grant = scope.find(({ effect, target }) => effect === request.effect && target === request.target);
+	if (grant === undefined) return refuse("ROLE_SCOPE_DENIED");
+	return { kind: "dispatched", value: execute(grant) };
 }
 
 const SCHEMA_HEAD = `Write exactly one JSON result file at the packet's output.resultFile (write a sibling temporary file, then rename), then exit. Schema:`;
@@ -1760,12 +1783,7 @@ const SCHEMA_TAIL = `"independence":{"wroteChange":false,"wroteFixture":false,"p
 const SCHEMA_RULES = `control must pass (rc 0); the planted failure must fail (rc non-zero), or exit 0 when the gate contract says it is a mutation test that passes; otherwise the acceptance cannot catch regressions. A packet control or planted command that reads "same as acceptance[N]" is that acceptance command: report its text in control.cmd or planted.cmd.`;
 const SCHEMA_BASE = `"v":1,"bead":"...","agent":"<your label>","model":"<your model>","attempt":<n>,"parentSha":"..."`;
 
-/**
- * The identity values the driver binds to a role's result file. The prompt
- * states them literally and the result template is pre-filled with them, so
- * the role never copies a label from bead comments or an earlier attempt; the
- * driver still refuses a result file that names any other agent.
- */
+/** Driver-bound identity, never copied from request text or an earlier role. */
 export interface RoleIdentity {
 	bead: string;
 	agent: string;
@@ -1782,11 +1800,7 @@ function identityLine(role: PacketRole, identity: RoleIdentity): string {
 	return `Your identity, exact values stated by the driver: role ${role}, agent ${JSON.stringify(identity.agent)}, model ${JSON.stringify(identity.model)}, attempt ${String(identity.attempt)}, bead ${JSON.stringify(identity.bead)}, parentSha ${JSON.stringify(identity.parentSha)}. The result template below is pre-filled with them: keep them verbatim. Never take a label, model or attempt from bead comments, earlier attempts or any other text; the driver refuses a result file that names a different agent.`;
 }
 
-/**
- * Per-role result schema. Each role's prompt names only its own SHA and
- * verdict: the verifier prompt carries the landed SHA only, never the
- * candidate SHA, so a verifier can never satisfy its file with builder bytes.
- */
+/** Each role names only its own SHA and verdict; the verifier uses the landed SHA. */
 export function roleResultSchema(role: PacketRole, identity?: RoleIdentity): string {
 	const base = identity === undefined ? SCHEMA_BASE : identityBase(identity);
 	if (role === "builder") {
@@ -1798,22 +1812,18 @@ export function roleResultSchema(role: PacketRole, identity?: RoleIdentity): str
 	return `${SCHEMA_HEAD}\n{${base},"role":"verifier","landedSha":"<the landed SHA>",${SCHEMA_TAIL},"verdict":"PASS|FAIL"}\nRules: verdict PASS|FAIL (verifier). ${SCHEMA_RULES}`;
 }
 
-/**
- * One-shot role prompt. The packet is the role's whole world: no Board reads
- * (`vb read` or any board fetch), no parent transcript, no project-wide
- * `br ready`, no next bead, no other role's result file. The verifier prompt
- * carries the acceptance commands and the landed SHA only.
- */
+const ROLE_BRIEF: Record<PacketRole, string> = {
+	builder: "You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.",
+	reviewer: "You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. You never saw any other reviewer's verdict, and you must not look for one: judge independently. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.",
+	verifier: "You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.",
+};
+
 export function buildRolePrompt(role: PacketRole, packetJson: string, identity?: RoleIdentity): string {
 	const bans = "Forbidden: Board reads of any kind, the parent transcript, history:// or agent:// references, project-wide `br ready`, the next bead, and any other role's result file. Read only the packet, the checkout, and the commands the packet names.";
 	const who = identity === undefined ? "" : `${identityLine(role, identity)}\n`;
-	if (role === "builder") {
-		return `You are the pipeline builder for one bead. Implement the bead in your checkout (parent SHA in the packet, owned paths only), run every acceptance command, the passing control and the planted failure, then write the result file and exit. One shot: no loops, no Board, no next bead.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
-	}
-	if (role === "reviewer") {
-		return `You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. You never saw any other reviewer's verdict, and you must not look for one: judge independently. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
-	}
-	return `You are the pipeline verifier for one bead. Replay the ORIGINAL acceptance commands below at the landed SHA in your own checkout and report PASS or FAIL. You wrote neither the change nor any fixture. The packet below is all you get: acceptance commands and the landed SHA. Do not explore the repository: replay only the packet's commands and make one judgment on the replay, then write the result file and exit.\n${bans}\n${who}Packet:\n${packetJson}\n${roleResultSchema(role, identity)}\n`;
+	// JSON.stringify leaves Unicode line separators literal. Keep the packet on one logical line.
+	const packet = packetJson.replace(/[\u2028\u2029]/g, character => character === "\u2028" ? "\\u2028" : "\\u2029");
+	return `${ROLE_BRIEF[role]}\n${bans}\n${who}Packet:\n${packet}\n${roleResultSchema(role, identity)}\n`;
 }
 
 interface RoleSpawn {
@@ -1884,15 +1894,7 @@ export function recordedReplaySeconds(ledger: PipelineLedger): number {
 	return totalMs / 1000;
 }
 
-/**
- * Bounded role timeouts (res-R4): the builder gets the full budget; the
- * reviewer and verifier only replay the packet's commands and make one
- * judgment, so their max-time is capped below the builder's. Env overrides
- * PIPELINE_REVIEWER_TIMEOUT_S / PIPELINE_VERIFIER_TIMEOUT_S win when set.
- * REVIEWDEADLINE1: when the driver recorded N seconds of box replays the
- * replayer gets at least 2N plus the judgment margin (never above timeoutS),
- * because the reviewer reruns those same slow boxes before it can judge.
- */
+// Reviewer/verifier overrides win; otherwise REVIEWDEADLINE1 budgets twice the recorded box replay plus judgment, capped by the builder budget.
 export function roleTimeout(role: PacketRole, timeoutS: number, env: Env, replaySeconds = 0): number {
 	if (role === "builder") return timeoutS;
 	const key = role === "reviewer" ? "PIPELINE_REVIEWER_TIMEOUT_S" : "PIPELINE_VERIFIER_TIMEOUT_S";
@@ -1903,13 +1905,7 @@ export function roleTimeout(role: PacketRole, timeoutS: number, env: Env, replay
 	return Math.min(timeoutS, Math.max(share, Math.ceil(2 * replaySeconds + REPLAY_JUDGMENT_MARGIN_S)));
 }
 
-/**
- * The role's TTSR interrupt mode, from the one setting PIPELINE_ROLE_TTSR.
- * `interrupt`: mid-stream rule interrupts (the status quo ante); `warn`: the
- * same rules arrive as after-turn warnings. Unset (or empty) means
- * `interrupt`. Anything else refuses: a typo must never silently run a trial
- * arm the ledger cannot name.
- */
+// PIPELINE_ROLE_TTSR defaults to mid-stream interruption; warn moves the same rules after the turn.
 export type RoleTtsrMode = "interrupt" | "warn";
 export const ROLE_TTSR_MODES: readonly RoleTtsrMode[] = ["interrupt", "warn"];
 export const DEFAULT_ROLE_TTSR_MODE: RoleTtsrMode = "interrupt";
