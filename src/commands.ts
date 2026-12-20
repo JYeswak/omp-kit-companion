@@ -766,9 +766,9 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS,
 		{ name: "--agent", value: "NAME", description: "Agent identity (default: AGENT_NAME)" },
 		{ name: "--full-facts", description: "Include complete adapter payloads instead of the default facts summary" },
 	], example: "omp-kit next --role worker --json", runnable: true, dataSchema: NEXT_DATA_SCHEMA },
-	{ name: "converge", description: "Report or owner-resolve shared-main convergence without overwriting peer state", usage: "converge --repo PATH [--apply] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...", flags: [
+	{ name: "converge", description: "Report or owner-resolve shared-main convergence without overwriting peer state", usage: "converge --repo PATH [--apply [--yes]] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...", flags: [
 		{ name: "--repo", value: "PATH", description: "Canonical Git repository to converge; required" },
-		{ name: "--apply", description: "Apply the reviewed path-scoped integration to shared main" },
+		{ name: "--apply", description: "Apply the reviewed path-scoped integration to shared main" }, { name: "--yes", description: "Confirm the requested mutation in noninteractive mode" },
 		{ name: "--push", description: "Apply and publish shared main with an ordinary non-force push" },
 		{ name: "--no-fetch", description: "Use the current origin/main snapshot without fetching" },
 		{ name: "--ours", value: "PATH", repeatable: true, description: "Explicit owner decision to keep the integrated local path" },
