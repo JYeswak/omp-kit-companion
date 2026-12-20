@@ -56,6 +56,11 @@ test("PLANBACKOUT1 planted: refuses an irreversible change; another change's bac
 	expect(scorePlanningFleet([score(control), row], tuning).metrics.plan_backout?.status).toBe("FAIL");
 });
 
+test("PLANBACKOUT1 planted: removing only the rollback command fails even with a rehearsal", () => {
+	const planted = control.replace("- Rollback command: `./scripts/configure-checkout --mode classic`\n", "");
+	expectFinding(planted, "PLAN_ROLLBACK_MISSING", "New checkout: missing rollback command.");
+});
+
 test("PLANBACKOUT1 planted: flags the BAR rate lift as underpowered even without a structured record", () => {
 	const planted = "F1: 40 runs per arm at the 1.9% baseline to detect a 1.9% → 3.7% lift; adopt if p<0.05.";
 	const row = expectFinding([planted, milestone, change].join("\n\n"), "PLAN_FALSIFIER_UNDERPOWERED", "F1");
