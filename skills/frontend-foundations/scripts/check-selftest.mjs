@@ -338,7 +338,10 @@ async function wrongApproval() {
     const goodPath = join(dir, "approval.json");
     writeFileSync(goodPath, JSON.stringify(goodApproval, null, 2) + "\n");
     count++;
-    const rGood = await runCheck(["--in", inPath, "--foundations", MD, "--require-approval", "--approval", goodPath], dir);
+    // This fixture exercises the checker's explicit evidence mode (which does
+    // not issue a design-gate receipt); closeauth tests exercise calibrated receipts.
+    const rGood = await runCheck(["--in", inPath, "--foundations", MD, "--require-approval", "--approval", goodPath,
+      "--write-evidence", join(dir, "reviewed.json")], dir);
     if (rGood.status === 0 && /owner approval by selftest owner/.test(rGood.stdout) && !/NEEDS_JUDGE.*PASS|PASS.*NEEDS_JUDGE/.test(rGood.stdout)) {
       ok("matching-approval", "covers judge items without calling them PASS");
     } else {

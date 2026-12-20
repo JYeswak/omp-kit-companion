@@ -163,6 +163,7 @@ import { TOOL_UPDATE_LOOKUP_CODE, runToolUpdate, toolsUpdateCommand } from "./to
 import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManualCommand } from "./skills-cli.ts";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
 import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-selftest.mjs";
+import { checkFrontendLooks, designOnlyClosePreflight } from "./frontend-looks.ts";
 
 const SCHEMA_VERSION = "1";
 const PROOF_CLASSES = ["G1 registration", "G2 payload", "G3 prefixes", "G4 isolated live", "installed files", "project shadow", "effective profile"] as const;
@@ -676,7 +677,8 @@ async function frontendCheckCommand({ flags }: ParsedCommand): Promise<CliResult
 			fixtures.cleanup();
 		}
 	} else {
-		status = await checkFrontend(flags, options);
+		const ran = await checkFrontendLooks({ cwd: options.cwd, flags, options, check: checkFrontend });
+		if ("refusal" in ran) return { code: 1, data: { overall: "REFUSED", text: ran.refusal }, errors: [{ code: "FRONTEND_LOOK_REQUIRED", message: ran.refusal, remediation: "Name one look with --look NAME, one file with --in PATH, or verify every look with --all." }], verification: "NOT_RUN" }; else status = ran.status;
 	}
 	const code = status === 0 ? 0 : 1;
 	return {
@@ -4533,7 +4535,6 @@ function installedTestRoleVersions(pins: InfraPins): Record<string, string | nul
 	return Object.fromEntries(Object.keys(pins.tools).map((tool) => [tool, typeof rows[tool] === "string" ? rows[tool] : null]));
 }
 
-
 /** TOOL1: pin, check, promote and undo the toolchain the gates run on. */
 async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 	const sub = request.command.name;
@@ -5572,7 +5573,6 @@ async function scratchIndexLockCommand(request: ParsedCommand): Promise<CliResul
 		orphaned_git_helpers: gitHelpers.helpers, git_helper_report: gitHelpers.status }, verification: "UNVERIFIED" };
 }
 registerCommandHandler("scratch index-lock", scratchIndexLockCommand);
- 
  async function ciStatusCommand(request: ParsedCommand): Promise<CliResult> {
  	const sub = request.command.name;
  	if (sub !== "status") return refusal("UNKNOWN_CI_COMMAND", `Unknown ci subcommand: ${sub}`, "Run omp-kit help ci for exact grammar.");
@@ -6235,6 +6235,7 @@ for (const act of ["claim", "in-review", "close"] as const) {
 		if (!request.argument) return refusal("MISSING_ARGUMENT", "A bead id is required", `Use omp-kit preflight ${act} BEAD.`);
 		const actor = request.flags.get("--actor");
 		if (actor !== undefined && (typeof actor !== "string" || !actor.trim())) return refusal("INVALID_FLAG", "--actor requires a name", "Pass --actor NAME.");
+		if (act === "close" && request.flags.has("--design-only")) return designOnlyClosePreflight(request, repo, act);
 		return preflightResult(await preflightBead(act, repo, request.argument, { actor: typeof actor === "string" ? actor : undefined }));
 	});
 }
@@ -6557,7 +6558,6 @@ registerCommandHandler("skill-mine", async request => {
 		verification: "PERFORMED",
 	};
 	});
-
 
 registerCommandHandler("skill-mine status", () => {
 	const stateRoot = receiptStateRoot();

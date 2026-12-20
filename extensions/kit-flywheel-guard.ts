@@ -25,7 +25,11 @@ import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
+import { run as runFrontendProbe } from "../src/kitlib/run.ts";
+import { checkDesignArtifacts, DESIGN_EXPORT, DESIGN_LOOK, DESIGN_SCREENSHOT, FrontendShellObserver, isUiLabelList, nearestFrontendDir, readPassingFrontend, UI_FILE } from "../src/frontend-looks.ts";
 import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts"; import { checkWranglerDeploy } from "../src/deploy-guard.ts";
+import { shellCommands, shellCommandsWithExpansions, shellExpansionStarts } from "./shell-command.ts";
+export { shellCommands };
 interface SpawnModelIdentity { provider: string; id: string }
 
 /**
@@ -130,6 +134,7 @@ export interface FlywheelToolResultEvent {
 	input: Record<string, unknown>;
 	content: { type: string; text?: string }[];
 	details?: unknown;
+	isError?: boolean;
 }
 
 export interface FlywheelToolCallResult {
@@ -159,6 +164,8 @@ export interface FlywheelBeforeSubagentSpawnEvent {
 export interface FlywheelGuardApi {
 	on(event: "session_compact", handler: (event: { type: "session_compact" }, ctx: FlywheelContext) => unknown): void;
 	on(event: "session_start", handler: (event: { type: "session_start" }, ctx: FlywheelContext) => unknown): void;
+	on(event: "session_switch", handler: (event: { type: "session_switch" }, ctx: FlywheelContext) => unknown): void;
+	on(event: "assistant_message", handler: (event: { message: { content: { type: string; text?: string }[] } }, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_call", handler: (event: FlywheelToolCallEvent, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_execution_end", handler: (event: FlywheelToolExecutionEndEvent, ctx: FlywheelContext) => unknown): void;
 	on(event: "tool_execution_start", handler: (event: { toolCallId?: unknown; toolName?: unknown }, ctx: FlywheelContext) => unknown): void;
@@ -222,6 +229,7 @@ const BR_VALUE_FLAGS: Record<string, true> = {
 	"--if-unchanged": true, "--due": true, "--defer": true, "--estimate": true, "--add-label": true,
 	"--remove-label": true, "--set-labels": true, "--labels": true, "--parent": true,
 	"--external-ref": true, "--source-repo": true, "--source-repo-path": true, "--agent-context": true,
+	"-m": true, "--message": true, "--content": true, "--file": true, "--author": true, "-l": true, "--label": true,
 };
 const WRAPPERS: Record<string, true> = { env: true, command: true, exec: true, nohup: true, time: true, builtin: true };
 /** Shell block openers whose body is a normal command (`for ...; do <cmd>; done`, `if ...; then <cmd>; fi`, `{ <cmd>; }`, `! <cmd>`): the guard reads through them so a nested br/bd is still checked (ompkit-l2e1t). */
@@ -610,185 +618,6 @@ export interface RereadCall {
 	cwd: string;
 }
 
-/** Split shell commands without evaluation, retaining substitutions as words and inspecting their command bodies. */
-export function shellCommands(command: string): string[][] {
-	return splitShellCommands(command);
-}
-
-function shellCommandsWithExpansions(command: string): { commands: string[][]; expansionFlags: boolean[][] } {
-	const expansionFlags: boolean[][] = [];
-	return { commands: splitShellCommands(command, expansionFlags), expansionFlags };
-}
-
-function splitShellCommands(command: string, expansionFlags?: boolean[][]): string[][] {
-	const commands: string[][] = [];
-	let words: string[] = [];
-	let word = "";
-	let wordExpands = false;
-	let wordFlags: boolean[] | undefined = expansionFlags === undefined ? undefined : [];
-	let inWord = false;
-	let quote: "'" | "\"" | null = null;
-	type SubstitutionFrame = {
-		start: number;
-		backtick: boolean;
-		parentheses: number;
-		words: string[];
-		wordFlags: boolean[] | undefined;
-		word: string;
-		quote: "'" | "\"" | null;
-	};
-	let substitutions: SubstitutionFrame[] | undefined;
-	const resumeSubstitution = (frame: SubstitutionFrame, end: number): void => {
-		words = frame.words;
-		wordFlags = frame.wordFlags;
-		word = frame.word + command.slice(frame.start, end);
-		wordExpands = true;
-		inWord = true;
-		quote = frame.quote;
-	};
-	const endWord = (): void => {
-		if (inWord) {
-			words.push(word);
-			wordFlags?.push(wordExpands);
-		}
-		word = "";
-		inWord = false;
-		wordExpands = false;
-	};
-	const endCommand = (): void => {
-		endWord();
-		if (words.length > 0) {
-			commands.push(words);
-			if (expansionFlags !== undefined) expansionFlags.push(wordFlags ?? []);
-		}
-		words = [];
-		wordFlags = expansionFlags === undefined ? undefined : [];
-	};
-	for (let index = 0; index < command.length; index += 1) {
-		const ch = command[index]!;
-		if (quote === "'") {
-			if (ch === "'") quote = null;
-			else word += ch;
-			continue;
-		}
-		// A substitution is one outer argument, not a command separator.
-		// Its body still passes through this lexer so nested br/bd acts remain visible.
-		const frame = substitutions?.at(-1);
-		if (quote === null && frame !== undefined) {
-			if ((frame.backtick && ch === "`") || (!frame.backtick && ch === ")" && --frame.parentheses === 0)) {
-				endCommand();
-				substitutions?.pop();
-				resumeSubstitution(frame, index + 1);
-				continue;
-			}
-			if (!frame.backtick && ch === "(") frame.parentheses += 1;
-		}
-		if (ch === "`" || (ch === "$" && command[index + 1] === "(")) {
-			(substitutions ??= []).push({ start: index, backtick: ch === "`", parentheses: 1, words, wordFlags, word, quote });
-			words = [];
-			wordFlags = expansionFlags === undefined ? undefined : [];
-			word = "";
-			wordExpands = false;
-			inWord = false;
-			quote = null;
-			if (ch === "$") index += 1;
-			continue;
-		}
-		if (quote === "\"") {
-			if (ch === "\"") quote = null;
-			else if (ch === "\\" && index + 1 < command.length) word += command[++index]!;
-			else {
-				if (expansionFlags !== undefined && shellExpansionStarts(command, index)) wordExpands = true;
-				word += ch;
-			}
-			continue;
-		}
-		if (ch === "'" || ch === "\"") {
-			quote = ch;
-			inWord = true;
-		} else if (ch === "\\" && index + 1 < command.length) {
-			const next = command[++index]!;
-			if (next !== "\n") {
-				word += next;
-				inWord = true;
-			}
-		} else if (ch === "#" && !inWord) {
-			while (index + 1 < command.length && command[index + 1] !== "\n") index += 1;
-		} else if ((ch === ">" || ch === "<" || (ch === "&" && command[index + 1] === ">")) && quote === null) {
-			// ompkit-xa5s.8: source-aware redirections. Quoted operators never
-			// reach here (quote branches above own them). A leading all-digit
-			// word is the fd prefix; anything else ends first. N>&M / N>&-
-			// dups are self-contained; other forms consume one target word
-			// (quote-aware). >( and <( are process substitution, not
-			// redirections; a lone & still separates commands.
-			let fd = "";
-			if (/^\d+$/.test(word)) { fd = word; word = ""; inWord = false; }
-			else endWord();
-			let op = ch;
-			let cursor = index + 1;
-			const peek = () => (cursor < command.length ? command[cursor]! : "");
-			if ((ch === ">" || ch === "<") && peek() === ch && command[cursor + 1] !== "(") { op += peek(); cursor += 1; }
-			if ((op === ">" || op === ">>" || op === "<" || op === "<<" || op === "&>") && peek() === "(") {
-				word = fd + op; inWord = true; index = cursor - 1;
-			} else {
-				if ((op === ">" || op === ">>" || op === "<" || op === "<<") && peek() === "&") {
-					op += "&";
-					cursor += 1;
-					if (/[0-9-]/.test(peek())) { while (/[0-9-]/.test(peek())) { op += peek(); cursor += 1; } }
-				}
-				const selfContained = /&[0-9-]+$/.test(op);
-				index = cursor - 1;
-				if (!selfContained) {
-					let scan = cursor;
-					while (scan < command.length && (command[scan] === " " || command[scan] === "\t" || command[scan] === "\r")) scan += 1;
-					if (scan < command.length) {
-						const t = command[scan]!;
-						if (t === "'" || t === '"') {
-							const q = t; scan += 1;
-							while (scan < command.length && command[scan] !== q) {
-								if (q === '"' && command[scan] === "\\" && scan + 1 < command.length) scan += 1;
-								scan += 1;
-							}
-							if (scan < command.length) scan += 1;
-						} else if (t === "\\" && scan + 1 < command.length) scan += 2;
-						else if (!";|&()\n`#".includes(t) && t !== " " && t !== "\t" && t !== "\r") {
-							while (scan < command.length && !";|&()\n `#\t\r".includes(command[scan]!)) {
-								if (command[scan] === "\\" && scan + 1 < command.length) scan += 1;
-								scan += 1;
-							}
-						}
-						index = scan - 1;
-					}
-				}
-		}		} else if (ch === ";" || ch === "&" || ch === "|" || ch === "\n" || ch === "(" || ch === ")") {
-			endCommand();
-		} else if (ch === " " || ch === "\t" || ch === "\r") {
-			endWord();
-		} else {
-			if (expansionFlags !== undefined && shellExpansionStarts(command, index)) wordExpands = true;
-			word += ch;
-			inWord = true;
-		}
-	}
-	// Retain an unfinished substitution too: a close must not lose its unknown id.
-	let unfinished: SubstitutionFrame | undefined;
-	while ((unfinished = substitutions?.pop()) !== undefined) {
-		endCommand();
-		resumeSubstitution(unfinished, command.length);
-	}
-	endCommand();
-	return commands;
-}
-
-function shellExpansionStarts(text: string, at: number): boolean {
-	const ch = text[at]!;
-	if (ch === "`") return true;
-	if (ch !== "$") return false;
-	const next = text.charCodeAt(at + 1);
-	const letter = (next >= 65 && next <= 90) || (next >= 97 && next <= 122) || next === 95;
-	return letter || next === 123 || next === 40 || next === 39 || next === 34;
-}
-
 export interface TrackerRequest {
 	bin: string;
 	ids: string[];
@@ -796,9 +625,9 @@ export interface TrackerRequest {
 	db?: string;
 	/** Identities this command line itself claims (flags and inline env assignments). */
 	identities: string[];
-	operation: "close" | "claim" | "start" | "block" | "release" | "review" | "custody";
+	operation: "close" | "claim" | "start" | "block" | "release" | "review" | "custody" | "design-record" | "label";
 	/** Labels this command adds or sets (comma-split). */
-	addLabels: string[];
+	addLabels: string[]; removeLabels?: string[]; replacesLabels?: boolean;
 	/** Effective command-line BR_ACTOR/--actor selection, not --agent-name attribution. */
 	actor: string | null;
 	/** `--assignee` value: null when omitted, "" when explicitly cleared. */
@@ -814,6 +643,7 @@ export interface TrackerRequest {
 	/** Raw argv words after wrapper/inline-env stripping, for the refusal ledger. */
 	argv: string[];
 	force: boolean;
+	designRecord?: { text: string; file: string | null };
 }
 
 function expandHome(path: string, home: string): string {
@@ -1257,7 +1087,9 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 		let assignee: string | null = null;
 		let status: string | null = null;
 		let reason: string | null = null;
-		const addLabels: string[] = [];
+		let comment: string | null = null;
+		let commentFile: string | null = null;
+		const addLabels: string[] = []; const removeLabels: string[] = []; let replacesLabels = false, hasRemoveLabelFlag = false;
 		let claim = false;
 		let force = false;
 		let readOnly = false;
@@ -1276,8 +1108,9 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 				const flag = eq > 0 ? word.slice(0, eq) : word;
 				if (flag === "--help" || flag === "-h" || flag === "--version" || flag === "-V") { readOnly = true; continue; }
 				if (flag === "--claim") { claim = true; continue; }
-				if (flag === "--force" || flag === "-f") { force = true; continue; }
-				const value = eq > 0 ? word.slice(eq + 1) : BR_VALUE_FLAGS[flag] === true ? argv[++index] : undefined;
+				const addingComment = subcommand === "comments" && ids[0] === "add";
+				if (flag === "--force" || (flag === "-f" && !addingComment)) { force = true; continue; }
+				const value = eq > 0 ? word.slice(eq + 1) : BR_VALUE_FLAGS[flag] === true || (flag === "-f" && addingComment) ? argv[++index] : undefined;
 				if (value === undefined) continue;
 				if (flag === "--actor" || flag === "--agent-name") identities.push(value);
 				if (flag === "--db") db = expandHome(value, home);
@@ -1287,13 +1120,24 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 				if (flag === "--transition-comment") transitionComment = value;
 				if (flag === "--status" || flag === "-s") status = value;
 				if (flag === "--reason") reason = value;
-				if (flag === "--add-label" || flag === "--set-labels" || flag === "--labels") addLabels.push(...value.split(",").map(label => label.trim()).filter(label => label !== ""));
+				if (addingComment && (flag === "-m" || flag === "--message" || flag === "--content")) comment = value;
+				if (addingComment && (flag === "-f" || flag === "--file")) commentFile = value;
+				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels" || flag === "-l" || flag === "--label") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label" || ((flag === "-l" || flag === "--label") && ids[0] === "remove")) { hasRemoveLabelFlag = true; removeLabels.push(...labels); } else { addLabels.push(...labels); if (flag === "--set-labels" || flag === "--labels") replacesLabels = true; } }
 				continue;
 			}
 			if (subcommand === undefined) subcommand = word;
 			else ids.push(word);
 		}
-		if (readOnly) continue;
+		if (subcommand === "label" && (ids[0] === "add" || ids[0] === "remove" || ids[0] === "rename")) { const action = ids.shift(); if (action === "rename") { const old = ids.shift(), next = ids.shift(); if (old) removeLabels.push(old); if (next) addLabels.push(next); ids.length = 0; } else if (action === "remove" && !hasRemoveLabelFlag) removeLabels.push(...ids.splice(1)); subcommand = "update"; } if (readOnly) continue;
+		if (subcommand === "comments" && ids[0] === "add" && ids[1]) {
+			const text = comment ?? ids.slice(2).join(" ");
+			if (commentFile !== null || VERIFY_RECORD_HEAD.test(text.trimStart()) || shellExpands(text)) {
+				requests.push({ bin: argv[0]!, ids: [ids[1]], cwd: line.cwd, db, identities, operation: "design-record",
+					actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: null, reason: null, argv, force, addLabels, removeLabels, replacesLabels,
+					designRecord: { text, file: commentFile } });
+			}
+			continue;
+		}
 		const nativeStatus = status?.toLowerCase();
 		const operation = subcommand === "close" ? "close"
 			: subcommand === "update" && nativeStatus === "closed" ? "close"
@@ -1303,9 +1147,9 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 						: subcommand === "update" && (nativeStatus === "in_review" || nativeStatus === "inreview") ? "review"
 							: subcommand === "update" && nativeStatus === "open" ? "release"
 								: subcommand === "reopen" ? "release"
-									: subcommand === "update" && assignee !== null ? "custody" : null;
+									: subcommand === "update" && assignee !== null ? "custody" : subcommand === "update" && (replacesLabels || removeLabels.length > 0) ? "label" : null;
 		if (operation === null) continue;
-		requests.push({ bin: argv[0]!, ids, cwd: line.cwd, db, identities, operation, actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: nativeStatus ?? null, reason, argv, force, addLabels });
+		requests.push({ bin: argv[0]!, ids, cwd: line.cwd, db, identities, operation, actor: actor ?? inlineActor, assignee, ifUnchanged, transitionComment, status: nativeStatus ?? null, reason, argv, force, addLabels, removeLabels, replacesLabels });
 	}
 	return requests;
 }
@@ -1367,6 +1211,7 @@ export async function paneIdentities(exec: FlywheelExec, env: Record<string, str
 
 export type BeadState = { ok: true; id: string; status: string; assignee: string | null; updatedAt: string | null; /** SELFREPLAYGATE1: the acceptance text, read for the in_review hand-over only. */ acceptance?: string; /** REVIEWSTATE1: comment texts, read for the release guard only. */ comments?: string[] } | { ok: false; why: string; /** RELTIMEOUT1: the read was killed at its deadline, which is retryable and not a refusal of the bead. */ timedOut?: boolean };
 type BeadStateWithAuthorship = BeadState & {
+	ui?: boolean;
 	authorship?: { known: boolean; createdBy: string | null; doneAuthors: string[]; comments: { author: string; text: string; createdAt: number }[]; acceptance: string | null };
 };
 
@@ -1409,6 +1254,13 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 		const owner = typeof assignee === "string" ? assignee.trim() : "";
 		const commentTexts = field(row, "comments");
 		let authorship: BeadStateWithAuthorship["authorship"];
+		const labels = field(row, "labels");
+		if ((request.operation === "close" || request.operation === "design-record" || request.operation === "label") &&
+			labels !== undefined && (!Array.isArray(labels) || labels.some(label => typeof label !== "string"))) {
+			return { ok: false, why: `${id} returned unreadable labels` };
+		}
+		if (request.operation === "design-record" || request.operation === "label") return { ok: true, id: canonical, status, assignee: owner || null, updatedAt: null, ui: isUiLabelList(labels) };
+		const readLabelsForClose = request.operation === "close" && isUiLabelList(labels);
 		if (request.operation === "close") {
 			const rawCreator = field(row, "created_by");
 			let rawComments = field(row, "comments");
@@ -1452,6 +1304,7 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 				id: canonical,
 				status,
 				assignee: owner === "" ? null : owner,
+				ui: readLabelsForClose,
 				authorship,
 				updatedAt: typeof revised === "string" ? revised : null,
 			};
@@ -2559,6 +2412,14 @@ const VERIFY_RECORD_NOT_PASS = /\b(?:FAIL(?:ED)?|REWORK|PENDING|ENVIRONMENT|UNVE
 // GUARDPLANTED1: a known specimen's quote is not a verdict. Its entire labeled
 // clause is also not authority. The incident used shell-escaped apostrophes.
 const VERIFY_PLANT_RESULT = /(^|;)([ \t]*(?:planted|mutant)(?:[ \t]+(?:defect|negative|output))?(?:[ \t]*:[ \t]*|[ \t][^;\r\n]{0,256}?[ \t]+->[ \t]+))(?:'(?:[^'\r\n]|'"'"')*'|"(?:[^"\\\r\n]|\\[^\r\n])*")(?=$|[ \t,;.])/gim;
+const READINESS_CONTEXT = "FRONTEND_CHECK_REQUIRED ";
+const readinessRulePath = fileURLToPath(new URL("../rules/kit-frontend-readiness.md", import.meta.url));
+function readReadinessRule() {
+	const [, header, body] = readFileSync(readinessRulePath, "utf8").split(/^---[ \t]*$/m);
+	// The installed rule is the source; regex-engineering proof is in its native corpus and live cases.
+	const condition = new RegExp(header!.match(/^[ \t]+- '(.*)'$/m)![1]!, "i");
+	return { condition, notice: body!.trim().split("\n\n")[0]! };
+}
 /** `by [lowercase descriptors] <Name>`: an agent name starts uppercase, so "by the lead" names no one. */
 const VERIFY_RECORD_BY = /\bby[ \t]+(?:[a-z][a-z-]{0,31}[ \t]+){0,3}([A-Z][A-Za-z0-9_-]{0,63})/g;
 const ACCEPTANCE_CHECKLIST_LINE = /^- \[[ xX]\] +\S/;
@@ -2573,7 +2434,7 @@ const ACCEPTANCE_CHECKLIST_LINE = /^- \[[ xX]\] +\S/;
  * the verifier. The assignee's and DONE authors' comments are not verification and are passed over.
  */
 function verifierRecord(authorship: NonNullable<BeadStateWithAuthorship["authorship"]>, assignee: string,
-	closers: readonly string[]): { ok: true; author: string; verifier: string; sha: string; at: number } | { ok: false; why: string } {
+	closers: readonly string[]): { ok: true; author: string; verifier: string; sha: string; at: number; screenshot: string | null; look?: string } | { ok: false; why: string } {
 	const acceptance = authorship.acceptance ?? "";
 	const boxes = parseBoxes(acceptance);
 	const checklist = acceptance.split("\n").filter(line => ACCEPTANCE_CHECKLIST_LINE.test(line.trim())).length;
@@ -2617,9 +2478,27 @@ function verifierRecord(authorship: NonNullable<BeadStateWithAuthorship["authors
 			verifier = [...text.matchAll(VERIFY_RECORD_BY)].map(match => match[1]!).find(name => !excluded.has(name.toLowerCase()));
 			if (verifier === undefined) return { ok: false, why: `${label} was posted by you and names no distinct verifier.` };
 		}
-		return { ok: true, author: comment.author, verifier, sha, at: comment.createdAt };
+		return { ok: true, author: comment.author, verifier, sha, at: comment.createdAt,
+			screenshot: DESIGN_SCREENSHOT.exec(text)?.[1] ?? null, look: DESIGN_LOOK.exec(text)?.[1] };
 	}
 	return { ok: false, why: "It has no verification record." };
+}
+
+async function frontendCloseRefusal(found: Extract<BeadStateWithAuthorship, { ok: true }>, identities: readonly string[],
+	request: TrackerRequest, deps: TrackerMutationDeps): Promise<string | null> {
+	const a = found.authorship;
+	if (!found.assignee || !a?.known || found.status === "rework") return "no current independent design verification record";
+	const filer = identities.some(name => name.toLowerCase() === a.createdBy?.toLowerCase());
+	const record = verifierRecord(a, found.assignee, filer ? identities : []);
+	if (!record.ok) return record.why;
+	const reasonSha = VERIFY_RECORD_EXPORT.exec(request.reason ?? request.transitionComment ?? "")?.[1];
+	if (reasonSha && !record.sha.startsWith(reasonSha) && !reasonSha.startsWith(record.sha)) {
+		return "the close cites a different export from the design verification record";
+	}
+	const withdrawn = await reworkAfterRecord(found.id, record.at, request, deps);
+	if (withdrawn !== null) return withdrawn;
+	return checkDesignArtifacts(request.cwd, reasonSha && reasonSha.length > record.sha.length ? reasonSha : record.sha,
+		record.screenshot, record.look, [found.assignee, ...a.doneAuthors]);
 }
 
 /**
@@ -2738,6 +2617,33 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 	const released = new Set(requests.filter(request => request.operation === "release").flatMap(request => request.ids));
 	const closeNotes: string[] = [];
 	for (const request of requests) {
+		if (request.operation === "label" && request.ids.length === 0 && (request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") && !isUiLabelList(request.addLabels)) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: renaming the ui/frontend label away would shed the exact-build UI evidence gate; keep a gating label and close through the design check. No label update was executed.` }; if (request.replacesLabels === true || (request.removeLabels?.length ?? 0) > 0) for (const id of request.ids) { const found = await readBeadState(deps.exec, request, id); if (!found.ok) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: cannot read labels for ${id}: ${found.why}. No label update was executed.` };
+			if (found.ui && ((request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") || (request.replacesLabels === true && !isUiLabelList(request.addLabels)))) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${found.id}: removing or replacing the ui/frontend label would shed the exact-build UI evidence gate; keep the label and close through the design check. No label update was executed.` }; } if (request.operation === "label") continue;
+		if (request.operation === "design-record") {
+			const id = request.ids[0]!;
+			const refuse = (reason: string) => ({ block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${id}: ${reason}. No verification record was written.` });
+			if (shellExpands(id)) return refuse("the bead id cannot be resolved before execution");
+			const bead = await readBeadState(deps.exec, request, id);
+			if (!bead.ok) return refuse(bead.why);
+			if (!bead.ui) continue;
+			const record = request.designRecord!;
+			let text = record.text;
+			if (record.file !== null) {
+				try {
+					const path = resolve(request.cwd, expandHome(record.file, deps.home));
+					const info = lstatSync(path);
+					if (!info.isFile() || info.size > VERIFY_RECORD_MAX_TEXT) return refuse("use a readable regular verification record file within the size limit");
+					text = readFileSync(path, "utf8");
+				} catch { return refuse("the verification record file is unreadable"); }
+			} else if (shellExpands(text)) return refuse("use a literal verification record, not a shell expansion");
+			if (!VERIFY_RECORD_HEAD.test(text.trimStart())) continue;
+			const sha = DESIGN_EXPORT.exec(text)?.[1];
+			if (!sha) return refuse("the design record must name `export <sha>`");
+			const finding = await checkDesignArtifacts(request.cwd, sha, DESIGN_SCREENSHOT.exec(text)?.[1] ?? null,
+				DESIGN_LOOK.exec(text)?.[1], [bead.assignee ?? "", ...(bead.authorship?.doneAuthors ?? [])]);
+			if (finding !== null) return refuse(finding);
+			continue;
+		}
 		if (request.operation === "release") {
 			const refusal = await checkRelease(request, deps);
 			if (refusal !== undefined) return refusal;
@@ -2788,8 +2694,7 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			return { block: true, reason: `kit-flywheel-guard ${SELF_CLOSE_REFUSED}: native closes must name a bead and --actor ${native.id} in the pregraded tracker, without a database override.` };
 		}
 		if (request.ids.length === 0) {
-			warnings.push(`\`${request.bin} close\` without an id closes the last-touched bead; its assignee was not checked`);
-			continue;
+			return { block: true, reason: `kit-flywheel-guard ${CLOSE_UNRESOLVED_ID}: an implicit last-touched close cannot establish UI labels or exact-build evidence. Name a literal bead id; no close was executed.` };
 		}
 		for (const id of request.ids) {
 			const found = await readBeadState(deps.exec, request, id);
@@ -2811,6 +2716,13 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			const orphaned = await checkCloseOrphansDependents(request, id, released, deps);
 			if (orphaned !== undefined) return orphaned;
 			const assignee = found.assignee?.trim();
+			if (found.ui || isUiLabelList(request.addLabels)) {
+				const refusal = await frontendCloseRefusal(found, identities, request, deps);
+				if (refusal !== null) {
+					attempts.push({ id: found.id, fromStatus: found.status, assignee: assignee ?? null, actor, evidence, bin: request.bin, db: request.db, cwd: request.cwd, reason: request.reason });
+					return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${found.id}: ${refusal}. Verify each look with \`omp-kit frontend check --all\` in the decisions directory at the cited export, then provide the independent design record. No close was executed.` };
+				}
+			}
 			if (native) {
 				try {
 					if (!assignee || !found.authorship?.known || found.status === "rework") throw new Error("native close needs known implementation ownership and a non-rework bead");
@@ -3036,7 +2948,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		const command = field(event.input, "command");
 		let commitArgs: string[] | undefined;
 		let expansionFlags: boolean[] = [];
-		if (tool?.toLowerCase() === "bash" && typeof command === "string") {
+		if ((tool?.toLowerCase() === "bash" || tool?.toLowerCase() === "shell") && typeof command === "string") {
 			const parsed = shellCommandsWithExpansions(command);
 			for (let index = 0; index < parsed.commands.length; index++) {
 				const words = parsed.commands[index]!;
@@ -3101,7 +3013,24 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	const closeIntents = new Map<string, CloseAttempt[]>();
 	/** Every tracker a successful br call reached this session, by key: an empty list in one never vouches for the others. */
 	const sessionTrackers = new Map<string, TrackerRef>();
+	const editedUiProjects = new Set<string>(), shellUi = new FrontendShellObserver();
+	pi.on("session_switch", () => { editedUiProjects.clear(); shellUi.clear(); });
+	pi.on("assistant_message", async (event) => {
+		const { condition, notice } = readReadinessRule();
+		const isClaim = (block: { type: string; text?: string }) => block.type === "text" &&
+			typeof block.text === "string" && block.text.split(/\r?\n/).some(line => condition.test(READINESS_CONTEXT + line.trimStart()));
+		if (!event.message.content.some(isClaim)) return;
+		await shellUi.collect(editedUiProjects);
+		for (const project of editedUiProjects) {
+			const checked = await readPassingFrontend(project, runFrontendProbe, null, [admissionOwner(env) ?? env.AGENT_NAME ?? ""]);
+			if ("refusal" in checked) {
+				return { content: event.message.content.map(block => isClaim(block)
+					? { ...block, text: `${notice}\n\n${checked.refusal}.` } : block) };
+			}
+		}
+	});
 	pi.on("session_start", (_event, ctx) => {
+		editedUiProjects.clear(); shellUi.clear();
 		const seat = grillSeat(ctx);
 		void shapeGrillReadyTools(pi, seat.chief, seat.ready).catch(() => {});
 		if (!env.AGENT_NAME?.trim()) return;
@@ -3395,6 +3324,10 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	pi.on("tool_call", async (event, ctx) => {
 		const attribution = observeNativeToolModel(ctx, event.toolCallId, event.toolName);
 		const verdict = await nativeGuardCall(event, ctx, attribution);
+		if (verdict?.block !== true && (event.toolName === "bash" || event.toolName === "shell")) {
+			const raw = field(event.input, "cwd"), replay = typeof event.toolCallId === "string" ? pendingReplays.get(event.toolCallId) : undefined;
+			await shellUi.watch([ctx.cwd, ...(typeof raw === "string" ? [resolve(ctx.cwd, expandHome(raw, home))] : []), ...(replay?.cwd ? [replay.cwd] : [])]);
+		}
 		if (typeof event.toolCallId === "string" && event.toolCallId.length > 0 && event.toolCallId.length <= 512
 			&& typeof event.toolName === "string" && event.toolName.length <= 512) {
 			const previous = nativeAdmissions.get(event.toolCallId);
@@ -3416,6 +3349,17 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	// This is the parent's actual tool-result boundary, not an agent_end observer.
 	// Async auto-delivery and arbitrary final text do not pass through this hook.
 	pi.on("tool_result", (event, ctx) => {
+		if (event.toolName === "edit" || event.toolName === "write") {
+			const perFile = field(event.details, "perFileResults");
+			const paths = Array.isArray(perFile)
+				? perFile.filter(item => field(item, "isError") !== true && field(item, "diff")).flatMap(item => [field(item, "path"), field(item, "sourcePath"), field(item, "move")])
+				: event.isError === false ? [field(event.details, "path") ?? field(event.input, "path"), field(event.details, "sourcePath"), field(event.details, "move")] : [];
+			for (const path of paths) {
+				if (typeof path === "string" && UI_FILE.test(path) && !path.includes("://")) {
+					editedUiProjects.add(nearestFrontendDir(resolve(ctx.cwd, expandHome(path, home)), ctx.cwd));
+				}
+			}
+		}
 		if (event.toolName !== "task") return;
 		const tasks = field(event.input, "tasks");
 		if (!Array.isArray(tasks)) return;

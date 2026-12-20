@@ -78,6 +78,23 @@ page digest, and only a green gate reaches `wrangler pages deploy`.
 `omp-kit site score` reports counts and sizes, not quality: its output says
 "floors met" and never "PASS".
 
+## Named looks and the design close gate
+
+A project may keep one decisions file per look (`<look>.frontend.foundations.json`).
+`omp-kit frontend check` selects a sole look automatically, `--look NAME` checks
+only that look, and `--all` checks every look in the current directory; receipts
+are per look and bind the export commit, build digest, screenshot inventory and
+criteria digest.
+
+Closing a UI bead (label `ui` or `frontend`) requires a passing exact-export
+`frontend check` receipt for every look plus an independent design record that
+names `screenshot sha256:<digest>` of an image in that verified build (and
+`look <name>` when several looks exist). `omp-kit verify` and the live-readback
+path enforce the same gate, and `omp-kit preflight close BEAD --design-only
+--reason "export <sha> ..."` reads that evidence without mutating the tracker.
+An edit of a UI file without fresh passing receipts withholds a readiness claim
+with `FRONTEND_CHECK_REQUIRED` (rule `kit-frontend-readiness`).
+
 ## First-verification evidence
 
 `omp-kit verify BEAD --export SHA` records original author claim/model,

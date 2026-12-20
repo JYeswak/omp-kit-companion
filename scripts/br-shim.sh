@@ -105,6 +105,7 @@ fi
 # so they retain ownership, publication and Lesson requirements.
  gate_sub=""; gate_id=""; gate_status=""; gate_db=""; gate_claim=0; gate_skip=0; gate_content=0; gate_reason=""; gate_want_reason=0; gate_tcomment=""; gate_want_tcomment=0
 gate_comment_id=""; gate_pos_comment=""; gate_literal=0
+gate_close_help=0; gate_changes_close_labels=0
 gate_extra_ids=0; gate_model_ids=""
 gate_index=0; gate_file=0; gate_want_file=0; gate_file_index=0; gate_file_form=""; gate_file_path=""
 gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
@@ -120,7 +121,11 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
 	gate_kind=$gate_arg
 	if [ "$gate_literal" = 1 ]; then gate_kind=""; fi
 	case "$gate_kind" in
-		--) if [ "$gate_sub" = comments ] && [ "$gate_id" = add ]; then gate_literal=1; fi ;;
+		--) case "$gate_sub:$gate_id" in comments:add|close:*|update:*) gate_literal=1 ;; esac ;;
+		--help|-h) gate_close_help=1 ;;
+		--add-label|--set-labels|--labels) gate_changes_close_labels=1; gate_content=1; gate_skip=1 ;;
+		--add-label=*|--set-labels=*|--labels=*) gate_changes_close_labels=1; gate_content=1;;
+		--bypass-reason) gate_skip=1 ;;
  		--status|--db)
  			case "$gate_arg" in
  				--status) gate_status="next" ;;
@@ -128,7 +133,7 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
  			esac ;;
 		-s) gate_status="next" ;;
 		-s?*) gate_status=${gate_arg#-s}; gate_status=${gate_status#=} ;;
-		-d|--description|--body|--description-file|--design|--acceptance-criteria|--acceptance|--acceptance-file|--prerequisites|--check-acceptance|--uncheck-acceptance|--add-acceptance|-p|--priority|-t|--type|--assignee|--owner|--if-unchanged|--due|--defer|--estimate|--add-label|--remove-label|--set-labels|--labels|--parent|--external-ref|--source-repo|--source-repo-path|--agent-context|--session|--agent-name|--harness|--model)
+		-d|--description|--body|--description-file|--design|--acceptance-criteria|--acceptance|--acceptance-file|--prerequisites|--check-acceptance|--uncheck-acceptance|--add-acceptance|-p|--priority|-t|--type|--assignee|--owner|--if-unchanged|--due|--defer|--estimate|--remove-label|--parent|--external-ref|--source-repo|--source-repo-path|--agent-context|--session|--agent-name|--harness|--model)
 			gate_skip=1
 			case "$gate_arg" in
 				-d|--description|--body|--description-file|--acceptance-criteria|--acceptance|--add-acceptance|--set-labels|--add-label|--remove-label|-t|--type)
@@ -155,7 +160,7 @@ gate_no_auto_flush=0; gate_no_auto_import=0; gate_unsafe_export_mode=0
  				--transition-comment=*) gate_tcomment="${gate_arg#--transition-comment=}" ;;
 				-m*|--message=*|--content=*|--comment=*|--reason=*|--notes=*|--append-notes=*) gate_reason="${gate_arg#*=}"; gate_reason="${gate_reason#-m}" ;;
  			esac ;;
- 		--title=*|--description=*|--body=*|--description-file=*|--acceptance-criteria=*|--acceptance=*|--add-acceptance=*|--set-labels=*|--add-label=*|--remove-label=*|--type=*)
+ 		--title=*|--description=*|--body=*|--description-file=*|--acceptance-criteria=*|--acceptance=*|--add-acceptance=*|--remove-label=*|--type=*)
 			gate_content=1 ;;
 		--claim) gate_claim=1 ;;
 		--no-auto-flush) gate_no_auto_flush=1 ;;
@@ -444,21 +449,27 @@ fi
 
 gate_fire=0
 gate_guard_sub=$gate_sub
-if [ "$gate_sub" = "close" ] && [ -n "$gate_id" ]; then gate_fire=1; fi
+if [ "$gate_sub" = "close" ]; then gate_fire=1; fi
 if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && [ "$gate_status" = "in_review" ]; then gate_fire=1; fi
-if [ "$gate_sub" = "update" ] && [ -n "$gate_id" ] && [ "$gate_status" = "closed" ]; then gate_fire=1; gate_guard_sub=close; fi
+if [ "$gate_sub" = "update" ] && [ "$gate_status" = "closed" ]; then gate_fire=1; gate_guard_sub=close; fi
  if [ "$gate_fire" = 1 ]; then
  	gate_guard="$(dirname -- "$self_path")/close-guard.sh"
  	gate_comment="${gate_tcomment:-$gate_reason}"
- 	if [ -x "$gate_guard" ]; then
- 		if [ -n "$gate_db" ]; then
- 			sh "$gate_guard" "$gate_id" --db "$gate_db" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
- 		else
- 			sh "$gate_guard" "$gate_id" --sub "$gate_guard_sub" ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
- 		fi
+	if [ "$gate_guard_sub" = close ]; then
+		[ "${gate_close_help:-0}" = 0 ] || exec "$real" "$@"
+		[ -n "$gate_id" ] || fail "DESIGNGATE1 close needs a literal bead id; last-touched is not checked"
+		[ "${gate_changes_close_labels:-0}" = 0 ] || fail "DESIGNGATE1 apply label changes separately before closing"
+	fi
+ 	if [ -f "$gate_guard" ]; then
+		printf '%s\n' "$gate_model_ids" | while IFS= read -r gate_target; do
+			[ -n "$gate_target" ] || exit 4
+			BR_REAL="$real" sh "$gate_guard" "$gate_target" --sub "$gate_guard_sub" \
+				${gate_db:+--db} ${gate_db:+"$gate_db"} ${gate_comment:+--reason} ${gate_comment:+"$gate_comment"} || exit "$?"
+		done || exit "$?"
  	else
- 		echo "br-shim: close-guard absent, skipping review gate" >&2
- 	fi
+		[ "$gate_guard_sub" != close ] || fail "DESIGNGATE1 close guard unavailable"
+		echo "br-shim: close-guard absent, skipping review gate" >&2
+	fi
  fi
 # LANESPLIT1b: the source checkout's own measured ledger, never the metadata tracker's.
 handoff_review=0
