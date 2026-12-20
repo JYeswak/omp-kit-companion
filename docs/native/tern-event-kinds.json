@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "tern_version": "tern 1.0.0 (02e75c1)",
+  "captured_at": "2026-12-20T19:05:16Z",
+  "kinds": [
+    {
+      "kind": "pane-exit",
+      "event": "pane_exited"
+    }
+  ],
+  "provenance": {
+    "command": "timeout 10 tern events",
+    "exit_code": 124
+  }
+}
