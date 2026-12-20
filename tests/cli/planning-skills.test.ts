@@ -47,6 +47,26 @@ function writeFamilyCorpus(root: string): void {
 	for (const [name, description] of FAMILY_SKILLS) writeSkill(root, name, description);
 }
 
+function stationPreMortem(...slugs: string[]): string {
+	const proofs = [
+		["build", "Run the work item's acceptance command in an isolated checkout"],
+		["review", "Record a non-author review of the candidate diff"],
+		["land", "Match the landed diff to the reviewed diff"],
+		["verify", "Replay the acceptance command on the landed revision"],
+		["close", "Read back the close status after verification passes"],
+	];
+	return `
+## Station pre-mortem
+
+Delivery route: local
+Expected close rate: 100% -> 100%
+
+| Work item | Station | Proof |
+| --- | --- | --- |
+${slugs.flatMap((slug) => proofs.map(([station, proof]) => `| ${slug} | ${station} | ${proof} |`)).join("\n")}
+`;
+}
+
 const CLI_PLAN = `# PLAN — a new command
 
 - Successor trigger: bead demo-trigger
@@ -103,7 +123,27 @@ ACCEPTANCE:
 - [a] Planted negative: repeating conversion to the same database is refused before another item is created.
 NO-CLAIM: A clean dry run does not prove the plan is correct.
 \`\`\`
-`;
+
+## Hypothesis: The new report finds more plan gaps
+
+- Metric: share of plans with a known gap whose report names the gap
+- Source: \`./scripts/measure-gap-detection --mode classic --fixture baseline\` -> 80%
+- Baseline: 80%
+- Threshold: 90%
+- Sample per arm: 250
+- Decision: keep the new report if detection reaches 90% and beats classic at p < 0.05; otherwise keep classic.
+
+## Milestone: Report pilot
+
+- Kill criterion: stop the pilot if more than 1% of report runs exit unexpectedly.
+
+## Risky change: Default to the new report
+
+- Off switch: report mode flag
+- Rollback trigger: more than 1% of report runs exit unexpectedly.
+- Rollback command: \`./scripts/set-report-mode --mode classic\`
+- Rollback check: \`./scripts/check-report-mode --expect classic --fixture pilot\` -> rc 0
+${stationPreMortem("root-task")}`;
 
 const ALL_FAMILY_SKILLS: ReadonlyArray<readonly [string, string]> = [
 	...FAMILY_SKILLS,
@@ -267,6 +307,22 @@ function setupCliFixture(label: string) {
 	return { dir, skillsRoot, planPath, cacheDir: join(dir, "cache") };
 }
 
+function runConvertWithStationLedger(planPath: string, dbDir: string) {
+	const cwd = resolve(planPath, "..");
+	const resultDir = dbDir + "-pipeline";
+	mkdirSync(resultDir);
+	const bead = "core8-fixture";
+	writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: cwd, attempt: 1, state: "CLOSED" }));
+	const previous = process.env.PIPELINE_RESULT_DIR;
+	process.env.PIPELINE_RESULT_DIR = resultDir;
+	try {
+		return runPlanningConvert({ planPath, mission: "core8", dbDir, cwd });
+	} finally {
+		if (previous === undefined) delete process.env.PIPELINE_RESULT_DIR;
+		else process.env.PIPELINE_RESULT_DIR = previous;
+	}
+}
+
 test("PLANSKILLS1-planted: an uncovered CLI plan fails planning score with SKILL_UNCOVERED and fleet overall", async () => {
 	const { dir, skillsRoot, planPath, cacheDir } = setupCliFixture("planted");
 	const cli = await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir);
@@ -296,6 +352,7 @@ test("PLANSKILLS1-control: the same plan with every item covered by a box or rea
 	expect(findings).toEqual([]);
 	const score = withCacheEnv(cacheDir, () => scorePlanningSnapshot(passingSnapshotFor(dir, "PLAN_cli.md", CLI_PLAN), tuning));
 	expect(score.metrics.plan_skills?.status).toBe("PASS");
+	expect(score.metrics.plan_backout?.status).toBe("PASS");
 	expect(score.status).toBe("PASS");
 	expect(scorePlanningFleet([score], tuning).status).toBe("PASS");
 });
@@ -374,6 +431,10 @@ test("traits and the splitter are deterministic and ordered", () => {
 		"PLAN — a new command / Requirements",
 		"PLAN — a new command / End state",
 		"PLAN — a new command / Work items",
+		"PLAN — a new command / Hypothesis: The new report finds more plan gaps",
+		"PLAN — a new command / Milestone: Report pilot",
+		"PLAN — a new command / Risky change: Default to the new report",
+		"PLAN — a new command / Station pre-mortem",
 	]);
 	const traits = planTraits(sections);
 	expect(traits).toContain("cli");
@@ -476,7 +537,7 @@ test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprin
 	const unknownEvidence = unknownScore.metrics.plan_skills?.evidence as { findings?: PlanSkillFinding[] } | undefined;
 	expect((unknownEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && /not in the installed skill corpus/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([unknownScore], tuning).status).toBe("FAIL");
-	const convertUnknown = withCacheEnv(cacheDir, () => runPlanningConvert({ planPath, mission: "core8", dbDir: join(dir, "db-unknown"), cwd: repoRoot }));
+	const convertUnknown = withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-unknown")));
 	expect(convertUnknown.code).toBe(0);
 	const unknownData = convertUnknown.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(unknownData.overall).toBe("CLEAN");
@@ -496,7 +557,7 @@ test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprin
 	const staleEvidence = staleScore.metrics.plan_skills?.evidence as { findings?: PlanSkillFinding[] } | undefined;
 	expect((staleEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_UNCOVERED" && /corpus_fingerprint/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([staleScore], tuning).status).toBe("FAIL");
-	const convertStale = withCacheEnv(cacheDir, () => runPlanningConvert({ planPath, mission: "core8", dbDir: join(dir, "db-stale"), cwd: repoRoot }));
+	const convertStale = withCacheEnv(cacheDir, () => runConvertWithStationLedger(planPath, join(dir, "db-stale")));
 	expect(convertStale.code).toBe(0);
 	const staleData = convertStale.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(staleData.overall).toBe("CLEAN");
@@ -561,7 +622,7 @@ test("PLANSKILLS1-no-cache: absent skill cache fails closed on score, fleet and 
 	expect((ghostEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_UNCOVERED" && /cannot verify the installed corpus|skill cache unavailable/i.test(finding.detail))).toBe(true);
 	expect(scorePlanningFleet([ghostScore], tuning).status).toBe("FAIL");
 
-	const convert = withNoCacheEnv(emptyCache, () => runPlanningConvert({ planPath: ncPlan, mission: "core8", dbDir: join(nocacheDir, "db"), cwd: repoRoot }));
+	const convert = withNoCacheEnv(emptyCache, () => runConvertWithStationLedger(ncPlan, join(nocacheDir, "db")));
 	expect(convert.code).toBe(0);
 	const data = convert.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(data.overall).toBe("CLEAN");
@@ -600,10 +661,11 @@ test("PLANSKILLS1-meta: nested metadata author/source and author:null are writte
 test("PLANSKILLS1-convert: dry-run reports SKILL_UNCOVERED in planning_skills and text without changing overall or exit", () => {
 	const dir = scratchDir("convert");
 	const planPath = join(dir, "plan.md");
-	writeFileSync(planPath, readFileSync(join(repoRoot, "tests/fixtures/planning-convert/valid.md"), "utf8"));
-	const dbDir = join(dir, "db");
-	const result = withCacheEnv(join(dir, "cache"), () => runPlanningConvert({ planPath, mission: "core8", dbDir, cwd: repoRoot }));
+	const plan = readFileSync(join(repoRoot, "tests/fixtures/planning-convert/valid.md"), "utf8");
+	writeFileSync(planPath, plan + "\n" + stationPreMortem("root-task", "child-bug"));
+	const result = withCacheEnv(join(dir, "cache"), () => runConvertWithStationLedger(planPath, join(dir, "db")));
 	expect(result.code).toBe(0);
+	expect(result.data).toMatchObject({ planning_stations: { status: "PASS", sampled_attempts: 1 } });
 	const data = result.data as { overall?: string; planning_skills?: PlanSkillFinding[]; text?: string };
 	expect(data.overall).toBe("CLEAN");
 	expect((data.planning_skills ?? []).some((finding) => finding.code === "SKILL_UNCOVERED")).toBe(true);
