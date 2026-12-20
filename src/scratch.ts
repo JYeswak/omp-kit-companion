@@ -923,15 +923,16 @@ function lsofInodeWarning(stderr: string, dir: string): string {
 	return "final inode proof: lsof reported a warning or error";
 }
 
+type LsofInodeFailure = (detail: string, timedOut?: boolean) => void;
 /** Inode-aware veto for descriptors opened through a different hard link. */
-function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: (detail: string) => void): string | null {
+function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: LsofInodeFailure): string | null {
 	try {
 		const out = run(["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", dir], { timeoutMs });
 		if (out.timedOut || out.truncated || out.stderr !== "" || (out.code !== 0 && out.code !== 1)) {
 			onFailure?.(out.timedOut ? `final inode proof timed out (${timeoutMs} ms)`
 				: out.truncated ? "final inode proof output was truncated"
 				: out.stderr !== "" ? lsofInodeWarning(out.stderr, dir)
-				: `final inode proof: lsof exited ${String(out.code)}`);
+				: `final inode proof: lsof exited ${String(out.code)}`, out.timedOut);
 			return null;
 		}
 		if (out.stdout !== "" || out.code === 1) return out.stdout;
@@ -962,7 +963,7 @@ function lsofInodePids(dir: string, run: ScratchRunner, timeoutMs: number): read
 	return pids;
 }
 
-function lsofInodesClear(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: (detail: string) => void): boolean | null {
+function lsofInodesClear(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: LsofInodeFailure): boolean | null {
 	// Only zero bytes prove absence. Nonempty output can veto retirement but
 	// cannot identify a holder for signaling without the strict PID parser.
 	const fields = lsofInodeFields(dir, run, timeoutMs, onFailure);
@@ -1330,7 +1331,8 @@ export function osErrorText(error: unknown): string {
 /** REAPERREAD1 (ompkit-h3pto.36): a root the reaper cannot read is inspection UNKNOWN, never a failed run. Nothing was
  * created, moved or deleted, and no rerun can succeed while the volume denies the read, so the census stays honestly
  * incomplete (named per root) instead of turning the whole job red. A genuine mutation failure still fails. */
-const INSPECT_UNKNOWN_REASONS: Record<string, true> = { "quarantine-read-failed": true };
+const EXPIRY_INODE_PROOF_TIMEOUT = "quarantine-inode-proof-timeout";
+const INSPECT_UNKNOWN_REASONS: Record<string, true> = { "quarantine-read-failed": true, [EXPIRY_INODE_PROOF_TIMEOUT]: true };
 
 export function isInspectionUnknown(verdict: ScratchVerdict): boolean {
 	return verdict.action === "SKIP" && INSPECT_UNKNOWN_REASONS[verdict.reason] === true;
@@ -3333,30 +3335,32 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	if (transfer === null) grantOwnerWrite(path);
 	const measure: { entries: number; newestMtimeMs: number | null; sizeBytes: number } = { entries: 0, newestMtimeMs: original.mtimeMs, sizeBytes: 0 };
 	const bytesBefore = measure.sizeBytes = dirSize(path, measure);
-	// Allow 1 ms per inspected entry beyond the load-scaled base proof window, capped at two minutes per proof.
-	// Deadline-bounded, never quota-bounded: the shared probe budget caps judging, not deletion safety.
+	// Cap each inode walk at the batch deadline and at two minutes (base + 1 ms per entry), without using a name-probe slot.
 	const walkLimit = Math.min(120_000, scaledLsofMs(deps) + measure.entries);
+	let inodeTimedOut = false;
 	const inodeClear = (target: string) => {
 		const remaining = Math.min(walkLimit, (deps.deadlineMs ?? Infinity) - Date.now());
-		return remaining > 0 ? lsofInodesClear(target, deps.run, remaining) : null;
+		inodeTimedOut = remaining <= 0;
+		return inodeTimedOut ? null : lsofInodesClear(target, deps.run, remaining, (_, timedOut) => { inodeTimedOut = timedOut === true; });
 	};
-	// Observe inode users before the final owner/seat eligibility recheck.
+	const finalHeld: ScratchVerdict = { dir: path, action: "SKIP", reason: "final-delete-recheck-failed",
+		owner: verdictOwner, sizeBytes: bytesBefore };
+	// Expiry precedes the system census. A confirmed row timeout is incomplete
+	// inspection even without that census, not proof of absence or a failed delete.
+	const proofHeld = (clear: false | null): ScratchVerdict => ({ ...finalHeld,
+		reason: clear === false ? "owner-released-but-open-fds-present" : inodeTimedOut ? EXPIRY_INODE_PROOF_TIMEOUT
+			: lsofSystemicOk(deps) ? "lsof-deferred" : "lsof-evidence-unavailable",
+		cause: clear === false ? "open-fd" : "lsof-unavailable" });
 	const clear = inodeClear(path);
-	if (clear !== true) {
-		if (clear === null && lsofSystemicOk(deps))
-			return { dir: path, action: "SKIP", reason: "lsof-deferred", owner: verdictOwner, sizeBytes: bytesBefore,
-				cause: "lsof-unavailable" as const, detail: `expired proof timed out (lsof ${scaledLsofMs(deps)} ms)` };
-		return { dir: path, action: "SKIP", reason: clear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
-			owner: verdictOwner, sizeBytes: bytesBefore, cause: clear === null ? "lsof-unavailable" : "open-fd" };
-	}
+	if (clear !== true) return proofHeld(clear);
 	try {
 		const current = lstatSync(path);
 		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
 			readText(join(path, ".owner")) !== ownerBefore || readText(join(path, RELEASE_FILE)) !== releaseBefore)
-			return { dir: path, action: "SKIP", reason: "final-delete-recheck-failed", owner: verdictOwner, sizeBytes: bytesBefore };
+			return finalHeld;
 		if (measure.newestMtimeMs !== null) measure.newestMtimeMs = Math.max(measure.newestMtimeMs, current.mtimeMs);
 	} catch {
-		return { dir: path, action: "SKIP", reason: "final-delete-recheck-failed", owner: verdictOwner, sizeBytes: bytesBefore };
+		return finalHeld;
 	}
 	// Reuse traversal freshness here: never run another recursive walk after open-file proof.
 	const eligibility = quarantineExpiryDecision(path, home, observedOwner,
@@ -3369,8 +3373,6 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 		return { dir: path, action: "LIVE", reason: "user-live", owner: verdictOwner, sizeBytes: bytesBefore };
 	}
 	const identity = `${original.dev}:${original.ino}`;
-	const finalHeld: ScratchVerdict = { dir: path, action: "SKIP", reason: "final-delete-recheck-failed",
-		owner: verdictOwner, sizeBytes: bytesBefore };
 	let staged: string;
 	try {
 		if (isSymlink(path) || inodeOf(path) !== identity ||
@@ -3387,13 +3389,7 @@ function removeExpiredEntry(path: string, entry: string, owner: ScratchOwner | n
 	if (unmarked !== path) priorPaths.push(unmarked);
 	const finalNames = scratchRetirementNamesClear(deps, staged, priorPaths);
 	const finalClear = finalNames === true ? inodeClear(staged) : finalNames;
-	if (finalClear !== true) {
-		if (finalClear === null && lsofSystemicOk(deps))
-			return restore({ ...finalHeld, reason: "lsof-deferred", cause: "lsof-unavailable" as const,
-				detail: `expired staged proof timed out (lsof ${scaledLsofMs(deps)} ms)` });
-		return restore({ ...finalHeld, reason: finalClear === null ? "lsof-evidence-unavailable" : "owner-released-but-open-fds-present",
-			cause: finalClear === null ? "lsof-unavailable" : "open-fd" });
-	}
+	if (finalClear !== true) return restore(proofHeld(finalClear));
 	try {
 		const current = lstatSync(staged);
 		if (current.dev !== original.dev || current.ino !== original.ino || current.isSymbolicLink() ||
@@ -6882,10 +6878,11 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	appendLog(home, { event: "run-receipt", dir: "", at: finishedAt, ...receipt });
 	const gapReport = scratchGapReport(applied, now, home);
 	for (const row of gapReport.rows) appendLog(home, { event: "gap", dir: row.dir, at: finishedAt, ...row });
-	// TICKSCANREC1 (ompkit-0xi4o): did the walk this run planned finish? Every row of its slice judged, every
-	// judged row acted on, inside the deadline, and no root unreadable for a reason other than an OS denial
-	// (REAPEREPERM1 keeps a denied root inspection-UNKNOWN, never a failed or incomplete scan).
+	// TICKSCANREC1 (ompkit-0xi4o): every planned row judged and acted on inside
+	// the deadline, no expiry proof timed out, and no unexpected unreadable roots.
+	// REAPEREPERM1 keeps an OS-denied root inspection-UNKNOWN, not a failed scan.
 	const scanComplete = [...unreadableRoots].every(root => osDeniedRoots.has(root))
+		&& !expired.some(row => row.reason === EXPIRY_INODE_PROOF_TIMEOUT)
 		&& consumed === slice.length && applied.length === planned.length && batchOpen;
 	return {
 		overall: unreadableRoots.size > 0 ? "PARTIAL" : "OK",
