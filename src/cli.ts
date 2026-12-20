@@ -56,7 +56,7 @@ import { censusLoad, loadAlert } from "./load-doctor.ts";
 import { desktopTernWindow } from "./tern-native.ts";
 import { defaultTernIo } from "./plane-tern.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
-import { inspectStaleWorktree } from "./stale-worktree-doctor.ts";
+import { runWorktreeResync, staleWorktreeDoctor } from "./worktree-resync.ts";
 import { inspectPushLatency } from "./push-latency.ts";
 import { releaseReadyFinding } from "./release-ready.ts";
 import { inspectLspReadiness, planLspSetup, type LspReadinessInput, type LspReadinessReport } from "./lsp-readiness.ts";
@@ -257,6 +257,7 @@ registerCommandHandler("pipeline stats", pipelineCommand);
 registerCommandHandler("pipeline cancel", pipelineCommand);
 registerCommandHandler("pipeline serve", pipelineCommand);
 registerCommandHandler("pipeline andon", pipelineCommand);
+registerCommandHandler("worktree resync", runWorktreeResync);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {
@@ -861,12 +862,6 @@ function secretsDoctor(request: ParsedCommand): CliResult {
 	const root = request.flags.get("--root");
 	const report = inspectSecrets(secretsScanInputFromEnv(process.env, { ...(typeof root === "string" ? { root } : {}), staged: request.flags.has("--staged"), cwd: process.cwd() }));
 	return { code: report.overall === "PASS" ? 0 : report.overall === "FAIL" ? 1 : 3, data: report, commands: ["omp-kit doctor --scope secrets --json"], verification: report.overall === "UNVERIFIED" ? "UNVERIFIED" : "PERFORMED" };
-}
-function staleWorktreeDoctor(request: ParsedCommand): CliResult {
-	const projectFlag = request.flags.get("--project");
-	const dir = typeof projectFlag === "string" && projectFlag ? projectFlag : process.cwd();
-	const report = inspectStaleWorktree(dir);
-	return { code: report.overall === "FAIL" ? 1 : 0, data: report, commands: ["omp-kit doctor --scope stale-worktree --json"], verification: report.overall === "UNVERIFIED" ? "UNVERIFIED" : "PERFORMED" };
 }
 function loadWatchCommand(): CliResult {
 	const stateRoot = join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), "omp-kit", "load");
