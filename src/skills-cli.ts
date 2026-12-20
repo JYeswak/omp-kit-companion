@@ -8,7 +8,6 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 import type { Command, DataSchema } from "./commands.ts";
 import { applyMutation, inspectPendingMutations, undoMutation } from "./mutations.ts";
 import { run } from "./kitlib/run.ts";
-import { hybridSearch, vectorPath } from "./skill-embed.ts";
 import { canaryReport, readSearchLog, scanSessionReads } from "./skill-canary.ts";
 import {
 	DEFAULT_LIMIT, MAX_LIMIT, SkillFindError, catalogCost, discoverViaOmp, entriesFrom, loadIndex, renderPlain, scanRoots, type Discovery,
@@ -51,12 +50,12 @@ export const SKILLS_COMMAND: Command = {
 	name: "skills", description: "Find an installed skill by task, and generate the manualSkills list that keeps a small core in the prompt catalog",
 	usage: "skills find QUERY... | skills manual", flags: [], example: "omp-kit skills find verify a tracker bead --json", runnable: false,
 	subcommands: [{
-		name: "find", description: "Rank every installed skill against a task description (BM25 over name, description and trigger phrases); local, no model call; the index rebuilds itself when any SKILL.md changes",
+		name: "find", description: "Rank installed skills by name, description and trigger phrases with the native BM25 index, without embedding requests; the index rebuilds when any SKILL.md changes",
 		usage: "skills find QUERY... [--limit N] [--refresh] [--root DIR]... [--cache FILE]", argument: "QUERY", maxArguments: 64,
 		flags: [
 			{ name: "--limit", value: "N", description: `Hits to return, 1-${MAX_LIMIT} (default ${DEFAULT_LIMIT})` },
 			{ name: "--refresh", description: "Rebuild the index from live discovery before answering" },
-			{ name: "--bm25", description: "Rank with BM25F alone; by default nomic-embed-text vectors from the local Ollama are fused in when they answer within 150 ms" },
+			{ name: "--bm25", description: "Legacy flag; BM25 is the default" },
 			{ name: "--root", value: "DIR", repeatable: true, description: "Index <DIR>/<skill>/SKILL.md directories instead of asking omp skill list (fixtures, other stores)" },
 			{ name: "--cache", value: "FILE", description: "Index cache file (default $XDG_CACHE_HOME/omp-kit/skill-find/index-v1-<profile>.json)" },
 			{ name: "--sections", description: "Return the exact SKILL.md sections to load for these hits instead of whole skills (needs `omp-kit skills index`)" },
@@ -213,12 +212,9 @@ export async function skillsFindCommand(request: ParsedCommand): Promise<CliResu
 		// path does not need the separate finder at all (two interpreter starts became one).
 		if (request.flags.has("--sections")) return await sectionsFor(query, request, roots, limit ?? DEFAULT_LIMIT);
 		const { index, status } = await loadIndex({ ...(cache ? { cachePath: cache } : {}), ...(roots.length ? { roots } : {}), refresh: request.flags.has("--refresh") });
-		const bm25Only = request.flags.has("--bm25");
-		const { result, embed } = bm25Only
-			? { result: index.search(query, limit ?? DEFAULT_LIMIT), embed: { used: false, ms: 0, note: "disabled by --bm25" } }
-			: await hybridSearch(index, query, limit ?? DEFAULT_LIMIT, vectorPath(status.cache_path), process.env, true);
+		const result = index.search(query, limit ?? DEFAULT_LIMIT);
 		const elapsed = Math.round((performance.now() - started) * 10) / 10;
-		return { code: 0, data: { overall: "OK", query, strong: result.strong, mode: result.mode, hits: result.hits, index: status, embed, elapsed_ms: elapsed, text: renderPlain(result, status, embed) }, verification: "PERFORMED" };
+		return { code: 0, data: { overall: "OK", query, strong: result.strong, mode: result.mode, hits: result.hits, index: status, elapsed_ms: elapsed, text: renderPlain(result, status) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof SkillFindError) return refuse(error.code, error.message, "Check omp is on PATH (omp skill list --json), or index a directory with --root.", 3);
 		throw error;
