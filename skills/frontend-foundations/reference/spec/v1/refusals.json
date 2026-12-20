@@ -248,6 +248,12 @@
       "hazard": "a sparse diagram, plate or exhibit ships as an exhibit: the renderer emitted the code but no refusal entry declared it, so render.mjs threw 'undeclared refusal' and the CLI crashed instead of refusing (found 2026-12-18 rendering a three-node sequence_rail)",
       "approver": "the site maintainer",
       "planted_negative": "a sequence_rail with three nodes, under the fifteen-primitive and four-label floor, passed to site visual render"
-    }
+    },
+    {"code":"CREDIT_MISSING","condition":"a story install item that is a bare string, or lacks command_or_path, author or an http(s) source_url","hazard":"the page tells readers to use someone else's tool without naming whose work it is","approver":"the site maintainer","planted_negative":"content.install with a bare string 'ntm' instead of an item object"},
+    {"code":"CREDIT_LICENSE_INVALID","condition":"an install item whose license is not 'open-source <SPDX id>', 'paid' or 'ours', or that claims 'ours' for Jeffrey Emanuel's work","hazard":"a redistributed tool loses the terms its author set, or someone else's work ships as ours","approver":"the site maintainer","planted_negative":"an item licensed 'MIT-ish' and an Emanuel item licensed 'ours'"},
+    {"code":"CREDIT_PAID_SERVICE_MISSING","condition":"an install item that is a JSM-library skill (jsm list --json is_jeffreys) without paid_service_url to jeffreys-skills.md","hazard":"the reader is sent to a paid service without being told it is paid or where it lives","approver":"the site maintainer","planted_negative":"an install item naming a JSM-flagged skill and no paid_service_url"},
+    {"code":"CREDIT_SECTION_RESERVED","condition":"a content section with id=\"credits\"","hazard":"a hand-written credits list can omit an author the story installs","approver":"the site maintainer","planted_negative":"a sections entry with id='credits'"},
+    {"code":"CREDIT_NO_SECTION","condition":"a page checked with story data that has no credits section","hazard":"the page hides authors from readers even though the story installs their tools","approver":"the site maintainer","planted_negative":"a rendered page with the credits section removed"},
+    {"code":"CREDIT_PAGE_OMITS_AUTHOR","condition":"a credits section that omits an install item's author or source","hazard":"a reader cannot see whose tool or work the page recommends","approver":"the site maintainer","planted_negative":"a credits section with a source URL replaced by example.invalid"}
   ]
 }

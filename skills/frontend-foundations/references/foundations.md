@@ -76,8 +76,11 @@ Start from the owner's bank (Joshua, 2026-12-17: "one of the key things we need 
 | Q11 | What differs between phone and tablet? | The phone carries the quick taps; the tablet carries the walk, the plan and the review; say what each one gets. |
 | Q12 | What is the success bar: which task, how many taps and seconds, measured with the people who will use it? | Named task, tap count and time per key flow, measured on the device with the real crew before ship. |
 | Q13 | What should the reader believe after ten seconds, which finding proves it, and what did it cost to learn? | The page states one thesis; its first visual is that finding operating (a control that changes it, or a before and after), with its evidence one click away; the owner's own words mark the turning point; at least one failure is shown. A page that leads with activity counts, or whose hero has no quantity in it, answers "nothing". |
+| Q14 | Whose work does this page tell the reader to use, and does every one of those tools name its author, its source and its license? | Every install item in the story data carries `{command_or_path, author, source_url, license}`; a skill from Jeffrey Emanuel's JSM library also carries `paid_service_url: "https://jeffreys-skills.md"`; the renderer emits a credits section with the framing sentence and one credited line per item. A page that recommends a tool without saying whose it is has not credited it. |
 
 A question with no answer at design time is written into `questionsNotAsked` as `"open: ..."`, never dropped.
+
+Q14 is enforced, not just asked: `omp-kit site render` and `omp-kit site check --story <lessons.json>` refuse a story whose `install` item is a bare string, lacks `author` or an http(s) `source_url`, carries a license outside `open-source <SPDX id>` / `paid` / `ours`, or names a JSM-library skill without Jeffrey Emanuel's paid service; `omp-kit frontend check` runs the same contract on `install` in `frontend.foundations.json`. The credit codes are `CREDIT_MISSING`, `CREDIT_LICENSE_INVALID`, `CREDIT_PAID_SERVICE_MISSING`, `CREDIT_SECTION_RESERVED`, `CREDIT_NO_SECTION` and `CREDIT_PAGE_OMITS_AUTHOR` (spec v1 `refusals.json`).
 
 ---
 
