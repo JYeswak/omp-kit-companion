@@ -1,0 +1,1 @@
+- The LANDCHECKOUTSILENT1 control test accepts both git refusal wordings ("unable to read tree" and "reference is not a tree") while it keeps asserting that land preserves git's own first stderr line naming the absent commit.

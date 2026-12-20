@@ -202,7 +202,10 @@ test("LANDCHECKOUTSILENT1 control: a real git refusal keeps git's own first stde
 		expect(raw.rc).not.toBe(0);
 		const rawErr = Buffer.from(raw.stderr).toString("utf8");
 		const first = rawErr.split("\n").map((text) => text.trim()).find((text) => text !== "") ?? "";
-		expect(first).toContain("unable to read tree");
+		// The wording of git's refusal varies with its version ("unable to read tree" here, "reference is
+		// not a tree" on the full-suite worker's git); the claim is that git's own first line survives
+		// and names the absent tree, not one version's phrase.
+		expect(first).toMatch(/unable to read tree|reference is not a tree/i);
 		expect(first).toContain(absent);
 		expect(land.landGitDetail({ code: raw.rc ?? 1, out: Buffer.from(raw.stdout).toString("utf8"), err: rawErr, interrupted: false, timedOut: false })).toBe(first);
 	} finally { f.cleanup(); }
