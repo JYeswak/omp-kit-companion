@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { runSync } from "./kitlib/run.ts";
-import { acceptanceDigest, sha256Hex } from "./self-replay-receipt.ts";
+import { ownedTmp } from "./kitlib/tmp.ts";
+import { acceptanceDigest } from "./self-replay-receipt.ts";
 import type { ParsedBox } from "./self-replay-receipt.ts";
 import { resolveVerifyStateRoot } from "./verify-ledger.ts";
 
@@ -116,19 +118,62 @@ export function approvalCommand(bead: string, exportSha?: string | null): string
 
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 
-/** One commit's tree, patch digest and changed paths; null when git cannot read the commit. */
+/** Keep the synchronous callers and the git deadline: runSync has no streaming pipe.
+ * Spool stdout privately, then hash it in fixed-size chunks. Git checks writes to stdout,
+ * unlike diff's --output file; exec keeps Git the bounded runner's only child. */
+function hashPatch(repo: string, commit: string, options: Parameters<typeof runSync>[1]): string {
+	const scratch = ownedTmp("approval-patch");
+	try {
+		const path = join(scratch.path, "diff");
+		const result = runSync([
+			"sh", "-c", 'out=$1; shift; exec git "$@" >"$out"', "approval-patch", path,
+			"-C", repo, "diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--",
+		], options);
+		if (result.rc !== 0) {
+			const reason = result.timed_out ? "timed out" : result.truncated ? "Git diagnostics exceeded the capture limit"
+				: text(result.stderr).trim() || `Git exited with status ${result.rc}`;
+			throw new Error(reason);
+		}
+		const hash = createHash("sha256");
+		const fd = openSync(path, "r");
+		try {
+			const chunk = Buffer.allocUnsafe(64 * 1024);
+			for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk))
+				hash.update(chunk.subarray(0, read));
+			return hash.digest("hex");
+		} finally {
+			closeSync(fd);
+		}
+	} finally {
+		scratch.cleanup();
+	}
+}
+
+class ApprovalIdentityError extends Error {}
+
+/** One commit's tree, patch digest and changed paths; null when git cannot read the commit tree. */
 export function changeIdentity(repo: string, commit: string, env: Readonly<Record<string, string>> = process.env as Record<string, string>): ChangeIdentity | null {
-	const git = (args: string[]) => runSync(["git", "-C", repo, ...args], { deadline_s: 60, max_output_bytes: 1 << 22, env: { ...env } });
+	const options = { deadline_s: 60, max_output_bytes: 1 << 22, env: { ...env } };
+	const git = (args: string[]) => runSync(["git", "-C", repo, ...args], options);
 	const tree = git(["rev-parse", `${commit}^{tree}`]);
 	if (tree.rc !== 0) return null;
-	const patch = git(["diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--"]);
 	const paths = git(["diff-tree", "--no-commit-id", "--root", "-r", "--name-only", commit, "--"]);
-	if (patch.rc !== 0 || paths.rc !== 0) return null;
+	if (paths.rc !== 0) {
+		const reason = paths.timed_out ? "timed out" : paths.truncated ? "changed paths or Git diagnostics exceeded 4 MiB"
+			: text(paths.stderr).trim() || `Git exited with status ${paths.rc}`;
+		throw new ApprovalIdentityError(`Cannot list changed paths for export ${commit}: ${reason}`);
+	}
+	let patchDigest: string;
+	try {
+		patchDigest = hashPatch(repo, commit, options);
+	} catch (error) {
+		throw new ApprovalIdentityError(`Cannot hash the patch for export ${commit}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	}
 	const changed = text(paths.stdout).split("\n").map(line => line.trim()).filter(line => line !== "");
 	return {
 		commit,
 		tree: text(tree.stdout).trim(),
-		patch_sha256: sha256Hex(text(patch.stdout)),
+		patch_sha256: patchDigest,
 		paths: changed,
 		classes: classifyChangePaths(changed),
 	};
@@ -220,9 +265,16 @@ export const APPROVAL_CLOSE_CODES: readonly ApprovalCode[] = ["APPROVAL_MISSING"
  * the order they always had.
  */
 export function closeGate(input: { bead: string; assignee: string | null; boxes: readonly ParsedBox[]; repo: string; export: string; env: Readonly<Record<string, string>> }): ApprovalFinding | null {
+	let identity: ChangeIdentity | null;
+	try {
+		identity = changeIdentity(input.repo, input.export, input.env);
+	} catch (error) {
+		if (!(error instanceof ApprovalIdentityError)) throw error;
+		return { code: "APPROVAL_BINDS_OTHER_DIFF", detail: error.message, remedy: "Resolve the reported Git or scratch error before retrying verify.", fix: [] };
+	}
 	const findings = approvalFindings({
 		bead: input.bead, assignee: input.assignee, actor: null, boxes: input.boxes,
-		record: readApproval(input.env, input.bead), identity: changeIdentity(input.repo, input.export, input.env),
+		record: readApproval(input.env, input.bead), identity,
 	});
 	return findings[0] ?? null;
 }

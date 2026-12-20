@@ -1,0 +1,1 @@
+- `omp-kit review approve` and `omp-kit verify` can bind patches larger than 4 MiB, including tracker backup exports. Patch digests use the exact Git output bytes; if Git or temporary storage fails, the command reports that cause instead of calling the commit unreadable.
