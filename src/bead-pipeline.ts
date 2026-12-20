@@ -40,6 +40,7 @@ import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts"
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
+import { makeLedgerLocator, originalProofMatches } from "./pipeline-effect-key.ts";
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
@@ -465,12 +466,9 @@ function boardBin(env: Env): string {
 	return bin(env, "PIPELINE_VB", "vb");
 }
 
-export function ledgerPathFor(resultDir: string, bead: string): string {
-	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(bead)) {
-		throw new PipelineRefusal("INVALID_BEAD", `refusing bead id ${JSON.stringify(bead)}; want 1-64 chars of A-Za-z0-9._-`);
-	}
-	return join(resultDir, `${bead}.json`);
-}
+export const ledgerPathFor = makeLedgerLocator(
+	(bead) => new PipelineRefusal("INVALID_BEAD", `refusing bead id ${JSON.stringify(bead)}; want 1-64 chars of A-Za-z0-9._-`),
+);
 
 export function readLedger(path: string): PipelineLedger | null {
 	if (!existsSync(path)) return null;
@@ -5922,7 +5920,7 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		} catch (error) {
 			throw reuseRefuse(`the candidate diff could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		if (digest !== review.diffSha256) {
+		if (!originalProofMatches(digest, review.diffSha256)) {
 			throw reuseRefuse("the candidate diff no longer matches the recorded approval digest, so the candidate is stale or edited");
 		}
 		reuse = { candidate, base: existing.parent, diffSha256: review.diffSha256 };

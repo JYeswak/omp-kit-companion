@@ -1,0 +1,1 @@
+- Conveyor effect keys stay stable across retries that reuse the same admitted attempt, even when the result directory or capability changes. A changed proof no longer matches a prior intent under that key.
