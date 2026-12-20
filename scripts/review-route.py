@@ -4,18 +4,11 @@
 After a bead successfully enters in_review, assign a named non-author
 reviewer of the same project and wake it with the exact verify command.
 
-Seams reused, no new ones: the in_review admission in br-shim.sh (which
-invokes `route` only after the transition succeeded), the roster at
-fleet-roster.json sessions.<session>.seats plus model family, liveness
-from the project's Agent Mail registration, load from live `br list
---status in_review` counts, and the existing review-age scorecard reader.
-
-Rule (one): reviewer = a registered seat of the same project, excluding
-the author AND the implementer, preferring a different model family when
-available, ordered by least in_review load (stable tiebreak: seat name),
-never the author. No new refusal: every trouble (no DONE citation,
-unresolvable roster, empty registry, mail failure) records a PENDING
-route and exits 0, so the handoff itself is never blocked.
+The project roster binds each eligible name to a Tern block. Select a
+same-project seat other than the author or implementer, preferring another
+model family, then least in_review load and seat name. Only the native send
+receipt proves the wake. Record an undelivered wake as PENDING without
+blocking or undoing the handoff.
 
 Process spawns go through kitlib_run.run; no temp dirs are needed.
 """
@@ -27,6 +20,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,31 +69,20 @@ def in_review_loads(real_br: str, db: str, cwd: str) -> dict[str, int]:
         return {}
 
 
-def registered_agents(project: str, cwd: str) -> set[str]:
-    rc, out, _ = run(["am", "agents", "list", "--project", project, "--json"], cwd)
-    if rc != 0:
-        raise RuntimeError("am agents list failed")
-    data = json.loads(out)
-    found: set[str] = set()
-
-    def walk(node: object) -> None:
-        if isinstance(node, str):
-            if node:
-                found.add(node)
-        elif isinstance(node, dict):
-            for key in ("name", "agent", "id"):
-                value = node.get(key)
-                if isinstance(value, str) and value:
-                    found.add(value)
-                    break
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(data.get("agents", data) if isinstance(data, dict) else data)
-    return found
+def registered_panes(seats: dict[str, dict]) -> dict[str, str]:
+    claims: dict[str, str] = {}
+    for name, seat in seats.items():
+        block = seat.get("block") if isinstance(seat, dict) else None
+        if type(block) not in (int, str):
+            continue
+        token = str(block).removeprefix("tern:")
+        if token.isascii() and token.isdecimal() and not token.startswith("0"):
+            claims[name] = f"tern:{token}"
+    counts = Counter(claims.values())
+    return {
+        name: pane for name, pane in claims.items()
+        if counts[pane] == 1 and not seats[name].get("stopped")
+    }
 
 
 def family_of(model: str) -> str:
@@ -110,7 +93,7 @@ def pick_reviewer(
     seats: dict[str, dict],
     author: str,
     implementer: str,
-    registered: set[str],
+    registered: dict[str, str],
     loads: dict[str, int],
     implementer_family: str,
 ) -> str | None:
@@ -156,6 +139,39 @@ def verify_command(bead_id: str, sha: str, code_repo: str, seat: str, fam: str) 
     )
 
 
+def wake_error(
+    session: str, target: str, pane: str | None, message: str, project: str
+) -> str | None:
+    prefix = f"REVIEW_WAKE_UNDELIVERED target={target} code="
+    if pane is None:
+        return prefix + "NO_SEAT: no unique active Tern block in the project roster"
+    try:
+        rc, out, err = run(
+            ["omp-kit", "send", session, pane, message, "--no-bead-reason",
+             "review-route", "--until-delivered", "15", "--json"],
+            project, timeout=30,
+        )
+    except OSError as exc:
+        return prefix + f"NATIVE_START_FAILED: {str(exc)[:160]}"
+    try:
+        receipt = json.loads(out)
+    except json.JSONDecodeError:
+        return prefix + f"NATIVE_RECEIPT_UNAVAILABLE: rc={rc} {err.strip()[:160]}".rstrip()
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("data"), dict):
+        return prefix + "NATIVE_RECEIPT_INVALID"
+    data = receipt["data"]
+    if (
+        rc == 0 and receipt.get("ok") is True and data.get("overall") == "OK"
+        and data.get("status") in ("OK", "DELIVERED") and data.get("pane") == pane
+    ):
+        return None
+    errors = receipt.get("errors")
+    error = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+    code = data.get("tern_code") or error.get("code") or "NATIVE_RECEIPT_INVALID"
+    detail = data.get("detail") or error.get("message") or ""
+    return prefix + code + (f": {detail[:160]}" if detail else "")
+
+
 def cmd_route(args: argparse.Namespace) -> int:
     tracker = args.project or os.getcwd()
     actor = args.actor or os.environ.get("AGENT_NAME", "")
@@ -165,16 +181,17 @@ def cmd_route(args: argparse.Namespace) -> int:
         if part
     )
     real_br = args.real_br or os.environ.get("BR_ROUTE_REAL_BR", "br")
-    pending_reasons: list[str] = []
 
     def pending(reason: str) -> int:
         msg = f"REVIEWROUTE PENDING {args.bead}: {reason}"
         try:
-            run(
+            rc, _, err = run(
                 [real_br, "--db", args.db, "comments", "add", args.bead,
                  "-m", msg, "--actor", actor],
                 tracker,
             )
+            if rc != 0:
+                print(f"review-route: pending record refused: {err.strip()[:160]}", file=sys.stderr)
         except Exception as exc:
             print(f"review-route: pending record also failed: {exc}", file=sys.stderr)
         print(msg)
@@ -190,23 +207,19 @@ def cmd_route(args: argparse.Namespace) -> int:
         code_repo, sha = match.group(1), match.group(2)
         resolved = resolve_session(args.fleet_watch, tracker)
         session_name = args.session or (resolved[0] if resolved else None)
+        if not isinstance(session_name, str) or not session_name:
+            return pending("roster session unresolvable, no candidate seats")
         try:
             with open(args.roster) as fh:
                 roster = json.load(fh)
-            seats = roster.get("sessions", {}).get(session_name or "", {}).get(
-                "seats", {}
-            )
-            director = roster.get("sessions", {}).get(session_name or "", {}).get(
-                "director", ""
-            )
+            session = roster.get("sessions", {}).get(session_name, {})
+            seats = session.get("seats", {})
+            director = session.get("director", "")
         except Exception:
             seats, director = {}, ""
         if not seats:
             return pending("roster session unresolvable, no candidate seats")
-        try:
-            registered = registered_agents(tracker, tracker)
-        except Exception:
-            return pending("agent registry unreadable, no live seats provable")
+        registered = registered_panes(seats)
         impl_family = family_of(str((seats.get(implementer) or {}).get("model", "")))
         reviewer = pick_reviewer(
             seats, author, implementer, registered, in_review_loads(
@@ -218,17 +231,11 @@ def cmd_route(args: argparse.Namespace) -> int:
                 f"no eligible registered non-author seat; implementer={implementer} "
                 f"author={author}"
             )
-            try:
-                run(
-                    ["am", "mail", "send", "--project", tracker, "--from", actor,
-                     "--to", observer, "--subject",
-                     f"REVIEWROUTE pending {args.bead}",
-                     "--body", f"REVIEWROUTE PENDING {args.bead}: {note}"],
-                    tracker,
-                )
-            except Exception as exc:
-                print(f"review-route: observer mail failed: {exc}", file=sys.stderr)
-            return pending(note + f"; routed to observer {observer}")
+            error = wake_error(
+                session_name, observer, registered.get(observer),
+                f"REVIEWROUTE PENDING {args.bead}: {note}", tracker,
+            )
+            return pending(f"{error}; {note}" if error else f"{note}; routed to observer {observer}")
         fam = family_of(str((seats[reviewer] or {}).get("model", "")))
         command = verify_command(args.bead, sha, code_repo, reviewer, fam)
         msg = f"REVIEWROUTE {reviewer}: {command}"
@@ -239,14 +246,9 @@ def cmd_route(args: argparse.Namespace) -> int:
         )
         if rc != 0:
             return pending(f"reviewer record refused: {err.strip()[:160]}")
-        rc, _, err = run(
-            ["am", "mail", "send", "--project", tracker, "--from", actor,
-             "--to", reviewer, "--subject", f"Verify {args.bead}",
-             "--body", f"{reviewer}: {command}"],
-            tracker,
-        )
-        if rc != 0:
-            return pending(f"reviewer wake failed: {err.strip()[:160]}")
+        error = wake_error(session_name, reviewer, registered[reviewer], f"{reviewer}: {command}", tracker)
+        if error:
+            return pending(error)
         print(msg)
         return 0
     except Exception as exc:
