@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { acceptanceDigest } from "./self-replay-receipt.ts";
 import { parseBoxes } from "./verify.ts";
-import { approvalCommand, CHANGE_CLASSES, changeIdentity, writeApproval } from "./approval-binding.ts";
-import type { ApprovalRecord, ChangeClass } from "./approval-binding.ts";
+import { approvalCommand, ApprovalIdentityError, CHANGE_CLASSES, changeIdentity, writeApproval } from "./approval-binding.ts";
+import type { ApprovalRecord, ChangeClass, ChangeIdentity } from "./approval-binding.ts";
 import { run } from "./kitlib/run.ts";
 
 /**
@@ -140,7 +140,13 @@ export async function recordApproval(request: ApprovalRequest, deps: ApprovalDep
 		return { ok: false, error: { code: "APPROVAL_BY_AUTHOR", message: `the approval for ${bead} would be recorded by ${facts.assignee}, its assignee; an author never approves their own change`,
 			remediation: `a different registered seat runs \`${approvalCommand(bead, sha)}\`` } };
 	}
-	const identity = changeIdentity(project, sha, env);
+	let identity: ChangeIdentity | null;
+	try {
+		identity = changeIdentity(project, sha, env);
+	} catch (error) {
+		if (!(error instanceof ApprovalIdentityError)) throw error;
+		return { ok: false, error: { code: "APPROVAL_BINDS_OTHER_DIFF", message: error.message, remediation: error.remediation } };
+	}
 	if (identity === null) {
 		return { ok: false, error: { code: "APPROVAL_BINDS_OTHER_DIFF", message: `export ${sha} cannot be read in ${project}, so no change identity can be bound`,
 			remediation: "The reviewer approves a commit this repository can read: check --export and --project, then retry." } };
