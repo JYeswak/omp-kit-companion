@@ -466,3 +466,103 @@ test("VERIFYDEPS1 pnpm store: provisioning pins --store-dir to the user store, n
 	expect(readFileSync(argvLog, "utf8")).toContain(`--store-dir ${fakeStore}`);
 	expect(findDotPnpmStore(base)).toBeNull();
 });
+
+type EscapeFixture = "escaped" | "escaped-cjs" | "missing" | "inside" | "inside-failure" | "undeclared" | "unrelated";
+
+async function escapeRepo(mode: EscapeFixture): Promise<{ dir: string; sha: string }> {
+	const name = `verifyenv-${mode}`;
+	const dir = join(base, name);
+	mkdirSync(join(dir, "scripts", "sandbox"), { recursive: true });
+	mkdirSync(join(dir, "apps", "worker", "client"), { recursive: true });
+	writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+	const dep = "verifyenv-greet-fixture";
+	const pinned = "file:./vendor/greet";
+	const rootDependencies = mode === "inside" || mode === "inside-failure" ? { [dep]: pinned } : { "verifyenv-sibling-fixture": pinned };
+	writeFileSync(join(dir, "package.json"), JSON.stringify({ name, private: true, dependencies: rootDependencies }));
+	mkdirSync(join(dir, "vendor", "greet"), { recursive: true });
+	writeFileSync(join(dir, "vendor/greet/package.json"), JSON.stringify({ name: Object.keys(rootDependencies)[0], version: "1.0.0", main: "index.cjs" }));
+	const pinnedHello = mode === "inside-failure" ? "false" : '() => "hi"';
+	writeFileSync(join(dir, "vendor/greet/index.cjs"), `exports.greet = { hello: ${pinnedHello} };\n`);
+	await sh(["bun", "install"], dir);
+	rmSync(join(dir, "node_modules"), { recursive: true, force: true });
+	writeFileSync(join(dir, "apps/worker/package.json"), JSON.stringify({ name: "worker", private: true, ...(mode !== "undeclared" ? { dependencies: { [dep]: "1.0.0" } } : {}) }));
+	const esm = mode !== "escaped-cjs";
+	const source = mode === "unrelated"
+		? 'const local = { hello: false };\nconsole.log("VALUE:" + local.hello());\n'
+		: esm ? `import { greet } from "${dep}";\nconsole.log("VALUE:" + greet.hello());\n`
+			: `const dep = require("${dep}");\nconsole.log("VALUE:" + dep.hello());\n`;
+	const script = `../../apps/worker/client/prepared.${esm ? "mjs" : "cjs"}`;
+	writeFileSync(join(dir, `scripts/sandbox/${esm ? "run.mjs" : "run.cjs"}`), esm ? `import "${script}";\n` : `require("${script}");\n`);
+	writeFileSync(join(dir, "apps/worker/client", esm ? "prepared.mjs" : "prepared.cjs"), source);
+	await sh(["git", "init", "-q"], dir);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "add", "-A"], dir);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "fixture [test]"], dir);
+	await publishHead(dir, name);
+	if (mode !== "missing") {
+		mkdirSync(join(dir, "node_modules", dep), { recursive: true });
+		writeFileSync(join(dir, "node_modules", dep, "package.json"), JSON.stringify({ name: dep, version: "0.0.1", main: "index.cjs" }));
+		writeFileSync(join(dir, "node_modules", dep, "index.cjs"), 'exports.greet = { hello: false };\n');
+	}
+	return { dir, sha: (await sh(["git", "rev-parse", "HEAD"], dir)).trim() };
+}
+
+const escapeBox = "- [ ] [a] [build] `cd scripts/sandbox && node run.mjs` -> prints \"VALUE:hi\"";
+
+async function verifyEscapeFixture(mode: EscapeFixture, dryRun = true) {
+	const { dir, sha } = await escapeRepo(mode);
+	const br = fakeBr(inReview(mode === "escaped-cjs" ? escapeBox.replace("run.mjs", "run.cjs") : escapeBox));
+	// Use the ordinary project-root export route even under the test harness, with a caller
+	// TMPDIR outside the project. Only the export's locked install can supply the pinned copy.
+	const prior = process.env.GRADE_WAVE_SCRATCH;
+	delete process.env.GRADE_WAVE_SCRATCH;
+	try {
+		// plant-parent.sh selects the parent module only for the regression witness.
+		const verify: typeof verifyBead = process.env.VERIFY_UNDER_TEST
+			? (await import(process.env.VERIFY_UNDER_TEST)).verifyBead
+			: verifyBead;
+		const res = await verify({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: { ...br.env, TMPDIR: base, XDG_STATE_HOME: join(base, `state-${mode}`) }, dryRun });
+		return { res, br };
+	} finally {
+		if (prior !== undefined) process.env.GRADE_WAVE_SCRATCH = prior;
+	}
+}
+
+test("VERIFYENV1 product: a failed load of a declared sibling dependency above the export leaves the bead unchanged", async () => {
+	const { res, br } = await verifyEscapeFixture("escaped", false);
+	expect(res.code, res.replays[0]?.detail).toBe("ENVIRONMENT");
+	expect(res.replays.map(r => [r.letter, r.pass, r.rc])).toEqual([["a", null, 1]]);
+	expect(res.log).toContain("bun install --frozen-lockfile");
+	expect(res.replays[0]?.detail).toContain("greet.hello is not a function");
+	expect(res.replays[0]?.detail).toContain("DEPENDENCY_ESCAPE: verifyenv-greet-fixture");
+	expect(res.replays[0]?.detail).toContain("apps/worker/package.json");
+	expect(res.replays[0]?.detail).toContain("node_modules/verifyenv-greet-fixture/index.cjs");
+	expect(br.acts()).toEqual([]);
+	expect(br.state().status).toBe("in_review");
+});
+
+test("VERIFYENV1 CJS control: a require binding resolves the same ancestor copy as the failed replay", async () => {
+	const { res } = await verifyEscapeFixture("escaped-cjs");
+	expect(res.code, res.replays[0]?.detail).toBe("ENVIRONMENT");
+	expect(res.replays[0]?.detail).toContain("dep.hello is not a function");
+	expect(res.replays[0]?.detail).toContain("DEPENDENCY_ESCAPE: verifyenv-greet-fixture");
+});
+
+test("VERIFYENV1 control: external TMPDIR replays against the export's pinned dependency, not the ancestor copy", async () => {
+	const { res } = await verifyEscapeFixture("inside");
+	expect(res.code).toBe("DRY_RUN");
+	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", true]]);
+	expect(res.log).toContain("bun install --frozen-lockfile");
+});
+
+test.each([
+	["missing", "Cannot find package 'verifyenv-greet-fixture'"],
+	["undeclared", "greet.hello is not a function"],
+	["unrelated", "local.hello is not a function"],
+	["inside-failure", "greet.hello is not a function"],
+] as const)("VERIFYENV1 control: %s stays a judged failure", async (mode, diagnostic) => {
+	const { res } = await verifyEscapeFixture(mode);
+	expect(res.code).toBe("DRY_RUN");
+	expect(res.replays.map(r => [r.letter, r.pass])).toEqual([["a", false]]);
+	expect(res.replays[0]?.detail).toContain(diagnostic);
+	expect(res.replays[0]?.detail).not.toContain("DEPENDENCY_ESCAPE");
+});
