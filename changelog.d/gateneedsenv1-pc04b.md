@@ -1,1 +1,0 @@
-- `omp-kit frontend check` reports a verifier's Python `ImportError` or `ModuleNotFoundError` in its first ten stderr lines as `NEEDS_ENV` naming the interpreter and argv, instead of counting it as a site/foundation failure.

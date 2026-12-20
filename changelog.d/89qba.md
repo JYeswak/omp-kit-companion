@@ -1,2 +1,0 @@
-- `omp-kit verify --record COMMAND --expect-text TEXT` (BOXRECORD1 ompkit-89qba): bind the proposed acceptance box to an explicit stable single-line output claim instead of the first nonempty line, and refuse a complete run that the strict judge says does not prove that claim.
-- The recorder refuses blank, multiline, backtick or NUL claims, conflicting nonzero-failure output, absent expected text, and `--expect-text` outside `--record`; the unqualified first-line recorder stays for commands without an explicit claim.
