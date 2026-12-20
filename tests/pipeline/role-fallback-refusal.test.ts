@@ -103,5 +103,5 @@ test("the shipped role defaults fall back on provider refusals and the run close
 	const builderRuns = modelsRunBy(h, "kit-fb-default", "builder");
 	expect(builderRuns[0]).toBe("openai-codex/gpt-6.2-sol:high");
 	expect(builderRuns.at(-1)).toBe("muse-code/muse-spark-1.3-contributor:xhigh");
-	expect(modelsRunBy(h, "kit-fb-default", "reviewer")).toContain("cheaper-inference/deepseek-v4.1-flash");
+	expect(modelsRunBy(h, "kit-fb-default", "reviewer")).toEqual(["openscale/deepseek/deepseek-v4.1-flash"]);
 }, fixtureDeadlineS(180) * 1000);
