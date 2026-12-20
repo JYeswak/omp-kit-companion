@@ -79,7 +79,7 @@ test("canary logging is off by default and confined to the opted-in profile", as
   await tool.execute("5", { query }, undefined, undefined, ctx);
   const rows = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ profile: "canary", session: "sess-42", query, mode: "bm25", fallback: "EMBED_UNREACHABLE", top: [{ name: "ovnfs" }] });
+  expect(rows[0]).toMatchObject({ profile: "canary", session: "sess-42", query, mode: "bm25", fallback: null, top: [{ name: "ovnfs" }] });
   expect(Object.keys(rows[0]).sort()).toEqual(["fallback", "mode", "profile", "query", "session", "top", "ts"]);
   writeFileSync(config, 'skills:\n  manualSkills:\n    - "!(ovnfs)"\n');
   await tool.execute("6", { query }, undefined, undefined, ctx);
