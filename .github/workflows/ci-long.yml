@@ -184,10 +184,83 @@ jobs:
           path: ${{ runner.temp }}/test-reports/
           if-no-files-found: warn
           retention-days: 2
-  fresh-gate-long:
-    # The over-threshold fresh-gate files: affected-tests and fresh-gate-dispatch.
-    # Mirrors the ci.yml fresh-gate-contract setup (source-locked install only).
+  conveyor-lean-audit:
     needs: resolve-omp-versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.resolve-omp-versions.outputs.source }}
+          persist-credentials: false
+      - name: Verify the resolved proof source and Lean pin before installing
+        id: source-pin
+        shell: bash
+        env:
+          CONVEYOR_EXPECTED_SOURCE_SHA: ${{ needs.resolve-omp-versions.outputs.source }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          if [[ "$sha" != "$CONVEYOR_EXPECTED_SOURCE_SHA" ]]; then
+            printf 'SOURCE_SHA_MISMATCH: checkout=%s expected=%s\n' "$sha" "$CONVEYOR_EXPECTED_SOURCE_SHA" >&2
+            exit 1
+          fi
+          if ! cmp -s formal/conveyor/lean-toolchain <(printf 'leanprover/lean4:v4.37.1\n'); then
+            echo 'LEAN_PIN_MISMATCH: expected leanprover/lean4:v4.37.1' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Require Linux user namespaces for the Lean sandbox
+        id: user-namespace
+        run: |
+          if ! unshare -Ur true; then
+            # Ubuntu's ephemeral hosted runner restricts bubblewrap by default.
+            if ! sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || ! unshare -Ur true; then
+              echo 'LINUX_USER_NAMESPACE_UNAVAILABLE' >&2
+              exit 1
+            fi
+          fi
+      - name: Replay the pinned Lean project with independent checkers
+        id: paranoid-check
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: formal/conveyor
+          build: 'true'
+          build-args: --wfail
+          use-github-cache: 'false' # Do not restore Lake config without the empty bootstrap glob directories.
+          lake-check: paranoid
+          axiom-audit: 'true'
+          axiom-audit-root: Conveyor
+          axiom-audit-allow: propext,Classical.choice,Quot.sound
+      - name: Build proof targets with fatal warnings
+        id: project-build
+        working-directory: formal/conveyor
+        run: lake --wfail build
+      - name: Audit the exact declaration inventory
+        id: project-audit
+        working-directory: formal/conveyor
+        run: lake exe conveyor-audit
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Exercise the bootstrap proof controls and mutations
+        id: family-test
+        env:
+          CONVEYOR_TEST_SOURCE_SHA: ${{ steps.source-pin.outputs.sha }}
+          CONVEYOR_EXPECTED_SOURCE_SHA: ${{ needs.resolve-omp-versions.outputs.source }}
+        run: bun test tests/pipeline/formal-toolchain.test.ts -t '^conveyor proof_project ' --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit-conveyor-lean.xml"
+      - name: Retain executed Lean lane cases for strict conveyor coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports-conveyor-lean-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/junit-conveyor-lean.xml
+          if-no-files-found: error
+          retention-days: 2
+  fresh-gate-long:
+    # Wait for the formal JUnit producer before the existing long-gate merges reports.
+    # Still run the unrelated fresh-gate cases if the advisory proof lane fails.
+    if: ${{ !cancelled() && needs.resolve-omp-versions.result == 'success' }}
+    needs: [resolve-omp-versions, conveyor-lean-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -375,14 +448,15 @@ jobs:
             mkdir -p "$RUNNER_TEMP/test-reports"
             bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-core.xml" \
               --report "$RUNNER_TEMP/test-reports/quarantine-core.json" -- \
-              bun test "$@" --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts'
+              bun test "$@" --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
+              --path-ignore-patterns='**/formal-toolchain.test.ts'
           else
             shard="${SUITE#core-}"
             mkdir -p "$RUNNER_TEMP/core-shard"
             bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/core-shard/junit-$shard.attempt-$GITHUB_RUN_ATTEMPT.xml" \
               --report "$RUNNER_TEMP/core-shard/quarantine-$SUITE.json" -- \
               bun test "$@" --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
-              --path-ignore-patterns="$PACKAGE_LIVE_TEST" \
+              --path-ignore-patterns="$PACKAGE_LIVE_TEST" --path-ignore-patterns='**/formal-toolchain.test.ts' \
               --shard="$shard/$CORE_SHARDS" --timings=.github/core-test-timings.json
           fi
       - name: Retain this core shard's JUnit (file list for the coverage check) and quarantine reports
