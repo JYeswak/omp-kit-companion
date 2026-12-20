@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { parsePinnedPrompts, PLAN_PLACEHOLDER, sha256Hex } from "../../src/planning-prompt.ts";
@@ -40,6 +40,40 @@ function json(args: string[], env?: Record<string, string | undefined>) {
 }
 
 const prompts = parsePinnedPrompts(readFileSync(promptsFile, "utf8"));
+
+test("plandag recipe resolves kit modules and imports the conveyor predicates", () => {
+	const skill = process.env.PLANDAG_SKILL ?? join(root, "skills", "jeff-planning-enhanced", "SKILL.md");
+	const markdown = readFileSync(skill, "utf8");
+	const fence = markdown.split("```sh\n").find(block => block.split("\n```", 1)[0]!.includes("await import(`${kit}/src/bead-pipeline.ts`)"));
+	if (!fence) throw new Error("step 2 has no executable conveyor checker");
+	const lines = fence.split("\n```", 1)[0]!.split("\n");
+	const command = lines.findIndex(line => line.includes("| bun -e '"));
+	const imports = lines.filter(line => line.includes("await import("));
+	const install = join(scratch, "plandag-installed");
+	const bin = join(install, "bin");
+	mkdirSync(bin, { recursive: true });
+	// Exercise the source-bearing install layout without building a CLI; the
+	// recipe resolves the command but never invokes it on this branch.
+	writeFileSync(join(bin, "omp-kit"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+	symlinkSync(join(root, "src"), join(install, "src"));
+	symlinkSync(join(root, "scripts"), join(install, "scripts"));
+	const probe = [
+		'const kit = process.argv[1];',
+		...imports,
+		'if (![resolveRealBr, judgeItem, readBeadFields, admissibility, acceptanceUncoveredAtParent].every(fn => typeof fn === "function")) throw Error("conveyor exports unavailable");',
+		'console.log("conveyor imports usable");',
+	].join("\n");
+	const check = runFixture(["sh", "-c", [...lines.slice(0, command), 'bun -e "$1" "$KIT"'].join("\n"), "plandag-probe", probe], {
+		cwd: root, floor_s: 10,
+		env: { HOME: home, KIT: undefined, PATH: `${bin}:${process.env.PATH ?? ""}` },
+	});
+	const decode = new TextDecoder();
+	expect({ rc: check.rc, out: decode.decode(check.stdout), err: decode.decode(check.stderr) }).toEqual({
+		rc: 0,
+		out: "conveyor imports usable\n",
+		err: "",
+	});
+});
 
 test("recorded sha256 of every pinned prompt matches its fenced bytes", () => {
 	expect([...prompts.keys()].sort()).toEqual(["blend", "polish", "refine"]);
