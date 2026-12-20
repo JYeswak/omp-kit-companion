@@ -367,8 +367,8 @@ const PARENT_UNREADABLE = /PLANT_HISTORY_UNREADABLE/i;
  */
 export function parentShowsTestFailure(out: string): boolean {
 	return (
-		/\b[1-9]\d*\s+fail(?:ures?|ed)?\b/i.test(out)
-		|| /\bfail\s+[1-9]\d*\b/i.test(out)
+		/\b[1-9]\d*[ \t]+fail(?:ures?|ed)?\b/i.test(out)
+		|| /\bfail[ \t]+[1-9]\d*\b/i.test(out)
 		|| /\bfail(?:ures?|ed)?\s*[:=]\s*[1-9]/i.test(out)
 		|| /\(fail\)/i.test(out)
 		|| /AssertionError/.test(out)
@@ -401,6 +401,10 @@ export function judgeWitness(
 	if (grepListing && parent.rc === 0 && pathLines) return "DISCRIMINATING";
 	return parentShowsTestFailure(parent.out) ? "DISCRIMINATING" : "UNJUDGED";
 }
+
+/** MIXEDWITNESS1 (ompkit-29ndto): mixed-tree replay uses only changed test paths under tests/. */
+export const witnessTestPaths = (output: string): string[] => output.split("\0").filter(path => path.startsWith("tests/") && !path.split("/").includes(".."));
+export const judgeMixedWitness = (parent: WitnessVerdict, mixedOutput: string | null): WitnessVerdict => parent === "UNJUDGED" && mixedOutput !== null && parentShowsTestFailure(mixedOutput) ? "DISCRIMINATING" : parent;
 
 /** A path token: absolute, `~`, or `$HOME`/`${HOME}` rooted, starting a word or after `=`/`:`/`(`/a quote. */
 const PATH_TOKEN = /(?<=^|[\s'"=:(])(?:(?:~|\$\{HOME\}|\$HOME)(?=[\s/'";|&<>()`]|$)|\/)[^\s'";|&<>()`]*/g;
@@ -1792,22 +1796,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		log.push(`DESIGNGATE1: frontend evidence verified on export ${design.sha}; screenshot ${design.screenshot}`);
 		env.OMP_KIT_DESIGN_PROJECT = input.repo;
 	}
-	// VACUOUSBOX2 (ompkit-2yhml): a `planted:` witness that passes identically
-	// at the parent and the landed commit proves nothing, so the close is
-	// refused with VACUOUS_WITNESS and nothing moves in the tracker. Only
-	// witnesses are checked: controls (`control:`), unchanged-neighbour checks
-	// and `[landed]`/`[live]`/`[after]` boxes are never replayed at the parent;
-	// they often pass there by design. A witness that already runs against the
-	// parent (scripts/plant-parent.sh or a parent-copy path) is judged from its
-	// bound receipt — the export replay's own rc and output, which already ran
-	// against the parent — instead of a second replay; intent alone never
-	// discriminates, only an observed assertion failure on the parent does. Any
-	// other passing witness is replayed once against an export of the landed
-	// commit's first parent and must differ there. An unreadable parent, a
-	// setup error with no assertion, or an incomplete run is UNJUDGED: the
-	// close is blocked with code UNKNOWN and no tracker act, never a pass. A
-	// bead with no planted witness is not refused by this gate. Dry and
-	// self-replay runs only log the advisory; the close path enforces it.
+	// VACUOUSBOX2 (ompkit-2yhml): witnesses replay at the first parent; MIXEDWITNESS1 overlays changed tests/ files before staying UNJUDGED.
 	const passedWitnesses = replayable.filter(b => isPlantedWitness(b) && replays.some(r => r.index === b.index && r.pass === true));
 	if (passedWitnesses.length > 0 && (dry || boundCommit === null || exportCommit === null)) {
 		log.push(`witness gate deferred for ${passedWitnesses.map(tag).join(" ")}: ${dry ? "a dry or self-replay run never closes" : "the export names no bead commit, so the pre-change parent is unproven"}; the close path replays each witness against the resolved parent`);
@@ -1846,6 +1835,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		};
 		const vacuous: string[] = [];
 		const unjudged: string[] = [];
+		const pending: Array<{ w: Box; named: string; dir: string; command: string }> = [];
 		for (const w of passedWitnesses) {
 			const named = commandOf(w.body)!;
 			const expected = expectedOf(w.body)!; // non-null: unreplayableReason refused every box without one
@@ -1894,8 +1884,18 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			const sha = createHash("sha256").update(result.stdout).update(result.stderr).digest("hex");
 			log.push(`${tag(w)} parent replay ${verdict} ${JSON.stringify(named)} -> ${parentVerdict === null ? "incomplete run" : parentVerdict.detail}; rc ${result.rc}; output_sha256 ${sha} (${Date.now() - started} ms)`);
 			if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent (${witnessParent}) and the landed commit`);
-			else if (verdict !== "DISCRIMINATING") unjudged.push(`${tag(w)} unproven at the parent (${witnessParent})`);
+			else if (verdict !== "DISCRIMINATING") pending.push({ w, named, dir, command: paths.command });
 			else log.push(`${tag(w)} DISCRIMINATING: fails at the parent, passes at the landed commit`);
+		}
+		if (pending.length > 0) {
+			const td = await run(["git", "-C", input.repo, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=AM", witnessParent, exportCommit!, "--", "tests/"], { deadline_s: 60, env: gitEnv }), mixedTests = td.rc === 0 && !td.timed_out && !td.killed && !td.truncated && !td.total_truncated ? witnessTestPaths(text(td.stdout)) : [];
+			for (const p of pending) {
+				const ov = mixedTests.length === 0 ? null : await run(["git", "-C", p.dir, "checkout", "--quiet", exportCommit!, "--", ...mixedTests], { deadline_s: 120, env: gitEnv });
+				const mx = ov !== null && ov.rc === 0 && !ov.timed_out && !ov.killed ? await run(["sh", "-c", 'eval "$1"', "sh-witness-mixed", p.command], { cwd: p.dir, deadline_s: 900, env: replayEnv, max_output_bytes: 4 * 1024 * 1024 }) : null;
+				const mout = mx !== null && mx.rc !== null && mx.rc >= 0 && !mx.timed_out && !mx.killed && !mx.truncated && !mx.total_truncated ? text(mx.stdout) + text(mx.stderr) : null;
+				const mixed = judgeMixedWitness("UNJUDGED", mout); if (mixed !== "DISCRIMINATING") unjudged.push(`${tag(p.w)} unproven at the parent (${witnessParent})`);
+				log.push(`${tag(p.w)} mixed-tree replay ${mixed} ${JSON.stringify(p.named)}; tests ${mixedTests.join(", ")}; rc ${mx?.rc ?? "null"}`);
+			}
 		}
 		if (vacuous.length > 0) {
 			log.push(`VACUOUS_WITNESS: ${vacuous.join("; ")}; no tracker act ran`);
