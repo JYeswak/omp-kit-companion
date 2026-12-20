@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { paneRunsShell, refuseShellPayload } from "../../src/send-payload-guard.ts";
+import { paneRunsShell, refuseShellPayload } from "../../src/tern-native.ts";
 import { proveSend, type SendExec } from "../../src/send.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { seatSendFixture } from "./seat-send-fixture.ts";

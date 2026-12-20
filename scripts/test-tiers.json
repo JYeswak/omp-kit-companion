@@ -530,7 +530,6 @@
     "tests/cli/sync-check.test.sh",
     "tests/cli/tag-sweep.test.sh",
     "tests/cli/tern-docs-census.test.ts",
-    "tests/cli/tern-ref.test.ts",
     "tests/cli/tern-sdk.test.ts",
     "tests/cli/tern-surface.test.ts",
     "tests/cli/test-budget.test.ts",
@@ -3342,11 +3341,6 @@
     },
     "tests/cli/tern-docs-census.test.ts": {
       "elapsed_s": 3.793,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/tern-ref.test.ts": {
-      "elapsed_s": 0.381,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },

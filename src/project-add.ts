@@ -14,7 +14,7 @@ import { loadFleetWatchConfig, type FleetWatchSession } from "./fleet-watch.ts";
 import { run as runBounded } from "./kitlib/run.ts";
 import { parseTernJson } from "../extensions/tern-json.ts";
 import { seatKitRelease, type SeatKitRelease } from "../extensions/kit-upgrade-notice.ts";
-import { inspectTernWindowAsync } from "./tern-window.ts";
+import { inspectTernWindowAsync } from "./tern-native.ts";
 import { writePrivate } from "./mutations.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
