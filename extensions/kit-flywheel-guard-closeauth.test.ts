@@ -195,6 +195,9 @@ test("DESIGNGATE1: a label update cannot shed the UI gate before close", async (
 	const replaced = await toolCall(h, project(), "br update k-ui --set-labels bug");
 	expect(replaced?.block, replaced?.reason).toBe(true);
 	expect(replaced?.reason).toContain("DESIGNGATE1");
+	const labelRemoved = await toolCall(h, project(), "br label remove k-ui -l ui");
+	expect(labelRemoved?.block, labelRemoved?.reason).toBe(true);
+	expect(labelRemoved?.reason).toContain("DESIGNGATE1");
 });
 
 const done = { author: "RubyMeadow", text: "DONE export a9998f478ee0: [a] rc 0; [b] rc 0" };

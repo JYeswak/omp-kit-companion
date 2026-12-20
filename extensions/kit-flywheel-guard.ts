@@ -229,7 +229,7 @@ const BR_VALUE_FLAGS: Record<string, true> = {
 	"--if-unchanged": true, "--due": true, "--defer": true, "--estimate": true, "--add-label": true,
 	"--remove-label": true, "--set-labels": true, "--labels": true, "--parent": true,
 	"--external-ref": true, "--source-repo": true, "--source-repo-path": true, "--agent-context": true,
-	"-m": true, "--message": true, "--content": true, "--file": true, "--author": true,
+	"-m": true, "--message": true, "--content": true, "--file": true, "--author": true, "-l": true, "--label": true,
 };
 const WRAPPERS: Record<string, true> = { env: true, command: true, exec: true, nohup: true, time: true, builtin: true };
 /** Shell block openers whose body is a normal command (`for ...; do <cmd>; done`, `if ...; then <cmd>; fi`, `{ <cmd>; }`, `! <cmd>`): the guard reads through them so a nested br/bd is still checked (ompkit-l2e1t). */
@@ -1122,13 +1122,13 @@ export function trackerRequests(command: string, cwd: string, home: string): Tra
 				if (flag === "--reason") reason = value;
 				if (addingComment && (flag === "-m" || flag === "--message" || flag === "--content")) comment = value;
 				if (addingComment && (flag === "-f" || flag === "--file")) commentFile = value;
-				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label") removeLabels.push(...labels); else { addLabels.push(...labels); if (flag !== "--add-label") replacesLabels = true; } }
+				if (flag === "--add-label" || flag === "--remove-label" || flag === "--set-labels" || flag === "--labels" || flag === "-l" || flag === "--label") { const labels = value.split(",").map(label => label.trim()).filter(label => label !== ""); if (flag === "--remove-label" || ((flag === "-l" || flag === "--label") && ids[0] === "remove")) removeLabels.push(...labels); else { addLabels.push(...labels); if (flag === "--set-labels" || flag === "--labels") replacesLabels = true; } }
 				continue;
 			}
 			if (subcommand === undefined) subcommand = word;
 			else ids.push(word);
 		}
-		if (readOnly) continue;
+		if (subcommand === "label" && (ids[0] === "add" || ids[0] === "remove" || ids[0] === "rename")) { const action = ids.shift(); if (action === "rename") { const old = ids.shift(), next = ids.shift(); if (old) removeLabels.push(old); if (next) addLabels.push(next); ids.length = 0; } else if (action === "remove") { if (removeLabels.length === 0) removeLabels.push(...ids.slice(1)); if (addLabels.length === 0) { const first = ids[0]; ids.length = 0; if (first) ids.push(first); } } subcommand = "update"; } if (readOnly) continue;
 		if (subcommand === "comments" && ids[0] === "add" && ids[1]) {
 			const text = comment ?? ids.slice(2).join(" ");
 			if (commentFile !== null || VERIFY_RECORD_HEAD.test(text.trimStart()) || shellExpands(text)) {
@@ -2624,8 +2624,8 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 	const released = new Set(requests.filter(request => request.operation === "release").flatMap(request => request.ids));
 	const closeNotes: string[] = [];
 	for (const request of requests) {
-		if (request.replacesLabels === true || (request.removeLabels?.length ?? 0) > 0) for (const id of request.ids) { const found = await readBeadState(deps.exec, request, id); if (!found.ok) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: cannot read labels for ${id}: ${found.why}. No label update was executed.` };
-			if (found.ui && ((request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") || (request.replacesLabels === true && !isUiLabelList(request.addLabels)))) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${found.id}: removing or replacing the ui/frontend label would shed the exact-build UI evidence gate; keep the label and close through the design check. No label update was executed.` }; }
+		if (request.operation === "label" && request.ids.length === 0 && (request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") && !isUiLabelList(request.addLabels)) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: renaming the ui/frontend label away would shed the exact-build UI evidence gate; keep a gating label and close through the design check. No label update was executed.` }; if (request.replacesLabels === true || (request.removeLabels?.length ?? 0) > 0) for (const id of request.ids) { const found = await readBeadState(deps.exec, request, id); if (!found.ok) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: cannot read labels for ${id}: ${found.why}. No label update was executed.` };
+			if (found.ui && ((request.removeLabels ?? []).some(label => label === "ui" || label === "frontend") || (request.replacesLabels === true && !isUiLabelList(request.addLabels)))) return { block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${found.id}: removing or replacing the ui/frontend label would shed the exact-build UI evidence gate; keep the label and close through the design check. No label update was executed.` }; } if (request.operation === "label") continue;
 		if (request.operation === "design-record") {
 			const id = request.ids[0]!;
 			const refuse = (reason: string) => ({ block: true, reason: `kit-flywheel-guard DESIGNGATE1: ${id}: ${reason}. No verification record was written.` });
@@ -2670,7 +2670,7 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
-		if (request.operation !== "close" && request.operation !== "label") {
+		if (request.operation !== "close") {
 			const refusal = await checkNativeClaim(request, deps);
 			if (refusal !== undefined) return refusal;
 			continue;
