@@ -12,7 +12,6 @@ import { renderEnvelope } from "./kitlib/findings.ts";
 import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { cpus, loadavg, tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
@@ -95,7 +94,7 @@ import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFi
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
-import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
+import { ccStateDir, recordJobReceipt, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
@@ -3119,21 +3118,6 @@ function readJobFinishedAt(home: string, jobName: string): string | null {
 	}
 }
 
-/** Write a job receipt; false when the state root refuses (caller reports). Three guarded call sites share this shape. */
-function recordJobReceipt(home: string, jobName: string, receipt: Record<string, unknown>): boolean {
-	try {
-		const path = jobReceiptPath(home, jobName);
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		// A skipped tick from this keeper is not a receipt from a legacy keeper.
-		const persisted = jobName === "scratch-reaper" && !("retention" in receipt) ? { ...receipt, retention: null } : receipt;
-		const json = `${JSON.stringify(persisted)}\n`;
-		if (jobName === "scratch-reaper") atomicReplaceBytes(path, Buffer.from(json), { mode: 0o600, durability: "file" });
-		else writeFileSync(path, json, { mode: 0o600 });
-		return true;
-	} catch {
-		return false;
-	}
-}
 
 /**
  * REAPERREAD1 consumer gap (ompkit-h3pto.36 / ompkit-lxfxa): the verdict a scheduled reader must see.
@@ -4347,10 +4331,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			if (fleetResultInvalid) { exit = 1; status = "FAILED"; }
 		}
 		const receipt = { started_at: started, finished_at: new Date().toISOString(), exit, omp_version: ompVersion, status };
-		try {
-			mkdirSync(dirname(jobReceiptPath(home, job.name)), { recursive: true, mode: 0o700 });
-			writeFileSync(jobReceiptPath(home, job.name), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
-		} catch {
+		if (!recordJobReceipt(home, job.name, receipt)) {
 			lock.release();
 			return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 				errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",

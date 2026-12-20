@@ -1,7 +1,9 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { run } from "./kitlib/run.ts";
-import { fleetWatchConfigPath, jobReceiptPath, KNOWN_JOBS } from "./service.ts";
+import { run, runSync } from "./kitlib/run.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { fleetWatchConfigPath, isJobCompletion, jobReceiptPath, KNOWN_JOBS, scheduledReceiptPath, domain, parseLaunchctlPrint, plistPath, stableLauncher, type ServiceRunResult, type ServiceRunner } from "./service.ts";
+import { installPrefix, serviceLauncherPath } from "./service-launcher.ts";
 import { lifecycleGaps, lifecycleManifestPath, loadLifecycleManifest, validateLifecycleManifest, type LifecycleGap, type LifecycleManifest } from "./lifecycle.ts";
 import { LIVE_READBACK_LABEL, liveReadback } from "./verify.ts";
 
@@ -112,7 +114,7 @@ const MAX_LEDGER_BYTES = 512 * 1024 * 1024;
 const MAX_STATE_BYTES = 1024 * 1024;
 
 export interface LoopCloseBrResult { rc: number | null; stdout: string; stderr: string }
-export interface LoopCloseServiceState { name: string; red: boolean; redSinceMs: number | null }
+export interface LoopCloseServiceState { name: string; red: boolean; redSinceMs: number | null; succeededAtMs?: number }
 export interface LoopCloseLiveVisit { ok: boolean }
 export interface LoopCloseLiveReadback { ok: boolean; visited: number; skipped: number }
 
@@ -251,24 +253,29 @@ function summarizeLedger(lines: string[], nowMs: number): { quietCodes: string[]
 	return { quietCodes: quietCodes.sort(), newCodes: newCodes.sort() };
 }
 
-interface LoopCloseStateFile { version: 1; filed: Record<string, string>; redSince: Record<string, number> }
+interface LoopCloseStateFile {
+	version: 1;
+	filed: Record<string, string>;
+	redSince: Record<string, number>;
+	lastFailed: Record<string, number>;
+}
 
 function loadState(statePath: string, findings: string[]): LoopCloseStateFile {
 	try {
-		if (!existsSync(statePath)) return { version: 1, filed: {}, redSince: {} };
+		if (!existsSync(statePath)) return { version: 1, filed: {}, redSince: {}, lastFailed: {} };
 		if (statSync(statePath).size > MAX_STATE_BYTES) {
 			findings.push("STATE_OVERSIZE: dedup state exceeds its bound; starting fresh");
-			return { version: 1, filed: {}, redSince: {} };
+			return { version: 1, filed: {}, redSince: {}, lastFailed: {} };
 		}
 		const parsed: unknown = JSON.parse(readFileSync(statePath, "utf8"));
 		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
 			findings.push("STATE_CORRUPT: dedup state is not a version-1 map; starting fresh");
-			return { version: 1, filed: {}, redSince: {} };
+			return { version: 1, filed: {}, redSince: {}, lastFailed: {} };
 		}
 		const record = parsed as Record<string, unknown>;
 		if (record.version !== 1 || record.filed === null || typeof record.filed !== "object" || Array.isArray(record.filed)) {
 			findings.push("STATE_CORRUPT: dedup state is not a version-1 map; starting fresh");
-			return { version: 1, filed: {}, redSince: {} };
+			return { version: 1, filed: {}, redSince: {}, lastFailed: {} };
 		}
 		const filed: Record<string, string> = {};
 		for (const [key, value] of Object.entries(record.filed)) {
@@ -284,10 +291,18 @@ function loadState(statePath: string, findings: string[]): LoopCloseStateFile {
 				}
 			}
 		}
-		return { version: 1, filed, redSince };
+		const lastFailed: Record<string, number> = {};
+		if (record.lastFailed !== null && typeof record.lastFailed === "object" && !Array.isArray(record.lastFailed)) {
+			for (const [name, finished] of Object.entries(record.lastFailed)) {
+				const first = redSince[name];
+				if (first !== undefined && typeof finished === "number" && Number.isFinite(finished) && finished >= first)
+					lastFailed[name] = finished;
+			}
+		}
+		return { version: 1, filed, redSince, lastFailed };
 	} catch (error) {
 		findings.push(`STATE_UNREADABLE: dedup state cannot be read: ${error instanceof Error ? error.message : String(error)}; starting fresh`);
-		return { version: 1, filed: {}, redSince: {} };
+		return { version: 1, filed: {}, redSince: {}, lastFailed: {} };
 	}
 }
 
@@ -359,25 +374,110 @@ async function defaultRunBr(argv: string[], deps: LoopCloseDeps): Promise<LoopCl
 }
 
 /**
- * Production status seam: a service is red when its last receipt failed (exit != 0 and
- * not a skip); redSince is the receipt's finished_at. Absent receipts are unknown, never red.
+ * A service is red when its last receipt failed (exit != 0 and not a skip).
+ * Only an explicit timed OK can clear a streak; missing or unmeasured status proves neither.
  */
+function readServiceReceipt(home: string, name: string, stateHome?: string): LoopCloseServiceState | null {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(scheduledReceiptPath(home, name, stateHome), "utf8"));
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		const receipt = parsed as Record<string, unknown>;
+		if (receipt.job !== name || (receipt.scheduler !== "launchd" && receipt.scheduler !== "systemd") ||
+			!Number.isInteger(receipt.exit) || (typeof receipt.status === "string" && receipt.status.startsWith("SKIPPED"))) return null;
+		const finished = parseGateTs(receipt.finished_at);
+		if (receipt.exit !== 0) return { name, red: true, redSinceMs: finished };
+		if (isJobCompletion(receipt.status, receipt.exit) && finished !== null)
+			return { name, red: false, redSinceMs: null, succeededAtMs: finished };
+	} catch {
+		// An unreadable receipt is not evidence of an outcome.
+	}
+	return null;
+}
+
+function succeededAfter(row: LoopCloseServiceState | null, last: number, now: number): boolean {
+	const success = row?.succeededAtMs;
+	return row !== null && !row.red && success !== undefined && success > last && success <= now;
+}
+
 async function defaultReadServiceStatus(deps: LoopCloseDeps): Promise<LoopCloseServiceState[]> {
 	const states: LoopCloseServiceState[] = [];
 	for (const name of Object.keys(KNOWN_JOBS)) {
-		try {
-			const parsed: unknown = JSON.parse(readFileSync(jobReceiptPath(deps.home, name), "utf8"));
-			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-			const receipt = parsed as Record<string, unknown>;
-			if (typeof receipt.exit !== "number" || receipt.exit === 0) continue;
-			if (typeof receipt.status === "string" && receipt.status.startsWith("SKIPPED")) continue;
-			const finished = typeof receipt.finished_at === "string" ? Date.parse(receipt.finished_at) : NaN;
-			states.push({ name, red: true, redSinceMs: Number.isFinite(finished) ? finished : null });
-		} catch {
-			continue;
-		}
+		const state = readServiceReceipt(deps.home, name, deps.env?.XDG_STATE_HOME);
+		if (state !== null) states.push(state);
 	}
 	return states;
+}
+
+type Scheduler = "launchd" | "systemd";
+function runSchedulerQuery(argv: readonly string[]): ServiceRunResult {
+	const child = runSync(argv, { deadline_s: 2, max_output_bytes: 256 * 1024 }); // product-deadline: bounded launchctl or systemd query, never a test fixture
+	const text = new TextDecoder();
+	return { code: child.rc ?? 1, stdout: text.decode(child.stdout), stderr: text.decode(child.stderr) };
+}
+
+/** A launcher env marker is a hint, never authority: the OS must identify this exact pid as the registered job. */
+export function scheduledJobOwner(
+	home: string, job: string, run: ServiceRunner = runSchedulerQuery,
+	platform = process.platform, pid = process.pid, marker = process.env.OMP_KIT_JOB, parentPid = process.ppid,
+): Scheduler | null {
+	if (marker !== job || !Object.hasOwn(KNOWN_JOBS, job)) return null;
+	if (platform === "darwin") {
+		const label = KNOWN_JOBS[job]!.label;
+		const result = run(["/bin/launchctl", "print", `${domain()}/${label}`]);
+		if (result.code !== 0) return null;
+		const print = parseLaunchctlPrint(result.stdout);
+		if (print.path !== plistPath(home, label)) return null;
+		const program = /^\tprogram\s*=\s*(.+?)\s*$/m.exec(result.stdout)?.[1];
+		const prefix = installPrefix(home);
+		// Current launchd jobs name the stable supervisor, not the active Kit child.
+		if (program === serviceLauncherPath(prefix))
+			return print.pid === parentPid && pid !== parentPid ? "launchd" : null;
+		const direct = program === stableLauncher(home) || program === join(prefix, "bin", "omp-kit");
+		return direct && print.pid === pid ? "launchd" : null;
+	}
+	if (platform === "linux") {
+		const unit = `omp-kit-${job}.service`;
+		const result = run(["/usr/bin/systemctl", "--user", "show", unit, "-p", "MainPID", "-p", "FragmentPath"]);
+		if (result.code !== 0) return null;
+		const fields = Object.fromEntries(result.stdout.trim().split("\n").map(row => row.split("=", 2)));
+		return fields.MainPID === String(pid) && fields.FragmentPath === join(home, ".config", "systemd", "user", unit) ? "systemd" : null;
+	}
+	return null;
+}
+
+/** The latest bound observation may also be a skip or an unmeasured run. Manual attempts cannot replace it. */
+export function recordScheduledReceipt(
+	home: string, job: string, receipt: Record<string, unknown>,
+	owner: () => Scheduler | null = () => scheduledJobOwner(home, job),
+	stateHome?: string,
+): void {
+	const { status, exit, finished_at } = receipt;
+	if (typeof finished_at !== "string" || !Number.isFinite(Date.parse(finished_at)) ||
+		typeof status !== "string" || status.length === 0 || (exit !== null && !Number.isInteger(exit))) return;
+	const scheduler = owner();
+	if (scheduler === null) return;
+	const path = scheduledReceiptPath(home, job, stateHome);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	atomicReplaceBytes(path, Buffer.from(JSON.stringify({ job, scheduler, status, exit, finished_at }) + "\n"), { mode: 0o600, durability: "file" });
+}
+
+/** Write the last attempt and, only for a proven scheduler owner, its completion receipt. */
+export function recordJobReceipt(
+	home: string, jobName: string, receipt: Record<string, unknown>, schedulerOwner?: () => Scheduler | null,
+): boolean {
+	try {
+		const path = jobReceiptPath(home, jobName);
+		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		// A skipped tick from this keeper is not a receipt from a legacy keeper.
+		const persisted = jobName === "scratch-reaper" && !("retention" in receipt) ? { ...receipt, retention: null } : receipt;
+		const json = `${JSON.stringify(persisted)}\n`;
+		if (jobName === "scratch-reaper") atomicReplaceBytes(path, Buffer.from(json), { mode: 0o600, durability: "file" });
+		else writeFileSync(path, json, { mode: 0o600 });
+		recordScheduledReceipt(home, jobName, receipt, schedulerOwner);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /** Production list seam: the liveReadbackAll discovery query, verbatim. */
@@ -545,41 +645,48 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 
 	try {
 		const statuses = await readServiceStatus();
-		// Red streaks: the receipt keeps only the last run, so a persistently red
-		// service would re-key every day. First-seen-red lives here instead; the
-		// incident key and the 24 h gate both use it, and green clears it.
+		// The first failure keys the incident. The last one governs clearance.
+		// Missing, malformed, skipped and out-of-order receipts neither prove recovery nor renew a filing.
 		let streaksDirty = false;
+		const due: { name: string; firstSeen: number; lastFailed: number }[] = [];
 		for (const row of statuses) {
-			if (!row.red) continue;
-			if (row.redSinceMs === null) {
-				if (state.redSince[row.name] === undefined) {
-					findings.push(`STATUS_AGE_UNKNOWN: ${row.name} is red but its last receipt has no parseable finished_at; skipped until its age is known`);
+			const first = state.redSince[row.name];
+			const last = state.lastFailed[row.name] ?? first;
+			if (!row.red) {
+				if (last !== undefined && succeededAfter(row, last, nowMs)) {
+					delete state.redSince[row.name];
+					delete state.lastFailed[row.name];
+					streaksDirty = true;
 				}
 				continue;
 			}
-			if (state.redSince[row.name] === undefined) {
-				state.redSince[row.name] = row.redSinceMs;
+			const failed = row.redSinceMs;
+			if (failed === null || failed > nowMs) {
+				if (first === undefined)
+					findings.push(`STATUS_AGE_UNKNOWN: ${row.name} is red but its last receipt has no usable finished_at; skipped until its age is known`);
+				continue;
+			}
+			if (last !== undefined && failed < last) continue;
+			const firstSeen = first ?? failed;
+			if (state.lastFailed[row.name] !== failed) {
+				state.redSince[row.name] = firstSeen;
+				state.lastFailed[row.name] = failed;
 				streaksDirty = true;
 			}
-		}
-		for (const name of Object.keys(state.redSince)) {
-			if (!statuses.some(row => row.red && row.name === name)) {
-				delete state.redSince[name];
-				streaksDirty = true;
-			}
+			if (nowMs - firstSeen >= LOOP_CLOSE_RED_HOURS * 60 * 60 * 1000)
+				due.push({ name: row.name, firstSeen, lastFailed: failed });
 		}
 		if (streaksDirty) persist("recording red streaks");
-		const due = Object.entries(state.redSince)
-			.filter(([, firstSeen]) => nowMs - firstSeen >= LOOP_CLOSE_RED_HOURS * 60 * 60 * 1000)
-			.map(([name, firstSeen]) => ({ name, firstSeen }))
-			.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-	for (const service of due) {
-		await fileOrUpdate(redIncidentKey(service.name, service.firstSeen), `RED ${LOOP_CLOSE_RED_HOURS} h: ${service.name} failing`,
- 			redDescription(service.name, service.firstSeen),
-			`- [ ] [a] [build] Repair or reinstall ${service.name} and confirm green; replay \`omp-kit service status ${service.name}\` -> rc 0; status green\n- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/loop-close.test.ts -t "red streak"\` -> 0 fail: a service still failing keeps its red bead open and refreshed`,
-			`\`${service.name}\` has remained red since ${new Date(service.firstSeen).toISOString()}.`,
- 			result.redFiled, result.redUpdated);
-	}
+		due.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+		for (const service of due) {
+			const after = new Date(service.lastFailed).toISOString();
+			const completion = `bun src/loop-close.ts receipt ${service.name} ${after}`;
+			await fileOrUpdate(redIncidentKey(service.name, service.firstSeen), `RED ${LOOP_CLOSE_RED_HOURS} h: ${service.name} failing`,
+				redDescription(service.name, service.firstSeen),
+				`- [ ] [a] [build] control: Repair or reinstall ${service.name}; replay \`${completion}\` -> rc 0 and prints SERVICE_COMPLETED ${service.name}\n- [ ] [b] [build] planted: replay \`bun test tests/cli/loop-close.test.ts -t "red streak"\` -> rc 0 and prints "0 fail": an unproved recovery cannot erase the red streak`,
+				`\`${service.name}\` has remained red since ${new Date(service.firstSeen).toISOString()}.`,
+				result.redFiled, result.redUpdated);
+		}
 	} catch (error) {
 		findings.push(`STATUS_FAILED: service status unreadable: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 	}
@@ -662,4 +769,22 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		findings.push(`SUMMARY_UNWRITABLE: summary row not appended: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	return result;
+}
+
+// Replay surface for generated repair beads. It observes the same receipt as loop-close, with no tracker or service effects.
+if (import.meta.main) {
+	const [verb, job, after, ...extra] = process.argv.slice(2);
+	const last = parseGateTs(after);
+	if (verb !== "receipt" || job === undefined || !Object.hasOwn(KNOWN_JOBS, job) || last === null || extra.length !== 0) {
+		console.error("Usage: bun src/loop-close.ts receipt JOB FAILED_FINISHED_AT");
+		process.exitCode = 2;
+	} else {
+		const home = process.env.HOME ?? "";
+		const findings: string[] = [];
+		const state = loadState(join(dirname(dirname(jobReceiptPath(home, job))), "loop-close.json"), findings);
+		const min = Math.max(last, state.lastFailed[job] ?? state.redSince[job] ?? last);
+		const ok = findings.length === 0 && succeededAfter(readServiceReceipt(home, job), min, Date.now());
+		console.log(ok ? `SERVICE_COMPLETED ${job}` : `SERVICE_COMPLETION_UNPROVED ${job}`);
+		process.exitCode = ok ? 0 : 1;
+	}
 }
