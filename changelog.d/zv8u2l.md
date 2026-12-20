@@ -1,0 +1,1 @@
+- The builder packet parser ends a description section at a bead's `plant-parent:` line as it does at `paths:`, so a build bead's packet `what` is the bead's own contract and never that field line.
