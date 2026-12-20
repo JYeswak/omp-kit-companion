@@ -108,6 +108,10 @@ EXEMPT = (
     "tests/scripts/tempsafe_check_test.py",
     "tests/cli/check-staged-tempsafe.test.sh",
     "tests/fixtures/tempsafe/",
+    # Vendored upstream bytes, pinned by NOTICE (TASTEMEASURE1, ompkit-49tx4):
+    # editing them to satisfy this gate would break the pinned hash. The
+    # runtime rule is kept by SKILL.md step 4 (TMPDIR is an owned scratch dir).
+    "skills/frontend-foundations/vendor/",
 )
 
 PY_RAW = {"tempfile.mkdtemp", "tempfile.mkstemp", "tempfile.mktemp", "tempfile.TemporaryDirectory",

@@ -1,0 +1,36 @@
+extract-taste — vendored, pinned; kitlib process routing added
+==============================================================
+
+Source repository: https://github.com/ibelick/skills
+Upstream path:     skills/extract-taste/
+Pinned commit:     aa3806d9817883d1c9d7a0a31d14d22d2da06571
+Vendored:          2026-12-19 (ompkit-49tx4, TASTEMEASURE1)
+Licence:           MIT — see LICENSE, Copyright (c) 2026 Julien Thibeaut
+
+Every file below is the byte-for-byte content of
+https://raw.githubusercontent.com/ibelick/skills/aa3806d9817883d1c9d7a0a31d14d22d2da06571/<upstream path>
+fetched on 2026-12-19, except that measure.mjs imports the kitlib
+streaming process primitive (`src/kitlib/stream.mjs`) instead of
+spawning Chrome directly, makes its script-tag scan regexp
+case-insensitive and accept closing-tag whitespace, and carries two
+trailing `// tempsafe: ...`
+justification comments on its raw-temp lines (46 and 616) so the base
+range gates admit the file. Every other byte is unchanged; the sha256
+below pins the local vendored bytes.
+
+  sha256                                                            file
+  a637a3c2751fd522b94d049128838bd3e371573e731c875eb79b7aa43e0d8040  measure.mjs
+  35759c6b900507021b887378082907c8a26b688e304df74776ad770574a80278  canvas/canvas.js
+  85113ffd9e9e281ec53b96eb473244199e0762ad9c8772e2c3354a0f6d32aa89  canvas/index.html
+  dc71887f3c984484c58afb837cb88342955edf34ba50f198cb2c2a31b347c138  PROCEDURE.md
+  c615621c4cc1676ccde194e7a01b6469ba477780251bd71e007fc473a49c2c2b  LICENSE
+
+PROCEDURE.md is the upstream skills/extract-taste/SKILL.md, vendored verbatim
+under a name that skill discovery does not scan (src/skill-find.ts reads only
+top-level SKILL.md files). It is reference text for a human or agent reading
+this directory; it is not a kit skill and no kit command imports it.
+
+Hygiene, read in the pinned bytes: measure.mjs spawns only the Chrome binary it
+finds, makes no network call of its own, removes only its own mkdtemp profile,
+and writes only into the out directory it is given. Run it with TMPDIR set to
+an owned scratch directory.
