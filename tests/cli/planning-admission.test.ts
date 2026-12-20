@@ -1,13 +1,15 @@
-// Coverage: src/planning-convert.ts, src/planning-score.ts, src/cli.ts, src/project-add.ts, src/send.ts
-import { afterAll, expect, test } from "bun:test";
+// Coverage: src/planning-convert.ts, src/planning-native.ts, src/planning-score.ts, src/cli.ts, src/project-add.ts, src/send.ts
+import { afterAll, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
-import type { PlanningAdmissionBinding } from "../../src/planning-convert.ts";
+import * as processRunner from "../../src/kitlib/run.ts";
+import type { PlanningAdmissionBinding, readPlanningAdmission } from "../../src/planning-convert.ts";
 import { loadPlanningScoreConfig, scorePlanningSnapshot } from "../../src/planning-score.ts";
 import { paneLockPath } from "../../src/send.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { planningFixture, type ApplyPlanItem } from "./planning-convert.helpers.ts";
 import { cli, dispatchedPayloads, goalFixture } from "./project-add.helpers.ts";
 
@@ -62,6 +64,133 @@ async function landed(tracker: string, path: string, source: string): Promise<Pl
 	expect(binding.projection.map(node => node.id).sort()).toEqual(ids);
 	return binding;
 }
+
+// plant-parent.sh selects the real parent reader; all normal and affected-test runs use the candidate.
+const admissionPlantModule = () => import(process.env.PLAN_ADMIT_MODULE ?? "../../src/planning-convert.ts") as Promise<{ readPlanningAdmission: typeof readPlanningAdmission }>;
+
+function admissionBudgetFixture(items: number, unrelated = 0) {
+	const trackerRoot = ownedTmp("planning-admit-budget").path;
+	const planPath = join(trackerRoot, "plan.md");
+	const oraclePath = join(trackerRoot, "oracle.sh");
+	const reviewJson = JSON.stringify({ ...review, delivery: { kind: "independent" } });
+	const rootId = "core8-epic";
+	const slugs = Array.from({ length: items }, (_, i) => `item-${i}`);
+	const id = (slug: string) => `core8-${slug}`;
+	const checks = [
+		"- [ ] [a] [build] control: run oracle.sh:1 without arguments: `sh oracle.sh` -> rc 0",
+		"- [ ] [a] [build] planted negative: run oracle.sh:1 with an unexpected argument: `sh oracle.sh bad` -> rc 1",
+	].join("\n");
+	const stamp = "2026-10-01T00:00:00Z";
+	const row = (id: string, type = "task") => ({
+		id, title: id, issue_type: type, status: "open", priority: 1, created_at: stamp, updated_at: stamp,
+	});
+	const nodes = slugs.map((slug, i) => seed(slug, slugs.slice(Math.max(0, i - 2), i)));
+	const blocks = nodes.map(node => f.planSource([node])
+		.replace("ACCEPTANCE:", `OUTPUT: result\nORACLE: oracle.sh\nINPUT: ${node.inputs?.join(", ") || "(none)"}\nACCEPTANCE:`)
+		.replace("- [a] " + node.slug + " contributes its positive acceptance criterion.\n- [a] Planted negative: " + node.slug + " is not applied twice.", checks));
+	const plan = `Planning-Review: ${reviewJson}\n\n${blocks.join("\n\n")}\n`;
+	const trackerRows = [
+		{ ...row(rootId, "epic"), external_ref: "core8" },
+		...nodes.map(node => {
+			const child = id(node.slug);
+			return {
+				...row(child), external_ref: "core8:" + node.slug, acceptance_criteria: checks,
+				dependencies: [rootId, ...(node.dependsOn ?? []).map(id)].map((target, i) => ({
+					issue_id: child, depends_on_id: target, type: i === 0 ? "parent-child" : "blocks", created_at: stamp,
+				})),
+			};
+		}),
+		...Array.from({ length: unrelated }, (_, i) => row(`core8-unrelated-${i}`)),
+	];
+	const br = resolveRealBr(process.env.PATH);
+	if (!br.ok) throw new Error(br.reason);
+	const nativeArgs = ["--db", join(trackerRoot, ".beads", "beads.db"), "--no-auto-import", "--no-auto-flush", "--no-daemon", "--json", "--no-color"];
+	// Keep br's own import helpers off a possible ovnfs checkout mount as well as its database.
+	const fixtureEnv = { ...process.env, TMPDIR: trackerRoot, TMP: trackerRoot, TEMP: trackerRoot };
+	const init = runFixture([br.path, ...nativeArgs, "init", "--prefix", "core8"], { cwd: trackerRoot, env: fixtureEnv });
+	expect(init.rc, new TextDecoder().decode(init.stderr)).toBe(0);
+	writeFileSync(join(trackerRoot, ".beads", "issues.jsonl"), trackerRows.map(value => JSON.stringify(value)).join("\n") + "\n");
+	const imported = runFixture([br.path, ...nativeArgs, "sync", "--import-only"], { cwd: trackerRoot, env: fixtureEnv, floor_s: 30 });
+	expect(imported.rc, new TextDecoder().decode(imported.stderr)).toBe(0);
+	writeFileSync(planPath, plan);
+	seedEvidence(trackerRoot);
+	const projection = nodes.map(node => ({
+		slug: node.slug, id: id(node.slug), type: "task", parent: rootId, external_ref: "core8:" + node.slug,
+		depends_on: (node.dependsOn ?? []).map(id).sort(), outputs: ["result"], inputs: node.inputs, oracles: ["oracle.sh"],
+	}));
+	return {
+		options: { planPath, trackerRoot, allowedRoot: trackerRoot, mission: "core8" },
+		projection, plan, oraclePath, reviewJson, checks,
+	};
+}
+
+test("control PLANADMITBUDGET1", async () => {
+	const { readPlanningAdmission } = await admissionPlantModule();
+	const fixture = admissionBudgetFixture(69, 6218 - 69 - 1);
+	const result = readPlanningAdmission(fixture.options);
+	expect(result.verdict, JSON.stringify(result.diagnostics)).toBe("PASS");
+	if (result.verdict !== "PASS") throw new Error("Expected a native admission receipt");
+	const sha = (input: string) => createHash("sha256").update(input).digest("hex");
+	expect(result.binding.projection).toEqual(fixture.projection);
+	expect(result.binding.plan_sha256).toBe(sha(fixture.plan));
+	expect(result.binding.oracle_sha256).toBe(sha(JSON.stringify([["oracle.sh", sha(oracle)]])));
+	expect(result.binding.review_sha256).toBe(sha(JSON.stringify([fixture.reviewJson, sha(reviewEvidence)])));
+	expect(result.binding.acceptance_sha256).toBe(sha(JSON.stringify(fixture.projection.map(node => [node.id, fixture.checks]))));
+	expect(result.binding.dag_sha256).toBe(sha(JSON.stringify(fixture.projection)));
+}, fixtureDeadlineS(30) * 1000);
+
+test("plant PLANADMITBUDGET1", async () => {
+	const { readPlanningAdmission } = await admissionPlantModule();
+	const fixture = admissionBudgetFixture(69);
+	const run = processRunner.runSync;
+	// Scale the budget and native per-show startup cost together; 69 single shows
+	// cannot fit, but a batched show can. Python execs the actual reader in place.
+	const delay = fixtureDeadlineS(0.12);
+	const budget = fixtureDeadlineS(3);
+	const shim = spyOn(processRunner, "runSync").mockImplementation((argv, options) =>
+		argv[argv.indexOf("--json") + 1] === "show"
+			? run(["python3", "-c", "import os,sys,time; time.sleep(float(sys.argv[1])); os.execv(sys.argv[2], sys.argv[2:])", String(delay), ...argv], options)
+			: run(argv, options));
+	try {
+		const result = readPlanningAdmission({ ...fixture.options, deadlineMs: budget * 1000 });
+		expect(result.verdict, JSON.stringify(result.diagnostics)).toBe("PASS");
+	} finally {
+		shim.mockRestore();
+	}
+}, fixtureDeadlineS(12) * 1000);
+
+test("control PLANADMITBUDGET1 unreadable and changing inputs", async () => {
+	const { readPlanningAdmission } = await admissionPlantModule();
+	const fixture = admissionBudgetFixture(2);
+	const run = processRunner.runSync;
+	for (const mode of ["timeout", "truncated", "partial", "drift"] as const) {
+		const shim = spyOn(processRunner, "runSync").mockImplementation((argv, options) => {
+			if (argv[argv.indexOf("--json") + 1] !== "show") return run(argv, options);
+			if (mode === "timeout")
+				return run(["python3", "-c", "import sys,time; time.sleep(float(sys.argv[1]))", String(options.deadline_s + 1)], options);
+			if (mode === "truncated") return run(argv, { ...options, max_output_bytes: 128 });
+			const result = run(argv, options);
+			if (mode === "partial" && result.rc === 0) {
+				// Drop a row from either a singleton parent read or a candidate batch.
+				const rows = JSON.parse(new TextDecoder().decode(result.stdout));
+				return { ...result, stdout: new TextEncoder().encode(JSON.stringify(rows.slice(0, -1))) };
+			}
+			if (mode === "drift") writeFileSync(fixture.oraclePath, oracle + "# changed during native readback\n");
+			return result;
+		});
+		try {
+			const result = readPlanningAdmission({ ...fixture.options, ...(mode === "timeout" ? { deadlineMs: fixtureDeadlineS(1) * 1000 } : {}) });
+			expect(result, mode).toMatchObject({
+				verdict: "UNKNOWN", diagnostics: [expect.objectContaining({
+					code: mode === "drift" ? "ADMISSION_INPUT_DRIFT" : "TRACKER_READ_FAILED",
+					message: expect.stringContaining({ timeout: "timeout=true", truncated: "truncated=true", partial: "br show", drift: "changed" }[mode]),
+				})],
+			});
+		} finally {
+			shim.mockRestore();
+		}
+	}
+}, fixtureDeadlineS(12) * 1000);
 
 nativeTest("W09 admits native independent beads and an n-node producer tree; padding cannot help", async () => {
 	const sparseTracker = join(f.scratch, "sparse");
