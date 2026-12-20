@@ -1,0 +1,3 @@
+# omp-kit-companion ships no front end of its own; HTML under skills/, docs/ and scripts/site/fixtures is templates, vendor reference and test fixtures.
+# A top-level site/ is the only frontend surface this repo owns.
+globs = ["site/**"]

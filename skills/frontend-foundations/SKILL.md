@@ -64,13 +64,43 @@ resolves inside the skill.
    and the reason in `frontend.foundations.json`. A screen that extends an
    already-picked direction needs no bake-off and never revives a rejected
    one without the owner's say-so.
-4. **Write the picked direction's system down before building.** Fonts and
-   weights, type steps, each colour and the job it does, spacing rhythm,
-   radii, borders, shadows, image crop and treatment, copy tone, and the
-   one composition idea the layout hangs on. Later screens take only these
-   values; a new font, colour, radius, shadow or decoration needs an ADR
-   and the owner's yes. A new element takes its system from the nearest
-   element of the same kind in the direction.
+4. **Write the picked direction's system down before building — measured,
+   not by eye.** Fonts and weights, type steps, each colour and the job it
+   does, spacing rhythm, radii, borders, shadows, image crop and treatment,
+   copy tone, and the one composition idea the layout hangs on. Later
+   screens take only these values; a new font, colour, radius, shadow or
+   decoration needs an ADR and the owner's yes. A new element takes its
+   system from the nearest element of the same kind in the direction.
+   Measure a URL or image reference with the vendored extract-taste (MIT,
+   pinned; `vendor/extract-taste/NOTICE`) rather than guessing it. With
+   `TMPDIR` set to an owned scratch dir:
+   - `node <skill>/vendor/extract-taste/measure.mjs site <url> <tmp>` for a
+     URL, or `node <skill>/vendor/extract-taste/measure.mjs image <file> <tmp>`
+     for an image. It drives headless Chrome over a pipe (no debug port, a
+     throwaway profile it deletes) and writes a digest plus desktop, phone
+     and hover shots.
+   - Look at every shot, then read the digest (upstream's order).
+   - Copy `vendor/extract-taste/canvas/` to `taste/<slug>/` and build the
+     canvas per `vendor/extract-taste/PROCEDURE.md` sections 1–5: role-named
+     `--taste-*` values in `:root` (four to twelve), 3–6 numbered header
+     rules, then Palette, Fonts, Type scale, Signature and the 6–14 element
+     pieces. The source's logo, text and photos appear only in its Source
+     piece, never elsewhere.
+   - `node <skill>/vendor/extract-taste/measure.mjs check taste/<slug>/index.html <tmp>`,
+     fix every failure, then run the compare loop: each piece's shot beside
+     the same part of the source, first difference first.
+   - Map the `--taste-*` values onto the foundations tokens; the `--taste-*`
+     names are the canvas's, never the product's. Values read by eye stay
+     marked `≈`; without Chrome use the eyed fallback in `PROCEDURE.md` and
+     say the check did not run.
+   - Record the canvas path in `frontend.foundations.json` under top-level
+     `tasteCanvas`, with the digest beside the canvas. The reference stays
+     uncommitted (`.gitignore source.*`) and is never shipped; no logo, text,
+     photos or font files are copied.
+   - extract-taste's offer to edit `AGENTS.md` is dropped and never proposed.
+     The standing rule lives here instead: before UI work, read the canvas in
+     `taste/<slug>` — its `:root` values, header rules and the pieces the work
+     needs.
 5. **Build from the defaults, with the direction frozen.** Tokens →
    primitives (copy-in) → components → pattern. Light canvas, one accent.
    A client overlay changes hues, logo and type accent only. Port the

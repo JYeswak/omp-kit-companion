@@ -159,7 +159,12 @@ beforeAll(async () => {
 		copyFileSync(packagerModule, target);
 	}
 	expect(existsSync(join(archived, "MANIFEST.tsv"))).toBe(false);
-	const sourceBefore = sourceTree(archived, "freeze");
+	// RELEASEFIXTURE1 (b92f5e550c): the packager creates its own .tmp-kit-package-*
+	// and .tmp-kit-compile-* children under this root and removes them in its finally;
+	// freezing the root made mkdtemp fail EACCES before packaging began. The before/after
+	// digest still includes every file and directory mode, so a changed file or a leftover
+	// child fails the equality check below.
+	const sourceBefore = sourceTree(archived, "digest");
 	const built = await releaseProcess(["sh", join(archived, "scripts", "package-release.sh"), "--version", "1.2.3", "--platform", key, "--out", output], { cwd: output, env: { ...process.env, OMP_KIT_TEST_WORK_ROOT: output, TMPDIR: output }, stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
 	expect(built.exitCode, built.stdout.toString() + built.stderr.toString()).toBe(0);
 	expect(readdirSync(output).filter(name => name.startsWith("omp-kit-work."))).toEqual([]);
