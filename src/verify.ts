@@ -57,7 +57,7 @@ import { SELF_REPLAY_RECEIPT_SCHEMA, acceptanceDigest, writeReceipt } from "./se
 import type { VerifyAttemptFinish, VerifyAttemptOutcome, VerifyAttemptRef, VerifyFinalEvidence } from "./verify-ledger.ts";
 import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
-import { shellTokens } from "./fleet-guard/scratch.ts";
+import { shellTokens, shellTokenSpans } from "./fleet-guard/scratch.ts";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const CMD = /`([^`]+)`/;
@@ -337,17 +337,20 @@ export function isControlBox(box: Box): boolean {
 	return boxRole(box.body) === "control";
 }
 
-/**
- * VACUOUSBOX2 (ompkit-2yhml): whether a witness command already runs against
- * the parent tree by construction: through scripts/plant-parent.sh, a
- * `.plant-parent.`/`.plant-absent.` copy path, or an explicit PLANT_PARENT
- * reference. Construction shows intent only, never discrimination: verify
- * judges such a witness from its bound receipt (the export replay's own rc
- * and output, which already ran against the parent) instead of replaying a
- * second time.
- */
+function witnessInvocation(command: string) {
+	const words = shellTokenSpans(command);
+	return { words, at: words.findIndex(w => !/^[A-Za-z_]\w*=/.test(command.slice(w.start, w.end))) };
+}
+
+/** Only the harness as runner supplies parent evidence; a harness self-test needs its own parent replay. */
 export function witnessRunsAgainstParent(command: string): boolean {
-	return /(?:plant-parent\.sh|\.plant-(?:parent|absent)\.|PLANT_PARENT)/.test(command);
+	const { words, at } = witnessInvocation(command);
+	const exe = words[at]?.text;
+	const script = at + (exe === "sh" || exe === "bash" ? 1 : 0);
+	return /^(?:\.\/)?scripts\/plant-parent\.sh$/.test(words[script]?.text ?? "")
+		&& !!words[script + 1]?.text && /^[A-Za-z_]\w*$/.test(words[script + 2]?.text ?? "")
+		&& words[script + 3]?.text === "--" && !!words[script + 4]?.text
+		&& !words.some((w, i) => (!w.quoted && /^[;&|()<>#]/.test(w.text)) || command.slice(words[i - 1]?.end ?? 0, w.start).includes("\n"));
 }
 
 export type WitnessVerdict = "DISCRIMINATING" | "VACUOUS" | "UNJUDGED" | "SKIP";
@@ -375,9 +378,7 @@ export function parentShowsTestFailure(out: string): boolean {
 	);
 }
 
-/** VACUOUSBOX2 (ompkit-2yhml): witness at landed vs parent. VACUOUS passes identically; DISCRIMINATING
- * fails at the parent (test assertion or grep/rg -l listing) and passes here; UNJUDGED blocks otherwise;
- * SKIP never judges controls, non-witnesses, or witnesses the export did not pass. */
+/** VACUOUSBOX2: identical passes are VACUOUS; a parent assertion failure or grep listing can discriminate. */
 export function judgeWitness(
 	role: BoxRole,
 	landedPass: boolean,
@@ -392,11 +393,9 @@ export function judgeWitness(
 	if (parent.rc === 3 || PARENT_UNREADABLE.test(parent.out)) return "UNJUDGED";
 	if (parent.rc === 2 || parent.rc === 127) return "UNJUDGED";
 	if (parent.rc === null || parent.rc < 0) return "UNJUDGED";
-	const words = command?.trim().split(/\s+/) ?? [];
-	const at = words.findIndex(w => !/^[A-Za-z_]\w*=/.test(w));
-	const exe = words[at]?.replace(/^['"]|['"]$/g, "");
-	const grepListing = /(?:^|\/)(?:rg|grep|egrep|fgrep)$/.test(exe ?? "")
-		&& words.slice(at + 1).some(w => /^(?:-[A-Za-z]*l[A-Za-z]*|--files-with-matches)$/.test(w));
+	const { words, at } = witnessInvocation(command ?? "");
+	const grepListing = /(?:^|\/)(?:rg|grep|egrep|fgrep)$/.test(words[at]?.text ?? "")
+		&& words.some((w, i) => i > at && /^(?:-[A-Za-z]*l[A-Za-z]*|--files-with-matches)$/.test(w.text));
 	const lines = parent.out.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map(l => l.trim()).filter(l => l !== "");
 	const pathLines = lines.length > 0 && lines.every(l => !/\s/.test(l) && !l.startsWith("-") && (l.includes("/") || /\.[A-Za-z0-9][\w.-]*$/.test(l)));
 	if (grepListing && parent.rc === 0 && pathLines) return "DISCRIMINATING";
