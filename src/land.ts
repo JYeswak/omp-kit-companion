@@ -2396,20 +2396,14 @@ async function commitOwnedPathsAndPublish(
 	});
 }
 
-// LANDPIPE1 (ompkit-1ra0d.218): `land --checkout NAME --bead ID --review auto`
-// closes the build -> land loop without the lead in it. One act: replay the
-// bead's acceptance boxes in the checkout, run one independent-session review
-// through the native reviewer (`omp -p`, which runs in the author's own seat,
-// so this is an independent session, never a non-author review), record the
-// verdict as review trailers, reserve the touched paths, then land through the
-// single publisher (commitOwnedPathsAndPublish). A FIX verdict or a refused
-// land routes its findings to the checkout's author (checkout file, plus
-// best-effort `am mail send` to the author seat), never to the lead. No new
-// refusal codes: every failure reuses an existing code. The non-author gate
-// stays `omp-kit verify` at close.
+// LANDPIPE1 (ompkit-1ra0d.218) replays acceptance and reviews in an independent `omp -p` session.
+// It reserves touched paths and uses commitOwnedPathsAndPublish with review trailers.
+// Refusals reuse existing codes and reach the author via a checkout file and best-effort mail.
+// The session shares the author's seat; non-author review remains `omp-kit verify` at close.
 const LANDPIPE_PROMPT_BYTES = 128 * 1024;
 const LANDPIPE_DIFF_BYTES = 96 * 1024;
-const LANDPIPE_REVIEW_DEADLINE_S = 300;
+const LANDPIPE_REVIEW_TIMEOUT_ENV = "OMP_KIT_LAND_REVIEW_TIMEOUT_S";
+const LANDPIPE_DEFAULT_REVIEW_DEADLINE_S = 300;
 const LANDPIPE_RESERVE_DEADLINE_S = 30;
 const LANDPIPE_COPY_BYTES = 4 * 1024 * 1024;
 const LANDPIPE_MAIL_BYTES = 32 * 1024;
@@ -2512,24 +2506,29 @@ function defaultBeadText(bead: string): LandBeadRead {
 
 /** Native independent-session reviewer: `omp -p` over a prompt file in an owned temp dir. */
 function defaultRunReviewer(prompt: string): { ok: true; text: string; summary: string } | { ok: false; finding: string } {
-	let owned: OwnedTmp | null = null;
+	const owned = ownedTmp("landpipe-review");
 	try {
-		owned = ownedTmp("landpipe-review");
 		const promptFile = join(owned.path, "prompt.md");
 		writeFileSync(promptFile, prompt.slice(0, LANDPIPE_PROMPT_BYTES));
-		const argv = ["omp", "-p", `@${promptFile}`];
+		const env = landpipeEnv();
+		const configuredS = Number(env[LANDPIPE_REVIEW_TIMEOUT_ENV]);
+		// Keep the converted milliseconds within the native signed 32-bit timer range.
+		const deadlineS = Number.isSafeInteger(configuredS) && configuredS > 0 && configuredS <= 2_147_483
+			? configuredS : LANDPIPE_DEFAULT_REVIEW_DEADLINE_S;
 		let run: RunResult;
 		try {
-			run = kitlibRunSync(argv, { cwd: owned.path, deadline_s: LANDPIPE_REVIEW_DEADLINE_S, max_output_bytes: LANDPIPE_DIFF_BYTES, env: landpipeEnv() });
+			run = kitlibRunSync(["omp", "-p", `@${promptFile}`], { cwd: owned.path, deadline_s: deadlineS, max_output_bytes: LANDPIPE_DIFF_BYTES, env });
 		} catch (error) {
 			return { ok: false, finding: `review: the reviewer could not run (${error instanceof Error ? error.message : String(error)})` };
 		}
-		if (run.timed_out || run.killed) return { ok: false, finding: `review: the reviewer did not answer within ${LANDPIPE_REVIEW_DEADLINE_S} s` };
+		if (run.timed_out)
+			return { ok: false, finding: `review: the reviewer did not answer within the configured ${deadlineS} s deadline (elapsed ${run.elapsed_s.toFixed(2)} s); adjust ${LANDPIPE_REVIEW_TIMEOUT_ENV} if more time is needed` };
+		if (run.killed) return { ok: false, finding: "review: the reviewer exceeded the output limit" };
 		if (run.rc !== 0)
 			return { ok: false, finding: `review: the reviewer exited ${run.rc}: ${new TextDecoder().decode(run.stderr).slice(0, 300)}` };
-		return { ok: true, text: new TextDecoder().decode(run.stdout), summary: `independent omp -p (rc ${run.rc}, deadline ${LANDPIPE_REVIEW_DEADLINE_S}s)` };
+		return { ok: true, text: new TextDecoder().decode(run.stdout), summary: `independent omp -p (rc ${run.rc}, deadline ${deadlineS}s)` };
 	} finally {
-		owned?.cleanup();
+		owned.cleanup();
 	}
 }
 
@@ -2733,7 +2732,8 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	if (seen === null) return failRoute(["acceptance: the checkout change could not be read"], null);
 	if (seen.renamed.length > 0) return failRoute([`LAND_PATH_INVALID: renames are unsupported: ${seen.renamed.join(", ")}`], null, "LAND_PATH_INVALID");
 	if (seen.outOfTree.length > 0) return failRoute([`LAND_PATH_INVALID: paths outside the checkout tree are unsupported: ${seen.outOfTree.join(", ")}`], null, "LAND_PATH_INVALID");
-	if (seen.touched.length === 0) return failRoute(["acceptance: the checkout holds no landable change"], null);
+	if (seen.touched.length === 0)
+		return failRoute(["acceptance: the checkout has no uncommitted changes; --review auto does not review committed candidates. Use the independently approved land --exact-parent route for an existing commit."], null);
 	const paths = seen.touched.map((entry) => entry.path);
 	const foreign = landpipeForeignHolders(repo, seat, paths);
 	if (!("unavailable" in foreign) && foreign.blockers.length > 0)
