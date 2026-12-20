@@ -200,6 +200,7 @@ test("DISKSTAGE-GAP1 a directory that becomes readable is never named the top wr
 		// The measured writer is the one that truly grew; the unreadable baseline cannot be scored.
 		expect(result.writer?.bytes).toBe(8);
 		expect(result.writer?.dir).toContain("grown.1");
+		expect(result.unmeasured).toEqual([{ dir: locked, reason: "incomplete-read", interrupted: true }]);
 	} finally {
 		chmodSync(locked, 0o700);
 	}
@@ -238,6 +239,56 @@ test("DISKSTAGE-GAP1 planted negative: a legacy snapshot with no completeness re
 	expect(result.stage).toBe("critical");
 	expect(result.writer ?? null).toBeNull();
 }, fixtureDeadlineS(120) * 1000);
+
+async function diskStageReadTick(): Promise<typeof runDiskStageTick> {
+	// The planted replay selects the parent module beside the candidate source.
+	const plantedPath = process.env.DISKSTAGEREAD1_MODULE;
+	return plantedPath ? (await import(plantedPath)).runDiskStageTick : runDiskStageTick;
+}
+
+test("DISKSTAGEREAD1 recovering an unreadable watch root reports interrupted measurement, not growth", async () => {
+	const tick = await diskStageReadTick();
+	const state = fixture("read-state");
+	const watch = fixture("read-watch");
+	const dir = join(watch, "pre-existing");
+	mkdirSync(dir, { mode: 0o700 });
+	writeFileSync(join(dir, "bytes"), "x".repeat(8192), { mode: 0o600 });
+	const options = { stateDir: state, path: root, watchRoots: [watch], platform: "linux", reaper: reaperResult };
+	chmodSync(watch, 0o000);
+	try {
+		tick({ ...options, nowMs: 1, readFreePct: () => 21 });
+	} finally {
+		chmodSync(watch, 0o700);
+	}
+	const result = tick({ ...options, nowMs: 2 + WRITER_WINDOW_MS, readFreePct: () => 4.7 });
+	expect(result.stage).toBe("critical");
+	expect(result.writer, "an unread baseline cannot authorize a writer").toBeNull();
+	const unmeasured = [{ dir: watch, reason: "incomplete-read", interrupted: true }];
+	expect(result.unmeasured).toEqual(unmeasured);
+	const row = readFileSync(result.receiptPath, "utf8").trimEnd().split("\n").at(-1)!;
+	expect(JSON.parse(row)).toMatchObject({ writer: null, unmeasured });
+});
+
+test("DISKSTAGEREAD1 cold stop and critical ticks record a usable baseline", async () => {
+	const tick = await diskStageReadTick();
+	const watch = fixture("cold-watch");
+	const dir = join(watch, "writer");
+	mkdirSync(dir, { mode: 0o700 });
+	const bytes = join(dir, "bytes");
+	writeFileSync(bytes, "x", { mode: 0o600 });
+	for (const freePct of [9, 4.7]) {
+		const state = fixture("cold-state");
+		const options = { stateDir: state, path: root, watchRoots: [watch], platform: "linux", reaper: reaperResult };
+		const first = tick({ ...options, nowMs: 1, readFreePct: () => freePct });
+		expect(first.stage).toBe(freePct === 9 ? "stop" : "critical");
+		expect(first.writer).toBeNull();
+		const snapshot = join(state, "writes.jsonl");
+		expect(existsSync(snapshot), "first pressured tick must write its baseline").toBe(true);
+		appendFileSync(bytes, "xxxxxxxx");
+		const second = tick({ ...options, nowMs: 2 + WRITER_WINDOW_MS, readFreePct: () => 4.7 });
+		expect(second.writer).toMatchObject({ dir, bytes: 8 });
+	}
+});
 
 test("DISKSTAGE-WIRE1 real heavy and wave entrypoints admit on the control filesystem", () => {
 	const state = fixture("entrypoints");
