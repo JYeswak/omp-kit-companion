@@ -1880,10 +1880,10 @@ export function resolveWatchTarget(): string | null {
 	}
 }
 
-export function jobReceiptPath(home: string, job: string): string {
-	const root = process.env.XDG_STATE_HOME ?? join(home, ".local", "state");
-	return join(root, "omp-kit", "jobs", `${job}.json`);
-}
+export function jobReceiptPath(home: string, job: string, stateHome = process.env.XDG_STATE_HOME): string { return join(stateHome ?? join(home, ".local", "state"), "omp-kit", "jobs", `${job}.json`); }
+export function scheduledReceiptPath(home: string, job: string, stateHome?: string): string { return join(dirname(jobReceiptPath(home, job, stateHome)), "scheduled", `${job}.json`); }
+export function isJobCompletion(status: unknown, exit: unknown): boolean { return exit === 0 && (status === "OK" || status === "COMPLETE"); }
+export { recordJobReceipt, recordScheduledReceipt, scheduledJobOwner } from "./loop-close.ts";
 
 export interface JobReceipt { started_at: string; finished_at: string; exit: number; omp_version: string | null }
 

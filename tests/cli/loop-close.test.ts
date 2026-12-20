@@ -11,6 +11,8 @@ import type { LoopCloseBrResult } from "../../src/loop-close.ts";
 const { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose } =
 	await import(process.env.LOOP_CLOSE_MODULE ?? "../../src/loop-close.ts");
 import { LIFECYCLE_PHASES } from "../../src/lifecycle.ts";
+import { jobReceiptPath, plistPath, recordScheduledReceipt, scheduledJobOwner, scheduledReceiptPath } from "../../src/service.ts";
+import { installPrefix, serviceLauncherPath } from "../../src/service-launcher.ts";
 
 const NOW = Date.parse("2026-11-12T00:00:00Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -256,7 +258,7 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 	let now = NOW;
 	let green = false;
 	const status = async () => green
-		? [{ name: "cc", red: false, redSinceMs: null }]
+		? [{ name: "cc", red: false, redSinceMs: null, succeededAtMs: now }]
 		: [{ name: "cc", red: true, redSinceMs: now - 60 * 60 * 1000 }];
 	const base = {
 		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test",
@@ -272,7 +274,7 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 	expect(readStreaks(statePath)).toEqual({ cc: NOW - 60 * 60 * 1000 });
 
 	// Day 2, still red: the streak is 25 h old, so one bead files under the day-1 date.
-	now = NOW + 24 * DAY_MS;
+	now = NOW + DAY_MS;
 	const day2 = await runLoopClose({ ...base, nowMs: now });
 	expect(day2.redFiled).toHaveLength(1);
 	const firstId = day2.redFiled[0]!;
@@ -308,6 +310,100 @@ test("LOOPCLOSE1: a red streak files once it is 24 h old, updates while red, cle
 	expect(tracker.created()).toHaveLength(2);
 	expect(adopted.redFiled).toEqual([]);
 	expect(adopted.redUpdated).toEqual([]);
+});
+
+test("BEADGEN1: a red streak survives lost and unproved receipts; only a later real completion clears it", async () => {
+	const scratch = ownedTmp("loop-close-receipt");
+	try {
+		const root = scratch.path;
+		const stateHome = join(root, "state");
+		const job = "skill-mine";
+		const target = scheduledReceiptPath(root, job, stateHome);
+		const manual = jobReceiptPath(root, job, stateHome);
+		const launcher = (pid: number, path = plistPath(root, "com.omp-kit.skill-mine")) => () => ({
+			code: 0, stdout: `\tpath = ${path}\n\tpid = ${pid}\n\tprogram = ${serviceLauncherPath(installPrefix(root))}\n`, stderr: "",
+		});
+		const owner = () => scheduledJobOwner(root, job, launcher(24), "darwin", 25, job, 24);
+		const foreign = () => scheduledJobOwner(root, job, launcher(24), "darwin", 26, job, 23);
+		const wrongLabel = () => scheduledJobOwner(root, job, launcher(24, plistPath(root, "com.omp-kit.cc")), "darwin", 25, job, 24);
+		const ledgerPath = join(root, "gate-events.jsonl");
+		const statePath = join(stateHome, "omp-kit", "loop-close.json");
+		const first = NOW - 2 * DAY_MS;
+		const latest = NOW - 60 * 60 * 1000;
+		const tracker = makeTracker();
+		const env = { ...process.env, HOME: root, XDG_STATE_HOME: stateHome };
+		const close = () => runLoopClose({ home: root, repo: root, statePath, ledgerPath, actor: "fixture",
+			nowMs: NOW, env, runBr: tracker.runBr, listLiveReadbacks: async () => [] });
+		const receipt = (status: string, exit: number, finished: number) =>
+			({ job, scheduler: "launchd", status, exit, finished_at: new Date(finished).toISOString() });
+		const writeReceipt = (status: string, exit: number, finished: number) =>
+			writeFileSync(target, JSON.stringify(receipt(status, exit, finished)));
+		mkdirSync(dirname(target), { recursive: true });
+		writeFileSync(ledgerPath, "");
+		writeFileSync(statePath, JSON.stringify({ version: 1, filed: {}, redSince: { "skill-mine": first } }));
+		const preservesWithoutMutation = async () => {
+			const before = tracker.calls.length;
+			const result = await close();
+			expect(result.redFiled).toEqual([]);
+			expect(result.redUpdated).toEqual([]);
+			expect(tracker.calls).toHaveLength(before);
+			expect(readStreaks(statePath)).toEqual({ "skill-mine": first });
+		};
+
+		await preservesWithoutMutation(); // missing receipt, including legacy state without lastFailed
+		writeFileSync(target, "{broken");
+		await preservesWithoutMutation();
+		recordScheduledReceipt(root, job, receipt("FAILED", 1, latest), owner, stateHome);
+		const filed = await close();
+		expect(filed.redFiled).toHaveLength(1);
+		const create = tracker.created()[0]!;
+		const box = create[create.indexOf("--acceptance-criteria") + 1]!;
+		const command = box.match(/replay `([^`]+)`/)?.[1];
+		if (!command) throw new Error("Generated bead has no executable recovery check");
+		const replay = () => run([process.execPath, ...command.split(" ").slice(1)], {
+			cwd: resolve(import.meta.dir, "../.."), env, deadline_s: fixtureDeadlineS(),
+		});
+		expect((await replay()).rc).toBe(1);
+		recordScheduledReceipt(root, job, receipt("SKIPPED-LOAD", 4, NOW), owner, stateHome);
+		await preservesWithoutMutation();
+		expect((await replay()).rc).toBe(1);
+		recordScheduledReceipt(root, job, receipt("LOOKUP_UNAVAILABLE", 0, NOW), owner, stateHome);
+		await preservesWithoutMutation();
+		expect((await replay()).rc).toBe(1);
+		for (const [status, code, finished] of [
+			["OK", 0, latest - 1], ["OK", 0, latest],
+			["FAILED", 1, latest - 1],
+		] as const) {
+			writeReceipt(status, code, finished);
+			await preservesWithoutMutation();
+			expect((await replay()).rc).toBe(1);
+		}
+		const beforeManual = readFileSync(target, "utf8");
+		const manualSuccess = receipt("COMPLETE", 0, NOW);
+		writeFileSync(manual, JSON.stringify(manualSuccess));
+		recordScheduledReceipt(root, job, manualSuccess, foreign, stateHome);
+		recordScheduledReceipt(root, job, manualSuccess, wrongLabel, stateHome);
+		recordScheduledReceipt(root, job, manualSuccess,
+			() => scheduledJobOwner(root, job, launcher(24), "darwin", 24, job, 24), stateHome);
+		expect(readFileSync(target, "utf8")).toBe(beforeManual);
+		expect((await replay()).rc).toBe(1);
+		recordScheduledReceipt(root, job, receipt("FAILED", 1, latest + 2), owner, stateHome);
+		expect((await close()).redUpdated).toEqual(filed.redFiled);
+		writeReceipt("OK", 0, latest + 1); // newer than the generated command, older than the saved failure
+		await preservesWithoutMutation();
+		expect((await replay()).rc).toBe(1);
+		const linuxOwner = () => scheduledJobOwner(root, job, () => ({
+			code: 0, stdout: `MainPID=25\nFragmentPath=${join(root, ".config", "systemd", "user", `omp-kit-${job}.service`)}\n`, stderr: "",
+		}), "linux", 25, job);
+		recordScheduledReceipt(root, job, receipt("COMPLETE", 0, latest + 3), linuxOwner, stateHome);
+		expect(JSON.parse(readFileSync(target, "utf8")).scheduler).toBe("systemd");
+		expect((await replay()).rc).toBe(0);
+		expect((await close()).redFiled).toEqual([]);
+		expect(readStreaks(statePath)).toEqual({});
+		expect(tracker.created()).toHaveLength(1);
+	} finally {
+		scratch.cleanup();
+	}
 });
 
 test("LOOPCLOSE1: service run loop-close passes a non-null deadline and files lifecycle gaps through the fixture tracker", async () => {

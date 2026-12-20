@@ -2,9 +2,9 @@
 import { afterAll, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { runServiceLauncher } from "../../src/cli.ts";
-import { renderLaunchdPlist, KNOWN_JOBS } from "../../src/service.ts";
+import { jobReceiptPath, plistPath, renderLaunchdPlist, scheduledReceiptPath, KNOWN_JOBS } from "../../src/service.ts";
 import { observeServiceLaunchers } from "../../src/service-run.ts";
 import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, observeServiceLauncher, serviceLauncherPath } from "../../src/service-launcher.ts";
 import { kitUpdateJobOverall } from "../../src/kit-update-job.ts";
@@ -127,6 +127,43 @@ test("STABLETCC1: the launcher starts the active release with the same arguments
 	const status = await runServiceLauncher(launcher, ["service", "run", "load-watch"], { ...process.env, OMP_KIT_JOB: "load-watch" });
 	expect(status).toBe(7);
 	expect(readFileSync(out, "utf8").trim()).toBe("service run load-watch|load-watch|omp-kit");
+}, fixtureDeadlineS() * 1000);
+
+test("BEADGEN1: the stable launcher’s real child, but not an unmarked manual attempt, writes scheduled completion", async () => {
+	const root = realpathSync(ownedTmp("launcher-scheduled-receipt").path);
+	const child = join(root, "scheduled-writer.ts");
+	const job = "skill-mine";
+	const stateHome = join(root, "state");
+	const serviceSrc = resolve(import.meta.dir, "../../src/service.ts");
+	const prefix = fixturePrefix("1.0.0", `#!/bin/sh\nexec "${process.execPath}" "${child}" "$@"\n`);
+	const launcher = ensureServiceLauncher(prefix).path;
+	const supervisorView = `\tpath = ${plistPath(root, KNOWN_JOBS[job]!.label)}\n\tprogram = ${launcher}\n\tpid = ${process.pid}\n`;
+	writeFileSync(child, `
+		import { recordJobReceipt, scheduledJobOwner } from ${JSON.stringify(serviceSrc)};
+		const home = ${JSON.stringify(root)};
+		const job = ${JSON.stringify(job)};
+		const exit = Number(process.env.FIXTURE_EXIT);
+		const receipt = { status: exit === 0 ? "COMPLETE" : exit === 4 ? "SKIPPED-LOAD" : "FAILED", exit, finished_at: new Date().toISOString() };
+		const query = () => ({ code: 0, stdout: ${JSON.stringify(supervisorView)}, stderr: "" });
+		const recorded = recordJobReceipt(home, job, receipt, () => scheduledJobOwner(home, job, query, "darwin"));
+		process.exitCode = recorded ? exit : 90;
+	`);
+	const env = { ...process.env, HOME: root, XDG_STATE_HOME: stateHome, OMP_KIT_INSTALL_PREFIX: prefix };
+	const run = (scheduled: boolean, exit: string) => runServiceLauncher(launcher, ["service", "run", job],
+		{ ...env, OMP_KIT_JOB: scheduled ? job : "", FIXTURE_EXIT: exit });
+	const path = scheduledReceiptPath(root, job, stateHome);
+	expect(await run(true, "1")).toBe(1);
+	const failure = readFileSync(path, "utf8");
+	expect(JSON.parse(failure)).toMatchObject({ job, scheduler: "launchd", status: "FAILED", exit: 1 });
+	expect(await run(false, "0")).toBe(0);
+	expect(JSON.parse(readFileSync(jobReceiptPath(root, job, stateHome), "utf8")).status).toBe("COMPLETE");
+	expect(readFileSync(path, "utf8")).toBe(failure);
+	expect(await run(false, "4")).toBe(4);
+	expect(readFileSync(path, "utf8")).toBe(failure);
+	expect(await run(true, "4")).toBe(4);
+	expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ job, scheduler: "launchd", status: "SKIPPED-LOAD", exit: 4 });
+	expect(await run(true, "0")).toBe(0);
+	expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ job, scheduler: "launchd", status: "COMPLETE", exit: 0 });
 }, fixtureDeadlineS() * 1000);
 
 test("STABLETCC1 planted: a forwarded SIGTERM ends the child with 143 and a missing active release exits 127", async () => {
