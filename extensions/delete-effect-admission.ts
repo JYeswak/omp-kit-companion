@@ -39,14 +39,23 @@ type JsonRecord = Record<string, unknown>;
 
 export type DeleteAdapter = "shell-rm" | "edit-rem";
 
-export type DeleteEffect = {
+type RemovalEffect = {
   action: "DELETE";
   adapter: DeleteAdapter;
-  /** Lexical target path; "" when the scope could not be bounded. */
+  /** Lexical source path; "" when the source could not be bounded. */
   path: string;
-  /** True when the effect could not be fully bounded: always needs approval. */
+  /** True when the effect could not be fully bounded. */
   uncertain: boolean;
 };
+type Replacement = "none" | "possible" | "uncertain";
+export type DeleteEffect = RemovalEffect & ({
+  operation?: undefined;
+} | {
+  /** A move removes the source; its destination write is a separate effect. */
+  operation: "move";
+  destination: string | null;
+  destinationReplacement: Replacement;
+});
 
 export type DeleteApproval = {
   action: "DELETE";
@@ -259,8 +268,11 @@ const RM_COMMAND_POSITION = /(^|[;&|]\s*)(sudo\s+)?rm(?:\s|$)/u;
  */
 const HASHLINE_HEADER = /^\[(.+?)#[0-9a-fA-F]{4}\]$/u;
 
-/** Apply-patch deletion line: `*** Delete File: <path>` (omp `src/edit/index.ts`). */
-const DELETE_FILE_LINE = /^\*\*\* Delete File:\s*(.+?)\s*$/u;
+const APPLY_DELETE = "*** Delete File:";
+const APPLY_UPDATE = "*** Update File:";
+const APPLY_ADD = "*** Add File:";
+const APPLY_MOVE = "*** Move to:";
+const HASHLINE_MOVE = /^MV(?:\s|$)/u;
 
 const uncertainRem = (): DeleteEffect => ({
   action: "DELETE",
@@ -275,44 +287,115 @@ const boundRem = (raw: string): DeleteEffect => {
   return { action: "DELETE", adapter: "edit-rem", path: normalized, uncertain: false };
 };
 
+function localMovePath(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || /[\x00-\x1f\\]/u.test(raw) || /^(?:~|[A-Za-z][\w+.-]*:)/u.test(raw.trim())) return undefined;
+  const path = normalizeEffectPath(raw);
+  return path === "." ? undefined : path;
+}
+
+function boundMove(from: unknown, to: unknown, replacement: Replacement): DeleteEffect {
+  const source = localMovePath(from);
+  const destination = localMovePath(to);
+  const uncertain = source === undefined || destination === undefined || source === destination || replacement === "uncertain";
+  return { action: "DELETE", adapter: "edit-rem", path: source ?? "", operation: "move",
+    destination: destination ?? null, destinationReplacement: uncertain ? "uncertain" : replacement, uncertain };
+}
+
+function structuredEffects(path: unknown, edits: readonly unknown[]): DeleteEffect[] {
+  const effects: DeleteEffect[] = [];
+  let hasMove = false;
+  for (const value of edits) {
+    const entry = record(value);
+    if (!entry) continue;
+    if (entry.op === "delete") effects.push(typeof path === "string" ? boundRem(path) : uncertainRem());
+    if ("rename" in entry) {
+      effects.push(boundMove(path, entry.rename, entry.op === undefined || entry.op === "update" ? "none" : "uncertain"));
+      hasMove = true;
+    }
+  }
+  // A same-source structured batch grants no independent destination binding
+  // for competing renames. Keep their authored order and mark each uncertain.
+  if (hasMove && effects.length > 1) {
+    for (const [index, effect] of effects.entries()) {
+      if (effect.operation === "move") effects[index] = { ...effect, destinationReplacement: "uncertain", uncertain: true };
+    }
+  }
+  return effects;
+}
+
+/** Unquote only the compact hashline form. Structured and apply-patch paths are literal. */
+function hashlineDestination(text: string): string | undefined {
+  const quote = text[0];
+  if (quote !== "'" && quote !== '"') return text;
+  return text.length >= 2 && text.at(-1) === quote ? text.slice(1, -1) : undefined;
+}
+
+function textEffects(input: string): DeleteEffect[] {
+  const effects: DeleteEffect[] = [];
+  let update: string | undefined;
+  let updateRow = -2;
+  let section: string | undefined;
+  let sectionHasBody = false;
+  let precedingEmptySection = false;
+  let pendingMove = -1;
+  let pendingHashEffect = -1;
+  let ended = false;
+  const lines = input.split("\n");
+  for (const [index, raw] of lines.entries()) {
+    const row = raw.trim();
+    if (row === "*** End Patch") {
+      ended = true;
+    } else if (row.startsWith(APPLY_UPDATE) || row.startsWith(APPLY_ADD) || row.startsWith(APPLY_DELETE)) {
+      update = row.startsWith(APPLY_UPDATE) ? row.slice(APPLY_UPDATE.length).trim() : undefined;
+      updateRow = index;
+      pendingMove = -1;
+      section = undefined;
+      if (row.startsWith(APPLY_DELETE)) effects.push(boundRem(row.slice(APPLY_DELETE.length)));
+    } else if (row.startsWith(APPLY_MOVE)) {
+      const to = row.slice(APPLY_MOVE.length).trim();
+      const exact = !ended && index === updateRow + 1 && pendingMove === -1 && update !== undefined && raw.startsWith(`${APPLY_MOVE} `);
+      if (pendingMove !== -1) {
+        const previous = effects[pendingMove]!;
+        effects[pendingMove] = boundMove(previous.path, undefined, "uncertain");
+      } else {
+        pendingMove = effects.length;
+        effects.push(boundMove(update, to, exact ? "none" : "uncertain"));
+      }
+    } else if (row.startsWith("[") && row.endsWith("]")) {
+      precedingEmptySection ||= section !== undefined && !sectionHasBody;
+      section = HASHLINE_HEADER.exec(row)?.[1];
+      sectionHasBody = false;
+      pendingHashEffect = -1;
+      update = undefined;
+    } else if (row === "REM" || HASHLINE_MOVE.test(row)) {
+      sectionHasBody = true;
+      const move = row !== "REM";
+      const previous = effects[pendingHashEffect];
+      const exact = !ended && !precedingEmptySection && section !== undefined && previous === undefined;
+      if (previous !== undefined) effects[pendingHashEffect] = previous.operation === "move"
+        ? boundMove(previous.path, previous.destination, "uncertain") : uncertainRem();
+      pendingHashEffect = effects.length;
+      effects.push(move ? boundMove(section, hashlineDestination(row.slice(2).trim()), exact ? "possible" : "uncertain")
+        : exact ? boundRem(section) : uncertainRem());
+    } else if (row !== "") {
+      sectionHasBody = true;
+    }
+  }
+  return effects;
+}
+
 /**
- * Classify an Edit-tool input. Whole-file removal is `REM` in the hashline
- * patch language (target from the `[PATH#TAG]` header), `op: "delete"` in a
- * `{ path, edits }` batch (omp `PatchParams` "Delete" example), or
- * `*** Delete File: <path>` in an apply-patch `input` (omp
- * `ApplyPatchParams` example). PUT-only/replace inputs yield [] so ordinary
- * edits stay usable. REM with anything but exactly one resolvable header
- * yields uncertain DELETE (fail-closed).
+ * Classify source-removing Edit input without executing it. OMP 19.8.6's
+ * structured patch and apply-patch stage through PatchEngine (destination
+ * must not exist); compact MV stages a writer request even when it exists.
+ * A caller still owns admission and any checks against actual file state.
  */
 export function editRemEffects(input: unknown): DeleteEffect[] {
   const obj = record(input);
   if (!obj) return [uncertainRem()];
-
-  if (typeof obj.path === "string" && Array.isArray(obj.edits)) {
-    const deletesFile = obj.edits.some((entry) => record(entry)?.op === "delete");
-    if (!deletesFile) return [];
-    return [boundRem(obj.path)];
-  }
-
-  if (typeof obj.input === "string") {
-    const lines = obj.input.split("\n");
-    const deletedFiles = lines
-      .map((line) => DELETE_FILE_LINE.exec(line.trim()))
-      .filter((match) => match !== null)
-      .map((match) => match[1]);
-    if (deletedFiles.length > 0) return deletedFiles.map(boundRem);
-    const headers = lines
-      .map((line) => HASHLINE_HEADER.exec(line.trim()))
-      .filter((match) => match !== null)
-      .map((match) => match[1].trim());
-    const hasRem = lines.some((line) => line.trim() === "REM");
-    if (!hasRem) return [];
-    if (headers.length !== 1) return [uncertainRem()];
-    return [boundRem(headers[0])];
-  }
-
-  // Replace-style ({ path, old_string, new_string }) and unknown shapes carry
-  // no whole-file removal signal; unknown shapes are the caller's to refuse.
+  if (Array.isArray(obj.edits)) return structuredEffects(obj.path, obj.edits);
+  if (typeof obj.input === "string") return textEffects(obj.input);
+  // Replace-shaped edits carry no source removal.
   return [];
 }
 

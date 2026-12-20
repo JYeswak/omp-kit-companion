@@ -1,0 +1,1 @@
+- The edit classifier now reports the source and destination of a move or rename, including whether the edit format can replace an existing destination. Ambiguous moves remain unapproved; classification changes no files.

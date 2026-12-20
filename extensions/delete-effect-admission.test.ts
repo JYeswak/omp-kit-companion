@@ -12,7 +12,9 @@ import {
   type DeleteEffect,
 } from "./delete-effect-admission";
 import { createSlbGuard, type SlbRunResult } from "./slb-guard-fail-closed";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../src/kitlib/tmp";
 
 /**
  * DELETEEFFECT specimens (bead ompkit-xa5s.23). Classification only: every
@@ -171,6 +173,85 @@ describe("delete-effect classification", () => {
       { path: "a b/c.patch", uncertain: false },
       { path: "d/e.patch", uncertain: false },
     ]);
+  });
+});
+
+describe("STRUCTUREDEDITSOURCE1", () => {
+  test("all three published wire forms report a normalized source, destination and replacement capability", () => {
+    const forms = [
+      { make: (path: string, to: string) => ({ path, edits: [{ op: "update", rename: to }] }), replacement: "none" },
+      { make: (path: string, to: string) => ({ input: `*** Begin Patch\n*** Update File: ${path}\n*** Move to: ${to}\n*** End Patch` }), replacement: "none" },
+      { make: (path: string, to: string) => ({ input: `*** Begin Patch\n[${path}#abcd]\nMV '${to}'\n*** End Patch` }), replacement: "possible" },
+    ] as const;
+    for (const { make, replacement } of forms) {
+      for (const [from, source] of [["./one/../source.txt", "source.txt"], ["nested/source.txt", "nested/source.txt"]] as const) {
+        for (const [to, destination] of [["./target.txt", "target.txt"], ["other/a/../file with spaces.txt", "other/file with spaces.txt"]] as const) {
+          expect(editRemEffects(make(from, to))).toEqual([{
+            action: "DELETE", adapter: "edit-rem", path: source, operation: "move", destination, destinationReplacement: replacement, uncertain: false,
+          }]);
+        }
+      }
+    }
+    expect(editRemEffects({ path: "source.txt", edits: [{ rename: "target.txt" }] }))
+      .toMatchObject([{ path: "source.txt", operation: "move", destination: "target.txt", destinationReplacement: "none" }]);
+  });
+
+  test("mixed authored effects stay ordered and edits before a move keep the original source", () => {
+    const apply = "*** Begin Patch\n*** Delete File: a.txt\n*** Update File: b.txt\n*** Move to: c.txt\n*** Delete File: d.txt\n*** End Patch";
+    const compact = "*** Begin Patch\n[a.txt#abcd]\nREM\n[b.txt#beef]\nPUT 1.=1:\n+ordinary text\nMV c.txt\n[d.txt#abcd]\nREM\n*** End Patch";
+    for (const input of [apply, compact]) {
+      expect(editRemEffects({ input })).toMatchObject([
+        { path: "a.txt", uncertain: false },
+        { path: "b.txt", operation: "move", destination: "c.txt", uncertain: false },
+        { path: "d.txt", uncertain: false },
+      ]);
+    }
+    expect(editRemEffects({ path: "b.txt", edits: [{ op: "update", diff: "@@\n" }, { op: "update", rename: "c.txt", diff: "@@\n" }] }))
+      .toMatchObject([{ path: "b.txt", operation: "move", destination: "c.txt", uncertain: false }]);
+  });
+
+  test("malformed or ambiguous source-removing input is not a scoped approval", () => {
+    const invalid = [
+      { path: "source.txt", edits: [{ op: "update", rename: 99 }] },
+      { path: "source.txt", edits: [{ op: "update", rename: "./source.txt" }] },
+      { path: "source.txt", edits: [{ op: "update", rename: "one" }, { op: "update", rename: "two" }] },
+      { path: false, edits: [{ op: "update", rename: "two" }] },
+      { input: "*** Begin Patch\n*** Move to: target\n*** End Patch" },
+      { input: "*** Begin Patch\n*** Update File: source.txt\n*** Move to:\n*** End Patch" },
+      { input: "*** Begin Patch\n*** Update File: source.txt\n*** Move to: first\n*** Move to: second\n*** End Patch" },
+      { input: "*** Begin Patch\n*** Update File: source.txt\n*** Move to:no-space\n*** End Patch" },
+      { input: "[source.txt#abcd]\n*** End Patch\nMV outside" },
+      { input: "[source.txt#abcd]\nMV 'target" },
+      { input: "[source.txt#abcd]\nMV 'target' trailing" },
+      { input: "[source.txt#abcd]\nMV 'target\\file'" },
+      { input: "[source.txt#ABCD]\nMV \0broken" },
+      { input: "[source.txt#short]\nMV target" },
+    ];
+    for (const wire of invalid) {
+      const effect = editRemEffect(wire);
+      expect(effect).toMatchObject({ operation: "move", destinationReplacement: "uncertain", uncertain: true });
+      expect(admit(effect!, approval({ path: effect!.path }))).toMatchObject({ verdict: "deny", custody: { approval: "uncertain" } });
+    }
+  });
+
+  test("ordinary diff text is quiet and classification leaves both real fixture files unchanged", () => {
+    expect(editRemEffects({ input: "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+*** Move to: inert.txt\n*** End Patch" })).toEqual([]);
+    expect(editRemEffects({ input: "[a.txt#abcd]\nPUT 1.=1:\n+MV inert.txt" })).toEqual([]);
+    expect(editRemEffects({ input: "[a.txt#abcd]\nMV_NOT_A_DIRECTIVE inert.txt" })).toEqual([]);
+    expect(editRemEffects({ path: "a.txt", old_string: "a", new_string: "MV inert.txt" })).toEqual([]);
+    const scratch = ownedTmp("structured-effect-fixture", { autoCleanup: false });
+    try {
+      const source = join(scratch.path, "source.txt");
+      const destination = join(scratch.path, "destination.txt");
+      writeFileSync(source, "source bytes\n");
+      writeFileSync(destination, "destination bytes\n");
+      const effect = editRemEffect({ input: `[${source}#abcd]\nMV ${destination}` });
+      expect(effect).toMatchObject({ path: source, destination, destinationReplacement: "possible" });
+      expect(readFileSync(source, "utf8")).toBe("source bytes\n");
+      expect(readFileSync(destination, "utf8")).toBe("destination bytes\n");
+    } finally {
+      scratch.cleanup();
+    }
   });
 });
 
