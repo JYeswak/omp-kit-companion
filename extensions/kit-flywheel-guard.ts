@@ -26,7 +26,7 @@ import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-id
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
 import { run as runFrontendProbe } from "../src/kitlib/run.ts";
-import { checkDesignArtifacts, DESIGN_EXPORT, DESIGN_LOOK, DESIGN_SCREENSHOT, hasFrontendLooks, isUiLabelList, readPassingFrontend } from "../src/frontend-looks.ts";
+import { checkDesignArtifacts, DESIGN_EXPORT, DESIGN_LOOK, DESIGN_SCREENSHOT, FrontendShellObserver, isUiLabelList, nearestFrontendDir, readPassingFrontend, UI_FILE } from "../src/frontend-looks.ts";
 import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts"; import { checkWranglerDeploy } from "../src/deploy-guard.ts";
 import { shellCommands, shellCommandsWithExpansions, shellExpansionStarts } from "./shell-command.ts";
 export { shellCommands };
@@ -2412,7 +2412,6 @@ const VERIFY_RECORD_NOT_PASS = /\b(?:FAIL(?:ED)?|REWORK|PENDING|ENVIRONMENT|UNVE
 // GUARDPLANTED1: a known specimen's quote is not a verdict. Its entire labeled
 // clause is also not authority. The incident used shell-escaped apostrophes.
 const VERIFY_PLANT_RESULT = /(^|;)([ \t]*(?:planted|mutant)(?:[ \t]+(?:defect|negative|output))?(?:[ \t]*:[ \t]*|[ \t][^;\r\n]{0,256}?[ \t]+->[ \t]+))(?:'(?:[^'\r\n]|'"'"')*'|"(?:[^"\\\r\n]|\\[^\r\n])*")(?=$|[ \t,;.])/gim;
-const UI_FILE = /\.(?:html|css|tsx|jsx|svelte|vue)$/i;
 const READINESS_CONTEXT = "FRONTEND_CHECK_REQUIRED ";
 const readinessRulePath = fileURLToPath(new URL("../rules/kit-frontend-readiness.md", import.meta.url));
 function readReadinessRule() {
@@ -2420,13 +2419,6 @@ function readReadinessRule() {
 	// The installed rule is the source; regex-engineering proof is in its native corpus and live cases.
 	const condition = new RegExp(header!.match(/^[ \t]+- '(.*)'$/m)![1]!, "i");
 	return { condition, notice: body!.trim().split("\n\n")[0]! };
-}
-function nearestFrontendDir(path: string, cwd: string): string {
-	for (let dir = dirname(path), depth = 0; depth < 24; dir = dirname(dir), depth++) {
-		if (hasFrontendLooks(dir)) return dir;
-		if (dir === cwd || dirname(dir) === dir || existsSync(join(dir, ".git"))) break;
-	}
-	return cwd;
 }
 /** `by [lowercase descriptors] <Name>`: an agent name starts uppercase, so "by the lead" names no one. */
 const VERIFY_RECORD_BY = /\bby[ \t]+(?:[a-z][a-z-]{0,31}[ \t]+){0,3}([A-Z][A-Za-z0-9_-]{0,63})/g;
@@ -2505,7 +2497,8 @@ async function frontendCloseRefusal(found: Extract<BeadStateWithAuthorship, { ok
 	}
 	const withdrawn = await reworkAfterRecord(found.id, record.at, request, deps);
 	if (withdrawn !== null) return withdrawn;
-	return checkDesignArtifacts(request.cwd, reasonSha && reasonSha.length > record.sha.length ? reasonSha : record.sha, record.screenshot, record.look);
+	return checkDesignArtifacts(request.cwd, reasonSha && reasonSha.length > record.sha.length ? reasonSha : record.sha,
+		record.screenshot, record.look, [found.assignee, ...a.doneAuthors]);
 }
 
 /**
@@ -2646,7 +2639,8 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			if (!VERIFY_RECORD_HEAD.test(text.trimStart())) continue;
 			const sha = DESIGN_EXPORT.exec(text)?.[1];
 			if (!sha) return refuse("the design record must name `export <sha>`");
-			const finding = await checkDesignArtifacts(request.cwd, sha, DESIGN_SCREENSHOT.exec(text)?.[1] ?? null, DESIGN_LOOK.exec(text)?.[1]);
+			const finding = await checkDesignArtifacts(request.cwd, sha, DESIGN_SCREENSHOT.exec(text)?.[1] ?? null,
+				DESIGN_LOOK.exec(text)?.[1], [bead.assignee ?? "", ...(bead.authorship?.doneAuthors ?? [])]);
 			if (finding !== null) return refuse(finding);
 			continue;
 		}
@@ -2954,7 +2948,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		const command = field(event.input, "command");
 		let commitArgs: string[] | undefined;
 		let expansionFlags: boolean[] = [];
-		if (tool?.toLowerCase() === "bash" && typeof command === "string") {
+		if ((tool?.toLowerCase() === "bash" || tool?.toLowerCase() === "shell") && typeof command === "string") {
 			const parsed = shellCommandsWithExpansions(command);
 			for (let index = 0; index < parsed.commands.length; index++) {
 				const words = parsed.commands[index]!;
@@ -3019,16 +3013,16 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	const closeIntents = new Map<string, CloseAttempt[]>();
 	/** Every tracker a successful br call reached this session, by key: an empty list in one never vouches for the others. */
 	const sessionTrackers = new Map<string, TrackerRef>();
-	const editedUiProjects = new Set<string>();
-	pi.on("session_switch", () => editedUiProjects.clear());
+	const editedUiProjects = new Set<string>(), shellUi = new FrontendShellObserver();
+	pi.on("session_switch", () => { editedUiProjects.clear(); shellUi.clear(); });
 	pi.on("assistant_message", async (event) => {
-		if (editedUiProjects.size === 0) return;
 		const { condition, notice } = readReadinessRule();
 		const isClaim = (block: { type: string; text?: string }) => block.type === "text" &&
 			typeof block.text === "string" && block.text.split(/\r?\n/).some(line => condition.test(READINESS_CONTEXT + line.trimStart()));
 		if (!event.message.content.some(isClaim)) return;
+		await shellUi.collect(editedUiProjects);
 		for (const project of editedUiProjects) {
-			const checked = await readPassingFrontend(project, runFrontendProbe);
+			const checked = await readPassingFrontend(project, runFrontendProbe, null, [admissionOwner(env) ?? env.AGENT_NAME ?? ""]);
 			if ("refusal" in checked) {
 				return { content: event.message.content.map(block => isClaim(block)
 					? { ...block, text: `${notice}\n\n${checked.refusal}.` } : block) };
@@ -3036,7 +3030,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		}
 	});
 	pi.on("session_start", (_event, ctx) => {
-		editedUiProjects.clear();
+		editedUiProjects.clear(); shellUi.clear();
 		const seat = grillSeat(ctx);
 		void shapeGrillReadyTools(pi, seat.chief, seat.ready).catch(() => {});
 		if (!env.AGENT_NAME?.trim()) return;
@@ -3330,6 +3324,10 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	pi.on("tool_call", async (event, ctx) => {
 		const attribution = observeNativeToolModel(ctx, event.toolCallId, event.toolName);
 		const verdict = await nativeGuardCall(event, ctx, attribution);
+		if (verdict?.block !== true && (event.toolName === "bash" || event.toolName === "shell")) {
+			const raw = field(event.input, "cwd"), replay = typeof event.toolCallId === "string" ? pendingReplays.get(event.toolCallId) : undefined;
+			await shellUi.watch([ctx.cwd, ...(typeof raw === "string" ? [resolve(ctx.cwd, expandHome(raw, home))] : []), ...(replay?.cwd ? [replay.cwd] : [])]);
+		}
 		if (typeof event.toolCallId === "string" && event.toolCallId.length > 0 && event.toolCallId.length <= 512
 			&& typeof event.toolName === "string" && event.toolName.length <= 512) {
 			const previous = nativeAdmissions.get(event.toolCallId);

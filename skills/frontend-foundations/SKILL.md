@@ -124,13 +124,24 @@ resolves inside the skill.
     Q99 means side-by-side visual comparison against the reference sites
     Joshua picked; neither lint nor a cheap judge can stand in for it.
     Before claiming readiness or closing, pass every look on the exact build.
+    A receipt covering `NEEDS_JUDGE` also requires a project-local approval
+    record whose approver is not the build author. Add `calibration` to that
+    record: `sourceCommit` is the full clean commit, `good` names a build
+    screenshot `digest` with `verdict: "pass"`, and `broken` names a
+    distinct screenshot `digest`, a project-relative `image` path outside
+    the served build, and `verdict: "fail"`. The approver opens both
+    renders and applies the same visual bar to both before recording these
+    results. Keep these review artifacts out of the source changes (for
+    example, in a Git-ignored `review/` directory). This is the independent
+    owner's attestation, not authentication or a visual scoring algorithm.
     For a UI close, check every look in the clean checkout of the export
     (`--all` for multiple looks) and keep its per-look evidence files. The
     independent design `VERIFIED` record must name `screenshot sha256:<digest>`
     of the actual image the reviewer opened, stored under `screenshots/` inside
     a verified `buildDir`. Include `look <name>` in the record for a directory
     with multiple looks. The receipt, not a copied evidence file, is what the
-    close gate and the readiness guard read.
+    close gate and the readiness guard read. Both rerun the verifiers against
+    the current build and compare the observed exits and output with the receipt.
 
 **Passing the checks is a floor, never approval (Joshua, 2026-12-18,
 J-2026-12-18-36).** `site check` and `site score` measure structure, counts and

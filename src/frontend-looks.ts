@@ -12,12 +12,14 @@
  * digest, so a rebuilt page, an edited decisions file, a new screenshot or a
  * different commit refuses.
  *
- * Nothing here trusts a stored exit code: the sealed results come from the
- * checker run itself (check.mjs --write-evidence) in the same invocation.
+ * Consumers replay the bundled checker against the receipt's claims; a shape
+ * check or a user-supplied approval name cannot certify a build.
  */
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
+import { relativePathWithinRoot, releaseRoot } from "./paths.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { run } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
@@ -44,6 +46,7 @@ export interface FrontendRunResult {
 	truncated: boolean;
 	total_truncated?: boolean;
 	stdout: Uint8Array;
+	stderr: Uint8Array;
 }
 export type FrontendRun = (argv: readonly string[], options: { cwd: string; env?: Record<string, string>; deadline_s: number; max_output_bytes?: number }) => Promise<FrontendRunResult>;
 
@@ -62,7 +65,8 @@ export interface FrontendReceipt {
 	criteriaDigest: string;
 	createdAt: string;
 	results: Record<string, unknown>;
-	approver?: string;
+	approvalFile?: string;
+	approvalDigest?: string;
 }
 
 export type FrontendScreenshots = Map<string, Set<string>>;
@@ -74,6 +78,16 @@ function sha256Hex(bytes: Uint8Array): string {
 /** Look name for a decisions file name: `"<default>"` for the plain file, else the look. */
 export function lookOf(fileName: string): string {
 	return fileName === FRONTEND_CRITERIA ? "<default>" : fileName.slice(0, -FRONTEND_CRITERIA.length - 1);
+}
+
+export const UI_FILE = /\.(?:html|css|tsx|jsx|svelte|vue)$/i;
+
+export function nearestFrontendDir(path: string, cwd: string): string {
+	for (let dir = dirname(path), depth = 0; depth < 24; dir = dirname(dir), depth++) {
+		if (hasFrontendLooks(dir)) return dir;
+		if (dir === cwd || dirname(dir) === dir || existsSync(join(dir, ".git"))) break;
+	}
+	return cwd;
 }
 
 /** The receipt file that belongs to a decisions file, in the same directory. */
@@ -123,19 +137,21 @@ export function selectLooks(dir: string, flags: { get(name: string): string | bo
 	return { files: found };
 }
 
+async function frontendGit(cwd: string, run: FrontendRun, ...args: string[]): Promise<string | null> {
+	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+		!name.startsWith("GIT_") || name === "GIT_CEILING_DIRECTORIES")) as Record<string, string>;
+	const result = await run(["git", "--no-optional-locks", ...args], { cwd, env, deadline_s: 3, max_output_bytes: MAX_RECEIPT_BYTES });
+	return result.rc === 0 && !result.killed && !result.timed_out && !result.truncated && !result.total_truncated
+		? Buffer.from(result.stdout).toString("utf8") : null;
+}
+
 /**
  * The clean commit the tree sits on, or null. A caller's claimed sha is not
  * provenance: only a real worktree at HEAD qualifies, and untracked check
  * output is the sole tolerated working-tree entry.
  */
 export async function cleanCommit(cwd: string, run: FrontendRun, requested: string | null = null): Promise<string | null> {
-	const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-		!name.startsWith("GIT_") || name === "GIT_CEILING_DIRECTORIES")) as Record<string, string>;
-	const git = async (args: string[]): Promise<string | null> => {
-		const result = await run(["git", "--no-optional-locks", ...args], { cwd, env, deadline_s: 3, max_output_bytes: MAX_RECEIPT_BYTES });
-		return result.rc === 0 && !result.killed && !result.timed_out && !result.truncated && !result.total_truncated
-			? Buffer.from(result.stdout).toString("utf8") : null;
-	};
+	const git = (args: string[]) => frontendGit(cwd, run, ...args);
 	try {
 		const root = (await git(["rev-parse", "--show-toplevel"]))?.trim();
 		if (!root) return null;
@@ -153,6 +169,71 @@ export async function cleanCommit(cwd: string, run: FrontendRun, requested: stri
 		return head;
 	} catch {
 		return null;
+	}
+}
+
+const UI_PATHS = ["html", "css", "tsx", "jsx", "svelte", "vue"].map(ext => `:(top,icase,glob)**/*.${ext}`);
+type ShellTree = { head: string | undefined; dirty: Map<string, string> };
+
+async function shellTree(root: string): Promise<ShellTree | null> {
+	const entries = await frontendGit(root, run, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--", ...UI_PATHS);
+	if (entries === null) return null;
+	const dirty = new Map<string, string>();
+	let head: string | undefined;
+	for (const entry of entries.split("\0")) {
+		if (entry.startsWith("# branch.oid ")) { head = entry.slice(13); continue; }
+		if (!UI_FILE.test(entry)) continue;
+		// v2 paths may contain arbitrary spaces; skip only the fixed metadata fields.
+		const fields = entry[0] === "?" ? 1 : entry[0] === "1" ? 8 : entry[0] === "u" ? 10 : 0;
+		if (fields === 0) continue;
+		let offset = 0;
+		for (let n = 0; n < fields; n++) offset = entry.indexOf(" ", offset) + 1;
+		const path = entry.slice(offset);
+		const info = lstatSync(join(root, path), { bigint: true, throwIfNoEntry: false });
+		dirty.set(path, `${entry.slice(0, offset)}:${info?.ino}:${info?.mtimeNs}:${info?.ctimeNs}`);
+	}
+	return { head, dirty };
+}
+
+/** Observe Git-visible UI changes across admitted shell calls, including commits and partial writes on failure. */
+export class FrontendShellObserver {
+	private readonly roots = new Map<string, ShellTree>();
+	private readonly directories = new Set<string>();
+
+	clear(): void { this.roots.clear(); this.directories.clear(); }
+
+	async watch(cwds: readonly string[]): Promise<void> {
+		for (const cwd of cwds) {
+			if (this.directories.has(cwd)) continue;
+			try {
+				const root = (await frontendGit(cwd, run, "rev-parse", "--show-toplevel"))?.trim();
+				if (root && !this.roots.has(root)) {
+					const before = await shellTree(root);
+					if (before === null) continue;
+					this.roots.set(root, before);
+				}
+				this.directories.add(cwd);
+			} catch { /* No Git observation from an unreadable directory. */ }
+		}
+	}
+
+	async collect(projects: Set<string>): Promise<void> {
+		for (const [root, before] of this.roots) {
+			try {
+				const after = await shellTree(root);
+				if (after === null) { projects.add(root); continue; }
+				for (const [path, state] of after.dirty) {
+					if (state !== before.dirty.get(path)) projects.add(nearestFrontendDir(join(root, path), root));
+				}
+				if (after.head === before.head) continue;
+				const delta = before.head === "(initial)" ? await frontendGit(root, run, "diff-tree", "--root", "--no-commit-id", "-r", "--name-only", "-z", "HEAD", "--", ...UI_PATHS)
+					: await frontendGit(root, run, "diff", "--name-only", "--no-renames", "-z", before.head ?? "HEAD", "HEAD", "--", ...UI_PATHS);
+				if (delta === null) { projects.add(root); continue; }
+				for (const path of delta.split("\0")) {
+					if (UI_FILE.test(path)) projects.add(nearestFrontendDir(join(root, path), root));
+				}
+			} catch { projects.add(root); }
+		}
 	}
 }
 
@@ -205,7 +286,7 @@ function isImage(bytes: Uint8Array): boolean {
 	return png || jpeg || webp;
 }
 
-function isComplete(results: unknown, approver: string | null): boolean {
+function isComplete(results: unknown): results is Record<string, { kind: "judge" | "verifier" }> {
 	if (!results || typeof results !== "object" || Array.isArray(results)) return false;
 	const rows = results as Record<string, { kind?: unknown; exit?: unknown; timedOut?: unknown; refusal?: unknown; outputSha256?: unknown; status?: unknown }>;
 	if (Object.keys(rows).length !== 30) return false;
@@ -216,17 +297,103 @@ function isComplete(results: unknown, approver: string | null): boolean {
 			if (row.exit !== 0 || row.timedOut === true || row.refusal !== undefined || typeof row.outputSha256 !== "string" ||
 				!/^sha256:[0-9a-f]{64}$/.test(row.outputSha256)) return false;
 		} else if (row.kind === "judge") {
-			if (row.status !== "NEEDS_JUDGE" || approver === null) return false;
+			if (row.status !== "NEEDS_JUDGE") return false;
 		} else return false;
 	}
 	return true;
 }
 
-/**
- * Re-read every look's receipt and its current inputs. No project verifier runs
- * here: a close or an assistant-message hook reads bytes only.
- */
-export async function readPassingFrontend(cwd: string, run: FrontendRun, exportSha: string | null = null): Promise<{ screenshots: FrontendScreenshots } | { refusal: string }> {
+type JudgeBuild = { buildDir: string; buildDigest: string; criteriaDigest: string; screenshotDigests: string[] };
+type JudgeApproval = {
+	decision?: string; approver?: string; buildDigest?: string; criteriaDigest?: string;
+	calibration?: { sourceCommit?: string; good?: { digest?: string; verdict?: string }; broken?: { image?: string; digest?: string; verdict?: string } };
+};
+
+type CheckContext = { project: string; commit: string | null; run: FrontendRun; authors: readonly string[] };
+
+async function judgeApproval({ project, commit, run, authors }: CheckContext, file: string | undefined, build: JudgeBuild):
+	Promise<{ path: string; digest: string } | { refusal: string }> {
+	if (!file || !commit) return { refusal: "judge approval needs an explicit owner record at a clean source commit" };
+	const failure = "judge calibration must show the good page passes and the planted broken page fails";
+	try {
+		const path = resolve(project, file);
+		const info = lstatSync(path);
+		if (!info.isFile() || info.size > MAX_RECEIPT_BYTES || relativePathWithinRoot(project, realpathSync(path)) === null) {
+			return { refusal: "judge approval must be a small regular file in the project" };
+		}
+		const bytes = readFileSync(path);
+		const approval = JSON.parse(bytes.toString("utf8")) as JudgeApproval | null;
+		const name = typeof approval?.approver === "string" ? approval.approver.trim().toLowerCase() : "";
+		const author = await frontendGit(project, run, "show", "-s", "--format=%an%x00%ae", commit, "--");
+		if (!name || !author || [...authors, ...author.trim().split("\0")].some(other => other.trim().toLowerCase() === name)) {
+			return { refusal: "judge approval requires an independent approver, not the build author" };
+		}
+		const calibration = approval?.calibration;
+		if (approval?.decision !== "approve" || approval.buildDigest !== build.buildDigest || approval.criteriaDigest !== build.criteriaDigest ||
+			calibration?.sourceCommit !== commit || calibration.good?.verdict !== "pass" || calibration.broken?.verdict !== "fail" ||
+			typeof calibration.good.digest !== "string" || !build.screenshotDigests.includes(calibration.good.digest) ||
+			typeof calibration.broken.image !== "string" || typeof calibration.broken.digest !== "string" ||
+			build.screenshotDigests.includes(calibration.broken.digest)) return { refusal: failure };
+		const image = resolve(project, calibration.broken.image);
+		const imageInfo = lstatSync(image);
+		const imagePath = realpathSync(image);
+		if (!imageInfo.isFile() || imageInfo.size > MAX_RECEIPT_BYTES || relativePathWithinRoot(project, imagePath) === null ||
+			relativePathWithinRoot(realpathSync(resolve(project, build.buildDir)), imagePath, true) !== null) return { refusal: failure };
+		const broken = readFileSync(image);
+		if (!isImage(broken) || sha256Hex(broken) !== calibration.broken.digest) return { refusal: failure };
+		return { path, digest: sha256Hex(bytes) };
+	} catch {
+		return { refusal: failure + " with readable, digest-bound evidence" };
+	}
+}
+
+async function replayLook(context: CheckContext, name: string, reference: string): Promise<{
+	build: string; digest: string; screenshots: string[];
+} | { refusal: string }> {
+	const { project, commit, run } = context;
+	const criteriaPath = join(project, name), receiptPath = join(project, receiptName(name));
+	if (!existsSync(receiptPath)) return { refusal: "missing passing frontend receipt" };
+	if ([lstatSync(criteriaPath), lstatSync(receiptPath)].some(info => !info.isFile() || info.size > MAX_RECEIPT_BYTES)) {
+		return { refusal: "non-regular or oversized decisions or receipt" };
+	}
+	const bytes = readFileSync(criteriaPath);
+	const doc = JSON.parse(bytes.toString("utf8")) as { buildDir?: unknown };
+	const receiptBytes = readFileSync(receiptPath);
+	const receipt = JSON.parse(receiptBytes.toString("utf8")) as Partial<FrontendReceipt>;
+	if (receipt.version !== 1 || receipt.check !== CHECK_ID || receipt.overall !== "VERIFIED" ||
+		receipt.decisionsFile !== name || receipt.look !== lookOf(name) || receipt.projectDir !== project ||
+		receipt.sourceCommit !== commit || receipt.criteriaDigest !== sha256Hex(bytes) ||
+		typeof doc.buildDir !== "string" || receipt.buildDir !== doc.buildDir ||
+		!isComplete(receipt.results)) return { refusal: "no passing exact-export receipt" };
+	const build = realpathSync(resolve(project, doc.buildDir));
+	if (relativePathWithinRoot(project, build) === null) return { refusal: "unbound build directory" };
+	const current = digestBuildDir(build, true);
+	if ("error" in current || current.digest !== receipt.buildDigest || current.files !== receipt.buildFiles ||
+		!Array.isArray(receipt.screenshotDigests) ||
+		JSON.stringify(current.screenshots) !== JSON.stringify(receipt.screenshotDigests)) {
+		return { refusal: "stale or unreadable build" };
+	}
+
+	const flags = new Map<string, string | true>([["--in", criteriaPath], ["--evidence", receiptPath]]);
+	if (Object.values(receipt.results).some(row => row.kind === "judge")) {
+		const approval = await judgeApproval(context, receipt.approvalFile, {
+			buildDir: doc.buildDir, buildDigest: current.digest, criteriaDigest: receipt.criteriaDigest, screenshotDigests: current.screenshots,
+		});
+		if ("refusal" in approval) return approval;
+		if (approval.digest !== receipt.approvalDigest) return { refusal: "judge approval changed since the check" };
+		flags.set("--require-approval", true);
+		flags.set("--approval", approval.path);
+	}
+	const findings: string[] = [];
+	const result = await checkFrontend(flags, { cwd: project, reference, run, out: () => {}, err: (text: string) => findings.push(text) });
+	if (result !== 0) return { refusal: `replay refused: ${findings[0] ?? "frontend checker failed"}` };
+	if (!readFileSync(receiptPath).equals(receiptBytes)) return { refusal: "receipt changed during verification" };
+	return { build, ...current };
+}
+
+/** Re-run the installed checker in the exact project; replay cannot write a new evidence file. */
+export async function readPassingFrontend(cwd: string, run: FrontendRun, exportSha: string | null = null,
+	authors: readonly string[] = []): Promise<{ screenshots: FrontendScreenshots } | { refusal: string }> {
 	const commit = await cleanCommit(cwd, run, exportSha);
 	if (!commit || (exportSha !== null && !commit.startsWith(exportSha))) {
 		return { refusal: "source tree is not clean at the recorded export commit" };
@@ -236,36 +403,23 @@ export async function readPassingFrontend(cwd: string, run: FrontendRun, exportS
 		if (looks.length === 0) return { refusal: "no frontend decisions files found in " + cwd };
 		const project = realpathSync(cwd);
 		const screenshots: FrontendScreenshots = new Map();
+		const checkedBuilds = new Map<string, string>();
+		const referencePath = "skills/frontend-foundations/references/foundations.md";
+		const fromSource = join(import.meta.dir, "..", referencePath);
+		const reference = existsSync(fromSource) ? fromSource : join(releaseRoot(process.execPath), referencePath);
 		for (const name of looks) {
-			const criteriaPath = join(cwd, name), receiptPath = join(cwd, receiptName(name));
-			if (!existsSync(receiptPath)) return { refusal: "missing passing frontend receipt for " + name };
-			const inputs = [lstatSync(criteriaPath), lstatSync(receiptPath)];
-			if (inputs.some(info => !info.isFile() || info.size > MAX_RECEIPT_BYTES)) {
-				return { refusal: "non-regular or oversized decisions or receipt for " + name };
-			}
-			const bytes = readFileSync(criteriaPath);
-			const doc = JSON.parse(bytes.toString("utf8")) as { buildDir?: unknown };
-			const receipt = JSON.parse(readFileSync(receiptPath, "utf8")) as Partial<FrontendReceipt>;
-			const approver = typeof receipt.approver === "string" && receipt.approver.trim() !== "" ? receipt.approver : null;
-			if (receipt.version !== 1 || receipt.check !== CHECK_ID || receipt.overall !== "VERIFIED" ||
-				receipt.decisionsFile !== name || receipt.look !== lookOf(name) || receipt.projectDir !== project ||
-				receipt.sourceCommit !== commit || receipt.criteriaDigest !== sha256Hex(bytes) ||
-				typeof doc.buildDir !== "string" || receipt.buildDir !== doc.buildDir ||
-				!isComplete(receipt.results, approver)) {
-				return { refusal: "no passing exact-export receipt for " + name };
-			}
-			const build = resolve(cwd, doc.buildDir);
-			const inside = relative(project, realpathSync(build));
-			if (!inside || inside === ".." || inside.startsWith("../") || inside.startsWith("..\\")) {
-				return { refusal: "unbound build directory for " + name };
-			}
-			const current = digestBuildDir(build, true);
-			if ("error" in current || current.digest !== receipt.buildDigest || current.files !== receipt.buildFiles ||
-				!Array.isArray(receipt.screenshotDigests) ||
-				JSON.stringify(current.screenshots) !== JSON.stringify(receipt.screenshotDigests)) {
-				return { refusal: "stale or unreadable build for " + name };
-			}
+			const current = await replayLook({ project, commit, run, authors }, name, reference);
+			if ("refusal" in current) return { refusal: `${current.refusal} for ${name}` };
+			const previous = checkedBuilds.get(current.build);
+			if (previous !== undefined && previous !== current.digest) return { refusal: `${name}: a previously checked build changed` };
+			if (looks.length > 1) checkedBuilds.set(current.build, current.digest);
 			screenshots.set(lookOf(name), new Set(current.screenshots));
+		}
+		// One look's verifier can touch another look's build. The checker only
+		// observes the look it was given; retain every previously checked binding.
+		for (const [build, digest] of checkedBuilds) {
+			const after = digestBuildDir(build);
+			if ("error" in after || after.digest !== digest) return { refusal: "a previously checked frontend build changed during verification" };
 		}
 		if (await cleanCommit(cwd, run) !== commit) return { refusal: "source changed while reading frontend receipts" };
 		return { screenshots };
@@ -280,9 +434,9 @@ export async function readPassingFrontend(cwd: string, run: FrontendRun, exportS
  * read here, so a swapped evidence file cannot be promoted.
  */
 export async function sealFrontendReceipt(args: {
-	cwd: string; decisionsPath: string; evidence: unknown; run: FrontendRun; approver?: string;
+	cwd: string; decisionsPath: string; evidence: unknown; run: FrontendRun; approvalFile?: string;
 }): Promise<FrontendReceipt | { refusal: string }> {
-	const { cwd, decisionsPath, evidence, run, approver } = args;
+	const { cwd, decisionsPath, evidence, run, approvalFile } = args;
 	const projectDir = realpathSync(join(decisionsPath, ".."));
 	const name = relative(cwd, decisionsPath).split("\\").join("/");
 	const bytes = readFileSync(decisionsPath);
@@ -294,8 +448,7 @@ export async function sealFrontendReceipt(args: {
 	}
 	const criteriaDigest = sha256Hex(bytes);
 	if (sealed.criteriaDigest !== criteriaDigest) return { refusal: "the sealed evidence names other decisions bytes" };
-	const approverName = approver !== undefined && approver.trim() !== "" ? approver.trim() : null;
-	if (!isComplete(sealed.results, approverName)) return { refusal: "the sealed evidence is not a complete passing run" };
+	if (!isComplete(sealed.results)) return { refusal: "the sealed evidence is not a complete passing run" };
 	if (typeof doc.buildDir !== "string" || doc.buildDir === "") return { refusal: "the decisions file names no build directory" };
 	const current = digestBuildDir(resolve(projectDir, doc.buildDir), true);
 	if ("error" in current) return { refusal: "build: " + current.error };
@@ -303,13 +456,20 @@ export async function sealFrontendReceipt(args: {
 		return { refusal: "the build changed between the check and the receipt" };
 	}
 	const sourceCommit = await cleanCommit(projectDir, run);
+	let judgment: Pick<FrontendReceipt, "approvalFile" | "approvalDigest"> = {};
+	if (Object.values(sealed.results).some(row => row.kind === "judge")) {
+		const approval = await judgeApproval({ project: projectDir, commit: sourceCommit, run, authors: [process.env.AGENT_NAME ?? ""] },
+			approvalFile, { buildDir: doc.buildDir, buildDigest: current.digest, criteriaDigest, screenshotDigests: current.screenshots });
+		if ("refusal" in approval) return approval;
+		judgment = { approvalFile: relative(projectDir, approval.path), approvalDigest: approval.digest };
+	}
 	return {
 		version: 1, check: CHECK_ID, overall: "VERIFIED", look: lookOf(name.split("/").at(-1) ?? name),
 		decisionsFile: name.split("/").at(-1) ?? name, projectDir, sourceCommit,
 		buildDir: doc.buildDir, buildDigest: current.digest, buildFiles: current.files,
 		screenshotDigests: current.screenshots, criteriaDigest,
 		createdAt: new Date().toISOString(), results: sealed.results as Record<string, unknown>,
-		...(approverName === null ? {} : { approver: approverName }),
+		...judgment,
 	};
 }
 
@@ -327,8 +487,9 @@ export function isUiLabelList(labels: unknown): boolean {
 }
 
 /** The independent design record names one verified look's image; a foreign or missing digest refuses. */
-export async function checkDesignArtifacts(cwd: string, sha: string, screenshot: string | null, look?: string): Promise<string | null> {
-	const checked = await readPassingFrontend(cwd, run, sha);
+export async function checkDesignArtifacts(cwd: string, sha: string, screenshot: string | null, look?: string,
+	authors: readonly string[] = []): Promise<string | null> {
+	const checked = await readPassingFrontend(cwd, run, sha, authors);
 	if ("refusal" in checked) return checked.refusal ?? "frontend evidence could not be read";
 	if (look === undefined && checked.screenshots.size !== 1) return "the design record must name `look <name>` when several looks exist";
 	const selected = look === undefined ? checked.screenshots.values().next().value : checked.screenshots.get(look);
@@ -377,7 +538,7 @@ export async function checkTrackerDesignClose(project: string, bead: string, tra
 			}
 			const screenshot = DESIGN_SCREENSHOT.exec(text)?.[1] ?? null;
 			const requested = exportSha && exportSha.length > sha.length ? exportSha : sha;
-			const artifact = await checkDesignArtifacts(project, requested, screenshot, DESIGN_LOOK.exec(text)?.[1]);
+			const artifact = await checkDesignArtifacts(project, requested, screenshot, DESIGN_LOOK.exec(text)?.[1], [...authors]);
 			return artifact !== null || screenshot === null ? fail(artifact ?? "missing screenshot digest") :
 				{ ok: true, sha: requested, screenshot };
 		}
@@ -400,15 +561,6 @@ export async function designOnlyClosePreflight(request: ParsedCommand, repo: str
 	const verdict = await checkTrackerDesignClose(process.env.OMP_KIT_DESIGN_PROJECT || repo, request.argument ?? "", { cwd: repo, env: process.env }, sha);
 	return verdict.ok ? { code: 0, data: { overall: "PASS", export: verdict.sha, screenshot: verdict.screenshot } } :
 		refuse("DESIGNGATE1", verdict.reason, "Run frontend check for all looks at the exact export and record an independent design review with its screenshot digest.");
-}
-
-function approverOf(path: string): string | null {
-	try {
-		const record = JSON.parse(readFileSync(path, "utf8")) as { approver?: unknown };
-		return typeof record.approver === "string" && record.approver.trim() !== "" ? record.approver.trim() : null;
-	} catch {
-		return null;
-	}
 }
 
 /**
@@ -456,10 +608,9 @@ export async function checkFrontendLooks(args: {
 			let sealed: unknown = null;
 			try { sealed = JSON.parse(readFileSync(sealedPath, "utf8")); } catch { sealed = null; }
 			const approval = one.get("--approval");
-			const approver = typeof approval === "string" ? approverOf(resolve(args.cwd, approval)) : null;
 			const sealedReceipt = await sealFrontendReceipt({
 				cwd: args.cwd, decisionsPath: resolve(args.cwd, file), evidence: sealed, run: args.options.run,
-				...(approver === null ? {} : { approver }),
+				...(typeof approval === "string" ? { approvalFile: resolve(args.cwd, approval) } : {}),
 			});
 			if ("refusal" in sealedReceipt) {
 				args.options.err(prefix + "receipt refused: " + sealedReceipt.refusal);

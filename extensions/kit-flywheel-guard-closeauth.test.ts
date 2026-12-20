@@ -56,7 +56,7 @@ const DESIGN_PAGE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAA
 const DESIGN_DIGEST = "sha256:" + createHash("sha256").update(DESIGN_PAGE).digest("hex");
 const DESIGN_CLI = resolve(import.meta.dir, "..", "src", "cli.ts");
 
-function designProject() {
+function designProject(judged = false) {
 	const cwd = project();
 	const env = { ...process.env, GIT_CEILING_DIRECTORIES: base, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined };
 	const git = (...args: string[]) => {
@@ -66,16 +66,17 @@ function designProject() {
 	};
 	const story = { thesis: "Who checked the work went from a guess to a measured pass.", beats: [1, 2, 3].map(n => ({ finding: `finding ${n}: the verified share rose`, evidence: `PLAN.md field value ${n}`, turningPoint: "the owner chose story before pixels", cost: "two weeks of the wrong hero", visual: "a stepper that shows the share changing" })) };
 	const decisions = JSON.stringify({ story, buildDir: "dist", questionsNotAsked: [{ question: "Who reads this screen first?", answer: "the night operator" }], foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
-		[`F${i}`, { choice: "default", verifier: { argv: ["python3", "-c", "import sys; sys.exit(0)"] } }])) });
+		[`F${i}`, { choice: "default", ...(judged && i === 0 ? { judge: "Compare the rendered control and planted blank page" }
+			: { verifier: { argv: ["true"] } }) }])) });
 	git("init", "--quiet", "--template=");
 	mkdirSync(join(cwd, "dist", "screenshots"), { recursive: true });
 	writeFileSync(join(cwd, "dist", "screenshots", "desktop.png"), DESIGN_PAGE);
 	writeFileSync(join(cwd, "dist", "index.html"), "<h1>The fixture shipped and proved every check</h1>");
-	writeFileSync(join(cwd, ".gitignore"), "/dist/\n");
+	writeFileSync(join(cwd, ".gitignore"), "/dist/\n/review/\n");
 	writeFileSync(join(cwd, "index.html"), "<h1>fixture source</h1>");
 	writeFileSync(join(cwd, "cfs.frontend.foundations.json"), decisions);
-	writeFileSync(join(cwd, "operator.frontend.foundations.json"), decisions);
-	git("add", "--", ".gitignore", "index.html", "cfs.frontend.foundations.json", "operator.frontend.foundations.json");
+	if (!judged) writeFileSync(join(cwd, "operator.frontend.foundations.json"), decisions);
+	git("add", "--", ".gitignore", "index.html", "cfs.frontend.foundations.json", ...(judged ? [] : ["operator.frontend.foundations.json"]));
 	git("commit", "--quiet", "-m", "fixture source");
 	return { cwd, env, sha: git("rev-parse", "HEAD") };
 }
@@ -178,7 +179,98 @@ test("DESIGNGATE1: only an observed successful UI edit without fresh receipts wi
 	expect(await claim()).toMatchObject({ content: [{ type: "text", text: expect.stringContaining("source tree is not clean") }] });
 	await h.emit("session_switch", {}, ctx);
 	expect(await claim()).toBeUndefined();
-}, fixtureDeadlineS(20) * 1000);
+}, fixtureDeadlineS(40) * 1000);
+
+test("DESIGNGATE1 rework: shell edits taint readiness, read-only shell does not", async () => {
+	const target = designProject();
+	const h = await createFlywheelHost(base);
+	const ctx = h.ctx(target.cwd);
+	const claim = async () => (await h.emit("assistant_message", { message: { content: [{ type: "text", text: "The pages are pristine" }] } }, ctx))[0];
+	const shell = async (command: string) => {
+		await toolCall(h, target.cwd, command);
+		const result = await runFixtureAsync(["sh", "-c", command], target);
+		await h.emit("tool_result", { toolName: "bash", input: { command }, isError: result.rc !== 0, content: [] }, ctx);
+		await h.emit("tool_execution_end", { toolCallId: "c1", toolName: "bash", isError: result.rc !== 0 }, ctx);
+		return result.rc;
+	};
+
+	expect(await shell("test -f index.html")).toBe(0);
+	expect(await claim()).toBeUndefined();
+	expect(await shell("printf '<h1>Shell edit</h1>\\n' > index.html; exit 1")).toBe(1);
+	expect(await claim()).toMatchObject({ content: [{ type: "text", text: expect.stringContaining("Frontend readiness withheld") }] });
+}, fixtureDeadlineS(15) * 1000);
+
+test("DESIGNGATE1 rework: consumers replay a forged receipt instead of trusting a plausible verifier digest", async () => {
+	const target = designProject();
+	const h = await createFlywheelHost(base, { respond: table({ "k-ui": uiLabelledRow() }) });
+	const record = `VERIFIED [a] [b] export ${target.sha} look cfs screenshot ${DESIGN_DIGEST}`;
+	const attempt = () => toolCall(h, target.cwd, `br --actor Jev96Verify comments add k-ui --message '${record}'`);
+	await runDesignCheck(target, "--all");
+	expect((await attempt())?.block).not.toBe(true);
+	const receiptPath = join(target.cwd, "cfs.frontend.receipt.json");
+	const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+	receipt.results.F29.outputSha256 = "sha256:" + "e".repeat(64);
+	writeFileSync(receiptPath, JSON.stringify(receipt));
+	const refused = await attempt();
+	expect(refused?.block).toBe(true);
+	expect(refused?.reason).toContain("F29 output does not match the live verifier run");
+}, fixtureDeadlineS(45) * 1000);
+
+async function judgedProject() {
+	const target = designProject(true);
+	const review = join(target.cwd, "review");
+	mkdirSync(review);
+	const check = (...flags: string[]) => runFixtureAsync([process.execPath, DESIGN_CLI, "frontend", "check", "--json", ...flags], target);
+	const probe = join(review, "probe.json");
+	const unapproved = await check("--write-evidence", probe);
+	expect(unapproved.rc).toBe(1);
+	expect(Buffer.from(unapproved.stdout).toString()).toContain("F0: NEEDS_JUDGE");
+	const { buildDigest, criteriaDigest } = JSON.parse(readFileSync(probe, "utf8"));
+	const broken = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==", "base64");
+	writeFileSync(join(review, "blank.png"), broken);
+	const approval = {
+		decision: "approve", approver: "DesignOwner", buildDigest, criteriaDigest,
+		calibration: {
+			sourceCommit: target.sha,
+			good: { verdict: "pass", digest: DESIGN_DIGEST },
+			broken: { verdict: "fail", digest: "sha256:" + createHash("sha256").update(broken).digest("hex"), image: "review/blank.png" },
+		},
+	};
+	const approve = (change: Partial<typeof approval> = {}) => writeFileSync(join(review, "approval.json"), JSON.stringify({ ...approval, ...change }));
+	const runApproved = () => check("--require-approval", "--approval", "review/approval.json");
+	const h = await createFlywheelHost(base, { respond: table({ "k-ui": uiLabelledRow() }) });
+	const publish = () => toolCall(h, target.cwd, `br --actor Jev96Verify comments add k-ui --message 'VERIFIED [a] [b] export ${target.sha} look cfs screenshot ${DESIGN_DIGEST}'`);
+	return { approve, approval, runApproved, publish };
+}
+
+test("DESIGNGATE1 rework: same-identity approval refuses despite a passing build and calibration", async () => {
+	const { approve, runApproved, publish } = await judgedProject();
+	approve();
+	const control = await runApproved();
+	expect(control.rc, Buffer.from(control.stdout).toString()).toBe(0);
+	expect((await publish())?.block).not.toBe(true);
+	approve({ approver: "  fIxTuRe " });
+	const rejected = await runApproved();
+	expect(rejected.rc).toBe(1);
+	expect(Buffer.from(rejected.stdout).toString()).toContain("independent approver");
+	expect((await publish())?.reason).toContain("independent approver");
+	approve({ approver: "RubyMeadow" }); // Independent of Git's fixture identity, not of the bead's actual assignee.
+	expect((await runApproved()).rc).toBe(0);
+	expect((await publish())?.reason).toContain("independent approver");
+}, fixtureDeadlineS(45) * 1000);
+
+test("DESIGNGATE1 rework: a judge that passes the planted broken page cannot approve the good page", async () => {
+	const { approve, approval, runApproved, publish } = await judgedProject();
+	approve();
+	const control = await runApproved();
+	expect(control.rc, Buffer.from(control.stdout).toString()).toBe(0);
+	expect((await publish())?.block).not.toBe(true);
+	approve({ calibration: { ...approval.calibration, broken: { ...approval.calibration.broken, verdict: "pass" } } });
+	const rejected = await runApproved();
+	expect(rejected.rc).toBe(1);
+	expect(Buffer.from(rejected.stdout).toString()).toContain("broken page fails");
+	expect((await publish())?.reason).toContain("broken page fails");
+}, fixtureDeadlineS(45) * 1000);
 
 function uiLabelledRow(): FlywheelExecResult {
 	const data = row("k-ui", "RubyMeadow", []);

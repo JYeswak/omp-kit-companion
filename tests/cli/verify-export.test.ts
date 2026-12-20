@@ -48,6 +48,17 @@ test("DESIGNGATE1 native verify replays the exact export but cannot close UI wit
 	expect(refused.log).toContain("DESIGNGATE1");
 	expect(missing.acts()).toEqual([]);
 	await sh([process.execPath, cliPath, "frontend", "check"], dir);
+	const receiptPath = join(dir, "cfs.frontend.receipt.json");
+	const original = readFileSync(receiptPath);
+	const forgedReceipt = JSON.parse(original.toString("utf8"));
+	forgedReceipt.results.F29.outputSha256 = "sha256:" + "e".repeat(64);
+	writeFileSync(receiptPath, JSON.stringify(forgedReceipt));
+	const forged = tracker(digest);
+	const noClose = await attempt(forged.env);
+	expect(noClose.code, noClose.log).toBe("PENDING");
+	expect(noClose.log).toContain("F29 output does not match the live verifier run");
+	expect(forged.acts()).toEqual([]);
+	writeFileSync(receiptPath, original);
 	const foreign = tracker("sha256:" + "a".repeat(64));
 	const mismatched = await attempt(foreign.env);
 	expect(mismatched.code, mismatched.log).toBe("PENDING");
