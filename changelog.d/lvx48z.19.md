@@ -1,0 +1,1 @@
+- CI now checks Conveyor proofs on Linux with pinned Lean 4.37.1 and rejects declarations that depend on undeclared axioms. The installed CLI still does not need Lean.
