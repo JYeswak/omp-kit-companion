@@ -1,1 +1,0 @@
-- Release qualification gives the role probe a 30-second inner budget and a 40-second outer deadline, so a loaded Studio no longer reports RELEASE_ROLE_DRIFT when `npm` or `tsc` starts slowly.

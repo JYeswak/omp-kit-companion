@@ -1,2 +1,0 @@
-- The Tern-daemon doctor check now reads the remote service's launchd plist and reports its configured session instead of assuming Background.
-- When a Tern update reverts that plist to Background, the doctor warns with the plist and key to fix and the logout needed to apply it.

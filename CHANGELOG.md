@@ -4,6 +4,197 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.223] - 2026-12-20
+
+### Added
+
+- **`omp-kit repro check --artifact CMD --hosts HOST1,HOST2 [--json]`**: builds one
+  commit's artifact on the first host locally from an exported tree and on every
+  other host through `rch`, then compares every regular file under the build root
+  (`.git` excluded) by relative path and SHA-256 bytes. All files equal exits 0
+  with `result: IDENTICAL`, the file count, per-file hashes and one digest per
+  host. Any missing or differing file exits 1 with `class: "REPRO_MISMATCH"`, the
+  first differing file in sorted order, the first differing byte offset and both
+  byte values (hex, or `missing` for an absent side).
+- Both builds run with the same deterministic environment: `SOURCE_DATE_EPOCH`
+  from the commit time, `TZ=UTC` and `LC_ALL=C`; the caller's `HOSTNAME`, `USER`,
+  `HOME`, `TMPDIR` and locale never reach either build.
+- `--repo`, `--commit` (default `HEAD`) and `--timeout-s` name the tree and the
+  per-build deadline. The command refuses with an `UNRUN` envelope (nothing
+  compared) when a build fails, times out, or `rch` returns no snapshot.
+- Tests inject the host-runner seam so the check runs offline: `REPROXM1-planted`
+  builds a file that embeds the host name and fails with `REPRO_MISMATCH` naming
+  that file plus a differing byte, and `REPROXM1-control` builds identical bytes
+  on both hosts and passes with file hashes while a `.git/HEAD` that differs is
+  ignored.
+- Bead: ompkit-hyrqf2.2
+- **Release cuts refuse to publish an artifact that differs between hosts.**
+  `scripts/release-local.sh` now runs the cross-host repro check after
+  artifact staging and before the first tag or draft side effect. On a
+  non-identical result or nonzero check exit it prints `REPRO_MISMATCH` and
+  exits 4 without pushing a tag, creating a draft, or dispatching attest.
+  `--dry-run` exits before the gate, unchanged.
+- Tests override the check through `OMP_KIT_REPRO_CHECK_CMD`; the existing
+  `REPROXM1-release` fixture stubs the command offline, proving both
+  `REPRO_MISMATCH` and nonzero refusal with no publish calls, and that an
+  `IDENTICAL` result proceeds through tag and draft as before.
+- Bead: ompkit-hyrqf2.3
+
+### Changed
+
+- fix(doctor): `omp-kit doctor --scope sessions` now reports the Tern session daemon (`tern_daemon` in `--json`, a `TERN DAEMON` line in text): who started it (Tern's remote service or launchd), the macOS session its panes run in, and whether the login keychain is usable there. A daemon in the Background session with a locked keychain is `FAIL` and names the fix (`security unlock-keychain ~/Library/Keychains/login.keychain-db` in any Tern pane); that state is what makes keychain-backed key helpers fail and agents report "No API key for provider". Lock state only is read; no secret. The scope's overall stays `REPORT` and its exit code stays 0.
+- feat(project-add): when a first delivery is dispatched but adoption is unproven, a seat whose journal already holds its own first prompt is confirmed live and the run reports `state: PARTIAL` (receipt keeps the unproven stage); otherwise the explicit UNPROVEN refusal stays. Adoption is never settled without proof. `src/project-add-liveness.ts` holds the classification so `project-add.ts` stays inside the module-size cap. A bounded live driver and a unit exerciser cover the PARTIAL, planted-control, zero-send-refusal and stop-on-first-unproven paths.
+- fix(send): recognize a Claude-profile chief seat foreground so watchdog wake sends can page it; unrelated non-OMP foregrounds and non-selected profiles (including after `--`) stay refused (SENDFOREGROUND1 ompkit-1zkh50).
+- feat(status): `omp-kit project status` reports each seat's kit release evidence as `kit: { profile, linked, loaded, active, verdict, reason, pid, activationId, restart }` — the profile's plugin link, the release that seat's own process proved it loaded, and the release the stable kit binary activates (UPDATECLOSE1, ompkit-2pkp1).
+- A seat is CURRENT only when its profile link and its live loaded receipt both name the active release: a link or a process start time is not load. A stale profile link or an older loaded release is STALE with the reason, and names the owned restart (`respawn_seat --interrupt --reload --resume-goal`), never a raw kill.
+- Absent, superseded or prior-incarnation receipts are UNKNOWN and never CURRENT: the receipt must still bind the seat's journal device and inode, its newest activation record, and the live process incarnation.
+- Read-only: status reads the existing link, load receipt and release proof. It never relinks, reloads or restarts a seat, and the existing `plugin_release` doctor scope is unchanged.
+- Bead: ompkit-2pkp1
+- **A seat may hold up to 5 in-progress beads, one per background lane; the 6th claim is refused naming the five.**
+  The per-seat WIP limit moves from 3 to 5 (project policy `wip_limit:`, `OMP_KIT_WIP_LIMIT`, default 5),
+  and rework counts toward it. The claim admission and the flywheel guard's native claim check share one
+  reader, so the two paths cannot disagree.
+- **WIPLIMIT1 tests live in one file; over-cap suites shrink.**
+  `tests/cli/wip-limit.test.ts` consolidates the claim, bead-scoped and guard
+  cases; `src/fleet-guard/bead-holds.ts` carries the bead helpers out of the
+  over-cap `board-reservations.ts`. The flywheel guard, git and commands
+  modules do not grow.
+- **Guard contract tests match the new limit.**
+  `DRAIN1` in the flywheel guard suite now proves claims within the limit pass,
+  the (limit+1)th names every held bead, and re-claims pass.
+- **Over-cap source modules do not grow (MODULESIZE1).**
+  The bead-label surface lands at zero net lines: the conflicts helper moves to
+  `bead-holds.ts`, folds absorb the new checks, and `board-reservations.ts`, the
+  flywheel guard, `git.ts`, `commands.ts` and the recheck tests end at or below
+  their parent sizes.
+- **Path reservations are bead-scoped.**
+  A same-seat overlap naming a different bead is refused; re-reserving the same bead renews the hold in
+  place; `release --reason BEAD` completes only that bead's holds; refusals and checks name the covering
+  bead. The land path keeps the legacy same-holder borrow. Holds written before bead labels keep the
+  legacy semantics.
+- Bead: ompkit-5kon1
+- `omp-kit verify --record COMMAND --expect-text TEXT` (BOXRECORD1 ompkit-89qba): bind the proposed acceptance box to an explicit stable single-line output claim instead of the first nonempty line, and refuse a complete run that the strict judge says does not prove that claim.
+- The recorder refuses blank, multiline, backtick or NUL claims, conflicting nonzero-failure output, absent expected text, and `--expect-text` outside `--record`; the unqualified first-line recorder stays for commands without an explicit claim.
+- Release qualification gives the role probe a 30-second inner budget and a 40-second outer deadline, so a loaded Studio no longer reports RELEASE_ROLE_DRIFT when `npm` or `tsc` starts slowly.
+- fix(packet): a `plant-parent:` metadata line in a bead description is now an `otherHeading` boundary like `paths:`, so a planted parent path never folds into the packet's `what` field (PACKETCTX1 ompkit-d63j45).
+- test(land): the checkout-refusal control accepts both git first-line messages (`unable to read tree` and `reference is not a tree`) while still requiring git's own first stderr line naming the absent ref (LANDCHECKOUTSILENT1 ompkit-d63j45).
+- Bead: ompkit-d63j45
+- `omp-kit frontend check` reports a verifier's Python `ImportError` or `ModuleNotFoundError` in its first ten stderr lines as `NEEDS_ENV` naming the interpreter and argv, instead of counting it as a site/foundation failure.
+- `omp-kit land` now reports a publication gate that refused at a member as `refused by <member>: <code>` (for example `refused by check-staged-board-reservations.sh: AGENT_NAME_REQUIRED`) instead of only "affected tests did not pass", so a seat is not sent to re-run tests that never refused.
+- The conveyor treats a gate refusal carrying a seat or Board identity code as a retry (`BLOCKED:land-gate-member-refused`) instead of charging the candidate's rework, because re-running the same gate cannot make `AGENT_NAME` appear.
+- `omp-kit frontend check` now refuses a build whose page headline is a caption or a question: the new `headline` check fails an `<h1>` that is a question, names a device or vendor, carries no verb of consequence, falls outside 12–110 characters, or is a single phrase, and a page is exempt only by a reasoned `headline.exempt` entry in the decisions file (HEADLINECHECK1 ompkit-headlinecheck1-x0f32).
+- Every kit bead read is now lock-free: `readBeadFields` and the reviewer's `readBeadFacts` read the exported
+  JSONL (`br --no-db`) or bound the database read with `--lock-timeout`, so a read no longer waits on the
+  tracker's DB write lock. Measured before the change on a loaded host: three consecutive `br show` calls each
+  blocked 30 s, and a real land's close refused with `br show <bead> failed (rc null): no output`.
+- Added `tests/cli/bead-read-nolock.test.ts`, which plants the argv so a reverted read path fails the test.
+- `omp-kit planning skills --plan PLAN.md --json` splits the plan into H2/H3
+  sections, ranks installed skills per section with the same index `skills find`
+  uses, adds always-on families by rule, and writes `skills.json` beside the
+  plan with each chosen skill's author/source (including nested
+  `metadata.author`/`metadata.source`) and must-have items (covering box or
+  written reason).
+- Rule-added families today: CLI adds `agent-ergonomics-and-intuitiveness-maximization-for-cli-tools`,
+  `canonical-cli-scoping` and `shippable-cli-bar`; schema adds
+  `schema-validator-duo` and `testing-schema-pinned-fixtures`; tests table adds
+  `oracle-gates` and `fix-flaky-tests`; reproducible two-machine work adds
+  `how-we-work`; installer adds `installer-workmanship`; language adds the
+  matching `python-`/`typescript-`/`rust-best-practices`; frontend adds
+  `frontend-foundations`; backend adds `backend-foundations`.
+- Each family must-have item is one alternative group: a covering box satisfies
+  the positive side, or a written reason satisfies the not-applicable side;
+  every trait family is required (deleting a rule-added family fails), and
+  `readSkillCorpus` parses description/author/source through the same YAML
+  frontmatter path as the CLI.
+- `omp-kit planning score` now fails a plan with a missing, malformed, stale
+  (`plan_sha256`, section set or `corpus_fingerprint` disagreeing with the
+  current plan/corpus), unknown-skill or uncovered `skills.json`
+  (`SKILL_UNCOVERED` / `SKILL_ITEM_UNCOVERED`), and aggregates `plan_skills`
+  into overall and fleet scores (build stage marks it `NOT_APPLICABLE`, like
+  end-state metrics). Score and `omp-kit planning convert --dry-run` build the
+  corpus from the same skill-find cache entries the CLI index uses (names,
+  normalized descriptions, hidden exclusions, `INDEX_SCHEMA`) and fail closed
+  with "cannot verify the installed corpus" when no usable cache/roots exist;
+  unknown chosen skills and stale fingerprints fail there, and convert reports
+  the findings without changing its overall verdict or exit code.
+- Tests: planted/control/new-skill and validation cases run the real
+  `planning skills` CLI and `planning score` aggregation path; stale hash,
+  extra/missing section, unknown skill, both-set, empty-id, empty-plan and
+  malformed-JSON refusals are covered.
+- An unreadable plan text (for example a plan over the 1 MiB receipt cap) now reports `plan_skills` as
+  UNKNOWN instead of omitting the metric. Omitting it removed its weight, so a plan with no `skills.json`
+  could still score overall PASS. This mirrors `claim_citations`, which already reports the same state.
+- Bead: ompkit-ilz0d2
+- frontend-foundations: two measured F16 rules and one F23 rule (ompkit-ml590) — an audit names its build, its browser and its host, and judges the median of samples above a host floor rather than a single run; a verifier that always raises is a note, not a gate, with four sub-rules binding a measurement to the artifact, requiring the intent over the layout, routing human requirements to `NEEDS_JUDGE`, and making a falsifier a test rather than a sentence.
+- Bead: ompkit-ml590
+- Pipeline admission now requires a bead with a `[build]` acceptance box to declare `plant-parent: <file> <symbol>` in its description (naming the parent module and the symbol the planted negative proves absent), and resolves both against the parent commit before any builder spawns; a bead with no `[build]` box is not asked for one.
+- feat(planning): `planning reviews --seal-rounds DIR` checks the planted-defect seal from round artifacts: every round row must record the planted-menu sha256 and a timestamp before the findings were filed (or a read-receipt showing the menu was unread), the sealed copy under `sealed/` must hash to the recorded value, and a planted menu visible beside the reviewers' outputs fails naming the seal defect; `planning round --planted-menu PATH` writes that seal record into the round row before the reviewer runs (PLANSEAL1 ompkit-nr1re0)
+- `omp-kit pr open --bead ID` now moves the bead to `in_review` once the pull
+  request exists, recording the pull request number and URL on the bead, so a
+  finished candidate waits for review instead of sitting open.
+- Parking a bead with an open candidate pull request back to `open` is refused
+  (`REVIEW_CANDIDATE_OPEN`, naming the pull request): review and land it, or
+  close the pull request first. Beads with no open candidate move back as before.
+  `br reopen` on such a bead is refused the same way.
+- If the bead's tracker cannot be reached, `pr open` still opens the pull
+  request and reports the record as unrecorded instead of failing.
+- Bead: ompkit-o9i8g6.2
+- The Tern-daemon doctor check now reads the remote service's launchd plist and reports its configured session instead of assuming Background.
+- When a Tern update reverts that plist to Background, the doctor warns with the plist and key to fix and the logout needed to apply it.
+- Story and lesson pages keep their gaps as data: `omp-kit site render` resolves each `{ text, bead }` gap through `br show <id> --json --no-db` and prints the derived status (`planned`, `being built by <assignee>`, `shipped in <release> on <date>`), never a hand-written word, and `omp-kit site check` refuses a gap with no bead id, a status outside that vocabulary, or a rendered status that disagrees with the tracker record (GAPSTATUS1 ompkit-uphcr3).
+- NEEDSINTAKEACT1 (ompkit-v9zhd6): `omp-kit verify` now runs its needs-intake act when it refuses
+  `ACCEPTANCE_NOT_REPLAYABLE`. The bead leaves the review queue as `open` with the `needs-intake` label, and the
+  JSON `acts` list is exactly the acts performed, instead of an act printed but never run.
+- Ship the 0.2.223 next-version advance after v0.2.222 (PR #1220).
+- `omp-kit land` now refuses to publish a candidate whose bead carries zero runnable acceptance boxes, before
+  anything is committed. The refusal names `omp-kit verify --record '<command>'` as the way to get a box from a
+  real run, so a hand-claimed bead with no acceptance can no longer land an unverifiable change.
+- When the tracker refuses a status move on policy and the bead has no runnable box, the reported detail now
+  names the missing acceptance and the same remedy instead of a bare `POLICY_VIOLATION`.
+- A live `hero_flow` exhibit whose canvas refuses a 2d context now keeps its static SVG rest state visible instead of throwing and rendering blank (CANVASNULLCTX1 ompkit-x7bg4x).
+- `omp-kit shipsignal` now exists. The SHIPSIGNAL1 view shipped as a library with five passing tests but no
+  command, so the bead's own box - "the command prints ..." - could never be satisfied by a green test file.
+  The command composes the real producers the view declares: published release tags from the hosted release
+  list, reviewed beads from `br list --status in_review`, the liveset from the kit config and the pods from
+  the fleet watch file. It prints per pod the oldest reviewed unshipped change with its age,
+  first unpassed stage and owner, and per liveset seat the journal-bound kit bytes or UNKNOWN. It is
+  read-only: every spawn goes through kitlib runSync and a failed read yields the empty value, never a
+  fabricated row.
+- Rework after independent review at `ea3601c3da`, three defects on the wired consumer:
+- the liveset was read from the state root, where no such file exists, so the command selected 0 of the 17
+  configured rows and printed `current=0 of 0` at rc 0; it now uses `loadFleetLiveset` at
+  `~/.config/omp-kit/fleet-liveset.v1.json`, and a file it cannot read is reported as UNKNOWN on the page
+  rather than vanishing;
+- `classifySeat` counted a busy or paused seat as current whenever its bytes matched, which the module's own
+  comment already said it must not do; current now requires proven idle execution, and `SeatActivity` gains
+  `unknown` so an absent activity is not fabricated as `idle`;
+- the release bytes came from the highest local `git tag`, so an unpublished tag could be claimed as the
+  release version; the source is now the hosted release list, and an unreadable one yields no release rather
+  than a local guess.
+
+### Fixed
+
+- **land: the exact-parent checkout refusal names its cause.** Land's own bookkeeping
+  `git switch` in its private exact-parent checkout now runs with repository hooks disabled
+  (`-c core.hooksPath=/dev/null`), so an inherited `reference-transaction` chain runner can no
+  longer stall the switch past the git deadline and surface as `git exited 1 with no output`.
+  A run killed at its deadline now refuses as `git <subcommand> timed out after <deadline> s`
+  (the deadline and subcommand travel in the git result), and the remediation mentions a lock
+  only when the cause really is an inherited ref lock. The reference-transaction chain
+  (member and dispatcher template) prints one named stderr line before each of its silent
+  failure paths (input capture, git dir, kitlib-tmp scratch, message file), and land's refusal
+ carries that line. Covered by `tests/cli/land-checkout-detail.test.ts` (timeout, runner,
+ control, hookfree controls, plus timeout/runner/hookfree `planted` selections that pass
+ at the candidate and fail counted against the parent module via plant-parent.sh).
+- **land: chain-runner refusals name the hook that refused.** The input-capture refusal
+  lines in the hook dispatcher carry the actual hook kind, so the same template stays
+  accurate for the pre-push and post-rewrite chains as well as reference-transaction.
+- Bead: ompkit-4id49
+- Release packages are byte-identical across machines: compile from relative source and output paths under the source root, and use `SOURCE_DATE_EPOCH` for the SPDX creation time when the build supplies it.
+- `omp-kit repro check` live builds no longer depend on the checkout path or the build clock.
+- Cross-target SBOMs report the target Bun runtime's component versions rather than the compiler host's.
+- Release archives compress with Bun's zlib gzip and a normalized gzip OS header byte instead of the host `gzip` binary, whose compressed bytes differed between Studio and Linux.
+
 ## [0.2.222] - 2026-12-19
 
 ### Added
