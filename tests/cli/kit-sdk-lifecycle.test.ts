@@ -54,7 +54,7 @@ export default async function lifecycle(pi) {
  const cursor = cursorPath(s.home, env.AGENT_NAME, s.cwd);
  mkdirSync(dirname(cursor), { recursive: true });
  writeFileSync(cursor, JSON.stringify({ schema: 1, cursor: 0, delivered: [] }));
- await composer(pi, { home: s.home, env });
+ await composer(pi, { home: s.home, env: { ...env, OMP_KIT_COMPOSER_STATE: 'on' } });
  await activity(pi, { stateRoot: s.root + '/activity', env });
  await keepalive(pi, { env, cwd: s.cwd });
  await guard(pi, { home: s.home, env });
@@ -145,7 +145,7 @@ try {
  assert(!nativeEvents.includes('agent_end'), 'native run ended before its pending job');
  assert.equal(state.callbacks.length, 0, 'SDKLIFECYCLE2181_FALSE_TERMINAL_CALLBACK: pause dispatched a completed-worker callback');
  const { composerRecordPath } = await import(pathToFileURL(join(kit, 'extensions/kit-composer-state.ts')).href);
- const composer = JSON.parse(readFileSync(composerRecordPath(home, session.sessionFile), 'utf8'));
+ const composer = JSON.parse(readFileSync(composerRecordPath(home, realpathSync(session.sessionFile)), 'utf8'));
  assert.equal(composer.empty, false, 'native pause erased the unsent draft');
  assert.equal(composer.chars, 'owned unsent draft'.length, 'native composer lost draft identity');
  assert.equal(session.extensionRunner.getUIContext().getEditorText(), 'owned unsent draft');

@@ -633,7 +633,7 @@ export async function proveTernCliSend(input: {
  * partial and abandoned-branch entries never prove (F4).
  */
 
-/** Mirrors respawn_seat.COMPOSER_RECORD_MAX_AGE_S (COMPOSERTRUTH1): the writer refreshes every 5 s. */
+/** Mirrors respawn_seat.COMPOSER_RECORD_MAX_AGE_S; the writer heartbeats every 10 s when unchanged. */
 export const COMPOSER_RECORD_MAX_AGE_MS = 15_000;
 
 export type ComposerVerdict = { state: "EMPTY" } | { state: "DRAFT" } | { state: "UNKNOWN"; reason: string };
@@ -689,7 +689,7 @@ export const TERN_PROOF_DEADLINE_MS = 20_000;
 export const TERN_TURN_BOUNDARY_WAIT_MS = 300_000;
 /** SENDFAST1: the most a steerable message waits for a provable observation or an EMPTY composer record. */
 export const TERN_STEER_BOUND_MS = 3_000;
-/** Composer-record re-read cadence within TERN_STEER_BOUND_MS (the writer refreshes every 5 s and on edits). */
+/** Composer-record re-read cadence within TERN_STEER_BOUND_MS (the writer samples every 5 s and on turn boundaries). */
 export const TERN_STEER_COMPOSER_POLL_MS = 250;
 const JOURNAL_REWRITE_REASONS: Record<string, true> = { JOURNAL_SHRANK: true, JOURNAL_REPLACED: true,
 	JOURNAL_PREFIX_CHANGED: true, JOURNAL_PREFIX_BEYOND_WINDOW: true };
