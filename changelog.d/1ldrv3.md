@@ -1,0 +1,1 @@
+- The shipped writewatch producer registry now declares `lean-toolchains`, `fuzz-corpora` and `mutation-sandboxes` on `/Volumes/ZestWork` ahead of the `/Volumes/` catch-all, each with its own owner, byte ceiling and lifecycle.
