@@ -16,8 +16,6 @@ import { censusLoad, writeCensus } from "./load-doctor.ts";
 import type { LoadCensus, LoadJob } from "./load-doctor.ts";
 import labelBudgets from "../config/heavy-labels.json";
 
-const LOAD_PER_CORE_LIMIT = 2.5;
-const RELEASE_LOAD_LIMIT = 120;
 const RELEASE_WAIT_SECONDS = 3600;
 const STATUS_INTERVAL_MS = 30_000;
 const LOCK_POLL_MS = 100;
@@ -70,7 +68,7 @@ function writeLoadDiagnostic(load: MachineLoad, census: LoadCensus): void {
 type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string; nonce?: string; nested_of?: string; priority?: "release" };
 type DiskObserver = "sbh" | "statfs" | "auto";
 const DISK_OBSERVERS: readonly DiskObserver[] = ["sbh", "statfs", "auto"];
-type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number>; release_load1_max?: number };
+type HeavyConfig = { slots: number; max_wait_s: number; disk_observer: DiskObserver; disk_floor_pct: number | null; sbh_deadline_s?: number; runtime_budget_s?: Record<string, number>; lane_slots?: Record<string, number> };
 type MachineLoad = { load1: number; ncpu: number };
 type HeavySignal = "SIGINT" | "SIGTERM";
 type HeavyChild = { pid: number; exited: Promise<number>; kill(signal: HeavySignal | "SIGKILL"): void };
@@ -119,9 +117,6 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 	const sbhDeadline = "sbh_deadline_s" in value ? value.sbh_deadline_s : SBH_CHECK_DEADLINE_S;
 	const runtimeBudgets: unknown = "runtime_budget_s" in value ? value.runtime_budget_s : {};
 	const laneSlots: unknown = "lane_slots" in value ? value.lane_slots : {};
-	const releaseLoadLimit = "release_load1_max" in value ? value.release_load1_max : RELEASE_LOAD_LIMIT;
-	if (typeof releaseLoadLimit !== "number" || !Number.isFinite(releaseLoadLimit) || releaseLoadLimit <= 0 || releaseLoadLimit > RELEASE_LOAD_LIMIT)
-		throw new Error(`invalid heavy-work config: release_load1_max must be greater than 0 and at most ${RELEASE_LOAD_LIMIT}`);
 	if (typeof laneSlots !== "object" || laneSlots === null || Array.isArray(laneSlots) ||
 		Object.entries(laneSlots).some(([lane, count]) => !validLane(lane) || typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 64))
 		throw new Error("invalid heavy-work config: lane_slots must map lane names to slot counts 1..64");
@@ -137,19 +132,10 @@ function loadConfig(override?: DiskObserver): HeavyConfig {
 		throw new Error(`invalid heavy-work config: disk_floor_pct must be 0..50: ${path}`);
 	if (typeof sbhDeadline !== "number" || !Number.isFinite(sbhDeadline) || sbhDeadline <= 0)
 		throw new Error(`invalid heavy-work config: sbh_deadline_s must be positive finite seconds: ${path}`);
-	return { slots, max_wait_s: maxWait, disk_observer: override ?? observer, disk_floor_pct: override === "statfs" ? null : floor, sbh_deadline_s: sbhDeadline, runtime_budget_s: runtimeBudgets as Record<string, number>, lane_slots: laneSlots as Record<string, number>, release_load1_max: releaseLoadLimit };
+	return { slots, max_wait_s: maxWait, disk_observer: override ?? observer, disk_floor_pct: override === "statfs" ? null : floor, sbh_deadline_s: sbhDeadline, runtime_budget_s: runtimeBudgets as Record<string, number>, lane_slots: laneSlots as Record<string, number> };
 }
 
-export function machineLoadBlockReason(load1: number, ncpu: number): string | null {
-	if (!Number.isFinite(load1) || !Number.isFinite(ncpu) || ncpu < 1) return "machine load unavailable";
-	const threshold = ncpu * LOAD_PER_CORE_LIMIT;
-	return load1 > threshold ? `LOAD1 ${load1.toFixed(2)} exceeds ${threshold.toFixed(2)} (${ncpu} cores × ${LOAD_PER_CORE_LIMIT})` : null;
-}
-
-/**
- * Test-only load injection for planted contention cases. Production never
- * sets OMP_KIT_HEAVY_FAKE_LOAD1; the real one-minute load average applies.
- */
+/** Test-only input for queue contention diagnostics; never used for admission. */
 function testFakeLoad(): number | undefined {
 	const raw = process.env.OMP_KIT_HEAVY_FAKE_LOAD1;
 	if (raw === undefined || raw === "") return undefined;
@@ -753,27 +739,16 @@ function holderDescription(job: HeavyJob): string {
 	return `${job.label}@${job.repo}[${job.agent}; pane=${job.tmux_pane || "none"}; pid=${job.pid}; held=${age}]`;
 }
 
-function jobLoadBlockReason(load: MachineLoad, config: HeavyConfig, priority: HeavyJob["priority"]): string | null {
-	if (process.env.GITHUB_ACTIONS === "true") return null;
-	const normal = machineLoadBlockReason(load.load1, load.ncpu);
-	if (priority !== "release" || normal === "machine load unavailable") return normal;
-	const limit = config.release_load1_max ?? RELEASE_LOAD_LIMIT;
-	return load.load1 >= limit ? `LOAD1 ${load.load1.toFixed(2)} reaches release ceiling ${limit.toFixed(2)}` : null;
-}
-
 function compareQueuedJobs(left: HeavyJob, right: HeavyJob): number {
 	return Number(right.priority === "release") - Number(left.priority === "release") ||
 		left.queued_at.localeCompare(right.queued_at) || left.id.localeCompare(right.id);
 }
 
-function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyConfig, load: MachineLoad): string | null {
+function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyConfig): string | null {
 	const own = jobs.find((job) => job.id === id);
 	const exempt = exemptNestedRows(jobs);
-	const loadReason = jobLoadBlockReason(load, config, own?.priority);
-	if (loadReason) return loadReason;
-	// HEAVYNEST1: a nested job still riding its parent's admitted slot needs no slot, lane or pane
-	// gate of its own — but the machine load ceiling above applies to it exactly as to any caller.
-	// It stops riding the moment that parent row is released (see exemptNestedRows).
+	// HEAVYNEST1: a nested job using its parent's slot needs no slot, lane or pane gate of its own.
+	// It stops sharing that slot the moment the parent row is released (see exemptNestedRows).
 	if (own !== undefined && exempt.has(own.id)) return null;
 	const running = jobs.filter((job) => job.state === "running");
 	if (own?.lane) {
@@ -781,8 +756,7 @@ function admissionReason(jobs: readonly HeavyJob[], id: string, config: HeavyCon
 		const slots = laneCapacity(config, own.lane);
 		if (holders.length >= slots) return `lane ${own.lane}: all ${slots} slot${slots === 1 ? " is" : "s are"} occupied; holders=${holders.map(holderDescription).join(", ")}`;
 	}
-	const allQueued = jobs.filter((job) => job.state === "queued" &&
-		(job.priority === own?.priority || !jobLoadBlockReason(load, config, job.priority))).sort(compareQueuedJobs);
+	const allQueued = jobs.filter((job) => job.state === "queued").sort(compareQueuedJobs);
 	if (own && !countsGlobally(own, exempt)) {
 		// A global-exempt lane waits only for its own lane's holders and queue head, never for a global slot.
 		const head = allQueued.find((job) => job.lane === own.lane);
@@ -809,8 +783,8 @@ function statusLine(jobs: readonly HeavyJob[], id: string, reason: string): stri
 }
 
 
-/** Diagnose before any retry or --no-wait refusal. Only expired, incarnation-bound kit children may be stopped. */
-async function diagnoseLoadAdmission(stateRoot: string, jobs: readonly HeavyJob[], load: MachineLoad): Promise<void> {
+/** Diagnose load when the queue is blocked. Only expired, incarnation-bound kit children may be stopped. */
+async function diagnoseQueuedLoad(stateRoot: string, jobs: readonly HeavyJob[], load: MachineLoad): Promise<void> {
 	const census = censusLoad({ stateRoot, jobs, machine: load });
 	// censusLoad already orders exceptional findings before active work, then by CPU.
 	writeLoadDiagnostic(load, census);
@@ -834,7 +808,7 @@ async function diagnoseLoadAdmission(stateRoot: string, jobs: readonly HeavyJob[
 			process.stderr.write(`LOAD_ACTION stop-failed pid=${job.pid}: ${String(error)}\n`);
 		}
 	}
-	process.stderr.write("LOAD_ACTION new kit work remains queued; foreign and unbudgeted processes require their named owner; no command runs above the load limit\n");
+	process.stderr.write("LOAD_ACTION foreign and unbudgeted processes require their named owner\n");
 }
 
 export async function runHeavy(command: readonly string[], options: { label?: string; lane?: string; noWait: boolean; diskObserver?: string; maxRuntime?: string; priority?: string }): Promise<number> {
@@ -1009,8 +983,8 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 			}
 			let waitingJobs: HeavyJob[] = [];
 			let reason: string | null = null;
+			let slotBlocked = false;
 			let observerFailure: Extract<DiskVerdict, { kind: "unavailable" | "timeout" }> | null = null;
-			let load: MachineLoad;
 			try {
 				waitingJobs = await readJobs(storage.jobs);
 				if (!waitingJobs.some((entry) => entry.id === id)) {
@@ -1018,8 +992,8 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 					rowCreated = true;
 					waitingJobs = [...waitingJobs, job];
 				}
-				load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
-				reason = admissionReason(waitingJobs, id, config, load);
+				reason = admissionReason(waitingJobs, id, config);
+				slotBlocked = reason !== null;
 				if (!reason) {
 					const disk = await diskVerdict({ config, cwd: job.cwd });
 					if (disk.kind !== "ok") await recordObserverRefusal(stateRoot, job, "admission", disk);
@@ -1061,8 +1035,10 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				releaseLock(storage.lock, owner);
 			}
 			if (observerFailure !== null) return refuseObserver(observerFailure);
-			if (!child && jobLoadBlockReason(load, config, priority) && Date.now() >= nextDiagnosis) {
-				await diagnoseLoadAdmission(stateRoot, waitingJobs, load);
+			if (slotBlocked && Date.now() >= nextDiagnosis) {
+				// Load selects diagnostics only, after an independent reason to wait.
+				const load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
+				if (load.load1 > load.ncpu * 2.5) await diagnoseQueuedLoad(stateRoot, waitingJobs, load);
 				nextDiagnosis = Date.now() + STATUS_INTERVAL_MS;
 			}
 			if (child) {

@@ -7,7 +7,10 @@ import { readJsonl } from "../../src/kitlib/jsonl";
 import type { diskVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
-type HeavyFixtureConfig = Partial<NonNullable<NonNullable<Parameters<typeof diskVerdict>[0]>["config"]>> & { default_runtime_s?: number };
+type HeavyFixtureConfig = Partial<NonNullable<NonNullable<Parameters<typeof diskVerdict>[0]>["config"]>> & {
+	default_runtime_s?: number;
+	release_load1_max?: number; // Legacy config key, ignored by current admission.
+};
 
 export const entry = resolve(import.meta.dir, "../../src/cli.ts");
 
@@ -52,7 +55,7 @@ export async function invoke(root: string, args: string[], extraEnv: Record<stri
 	return { code, stdout, stderr };
 }
 
-export async function seedJob(root: string, input: { id: string; pid?: number; process_start?: string; pane?: string; state?: "queued" | "running"; nonce?: string; nested_of?: string; lane?: string }): Promise<string> {
+export async function seedJob(root: string, input: { id: string; pid?: number; process_start?: string; pane?: string; state?: "queued" | "running"; nonce?: string; nested_of?: string; lane?: string; priority?: "release" }): Promise<string> {
 	const stateRoot = join(root, "state", "omp-kit", "load");
 	const directory = join(stateRoot, "jobs");
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -70,13 +73,12 @@ export async function seedJob(root: string, input: { id: string; pid?: number; p
 		...(input.nonce === undefined ? {} : { nonce: input.nonce }),
 		...(input.nested_of === undefined ? {} : { nested_of: input.nested_of }),
 		...(input.lane === undefined ? {} : { lane: input.lane }),
+		...(input.priority === undefined ? {} : { priority: input.priority }),
 	}), { mode: 0o600 });
 	return directory;
 }
 
-// Slot-logic tests pin the heavy-specific load seam so the
-// slot behavior under test, not ambient runner load, decides the outcome.
-// The LOAD1 gate itself stays covered by the machineLoadBlockReason tests.
+// Suppress elevated-load diagnostics in tests that only exercise slot behavior.
 export const QUIET_LOAD = { OMP_KIT_HEAVY_FAKE_LOAD1: "0.5" };
 
 // Integration suites drive real child processes (slot handoff, signal
