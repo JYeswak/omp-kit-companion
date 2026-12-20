@@ -991,16 +991,10 @@ export type LandGuardRefusal = {
 	guardCheck: PushCheckResult;
 };
 
-type LandQualificationInput = {
-	candidate: string;
-	base: string;
-	paths: string[];
-	owner: string;
-	publicationRef: string;
-	qualifiedBlobs: Record<string, WorktreeBlob>;
-	/** The candidate message. A deliberate restore declaring every restored commit with a `Revert:`/`Supersedes:` line is admitted. */
-	message?: string;
+type LandCommitBytes = {
+	candidate: string; base: string; paths: string[]; qualifiedBlobs: Record<string, WorktreeBlob>; message?: string;
 };
+type LandQualificationInput = LandCommitBytes & { owner: string; publicationRef: string };
 
 export function qualifyPublicationCandidate(repo: string, input: LandQualificationInput, spawnEnv?: Record<string, string>): { qualification: LandPublicationQualification } | LandGuardRefusal {
 	return qualifyCandidateForPublication(repo, input, spawnEnv);
@@ -2060,28 +2054,18 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 	}
 }
 
-// LANDSTRANDED1 (ompkit-1ra0d.220): a custody lapse after the local commit used
-// to refuse LAND_CUSTODY_EXPIRED with "nothing was published" and no mention of
-// the saved commit, and the retry refused LAND_NO_CHANGES because the worktree
-// already matched HEAD. The commit sat stranded on shared local main until the
-// lead published it by hand. Both entry points funnel through this single
-// publisher: the commit path hands it the fresh candidate, the retry path hands
-// it the stranded tip it re-verifies before publishing.
+// Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: { candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[] },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 ): Promise<CliResult> {
-	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight } = input;
-	// Actual-parent/custody qualification (ompkit-rhy9.10): the candidate must
-	// be parented on exactly the qualified base, carry exactly the qualified
-	// bytes without restoring superseded history, touch only owned paths, and
-	// hold current custody. Anything else publishes nothing.
-	const qualified = qualifyCandidateForPublication(repo, {
-		candidate, base, paths, owner,
-		publicationRef: LAND_PUBLICATION_REF, qualifiedBlobs, message,
-	}, input.spawnEnv, input.service?.witness ? input.service.owner ?? undefined : undefined);
-	if ("refusal" in qualified) {
+	const { candidate, base, paths, owner, checkPreflight } = input;
+	for (const member of input.chainMembers ?? [input]) {
+		const qualified = qualifyCandidateForPublication(repo, {
+			...member, owner, publicationRef: LAND_PUBLICATION_REF,
+		}, input.spawnEnv, input.service?.witness ? input.service.owner ?? undefined : undefined);
+		if (!("refusal" in qualified)) continue;
 		const phases = landPhaseEvidence(repo, candidate, false);
 		const first = qualified.refusal.errors?.[0];
 		if (first?.code === "LAND_CUSTODY_EXPIRED") {
@@ -2103,10 +2087,7 @@ async function publishQualifiedCandidate(
 			verification: "PERFORMED",
 		};
 	}
-	// PUBLISHGATE1: a private-checkout publication is followed by a catch-up merge on the canonical checkout.
-	// Compute that merge up front so the result carries it (and name the paths), but never refuse publication:
-	// a canonical checkout that is behind or dirty is normal, and refusing there converts a local cleanup
-	// problem into a fleet-wide publish halt. The post-publish converge refusal is unchanged.
+	// Report canonical catch-up conflicts, but never make local cleanup a publication condition.
 	let canonicalCatchUp: { state: string; conflicts: string[] } | null = null;
 	if (input.pushRepo !== undefined && input.pushRepo !== repo) {
 		try {
@@ -2132,30 +2113,23 @@ async function publishQualifiedCandidate(
 		const convergence = await convergeRepository({
 			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS,
 			beforePush: async (candidateSha, baseSha) => {
-				// Only exact-parent publishes from a private checkout. Its approval
-				// covers one commit and one parent, never a convergence merge.
+				// The approved range cannot absorb a convergence merge.
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
 					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
-				// Absence on this immutable parent needs no execution budget. Reuse it only after
-				// the private publisher has confirmed the same exact candidate and parent above.
+				// Reuse the immutable parent's proof of absence only after matching both endpoints.
 				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
 					? { ...checkPreflight.result, candidate_sha: candidateSha }
 					: await runPushCheck(repo, baseSha, candidateSha, input.pushRepo !== undefined, input.admissionDeadlineAt);
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
-				// An explicitly requested inline suite cannot silently become a qualified release, or
-				// run under bounded publisher custody. The legacy parent still honors that option.
+				// An explicitly requested inline suite is incompatible with bounded admission.
 				fullSuiteVerdict = input.admissionDeadlineAt !== undefined && process.env.PRE_PUSH_FULL_SUITE === "push"
 					? "UNRUN"
 					: await runFullSuiteVerdict(repo, baseSha, candidateSha);
 				if (fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN")
 					return { allow: false, reason: fullSuiteVerdict === "FAIL" ? "CHECK_FAILED" : "CHECK_UNRUN" };
-				// SCRATCHBIN1 (ompkit-774u.15, Joshua scope 2026-10-20): note undisposed scratch at the push
-				// instead of refusing it. Handing the push off with unbinned dirs is reversible (the dirs stay
-				// listed by `omp-kit scratch mine`), so the push proceeds with a one-line notice (GATEDEMOTE1).
-				// An unlistable census is fail-open, never a
-				// block, so a broken measuring tool cannot strand a landing.
+				// Undisposed scratch is diagnostic, never a publication gate (GATEDEMOTE1).
 				try {
 					scratchNotice = landScratchNotice(homedir(), repo, { liveness: defaultLiveness(), run: defaultRunner });
 				} catch { /* fail-open: the push check already passed */ }
@@ -2859,23 +2833,11 @@ function findAdoptableStrandedTip(repo: string, paths: string[]): StrandedTip | 
 	return { candidate: tip, base: parentList[0], message: message.out };
 }
 
-// LANDSIBLING1 (ompkit-1ra0d.218.2): publish one reviewed commit whose sole parent is fresh origin/main while the
-// canonical local main keeps unpushed commits that must stay held. The commit is pushed from a private ovnfs
-// checkout whose own main is that commit, so the on-main pre-push member admits it unrelaxed. A real ovnfs
-// checkout carries no hooks directory, so no pre-push member runs there; the repository's own gate is run on the
-// candidate first, in the canonical repository (exactParentCandidateGate). Custody and actual-parent gates are the
-// ones the other land modes run. Afterwards the canonical main takes origin's commit by an ordinary converge,
-// which merges it and leaves every held commit where it was.
+// Exact-parent gates the reviewed change(s) in canonical main, pushes from private ovnfs, then reconciles
+// canonical main without rewriting its held commits.
 const EXACT_PARENT_EXCLUSIVE = ["--paths", "--patch", "--base", "--message", "--review", "--bead", "--checkout", "--keep-checkout"] as const;
 
-/**
- * LANDQUEUE1 (ompkit-land-queue-37n99): the landable shape is a commit whose sole parent is the live origin/main
- * tip, so a reviewed candidate falls out of shape the moment main moves, and every re-parent mints a new sha that
- * voids the approval and the hosted CI bound to the old one. The queue keeps the approval bound to the *patch*:
- * the caller passes the digest of the reviewed diff, the queue re-parents onto fresh origin/main, refuses when the
- * trunk changed a reviewed path (the successor would then carry trunk content the reviewer never saw), runs the
- * parent's gate on the successor and publishes it, recording both shas and both digests.
- */
+// LANDQUEUE1: bind approval to the reviewed bytes, not a successor SHA minted by a re-parent.
 const LAND_QUEUE_APPROVAL = /^[0-9a-f]{64}$/;
 const LAND_QUEUE_STATE_FILE = "land-queue.json";
 
@@ -3494,10 +3456,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		timing.total = total;
 		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
 	};
-	// The first attempt reads one exact candidate/parent and runs the parent's
-	// own gate without the publication lease. This result never leaves the
-	// current command. A stale candidate must still reach the normal reparent
-	// decision; all other refusals can return before acquiring the lease.
+	// Judge the immutable first attempt before taking the publication lease.
 	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
 	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
 	const waitStarted = performance.now();
@@ -3521,32 +3480,20 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		timing.total = performance.now() - started;
 		if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 	}
-	// The published receipt and command response describe the same completed interval.
 	return finish(result, timing.total);
 }
 
-/**
- * LANDREBASE1 (ompkit-t5bco): when origin/main moves under a finished exact-parent land, the reviewed diff
- * is usually still the exact bytes that gate approved and only its parent is stale. Instead of handing the
- * work back for a hand rebase and a second full gate, land rebases that identical patch onto the fresh tip
- * and lands it. The reviewed bytes stay the contract: the rebase is proved patch-identical with
- * `git range-diff` and refused otherwise, so nothing is ever quietly re-reviewed. Both tip refusals count —
- * the parent check before the gate and the publication check that catches a tip moving under the gate —
- * because they are one fact git can fix. Two retries: a third tip move inside one land is a signal about
- * the queue, not a reason to keep grinding.
- */
+// Two retries cover both known tip moves: before admission and at the publication boundary.
 export const LAND_REBASE_MAX_RETRIES = 2;
 
-/** `reviewed_diff_sha256` and `published_diff_sha256` are the full-index diffs either side of the rebase.
- * Stable patch-id is the identity that may follow a re-parent; range-diff remains the refusal evidence. */
+/** Single-commit approval may follow the patch-id even when the full-index digest shifts. */
 type RebaseOutcome =
 	| { kind: "rebased"; candidate: string; record: RebaseRecord }
 	/** The fresh tip already is the candidate's parent: nothing to rebase, retry the land as it stands. */
 	| { kind: "current" }
 	| { kind: "refused"; refusal: CliResult };
 
-/** Every candidate pin in the repository. The namespace is land's own bookkeeping, never a contract: see
- * docs/land.md for what an entry is and how to inspect or remove one. */
+/** Candidate pins are private bookkeeping (docs/land.md). */
 function landCandidateRefs(repo: string): string[] {
 	const listed = git(repo, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]);
 	if (listed.code !== 0 || listed.interrupted) return [];
@@ -3560,6 +3507,14 @@ async function landExactParentBody(
 	service: ExactLandServiceContext,
 ): Promise<CliResult> {
 	const pinsBefore = new Set(landCandidateRefs(repo));
+	const survivors: string[] = [];
+	const unpin = (commit: string): void => {
+		const ref = `refs/omp-kit/land-candidates/${commit}`;
+		if (pinsBefore.has(ref)) return;
+		const removed = git(repo, ["update-ref", "-d", ref]);
+		if (removed.code !== 0 || removed.interrupted) survivors.push(ref);
+	};
+	let attempted = "code" in first ? null : first.candidate;
 	let flags = new Map(request.flags);
 	let result = "code" in first ? first :
 		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock, service);
@@ -3574,9 +3529,20 @@ async function landExactParentBody(
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
 		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
 		carriedGate = undefined;
-		// LANDEXACTPARENT1: the base shorthand resolved a child, so the first retry must rebase THAT child.
-		// Re-reading the raw flag here would rebase the base itself (or, worse, another object).
-		const candidate = retries === 0 && !("code" in first) ? first.candidate : flags.get("--exact-parent");
+		const named = flags.get("--exact-parent");
+		if (typeof named === "string" && named.includes("..")) {
+			const checkout = (result.data as { exact_parent?: { checkout_removed?: boolean } } | null)?.exact_parent;
+			if (attempted !== null && checkout?.checkout_removed === true) unpin(attempted);
+			retries += 1;
+			const timing: ExactLandAttemptTiming = {};
+			attempts.push(timing);
+			const retry = await prepareExactParentAttempt(repo, request, timing, holds, service);
+			attempted = "code" in retry ? null : retry.candidate;
+			result = "code" in retry ? retry : await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
+			continue;
+		}
+		// The base shorthand can resolve a different SHA from the original argument.
+		const candidate = retries === 0 && !("code" in first) ? first.candidate : named;
 		if (typeof candidate !== "string") break;
 		retries += 1;
 		const rebased = await rebaseReviewedCandidate(repo, candidate);
@@ -3587,10 +3553,8 @@ async function landExactParentBody(
 		if (rebased.kind === "rebased") {
 			rebases.push(rebased.record);
 			let inheritedPaths: string[] = [];
-			// LANDAUTHCOMPOSE1: a CI-scoped successor inherits the approval only when its patch is byte-identical and no reviewed path moved on trunk; otherwise it is held for its own review and CI.
+			// CI-scoped successors inherit approval only if the patch and its reviewed paths did not change.
 			if (ciScoped && request.flags.has("--queue")) {
-				// LANDQUEUE1: the queue lands the successor the HOLD below would hand back, because the approval is
-				// bound to the reviewed *patch* and the queue runs the parent's gate on the successor it publishes.
 				const approved = String(request.flags.get("--approved-diff") ?? "").trim();
 				if (!LAND_QUEUE_APPROVAL.test(approved))
 					return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", "Pass the sha256 of `git diff <candidate>^ <candidate> --` that the reviewer approved; nothing was published.");
@@ -3607,9 +3571,7 @@ async function landExactParentBody(
 				const reviewedDigest = createHash("sha256").update(reviewedBytes.out).digest("hex");
 				if (reviewedDigest !== approved)
 					return refused("LAND_QUEUE_DIFF_CHANGED", `The reviewed patch of ${candidate.slice(0, 12)} hashes to ${reviewedDigest}, not the approved ${approved}`, "Approve the exact diff the queue would publish, or pass the digest of the diff that was reviewed; nothing was published.");
-				// Paths whose base-side content moved on trunk while the reviewed patch also touches them: the
-				// publications still carry those trunk bytes, but only as trunk context — the reviewed patch's stable
-				// patch-id and every selected test on the successor's tree must agree before publication.
+				// A reviewed path must not import unreviewed trunk edits.
 				const touched = candidateTouchedPaths(repo, candidate) ?? [];
 				inheritedPaths = touched.filter((path) => {
 					const atBase = treeBlob(repo, rebased.record.base, path);
@@ -3674,39 +3636,19 @@ async function landExactParentBody(
 		}
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		// Reparenting changes the immutable input. A gate verdict already earned for this verbatim patch-id
-		// crosses the re-parent only when the selected-test re-test ran and passed; otherwise the full gate runs.
 		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate);
-		if (!("code" in retry)) gatedCandidate = retry.candidate;
+		attempted = "code" in retry ? null : retry.candidate;
+		if (attempted !== null) gatedCandidate = attempted;
 		result = "code" in retry ? retry :
 			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
 	}
-	// Candidate pins are observed under the publication lease; a pin that already existed at acquisition
-	// belongs to another land (a kept checkout's `for-each-ref --contains` proof may rest on it) and is left
-	// where it is. `unpin` also records a delete that failed — a stale `.lock` is exactly the residue a killed
-	// land leaves — so the refusal can name it.
-	const survivors: string[] = [];
-	const unpin = (commit: string): void => {
-		const ref = `refs/omp-kit/land-candidates/${commit}`;
-		if (pinsBefore.has(ref)) return;
-		const removed = git(repo, ["update-ref", "-d", ref]);
-		if (removed.code === 0 && !removed.interrupted) return;
-		survivors.push(ref);
-	};
 	const published = (result.data as { overall?: unknown } | null)?.overall === "PUSHED";
 	rebases.forEach((record, index) => {
 		unpin(record.to);
-		// The reviewed candidate's pin is the only reachable proof for its bytes once a checkout is removed
-		// (LANDLEAK2), so it goes only when the re-parented commit has published and superseded it.
+		// Keep the reviewed pin until a successor supersedes it on main.
 		if (index === 0 && published) unpin(record.from);
 	});
-	// The attempt pins its candidate before it creates a checkout. A refusal there (no checkout could be made,
-	// so the pin contains nothing) is the one refusal the loop does not retry; every later refusal keeps the
-	// pin, because the checkout that was created from it has been removed.
-	if (result.errors?.[0]?.code === "LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE") {
-		const attempted = flags.get("--exact-parent");
-		if (typeof attempted === "string") unpin(attempted);
-	}
+	if (attempted !== null && result.errors?.[0]?.code === "LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE") unpin(attempted);
 	const withSurvivors = (outcome: CliResult): CliResult => survivors.length === 0 ? outcome : {
 		...outcome,
 		errors: (outcome.errors ?? []).map((error, index) => index === 0
@@ -3782,50 +3724,23 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The commit ${candidate} has ${parents.length === 0 ? "no readable parent" : `${String(parents.length)} parents`}, so it does not rebase as one reviewed change`);
 	const parent = parents[0] as string;
 	if (parent === base) return { kind: "current" };
-	// The reviewed delta below is parent..candidate. Dropping its parent is safe only
-	// if fresh main already contains that parent and therefore all its prerequisites.
+	// The single-commit delta may omit its parent only if that parent is already on main.
 	const ancestry = git(repo, ["merge-base", "--is-ancestor", parent, base]);
 	if (!ancestry.interrupted && ancestry.code === 1)
 		return failed("LAND_EXACT_PARENT_STACK_REFUSED", `The parent ${parent} of ${candidate} is not on fresh origin/main ${base}; publishing only the head would omit earlier commits.`, "Put the full reviewed change into one commit on fresh origin/main and get exact review and CI for it; nothing was created or published.");
 	if (ancestry.code !== 0 || ancestry.interrupted)
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `Ancestry of ${parent} against fresh origin/main ${base} could not be verified: ${landGitDetail(ancestry)}`);
-	const merged = git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${parent}`, base, candidate]);
-	const lines = merged.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-	if (merged.code === 1) {
-		const conflicts = lines.slice(1).join(", ");
-		return failed("LAND_EXACT_PARENT_REBASE_CONFLICT", `The commit ${candidate} does not rebase onto fresh origin/main ${base}: it conflicts with ${conflicts === "" ? "the new tip" : previewText(conflicts, 300)}`);
-	}
-	const tree = lines[0] ?? "";
-	if (merged.code !== 0 || merged.interrupted || !/^[0-9a-f]{40,64}$/.test(tree))
-		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The merge of ${candidate} onto fresh origin/main ${base} could not be computed: ${landGitDetail(merged)}`);
-	const meta = git(repo, ["show", "-s", "--format=%an%x1f%ae%x1f%aD", candidate]);
-	const [authorName, authorEmail, authorDate] = meta.out.trimEnd().split("\x1f");
-	// The message comes from the commit object itself, so `commit-tree -F -` reproduces it byte for byte: a
-	// `-m` argument would silently drop trailing blank lines.
-	const raw = git(repo, ["cat-file", "commit", candidate]);
-	const split = raw.out.indexOf("\n\n");
-	const message = split < 0 ? "" : raw.out.slice(split + 2);
-	if (meta.code !== 0 || raw.code !== 0 || raw.interrupted || authorName === undefined || authorEmail === undefined || authorDate === undefined || message === "")
-		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The identity and message of ${candidate} could not be read: ${landGitDetail(meta)}`);
-	const made = await kitlibRun(["git", "commit-tree", tree, "-p", base, "-F", "-"], {
-		cwd: repo, stdin: message, deadline_s: 30, max_output_bytes: 1024 * 1024,
-		env: { ...gitEnvironment(), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail, GIT_AUTHOR_DATE: authorDate },
-	});
-	const next = new TextDecoder().decode(made.stdout).trim();
-	if (made.rc !== 0 || made.timed_out || made.killed || !/^[0-9a-f]{40,64}$/.test(next))
-		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The rebased commit for ${candidate} could not be created: ${previewText(new TextDecoder().decode(made.stderr).trim() || `git exited ${String(made.rc)}`, 300)}`);
-	// The reviewed-bytes guarantee: range-diff compares the patch git would publish with the patch that was
-	// reviewed, independent of hunk offsets. Its message line may differ on a re-parent; the verbatim patch-id
-	// is the identity the approval follows, and a changed hunk is refused with the full range-diff output.
+	const rebased = await transplantReviewedCommit(repo, parent, candidate, base);
+	if ("code" in rebased) return { kind: "refused", refusal: rebased };
+	const next = rebased.commit;
+	// Single-commit re-parent tolerates hunk offsets, but not changed patch bytes.
 	const range = git(repo, ["range-diff", "--no-color", "--no-notes", `${parent}..${candidate}`, `${base}..${next}`]);
 	if (range.code !== 0 || range.interrupted)
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `git range-diff could not compare ${candidate} with its rebase ${next}: ${landGitDetail(range)}`);
 	const pairs = range.out.split("\n").filter((line) => /^\d+:\s/.test(line));
 	const rangeReport = previewText(range.out.trim(), 4000) || "no range-diff output";
 	if (pairs.length !== 1 || !/^\d+:\s+[0-9a-f]{4,64}\s=\s\d+:\s+[0-9a-f]{4,64}\s/.test(pairs[0] as string)) return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the reviewed patch, so it is not the diff that was reviewed: git range-diff reports ${previewText((pairs[0] ?? range.out.trim().split("\n")[0] ?? "no commits").trim(), 300)}`, undefined, { exact_parent_rebase_refusal: { range_diff: rangeReport } });
-	// range-diff compares patch text, so it renders a binary blob as "Binary files differ" and cannot tell
-	// two of them apart; the raw blob identities close that gap without rejecting a re-parent whose hunk
-	// offsets merely moved.
+	// Raw blob IDs prove binary equality, which range-diff does not show.
 	const reviewedRaw = git(repo, ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-commit-id", parent, candidate]);
 	const publishedRaw = git(repo, ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-commit-id", base, next]);
 	if (reviewedRaw.code !== 0 || publishedRaw.code !== 0 || reviewedRaw.interrupted || publishedRaw.interrupted)
@@ -3854,10 +3769,7 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 		return failed("LAND_EXACT_PARENT_REBASE_CHANGED", `Rebasing ${candidate} onto fresh origin/main ${base} changes the reviewed patch: verbatim patch-id ${reviewedPatchId ?? "none"} -> ${publishedPatchId ?? "none"}; git range-diff reports:\n${rangeReport}`, undefined, {
 			exact_parent_rebase_refusal: { range_diff: rangeReport, reviewed_patch_id: reviewedPatchId, published_patch_id: publishedPatchId },
 		});
-	// Only now that every check has passed does the re-parented commit get a ref, so a refused rebase creates
-	// no ref at all — which is what the refusal text promises. The pin covers the seconds until the retried
-	// attempt pins the candidate itself, against an aggressive `gc --prune`; a prune inside the checks above
-	// would have failed them as LAND_EXACT_PARENT_REBASE_REFUSED, never as a stale success.
+	// Pin only a proved successor, protecting it from GC until the publication attempt.
 	const pinnedRebase = git(repo, ["update-ref", `refs/omp-kit/land-candidates/${next}`, next]);
 	if (pinnedRebase.code !== 0 || pinnedRebase.interrupted)
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The re-parented commit ${next} could not be pinned at refs/omp-kit/land-candidates/${next}: ${landGitDetail(pinnedRebase)}`);
@@ -3872,10 +3784,85 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	};
 }
 
-type PreparedExactParent = {
-	candidate: string; base: string; paths: string[]; owner: string; message: string; qualifiedBlobs: Record<string, WorktreeBlob>;
-	checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
+/** Materialize the merge as an unreferenced commit; callers must prove its patch before pinning it. */
+async function transplantReviewedCommit(repo: string, parent: string, candidate: string, base: string): Promise<{ commit: string } | CliResult> {
+	const failed = (code: string, message: string) => refused(code, message, "Rebuild the reviewed change on current origin/main and obtain approval; no ref, checkout or publication was created.");
+	const merged = git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${parent}`, base, candidate]);
+	const [tree = "", ...conflicts] = merged.out.trim().split("\n");
+	if (merged.code === 1)
+		return failed("LAND_EXACT_PARENT_REBASE_CONFLICT", `The commit ${candidate} does not rebase onto fresh origin/main ${base}: it conflicts with ${conflicts.length === 0 ? "the new tip" : previewText(conflicts.join(", "), 300)}`);
+	if (merged.code !== 0 || merged.interrupted || !/^[0-9a-f]{40,64}$/.test(tree))
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The merge of ${candidate} onto fresh origin/main ${base} could not be computed: ${landGitDetail(merged)}`);
+	const meta = git(repo, ["show", "-s", "--format=%an%x1f%ae%x1f%aD", candidate]);
+	const [authorName, authorEmail, authorDate] = meta.out.trimEnd().split("\x1f");
+	const raw = gitBytes(repo, ["cat-file", "commit", candidate]);
+	const split = raw.out.indexOf("\n\n");
+	if (meta.code !== 0 || meta.interrupted || raw.code !== 0 || raw.interrupted || authorName === undefined || authorEmail === undefined || authorDate === undefined || split < 0 || split + 2 === raw.out.length)
+		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The identity and message of ${candidate} could not be read: ${landGitDetail(meta)}`);
+	const made = await kitlibRun(["git", "commit-tree", tree, "-p", base, "-F", "-"], {
+		cwd: repo, stdin: raw.out.subarray(split + 2), deadline_s: 30, max_output_bytes: 1024 * 1024,
+		env: { ...gitEnvironment(), GIT_AUTHOR_NAME: authorName, GIT_AUTHOR_EMAIL: authorEmail, GIT_AUTHOR_DATE: authorDate },
+	});
+	const next = new TextDecoder().decode(made.stdout).trim();
+	return made.rc === 0 && !made.timed_out && !made.killed && /^[0-9a-f]{40,64}$/.test(next) ? { commit: next } :
+		failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The rebased commit for ${candidate} could not be created: ${previewText(new TextDecoder().decode(made.stderr).trim() || `git exited ${String(made.rc)}`, 300)}`);
+}
+
+const CHAIN_PATCH_FLAGS = ["--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
+const CHAIN_APPROVAL_COMMAND = `git log --reverse --format=%H --patch ${CHAIN_PATCH_FLAGS.join(" ")} --no-notes BASE..TIP -- | shasum -a 256`;
+type ChainReceipt = {
+	reviewed_base: string; reviewed_tip: string; approved_diff_sha256: string; base: string;
+	commits: { reviewed_sha: string; published_sha: string; diff_sha256: string }[];
+};
+
+async function prepareReviewedChain(repo: string, reviewedBase: string, tip: string, base: string, digest: string): Promise<ChainReceipt | CliResult> {
+	const listed = git(repo, ["rev-list", "--parents", "--max-count=3", `${reviewedBase}..${tip}`]);
+	const [last, first, extra] = listed.out.trim().split("\n");
+	const [head, previous] = last?.split(" ") ?? [];
+	const [start, ancestor] = first?.split(" ") ?? [];
+	if (listed.code !== 0 || listed.interrupted || extra !== undefined || head !== tip || start === undefined ||
+		previous !== start || ancestor !== reviewedBase || last !== `${tip} ${start}` || first !== `${start} ${reviewedBase}` ||
+		git(repo, ["merge-base", "--is-ancestor", reviewedBase, base]).code !== 0)
+		return refused("LAND_CHAIN_RANGE_REFUSED", `${reviewedBase}..${tip} must name exactly two linear commits based on an ancestor of fresh origin/main ${base}`, "Pass the base and tip of the two reviewed commits; nothing was published.");
+	// A net base-to-tip diff can hide intermediate-only changes. Hash both patches and their commit IDs in order.
+	const proof = gitBytes(repo, ["log", "--reverse", "--format=%H", "--patch", ...CHAIN_PATCH_FLAGS, "--no-notes", `${reviewedBase}..${tip}`, "--"]);
+	if (proof.code !== 0 || proof.interrupted) return refused("LAND_QUEUE_DIFF_UNREADABLE", "The whole reviewed chain diff could not be read.", "Repair the repository and retry; nothing was published.");
+	const observed = createHash("sha256").update(proof.out).digest("hex");
+	if (observed !== digest) return refused("LAND_QUEUE_DIFF_CHANGED", `The complete reviewed chain at ${tip} hashes to ${observed}, not the approved ${digest}.`, `Obtain approval for both commits and their tip with \`${CHAIN_APPROVAL_COMMAND}\`; nothing was published.`);
+	const commits: ChainReceipt["commits"] = [];
+	let parent = reviewedBase, onMain = base;
+	for (const original of [start, tip]) {
+		const patch = gitBytes(repo, ["diff", ...CHAIN_PATCH_FLAGS, parent, original, "--"]);
+		if (patch.code !== 0 || patch.interrupted || patch.out.length === 0)
+			return refused("LAND_QUEUE_DIFF_UNREADABLE", `The reviewed commit ${original} has no readable patch.`, "Supply a chain of two reviewed changes; nothing was published.");
+		let next = original;
+		if (parent !== onMain) {
+			const applied = await transplantReviewedCommit(repo, parent, original, onMain);
+			if ("code" in applied) return applied;
+			next = applied.commit;
+			const actual = gitBytes(repo, ["diff", ...CHAIN_PATCH_FLAGS, onMain, next, "--"]);
+			if (actual.code !== 0 || actual.interrupted || !actual.out.equals(patch.out))
+				return refused("LAND_EXACT_PARENT_REBASE_CHANGED", `Re-parenting ${original} onto ${onMain} did not preserve its exact reviewed patch bytes.`, "Review both commits again on the current main; nothing was published.");
+		}
+		commits.push({ reviewed_sha: original, published_sha: next, diff_sha256: createHash("sha256").update(patch.out).digest("hex") });
+		parent = original;
+		onMain = next;
+	}
+	return { reviewed_base: reviewedBase, reviewed_tip: tip, approved_diff_sha256: digest, base, commits };
+}
+
+function resolveReviewedRange(repo: string, value: string): { base: string; tip: string } | null {
+	const [start, end, extra] = value.trim().split("..");
+	if (!start || !end || end.startsWith(".") || extra !== undefined) return null;
+	const base = git(repo, ["rev-parse", "--verify", "--end-of-options", `${start}^{commit}`]);
+	const tip = git(repo, ["rev-parse", "--verify", "--end-of-options", `${end}^{commit}`]);
+	return base.code === 0 && !base.interrupted && tip.code === 0 && !tip.interrupted ? { base: base.out.trim(), tip: tip.out.trim() } : null;
+}
+
+type PreparedExactParent = LandCommitBytes & {
+	owner: string; checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
 	carried_gate?: { candidate: string; base: string; patch_id: string };
+	chain?: { receipt: ChainReceipt; members: LandCommitBytes[] };
 };
 
 async function prepareExactParentAttempt(
@@ -3887,11 +3874,16 @@ async function prepareExactParentAttempt(
 	if (typeof value !== "string" || value.trim().length === 0)
 		return refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.");
 	for (const flag of EXACT_PARENT_EXCLUSIVE)
-		if (request.flags.has(flag)) return refused("LAND_EXACT_PARENT_EXCLUSIVE", `--exact-parent publishes one prebuilt commit and takes no ${flag}`, "Drop the flag: the commit's own message, paths and bytes publish unchanged; nothing was published.");
-	const resolved = git(repo, ["rev-parse", "--verify", `${value.trim()}^{commit}`]);
-	if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
-		return refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in this repository: ${value.trim()}`, "Fetch its objects into this repository (git fetch CHECKOUT SHA) or name a commit that exists here; nothing was published.");
-	let candidate = resolved.out.trim();
+		if (request.flags.has(flag)) return refused("LAND_EXACT_PARENT_EXCLUSIVE", `--exact-parent takes no ${flag}`, "Drop the flag: the reviewed messages, paths and patches publish unchanged; nothing was published.");
+	// Dispatch pins explicit ranges to full immutable object names before reading the tip's hosted CI.
+	const [reviewedBase, reviewedTip] = value.trim().split("..");
+	let candidate = reviewedTip ?? "";
+	if (reviewedTip === undefined) {
+		const resolved = git(repo, ["rev-parse", "--verify", `${value.trim()}^{commit}`]);
+		if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
+			return refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in this repository: ${value.trim()}`, "Fetch its objects into this repository (git fetch CHECKOUT SHA) or name a commit that exists here; nothing was published.");
+		candidate = resolved.out.trim();
+	}
 	const branch = git(repo, ["symbolic-ref", "--quiet", "HEAD"]);
 	if (branch.code !== 0 || branch.out.trim() !== "refs/heads/main")
 		return refused("LAND_MAIN_REQUIRED", "Land requires the canonical shared main checkout", "Return to shared main without discarding work; nothing was created or published.");
@@ -3904,11 +3896,15 @@ async function prepareExactParentAttempt(
 	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
 		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", "Restore origin reachability and retry; nothing was created or published.");
 	const base = tip.out.trim();
-	// LANDEXACTPARENT1: --exact-parent takes the reviewed commit, not its base. Passing fresh origin/main itself
-	// used to fall through to the rebase path, which rebased the tip onto itself and reported a range-diff
-	// entry about the tip. If the given sha IS the base, resolve the single commit whose parent is that sha
-	// from HEAD; when there is no such commit, name the mistake instead of a range-diff line.
-	if (candidate === base) {
+	let chain: ChainReceipt | undefined;
+	if (reviewedTip !== undefined) {
+		const range = await prepareReviewedChain(repo, reviewedBase!, reviewedTip, base, String(request.flags.get("--approved-diff")).trim());
+		if ("code" in range) return range;
+		chain = range;
+		candidate = range.commits[1]!.published_sha;
+	}
+	// A single-commit base shorthand is valid only when HEAD is its exact child.
+	if (chain === undefined && candidate === base) {
 		const head = git(repo, ["rev-parse", "--verify", "HEAD^{commit}"]);
 		const headParents = head.code === 0 ? git(repo, ["show", "-s", "--format=%P", head.out.trim()]) : null;
 		if (head.code === 0 && !head.interrupted && headParents?.code === 0 && headParents.out.trim() === base) {
@@ -3917,22 +3913,28 @@ async function prepareExactParentAttempt(
 			return refused("LAND_EXACT_PARENT_BASE_GIVEN", `--exact-parent was given fresh origin/main ${base} itself, and no single commit on HEAD has that parent`, "Pass the reviewed commit whose sole parent is that tip, or check out its branch and run again; nothing was published.");
 		}
 	}
-	// LANDTIPEVENTS1: the NOT_TIP row's discarded time is the reads that ran before the tip check.
-	const parentReadStartedAt = performance.now();
-	const parentResult = git(repo, ["show", "-s", "--format=%P", candidate]);
-	if (parentResult.code !== 0 || parentResult.interrupted)
-		return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit has no readable actual parent", "Repair the commit and retry; nothing was created or published.");
-	const parents = parentResult.out.trim().split(" ").map((parent) => parent.trim()).filter((parent) => parent.length > 0);
-	if (parents.length !== 1 || parents[0] !== base) {
-		const parent = parents.length === 1 ? (parents[0] ?? "unknown parent") : `${parents.length} parents`;
-		// LANDTIPEVENTS1: the parent had already moved before this land started gating; the discarded time is
-		// the reads that ran before the tip check, and nothing gated.
-		recordLandTipEvent(repo, { event: "NOT_TIP", candidate, base, parent, elapsed_ms: Math.ceil(performance.now() - parentReadStartedAt) });
-		return refused("LAND_EXACT_PARENT_NOT_TIP", `The commit ${candidate} is parented on ${parent}, not fresh origin/main ${base}`, "Rebuild the reviewed commit directly on the current origin/main tip and have that exact diff reviewed again; nothing was created or published.");
+	if (chain === undefined) {
+		const parentReadStartedAt = performance.now();
+		const parentResult = git(repo, ["show", "-s", "--format=%P", candidate]);
+		if (parentResult.code !== 0 || parentResult.interrupted)
+			return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit has no readable actual parent", "Repair the commit and retry; nothing was created or published.");
+		const parents = parentResult.out.trim().split(" ").filter(Boolean);
+		if (parents.length !== 1 || parents[0] !== base) {
+			const parent = parents.length === 1 ? parents[0]! : `${parents.length} parents`;
+			recordLandTipEvent(repo, { event: "NOT_TIP", candidate, base, parent, elapsed_ms: Math.ceil(performance.now() - parentReadStartedAt) });
+			return refused("LAND_EXACT_PARENT_NOT_TIP", `The commit ${candidate} is parented on ${parent}, not fresh origin/main ${base}`, "Rebuild the reviewed commit directly on the current origin/main tip and have that exact diff reviewed again; nothing was created or published.");
+		}
 	}
-	const paths = candidateTouchedPaths(repo, candidate);
-	if (paths === null || paths.length === 0)
-		return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
+	const members: LandCommitBytes[] = [];
+	let parent = base;
+	for (const commit of chain?.commits.map((member) => member.published_sha) ?? [candidate]) {
+		const paths = candidateTouchedPaths(repo, commit);
+		if (paths === null || paths.length === 0)
+			return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
+		members.push({ candidate: commit, base: parent, paths, qualifiedBlobs: {} });
+		parent = commit;
+	}
+	const paths = chain === undefined ? members[0]!.paths : [...new Set(members.flatMap((member) => member.paths))];
 	let owner = await holds.acquire(paths, "land --exact-parent");
 	if ("error" in owner && service !== undefined && owner.error.errors?.[0]?.code === "OWNER_UNKNOWN") {
 		const observed = observeServiceForLand(repo, service);
@@ -3940,17 +3942,24 @@ async function prepareExactParentAttempt(
 		owner = await holds.acquire(paths, "land --exact-parent", undefined, { owner: observed.owner });
 	}
 	if ("error" in owner) return owner.error;
-	const body = git(repo, ["show", "-s", "--format=%B", candidate]);
-	if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
-	const frontendRefusal = await frontendLandRefusal(repo, candidate, paths, body.out); if (frontendRefusal !== null) return refused(frontendRefusal.code, frontendRefusal.detail, frontendRefusal.remediation);
-	const qualifiedBlobs: Record<string, WorktreeBlob> = {};
-	for (const path of paths) {
-		const entry = treeBlob(repo, candidate, path);
-		if (entry === null) return refused("LAND_CANDIDATE_UNREADABLE", `The commit tree could not be read for ${path}`, "Repair the repository and retry; nothing was created or published.");
-		qualifiedBlobs[path] = entry;
+	for (const member of members) {
+		const body = git(repo, ["show", "-s", "--format=%B", member.candidate]);
+		if (body.code !== 0 || body.interrupted) return refused("LAND_ACTUAL_PARENT_UNREADABLE", "The commit message could not be read", "Repair the commit and retry; nothing was created or published.");
+		member.message = body.out;
+		const frontend = await frontendLandRefusal(repo, member.candidate, member.paths, body.out);
+		if (frontend !== null) return refused(frontend.code, frontend.detail, frontend.remediation);
+		for (const path of member.paths) {
+			const entry = treeBlob(repo, member.candidate, path);
+			if (entry === null) return refused("LAND_CANDIDATE_UNREADABLE", `The commit tree could not be read for ${path}`, "Repair the repository and retry; nothing was created or published.");
+			member.qualifiedBlobs[path] = entry;
+		}
 	}
-	// LANDTIPEVENTS1: the timer starts before the first gating step (the candidate gate, then the private
-	// checkout, then the publication gate), so a TIP_MOVED_DURING_GATE row carries the whole discarded time.
+	if (chain !== undefined && candidate !== reviewedTip) {
+		for (const member of members) {
+			const retest = await retestReparentedCandidate(repo, base, member.candidate);
+			if (retest.status === "FAIL") return refused("LAND_EXACT_PARENT_REBASE_RETEST_FAILED", `The re-parented commit ${member.candidate} failed its selected-test re-test: ${retest.detail}`, "Fix the red selected test; nothing was published.");
+		}
+	}
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
@@ -3961,12 +3970,16 @@ async function prepareExactParentAttempt(
 			undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
 		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 	}
-	const gateRefusal = carriedGate === undefined || carriedGate.candidate !== candidate
-		? await exactParentCandidateGate(repo, candidate, base, admission)
-		: null;
-	return gateRefusal ?? { candidate, base, paths, owner: owner.owner, message: body.out, qualifiedBlobs,
+	// Judge both trees with the trusted gate at fresh main, not a gate changed by the first reviewed commit.
+	for (const member of members) {
+		if (carriedGate?.candidate === member.candidate) continue;
+		const gateRefusal = await exactParentCandidateGate(repo, member.candidate, base, admission);
+		if (gateRefusal !== null) return gateRefusal;
+	}
+	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
 		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
-		...(carriedGate !== undefined && carriedGate.candidate === candidate ? { carried_gate: carriedGate } : {}) };
+		...(chain === undefined ? {} : { chain: { receipt: chain, members } }),
+		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}) };
 }
 
 async function publishExactParentAttempt(
@@ -3974,17 +3987,14 @@ async function publishExactParentAttempt(
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
 	service: ExactLandServiceContext,
 ): Promise<CliResult> {
-	const { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight, gitDir, gateStartedAt, admissionDeadlineAt } = prepared;
+	const { candidate, base, owner, paths, gitDir, chain } = prepared;
 	const checkoutStarted = performance.now();
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
-	// LANDLEAK2 (ompkit-x84ie): pin the candidate before the checkout exists. releaseExactParentCheckout
-	// proves reachability with `for-each-ref --contains`, which is always false for a refused land, so every
-	// refusal kept its 16 checkouts. A local ref makes that proof true and the bytes stay recoverable from it.
+	// LANDLEAK2: keep bytes reachable even if a private checkout is removed after refusal.
 	const pinned = "refs/omp-kit/land-candidates/" + candidate;
 	if (git(repo, ["update-ref", pinned, candidate]).code !== 0)
 		return refused("LAND_CANDIDATE_PIN_FAILED", `The candidate ${candidate} could not be pinned at ${pinned}`, "Repair the repository (git update-ref) and retry; nothing was published.");
-	// DISKADMIT1 (ompkit-774u.9.8): an ovnfs checkout copies the candidate's tracked tree, so it is admitted
-	// through the one rule before `ovnfs new` writes the first byte.
+	// Admit disk before ovnfs copies the tracked tree.
 	const checkoutAdmission = admitTrackedTree(repo, candidate);
 	if (!checkoutAdmission.allowed)
 		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
@@ -4008,8 +4018,6 @@ async function publishExactParentAttempt(
 			return { rc: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), timed_out: run.timed_out, killed: run.killed };
 		},
 	};
-	// LANDLEAK1 (ompkit-6nwl2): every exit from the checkout-use region reaches the release, from a finally,
-	// so a refusal (or a future throw in the reconcile/evidence block) cannot leave the private checkout behind.
 	let early: { head: string; result: CliResult } | null = null;
 	let result: CliResult | null = null;
 	let data: Record<string, unknown> = {};
@@ -4017,8 +4025,7 @@ async function publishExactParentAttempt(
 	let reconcile: { state: string | null; applied: boolean; new_head: string | null; reason: string | null } | null = null;
 	let release: ExactParentCheckoutRelease = { removed: false, reason: "the release did not run", snapshot: null };
 	try {
-		// ovnfs may copy Git's in-flight ref lock files along with actual refs.
-		// Check the new checkout before its first Git write, inside normal release custody.
+		// Check inherited Git locks before the checkout's first write.
 		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir, checkout, name, git: runners.git });
 		const switched = inherited.ok ? hookfreeSwitchSync(checkout, candidate) : null;
 		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
@@ -4030,9 +4037,9 @@ async function publishExactParentAttempt(
 		} else {
 			const publicationStarted = performance.now();
 			try {
-				result = await publishQualifiedCandidate(repo, { candidate, base, paths, owner, message, qualifiedBlobs, checkPreflight,
-					pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true, namedCheckout: null, patchFile: null, pushRepo: checkout,
-					gateStartedAt, admissionDeadlineAt, ...(service.witness ? { service } : {}) }, deferTipEvent);
+				result = await publishQualifiedCandidate(repo, { ...prepared, pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true,
+					namedCheckout: null, patchFile: null, pushRepo: checkout, chainMembers: chain?.members,
+					...(service.witness ? { service } : {}) }, deferTipEvent);
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,
@@ -4045,17 +4052,11 @@ async function publishExactParentAttempt(
 				data = { ...(result.data as Record<string, unknown> | null) };
 				published = data.overall === "PUSHED";
 				if (published) {
-					// The hosted result is already verified. Try canonical catch-up once;
-					// its lock may be busy, but that must not delay the published result.
+					// Canonical catch-up must not delay the verified publication.
 					releaseTipLock();
 					const catchUpStarted = performance.now();
 					try {
-						// The hosted candidate is already proved, so the catch-up binds local main to that exact
-						// commit and never fetches: a peer's lock or a moved local ref returns a typed reason and
-						// the catch-up is reported as deferred, instead of the 143 s network fetch that one live
-						// land spent here after 0.6 s of hosted verification (Board 114676, contract 34335).
-						// Supersedes POSTHOSTEDNOWAIT1: that change stopped the wait here; this one also stops
-						// the fetch and binds the merge to the verified commit rather than a tracked ref.
+						// Catch up to the proved SHA, not a mutable tracking ref; never fetch or wait here.
 						const caught = await convergePublishedTip({ repo, sha: candidate, lockWaitMs: 0 });
 						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
 					} catch (error) {
@@ -4074,8 +4075,6 @@ async function publishExactParentAttempt(
 		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners });
 		timing.checkout_release = performance.now() - releaseStarted;
 	}
-	// LANDLEAK2: once origin/main contains the candidate, the pin has done its job; the release proof then
-	// holds from main, and leaving the ref would accumulate one per successful land.
 	if (published) pruneCandidatePin(repo, candidate);
 	const released = release.removed
 		? release.snapshot === null ? `the private checkout ${name} was removed` : `the private checkout ${name} was removed after snapshot ${release.snapshot}`
@@ -4084,9 +4083,9 @@ async function publishExactParentAttempt(
 		...body,
 		data: {
 			...(body.data as Record<string, unknown> | null),
-			// exact_parent keeps its published four-key shape; the release decision rides beside it.
 			exact_parent: { candidate, base, checkout: name, checkout_removed: release.removed },
 			exact_parent_custody: { keep_reason: release.reason, snapshot: release.snapshot },
+			...(published && chain !== undefined ? { exact_parent_chain: chain.receipt } : {}),
 			text,
 		},
 	});
@@ -4099,13 +4098,7 @@ async function publishExactParentAttempt(
 	return finish({ ...out, data: { ...data, ...(reconcile !== null ? { local_reconcile: reconcile } : {}) } }, text);
 }
 
-/**
- * LANDCWD1 (ompkit-kevpv): land started inside an ovnfs checkout runs in the checkout's source folder, the canonical
- * repository. The checkout's own tree is an NFS view (the parent gate export under it fails ENOTSUP) whose tags are a
- * copy from when it opened, so FRESH_GATE_REPO there judged the wrong range. The candidate is brought to the canonical
- * repository by git fetch (exact-parent), by the checkout's own name (review auto), or by an absolute patch path.
- * Owned worktree paths live only in the checkout's view, which the canonical repository cannot see: that mode refuses.
- */
+/** Judge from canonical main, not the checkout's stale refs or NFS view; fetch the exact reviewed tip if needed. */
 function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }>, request: ParsedCommand): { request: ParsedCommand } | { error: CliResult } {
 	const canonicalCommand = `cd ${located.source} && omp-kit land --checkout ${located.name} --bead <id> --review auto --message <msg> --apply --yes`;
 	const flags = new Map(request.flags);
@@ -4113,15 +4106,16 @@ function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }
 	if (exact !== undefined) {
 		if (typeof exact !== "string" || exact.trim().length === 0)
 			return { error: refused("LAND_EXACT_PARENT_REQUIRED", "--exact-parent needs a commit SHA", "Pass the reviewed commit whose sole parent is fresh origin/main; nothing was published.") };
-		const resolved = git(located.top, ["rev-parse", "--verify", `${exact.trim()}^{commit}`]);
-		if (resolved.code !== 0 || resolved.interrupted || resolved.out.trim().length === 0)
-			return { error: refused("LAND_EXACT_PARENT_UNKNOWN", `The commit is unknown in the checkout ${located.name}: ${exact.trim()}`, "Commit in the checkout or name a commit that exists there; nothing was published.") };
-		const sha = resolved.out.trim();
+		const range = exact.includes("..") ? resolveReviewedRange(located.top, exact) : null;
+		const resolved = exact.includes("..") ? null : git(located.top, ["rev-parse", "--verify", `${exact.trim()}^{commit}`]);
+		const sha = range?.tip ?? (resolved?.code === 0 && !resolved.interrupted ? resolved.out.trim() : "");
+		if (sha === "")
+			return { error: refused("LAND_EXACT_PARENT_UNKNOWN", `The reviewed candidate is unknown in the checkout ${located.name}: ${exact.trim()}`, "Commit in the checkout or name a commit or range that exists there; nothing was published.") };
 		const fetched = git(located.source, ["fetch", "--quiet", "--no-tags", located.top, sha]);
 		const known = fetched.code === 0 && !fetched.interrupted ? git(located.source, ["cat-file", "-e", `${sha}^{commit}`]) : null;
 		if (known === null || known.code !== 0)
 			return { error: refused("LAND_CANONICAL_REQUIRED", `The commit ${sha} could not be fetched from the checkout ${located.name} into the canonical repository ${located.source}: ${landGitDetail(fetched)}`, `Fetch it yourself (git -C ${located.source} fetch ${located.top} ${sha}) and run omp-kit land --exact-parent ${sha} --apply --yes from ${located.source}; nothing was published.`) };
-		flags.set("--exact-parent", sha);
+		flags.set("--exact-parent", range === null ? sha : `${range.base}..${sha}`);
 	} else if (request.flags.get("--patch") !== undefined) {
 		const patch = request.flags.get("--patch");
 		if (typeof patch === "string" && patch.length > 0) flags.set("--patch", isAbsolute(patch) ? patch : resolve(process.cwd(), patch));
@@ -4270,7 +4264,10 @@ function afterLand(repo: string, result: CliResult): CliResult {
 		const receiptText = receipt === null
 			? ""
 			: ` | re-parent old=${receipt.old_sha} new=${receipt.new_sha} patch-id=${receipt.patch_id} re-test=${receipt.retest_status}`;
-		const comment = `LANDED ${landed.slice(0, 12)} via break-glass omp-kit land (outside the pipeline) | ${landedReviewBinding(repo, commit)}${receiptText}`;
+		const chain = data.exact_parent_chain as ChainReceipt | undefined;
+		const binding = chain === undefined ? landedReviewBinding(repo, commit)
+			: `reviewed chain ${chain.reviewed_base}..${chain.reviewed_tip}, approved diff sha256 ${chain.approved_diff_sha256}`;
+		const comment = `LANDED ${landed.slice(0, 12)} via break-glass omp-kit land (outside the pipeline) | ${binding}${receiptText}`;
 		const results = beads.map((bead) => moveBeadToReview(repo, bead, comment, actor));
 		const tracker = {
 			beads,
@@ -4311,37 +4308,37 @@ export async function landCommand(invoked: ParsedCommand, native?: LandServicePl
 
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
 async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope, native?: LandServicePlatform): Promise<CliResult> {
-	// One place for every route: `--message-file` was 49 UNKNOWN_FLAG refusals in the land logs, and callers
-	// had the message on disk already. Resolve it here so no route has to know about the flag.
+	// Resolve message files once for every route.
 	const fileMessage = landMessage(request);
 	if (fileMessage !== null && request.flags.get("--message") === undefined)
 		request = { ...request, flags: new Map(request.flags).set("--message", fileMessage) };
-	// LANDQUEUE1: the queue is a modifier on --exact-parent and its approval digest is mandatory - without it the
-	// re-parented successor would publish bytes no review names.
 	const queueMode = request.flags.has("--queue");
 	const approvedDiff = request.flags.get("--approved-diff");
+	const named = request.flags.get("--exact-parent");
+	const chainMode = typeof named === "string" && named.includes("..");
+	if (chainMode && !queueMode)
+		return refused("LAND_CHAIN_APPROVAL_REQUIRED", "An explicit exact-parent range requires --queue and approval for the entire reviewed chain.", `Pass --queue --approved-diff SHA256 from \`${CHAIN_APPROVAL_COMMAND}\`; nothing was published.`);
+	const approvalCommand = chainMode ? CHAIN_APPROVAL_COMMAND : "git diff <candidate>^ <candidate> -- | shasum -a 256";
 	if (queueMode && request.flags.get("--exact-parent") === undefined)
 		return refused("LAND_QUEUE_REQUIRES_EXACT_PARENT", "--queue lands a reviewed commit through --exact-parent and takes no other route", "Name the reviewed commit with --exact-parent and pass --approved-diff; nothing was published.");
 	if (queueMode) {
 		const digest = typeof approvedDiff === "string" ? approvedDiff.trim() : "";
 		if (digest === "")
-			return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", "Pass the sha256 of `git diff <candidate>^ <candidate> --` that the reviewer approved; nothing was published.");
+			return refused("LAND_QUEUE_APPROVAL_REQUIRED", "--queue needs --approved-diff: the reviewed patch's sha256", `Pass the approved digest from \`${approvalCommand}\`; nothing was published.`);
 		if (!LAND_QUEUE_APPROVAL.test(digest))
-			return refused("LAND_QUEUE_APPROVAL_MALFORMED", `--approved-diff must be 64 lowercase hex characters: ${previewText(digest, 80)}`, "Quote the sha256 exactly as `git diff <candidate>^ <candidate> -- | shasum -a 256` printed it; nothing was published.");
+			return refused("LAND_QUEUE_APPROVAL_MALFORMED", `--approved-diff must be 64 lowercase hex characters: ${previewText(digest, 80)}`, `Quote the sha256 from \`${approvalCommand}\` exactly; nothing was published.`);
 	} else if (approvedDiff !== undefined) {
 		return refused("LAND_QUEUE_APPROVAL_UNUSED", "--approved-diff binds a queue re-parent and needs --queue", "Add --queue (with --exact-parent) or drop --approved-diff; nothing was published.");
 	}
-	// PRBRANCH1 (J-2026-12-11-34): every route reads the hosted CI of the commit it is about to publish, before
-	// it publishes anything. --exact-parent names a commit that already exists; --patch and --review mint a new
-	// one in this run; --paths normally mints one too but can adopt a stranded existing tip, which is read below.
-	if (request.flags.get("--exact-parent") !== undefined) {
-		const named = request.flags.get("--exact-parent");
-		const resolved = typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
-		const candidate = resolved !== null && resolved.code === 0 ? resolved.out.trim() : null;
-		// Whether a CI reading exists at all decides what a re-parent may do later: in a repository that
-		// declares no pull-request CI (J-34 inapplicable) a rebase keeps its historical behaviour, and in a
-		// CI-scoped one a re-parent must stop with a typed HOLD. Capture it here, where the reading already
-		// happened, so the rebase path never makes a second remote call while holding the tip lock.
+	// PRBRANCH1: read hosted CI on the exact reviewed tip before publishing.
+	if (named !== undefined) {
+		const range = chainMode ? resolveReviewedRange(repo, named) : null;
+		if (chainMode && range === null)
+			return refused("LAND_CHAIN_RANGE_REFUSED", `Cannot resolve the reviewed range ${named}.`, "Pass two existing commit names as BASE..TIP; nothing was published.");
+		if (range !== null) request = { ...request, flags: new Map(request.flags).set("--exact-parent", `${range.base}..${range.tip}`) };
+		const resolved = !chainMode && typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
+		const candidate = range?.tip ?? (resolved?.code === 0 ? resolved.out.trim() : null);
+		// Keep the CI scope for retries so none need a second remote call under the tip lock.
 		let ciScoped = false;
 		if (candidate !== null) {
 			const prCi = prCiForCommit(repo, candidate);
@@ -4355,8 +4352,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 					return refused("LAND_PR_CI_RED", `The pull request for ${candidate.slice(0, 12)} failed hosted CI: ${prCi.failed.join(", ") || prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Repair the candidate and push it again with \`omp-kit pr open --bead <id>\`; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
 				return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
 			} else if (prCi.state !== "green") {
-				// J-34: no pull-request CI reading is not a pass. The only exception is a commit that is KNOWN
-				// to have no pull request (absent, pr null) and a decision-ledger id that authorized it.
+				// A decision can waive absent CI, never a PR's actual result.
 				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
 				const scoped = bootstrap.ok && prCi.state === "absent" && prCi.pr === null;
 				if (!scoped) {
