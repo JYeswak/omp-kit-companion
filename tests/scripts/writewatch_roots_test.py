@@ -156,6 +156,38 @@ class ShippedRegistryExternalVolume(unittest.TestCase):
         self.assertIsNotNone(entry, "a path under the running home matched no rule")
         self.assertNotEqual(entry["id"], "external-volume")
 
+    def test_zestwork_producer_classes_win_before_external_volume(self) -> None:
+        expected = {
+            "lean-toolchains": 16106127360,
+            "fuzz-corpora": 21474836480,
+            "mutation-sandboxes": 32212254720,
+        }
+        for class_id, budget in expected.items():
+            entry = writewatch.classify(f"/Volumes/ZestWork/{class_id}/probe.bin", self.classes)
+            self.assertIsNotNone(entry, f"{class_id} path matched no rule")
+            self.assertEqual(entry["id"], class_id)
+            self.assertTrue(entry.get("declared", True))
+            self.assertEqual(entry["budget_bytes"], budget)
+        for path in ("/Volumes/ZestWork/ovnfs/store/x", "/Volumes/ZestData/home-models/x.bin"):
+            entry = writewatch.classify(path, self.classes)
+            self.assertIsNotNone(entry, f"{path} matched no rule")
+            self.assertEqual(entry["id"], "external-volume")
+
+    def test_planted_zestwork_order_gives_external_volume(self) -> None:
+        # Planted: the three new classes appended AFTER external-volume. The catch-all
+        # /Volumes/ rule then matches first, so a ZestWork producer path silently falls
+        # back to external-volume and loses its own owner and budget.
+        ids = {"lean-toolchains", "fuzz-corpora", "mutation-sandboxes"}
+        new_entries = [c for c in self.classes if c["id"] in ids]
+        self.assertEqual({c["id"] for c in new_entries}, ids)
+        rest = [c for c in self.classes if c["id"] not in ids]
+        external = [c for c in rest if c["id"] == "external-volume"]
+        others = [c for c in rest if c["id"] != "external-volume"]
+        reordered = external + new_entries + others
+        entry = writewatch.classify("/Volumes/ZestWork/lean-toolchains/probe.bin", reordered)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["id"], "external-volume")
+
 
 if __name__ == "__main__":
     unittest.main()
