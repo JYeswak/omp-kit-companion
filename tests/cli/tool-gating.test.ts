@@ -78,9 +78,10 @@ describe("oq1h.6 tool-gated capabilities", () => {
 		const send = robot(["send", "S", "P", "hello", "--json"], root, bin);
 		expect(send.code).toBe(3);
 		expect(send.errorsCode).toBe("NTM_UNAVAILABLE");
+		// tern-ref is retired (RIPSEND1): the verb is an unknown command (exit 2), not tool-gated.
 		const tern = robot(["tern-ref", "build", "--json"], root, bin);
-		expect(tern.code).toBe(3);
-		expect(tern.errorsCode).toBe("TERN_UNAVAILABLE");
+		expect(tern.code).toBe(2);
+		expect(tern.errorsCode).toBe("UNKNOWN_COMMAND");
 	});
 
 	test("stock runner: an unconfirmed --apply refuses CONSENT_REQUIRED (exit 2) before the missing-tool refusal; --yes keeps exit 3", () => {
@@ -102,7 +103,7 @@ describe("oq1h.6 tool-gated capabilities", () => {
 		const rch = rchOnly.data.commands.find((command) => command.name === "rch");
 		expect((rch?.subcommands ?? []).map((child) => child.name)).toContain("lease");
 		const full = robot(["capabilities", "--json"], root, fakeBin(["ntm", "rch", "tern", "br", "tmux"]));
-		expect(full.data.commands.map((command) => command.name)).toEqual(expect.arrayContaining(["land", "send", "rch", "fleet", "tern-ref", "drain"]));
+		expect(full.data.commands.map((command) => command.name)).toEqual(expect.arrayContaining(["land", "send", "rch", "fleet", "tern", "drain"]));
 		const planning = full.data.commands.find((command) => command.name === "planning");
 		expect((planning?.subcommands ?? []).map((child) => child.name)).toContain("convert");
 	});
@@ -110,7 +111,7 @@ describe("oq1h.6 tool-gated capabilities", () => {
 	test("a complete explicit tool PATH lists every tool-backed verb", () => {
 		const root = workspace();
 		const caps = robot(["capabilities", "--json"], root, fakeBin(["ntm", "rch", "tern", "br", "tmux"]));
-		expect(caps.data.commands.map((command) => command.name)).toEqual(expect.arrayContaining(["land", "send", "rch", "fleet", "tern-ref", "drain"]));
+		expect(caps.data.commands.map((command) => command.name)).toEqual(expect.arrayContaining(["land", "send", "rch", "fleet", "tern", "drain"]));
 	});
 });
 

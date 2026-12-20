@@ -53,7 +53,7 @@ import { applyBrowserReap, collectBrowserProcesses, inspectBrowserProcesses, pla
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { inspectOmpSessions } from "./session-doctor.ts";
 import { censusLoad, loadAlert } from "./load-doctor.ts";
-import { desktopTernWindow } from "./tern-window.ts";
+import { desktopTernWindow } from "./tern-native.ts";
 import { defaultTernIo } from "./plane-tern.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
 import { inspectStaleWorktree } from "./stale-worktree-doctor.ts";
@@ -103,7 +103,6 @@ import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
-import { ternRefCommand } from "./tern-ref.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
@@ -277,10 +276,6 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"fleet respawn": ["tmux"],
 	"fleet liveset": ["tern"],
 	"fleet tern-window": ["tern"],
-	"tern-ref build": ["tern"],
-	"tern-ref query": ["tern"],
-	"tern-ref validate": ["tern"],
-	"tern-ref drift": ["tern"],
 	"planning convert": ["br"],
 	"beads migrate": ["br", "python3"],
 	"beads clean-closes": ["br"],
@@ -5953,7 +5948,6 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 	return runPlanningScore({ kitRoot, ...(typeof repoFlag === "string" ? { repoPath: repoFlag } : {}), fleet: request.flags.has("--fleet"), cwd: process.cwd(), home: process.env.HOME, record: request.flags.has("--record") });
 }
 registerTernHandlers(registerCommandHandler);
-for (const subcommand of ["build", "query", "validate", "drift"]) registerCommandHandler(`tern-ref ${subcommand}`, ternRefCommand);
 registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand);
 function planningConvertCommand(request: ParsedCommand): CliResult {
 	const planFlag = request.flags.get("--plan");
