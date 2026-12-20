@@ -37,6 +37,7 @@ JUDGING_FILES = (
     "scripts/fresh-gate-ledger.py",
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",
     "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts",
+    "src/kitlib/stream.mjs",
     "src/kitlib/lock.ts", "src/kitlib/proc.ts",
     "scripts/kitlib_run.py", "scripts/kitlib_tmp.py",
     "scripts/fixed-env.sh",
