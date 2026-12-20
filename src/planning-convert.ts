@@ -8,6 +8,7 @@ import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
 import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts";
 import { checkPlanningStations, planningStationLines, type PlanningStationReport } from "./planning-stations.ts";
+import { decodeNativeDependencies, decodeNativeList, decodeNativeShow, decodeNativeShowRow, isJsonRecord, type NativeIssue, type NativeIssueDetails } from "./planning-native.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
 import { commandOf, expectedOf, parseBoxes, unreplayableReason } from "./verify.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
@@ -40,20 +41,6 @@ type CoverageFinding = { slug: string; line: number; letter: string; missing_pos
 type PlanCycle = { slugs: string[]; path: string[] };
 type CapturedCommand = { exit_code: number | null; stdout: string; stderr: string; error: string | null };
 type CreatedItem = { slug: string; title: string; id: string; line: number; external_ref: string };
-type NativeIssue = {
-	id: string;
-	title: string;
-	description: string;
-	acceptance_criteria: string;
-	status: string;
-	priority: Priority;
-	issue_type: string;
-	labels: string[];
-	dependency_count: number;
-	external_ref: string | null;
-};
-type NativeIssueDetails = NativeIssue & { updated_at: string; parent: string | null; notes: string };
-type NativeDependency = { issue_id: string; depends_on_id: string; type: string; status: string };
 type ApplyWrite = {
 	kind: "EPIC_CREATED" | "ITEM_CREATED" | "AMENDED" | "DEPENDENCY_ADDED";
 	id: string;
@@ -68,8 +55,6 @@ type AmendedTarget = { id: string; slugs: string[]; acceptance_added: string[]; 
 type ForeignTarget = { status: "FOREIGN"; id: string; slug: string };
 type ApplyFailure = { step: string; message: string; exit_code: number | null; stdout: string; stderr: string; reconciliation_error?: string };
 type ApplyReconciliation = { writes: ApplyWrite[]; error: string | null };
-type NativeList = { issues: NativeIssue[]; error: string | null };
-type Priority = 0 | 1 | 2 | 3 | 4;
 type BeadScoreMetrics = { median_chars: number | null; acceptance_share: number | null; deps_per_bead: number | null; mission_beads: number | null };
 type PlanningBeadMetrics = { median_description_chars: number | null; planning_score_median_chars: number | null; acceptance_share: number | null; deps_per_bead: number | null; mission_beads: number | null };
 type CreateFailure = { slug: string; line: number | null; exit_code: number | null; stdout: string; stderr: string; error: string | null };
@@ -164,11 +149,11 @@ type ConvertReport = {
 	text?: string;
 };
 type BrExitCode = 0 | 1 | 2 | 3 | 4;
-const ALLOWED_PRIORITIES: Priority[] = [0, 1, 2, 3, 4];
 
 type BlockHeader = { slug: string; title: string; inlineType: string | null; inlinePriority: string | null; error: string | null };
 const BR_TIMEOUT_MS = 60_000;
 const BR_MAX_BUFFER = 64 * 1024 * 1024;
+const ADMISSION_SHOW_BATCH = 256; // Bound each argv and detail response; ordinary missions fit one show.
 const KNOWN_FIELDS = ["type", "priority", "labels", "depends-on", "relates", "remove-depends-on", "existing", "parent", "discovered-from", "WHAT", "WHY", "ACCEPTANCE", "NO-CLAIM", "OUTPUT", "INPUT", "ORACLE"] as const;
 const ALLOWED_LABEL_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:";
 const ALLOWED_SLUG_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-";
@@ -720,115 +705,7 @@ function createdId(stdout: string): string | null {
 	return value.id;
 }
 
-function decodeNativeList(stdout: string): NativeList {
-	let value: unknown;
-	try { value = JSON.parse(stdout); }
-	catch (error) { return { issues: [], error: "br list returned invalid JSON: " + (error instanceof Error ? error.message : String(error)) }; }
-	let values: unknown[];
-	if (Array.isArray(value)) values = value;
-	else if (typeof value === "object" && value !== null && "issues" in value && Array.isArray(value.issues)) values = value.issues;
-	else return { issues: [], error: "br list JSON did not contain an issues array" };
-	const issues: NativeIssue[] = [];
-	for (let index = 0; index < values.length; index++) {
-		const row = values[index];
-		if (typeof row !== "object" || row === null || Array.isArray(row))
-			return { issues: [], error: "br list issue " + index + " has an invalid shape" };
-		// Native br omits empty optional text/labels; present invalid values still refuse.
-		const description = "description" in row ? row.description ?? "" : "";
-		const acceptance = "acceptance_criteria" in row ? row.acceptance_criteria ?? "" : "";
-		const rawLabels = "labels" in row ? row.labels : undefined;
-		if (!("id" in row) || typeof row.id !== "string" ||
-			!("title" in row) || typeof row.title !== "string" ||
-			typeof description !== "string" ||
-			typeof acceptance !== "string" ||
-			!("status" in row) || typeof row.status !== "string" ||
-			!("priority" in row) || typeof row.priority !== "number" ||
-			!("issue_type" in row) || typeof row.issue_type !== "string" ||
-			(rawLabels !== undefined && !Array.isArray(rawLabels)) ||
-			!("dependency_count" in row) || typeof row.dependency_count !== "number")
-			return { issues: [], error: "br list issue " + index + " has an invalid shape" };
-		const priority = ALLOWED_PRIORITIES.find((candidate) => candidate === row.priority);
-		if (priority === undefined) return { issues: [], error: "br list issue " + index + " has an invalid priority" };
-		const labels: string[] = [];
-		if (rawLabels !== undefined) {
-			for (const label of rawLabels) {
-				if (typeof label !== "string") return { issues: [], error: "br list issue " + index + " has a non-string label" };
-				labels.push(label);
-			}
-		}
-		const externalRef = "external_ref" in row && typeof row.external_ref === "string" ? row.external_ref : null;
-		issues.push({ id: row.id, title: row.title, description,
-			status: row.status, priority, issue_type: row.issue_type, labels, dependency_count: row.dependency_count, external_ref: externalRef, acceptance_criteria: acceptance });
-	}
-	return { issues, error: null };
-}
-
-function decodeNativeShow(stdout: string, requestedId: string): { issue: NativeIssueDetails | null; error: string | null } {
-	let value: unknown;
-	try { value = JSON.parse(stdout); }
-	catch (error) { return { issue: null, error: "br show returned invalid JSON: " + (error instanceof Error ? error.message : String(error)) }; }
-	if (!Array.isArray(value) || value.length !== 1) return { issue: null, error: "br show did not return exactly one issue" };
-	const row = value[0];
-	if (typeof row !== "object" || row === null || Array.isArray(row)) return { issue: null, error: "br show issue has an invalid shape" };
-	const record = row as Record<string, unknown>;
-	if (record.id !== requestedId) return { issue: null, error: "br show returned a different issue id" };
-	const description = record.description ?? "";
-	const acceptance = record.acceptance_criteria ?? "";
-	const rawLabels = record.labels;
-	if (typeof record.title !== "string" || typeof description !== "string" ||
-		typeof acceptance !== "string" || typeof record.status !== "string" ||
-		typeof record.priority !== "number" || !ALLOWED_PRIORITIES.includes(record.priority as Priority) ||
-		typeof record.issue_type !== "string" || (rawLabels !== undefined && !Array.isArray(rawLabels)))
-		return { issue: null, error: "br show issue has an invalid field shape" };
-	if (typeof record.updated_at !== "string") return { issue: null, error: "br show issue has no updated_at value" };
-	if ("parent" in record && record.parent !== null && typeof record.parent !== "string")
-		return { issue: null, error: "br show issue has an invalid parent value" };
-	if ("notes" in record && record.notes !== null && typeof record.notes !== "string")
-		return { issue: null, error: "br show issue has invalid notes" };
-	const labels: string[] = [];
-	if (rawLabels !== undefined) {
-		for (const label of rawLabels) {
-			if (typeof label !== "string") return { issue: null, error: "br show issue has a non-string label" };
-			labels.push(label);
-		}
-	}
-	if ("external_ref" in record && record.external_ref !== null && typeof record.external_ref !== "string")
-		return { issue: null, error: "br show issue has an invalid external_ref" };
-	return {
-		issue: {
-			id: requestedId, title: record.title, description,
-			acceptance_criteria: acceptance, status: record.status,
-			priority: record.priority as Priority, issue_type: record.issue_type, labels,
-			dependency_count: 0, external_ref: typeof record.external_ref === "string" ? record.external_ref : null,
-			updated_at: record.updated_at, parent: typeof record.parent === "string" ? record.parent : null,
-			notes: typeof record.notes === "string" ? record.notes : "",
-		},
-		error: null,
-	};
-}
-
-function decodeNativeDependencies(stdout: string, issueId: string): { dependencies: NativeDependency[]; error: string | null } {
-	let value: unknown;
-	try { value = JSON.parse(stdout); }
-	catch (error) { return { dependencies: [], error: "br dep list returned invalid JSON: " + (error instanceof Error ? error.message : String(error)) }; }
-	if (!Array.isArray(value)) return { dependencies: [], error: "br dep list JSON was not an array" };
-	const dependencies: NativeDependency[] = [];
-	for (let index = 0; index < value.length; index++) {
-		const row = value[index];
-		if (typeof row !== "object" || row === null || Array.isArray(row) ||
-			!("issue_id" in row) || typeof row.issue_id !== "string" ||
-			!("depends_on_id" in row) || typeof row.depends_on_id !== "string" ||
-			!("type" in row) || typeof row.type !== "string" ||
-			!("status" in row) || typeof row.status !== "string")
-			return { dependencies: [], error: "br dep list row " + index + " has an invalid shape" };
-		if (row.issue_id !== issueId) return { dependencies: [], error: "br dep list returned an edge for a different issue" };
-		dependencies.push({ issue_id: row.issue_id, depends_on_id: row.depends_on_id, type: row.type, status: row.status });
-	}
-	return { dependencies, error: null };
-}
-
 type NativeCount = { count: number | null; error: string | null };
-const isJsonRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function nativeCount(output: string, label: string, arrayKeys: string[], countKeys: string[]): NativeCount {
 	let value: unknown;
@@ -2040,6 +1917,27 @@ function admissionAcceptance(text: string): string {
 	return splitPlanLines(canonicalAcceptance(text)).map(line => line.startsWith("- [x] ") ? "- [ ] " + line.slice(6) : line).join("\n").trim();
 }
 
+function readAdmissionDetails(projectedIds: Set<string>, readNative: (args: string[]) => string): Map<string, Record<string, unknown>> {
+	const rowsById = new Map<string, Record<string, unknown>>();
+	const ids = [...projectedIds];
+	for (let start = 0; start < ids.length; start += ADMISSION_SHOW_BATCH) {
+		const batch = ids.slice(start, start + ADMISSION_SHOW_BATCH);
+		const stdout = readNative(["show", "--", ...batch]);
+		let rows: unknown;
+		try { rows = JSON.parse(stdout); }
+		catch (error) { throw new Error("br show returned invalid JSON", { cause: error }); }
+		if (!Array.isArray(rows) || rows.length !== batch.length)
+			throw new Error("br show did not return a complete batch of " + batch.length + " issues");
+		const expected = new Set(batch);
+		for (const row of rows) {
+			if (!isJsonRecord(row) || typeof row.id !== "string" || !expected.delete(row.id))
+				throw new Error("br show returned an invalid, unexpected or repeated issue ID");
+			rowsById.set(row.id, row);
+		}
+	}
+	return rowsById;
+}
+
 function observeAdmissionProjection(items: PlanItem[], mission: string, readNative: (args: string[]) => string, diagnostics: AdmissionDiagnostic[]): AdmissionProjection {
 	const listed = decodeNativeList(readNative(["list", "--all", "--limit", "0"]));
 	if (listed.error) throw new Error(listed.error);
@@ -2079,15 +1977,22 @@ function observeAdmissionProjection(items: PlanItem[], mission: string, readNati
 	if (diagnostics.length) return { projection, acceptance };
 	const missionParents = byRef.get(mission);
 	const adjacency = new Map<string, string[]>();
+	const detailsById = readAdmissionDetails(projectedIds, readNative);
 	for (const item of items) {
 		const listedIssue = landed.get(item.slug)!;
 		const id = listedIssue.id;
 		const finding = (code: string, message: string, target = id) => diagnostics.push(admissionFinding(item, code, message, target));
-		const read = decodeNativeShow(readNative(["show", "--", id]), id);
+		const row = detailsById.get(id)!;
+		const read = decodeNativeShowRow(row, id);
 		if (!read.issue) throw new Error(read.error ?? "Invalid tracker show");
 		const details = read.issue;
+		// Native show and `dep list --direction down` use the same outgoing edge query.
+		// Show omits empty dependencies; the earlier list's count detects a missing edge array or read drift.
+		const dependencies = row.dependencies === undefined ? [] : row.dependencies;
+		if (!Array.isArray(dependencies)) throw new Error("br show returned invalid dependencies for " + id);
 		if (details.acceptance_criteria !== listedIssue.acceptance_criteria || details.external_ref !== listedIssue.external_ref
-			|| details.status !== listedIssue.status || details.issue_type !== listedIssue.issue_type)
+			|| details.status !== listedIssue.status || details.issue_type !== listedIssue.issue_type
+			|| dependencies.length !== listedIssue.dependency_count)
 			throw new Error("Tracker issue changed during admission: " + id);
 		const token = mission + ":" + item.slug;
 		const hasIdentity = details.external_ref === token || splitPlanLines(details.notes).some(note => note.trim() === token);
@@ -2103,17 +2008,18 @@ function observeAdmissionProjection(items: PlanItem[], mission: string, readNati
 		else if (stored !== admissionAcceptance(item.acceptance))
 			finding("REUSED_CONTENT_MISMATCH", "Landed acceptance differs from the reviewed plan");
 		acceptance.push([id, stored]);
-		const depRead = decodeNativeDependencies(readNative(["dep", "list", "--", id]), id);
-		if (depRead.error) throw new Error(depRead.error);
 		const edges: string[] = [];
-		for (const edge of depRead.dependencies) {
-			if (edge.type === "parent-child" || edge.type === "related" || edge.type === "discovered-from") continue;
-			if (edge.type !== "blocks") {
-				finding("UNSUPPORTED_NATIVE_EDGE", "Native dependency type outside the reviewed projection: " + edge.type, edge.depends_on_id);
+		for (const edge of dependencies) {
+			if (!isJsonRecord(edge) || typeof edge.id !== "string" || typeof edge.dependency_type !== "string" || typeof edge.status !== "string")
+				throw new Error("br show returned an invalid dependency for " + id);
+			const target = edge.id, type = edge.dependency_type;
+			if (type === "parent-child" || type === "related" || type === "discovered-from") continue;
+			if (type !== "blocks") {
+				finding("UNSUPPORTED_NATIVE_EDGE", "Native dependency type outside the reviewed projection: " + type, target);
 				continue;
 			}
-			if (!byId.has(edge.depends_on_id)) finding("DANGLING_DEPENDENCY", "Native blocking target is not in the selected tracker", edge.depends_on_id);
-			edges.push(edge.depends_on_id);
+			if (!byId.has(target)) finding("DANGLING_DEPENDENCY", "Native blocking target is not in the selected tracker", target);
+			edges.push(target);
 		}
 		edges.sort();
 		adjacency.set(id, edges);
@@ -2193,7 +2099,8 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	const planPath = resolve(cwd, options.planPath);
 	const planDir = dirname(planPath);
 	const mission = options.mission;
-	const deadline = performance.now() + Math.min(options.deadlineMs ?? BR_TIMEOUT_MS, BR_TIMEOUT_MS);
+	const budgetMs = Math.min(options.deadlineMs ?? BR_TIMEOUT_MS, BR_TIMEOUT_MS);
+	const deadline = performance.now() + budgetMs;
 	if (!isSlug(mission)) return { verdict: "FAIL", diagnostics: [{ code: "INVALID_MISSION", message: "--mission must be a lowercase slug" }] };
 	const readPlan = () => readLocalArtifact(planPath, { allowedRoot: options.allowedRoot ? cwd : planDir, maxBytes: MAX_PLAN_BYTES });
 	let plan; let source = "";
@@ -2235,13 +2142,13 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	if (!br.ok) return unknown("BR_UNAVAILABLE", br.reason);
 	const readNative = (args: string[]) => {
 		const remaining = deadline - performance.now();
-		if (remaining <= 0) throw new Error("Native admission read deadline exceeded");
+		if (remaining <= 0) throw new Error(`${args[0]} could not start within the ${budgetMs} ms native admission budget`);
 		const result = runSync([br.path, "--db", tracker.database, ...NATIVE_ARGS, "--json", ...args], {
 			cwd: tracker.commandCwd, deadline_s: remaining / 1000, max_output_bytes: BR_MAX_BUFFER,
 			env: { ...env, RUST_LOG: "warn" },
 		});
 		if (result.rc !== 0 || result.timed_out || result.truncated)
-			throw new Error(`${args[0]} failed (rc=${result.rc}, timeout=${result.timed_out}, truncated=${result.truncated}): ${new TextDecoder().decode(result.stderr).trim()}`);
+			throw new Error(`${args[0]} failed (rc=${result.rc}, timeout=${result.timed_out}, truncated=${result.truncated}) within the ${budgetMs} ms native admission budget: ${new TextDecoder().decode(result.stderr).trim()}`);
 		return new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
 	};
 	let observation: AdmissionProjection;
