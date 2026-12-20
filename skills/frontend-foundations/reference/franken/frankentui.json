@@ -1,4 +1,11 @@
 {
+ "credit": {
+  "author": "Jeffrey Emanuel (Dicklesworthstone)",
+  "source_url": "https://frankentui.com",
+  "license": "paid",
+  "paid_service_url": "https://jeffreys-skills.md",
+  "note": "Measurement record of a public site's computed styles and accessibility tree (evidence in spec/v1/tokens.json); the subject is Jeffrey Emanuel's work, not ours."
+ },
  "coverage": {
   "elements_total": 3807,
   "sheets": [
