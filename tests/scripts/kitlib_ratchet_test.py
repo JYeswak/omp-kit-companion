@@ -10,6 +10,7 @@ Every fixture repo lives in a kitlib-owned temp dir.
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import importlib.util
 import io
@@ -22,6 +23,7 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("kitlib_ratchet", ROOT / "scripts" / "kitlib_ratchet.py")
@@ -45,6 +47,40 @@ def judge(lang: str, source: str):
 def active(lang: str, source: str) -> list:
     return [(f.line, f.rule) for f in judge(lang, source).active()]
 
+
+LINEAR_RATIO_LIMIT = 10.0  # 4x input: linear ~4x, quadratic ~16x.
+
+
+def near_miss_is_linear(make_source, scan, base: int):
+    """Compare CPU time at base and 4x input: linear ~4x, quadratic ~16x."""
+    def timed(source: str) -> float:
+        gc.collect()
+        started = time.process_time()
+        scan(source)
+        return time.process_time() - started
+
+    small_source = make_source(base)
+    large_source = make_source(base * 4)
+    scan(small_source)  # warm imports, regex caches and the scanner itself
+    small = timed(small_source)
+    large = timed(large_source)
+    ratio = large / max(small, 1e-9)
+    return ratio <= LINEAR_RATIO_LIMIT, ratio
+
+
+# (label, lang, base size, source builder); the large size is 4 * base.
+NEAR_MISS_CASES = [
+    ("ts Bun spacing", "ts", 50_000, lambda n: "Bun." + " " * n + "spaw\n"),
+    ("ts child_process spawn", "ts", 12_500,
+     lambda n: 'import { spawn } from "child_process";\n' + "spawn " * n + "\n"),
+    ("ts child_process namespace", "ts", 12_500,
+     lambda n: 'import * as cp from "child_process";\n' + "cp . " * n + "\n"),
+    ("sh timeout options", "sh", 15_000, lambda n: "timeout " + "-k " * n + "\n"),
+    ("sh absolute path near miss", "sh", 25_000,
+     lambda n: "/" + "a/" * n + "timeoutx 5 cmd\n"),
+    ("sh attached -timeout", "sh", 12_500, lambda n: "x" + "-timeout" * n + "\n"),
+    ("sh repeated timeout path", "sh", 500, lambda n: "/" + "timeout/" * n + "x\n"),
+]
 
 # (lang, source, line that must fire, construct named in the detail)
 FIRE = [
@@ -142,21 +178,17 @@ class Fire(unittest.TestCase):
         self.assertEqual([f.rule for f in checker.check_source(source, "big.py", "py").active()], ["too-large"])
 
     def test_long_near_miss_lines_stay_linear(self) -> None:
-        # Adversarial near misses for every regex and hand scanner: long runs
-        # of almost-matching text must judge in well under a second.
-        cases = [
-            ("ts", "Bun." + " " * 200_000 + "spaw\n"),
-            ("ts", 'import { spawn } from "child_process";\n' + "spawn " * 50_000 + "\n"),
-            ("ts", 'import * as cp from "child_process";\n' + "cp . " * 50_000 + "\n"),
-            ("sh", "timeout " + "-k " * 60_000 + "\n"),
-            ("sh", "/" + "a/" * 100_000 + "timeoutx 5 cmd\n"),
-            ("sh", "x" + "-timeout" * 50_000 + "\n"),
-        ]
-        for lang, source in cases:
-            with self.subTest(lang=lang, head=source[:20]):
-                started = time.monotonic()
-                judge(lang, source)
-                self.assertLess(time.monotonic() - started, 1.0)
+        # Adversarial near misses for every regex and hand scanner: 4x longer
+        # almost-matching text must stay within a constant CPU-time factor
+        # (linear ~4x, quadratic ~16x), so host load cannot fail a valid scan.
+        for label, lang, base, make_source in NEAR_MISS_CASES:
+            with self.subTest(label=label, lang=lang):
+                linear, ratio = near_miss_is_linear(
+                    make_source, lambda source, lang=lang: judge(lang, source), base)
+                self.assertTrue(
+                    linear,
+                    f"{label}: 4x CPU-time ratio {ratio:.2f} exceeds {LINEAR_RATIO_LIMIT:.1f}",
+                )
 
 
 class Suppressions(unittest.TestCase):
@@ -426,6 +458,31 @@ class Ratchet(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             self.assertEqual(checker.main([os.path.join(self.repo, "missing")]), 2)
         self.assertIn("kitlib_ratchet: no such path", err.getvalue())
+
+    def test_quadratic_near_miss_is_rejected(self) -> None:
+        # In-tree mutant: dropping the linear path-run reuse makes repeated
+        # near-miss timeout path words quadratic. The same complexity check
+        # used by Fire.test_long_near_miss_lines_stay_linear must reject it.
+        def naive_words(code: str, pattern):
+            for match in pattern.finditer(code):
+                start = match.start()
+                run = start
+                while run > 0 and core._sh_path_char(code[run - 1]):
+                    run -= 1
+                if start and code[start - 1] == "/":
+                    if code[run] == "/":
+                        yield run, match.end()
+                else:
+                    yield start, match.end()
+
+        with mock.patch.object(core, "sh_command_words", naive_words):
+            linear, ratio = near_miss_is_linear(
+                lambda n: "/" + "timeout/" * n + "x\n",
+                lambda source: judge("sh", source),
+                200,
+            )
+        self.assertFalse(linear, f"quadratic mutant passed with CPU-time ratio {ratio:.2f}")
+        self.assertGreater(ratio, LINEAR_RATIO_LIMIT)
 
     def test_tree_judges_regular_files_only(self) -> None:
         # A socket made open() fail (OSError 102, 2026-10-23 --tree over var/agent-tmp) and a FIFO would block it forever.

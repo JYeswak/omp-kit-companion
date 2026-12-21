@@ -1,0 +1,1 @@
+- The kitlib ratchet test suite no longer fails on a loaded host: the long near-miss scan check now compares 1x and 4x CPU time instead of asserting a one-second wall-clock ceiling, and an in-tree test confirms a quadratic near-miss scan is still rejected.
