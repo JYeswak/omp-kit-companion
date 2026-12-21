@@ -341,7 +341,7 @@ async function relcopyRun(withCopy: boolean): Promise<{ rc: number; stdout: stri
 }
 test("RELSCRIPTCOPY1 release-local.sh re-execs an owned scratch copy at startup", () => {
 	const script = readFileSync(join(ROOT, "scripts/release-local.sh"), "utf8");
-	for (const line of ["OMP_KIT_RELEASE_LOCAL_COPIED", "release-local-copy", 'exec /bin/bash "$_rlc_copy"',
+	for (const line of ["OMP_KIT_RELEASE_LOCAL_COPIED", "release-local-copy", 'exec /bin/sh "$_rlc_helper" --release-runner -- /bin/bash "$_rlc_copy"',
 		'"${BASH_SOURCE[0]}"', "OMP_KIT_RELEASE_LOCAL_ROOT"]) expect(script).toContain(line);
 	expect(script.indexOf("OMP_KIT_RELEASE_LOCAL_COPIED")).toBeLessThan(script.indexOf("REPO="));
 	expect(runFixture(["bash", "-n", join(ROOT, "scripts/release-local.sh")], { cwd: ROOT, floor_s: 30 }).rc).toBe(0);
