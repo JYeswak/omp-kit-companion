@@ -54,7 +54,7 @@ import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { inspectOmpSessions } from "./session-doctor.ts";
 import { censusLoad, loadAlert } from "./load-doctor.ts";
 import { desktopTernWindow } from "./tern-native.ts";
-import { defaultTernIo } from "./plane-tern.ts";
+import { defaultTernIo, type TernSeatBinding } from "./plane-tern.ts";
 import { inspectSecrets, secretsScanInputFromEnv } from "./secrets-doctor.ts";
 import { runWorktreeResync, staleWorktreeDoctor } from "./worktree-resync.ts";
 import { inspectPushLatency } from "./push-latency.ts";
@@ -121,7 +121,8 @@ import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./hold
 import { checkInfraCandidate, diffInfraPins, loadGate, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
 import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPins, installedDependents, planUpgrade, verifyDependents } from "./infra-upgrade.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
-import { acknowledgeTernPending, proveSend, proveTernCliSend, routeSendTarget, ternSendSeat, ternSteerQueued } from "./send.ts";
+import { acknowledgeTernPending, dispatchCliSend, routeSendTarget, ternSendSeat } from "./send.ts";
+import { findSeatRecordForPane, gateSeatChannelSend, NO_SEAT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { auditReservationAge } from "./reservation-age.ts";
@@ -147,7 +148,7 @@ import { ccSpool, type CcSpool } from "./cc-spool.ts";
 import { custodyCheckCommand } from "./custody.ts";
 import { intakeCommand } from "./intake-verb.ts";
 import { valueCommand } from "./value.ts";
-import { createImsgRunner, findImsgBin, notifyBlocked, pollBridge, probeSelfChatMode, readBridgeConfig, resolveBridgeSendTarget, restoreNotice, restoreNoticeDue, runBrief, sendReply, type BridgeConfig, type RestoreSeat } from "./imessage-bridge.ts";
+import { createImsgRunner, findImsgBin, notifyBlocked, pollBridge, probeSelfChatMode, readBridgeConfig, restoreNotice, restoreNoticeDue, runBrief, sendReply, type BridgeConfig, type Deliver, type RestoreSeat } from "./imessage-bridge.ts";
 import { loadFleetWatchConfig } from "./fleet-watch.ts";
 import { looksSecret } from "./mcp-sources.ts";
 import { formatNext, next } from "./next.ts";
@@ -4011,8 +4012,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					[{ code: "IMSG_UNAVAILABLE", message: "imessage-bridge needs the native imsg binary, which is not on PATH",
 						remediation: "Install imsg (brew install steipete/tap/imsg); the next tick retries. Install itself is unaffected." }]);
 			}
-			const dropDir = join(dirname(jobsDir), "send-drop");
-			const poll = await pollBridge({ home, config: resolved.config, imsgBin: bin, deliver: bridgeDeliver(dropDir, resolved.config) });
+			const poll = await pollBridge({ home, config: resolved.config, imsgBin: bin, deliver: bridgeDeliver(home, resolved.config) });
 			if (poll.status !== "OK") {
 				return fail(1, "FINDINGS", { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, ...poll.receipt },
 					[{ code: poll.status, message: `imessage-bridge tick ended ${poll.status}`, remediation: "Read the receipt; the cursor still guards redelivery." }]);
@@ -4417,13 +4417,16 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 	// SEND1 Tern route (rz5.125) + TERNADDR1 (ompkit-fixjo): a tern:<block> pane is a Tern seat; tmux is never consulted.
 	const route = routeSendTarget(pane);
 	if (route.route === "refused") return refusal(route.code, route.detail, "Address a Tern seat as tern:<decimal block id> from `tern inspect --json`; nothing was sent.");
+	let ternSeat: TernSeatBinding | undefined;
 	if (route.route === "tern") {
 		let config: unknown = null;
 		try { config = JSON.parse(readFileSync(fleetWatchConfigPath(serviceHome()), "utf8")); } catch { config = null; }
 		const flag = (name: string): string | undefined => { const value = request.flags.get(name); return typeof value === "string" ? value : undefined; };
-		const seat = ternSendSeat(config, session, pane, { cwd: flag("--cwd"), ternSession: flag("--tern-session"), windowKey: flag("--window-key") });
-		const tern = await proveTernCliSend({ session: seat.session, pane, message: messageParts.join(" "), dropDir, cwd: seat.cwd,
-			windowKey: seat.windowKey, noBeadReason, untilDeliveredMs });
+		ternSeat = ternSendSeat(config, session, pane, { cwd: flag("--cwd"), ternSession: flag("--tern-session"), windowKey: flag("--window-key") });
+	}
+	const dispatched = await dispatchCliSend({ session, pane, message: messageParts.join(" "), dropDir, noBeadReason, untilDeliveredMs, ternSeat });
+	if (dispatched.route === "tern") {
+		const tern = dispatched.result;
 		if (tern.status === "REFUSED") return refusal(tern.code, tern.detail, tern.code === "TERN_WINDOW_UNBOUND"
 			? "Open the fleet Tern window with `tern --control EP` and pass --window-key EP (or set windowKey in fleet-watch.json); nothing was sent."
 			: tern.code === "REPLACED_UNPROVEN" ? tern.detail : "Nothing was sent; fix the named cause and resend.");
@@ -4435,18 +4438,7 @@ async function sendCommand(request: ParsedCommand): Promise<CliResult> {
 			errors: [{ code: tern.status, message: tern.detail,
 				remediation: tern.drop_path ? `Relay the message manually; the full text is at ${tern.drop_path}.` : "Retry the send; no drop file was written." }] };
 	}
-	const result = await proveSend({ session, pane, message: messageParts.join(" "), noBeadReason,
-		dropDir,
-		admission: {
-			launcherBinding: "none",
-			authority: "ACTIVE",
-			authorityConfirmed: true,
-			authorityGeneration: `send/${session}/${pane}`,
-			launchers: [],
-			keeper: null,
-			packet: { action: "send", ownedAction: "send", generation: `send/${session}/${pane}` },
-			governedActions: ["send"],
-		} });
+	const result = dispatched.result;
 	if (result.status === "BEAD_REQUIRED") {
 		return refusal("BEAD_REQUIRED", "A work dispatch must cite a bead id (kernel inv 4: beads are the execution substrate)",
 			"Nothing was sent: cite the bead from br ready, or create it first; for a deliberate exception pass --no-bead-reason \"<why>\".");
@@ -4849,7 +4841,7 @@ registerCommandHandler("heavy check-lease", async ({ argument, flags }): Promise
 registerCommandHandler("send", sendCommand);
 
 /** IMSGCHIEF1: shared resolve for the imessage verbs: absolute HOME, state root, config, imsg. */
-function imessageBase(request: ParsedCommand): { home: string; stateRoot: string; config: BridgeConfig; imsgBin: string } | CliResult {
+function imessageBase(request: ParsedCommand): { home: string; config: BridgeConfig; imsgBin: string } | CliResult {
 	let home: string;
 	try {
 		home = serviceHome();
@@ -4870,35 +4862,26 @@ function imessageBase(request: ParsedCommand): { home: string; stateRoot: string
 			errors: [{ code: "IMSG_UNAVAILABLE", message: `${request.command.name} needs the native imsg binary, which is not on PATH`,
 				remediation: "Install imsg (brew install steipete/tap/imsg), then re-run; nothing was delivered." }], verification: "NOT_RUN" };
 	}
-	return { home, stateRoot, config: resolved.config, imsgBin };
+	return { home, config: resolved.config, imsgBin };
 }
 
-/**
- * IMSGLIVE1: one bridge text to the lead seat. A `tern:<id>` pane delivers
- * through the Tern send (the same path `omp-kit send <session> tern:<id>
- * --cwd <cwd>` uses) with the bridge cwd and identity project; anything
- * else keeps the legacy tmux proveSend path.
- */
-function bridgeDeliver(dropDir: string, config: BridgeConfig): (text: string) => Promise<{ ok: boolean; marker: string; code: string; queued?: boolean }> {
-	const target = resolveBridgeSendTarget(config);
-	if (target.route === "tern") {
-		return async text => {
-			const proved = await proveTernCliSend({ session: target.session, pane: target.pane, message: text, dropDir,
-				...(target.cwd === undefined ? {} : { cwd: target.cwd }),
-				...(target.identityProject === undefined ? {} : { identityProject: target.identityProject }),
-				noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env });
-			// A dispatched native steer with proof pending is queued at the
-			// seat's next turn boundary: the cursor advances so the next
-			// tick never re-steers it. Any other non-OK keeps the cursor.
-			const queued = ternSteerQueued(proved.status, proved.code);
-			return { ok: proved.status === "OK", marker: proved.marker, code: proved.code, ...(queued ? { queued: true as const } : {}) };
-		};
-	}
+/** Bridge prompts go directly to a fresh, bound seat inbox, never through its composer. */
+function bridgeDeliver(home: string, config: BridgeConfig): Deliver {
+	const route = routeSendTarget(config.pane);
+	const stateDir = seatChannelStateDir(process.env, home);
 	return async text => {
-		const proved = await proveSend({ session: target.session, pane: target.pane, message: text, dropDir,
-			noBeadReason: "imessage-bridge relay of Joshua's iMessage text; not a work dispatch", env: process.env, pollMs: 100 });
-		const queued = proved.status === "PENDING_SUBMIT";
-		return { ok: proved.status === "OK" || proved.status === "DELIVERED", marker: proved.marker, code: proved.liveset_code ?? proved.code ?? proved.status, ...(queued ? { queued: true as const } : {}) };
+		if (route.route !== "tern") return { ok: false, marker: "", code: route.route === "refused" ? route.code : "TMUX_SEND_DISABLED" };
+		const seat = findSeatRecordForPane(stateDir, config.pane, { cwd: config.cwd });
+		if (seat.status !== "FRESH") return { ok: false, marker: "", code: NO_SEAT };
+		const held = gateSeatChannelSend(loadFleetLiveset(process.env, home), seat, config.pane);
+		if (held) return { ok: false, marker: "", code: held.code };
+		const outcome = await sendSeatChannelMessage({
+			stateDir, record: seat.record, content: text, pollMs: 100, deadlineMs: 15_000, wait: Bun.sleep, now: Date.now,
+		});
+		if (outcome.status === "REFUSED" && outcome.receipt?.status !== "reconciled") return { ok: false, marker: "", code: outcome.code };
+		// Checkpoint a published request as queued even if its delivery remains unproved.
+		const delivered = outcome.status === "DELIVERED";
+		return { ok: delivered, marker: outcome.requestId ?? "", code: outcome.code, queued: !delivered };
 	};
 }
 
@@ -4939,7 +4922,7 @@ async function readRestoreNotice(home: string, config: BridgeConfig, imsgBin: st
 async function imessagePollCommand(request: ParsedCommand): Promise<CliResult> {
 	const base = imessageBase(request);
 	if (!("config" in base)) return base;
-	const poll = await pollBridge({ home: base.home, config: base.config, imsgBin: base.imsgBin, deliver: bridgeDeliver(join(base.stateRoot, "send-drop"), base.config) });
+	const poll = await pollBridge({ home: base.home, config: base.config, imsgBin: base.imsgBin, deliver: bridgeDeliver(base.home, base.config) });
 	if (poll.status !== "OK") {
 		return { code: 1, data: { overall: "FINDINGS", command: "imessage poll", ...poll.receipt },
 			errors: [{ code: poll.status, message: `imessage poll ended ${poll.status}`, remediation: "Read the receipt fields; the cursor still guards redelivery." }], verification: "UNVERIFIED" };
