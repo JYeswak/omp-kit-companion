@@ -112,7 +112,17 @@ exec '${python}' "$@"
 
 	const source = readFileSync(gate, "utf8");
 	const probe = join(fx.dir, "fulljudge-probe.sh");
-	writeFileSync(probe, `set -eu\ngate_defer_record=1\nlast_record_tests=0; last_record_files=0\n${gateFunctions(source, ["fail", "run_step", "heavy_step", "print_budget_skip", "select_affected_tests", "test_workers", "run_affected_tests", "changed_code", "deleted_code", "expand_changed_with_importers", "apply_ci_only", "record_run", "gate_focused"])}rc=0\nrun_step focused gate_focused || rc=$?\ngate_defer_record=0\nrecord_run "$last_record_tests" "$last_record_files" "$rc"\nexit "$rc"\n`);
+	// Match the real gate and remedy: the caller's Python may differ from the pinned judge.
+	writeFileSync(probe, `set -eu
+. "$SCRIPT_DIR/fixed-env.sh"
+gate_defer_record=1
+last_record_tests=0; last_record_files=0
+${gateFunctions(source, ["fail", "capsule_quote", "capsule_stage", "run_step", "heavy_step", "print_budget_skip", "select_affected_tests", "test_workers", "run_affected_tests", "changed_code", "deleted_code", "expand_changed_with_importers", "apply_ci_only", "record_run", "gate_focused"])}rc=0
+run_step focused gate_focused || rc=$?
+gate_defer_record=0
+record_run "$last_record_tests" "$last_record_files" "$rc"
+exit "$rc"
+`);
 	const gateEnv = { ...process.env, ...fx.env, ROOT: repo, TMPDIR: callerTmp, WORK: fx.dir, FRESH_GATE_LEDGER: "", FRESH_GATE_REPO: repo, COMMIT: commit, ARCHIVE_DIR: archive, SCRIPT_DIR: join(root, "scripts"), CHANGED: "scripts/pysafe.py", FULL_SUITE_VERDICT_CACHE_DIR: cache };
 	const runGate = () => {
 		const result = runSync(["sh", probe], { env: gateEnv, deadline_s: fixtureDeadlineS(120) });
@@ -139,12 +149,12 @@ exec '${python}' "$@"
 	expect(reused.code).toBe(0);
 	expect(reused.out).toContain(`FRESH-GATE: VERDICT FULL_SUITE_REUSED tree=${tree}`);
 
-	// Planted negative: the same tree recorded under this judge is still MISS from another judge.
+	// Change only the judge bytes, not the interpreter used for lookup.
 	const other = join(fx.dir, "other-judge");
 	copyJudgingFiles(other);
 	unlinkSync(join(other, "scripts/suite-metrics.py"));
 	writeFileSync(join(other, "scripts/suite-metrics.py"), `${readFileSync(join(root, "scripts/suite-metrics.py"), "utf8")}\n# FULLJUDGE1 planted-negative judge\n`);
-	const negative = runSync(["python3", "scripts/full-suite-verdict-store.py", "require-pass", "--repo", repo, "--tree", tree, "--role", "main", "--judge-root", other, "--suite-root", archive], {
+	const negative = runSync(["sh", "-ec", '. "$1"; shift; exec python3 "$@"', "fulljudge-negative", join(root, "scripts/fixed-env.sh"), "scripts/full-suite-verdict-store.py", "require-pass", "--repo", repo, "--tree", tree, "--role", "main", "--judge-root", other, "--suite-root", archive], {
 		env: { ...process.env, ...fx.env, FULL_SUITE_VERDICT_CACHE_DIR: cache }, cwd: root, deadline_s: fixtureDeadlineS(30),
 	});
 	expect(negative.rc).not.toBe(0);
