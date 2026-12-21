@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -84,7 +84,8 @@ describe("REPROXM1 repro check compares two machines byte for byte", () => {
 			};
 			git("init", "--quiet", "--template=");
 			writeFileSync(join(repo, "input.txt"), "pinned\n");
-			git("add", "input.txt");
+			symlinkSync("input.txt", join(repo, "input-link"));
+			git("add", "input.txt", "input-link");
 			git("commit", "--quiet", "-m", "pinned");
 			const commit = git("rev-parse", "HEAD");
 			writeFileSync(join(repo, "input.txt"), "new HEAD\n");
@@ -108,11 +109,16 @@ done
 cd "$worker"
 ${corrupt ? 'for f in *.tar.gz; do if [ -f "$f" ]; then printf corrupt >>"$f"; fi; done' : ""}
 "$@"
+# RCH's result recovery rejects symlinks instead of returning the regular files.
+if [ -n "$(find "$dir" -type l -print)" ]; then
+	echo "symlink in recovery output" >&2
+	exit 1
+fi
 mv "$dir" "$OLDPWD/$dir"
 `);
 			chmodSync(stub, 0o755);
 			const checkPinned = runReproCheck({
-				artifact: 'test "$(cat input.txt)" = pinned && cp input.txt out.txt',
+				artifact: 'test "$(cat input-link)" = pinned && cp -L input-link out.txt && ln -s out.txt output-link',
 				hosts: HOSTS, commit, repo,
 				sourceDateEpoch: EPOCH, deadlineS: fixtureDeadlineS(),
 				runner: defaultHostRunner({ localHost: HOSTS[0], repo, rch: stub }),
