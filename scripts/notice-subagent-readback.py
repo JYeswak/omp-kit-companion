@@ -8,9 +8,11 @@ from datetime import datetime
 from io import BytesIO
 import json
 import math
+import os
 from pathlib import Path
 import re
 import signal
+import stat
 import sys
 import time
 from types import FrameType
@@ -20,6 +22,10 @@ sys.dont_write_bytecode = True
 from kitlib_artifact import ArtifactError, read_local_artifact  # noqa: E402
 
 MAX_FILE_BYTES = 16 * 1024 * 1024
+CHUNK_BYTES = 8 * 1024 * 1024
+HEAD_BYTES = 1024 * 1024
+MAX_LINE_BYTES = 1024 * 1024
+NOTICE_MARKER = b"kit-upgrade-notice"
 FIX_TOKEN = re.compile(rb"\bUPGNOTICESUB2\b")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 NOTICE_CONTENT = re.compile(
@@ -61,6 +67,19 @@ def read_bounded(path: Path, root: Path) -> bytes:
     return read_local_artifact(str(path), allowed_root=str(root), max_bytes=MAX_FILE_BYTES)["bytes"]
 
 
+def notice_fields(row: object, fix: tuple[int, ...]) -> tuple[bool, datetime | None]:
+    if not isinstance(row, dict):
+        return False, None
+    if row.get("type") != "custom_message" or row.get("customType") != "kit-upgrade-notice":
+        return False, None
+    content = row.get("content")
+    match = NOTICE_CONTENT.match(content) if isinstance(content, str) else None
+    loaded = version_tuple(match[2]) if match else None
+    if loaded is None or loaded < fix:
+        return True, None
+    return True, timestamp(row.get("timestamp"))
+
+
 def fix_release(releases: Path, counts: Counts) -> tuple[tuple[int, ...], str] | None:
     fix = None
     for changelog in releases.glob("*/CHANGELOG.md"):
@@ -99,10 +118,94 @@ def parent_path(value: object, profiles: Path) -> Path | None:
     return path if len(parts) >= 5 and parts[1:3] == ("agent", "sessions") else None
 
 
+def read_header(head: bytes, profiles: Path) -> tuple[bool, datetime | None, Path | None]:
+    for i, line in enumerate(BytesIO(head)):
+        if i >= 5:
+            break
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and row.get("type") == "session":
+            return True, timestamp(row.get("timestamp")), parent_path(row.get("parentSession"), profiles)
+    return False, None, None
+
+
+def scan_oversize(path: Path, profiles: Path, fix: tuple[int, ...]) -> Session | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            return None
+        header_seen, started, parent = read_header(os.pread(fd, HEAD_BYTES, 0), profiles)
+        if header_seen and parent is not None:
+            return None  # An oversize child transcript stays skipped.
+        if not header_seen:
+            try:
+                parts = path.relative_to(profiles).parts
+            except ValueError:
+                return None
+            # Only a direct session file can be a parent whose header is absent or late.
+            if not (len(parts) == 5 and parts[1:3] == ("agent", "sessions")):
+                return None
+
+        saw_notice = False
+        first_fixed_notice = None
+        carry = b""
+        for offset in range(0, info.st_size, CHUNK_BYTES):
+            try:
+                chunk = os.pread(fd, CHUNK_BYTES, offset)
+            except OSError:
+                return None
+            if not chunk:
+                break
+            data = carry + chunk
+            pos = 0
+            while pos <= len(data):
+                hit = data.find(NOTICE_MARKER, pos)
+                if hit == -1:
+                    break
+                start = data.rfind(b"\n", 0, hit) + 1
+                end = data.find(b"\n", hit)
+                if end == -1:
+                    break  # The candidate line continues in the next chunk.
+                pos = end + 1
+                try:
+                    row = json.loads(data[start:end])
+                except (ValueError, RecursionError):
+                    continue
+                found, seen_at = notice_fields(row, fix)
+                if not found:
+                    continue
+                saw_notice = True
+                if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
+                    first_fixed_notice = seen_at
+            last = data.rfind(b"\n")
+            carry = data[last + 1:] if last != -1 else data
+            if len(carry) > MAX_LINE_BYTES:
+                carry = b""
+        if carry and len(carry) <= MAX_LINE_BYTES and NOTICE_MARKER in carry:
+            try:
+                row = json.loads(carry)
+            except (ValueError, RecursionError):
+                row = None
+            found, seen_at = notice_fields(row, fix)
+            if found:
+                saw_notice = True
+                if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
+                    first_fixed_notice = seen_at
+        return Session(started, parent, saw_notice, first_fixed_notice)
+    finally:
+        os.close(fd)
+
+
 def scan_session(path: Path, profiles: Path, fix: tuple[int, ...]) -> Session | None:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
-            return None
+            return scan_oversize(path, profiles, fix)
         data = read_bounded(path, profiles)
     except (OSError, ArtifactError):
         return None
@@ -121,16 +224,12 @@ def scan_session(path: Path, profiles: Path, fix: tuple[int, ...]) -> Session | 
             header_seen = True
             started = timestamp(row.get("timestamp"))
             parent = parent_path(row.get("parentSession"), profiles)
-        if kind != "custom_message" or row.get("customType") != "kit-upgrade-notice":
+        found, seen_at = notice_fields(row, fix)
+        if not found:
             continue
         saw_notice = True
-        content = row.get("content")
-        match = NOTICE_CONTENT.match(content) if isinstance(content, str) else None
-        loaded = version_tuple(match[2]) if match else None
-        if loaded is not None and loaded >= fix:
-            seen_at = timestamp(row.get("timestamp"))
-            if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
-                first_fixed_notice = seen_at
+        if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
+            first_fixed_notice = seen_at
     return Session(started, parent, saw_notice, first_fixed_notice)
 
 
