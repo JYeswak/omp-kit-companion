@@ -69,19 +69,22 @@ fi
 set -euo pipefail
 
 # RELSCRIPTCOPY1 (ompkit-1ra0d.187): a landing that edits this file while a release runs used to kill
-# the running release with a bash syntax error, because bash reads this file incrementally. Copy this
-# file into the caller's owned scratch and re-exec the copy exactly once (marker), preserving argv and
-# exit status, so the running release never reads the checkout's file again.
+# the running release with a bash syntax error, because bash reads this file incrementally. Copy the
+# runner and its supervisor into the caller's owned scratch, then use the supervisor's runner mode so
+# cancellation is forwarded even while Bash waits on command substitution.
 if [ -z "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
-	if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR:-}" ]; then # tempsafe: reads only the caller's owned scratch path; the copy below creates no new temp root
+	if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR:-}" ]; then # tempsafe: reads only the caller's owned scratch path; the copies below create no new temp root
 		_rlc_dir="$TMPDIR/release-local-copy" # tempsafe: subdir of the caller's owned scratch, released with it
 		/bin/mkdir -p "$_rlc_dir"
 		_rlc_copy="$_rlc_dir/release-local.sh"
+		_rlc_helper="$_rlc_dir/limit-process-tree.sh"
 		/bin/cp -p "${BASH_SOURCE[0]}" "$_rlc_copy"
-		OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" exec /bin/bash "$_rlc_copy" ${1+"$@"}
+		/bin/cp -p "$ROOT/scripts/limit-process-tree.sh" "$_rlc_helper"
+		OMP_KIT_RELEASE_LOCAL_COPIED=1 OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" \
+			exec /bin/sh "$_rlc_helper" --release-runner -- /bin/bash "$_rlc_copy" ${1+"$@"}
 	fi
 fi
-unset _rlc_dir _rlc_copy || true
+unset _rlc_dir _rlc_copy _rlc_helper || true
 
 REPO="${OMP_KIT_REPO:-JYeswak/omp-kit-companion}"
 # Read-only probe exercises the same bootstrap as an actual cut, before any mutation.
@@ -258,6 +261,10 @@ if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an own
 # EXIT/HUP/INT/TERM traps: the build tree is its owned dir and cleanup runs first, as kitlib atexit work.
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$ROOT/scripts/kitlib-tmp.sh"
+# shellcheck source=scripts/kitlib-proc.sh
+. "$ROOT/scripts/kitlib-proc.sh"
+# shellcheck source=scripts/release-local-process.sh
+. "$ROOT/scripts/release-local-process.sh"
 kitlib_tmp WORK release-local
 CHILD=''
 PACKAGE_PENDING=0
@@ -265,15 +272,11 @@ UNLOCKED=0
 STARTED=$(date +%s)
 STAGE_LOG="$WORK/stages"
 : >"$STAGE_LOG"
-cleanup() {
-	# Finish release/install diagnostics before reporting the independent advance.
-	substep ''
-	stage ''
-	if [ -n "$CHILD" ]; then kill -TERM "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
-	drain_package_children
-	if [ "$UNLOCKED" = 1 ]; then security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2; fi
-	if command -v release_cutter_lock_release >/dev/null 2>&1; then release_cutter_lock_release "${CUTTER_LOCK_DIR:-}"; fi
-}
+if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
+	LIMIT_PROCESS_TREE="${BASH_SOURCE[0]%/*}/limit-process-tree.sh"
+else
+	LIMIT_PROCESS_TREE="$ROOT/scripts/limit-process-tree.sh"
+fi
 kitlib_tmp_atexit cleanup
 # ONECUTTER1 (ompkit-fl3o9): one machine-wide cutter lease; a second cutter refuses naming the holder.
 CUTTER_LOCK="${OMP_KIT_RELEASE_CUTTER_LOCK:-$HOME/.local/state/omp-kit/release-cutter.lock}"
@@ -281,7 +284,7 @@ release_cutter_lock_acquire "$CUTTER_LOCK" "$$" "${AGENT_NAME:-unknown}" "${VERS
 # bounded SECONDS CMD...: run CMD with a deadline and no terminal stdin, interruptible by the trap.
 bounded() {
 	local seconds=$1; shift
-	timeout "$seconds" "$@" </dev/null &
+	"$LIMIT_PROCESS_TREE" --release "$seconds" "$@" </dev/null &
 	CHILD=$!
 	local rc=0
 	wait "$CHILD" || rc=$?
@@ -340,15 +343,6 @@ verify_draft_assets() {
 			die "draft $platform archive differs from the draft index; retry: $resume"
 		check_packaged_config "$dir/omp-kit-v$VERSION-$platform.tar.gz"
 	done
-}
-# Bash's job table also covers a signal between launch and recording $!. Only
-# this batch creates background jobs while PACKAGE_PENDING is set.
-drain_package_children() {
-	[ "$PACKAGE_PENDING" = 1 ] || return 0
-	local jobs pid
-	jobs=$(jobs -pr)
-	for pid in $jobs; do kitlib_signal TERM "$pid" 2>/dev/null || true; done
-	for pid in $jobs; do wait "$pid" 2>/dev/null || true; done
 }
 # EMERGENCYCUT1: the shared current-floor gate. Prints the floor JSON, keeps it in FLOOR_OUT and the draft-body line
 # that binds an emergency permit's digest in EMERGENCY_MARKER. A permit admits only a run started with --emergency-cut.
@@ -844,7 +838,7 @@ if [ "$ADVANCE_ONLY" = 0 ]; then
 if [ "${RESUME_FROM_DRAFT:-0}" = 0 ]; then
 stage preflight
 [ "$(uname -s)" = Darwin ] || die "the local release runs on macOS (it signs and notarizes the darwin archive)"
-for tool in git gh jq python3 bun shasum codesign xcrun security spctl ditto plutil openssl curl tar timeout; do
+for tool in git gh jq python3 bun shasum codesign xcrun security spctl ditto plutil openssl curl tar; do
 	command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 if [ "$DRY_RUN" = 0 ] && [ "$INSTALL" = 1 ]; then
@@ -1045,7 +1039,7 @@ done
 PACKAGE_PENDING=1
 for i in "${!SHIP[@]}"; do
 	platform="${SHIP[$i]}"
-	TMPDIR="$WORK/tmp/$platform" timeout --kill-after=5s 900 \
+	TMPDIR="$WORK/tmp/$platform" "$LIMIT_PROCESS_TREE" --release --kill-after=5s 900 \
 		sh "$SRC/scripts/package-release.sh" --version "$VERSION" --platform "$platform" \
 		--out "$WORK/build/$platform" </dev/null >"$WORK/build/$platform/asset.json" 2>"$WORK/build/$platform/asset.err" &
 	PACKAGE_CHILDREN[i]=$!
@@ -1588,7 +1582,7 @@ if [ "${ADVANCE_ONLY:-0}" = 1 ]; then
 	fi
 	stage advance-only
 	resume="release-local --advance-only --version $VERSION"
-	for tool in git gh jq python3 bun tar timeout; do
+	for tool in git gh jq python3 bun tar; do
 		command -v "$tool" >/dev/null || die "missing tool: $tool; retry: $resume"
 	done
 	remote_tags="$(bounded 120 git -C "$ROOT" ls-remote --tags origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}")" ||
@@ -1673,7 +1667,7 @@ if [ "${RESUME_FROM_DRAFT:-0}" = 1 ]; then
 stage resume
 resume="release-local --resume-from-draft --version $VERSION"
 [ "$(uname -s)" = Darwin ] || die "the local release runs on macOS (it verifies the darwin archive); retry: $resume"
-for tool in git gh jq python3 bun curl shasum codesign spctl tar timeout; do
+for tool in git gh jq python3 bun curl shasum codesign spctl tar; do
 	command -v "$tool" >/dev/null || die "missing tool: $tool; retry: $resume"
 done
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com; retry: $resume"

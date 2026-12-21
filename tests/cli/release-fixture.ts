@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
+import { releaseShellArg } from "./release-local-fixture.ts";
 import { releaseBlock } from "../../scripts/readme-check.ts";
 
 // NEXTVERSION1 (ompkit-d8qic): shared main always states the version it ships as. A published vX is followed by
@@ -35,7 +36,9 @@ export function segment(start: string, end: string): string {
 	if (first < 0 || last < 0) throw new Error(`release-local boundary missing: ${start} / ${end}`);
 	return script.slice(first, last + end.length);
 }
-export const helpers = () => segment("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight");
+// The sliced bounded() runs through the production supervisor: every fixture
+// script that executes helpers() must export its path first.
+export const helpers = () => `LIMIT_PROCESS_TREE=${releaseShellArg(join(ROOT, "scripts", "limit-process-tree.sh"))}\n${segment("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight")}`;
 export const prelude = `set -euo pipefail
 die() { echo "release-local: refused: $*" >&2; exit 4; }
 say() { echo "== $*"; }
@@ -92,7 +95,7 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 	// release-local names the commit agent from AGENT_NAME or user.name; a grader shell may have neither.
 	git(repo, "config", "user.name", "fixture");
 	for (const dir of ["scripts", "changelog.d", ".github/workflows"]) mkdirSync(join(repo, dir), { recursive: true });
-	for (const name of ["release-notes.sh", "release-notes.ts", "release-preflight.sh", "release-train.sh", "stamp-release-line.sh", "kitlib-tmp.sh", "fixed-env.sh"])
+	for (const name of ["release-notes.sh", "release-notes.ts", "release-preflight.sh", "release-train.sh", "stamp-release-line.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "fixed-env.sh", "limit-process-tree.sh", "release-local-process.sh"])
 		copyFileSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
 	// Execute the real preflight in the fixture cwd without maintaining a second dependency closure.
 	writeFileSync(join(repo, "scripts/commit-preflight.sh"),
