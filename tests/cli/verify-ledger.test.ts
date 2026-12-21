@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import {
-	appendVerifyCorrection, beginVerifyAttempt, finalizeVerifyAttempt, inspectVerifyLedger, VERIFY_LEDGER_MAX_EVENT_BYTES,
+	appendVerifyCorrection, beginVerifyAttempt, finalizeVerifyAttempt, inspectVerifyLedger, rebindVerifyLedger, VERIFY_LEDGER_MAX_EVENT_BYTES,
 	type OriginalClaimEvidence, type VerifyAttemptBegin, type VerifyAttemptContext, type VerifyFinalEvidence,
 } from "../../src/verify-ledger.ts";
+import type * as VerifyLedger from "../../src/verify-ledger.ts";
 
 const unknownModel = { status: "UNKNOWN", reason: "NO_CAUSAL_MODEL" } as const;
 const author: OriginalClaimEvidence = {
@@ -407,5 +408,77 @@ test("F04 validates acceptance digests without consuming attempts and preserves 
 		expect(await finalizeVerifyAttempt(attempt, { ...bound, acceptance_sha256: "b".repeat(64) }, now + 5))
 			.toEqual({ status: "CONFLICT", reason: "FINALIZE_CONFLICT" });
 		expect(inspectVerifyLedger(fixture.root, now + 6).attempts[0]?.acceptance_sha256).toBe(bound.acceptance_sha256);
+	} finally { fixture.cleanup(); }
+});
+
+const rebindDay = Date.UTC(2026, 10, 22), rebindOptions = { reason: "volume-migration", originalSource: "time-machine:2026-12-20-152450" } as const;
+function copyRegisteredDay(root: string) {
+	const page = join(root, "verify-evidence", "2026-11-22.jsonl"), originalDir = join(root, "restored");
+	const original = join(originalDir, "2026-11-22.jsonl"), moved = join(root, "pre-move");
+	mkdirSync(originalDir, { mode: 0o700 });
+	const { dev, ino, size } = lstatSync(page);
+	renameSync(page, moved);
+	copyFileSync(moved, original);
+	copyFileSync(moved, page);
+	unlinkSync(moved);
+	expect(lstatSync(page).ino).not.toBe(ino);
+	expect(lstatSync(original).ino).not.toBe(ino);
+	return { page, original, originalDir, old: { dev, ino, size }, control: join(root, "verify-ledger-control", "control.json") };
+}
+
+test("verify ledger rebind refuses an absent registered page", async () => {
+	const fixture = state();
+	try {
+		recorded(await beginVerifyAttempt(fixture.root, context(), rebindDay));
+		recorded(await beginVerifyAttempt(fixture.root, context(), rebindDay + 86_400_000));
+		const { originalDir, control } = copyRegisteredDay(fixture.root);
+		unlinkSync(join(fixture.root, "verify-evidence", "2026-11-23.jsonl"));
+		const before = readFileSync(control);
+		expect(await rebindVerifyLedger(fixture.root, { ...rebindOptions, originalDir }))
+			.toMatchObject({ status: "REFUSED", code: "PAGE_MISSING", day: "2026-11-23" });
+		expect(readFileSync(control)).toEqual(before);
+	} finally { fixture.cleanup(); }
+});
+
+test("verify ledger rebind refuses a valid same-length mutation by default", async () => {
+	const fixture = state();
+	try {
+		const attempt = recorded(await beginVerifyAttempt(fixture.root, context(), rebindDay));
+		expect((await finalizeVerifyAttempt(attempt, evidence("FAIL", "7"), rebindDay + 1)).status).toBe("FINALIZED");
+		const { page, original, originalDir, control } = copyRegisteredDay(fixture.root);
+		const before = readFileSync(control), bytes = readFileSync(original, "utf8");
+		const changed = bytes.replace("result-7", "changed!");
+		expect(changed).not.toBe(bytes);
+		expect(Buffer.byteLength(changed)).toBe(Buffer.byteLength(bytes));
+		writeFileSync(page, changed);
+		expect(await rebindVerifyLedger(fixture.root, { ...rebindOptions, originalDir }))
+			.toMatchObject({ status: "REFUSED", code: "CONTENT_MISMATCH", day: "2026-11-22" });
+		expect(readFileSync(control)).toEqual(before);
+	} finally { fixture.cleanup(); }
+});
+
+test("VERIFYLEDGERREBIND1 lets the recorder resume after a proven volume copy", async () => {
+	// The planted box substitutes the real parent ledger module, which lacks rebind.
+	const modulePath = process.env.VERIFY_LEDGER_MODULE ?? "../../src/verify-ledger.ts";
+	const ledger: typeof VerifyLedger = await import(modulePath);
+	const fixture = state(), expired = rebindDay + 29 * 86_400_000;
+	try {
+		recorded(await ledger.beginVerifyAttempt(fixture.root, context(), rebindDay));
+		const { page, originalDir, old, control } = copyRegisteredDay(fixture.root);
+		const { dev, ino, size } = lstatSync(page), args = { ...rebindOptions, originalDir };
+		const before = readFileSync(control);
+		const preview = await ledger.rebindVerifyLedger?.(fixture.root, { ...args, dryRun: true });
+		expect(readFileSync(control)).toEqual(before);
+		expect(await ledger.beginVerifyAttempt(fixture.root, context(), expired)).toEqual({ status: "UNAVAILABLE", reason: "PAGE_REPLACED" });
+		const issued = await ledger.rebindVerifyLedger?.(fixture.root, args);
+		const after = await ledger.beginVerifyAttempt(fixture.root, context(), expired);
+		expect(after, "not ok VERIFYLEDGERREBIND1: the recorder must resume after proven rebind").toMatchObject({ status: "RECORDED" });
+		expect(preview).toMatchObject({ status: "DRY_RUN", receipt_path: null });
+		expect(issued).toMatchObject({ status: "REBOUND", receipt: { reason: "volume-migration", original_source: rebindOptions.originalSource,
+			pages: [{ day: "2026-11-22", evidence: "sha-equal", old, new: { dev, ino, size } }] } });
+		if (issued?.status !== "REBOUND") throw new Error("rebind unavailable");
+		expect(JSON.parse(readFileSync(issued.receipt_path, "utf8"))).toEqual(issued.receipt);
+		expect(await ledger.rebindVerifyLedger(fixture.root, { reason: "volume-migration" })).toMatchObject({ status: "UNCHANGED" });
+		expect(() => lstatSync(page)).toThrow();
 	} finally { fixture.cleanup(); }
 });

@@ -1,0 +1,1 @@
+- Recover verify ledger registrations after a volume move using restored Time Machine pages. If originals are unavailable, `--new-epoch` archives the old ledger read-only and restarts verification without claiming earlier coverage. Use `--dry-run` to preview either operation.
