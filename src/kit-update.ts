@@ -7,7 +7,8 @@ import { run } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
-import { releaseAcceptsTestVerdict } from "./test-verdict.ts";
+import { bundledTestVerdict, releaseAcceptsTestVerdict } from "./test-verdict.ts";
+import { isRecord } from "./type-guards.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -54,7 +55,8 @@ export type KitUndoResult = { status: "RESTORED"; receiptId: string; activeVersi
 export function updateFailureCause(error: unknown, roots: readonly string[] = []): FullTestCause {
  const isError = error instanceof Error;
  const record = error !== null && typeof error === "object" ? error as { code?: unknown } : null;
- const message = isError ? error.message : String(error);
+ const message = isError && (error.message === "KIT_POSTCHECK_REPORT_INVALID" || error.message === "KIT_POSTCHECK_TIMEOUT") && typeof error.cause === "string"
+  ? error.cause : isError ? error.message : String(error);
  return redactFullTestCause({
   cause_code: typeof record?.code === "string" ? record.code : isError ? error.name : "UNKNOWN_ERROR",
   cause_name: isError ? error.name : typeof error,
@@ -345,15 +347,7 @@ function matches(prefix: string, image: KitInstallation): boolean {
   return current.target === image.target && current.binary === image.binary && current.sha256 === image.sha256;
  } catch { return false; }
 }
-/**
- * The omp the update postcheck judges: the omp seats run (Tern's bundled omp
- * when present, else the first omp on PATH), with its exact version. Null
- * when no omp resolves at all; the judge then reports OMP_VERSION_UNVERIFIED.
- * A pure local probe (package read, at most one `omp --version` spawn): never
- * resolves the matcher identity and never touches the network, so the job's
- * repeat suppression stays cheap. The postcheck itself still binds the full
- * identity through selectedOmpSnapshot.
- */
+/** Cheap repeat-suppression probe for the seat's OMP version. The postcheck binds full matcher identity separately. */
 export interface UpdateOmpSelection { launcher: string; version: string; resolvedFrom: SeatOmpSource }
 export function selectUpdateOmp(env: Record<string, string | undefined> = process.env): UpdateOmpSelection | null {
 	try {
@@ -369,14 +363,7 @@ export function selectUpdateOmp(env: Record<string, string | undefined> = proces
 		return { launcher: seat.launcher, version, resolvedFrom: seat.resolvedFrom };
 	} catch { return null; }
 }
-/**
- * The postcheck child's environment: the seat omp's wrapper dir first on PATH
- * so the child's own PATH resolution judges the same launcher the parent
- * selected. The Tern bundle is looked up under the managed home (the service
- * home in production, a fixture home in tests), never the ambient one, so a
- * fixture PATH stays hermetic where no bundle lives. A PATH-selected omp needs
- * no change. Never mutates its input.
- */
+/** Put the managed HOME's seat OMP wrapper first so the child judges the launcher's identity the parent selected. */
 export function updatePostcheckEnv(env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
 	const seat = resolveSeatOmp(env);
 	if (!seat?.pathDir) return { ...env };
@@ -384,10 +371,23 @@ export function updatePostcheckEnv(env: Record<string, string | undefined> = pro
 	return { ...env, PATH: pathValue ? `${seat.pathDir}:${pathValue}` : seat.pathDir };
 }
 
- /**
-  * Run exactly one postcheck in the authenticated target's runtime. The target owns its stage vocabulary,
-  * harness environment and service-state policy; the updater only checks transport and judges its report.
-  */
+/** The updater judges the isolated candidate before relink; a wholly absent rule installation is not drift. */
+function isPreRelinkRuleGap(envelope: Record<string, unknown>, data: Record<string, unknown>, report: FullTestReport): boolean {
+ const blockers = data.diagnostic_blockers, findings = report.fast?.diagnostics;
+ if (!isRecord(envelope.meta) || envelope.meta.schema_version !== "1" || data.overall !== "UNVERIFIED" ||
+  report.proof_scope !== "ISOLATED_FIXTURE_ONLY" || report.fast?.status !== "PASS" || !Array.isArray(blockers) ||
+  blockers.length !== 1 || blockers[0] !== "installed_rules:DEGRADED" || !isRecord(findings) ||
+  !Object.values(findings).every(finding => isRecord(finding) && typeof finding.reason === "string")) return false;
+ const { kit, manifest, omp, installed_rules: installed } = findings, evidence = installed?.evidence;
+ return kit?.status === "OK" && manifest?.status === "OK" && omp?.status === "OK" && installed?.status === "DEGRADED" &&
+  installed.reason === "Kit rules have not all been applied" && isRecord(evidence) && evidence.ownership === "UNVERIFIED" &&
+  Array.isArray(evidence.missing) && evidence.missing.length > 0 && evidence.missing.length === evidence.expected &&
+  evidence.missing.every(rule => typeof rule === "string" && rule.length > 0) &&
+  ["matching", "drifted", "unsafe", "owned", "ownershipDrift"].every(key => Array.isArray(evidence[key]) && evidence[key].length === 0) &&
+  bundledTestVerdict(report).diagnostic_blockers.length === 1;
+}
+
+/** Run one postcheck in the authenticated target's runtime; the target owns its stages. */
 export async function runKitPostcheck(input: { executablePath: string; home: string; stateRoot: string; project?: string }): Promise<FullTestReport> {
  const argv = [input.executablePath, "test", "--full", "--json"];
  if (input.project) argv.push("--project", input.project);
@@ -397,30 +397,29 @@ export async function runKitPostcheck(input: { executablePath: string; home: str
  env.HOME = input.home;
  env.OMP_KIT_POSTCHECK_STATE_ROOT = input.stateRoot;
  const result = await run(argv, { deadline_s: 1200, max_output_bytes: 16 * 1024 * 1024, env, cwd: input.home });
- if (result.timed_out) throw new Error("KIT_POSTCHECK_TIMEOUT");
- if (result.killed || result.truncated) throw new Error("KIT_POSTCHECK_REPORT_INVALID");
- try {
-  const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout));
-  const data = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-   && "data" in parsed && parsed.data !== null && typeof parsed.data === "object" && !Array.isArray(parsed.data)
-   ? parsed.data as Record<string, unknown> : undefined;
-  const report = data?.test as FullTestReport | undefined;
-  if (report?.status === "PASS" && (data?.overall !== "PASS" || !releaseAcceptsTestVerdict(data).ok)) {
-   throw new Error("KIT_POSTCHECK_REPORT_INVALID");
-  }
-  if (!report || !["PASS", "FAIL", "BLOCKED", "DEFERRED"].includes(report.status) ||
-   ![0, 1, 3].includes(report.exitCode) || report.exitCode !== result.rc ||
-   (report.status === "PASS") !== (result.rc === 0) ||
-   !Array.isArray(report.failures) || !report.failures.every((failure: unknown) => typeof failure === "string") ||
-   !report.fast?.proofs?.G1_registration || !report.fast.proofs.G2_payload || !report.fast.proofs.G3_quiet_prefix ||
-   !report.proofs?.G4_live || !report.stages || typeof report.stages !== "object" || Array.isArray(report.stages) ||
-   !Object.keys(report.stages).length || !Object.values(report.stages).every(stage => stage && typeof stage === "object" &&
-    "status" in stage && ["PASS", "FAIL", "NOT_RUN", "DEFERRED"].includes(String(stage.status))) ||
-   !Array.isArray(report.snapshots?.home?.changed_paths) || !Array.isArray(report.snapshots?.project?.changed_paths) ||
-   !(report.omp_version === null || typeof report.omp_version === "string"))
-   throw new Error("KIT_POSTCHECK_REPORT_INVALID");
-  return report as FullTestReport;
- } catch { throw new Error("KIT_POSTCHECK_REPORT_INVALID"); }
+ const invalid = (cause: string) => new Error("KIT_POSTCHECK_REPORT_INVALID", { cause });
+ if (result.timed_out) throw new Error("KIT_POSTCHECK_TIMEOUT", { cause: "transport.timeout" });
+ if (result.truncated || result.killed || result.rc === null) throw invalid(result.truncated ? "transport.truncated" : result.killed ? "transport.killed" : "transport.no_exit");
+ let parsed: unknown;
+ try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout)); }
+ catch { throw invalid("envelope.utf8_or_json"); }
+ if (!isRecord(parsed) || !isRecord(parsed.data)) throw invalid("envelope.data");
+ const data = parsed.data, report = data.test as FullTestReport | undefined;
+ if (!report || !["PASS", "FAIL", "BLOCKED", "DEFERRED"].includes(report.status)) throw invalid("report.status");
+ if (![0, 1, 3].includes(report.exitCode) || report.exitCode !== result.rc || (report.status === "PASS") !== (result.rc === 0))
+  throw invalid("report.exitCode");
+ if (report.status === "PASS") {
+  if (data.overall !== "PASS" && !isPreRelinkRuleGap(parsed, data, report)) throw invalid("verdict.overall");
+  if (!releaseAcceptsTestVerdict({ overall: "PASS", unprovable: data.unprovable }).ok) throw invalid("verdict.unprovable");
+ }
+ if (!Array.isArray(report.failures) || !report.failures.every(failure => typeof failure === "string")) throw invalid("report.failures");
+ const proofs = report.fast?.proofs;
+ if (!proofs?.G1_registration || !proofs.G2_payload || !proofs.G3_quiet_prefix || !report.proofs?.G4_live) throw invalid("report.proofs");
+ if (!isRecord(report.stages) || !Object.keys(report.stages).length || !Object.values(report.stages).every(stage =>
+  isRecord(stage) && ["PASS", "FAIL", "NOT_RUN", "DEFERRED"].some(status => status === stage.status))) throw invalid("report.stages");
+ if (!Array.isArray(report.snapshots?.home?.changed_paths) || !Array.isArray(report.snapshots?.project?.changed_paths)) throw invalid("report.snapshots");
+ if (report.omp_version !== null && typeof report.omp_version !== "string") throw invalid("report.omp_version");
+ return report;
 }
 
 const notRun = (): KitPostcheck => ({ status: "NOT_RUN", matcher: "NOT_RUN", live: "NOT_RUN" });
