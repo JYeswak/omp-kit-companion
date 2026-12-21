@@ -284,6 +284,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one small record per seat session; samples every 5 s and at turn boundaries, writes on change or every 10 s as a heartbeat", ownerBead: "ompkit-hznvg",
 	},
 	{
+		id: "native-seat-state", title: "Native seat records and agent identity sidecars under the kit-seat state directory",
+		rows: [], class: "REHOME", ownerKey: "agent+session", scope: "seat", survivesRespawn: true,
+		writers: ["extensions/kit-seat.ts"],
+		cancel: "session_shutdown clears the poll timer and removes the seat record and its identity sidecar; a session switch removes the old pair when the new record is published",
+		crash: "a crash can leave a record, sidecar, or temporary file. Readers reject stale records and ignore temporary files; agent admission refuses an identity that does not match the record. Inbox claims reconcile without replay",
+		respawn: "the record path follows the session file realpath (pane ID only as fallback), not the writer PID; a successor publishes a new sidecar and record for its own incarnation",
+		terminal: { outcome: "self-heals", producer: "extensions/kit-seat.ts publishes at session_start, reconciles inbox claims on drain, and retires its record at session_shutdown" },
+		census: null, noCensus: "the ownership doctor has no native seat-state collector; the sender checks record freshness and the identity binding before admission", ownerBead: "ompkit-5197gm.20",
+	},
+	{
 		id: "goal-state", title: "Seat goal state ~/.local/state/omp-kit/goal-state/<sha1(session file)[:16]>.json (schema, mode, goal id, status, writer pid, written_at) and its <record>.<pid>.tmp",
 		rows: [], class: "REHOME", ownerKey: "agent+session", scope: "seat", survivesRespawn: true,
 		writers: ["extensions/kit-goal-state.ts"],
