@@ -1377,6 +1377,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const tracker = resolve(trackerCwd, env.BEADS_DB || join(".beads", "beads.db"));
 	const stateRoot = resolveVerifyStateRoot(env);
 	let attempt: VerifyAttemptRef | null = null;
+	let recorderReason: string | null = null;
 	let replays: BoxReplay[] = [];
 	let replayAttempted = false;
 	let requiredJudgementPending: string | null = null;
@@ -1393,13 +1394,12 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		};
 		const begun = await beginVerifyAttempt(stateRoot, context);
 		if (begun.status === "UNAVAILABLE") {
-			const reason = `verify attempt evidence unavailable: ${begun.reason}; no replay or tracker act ran`;
-			log.push(`ENVIRONMENT: ${reason}`);
-			return { ok: false, code: "ENVIRONMENT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts,
-				verificationEvidence: { status: "UNAVAILABLE", reason: begun.reason } };
+			recorderReason = begun.reason;
+			log.push(`verify evidence: NOT_RECORDED (${recorderReason})`);
+		} else {
+			attempt = begun.attempt;
+			log.push(`verify attempt ${attempt.id} recorded for tracker ${tracker}, export ${exportCommit ?? "UNKNOWN"}`);
 		}
-		attempt = begun.attempt;
-		log.push(`verify attempt ${attempt.id} recorded for tracker ${tracker}, export ${exportCommit ?? "UNKNOWN"}`);
 	}
 	const cleanupScratch = () => {
 		const cleanup = scratchCleanup;
@@ -1425,10 +1425,9 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			result = { ...result, receipt: { path, ...(reason === null ? {} : { reason }) }, log: `${result.log}\nself-replay receipt: ${path ?? `${reason}; the guard will refuse in_review without it`}` };
 		}
 		if (attempt === null) {
-			if (!dry) return result;
-			const reason = "dry run did not allocate an actual verification attempt";
+			const reason = recorderReason ?? "dry run did not allocate an actual verification attempt";
 			return { ...result, verificationEvidence: { status: "NOT_RECORDED", reason },
-				log: `${result.log}\nverify evidence: NOT_RECORDED (${reason})` };
+				log: dry ? `${result.log}\nverify evidence: NOT_RECORDED (${reason})` : result.log };
 		}
 		const replayClassification = classifyAttempt(result.replays);
 		const classified = requiredJudgementPending !== null && replayClassification.outcome === "PASS"
@@ -1481,7 +1480,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			process.stderr.write(`verify evidence: UNAVAILABLE outcome=INCOMPLETE replayed=${replayAttempted}; ${reason}; finalization failed: ${finalizeError instanceof Error ? finalizeError.message : String(finalizeError)}\n`);
 		}
 	};
-	if (attempt !== null && exportCommit === null) {
+	if (!dry && exportCommit === null) {
 		log.push("UNJUDGED: the full export commit identity could not be resolved; no replay ran");
 		return await finishAttempt({ ok: false, code: "UNKNOWN", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts });
 	}
@@ -1930,10 +1929,9 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const ranIndexes = new Set(ran.map(r => r.index));
 	const ticks = boxes.filter(b => ranIndexes.has(b.index)).map(b => b.item - deferred.filter(d => d.item < b.item).length);
 	const family = input.family ?? "unknown (set --family)";
-	// LIFECYCLEJOIN1 (ompkit-pozta): the close reason carries the verify attempt id and the acceptance digest of the boxes
-	// it accepted, so one close joins to exactly one attempt and one accepted byte-set. A dry run allocates no attempt
-	// (finishAttempt reports NOT_RECORDED), and the digest is still computed from the boxes under judgement.
-	const attemptRef = attempt?.id ?? "none (dry run)";
+	// LIFECYCLEJOIN1: bind the accepted boxes, naming a ledger attempt only if it was allocated.
+	const evidenceRef = attempt !== null ? `attempt ${attempt.id}`
+		: recorderReason !== null ? `verificationEvidence=NOT_RECORDED (${recorderReason})` : "attempt none (dry run)";
 	const acceptedDigest = acceptanceDigest(boxes);
 	const deferredTags = deferred.map(b => tag(b)).join(" ");
 	const deferredAcceptance = deferred.map(box => box.line).join("\n");
@@ -1964,7 +1962,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		}
 	}
 	const childRef = reuse ?? CHILD;
-	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (attempt ${attemptRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}`;
+	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (${evidenceRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}`;
 	if (deferred.length > 0) {
 		const moved = new Set(deferred.map(b => b.item));
 		let item = 0;
