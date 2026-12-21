@@ -24,7 +24,6 @@ from kitlib_artifact import ArtifactError, read_local_artifact  # noqa: E402
 MAX_FILE_BYTES = 16 * 1024 * 1024
 CHUNK_BYTES = 8 * 1024 * 1024
 HEAD_BYTES = 1024 * 1024
-MAX_LINE_BYTES = 1024 * 1024
 NOTICE_MARKER = b"kit-upgrade-notice"
 FIX_TOKEN = re.compile(rb"\bUPGNOTICESUB2\b")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
@@ -155,24 +154,35 @@ def scan_oversize(path: Path, profiles: Path, fix: tuple[int, ...]) -> Session |
         saw_notice = False
         first_fixed_notice = None
         carry = b""
-        for offset in range(0, info.st_size, CHUNK_BYTES):
-            try:
-                chunk = os.pread(fd, CHUNK_BYTES, offset)
-            except OSError:
-                return None
+        discarding = False
+        offset = 0
+        while offset < info.st_size:
+            chunk = os.pread(fd, min(CHUNK_BYTES, info.st_size - offset), offset)
             if not chunk:
-                break
-            data = carry + chunk
+                return None  # Truncated before the captured end of the transcript.
+            offset += len(chunk)
+            data = carry + chunk if carry else chunk
             pos = 0
-            while pos <= len(data):
-                hit = data.find(NOTICE_MARKER, pos)
-                if hit == -1:
-                    break
-                start = data.rfind(b"\n", 0, hit) + 1
-                end = data.find(b"\n", hit)
+            if discarding:
+                pos = data.find(b"\n") + 1
+                if not pos:
+                    continue
+                discarding = False
+
+            complete = len(data) if offset == info.st_size else data.rfind(b"\n", pos) + 1
+            tail = max(pos, complete)
+            # Cap individual records like whole small transcripts. Once the cap
+            # is exceeded, skip through the newline so a suffix cannot pass as a row.
+            discarding = len(data) - tail > MAX_FILE_BYTES
+            carry = b"" if discarding else data[tail:]
+            while (hit := data.find(NOTICE_MARKER, pos, complete)) != -1:
+                start = max(pos, data.rfind(b"\n", pos, hit) + 1)
+                end = data.find(b"\n", hit, complete)
                 if end == -1:
-                    break  # The candidate line continues in the next chunk.
+                    end = complete  # A final valid record need not end in a newline.
                 pos = end + 1
+                if end - start > MAX_FILE_BYTES:
+                    continue
                 try:
                     row = json.loads(data[start:end])
                 except (ValueError, RecursionError):
@@ -180,20 +190,6 @@ def scan_oversize(path: Path, profiles: Path, fix: tuple[int, ...]) -> Session |
                 found, seen_at = notice_fields(row, fix)
                 if not found:
                     continue
-                saw_notice = True
-                if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
-                    first_fixed_notice = seen_at
-            last = data.rfind(b"\n")
-            carry = data[last + 1:] if last != -1 else data
-            if len(carry) > MAX_LINE_BYTES:
-                carry = b""
-        if carry and len(carry) <= MAX_LINE_BYTES and NOTICE_MARKER in carry:
-            try:
-                row = json.loads(carry)
-            except (ValueError, RecursionError):
-                row = None
-            found, seen_at = notice_fields(row, fix)
-            if found:
                 saw_notice = True
                 if seen_at is not None and (first_fixed_notice is None or seen_at < first_fixed_notice):
                     first_fixed_notice = seen_at
@@ -272,7 +268,7 @@ def expire(_signum: int, _frame: FrameType | None) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=7, help="nested transcript mtime window in days (default: 7)")
-    parser.add_argument("--deadline", type=float, default=120, help="scan deadline in seconds (default: 120)")
+    parser.add_argument("--deadline", type=float, default=560, help="scan deadline in seconds (default: %(default)s)")
     args = parser.parse_args()
     if args.days < 0:
         parser.error("--days must be non-negative")
