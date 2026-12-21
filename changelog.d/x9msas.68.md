@@ -1,0 +1,1 @@
+- Keep other projects’ private lessons out of fleet rankings. Shared lessons remain eligible, and a broken configured source is reported rather than treated as empty.
