@@ -1,0 +1,1 @@
+- `omp-kit verify` now keeps temporary storage and read-only tracker access available during parent and mixed-tree witness replays, so tests that need scratch space can prove their assertions instead of being marked unjudged.

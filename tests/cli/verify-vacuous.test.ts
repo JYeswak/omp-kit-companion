@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
@@ -148,6 +149,54 @@ test("harness subject is replayed at parent", async () => {
 	expect(res.log).toContain("parent replay DISCRIMINATING");
 	expect(res.log).toContain("DISCRIMINATING: fails at the parent, passes at the landed commit");
 	expect(res.code).toBe("CLOSED");
+});
+
+test("VERIFYWITNESSSCRATCH1 parent reaches the named assertion", async () => {
+	const failure = "not ok - landed-only marker is missing";
+	const mixedInput = "tests/witness-input.txt";
+	const { dir, bound } = await twoCommitRepo(
+		"witness-scratch",
+		{ [mixedInput]: "candidate test input\n" },
+		false,
+		{
+			"scripts/kitlib-tmp.sh": readFileSync(new URL("../../scripts/kitlib-tmp.sh", import.meta.url), "utf8"),
+			"scripts/check-witness.sh": [
+				'. scripts/kitlib-tmp.sh || exit 2',
+				'kitlib_tmp probe witness-scratch || exit 2',
+				'[ "${probe%/*}" = "$KITLIB_TMP_ROOT" ] && [ -f "$probe/.owner" ] || exit 2',
+				'[ "$(command -v br)" = "$TMPDIR/bin/br" ] || exit 2',
+				'br update >/dev/null 2>&1',
+				'[ "$?" -eq 77 ] || exit 2',
+				'# A candidate-only test input makes the bare parent defer to the mixed tree.',
+				'[ "$#" -eq 0 ] || [ -f "$1" ] || exit 2',
+				'[ -f marker.txt ] && exit 0',
+				`printf '%s\\n' '${failure}'`,
+				'exit 1',
+				"",
+			].join("\n"),
+		},
+	);
+	const command = "sh scripts/check-witness.sh";
+	const acceptance = [
+		`- [ ] [a] [build] planted: check the landed marker \`${command}\` -> rc 0`,
+		`- [ ] [b] [build] planted: check the landed marker using the candidate test input \`${command} ${mixedInput}\` -> rc 0`,
+	].join("\n");
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+
+	const parentResult = res.log.split("\n").find(line => line.startsWith("[a] parent replay "));
+	const failureHash = createHash("sha256").update(`${failure}\n`).digest("hex");
+	expect(parentResult, res.log).toContain("[a] parent replay DISCRIMINATING");
+	expect(parentResult).toContain(`; rc 1; output_sha256 ${failureHash}`);
+	const mixedResult = res.log.split("\n").find(line => line.startsWith("[b] mixed-tree replay "));
+	expect(mixedResult, res.log).toContain("[b] mixed-tree replay DISCRIMINATING");
+	expect(mixedResult).toEndWith(`; tests ${mixedInput}; rc 1`);
+	expect(res.code).toBe("CLOSED");
+	expect(br.state().status).toBe("closed");
+	const parentDir = res.log.split("witness parent exported to ")[1]?.split(" (detached at ", 1)[0];
+	if (!parentDir) throw new Error(`missing witness parent path:\n${res.log}`);
+	expect(existsSync(dirname(parentDir))).toBe(false);
 });
 
 test("plant-parent requires the runner in command position with its operands", () => {

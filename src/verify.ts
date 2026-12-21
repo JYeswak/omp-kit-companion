@@ -1768,7 +1768,6 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: replay.rc, pass: v.pass, detail: v.detail + evidence + excerpt, execution, outputSha256, ...(output === undefined ? {} : { output }) });
 		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${named} -> ${v.detail}; rc ${replay.rc}; output_sha256 ${outputSha256}${evidence}${excerpt} (${elapsedMs} ms)${replay.timed_out ? " TIMEOUT" : ""}`);
 	}
-	cleanupScratch();
 	const failed = replays.filter(r => r.pass === false);
 	if (failed.length > 0) {
 		const comment = `REWORK ${input.bead}: ${failed.map(f => `${tag(f)} ${f.detail}`).join("; ")}\n${log.join("\n")}`;
