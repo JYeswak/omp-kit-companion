@@ -41,6 +41,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { atomicReplaceBytes, AtomicReplaceError } from "./kitlib/io.ts";
 import { privateLock, PrivateLockError } from "./kitlib/lock.ts";
+import { MountpointGuardError, requireArchiveVolume } from "./kitlib/mountpoint.ts";
 import { fsyncDirectory } from "./mutations.ts";
 
 /** Append-only ledgers this rotation owns. mail-wake.jsonl is out; see the module header. */
@@ -136,12 +137,8 @@ function sameFile(before: FileIdentity, path: string): boolean {
 		&& current.size === before.size && current.mtimeMs === before.mtimeMs;
 }
 function writeArchive(path: string, bytes: Uint8Array, created?: ArchiveInode): void {
-	let fd: number;
-	try {
-		fd = openSync(path, "wx", 0o600);
-	} catch (error) {
-		throw error;
-	}
+	requireArchiveVolume(dirname(path));
+	const fd = openSync(path, "wx", 0o600);
 	try {
 		let written = 0;
 		while (written < bytes.length) {
@@ -422,6 +419,13 @@ export async function retainStateLedgers(stateRoot: string, options: LedgerReten
 	const timestamp = options.timestamp ?? rotationTimestamp(nowMs);
 	if (!TIMESTAMP_PATTERN.test(timestamp)) throw new Error(`LEDGER_RETENTION_ARGUMENT_INVALID: timestamp must match ${TIMESTAMP_PATTERN}`);
 	const report: LedgerRetentionReport = { stateRoot, rotated: [], receiptsArchived: [], skipped: [], errors: [] };
+	try {
+		requireArchiveVolume(stateRoot);
+	} catch (error) {
+		if (!(error instanceof MountpointGuardError)) throw error;
+		report.errors.push(error.message);
+		return report;
+	}
 	let rootStat;
 	try {
 		rootStat = lstatSync(stateRoot);

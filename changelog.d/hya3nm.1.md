@@ -1,1 +1,1 @@
-- Archive writers can now refuse a target that is not a mounted directory before creating or writing files, preventing an absent volume path from silently landing on its containing filesystem.
+- Checkout reaping and scratch state retention now refuse to write checkout, ledger or receipt archives to an unmounted macOS volume or to a destination that resolves outside the expected volume. For mounts elsewhere, set `OMP_KIT_ARCHIVE_MOUNT` to the absolute mountpoint and put the archive state underneath it.
