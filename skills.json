@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "/Users/josh/checkouts/kkjdg4-plancheck/PLAN_REPRO1.md",
- "plan_sha256": "937077005771804056fe39c3174b25c3aa8916ef1b875d63cd1afe8edc4deff7",
+ "plan_sha256": "9a86efb6cd283fc7f9c7561a6d262c42935fb2d85cc09b98d97c7846294c08c5",
  "corpus_fingerprint": "338e29d89ad55050f5b6e534f2e942ac0d0a5fdaa8cecedc3ac31809826e62ec",
  "sections": [
   {
@@ -2030,7 +2030,7 @@
   {
    "section_id": "s020",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Wave 1 slice",
-   "text_sha256": "6f90b072f65705cda3c0b546e48f3ba2556a2ada1d59a6362848d7008ee6e958",
+   "text_sha256": "4161e96356c2854ba37aa2f34c5d5d15b5a044b2bc6b272c0722545e7a231ef0",
    "traits": [
     "cli",
     "frontend",
@@ -2617,7 +2617,7 @@
   {
    "section_id": "s025",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Skill coverage to bind (B03)",
-   "text_sha256": "ca53d5bfdc0245fd23508eef2bba3c670f71f052f6ae124ef158d1e2cf747e1c",
+   "text_sha256": "d23ec6b4184bf68f92986899b078b6a7d4a54b7f68a4d4057d09fd1dbed7ecc1",
    "traits": [
     "cli",
     "frontend",
