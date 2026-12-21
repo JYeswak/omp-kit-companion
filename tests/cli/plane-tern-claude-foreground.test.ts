@@ -3,15 +3,13 @@ import { basename } from "node:path";
 
 import { identifyTernSeat, observeTernSeat, parseTernProcess } from "../../src/plane-tern.ts";
 
-const seat = { session: "Default", pane: "123", windowKey: "window-1", cwd: "/repo", identityProject: "/repo" };
+const seat = { session: "Default", pane: "123", windowKey: "window-1", cwd: "/repo" };
 const processFixture = {
 	pane: 123,
 	child: { pid: 12, name: "zsh", argv: ["/bin/zsh", "-l"], cwd: "/repo" },
 	group: 13,
 	foreground: { pid: 13, name: "18.11.0", argv: ["omp", "--profile", "codex"], cwd: "/repo" },
 };
-const agentResolution = { schema_version: "am.agents.resolve-pane.v1", agent_name: "SilverCondor",
-	pane_id: "tern:123", project_key: "/repo", source: "canonical", binding: "verified-live" };
 const header = JSON.stringify({ type: "session", version: 3, id: "session-1", timestamp: "2026-10-16T00:00:00.000Z", cwd: "/repo" });
 const user = JSON.stringify({ type: "message", id: "user-1", parentId: null, timestamp: "2026-10-16T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: "seed" }] } });
 const assistant = JSON.stringify({ type: "message", id: "assistant-1", parentId: "user-1", timestamp: "2026-10-16T00:00:02.000Z", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] } });
@@ -22,7 +20,7 @@ function seatRecordJson(over: Record<string, unknown> = {}): string {
 		idle: true, has_pending_messages: false, editor_text: null, editor_sha256: null, async_jobs: null,
 		updated_at: Date.now(), ...over });
 }
-function testIo(working: boolean, journal: string, agent: unknown = agentResolution) {
+function testIo(working: boolean, journal: string) {
 	return {
 		run(argv: string[]) {
 			if (argv.includes("inspect")) {
@@ -34,7 +32,6 @@ function testIo(working: boolean, journal: string, agent: unknown = agentResolut
 			}
 			if (argv.includes("process")) return { code: 0, out: JSON.stringify(processFixture) };
 			if (argv[0] === "/bin/ps") return { code: 0, out: "Wed Oct 14 19:39:32 2026 omp --profile codex AGENT_NAME=SilverCondor\n" };
-			if (argv[0] === "am") return { code: 0, out: JSON.stringify(agent) };
 			return { code: 2, out: "" };
 		},
 		readSessionFile: (_path: string) => journal,
@@ -46,8 +43,8 @@ function testIo(working: boolean, journal: string, agent: unknown = agentResolut
 
 // SENDFOREGROUND1 (ompkit-1zkh50): the live chief pane runs under Tern's restore wrapper
 // `/bin/zsh -lc '<ENV=... omp --profile claude --restore <claude session>; exec zsh -l' --resume <session>`.
-const CLAUDE_CHIEF_SCRIPT = "AGENT_NAME=PeachLeopard BOARD_PROFILE=PeachLeopard OMP_LOG_LEVEL=${OMP_LOG_LEVEL:-info} OMP_KIT_BR_SHIM_WHOIS_TTL_S=${OMP_KIT_BR_SHIM_WHOIS_TTL_S:-300} BOARD_URL=http://127.0.0.1:4178/api/board omp --profile claude  --restore /Users/josh/.omp/profiles/claude/agent/sessions/-Developer/2026-12-15T03-04-21-535Z_01a277a8-811f-7174-a1f4-b60967641de5.jsonl; exec zsh -l";
-const CLAUDE_CHIEF_RESUME = "/Users/josh/.omp/profiles/claude/agent/sessions/-Developer/2026-12-15T03-04-21-535Z_01a277a8-811f-7174-a1f4-b60967641de5.jsonl";
+const CLAUDE_CHIEF_RESUME = "/sessions/session-1.jsonl";
+const CLAUDE_CHIEF_SCRIPT = `AGENT_NAME=PeachLeopard BOARD_PROFILE=PeachLeopard omp --profile claude --restore ${CLAUDE_CHIEF_RESUME}; exec zsh -l`;
 const CLAUDE_CHIEF_ARGV = ["/bin/zsh", "-lc", CLAUDE_CHIEF_SCRIPT, "--resume", CLAUDE_CHIEF_RESUME];
 const withClaudeForeground = (argv: string[] = CLAUDE_CHIEF_ARGV, name = "zsh") =>
 	({ ...processFixture, foreground: { ...processFixture.foreground, name, argv } });
@@ -62,25 +59,30 @@ test("claude foreground: an identified Claude-profile chief seat shell foregroun
 		.toMatchObject({ status: "FOUND" });
 });
 test("claude foreground: observation keeps idle and ownership checks on the shell wrapper", async () => {
-	const chiefAgent = { ...agentResolution, agent_name: "PeachLeopard" };
-	const ioWith = (agent: unknown, processStartAgent: string) => {
-		const seeded = testIo(false, terminalJournal, agent);
+	const ioWith = (...names: (string | null)[]) => {
+		const seeded = testIo(false, terminalJournal);
+		let reads = 0;
 		return { ...seeded, run: (argv: string[]) => {
 			if (argv.includes("process")) return { code: 0, out: JSON.stringify(withClaudeForeground()) };
-			if (argv[0] === "/bin/ps") return { code: 0, out: `Wed Oct 14 19:39:32 2026 ${CLAUDE_CHIEF_ARGV.join(" ")} AGENT_NAME=${processStartAgent}\n` };
+			if (argv[0] === "/bin/ps") {
+				const agent = names[Math.min(reads++, names.length - 1)];
+				return { code: 0, out: `Wed Oct 14 19:39:32 2026 ${CLAUDE_CHIEF_ARGV.join(" ")}${agent ? ` AGENT_NAME=${agent}` : ""}\n` };
+			}
 			return seeded.run(argv);
 		} };
 	};
-	const observed = await observeTernSeat(seat, ioWith(chiefAgent, "PeachLeopard"));
+	const observed = await observeTernSeat(seat, ioWith("PeachLeopard"));
 	expect(observed).toMatchObject({ state: "IDLE", working: false, oracleBusy: false,
 		fg: { name: "zsh", started: "Wed Oct 14 19:39:32 2026", agentName: "PeachLeopard" } });
-	expect(await identifyTernSeat(seat, ioWith(chiefAgent, "PeachLeopard")))
+	expect(await identifyTernSeat(seat, ioWith("PeachLeopard")))
 		.toMatchObject({ status: "IDENTIFIED", agent: "PeachLeopard" });
-	// Ownership still refuses: a wrapper whose AGENT_NAME differs from Agent Mail is a rebound seat.
-	expect(await identifyTernSeat(seat, ioWith(chiefAgent, "OtherAgent")))
+	// The identity in the wrapper command line is not evidence of its live environment.
+	expect(await identifyTernSeat(seat, ioWith(null)))
+		.toMatchObject({ status: "UNKNOWN", reason: "AGENT_NAME_UNREADABLE" });
+	expect(await identifyTernSeat(seat, ioWith("PeachLeopard", "OtherAgent")))
 		.toMatchObject({ status: "REFUSED", code: "SEAT_REBOUND" });
 	// Idle still refuses: the seat record saying busy against an idle pane never becomes IDLE.
-	const busyIo = { ...ioWith(chiefAgent, "PeachLeopard"), readSeatRecord: () => seatRecordJson({ idle: false }) };
+	const busyIo = { ...ioWith("PeachLeopard"), readSeatRecord: () => seatRecordJson({ idle: false }) };
 	expect(await observeTernSeat(seat, busyIo)).toMatchObject({ state: "UNKNOWN",
 		reason: expect.stringContaining("WORKING_ORACLE_DISAGREEMENT") });
 });

@@ -124,14 +124,26 @@ test.each(["late-proof", "dead-holder", "new-incarnation"])("goal set reuses nat
 		const modulePath = process.env.PROJECT_ADD_MODULE ?? join(ROOT, "src", "project-add.ts");
 		const entry = `
 const { applyProjectGoal } = await import(process.argv[1]);
+const { defaultTernIo } = await import(process.argv[3]);
+const tty = defaultTernIo();
+const io = {
+	...tty,
+	run(argv, env) {
+		if (argv[0] !== "/bin/ps" || argv[3] !== process.env.FAKE_PID_5) return tty.run(argv, env);
+		// Keep the live decoy's start time and argv; the host can hide another process's environment.
+		const result = tty.run(argv.toSpliced(1, 1), env);
+		return result.code === 0 ? { ...result, out: result.out.trimEnd() + " AGENT_NAME=TurquoisePuma\\n" } : result;
+	},
+};
 const result = await applyProjectGoal({
 	session: "skillgrowth", set: process.argv[2], env: process.env,
-	pollMs: 1, deadlineMs: 2, deps: { wait: async () => {} },
+	pollMs: 1, deadlineMs: 2, deps: { io, wait: async () => {} },
 });
 console.log(JSON.stringify(result));
 `;
 		const set = async (goal: string) => {
-			const run = await runFixtureAsync([process.execPath, "-e", entry, modulePath, goal], { cwd: ROOT, env: f.env, label: "set project goal" });
+			const run = await runFixtureAsync([process.execPath, "-e", entry, modulePath, goal, join(ROOT, "src", "plane-tern.ts")],
+				{ cwd: ROOT, env: f.env, label: "set project goal" });
 			expect(run.rc, decoder.decode(run.stderr)).toBe(0);
 			return JSON.parse(decoder.decode(run.stdout));
 		};

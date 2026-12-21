@@ -34,8 +34,6 @@ if [ "$1" = "sessions" ]; then cat "$here/../cassdata/sessions.json"; exit 0; fi
 if [ "$1" = "export" ]; then cat "$here/../cassdata/exports/$(basename "$2").json"; exit 0; fi
 echo "unexpected cass argv: $*" >&2; exit 2
 `;
-// Agent Mail is absent in the fixture world: the live-root probe never reaches a host `am`.
-const AM_SH = "#!/bin/sh\nexit 1\n";
 
 interface Fixture {
 	proj: string; mail: string; skills: string; sink: string;
@@ -52,8 +50,6 @@ function makeFixture(label: string, shape: { git: boolean; sessions?: number }):
 	const tmp = join(root, "t");
 	for (const dir of [home, proj, tmp]) mkdirSync(dir, { recursive: true });
 	put(join(bin, "cass"), CASS_SH, 0o755);
-	put(join(bin, "am"), AM_SH, 0o755);
-
 	const names = ["sess-1", "sess-2"].slice(0, shape.sessions ?? 2);
 	put(join(root, "cassdata", "sessions.json"), `${JSON.stringify(names.map(name => ({ source_path: name, workspace: proj })))}\n`);
 	for (const name of names) {

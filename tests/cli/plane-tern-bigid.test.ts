@@ -14,7 +14,7 @@ afterAll(() => tmp.cleanup());
 const repo = join(tmp.path, "repo");
 mkdirSync(repo);
 const files = [join(tmp.path, "first.jsonl"), join(tmp.path, "second.jsonl")];
-const seat = (id: string) => ({ session: "Default", pane: `tern:${id}`, windowKey: "", cwd: repo, identityProject: repo });
+const seat = (id: string) => ({ session: "Default", pane: `tern:${id}`, windowKey: "", cwd: repo });
 
 // Keep the wire tokens literal: constructing these ids as JS numbers would corrupt the fixture itself.
 function inspection(): string {

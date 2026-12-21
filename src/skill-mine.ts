@@ -1059,25 +1059,6 @@ function mailArchiveRoot(options: SkillMineOptions): string {
 	return join(options.home, ".mcp_agent_mail_git_mailbox_repo");
 }
 
-/**
- * The live Agent Mail storage root, as the running server reports it (`am robot status --json` storage_root),
- * so mining reads current mail rather than a retired archive copy. Runtime-detected: am absent, failing or
- * silent yields null and the caller keeps --mail-archive or the legacy default. Exported as a test seam.
- */
-export async function liveMailRoot(options: SkillMineOptions, timeoutS: number): Promise<string | null> {
-	const am = findOnPath("am", options.pathValue);
-	if (am === null) return null;
-	try {
-		const result = await run([am, "robot", "status", "--json"], { cwd: options.cwd, env: { HOME: options.home, PATH: options.pathValue }, deadline_s: timeoutS, max_output_bytes: 4 << 20 });
-		if (result.timed_out || result.rc !== 0) return null;
-		const match = /"storage_root"\s*:\s*"([^"\\]{1,4096})"/.exec(Buffer.from(result.stdout).toString("utf8"));
-		if (!match || !match[1]!.startsWith("/") || !existsSync(join(match[1]!, "projects"))) return null;
-		return match[1]!;
-	} catch {
-		return null;
-	}
-}
-
 function mineMail(options: SkillMineOptions, sinceMs: number, deadlineMs = Number.POSITIVE_INFINITY): { status: SkillMineSourceReport; observations: Observation[] } {
 
 	const root = mailArchiveRoot(options);
@@ -2196,12 +2177,7 @@ export async function runSkillMine(options: SkillMineOptions): Promise<SkillMine
 	let mailElapsed = 0;
 	if (enabled.includes("mail")) {
 		const sourceStart = Date.now();
-		// The live probe runs inside mail's window: clamp it to the remaining
-		// share and skip it when the share is already spent.
-		const probeTimeoutS = sourceTimeoutS(mailDeadline, 20);
-		const liveRoot = probeTimeoutS === null ? null : await liveMailRoot(options, probeTimeoutS);
-		const mailArchive = options.mailArchive ?? liveRoot ?? undefined;
-		mail = mineMail(mailArchive === undefined ? options : { ...options, mailArchive }, sinceMs, mailDeadline);
+		mail = mineMail(options, sinceMs, mailDeadline);
 		mailElapsed = Date.now() - sourceStart;
 		mail.status = { ...mail.status, elapsed_ms: mailElapsed, budget_ms: shares.mail };
 	} else {
