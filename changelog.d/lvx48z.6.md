@@ -1,0 +1,1 @@
+- Expose the read-only `omp-kit pipeline check --bead ID [--repo PATH] [--parent SHA] [--paths PATH...] [--result-dir DIR] [--json]` grammar and help entry; it publishes the replay contract or the exact refusal lines and next argv, writes nothing, rejects `--apply`, and grants no authorization.
