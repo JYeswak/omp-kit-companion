@@ -1,26 +1,10 @@
 /**
- * kit-seat (SEATSTATE1a, ompkit-5197gm.5): one extension loaded in every seat that watches a
- * $TERN_PANE-keyed request-file inbox and publishes the seat record.
- *
- * The channel is the dumb fallback that works offline and across Tern restarts: an outside sender
- * writes `<stateDir>/requests/<pane_id>/<request_id>.json`; this seat's own extension claims it,
- * calls the native omp surface on its own session, and writes a typed receipt beside it. Delivery is
- * two-phase: `accepted` records the native call result; `delivered` is written only after an observed
- * `turn_start`/`agent_start` (messages) or `mode_changed` (modes). `busy` refusals are retried until
- * the session settles and never reported as delivered; a claim left behind by a crash is reconciled
- * by `request_id` without replay (`UNKNOWN_NOT_REPLAYED`).
- *
- * Native surfaces (omp 19.5.1): `ctx.sessionModes.getState/set` (TUI-only; absent in print, json,
- * rpc, acp and subagents), `pi.sendMessage` with `deliverAs`/`triggerTurn`, `ctx.isIdle`,
- * `ctx.hasPendingMessages`, `ctx.getAsyncJobSnapshot`, `ctx.ui.getEditorText` (TUI only),
- * `ctx.sessionManager.getSessionId/getSessionFile`, `ctx.setInterval`/`clearTimer`, and the
- * `session_start`/`session_switch`/`session_shutdown`/`mode_changed`/`goal_updated`/`turn_start`/
- * `agent_start`/`agent_end` events.
- *
- * No SDK dependency; no journal parsing; no process spawning. Requests are bound to
- * `(repo, session_id, session_file, pane_id)` so a stale-session or reused-pane file is rejected by
- * name. A child session (`ctx.agent.kind !== "main"`) never consumes the parent inbox. A goal
- * resumed or entered while the Joshua pause marker (J-2026-12-18-20) is present is refused by name.
+ * kit-seat watches its main session's pane-keyed inbox and publishes a seat record.
+ * Requests bind repo, session ID, session file, and pane; a child never drains the parent inbox.
+ * Accepted native calls become delivered only on the corresponding turn or mode event.
+ * Busy calls retry; an orphaned claim reconciles without replay (`UNKNOWN_NOT_REPLAYED`).
+ * An operator-paused goal cannot be resumed or re-entered by an inbox request.
+ * No SDK dependency, journal parsing, or process spawning.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -184,6 +168,16 @@ export function seatRecordPath(stateDir: string, sessionFile: string | null, pan
 	return join(stateDir, "records", `${key}.json`);
 }
 
+/** A separately versioned identity sidecar; only `.json` files are seat records. */
+export const SEAT_AGENT_IDENTITY_SCHEMA = 1;
+export const seatAgentIdentityPath = (recordPath: string): string => `${recordPath}.identity`;
+export function seatAgentName(value: unknown): string | null {
+	return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value) ? value : null;
+}
+export function seatAgentBinding({ pane_id, repo, session_id, session_file, pid, updated_at }: SeatRecord) {
+	return pane_id && session_id && session_file && pid !== null && pid > 1
+		? { pane_id, repo, session_id, session_file, pid, updated_at } : null;
+}
 
 function normalizePath(path: string): string {
 	try {
@@ -262,7 +256,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	const home = deps.home ?? homedir();
 	const env = deps.env ?? process.env;
 	const now = deps.now ?? Date.now;
-	const pid = deps.pid ?? null;
+	const pid = deps.pid ?? process.pid;
 	const stateDir = deps.stateDir ?? seatStateDir(home, env);
 
 	let timer: unknown = null;
@@ -410,13 +404,26 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 		}
 	}
 
+	function removeRecord(path: string): void {
+		removeFile(path);
+		removeFile(seatAgentIdentityPath(path));
+	}
+
 	function publish(ctx: KitSeatContext | null): void {
 		if (ctx === null || !isMain(ctx)) return;
 		try {
 			const record = buildRecord(ctx);
 			const path = seatRecordPath(stateDir, record.session_file, record.pane_id);
+			const identityPath = seatAgentIdentityPath(path);
+			const agent = seatAgentName(env.AGENT_NAME);
+			const binding = agent === null ? null : seatAgentBinding(record);
+			// Publish the sidecar first. Until the record matches it, agent-policy sends refuse.
+			try {
+				if (binding !== null) writeAtomic(identityPath, { schema: SEAT_AGENT_IDENTITY_SCHEMA, agent, ...binding }, pid);
+				else removeFile(identityPath);
+			} catch { removeFile(identityPath); }
 			writeAtomic(path, record, pid);
-			if (recordPathWritten !== null && recordPathWritten !== path) removeFile(recordPathWritten);
+			if (recordPathWritten !== null && recordPathWritten !== path) removeRecord(recordPathWritten);
 			recordPathWritten = path;
 		} catch {
 			// A missed publish only means the reader falls back to its old (fail-closed) check.
@@ -778,7 +785,7 @@ export default async function kitSeat(pi: KitSeatApi, deps: KitSeatDeps = {}): P
 	pi.on("session_shutdown", (_event, ctx) => {
 		clearTimer(ctx ?? latestCtx ?? ({} as KitSeatContext));
 		if (recordPathWritten !== null) {
-			removeFile(recordPathWritten);
+			removeRecord(recordPathWritten);
 			recordPathWritten = null;
 		}
 		pendingMessages.clear();
