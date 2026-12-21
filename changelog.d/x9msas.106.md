@@ -1,0 +1,1 @@
+- **The release test role pins omp 19.8.8, the version every seat runs (MACQUALIFY1, `ompkit-x9msas.106`).** Tern retired omp 19.5.1, so the Studio's role check refused every release qualification with `RELEASE_ROLE_DRIFT` before any test ran. Suite workers carry the matching role after `sh scripts/suite-worker-setup.sh` and `--activate`.

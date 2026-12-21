@@ -10,7 +10,7 @@
     "node": {"version": "26.13.0", "receipt": "https://nodejs.org/dist/v26.13.0/SHASUMS256.txt"},
     "npm": {"version": "12.2.1", "receipt": "https://registry.npmjs.org/npm/12.2.1"},
     "bun": {"version": "1.4.5", "receipt": "existing-suite-pin"},
-    "omp": {"version": "19.5.1", "receipt": "https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent/19.5.1"},
+    "omp": {"version": "19.8.8", "receipt": "https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent/19.8.8"},
     "typescript": {"version": "5.9.3", "receipt": "existing-suite-pin"},
     "typescript-language-server": {"version": "6.0.3", "receipt": "https://registry.npmjs.org/typescript-language-server/6.0.3"},
     "br": {"version": "0.7.6", "receipt": "https://github.com/Dicklesworthstone/beads_rust/releases/tag/v0.7.6"},
