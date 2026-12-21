@@ -17,7 +17,7 @@ import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReaso
 import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAcceptance, isDispatchFile, qualifyRetry, streakOf, type RoundCapRow, type SizingBead, type SizingDecision } from "./pipeline-round-cap.ts";
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
-import { ownedTmp } from "./kitlib/tmp.ts";
+import { localScratchRoot, ownedTmp, ownedTmpRoot } from "./kitlib/tmp.ts";
 import { judge } from "./verify.ts";
 import { admissionCorrection, checkPipelineSpec, packetBlock, packetPreview, previewLocationIssues, previewRefusal, specIssues, type PreviewContext, type PreviewDecision, type SpecIssue } from "./pipeline-preview.ts";
 export { admissionCorrection };
@@ -2207,7 +2207,7 @@ async function spawnRole(
 	env: Env,
 	timeoutS: number,
 	cwd: string,
-	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[] },
+	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[]; changedPaths?: readonly string[] },
 ): Promise<RoleSpawn> {
 	// Keep the second reviewer's model fallback cursor independent of the first reviewer.
 	let spawnModel = opts?.model;
@@ -2238,6 +2238,7 @@ async function spawnRole(
 	const label = opts?.label ?? ledger.labels[role];
 	const target = input.output.resultFile;
 	if (existsSync(target)) unlinkSync(target);
+	const reviewPaths = opts?.changedPaths?.toSorted();
 	let promptBytes = 0;
 	const owned = ownedTmp(`pipeline-${role}`);
 	try {
@@ -2257,8 +2258,8 @@ async function spawnRole(
 			const model = spawnModel ?? ledger.models[role];
 			// A path per physical launch, not per role/attempt; even a fallback has a new destination.
 			const resultFile = join(owned.path, `${randomUUID()}.result.json`);
-			const output = { ...input.output, resultFile };
-			const { packet } = buildBeadPacket({ ...input, role, output });
+			const wire = { ...input, role, output: { ...input.output, resultFile } };
+			const { packet } = reviewPaths === undefined ? buildBeadPacket(wire) : fitReviewerPacket(wire, reviewPaths);
 			let prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
 			if (opts?.promptSuffix !== undefined) prompt += opts.promptSuffix;
 			promptBytes = new TextEncoder().encode(prompt).length;
@@ -2677,12 +2678,7 @@ function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, re
 	};
 }
 
-/**
- * Owned paths as a read-only role sees them: the reviewer and verifier edit
- * nothing, so a long list (every diff path of a bead that declared none) is
- * cut at a byte bound and the rest counted, keeping their packets inside the
- * budget however many files the build touched. The builder keeps the full list.
- */
+/** Reviewers and verifiers get a counted prefix; only builders need the full owned-path list. */
 function summarizedPaths(ledger: PacketLedger): string[] {
 	const all = packetPaths(ledger);
 	const shown: string[] = [];
@@ -2712,8 +2708,8 @@ function verifierPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 	};
 }
 
-/** The reviewer packet names the changed paths and the diff hash; the reviewer reads the diff itself from the builder checkout, so no diff line rides in the packet. */
-function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string; changedPaths: string }): RolePacketInput {
+/** A reviewer reads the digest-bound diff in the checkout, not from the packet. */
+function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultFile: string, view: { candidate: string; diffHash: string; checkoutPath: string }): RolePacketInput {
 	return {
 		bead: ledger.bead,
 		repo: ledger.repo,
@@ -2721,12 +2717,12 @@ function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 		targetSha: view.candidate,
 		ownedPaths: summarizedPaths(ledger),
 		excluded: [],
-		acceptance: [...acceptance.commands, `DIFF_SHA256:${view.diffHash}`, view.changedPaths],
+		acceptance: [...acceptance.commands, `DIFF_SHA256:${view.diffHash}`],
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
 		gateContract: `non-author APPROVE of the exact candidate diff; read it yourself: git -C ${view.checkoutPath} diff --full-index --binary parentSha targetSha (its sha256 is DIFF_SHA256); gate the exact bytes, never a summary${plantedNote(acceptance)}`,
 		pitfalls: acceptance.pitfalls,
-		output: { resultFile: roleResultFile(resultDir, ledger.bead, "reviewer"), candidateSha: view.candidate },
+		output: { resultFile, candidateSha: view.candidate },
 	};
 }
 
@@ -2736,36 +2732,39 @@ function changedPathsEntry(paths: readonly string[], shown: number): string {
 	return `CHANGED_PATHS:${paths.slice(0, shown).join(",")}${more}`;
 }
 
-/** The reviewer packet listing as many changed paths as the budget holds, the rest counted; the fixed part is already proven to fit before the builder spawns. */
-function fitReviewerPacket(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string, view: { candidate: string; diffHash: string; checkoutPath: string }, paths: readonly string[]): RolePacketInput {
-	const make = (shown: number): RolePacketInput => reviewerPacketInput(ledger, acceptance, resultDir, { ...view, changedPaths: changedPathsEntry(paths, shown) });
-	const fits = (shown: number): boolean => {
-		try {
-			buildBeadPacket({ ...make(shown), role: "reviewer" });
-			return true;
-		} catch (error) {
-			if (error instanceof PacketError && error.code === "PACKET_OVER_BUDGET") return false;
+/** Fit against the wire destination, retaining the largest packet already built. */
+function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[]) {
+	const make = (shown: number) => buildBeadPacket({ ...wire, acceptance: [...wire.acceptance, changedPathsEntry(paths, shown)] });
+	const fit = (shown: number) => {
+		try { return make(shown); }
+		catch (error) {
+			if (error instanceof PacketError && error.code === "PACKET_OVER_BUDGET") return null;
 			throw error;
 		}
 	};
-	if (fits(paths.length)) return make(paths.length);
-	buildBeadPacket({ ...make(0), role: "reviewer" });
-	let lo = 0;
-	let hi = paths.length;
+	let lo = 0, hi = paths.length;
+	const full = fit(hi);
+	if (full !== null) return full;
+	let best = make(lo);
 	while (hi - lo > 1) {
-		const mid = Math.floor((lo + hi) / 2);
-		if (fits(mid)) lo = mid;
-		else hi = mid;
+		const mid = Math.floor((lo + hi) / 2), packet = fit(mid);
+		if (packet === null) hi = mid;
+		else { lo = mid; best = packet; }
 	}
-	return make(lo);
+	return best;
 }
 
-/** Worst-case role packets; the variable reviewed-path list is truncated later. */
+function reviewerPacketProbe(ledger: PacketLedger, acceptance: BeadAcceptance, checkoutPath = `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`): BeadPacketInput {
+	// Same root and widths as ownedTmp's reviewer directory and the UUID result file, without allocating either.
+	const resultFile = join(localScratchRoot(ownedTmpRoot()).root, `pipeline-reviewer.${process.pid}.xxxxxx`, `${"0".repeat(36)}.result.json`);
+	const input = reviewerPacketInput(ledger, acceptance, resultFile, { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath });
+	return { ...input, role: "reviewer", acceptance: [...input.acceptance, "CHANGED_PATHS:+99999 more (git diff --name-only)"] };
+}
+
 function packetProbes(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string): BeadPacketInput[] {
-	const reviewerView = { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath: `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, changedPaths: "CHANGED_PATHS:+99999 more (git diff --name-only)" };
 	return [
 		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger))), role: "builder" },
-		{ ...reviewerPacketInput(ledger, acceptance, resultDir, reviewerView), role: "reviewer" },
+		reviewerPacketProbe(ledger, acceptance),
 		{ ...verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE), role: "verifier" },
 	];
 }
@@ -2823,6 +2822,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		Object.assign(ledger.roles.builder, { calls, tokens, uncachedTokens, workspace: checkout.path });
 		spawn = { file, promptBytes: 0, resultDigest: found.artifact.sha256 };
 	} else {
+		buildBeadPacket(reviewerPacketProbe(ledger, opts.acceptance, checkout.path));
 		await fragmentRequired(ledger, env, opts.timeoutS);
 		const readParent = (file: string): Promise<string | null> => runGit(env, checkout.path, ["cat-file", "-p", `${ledger.parent}:${file}`], opts.timeoutS).then((got) => (got.rc === 0 ? got.stdout : null));
 		const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
@@ -3292,10 +3292,10 @@ async function reviewerStation(
 	const spawn = await spawnRole(
 		ledger,
 		"reviewer",
-		fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }, changed),
+		reviewerPacketInput(ledger, opts.acceptance, roleResultFile(opts.resultDir, ledger.bead, "reviewer"), { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }),
 		env,
 		roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)),
-		ledger.repo,
+		ledger.repo, { changedPaths: changed },
 	);
 	const file = spawn.file;
 	if (file.agent !== ledger.labels.reviewer) throw new PipelineRefusal("REVIEWER_LABEL_MISMATCH", `reviewer result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.reviewer)}`);
@@ -3457,10 +3457,9 @@ async function secondReviewerStation(
 	// The reviewer usage slot keeps the first review's record: the second
 	// run's self-reported usage is audit-only, carried on the event below.
 	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
-	const packet = fitReviewerPacket(ledger, opts.acceptance, opts.resultDir, { candidate: opts.candidate, diffHash: opts.diffHash, checkoutPath: opts.checkoutPath }, opts.changed);
-	packet.output = { resultFile: secondReviewerResultFile(opts.resultDir, ledger.bead), candidateSha: opts.candidate };
+	const packet = reviewerPacketInput(ledger, opts.acceptance, secondReviewerResultFile(opts.resultDir, ledger.bead), opts);
 	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)), ledger.repo, {
-		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick),
+		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed,
 	});
 	ledger.roles.reviewer.calls = usageBefore.calls;
 	ledger.roles.reviewer.tokens = usageBefore.tokens;

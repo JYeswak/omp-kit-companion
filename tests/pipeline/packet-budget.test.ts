@@ -9,17 +9,42 @@
  * can point this same test at the parent commit's src/bead-pipeline.ts.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type * as PipelineExports from "../../src/bead-pipeline.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { PACKET_BUDGET_BYTES } from "../../src/bead-packet.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
 type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
 const mod = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as PipelineModule;
+
+const boundary = process.env["PACKET_BOUNDARY"] === "1";
+
+async function makeReviewHarness(bead: string): Promise<Harness> {
+	if (!boundary) return makeHarness();
+	const base = ownedTmp("packet-boundary").path;
+	// Both fixture and role scratch names contain the Bun PID. Lock the byte
+	// geometry measured on the worker, independent of host and PID width.
+	const padding = 126 - String(process.pid).length - Buffer.byteLength(base);
+	if (padding < 1) throw new Error("packet boundary needs a shorter owned TMPDIR");
+	const root = join(base, "x".repeat(padding));
+	mkdirSync(root);
+	const previous = process.env["TMPDIR"];
+	process.env["TMPDIR"] = root;
+	try {
+		const h = await makeHarness();
+		expect(Buffer.byteLength(h.repo)).toBe(159);
+		expect(Buffer.byteLength(join(h.resultDir, `${bead}.reviewer.result.json`))).toBe(189);
+		return h;
+	} finally {
+		if (previous === undefined) delete process.env["TMPDIR"];
+		else process.env["TMPDIR"] = previous;
+	}
+}
 
 /** Keeps a copy of every role prompt by agent label; PIPELINE_TEST_GEN=N makes each builder also add N files to its checkout, so the diff is large. */
 function installPromptCopy(h: Harness): void {
@@ -82,6 +107,27 @@ function packetOf(h: Harness, role: "builder" | "reviewer"): { json: string; pac
 	return { json, packet: JSON.parse(json) as Record<string, unknown> };
 }
 
+function expectReviewPacket(h: Harness, bead: string, totalChanged: number) {
+	const ledger = ledgerOf(h, bead);
+	const wire = packetOf(h, "reviewer");
+	expect(Buffer.byteLength(wire.json)).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
+	if (boundary) {
+		expect(Buffer.byteLength(ledger.checkouts.find((entry) => entry.role === "builder")?.path ?? "")).toBe(177);
+		const output = wire.packet["output"] as { resultFile: string };
+		expect(Buffer.byteLength(output.resultFile)).toBe(202);
+	}
+	const acceptance = wire.packet["acceptance"] as string[];
+	expect(acceptance).toContain(`DIFF_SHA256:${ledger.shas.diff}`);
+	const listed = acceptance.find((entry) => entry.startsWith("CHANGED_PATHS:")) ?? "";
+	const more = /\+(\d+) more \(git diff --name-only\)/.exec(listed);
+	expect(more).not.toBeNull();
+	const shown = listed.slice("CHANGED_PATHS:".length).split(",").filter((entry) => !entry.startsWith("+"));
+	expect(shown.length + Number(more?.[1])).toBe(totalChanged);
+	expect(shown.length).toBeGreaterThan(0);
+	expect(shown.toSorted()).toEqual(shown);
+	return wire;
+}
+
 /** A command of about 300 bytes whose exit code is `rc` (padding rides in a comment). */
 function padded(command: string): string {
 	return `${command} # ${"p".repeat(300 - command.length - 3)}`;
@@ -113,17 +159,13 @@ test("PACKETCTX1 the dispatched builder sees the bead contract within its packet
 }, fixtureDeadlineS(120) * 1000);
 
 test("a normal bead with ~300-byte control and planted commands and a large diff reaches review inside the budget", async () => {
-	const h = await makeHarness();
+	const h = await makeReviewHarness("ompkit-pb1");
 	installPromptCopy(h);
 	h.mkBead("ompkit-pb1", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0", `- [ ] [b] [build] control: the build is present: \`${padded(CONTROL_CMD)}\` -> rc 0`, `- [ ] [c] [build] planted: it fails: \`${padded("false")}\` -> rc 1`], paths: null });
 	const data = await runPipeline(h, "ompkit-pb1", { PIPELINE_TEST_GEN: "60" });
 	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
-	const { json, packet } = packetOf(h, "reviewer");
-	expect(new TextEncoder().encode(json).length).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
-	// The packet binds the diff by hash and lists changed paths; no diff line rides along.
-	const acceptance = (packet["acceptance"] as string[]).join("\n");
-	expect(acceptance).toContain(`DIFF_SHA256:${ledgerOf(h, "ompkit-pb1").shas.diff}`);
-	expect(acceptance).toContain("CHANGED_PATHS:");
+	const { json, packet } = expectReviewPacket(h, "ompkit-pb1", 63);
+	// No diff line rides along.
 	expect(json).not.toMatch(/diff --git|\+\+\+ b\/|@@ /);
 	// The control and planted commands appear once, as acceptance entries, not again as their own fields.
 	expect(json.split(padded(CONTROL_CMD)).length - 1).toBe(1);
@@ -133,20 +175,12 @@ test("a normal bead with ~300-byte control and planted commands and a large diff
 }, fixtureDeadlineS(120) * 1000);
 
 test("a changed-path list that cannot fit is trimmed and counted, and the reviewer still gets a packet", async () => {
-	const h = await makeHarness();
+	const h = await makeReviewHarness("ompkit-pb2");
 	installPromptCopy(h);
 	h.mkBead("ompkit-pb2", { paths: null });
 	const data = await runPipeline(h, "ompkit-pb2", { PIPELINE_TEST_GEN: "200" });
 	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
-	const { json, packet } = packetOf(h, "reviewer");
-	expect(new TextEncoder().encode(json).length).toBeLessThanOrEqual(PACKET_BUDGET_BYTES);
-	const listed = (packet["acceptance"] as string[]).find((entry) => entry.startsWith("CHANGED_PATHS:")) ?? "";
-	const more = /\+(\d+) more \(git diff --name-only\)/.exec(listed);
-	expect(more).not.toBeNull();
-	// 200 generated files plus the builder's own work file: every path is either listed or counted.
-	const shown = listed.slice("CHANGED_PATHS:".length).split(",").filter((entry) => !entry.startsWith("+")).length;
-	expect(shown + Number(more?.[1])).toBe(203);
-	expect(shown).toBeGreaterThan(0);
+	expectReviewPacket(h, "ompkit-pb2", 203);
 }, fixtureDeadlineS(120) * 1000);
 
 test("a bead whose own fields exceed the budget is refused before any claim, checkout or builder spawn", async () => {
