@@ -1,3 +1,5 @@
 - Intake delivery no longer hands mail to Agent Mail: the intake mail `--project` flag, the `MailRun`/`MailRunner` seam and the `MAIL_FAILED` code are removed, so `deliver` ends at the checkout artifact.
 - The `mcp-agent-mail` integration and its health judge are removed; integration checks read the Board only.
 - The land FIX author notification is the checkout file alone; the `am mail send` call is gone.
+- `plane-tern` reads the live process `AGENT_NAME` (an unreadable identity is `UNKNOWN AGENT_NAME_UNREADABLE`), `project add` names come from the local roster, and `skill mine` no longer looks for an `am` binary.
+- Doctor drops the retired Agent Mail guard and reports `MAIL_BACKEND_RETIRED` when Agent Mail is selected. Reservation age and exclusive reservation checks now read the Board.

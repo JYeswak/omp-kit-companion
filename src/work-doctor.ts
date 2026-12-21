@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { auditStaleReservedEdits, DEFAULT_RESERVATION_LIMIT_MINUTES, type StaleReservedEdit } from "./reservation-age.ts";
+import { auditBoardStaleReservedEdits, BOARD_RESERVATION_LIMIT_MINUTES, type StaleBoardEdit as StaleReservedEdit } from "./reservation-age-board.ts";
 import type { ModelLedgerEvent, WorkingModelEvidence } from "./model-ledger.ts";
 import type { ModelActivityInspection, ActivityWindow } from "./model-activity.ts";
 import type { ActivityModel } from "./model-activity-schema.ts";
@@ -70,15 +70,7 @@ function parseUntracked(result: GitResult): { count: number | null; status: "OK"
 function staleEditLimit(input: WorkDoctorInput): number {
 	const raw = input.staleEditLimitMinutes ?? process.env.OMP_KIT_WORK_STALE_EDIT_MINUTES;
 	const parsed = Number(raw);
-	return Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : DEFAULT_RESERVATION_LIMIT_MINUTES;
-}
-
-function agentMailStorageRoot(repo: string, configured: string, env: Record<string, string | undefined> = process.env): string | null {
-	const raw = configured.trim() || env.AGENT_MAIL_STORAGE_ROOT?.trim() || env.STORAGE_ROOT?.trim() || "";
-	if (!raw) return null;
-	const home = env.HOME ?? "";
-	const expanded = raw === "~" ? home : raw.startsWith("~/") ? join(home, raw.slice(2)) : raw;
-	return resolve(repo, expanded);
+	return Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : BOARD_RESERVATION_LIMIT_MINUTES;
 }
 
 function dirtyFileMetadata(repo: string, paths: readonly string[]): Array<{ path: string; modifiedMs: number }> {
@@ -98,20 +90,14 @@ interface ReservationScan { status: WorkRepoReport["reservation_scan_status"]; s
 
 async function scanReservedEdits(repo: string, dirtyFiles: number, untracked: GitResult, untrackedResult: ReturnType<typeof parseUntracked>, limitMinutes: number, nowMs: number, timeoutMs: number): Promise<ReservationScan> {
 	if (dirtyFiles === 0) return { status: "UNCONFIGURED", stale: [], timed_out: false };
-	const storageConfig = await runGit(repo, ["config", "--local", "--get", "omp-kit.agent-mail-storage-root"], timeoutMs);
-	if (storageConfig.timed_out) return { status: "UNKNOWN", stale: [], timed_out: true, reason: "Agent Mail storage configuration timed out" };
-	const storageLookupFailed = storageConfig.code !== 0 && storageConfig.code !== 1;
-	const storageRoot = agentMailStorageRoot(repo, storageConfig.code === 0 ? storageConfig.stdout : "");
-	if (storageLookupFailed && !storageRoot) return { status: "UNAVAILABLE", stale: [], timed_out: false, reason: "Agent Mail storage configuration could not be read" };
-	if (!storageRoot) return { status: "UNCONFIGURED", stale: [], timed_out: false, reason: "Agent Mail storage root is not configured" };
 	const trackedChanges = await runGit(repo, ["diff", "--name-only", "--no-ext-diff", "-z", "HEAD"], timeoutMs);
 	if (trackedChanges.timed_out) return { status: "UNKNOWN", stale: [], timed_out: true, reason: "Git tracked dirty-path scan timed out" };
 	const trackedPaths = trackedChanges.code === 0 ? trackedChanges.stdout.split("\0").filter(Boolean) : [];
 	const untrackedPaths = untrackedResult.status === "OK" ? untracked.stdout.split("\0").filter(Boolean) : [];
 	const dirtyFileMtimes = dirtyFileMetadata(repo, [...trackedPaths, ...untrackedPaths]);
-	const audit = auditStaleReservedEdits({ archiveRoot: storageRoot, projectKey: repo, dirtyFiles: dirtyFileMtimes, limitMinutes, nowMs });
-	const status = trackedChanges.code !== 0 || untrackedResult.status !== "OK" ? "PARTIAL" : audit.status;
-	return { status, stale: audit.stale, timed_out: false, ...(status === "OK" ? {} : { reason: "Agent Mail reservation scan " + status.toLowerCase() }) };
+	const audit = await auditBoardStaleReservedEdits({ projectKey: repo, dirtyFiles: dirtyFileMtimes, limitMinutes, nowMs });
+	const status = audit.status === "UNAVAILABLE" ? "UNAVAILABLE" : trackedChanges.code !== 0 || untrackedResult.status !== "OK" ? "PARTIAL" : audit.status;
+	return { status, stale: audit.stale, timed_out: false, ...(status === "OK" ? {} : { reason: "Board reservation scan " + (audit.why ?? status.toLowerCase()) }) };
 }
 
 function timedOutRepo(repo: string, sources: readonly string[], timeoutMs: number, detail?: string): WorkRepoReport {

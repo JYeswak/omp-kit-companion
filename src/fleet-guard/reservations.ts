@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { type ActiveHold, readActiveHolds } from "../reservation-age.ts";
+import type { ActiveHold } from "../reservation-age.ts";
 import { checkHotCap, HOT_CAP_MINUTES, isHotPath, isReservationTool, readHotPaths, renewScope, reservationArgs } from "./hot-cap.ts";
-import { boardLookup } from "./board-reservations.ts";
+import { BoardReservations, boardLookup } from "./board-reservations.ts";
 import { sameHolder } from "./holder.ts";
 import { shellTokens } from "./scratch.ts";
 
@@ -54,10 +54,16 @@ interface CacheEntry {
 const CACHE_TTL_MS = 30_000;
 const cache = new Map<string, CacheEntry>();
 const RESERVATION_REASON =
-	"fleet-guard reservations: tracked edits require an active exclusive Agent Mail reservation. Call file_reservation_paths first; see AGENTS.md Working on main.";
+	"fleet-guard reservations: tracked edits require an active exclusive Board reservation. Reserve with `omp-kit reserve <path> --reason <bead>` first; see AGENTS.md Working on main.";
 
 export function clearReservationCache(): void {
 	cache.clear();
+}
+
+/** The one Board reservation client renewal judgment reads. Replaced in tests through the activeHolds seam. */
+let reservationsClient: BoardReservations | undefined;
+export function boardReservations(): BoardReservations {
+	return (reservationsClient ??= new BoardReservations());
 }
 
 function eventToolName(event: ReservationEvent): string {
@@ -163,86 +169,6 @@ function warn(context: ReservationCheckContext, message: string): void {
 	else console.warn(message);
 }
 
-function mcpText(payload: unknown): unknown {
-	if (!payload || typeof payload !== "object") return payload;
-	const record = payload as Record<string, unknown>;
-	if (record.structuredContent) return record.structuredContent;
-	const content = record.content;
-	if (Array.isArray(content)) {
-		const text = content.find((entry) => entry && typeof entry === "object" && (entry as Record<string, unknown>).type === "text");
-		if (text && typeof (text as Record<string, unknown>).text === "string") {
-			try { return JSON.parse((text as Record<string, unknown>).text as string); } catch { return (text as Record<string, unknown>).text; }
-		}
-	}
-	return payload;
-}
-
-export let AGENT_MAIL_STORAGE_ROOT: string | undefined;
-
-export function storageRootFromEnvironment(environment: unknown): string | undefined {
-	if (!environment || typeof environment !== "object") return undefined;
-	const databaseUrl = (environment as Record<string, unknown>).database_url;
-	if (typeof databaseUrl !== "string" || !databaseUrl.startsWith("sqlite:")) return undefined;
-	const databasePath = databaseUrl.slice("sqlite:".length).replace(/^\/+/, "/");
-	return databasePath.startsWith("/") ? dirname(databasePath) : undefined;
-}
-
-async function callAgentMailResource(uri: string): Promise<unknown> {
-	const token = process.env.AGENTMAIL_HTTP_BEARER_TOKEN ?? process.env.AGENT_MAIL_TOKEN;
-	if (!token) throw new Error("Agent Mail bearer token is unavailable");
-	const response = await fetch(process.env.AGENTMAIL_HTTP_URL ?? "http://127.0.0.1:8765/api", {
-		method: "POST",
-		headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-		body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "resources/read", params: { uri } }),
-	});
-	if (!response.ok) throw new Error("Agent Mail HTTP " + response.status);
-	const body = await response.json() as { error?: { message?: string }; result?: { contents?: unknown[] } };
-	if (body.error) throw new Error(body.error.message ?? "Agent Mail resource request failed");
-	const content = body.result?.contents?.find((entry) => entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).text === "string");
-	if (!content) throw new Error("Agent Mail environment resource is empty");
-	const text = (content as Record<string, unknown>).text as string;
-	try { return JSON.parse(text); } catch { throw new Error("Agent Mail environment resource is not JSON"); }
-}
-
-export async function resolveAgentMailStorageRoot(): Promise<string | undefined> {
-	const environment = await callAgentMailResource("resource://config/environment");
-	return storageRootFromEnvironment(environment);
-}
-
-export async function exportAgentMailStorageRoot(): Promise<string | undefined> {
-	const root = await resolveAgentMailStorageRoot();
-	if (root) AGENT_MAIL_STORAGE_ROOT = root;
-	if (AGENT_MAIL_STORAGE_ROOT) process.env.AGENT_MAIL_STORAGE_ROOT = AGENT_MAIL_STORAGE_ROOT;
-	return AGENT_MAIL_STORAGE_ROOT;
-}
-
-export async function callAgentMail(toolName: string, argumentsValue: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-	const token = process.env.AGENTMAIL_HTTP_BEARER_TOKEN ?? process.env.AGENT_MAIL_TOKEN;
-	if (!token) throw new Error("Agent Mail bearer token is unavailable");
-	const response = await fetch(process.env.AGENTMAIL_HTTP_URL ?? "http://127.0.0.1:8765/api", {
-		method: "POST",
-		...(signal ? { signal } : {}),
-		headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-		body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "tools/call", params: { name: toolName, arguments: argumentsValue } }),
-	});
-	if (!response.ok) throw new Error("Agent Mail HTTP " + response.status);
-	const body = await response.json() as { error?: { message?: string }; result?: unknown };
-	if (body.error) throw new Error(body.error.message ?? "Agent Mail request failed");
-	return mcpText(body.result);
-}
-
-async function resolveAgentName(context: ReservationCheckContext, projectKey: string): Promise<string | undefined> {
-	if (context.agentName) return context.agentName;
-	if (process.env.AGENT_NAME) return process.env.AGENT_NAME;
-	const paneId = process.env.TMUX_PANE;
-	if (!paneId) return undefined;
-	const result = await callAgentMail("resolve_pane_identity", { project_key: projectKey, pane_id: paneId });
-	if (!result || typeof result !== "object") return undefined;
-	const record = result as Record<string, unknown>;
-	const name = record.agent_name ?? record.agentName ?? record.name;
-	return typeof name === "string" && name ? name : undefined;
-}
-
 function normalizeReservationPath(value: string): string {
 	return value.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
 }
@@ -337,22 +263,22 @@ async function checkHotRenewal(
 	const now = context.now?.() ?? Date.now();
 	let holds = context.activeHolds;
 	if (!holds) {
-		const archiveRoot = context.archiveRoot ?? AGENT_MAIL_STORAGE_ROOT ?? process.env.AGENT_MAIL_STORAGE_ROOT;
-		if (!archiveRoot) {
-			warn(context, "fleet-guard hot-path cap fail-open: no hold source for renewal judgment");
-			return undefined;
-		}
+		// NOAM2: live holds now come from the Board (the only reservation backend). An unreachable
+		// Board warns and fails open, exactly like the retired archive read did.
 		const projectKey = scope.projectKey ?? context.projectKey;
 		if (!projectKey) {
 			warn(context, "fleet-guard hot-path cap fail-open: renewal without a project key cannot be matched to a hold");
 			return undefined;
 		}
-		const report = readActiveHolds(archiveRoot, projectKey, now);
-		if (!report.available) {
-			warn(context, "fleet-guard hot-path cap fail-open: hold archive is unavailable");
+		try {
+			holds = (await boardReservations().attestedOpen(projectKey)).map((hold) => ({
+				id: null, path_pattern: hold.path, exclusive: hold.exclusive, agent_name: hold.holder,
+				granted_ms: hold.granted_ms ?? now, expires_ms: hold.until,
+			}));
+		} catch (error) {
+			warn(context, `fleet-guard hot-path cap fail-open: Board holds are unavailable (${String(error)})`);
 			return undefined;
 		}
-		holds = report.holds;
 	}
 	const namedPaths = reservationArgs(event).paths;
 	const inScope = (hold: ActiveHold): boolean => {
@@ -380,7 +306,9 @@ async function checkHotRenewal(
 interface BashReservationCall { kind: "reserve" | "renew"; event: ReservationEvent }
 
 /**
- * `am file_reservations reserve|renew` CLI calls in a bash command, parsed
+ * Retired-CLI compat guard: `am file_reservations reserve|renew` calls in a
+ * bash command (the Agent Mail server is gone; commands from older scripts are
+ * judged, never encouraged), parsed
  * source-aware (only an UNQUOTED `am file_reservations <verb>` head counts, so
  * echoed text never triggers). reserve: PROJECT AGENT PATHS... with --ttl
  * seconds (CLI default 3600) and --exclusive/--shared; a call without --shared
@@ -478,15 +406,11 @@ export async function check(event: ReservationEvent, context: ReservationCheckCo
 	const early = earlyKey ? cachedLookup(earlyKey, now) : undefined;
 	if (early?.covered) return undefined;
 	if (!(await trackedPath(absolutePath, root, context))) return undefined;
-	let agentName = knownAgent;
-	try {
-		if (!agentName) agentName = await resolveAgentName(context, projectKey);
-	} catch (error) {
-		warn(context, "fleet-guard reservations fail-open: Agent Mail identity lookup failed (" + String(error) + ")");
-		return undefined;
-	}
+	// NOAM2: the identity is the seat's explicit name (context or AGENT_NAME); there is no
+	// `am agents resolve-pane` pane lookup on the Board, so an unnamed caller fails open, as before.
+	const agentName = knownAgent;
 	if (!agentName) {
-		warn(context, "fleet-guard reservations fail-open: Agent Mail identity is unavailable");
+		warn(context, "fleet-guard reservations fail-open: the seat identity (AGENT_NAME) is unavailable");
 		return undefined;
 	}
 	const key = projectKey + "\\0" + agentName + "\\0" + pathKey;
@@ -498,7 +422,7 @@ export async function check(event: ReservationEvent, context: ReservationCheckCo
 		if (result.covered) return undefined;
 		return { block: true, reason: RESERVATION_REASON };
 	} catch (error) {
-		warn(context, "fleet-guard reservations fail-open: Agent Mail reservation lookup failed (" + String(error) + ")");
+		warn(context, "fleet-guard reservations fail-open: Board reservation lookup failed (" + String(error) + ")");
 		return undefined;
 	}
 }
