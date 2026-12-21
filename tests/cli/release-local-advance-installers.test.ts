@@ -39,7 +39,7 @@ esac
 set -euo pipefail
 die() { echo "release-local: refused: $*" >&2; exit 4; }
 say() { echo "== $*"; }
-ROOT=$1; WORK=$2; CHILD=''
+ROOT=$1; WORK=$2; CHILD=''; LIMIT_PROCESS_TREE="$ROOT/scripts/limit-process-tree.sh"
 ${cut("bounded() {", "\n}\n")}
 VERSION=1.2.4
 ${cut("advance_from_hosted_main() {", "\n}\n")}

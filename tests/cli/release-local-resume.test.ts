@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { seedProductBeads } from "./release-fixture.ts";
+import { releaseHelpers } from "./release-local-fixture.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const ROOT = join(import.meta.dir, "..", "..");
@@ -27,7 +28,6 @@ function gitFixtureEnv(work: string): Record<string, string> {
 	delete env.OMP_KIT_RELEASE_EXPECTED_SOURCE;
 	return { ...env, GIT_CEILING_DIRECTORIES: work, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 }
-const helperScript = releaseStage("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight");
 const resumeStage = releaseStage('if [ "${RESUME_FROM_DRAFT:-0}" = 1 ]; then\nstage resume\n', "# VERSIONSRC1");
 const preSignArchives = releaseStage('for platform in "${SHIP[@]}"; do\n\tpython3 -I', '\nif [ "$PREPARE_ONLY" = 1 ]; then');
 // The draft adoption slice asserts its own prelude contract, like the sibling
@@ -40,7 +40,7 @@ WORK=$1; ROOT=${root}; REPO=fixture/release; VERSION=0.0.1; RESUME_FROM_DRAFT=1
 SHIP=(darwin-arm64-none linux-arm64-gnu linux-x64-gnu)
 INSTALL_PREFIX="$WORK/install"
 STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"
-${helperScript}`;
+${releaseHelpers(localScript)}`;
 }
 
 // Minimal USTAR writer: the draft adoption proves archives through the real
@@ -111,11 +111,8 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 	git(work, ["init", "-q", "-b", "main", origin]);
 	mkdirSync(join(origin, "scripts"), { recursive: true });
 	mkdirSync(join(origin, "installer"), { recursive: true });
-	cpSync(join(ROOT, "scripts", "release-preflight.sh"), join(origin, "scripts", "release-preflight.sh"));
-	for (const name of ["release-notes.sh", "release-notes.ts"]) cpSync(join(ROOT, "scripts", name), join(origin, "scripts", name));
-	cpSync(join(ROOT, "scripts", "release-train.sh"), join(origin, "scripts", "release-train.sh"));
-	cpSync(join(ROOT, "scripts", "release_reuse.py"), join(origin, "scripts", "release_reuse.py"));
-	cpSync(join(ROOT, "scripts", "kitlib_io.py"), join(origin, "scripts", "kitlib_io.py"));
+	for (const name of ["release-preflight.sh", "release-notes.sh", "release-notes.ts", "release-train.sh", "release_reuse.py", "kitlib_io.py", "kitlib_run.py", "pysafe.py"])
+		cpSync(join(ROOT, "scripts", name), join(origin, "scripts", name));
 	cpSync(join(ROOT, "installer", "install.py"), join(origin, "installer", "install.py"));
 	writeFileSync(join(origin, "scripts", "fixed-env.sh"), ":\n");
 	writeFileSync(join(origin, "scripts", "full-suite-verdict-store.py"), `import sys
@@ -487,7 +484,7 @@ WORK=${work}; ROOT=${root}; REPO=fixture/release
 ${parser}
 STAGE_LOG="$WORK/stages"; : >"$STAGE_LOG"; DIST="$WORK/dist"
 MAIN="$(git -C "$ROOT" rev-parse refs/remotes/origin/main)"
-${slice("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight")}
+${releaseHelpers(script)}
 ${availability}
 ${moved}
 ${publish}`, "tagdraft", ...(kind === "fresh" ? [] : ["--resume-from-draft"]),

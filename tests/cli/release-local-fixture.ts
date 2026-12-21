@@ -1,7 +1,7 @@
 // Shared production-stage slices, host preflight and fixture repositories for the
 // release-local suites (test, install and chain). Those suites execute these exact
 // shell stages and fixtures; they live here so each suite file stays under budget.
-import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
@@ -12,15 +12,22 @@ const ROOT = join(import.meta.dir, "..", "..");
 // Execute the production shell stages with real curl/checksums and only the
 // GitHub transport redirected to a loopback server. No signing or remote writes.
 const localScript = readFileSync(process.env.RELEASE_LOCAL_SCRIPT ?? join(ROOT, "scripts/release-local.sh"), "utf8");
-function releaseStage(start: string, end: string): string {
-	// An empty marker is indexOf("") === 0 twice, which would return an empty slice as if it were a stage.
+function releaseStage(start: string, end: string, source = localScript): string {
 	if (start === "" || end === "") throw new Error(`release stage boundary missing: ${start} / ${end}`);
-	const first = localScript.indexOf(start);
-	const last = localScript.indexOf(end, first + start.length);
+	const first = source.indexOf(start);
+	const last = source.indexOf(end, first + start.length);
 	if (first < 0 || last < 0 || last <= first) throw new Error(`release stage boundary missing: ${start} / ${end}`);
-	return localScript.slice(first, last);
+	return source.slice(first, last);
 }
-const helperScript = releaseStage("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight");
+export function releaseShellArg(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+const processTreeHelper = join(ROOT, "scripts", "limit-process-tree.sh");
+export function releaseHelpers(source: string): string {
+	const bounded = releaseStage("bounded() {", "# ---------------------------------------------------------------------------------------------- 1. preflight", source);
+	return `LIMIT_PROCESS_TREE=${releaseShellArg(processTreeHelper)}\n${bounded}`;
+}
+const helperScript = releaseHelpers(localScript);
 const downloadStage = releaseStage("stage verify\n", "substep verify.archive-chains");
 const attestStage = releaseStage("stage attest\n", "# -------------------------------------------------------------------------------------------------- 8. verify");
 const stagePrelude = `set -euo pipefail
@@ -36,11 +43,14 @@ ${helperScript}`;
 function hostPreflight(work: string): string {
 	const root = join(work, "release-root"), scripts = join(root, "scripts");
 	mkdirSync(scripts, { recursive: true });
-	for (const file of ["release-local.sh", "release-preflight.sh", "kitlib-tmp.sh"])
+	for (const file of ["release-local.sh", "release-preflight.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "limit-process-tree.sh", "release-local-process.sh"])
 		cpSync(join(ROOT, "scripts", file), join(scripts, file));
 	writeFileSync(join(scripts, "fixed-env.sh"), 'PATH="$RELEASE_TEST_BIN:$PATH"\nLANG=C\nLC_ALL=C\nexport PATH LANG LC_ALL\n# Host preflight fixture owns its tool policy; environment isolation is tested in fixed-env.test.ts.\nfixed_env_exec() { shift; exec "$@"; }\n');
 	symlinkSync(join(ROOT, "skills"), join(root, "skills"), "dir");
-	return join(scripts, "release-local.sh");
+	const entry = join(scripts, "release-test-entry.sh");
+	writeFileSync(entry, '#!/bin/sh\nif [ -n "${RELEASE_TEST_PIDFILE:-}" ]; then printf "%s" "$$" >"${RELEASE_TEST_PIDFILE}"; fi\nexec /bin/bash "$(dirname "$0")/release-local.sh" "$@"\n');
+	chmodSync(entry, 0o755);
+	return entry;
 }
 
 type Job = { if?: string; needs?: string | string[]; "continue-on-error"?: boolean; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; with?: Record<string, unknown> }[] };
