@@ -1,0 +1,1 @@
+- Keep wins and hindsight in a private project lesson store without changing existing lesson history. Replaying the same event does not add another row.
