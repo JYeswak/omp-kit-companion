@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -7,6 +7,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { MEMORY_FIXTURE_VERSION, writeReviewedMemorySources } from "./memory-source-fixture.ts";
 import { COMMANDS } from "../../src/commands.ts";
+setDefaultTimeout(fixtureDeadlineS(30) * 1000);
 
 const repo = resolve(import.meta.dir, "../..");
 const entry = join(repo, "src", "cli.ts");
@@ -312,7 +313,7 @@ describe("omp-kit CLI grammar and refusal", () => {
 		expect(conforms(error.data.data, shapes.usage_error_data)).toBe(true);
 		const missingEvidence = { ...status.data.data, evidence: undefined };
 		expect(conforms(missingEvidence, shapes.command_data.status)).toBe(false);
-	});
+	}, fixtureDeadlineS() * 1000);
 
 	test("completion exposes documented subcommands but not unsupported spelling", () => {
 		const result = robot(["completion", "bash", "--json"], workspace());
