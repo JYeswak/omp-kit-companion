@@ -12,8 +12,8 @@ import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 // never maps to remote-unavailable or a local rerun; (c) an unreachable remote
 // still falls back locally; (d) the worker still refuses an undeclared file.
 const root = resolve(import.meta.dir, "../..");
-const gate = join(root, "scripts/fresh-gate.sh");
-const runner = join(root, "scripts/full-suite-verdict.sh");
+const gate = process.env.SHARDSUITE_GATE ?? join(root, "scripts/fresh-gate.sh");
+const runner = process.env.SHARDSUITE_RUNNER ?? join(root, "scripts/full-suite-verdict.sh");
 const manifest = ".github/release-test-tiers.json";
 const ok = "tests/cli/ok.test.ts";
 const extraLong = "tests/cli/extra-long.test.ts";
