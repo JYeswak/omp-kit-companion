@@ -1101,7 +1101,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 			{ name: "--max-concurrent", value: "N", description: "Maximum beads per pass (default 5)" },
 			{ name: "--reserve", value: "F", description: "Spend reserve fraction: start nothing at 1-F usage (default 0.10); released (no meter) within 24h of a future reset; a provider refusal is the only stop inside a released window" },
 			{ name: "--provider", value: "P", description: "Spend provider for the usage read; defaults to the builder model's provider" },
-			{ name: "--once", description: "Run one pass over the ready beads and exit instead of looping" },
+			{ name: "--once", description: "Run one pass over the ready beads and exit instead of looping" }, { name: "--selfdrive", description: "Opt-in next-step pass (default off): render loop/TEMPLATE.md from omp-kit next for the one configured --seat/--actor, guard freshness/digest/composer, and record outcomes in selfdrive-sends.jsonl" }, { name: "--selfdrive-pane", value: "PANE", description: "Pane alias whose fresh seat record supplies the composer probe and seat-channel delivery; without it one pending envelope is written" },
 			{ name: "--interval-s", value: "N", description: "Seconds between passes in loop mode (default 60)" },
 			{ name: "--result-dir", value: "DIR", description: "Result and ledger dir; the only custody record" },
 			{ name: "--timeout-s", value: "N", description: "Per-subprocess deadline in seconds" },
