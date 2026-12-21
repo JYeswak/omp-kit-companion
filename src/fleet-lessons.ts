@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
-import { appendLocalLesson, collectCheckinActivity, isCatchAllLessonClass, lessonDocumentAnchors, lessonIdentity, parseLessonTarget, readLessonsLog, resolveLessonCurrency, type LessonCurrency } from "./lessons.ts";
+import { appendLocalLesson, collectCheckinActivity, isCatchAllLessonClass, lessonIdentity, parseLessonTarget, readLessonsLog, resolveLessonCurrency, type LessonCurrency } from "./lessons.ts";
+import { readFleetRepoSnapshot, type FleetRepoSnapshot } from "./fleet-learning-input.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { parseUserFleetRepos, readUserFleetFile, userFleetConfigPath } from "./fleet-user-config.ts";
 import { LESSON_CLASS_DESCRIPTIONS, type LessonEntry } from "./lessons.ts";
@@ -35,22 +36,7 @@ export interface LessonsConfig {
 	classifier: ClefClassifierConfig;
 }
 
-export interface FleetRepoSnapshot {
-	name: string;
-	status: "OK" | "MISSING" | "INVALID" | "UNAVAILABLE";
-	entries: readonly LessonEntry[];
-	invalid_lines?: { line: number; reason: string; code?: string }[];
-	currency?: LessonCurrency;
-}
-
-export function readFleetRepoSnapshot(name: string, repoRoot: string): FleetRepoSnapshot & { currency: LessonCurrency } {
-	const log = readLessonsLog(repoRoot);
-	return {
-		invalid_lines: log.invalid_lines,
-		name, status: log.status, entries: log.entries,
-		currency: resolveLessonCurrency(log.entries, lessonDocumentAnchors(repoRoot, log.entries)),
-	};
-}
+export { readFleetLearningRows, readFleetRepoSnapshot, type FleetRepoSnapshot } from "./fleet-learning-input.ts";
 
 /** A canonical failure class seen this many times with no target gets one bead. */
 export const FAILURE_CLASS_BEAD_THRESHOLD = 3;
