@@ -1,12 +1,12 @@
 {
  "kind": "planning-skills",
- "plan": "/Users/josh/checkouts/repro1-wave1-slice/PLAN_REPRO1.md",
- "plan_sha256": "3e81e76928afe94925ff956032b781a4d844f1b2380e5970e9eec479115dc87d",
- "corpus_fingerprint": "c4c0031993ba967625bd86c6508b61d26a7ac18bceb1f3ffa32d4a2148bb00f2",
+ "plan": "/Users/josh/checkouts/kkjdg4-plancheck/PLAN_REPRO1.md",
+ "plan_sha256": "a46e78849781544742a755e6116986c203c00f38b62529714de3cf5d588e3016",
+ "corpus_fingerprint": "338e29d89ad55050f5b6e534f2e942ac0d0a5fdaa8cecedc3ac31809826e62ec",
  "sections": [
   {
    "section_id": "s001",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / What it is",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / What it is",
    "text_sha256": "e2675abc978d6b43a8b7a2c0171c5815dbf4b50f31c4a551528f571ac36eb83b",
    "traits": [
     "cli",
@@ -15,8 +15,8 @@
    ],
    "ranked": [
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "ripwire-orient",
+     "score": 1.302
     },
     {
      "skill": "state-management",
@@ -25,13 +25,13 @@
    ],
    "chosen": [
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "ripwire-orient",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply ripwire-orient's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -42,7 +42,7 @@
       {
        "item": "apply state-management's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -53,7 +53,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -64,7 +64,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -75,7 +75,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -86,7 +86,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -97,7 +97,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -105,7 +105,7 @@
   },
   {
    "section_id": "s002",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Who uses it",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Who uses it",
    "text_sha256": "555de4931cc81ae60cadf1e5aa6c2037180d2ea4215560d0cf0e8f5496a696c3",
    "traits": [
     "backend",
@@ -123,23 +123,27 @@
     },
     {
      "skill": "fleet-round",
-     "score": 1.652
+     "score": 1.651
     },
     {
      "skill": "n8n-migration-v1-to-v2",
-     "score": 1.539
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "score": 1.538
     },
     {
      "skill": "epoch-key-lifecycle",
-     "score": 1.237
+     "score": 1.236
     },
     {
      "skill": "triage-surviving-report",
      "score": 1.229
+    },
+    {
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
+    },
+    {
+     "skill": "openscale",
+     "score": 1.194
     },
     {
      "skill": "rigor-atlas",
@@ -154,7 +158,7 @@
       {
        "item": "apply cross-orch-handoff's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -165,7 +169,7 @@
       {
        "item": "apply background-omp-workers's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -176,7 +180,7 @@
       {
        "item": "apply fleet-round's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -187,7 +191,7 @@
       {
        "item": "a service contract box, or a written reason no service ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -198,7 +202,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -209,7 +213,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -217,7 +221,7 @@
   },
   {
    "section_id": "s003",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / End state",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / End state",
    "text_sha256": "d8a13d2051ec2a731946db54d29d9dc6a9f060d0a36bd5d254968992ce89bdc4",
    "traits": [
     "cli",
@@ -227,15 +231,19 @@
    "ranked": [
     {
      "skill": "zeststream-rch",
-     "score": 3.895
+     "score": 3.894
     },
     {
      "skill": "making-3d-characters",
      "score": 2.504
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "supabase-api",
+     "score": 2.23
+    },
+    {
+     "skill": "data-deidentification",
+     "score": 1.259
     }
    ],
    "chosen": [
@@ -246,7 +254,7 @@
       {
        "item": "apply zeststream-rch's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -257,18 +265,18 @@
       {
        "item": "apply making-3d-characters's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "supabase-api",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply supabase-api's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -279,7 +287,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -290,7 +298,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -301,7 +309,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -312,7 +320,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -323,7 +331,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -331,7 +339,7 @@
   },
   {
    "section_id": "s004",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Constraints",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Constraints",
    "text_sha256": "4df40cdda07073b93e47920230c2130371ecee44edf3136103cd7b66d145fe35",
    "traits": [
     "cli",
@@ -357,7 +365,7 @@
       {
        "item": "apply making-3d-characters's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -369,7 +377,7 @@
       {
        "item": "apply touchdesigner-mcp's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -380,7 +388,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -391,7 +399,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -402,7 +410,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -413,7 +421,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -424,7 +432,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -435,7 +443,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -443,7 +451,7 @@
   },
   {
    "section_id": "s005",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Existing verbs, oracles and proposed surfaces",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Existing verbs, oracles and proposed surfaces",
    "text_sha256": "05e454c5f329d1b6c10330f1a27884b57084e057ee0057ce787b6f335d186436",
    "traits": [
     "cli",
@@ -459,7 +467,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -470,7 +478,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -481,7 +489,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -492,7 +500,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -503,7 +511,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -511,7 +519,7 @@
   },
   {
    "section_id": "s006",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Dynamic inventory and first pilot",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Dynamic inventory and first pilot",
    "text_sha256": "e1124b42eaed60b048fd4b53e1af75df46d2c32c206c52e5326673971d55990d",
    "traits": [
     "frontend",
@@ -521,19 +529,15 @@
    "ranked": [
     {
      "skill": "episode-story-architecture",
-     "score": 2.335
+     "score": 2.334
     },
     {
      "skill": "proof-fleet-economy",
-     "score": 2.32
+     "score": 2.319
     },
     {
      "skill": "fleet-round",
-     "score": 1.652
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "score": 1.651
     },
     {
      "skill": "ripwire-quality-bar",
@@ -541,11 +545,19 @@
     },
     {
      "skill": "cua-driver",
-     "score": 1.237
+     "score": 1.236
     },
     {
      "skill": "epoch-key-lifecycle",
-     "score": 1.237
+     "score": 1.236
+    },
+    {
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
+    },
+    {
+     "skill": "openscale",
+     "score": 1.194
     },
     {
      "skill": "authoring-zest-feed-beat-boards",
@@ -560,7 +572,7 @@
       {
        "item": "apply episode-story-architecture's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -571,7 +583,7 @@
       {
        "item": "apply proof-fleet-economy's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -582,7 +594,7 @@
       {
        "item": "apply fleet-round's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -593,7 +605,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -604,7 +616,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -615,7 +627,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -626,7 +638,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -634,8 +646,8 @@
   },
   {
    "section_id": "s007",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Recorded candidate evidence \u2014 positive byte evidence, unresolved strict gates",
-   "text_sha256": "ad740c0ccfed00f5e2cf33208abec5d944132686f0232e3040fa5ca39df97878",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Recorded candidate evidence — positive byte evidence, unresolved strict gates",
+   "text_sha256": "3d13ff2081351306264c3960b0ca970dd692749510658fc24ca33d030ba3e66e",
    "traits": [
     "frontend",
     "reproducible",
@@ -651,7 +663,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -662,7 +674,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -673,7 +685,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -684,7 +696,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -695,7 +707,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -703,7 +715,7 @@
   },
   {
    "section_id": "s008",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Source, licence, build and served-file manifests",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Source, licence, build and served-file manifests",
    "text_sha256": "5977b04f50f7757a59208a4fc2fe918216ca5ddd64e07892ae38a99d1341a355",
    "traits": [
     "frontend",
@@ -712,11 +724,11 @@
    "ranked": [
     {
      "skill": "fix-dependabot",
-     "score": 3.803
+     "score": 3.802
     },
     {
      "skill": "episode-story-architecture",
-     "score": 2.335
+     "score": 2.334
     },
     {
      "skill": "docker-troubleshooting",
@@ -724,7 +736,7 @@
     },
     {
      "skill": "canonical-cli-scoping",
-     "score": 1.723
+     "score": 1.722
     },
     {
      "skill": "testing-schema-pinned-fixtures",
@@ -732,23 +744,23 @@
     },
     {
      "skill": "josh-review-discipline",
-     "score": 1.587
+     "score": 1.586
     },
     {
      "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "score": 1.222
     },
     {
      "skill": "fleet-restart",
      "score": 1.201
     },
     {
-     "skill": "authoring-zest-feed-beat-boards",
-     "score": 1.174
+     "skill": "openscale",
+     "score": 1.194
     },
     {
-     "skill": "financial-reporting",
-     "score": 1.069
+     "skill": "authoring-zest-feed-beat-boards",
+     "score": 1.174
     }
    ],
    "chosen": [
@@ -759,7 +771,7 @@
       {
        "item": "apply fix-dependabot's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -770,7 +782,7 @@
       {
        "item": "apply episode-story-architecture's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -781,7 +793,7 @@
       {
        "item": "apply docker-troubleshooting's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -792,7 +804,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -803,7 +815,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -811,7 +823,7 @@
   },
   {
    "section_id": "s009",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Capture, byte and pixel proof",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Capture, byte and pixel proof",
    "text_sha256": "2209df0646ab360f302b2f099b19db49ddc76ed8f562d40d7cecb31494cddd3f",
    "traits": [
     "frontend",
@@ -832,7 +844,7 @@
       {
        "item": "apply making-3d-characters's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -843,7 +855,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -854,7 +866,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -865,7 +877,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -876,7 +888,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -884,7 +896,7 @@
   },
   {
    "section_id": "s010",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Generator, sidecar, durable stamp and visual-library handoff",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Generator, sidecar, durable stamp and visual-library handoff",
    "text_sha256": "20076e8e61e02ee28c5fcb35289ce6f216884392a3e92c5739cdc10a701af1c9",
    "traits": [
     "cli",
@@ -895,7 +907,7 @@
    "ranked": [
     {
      "skill": "apple-asc-api-credentials",
-     "score": 3.713
+     "score": 3.712
     },
     {
      "skill": "database-modeling",
@@ -906,8 +918,12 @@
      "score": 2.054
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "skill-library-stewardship",
+     "score": 1.244
+    },
+    {
+     "skill": "jsm-local-changes",
+     "score": 1.174
     }
    ],
    "chosen": [
@@ -918,7 +934,7 @@
       {
        "item": "apply apple-asc-api-credentials's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -929,7 +945,7 @@
       {
        "item": "apply database-modeling's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -940,7 +956,7 @@
       {
        "item": "apply release-preparations's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -951,7 +967,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -962,7 +978,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -973,7 +989,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -984,7 +1000,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -995,7 +1011,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1006,7 +1022,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1017,7 +1033,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1025,7 +1041,7 @@
   },
   {
    "section_id": "s011",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication",
    "text_sha256": "7a9420d6fc4a8416fc7303ed50501b577b62349444220cd9364f753bd8793254",
    "traits": [
     "backend",
@@ -1035,12 +1051,12 @@
    ],
    "ranked": [
     {
-     "skill": "zeststream-peel-report",
-     "score": 1.699
+     "skill": "josh-review-discipline",
+     "score": 2.744
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "zeststream-peel-report",
+     "score": 1.698
     },
     {
      "skill": "race-condition-hunting",
@@ -1053,9 +1069,24 @@
     {
      "skill": "loop-enforcement",
      "score": 1.161
+    },
+    {
+     "skill": "cc-hooks",
+     "score": 1.154
     }
    ],
    "chosen": [
+    {
+     "skill": "josh-review-discipline",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply josh-review-discipline's must-have items to this section",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
     {
      "skill": "zeststream-peel-report",
      "author": "ZestStream.ai <josh@zeststream.ai>",
@@ -1064,18 +1095,7 @@
       {
        "item": "apply zeststream-peel-report's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1086,7 +1106,7 @@
       {
        "item": "apply race-condition-hunting's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1097,7 +1117,7 @@
       {
        "item": "a service contract box, or a written reason no service ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1108,7 +1128,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1119,7 +1139,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1130,7 +1150,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1141,7 +1161,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1152,7 +1172,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1160,7 +1180,7 @@
   },
   {
    "section_id": "s012",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication / R15/B04 verified scope note (no scope change; private planning only, no remote exercise)",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication / R15/B04 verified scope note (no scope change; private planning only, no remote exercise)",
    "text_sha256": "8e4f771c93a51ee82b6973c5b385fcad840a4f34e0b73870eb3efe340ad01b99",
    "traits": [
     "frontend",
@@ -1176,7 +1196,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1187,7 +1207,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1198,7 +1218,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1209,7 +1229,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1217,8 +1237,8 @@
   },
   {
    "section_id": "s013",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Blocking admission and decisions",
-   "text_sha256": "737772906acd5050de53fc21b5a2225e35aff2c5054d345e618aae29f80460e7",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Blocking admission and decisions",
+   "text_sha256": "587ce0d4b98a134452f3b26633f3b83c8550964b3adaf4f2a49cb7e8f3ae4ba6",
    "traits": [
     "cli",
     "frontend",
@@ -1234,7 +1254,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1245,7 +1265,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1256,7 +1276,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1267,7 +1287,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1278,7 +1298,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1289,7 +1309,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1300,7 +1320,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1308,7 +1328,7 @@
   },
   {
    "section_id": "s014",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / BTP and terminal installed receipts (outside native delivery cut)",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / BTP and terminal installed receipts (outside native delivery cut)",
    "text_sha256": "913d3841bb136bf16c282f6f2c4302bf1b99d087e03ce47e78e95088690b5366",
    "traits": [
     "cli",
@@ -1318,19 +1338,19 @@
    ],
    "ranked": [
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "diagnosing-bugs",
+     "score": 2.468
     }
    ],
    "chosen": [
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "diagnosing-bugs",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply diagnosing-bugs's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1341,7 +1361,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1352,7 +1372,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1363,7 +1383,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1374,7 +1394,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1385,7 +1405,7 @@
       {
        "item": "an install/uninstall box, or a written reason no installer ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1396,7 +1416,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1404,7 +1424,7 @@
   },
   {
    "section_id": "s015",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Verbs",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Verbs",
    "text_sha256": "d6b600a70ebacad403dffba5baa650acdbff92bf5f81412c70c575e3bd47357e",
    "traits": [
     "cli",
@@ -1415,19 +1435,23 @@
    "ranked": [
     {
      "skill": "e-discovery",
-     "score": 3.066
+     "score": 3.065
     },
     {
      "skill": "jev-computer-use",
      "score": 1.341
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
-    },
-    {
      "skill": "proof-fleet-economy",
      "score": 1.302
+    },
+    {
+     "skill": "skill-library-stewardship",
+     "score": 1.244
+    },
+    {
+     "skill": "jsm-local-changes",
+     "score": 1.174
     }
    ],
    "chosen": [
@@ -1439,7 +1463,7 @@
       {
        "item": "apply e-discovery's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1450,18 +1474,18 @@
       {
        "item": "apply jev-computer-use's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "proof-fleet-economy",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply proof-fleet-economy's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1472,7 +1496,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1483,7 +1507,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1494,7 +1518,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1505,7 +1529,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1516,7 +1540,7 @@
       {
        "item": "an install/uninstall box, or a written reason no installer ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1527,7 +1551,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1535,7 +1559,7 @@
   },
   {
    "section_id": "s016",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Review dispositions",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Review dispositions",
    "text_sha256": "2a1277370e7c0dc924e9721345750adddb9a3acca06f82df868e5fd7cf6bdc39",
    "traits": [
     "cli",
@@ -1552,7 +1576,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1563,7 +1587,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1574,7 +1598,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1585,7 +1609,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1596,7 +1620,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1607,7 +1631,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1618,7 +1642,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1626,7 +1650,7 @@
   },
   {
    "section_id": "s017",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Station pre-mortem (B06)",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Station pre-mortem (B06)",
    "text_sha256": "07e984ddf6a6247a30298edcd4ba314a1846e40e153d31c6d42a7c8b9a3d5d21",
    "traits": [
     "frontend",
@@ -1634,12 +1658,12 @@
    ],
    "ranked": [
     {
-     "skill": "scikit-learn",
-     "score": 1.382
+     "skill": "escalation-management",
+     "score": 3.005
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "scikit-learn",
+     "score": 1.382
     },
     {
      "skill": "speculative-caching",
@@ -1648,24 +1672,25 @@
    ],
    "chosen": [
     {
+     "skill": "escalation-management",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply escalation-management's must-have items to this section",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
+    {
      "skill": "scikit-learn",
      "source": "agents:user",
      "items": [
       {
        "item": "apply scikit-learn's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1677,7 +1702,7 @@
       {
        "item": "apply speculative-caching's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1688,7 +1713,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1699,7 +1724,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1707,7 +1732,7 @@
   },
   {
    "section_id": "s018",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items",
    "text_sha256": "503f6e9fe3ce077dc3e598034075d5eac3c49503f2053bfc2db2304e57d0905d",
    "traits": [
     "cli",
@@ -1718,15 +1743,11 @@
    "ranked": [
     {
      "skill": "ripwire-write-tests",
-     "score": 1.896
+     "score": 1.895
     },
     {
      "skill": "persona-clone",
      "score": 1.357
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
     },
     {
      "skill": "state-management",
@@ -1735,6 +1756,14 @@
     {
      "skill": "plan",
      "score": 1.259
+    },
+    {
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
+    },
+    {
+     "skill": "openscale",
+     "score": 1.194
     },
     {
      "skill": "porting-to-bend2",
@@ -1749,7 +1778,7 @@
       {
        "item": "apply ripwire-write-tests's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1760,18 +1789,18 @@
       {
        "item": "apply persona-clone's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "state-management",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply state-management's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1782,7 +1811,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1793,7 +1822,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1804,7 +1833,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1815,7 +1844,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1826,7 +1855,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1837,7 +1866,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -1845,7 +1874,7 @@
   },
   {
    "section_id": "s019",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items / Parent replay and oracle contract",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items / Parent replay and oracle contract",
    "text_sha256": "097777bee15f1c8cbeb0ba49a67312b87c338e1cd3a6e8e4d4a8d583fa6ce123",
    "traits": [
     "cli",
@@ -1856,7 +1885,7 @@
    "ranked": [
     {
      "skill": "distributed-systems",
-     "score": 3.557
+     "score": 3.556
     },
     {
      "skill": "isomorphic-proof-engineering",
@@ -1868,11 +1897,7 @@
     },
     {
      "skill": "error-handling-patterns",
-     "score": 1.767
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "score": 1.766
     },
     {
      "skill": "proof-fleet-economy",
@@ -1880,19 +1905,23 @@
     },
     {
      "skill": "dmca-strategies-for-ip-violations",
-     "score": 1.288
+     "score": 1.287
     },
     {
      "skill": "upstream-doctrine-mining",
      "score": 1.259
     },
     {
-     "skill": "cfs-bead-verification",
-     "score": 1.167
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
     },
     {
-     "skill": "background-omp-workers",
-     "score": 1.142
+     "skill": "openscale",
+     "score": 1.194
+    },
+    {
+     "skill": "cfs-bead-verification",
+     "score": 1.167
     }
    ],
    "chosen": [
@@ -1904,7 +1933,7 @@
       {
        "item": "apply distributed-systems's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1915,7 +1944,7 @@
       {
        "item": "apply isomorphic-proof-engineering's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1927,7 +1956,7 @@
       {
        "item": "apply production-scheduling's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1938,7 +1967,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1949,7 +1978,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1960,7 +1989,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1971,7 +2000,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1982,7 +2011,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -1993,7 +2022,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2004,7 +2033,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2012,47 +2041,16 @@
   },
   {
    "section_id": "s020",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Wave 1 slice",
-   "text_sha256": "2867e2a18d9fc26431652b7907ab16f1f348c3cc178f5dfb0f2c86b860e7b220",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Wave 1 slice",
+   "text_sha256": "ac75841f8f2894e3709e2e6cca413accd357f1853b123987215f42ef592a5964",
    "traits": [
     "cli",
     "frontend",
     "reproducible",
     "typescript"
    ],
-   "ranked": [
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
-    },
-    {
-     "skill": "cfs-timeclock",
-     "score": 1.238
-    }
-   ],
+   "ranked": [],
    "chosen": [
-    {
-     "skill": "proof-guided-subtraction",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "cfs-timeclock",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply cfs-timeclock's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
     {
      "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
      "source": "agents:user",
@@ -2060,7 +2058,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2071,7 +2069,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2082,7 +2080,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2093,7 +2091,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2104,7 +2102,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2115,7 +2113,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2123,12 +2121,13 @@
   },
   {
    "section_id": "s021",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Later waves (prose only; not converter items)",
-   "text_sha256": "6d35a873327702bc7b560801c225871da472f99d8f81f565ffe9bd49091bbf69",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Later waves (prose only; not converter items)",
+   "text_sha256": "765a9851bf94145e04c57d183836225e5d9cc0f1e25cb0de690bd6cfaa45b110",
    "traits": [
     "cli",
     "frontend",
     "reproducible",
+    "schema",
     "typescript"
    ],
    "ranked": [
@@ -2138,10 +2137,6 @@
     },
     {
      "skill": "atlas-arc",
-     "score": 1.325
-    },
-    {
-     "skill": "proof-guided-subtraction",
      "score": 1.325
     }
    ],
@@ -2153,7 +2148,7 @@
       {
        "item": "apply dcg-rules-nuancing's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2164,18 +2159,7 @@
       {
        "item": "apply atlas-arc's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2186,7 +2170,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2197,7 +2181,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2208,7 +2192,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2219,7 +2203,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2230,7 +2214,29 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "schema-validator-duo",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a schema-validator pair box, or a written reason no schema ships",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "testing-schema-pinned-fixtures",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a schema-pinned fixture box, or a written reason no schema ships",
+       "covered_by": null,
+       "reason": null
       }
      ]
     },
@@ -2241,7 +2247,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2249,7 +2255,7 @@
   },
   {
    "section_id": "s022",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Requirement \u2194 work coverage",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Requirement ↔ work coverage",
    "text_sha256": "6359e978aef4f782c81d0003187a72fd4bfcb86b7f747cd9118928ac52a6eaa8",
    "traits": [
     "cli",
@@ -2265,7 +2271,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2276,7 +2282,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2287,7 +2293,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2298,7 +2304,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2309,7 +2315,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2317,7 +2323,7 @@
   },
   {
    "section_id": "s023",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Gate and station pre-mortem",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Gate and station pre-mortem",
    "text_sha256": "9801228fd95f77ee42bbfd9155b9e971699d9286f04a8f832659579ecda438c4",
    "traits": [
     "cli",
@@ -2331,7 +2337,7 @@
     },
     {
      "skill": "profiling-software-performance",
-     "score": 2.908
+     "score": 2.907
     },
     {
      "skill": "sales-forecasting",
@@ -2346,8 +2352,8 @@
      "score": 1.374
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "skill": "cfs-mattermost",
+     "score": 1.333
     }
    ],
    "chosen": [
@@ -2359,7 +2365,7 @@
       {
        "item": "apply escalation-management's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2370,7 +2376,7 @@
       {
        "item": "apply profiling-software-performance's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2382,7 +2388,7 @@
       {
        "item": "apply sales-forecasting's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2393,7 +2399,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2404,7 +2410,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2415,7 +2421,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2426,7 +2432,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2437,7 +2443,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2445,7 +2451,7 @@
   },
   {
    "section_id": "s024",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Tests",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Tests",
    "text_sha256": "200ec432db777b3faa14c4c469bcf25005c4cd3163e49fa91221e4699b328a76",
    "traits": [
     "cli",
@@ -2456,23 +2462,35 @@
    ],
    "ranked": [
     {
+     "skill": "sales-forecasting",
+     "score": 2.296
+    },
+    {
      "skill": "grokbot-weekly-tick",
      "score": 2.085
     },
     {
      "skill": "oracle-gates",
-     "score": 1.635
+     "score": 1.634
     },
     {
      "skill": "ast-parsing-engineering",
      "score": 1.325
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
     }
    ],
    "chosen": [
+    {
+     "skill": "sales-forecasting",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply sales-forecasting's must-have items to this section",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
     {
      "skill": "grokbot-weekly-tick",
      "source": "agents:user",
@@ -2480,7 +2498,7 @@
       {
        "item": "apply grokbot-weekly-tick's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2491,18 +2509,7 @@
       {
        "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "ast-parsing-engineering",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply ast-parsing-engineering's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2513,7 +2520,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2524,7 +2531,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2535,7 +2542,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2546,7 +2553,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2557,7 +2564,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2568,7 +2575,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2579,7 +2586,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2590,7 +2597,7 @@
       {
        "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2598,7 +2605,7 @@
   },
   {
    "section_id": "s025",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Skill coverage to bind (B03)",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Skill coverage to bind (B03)",
    "text_sha256": "e042c4b79e3339ed279ccec7591fce93cf679d092e2ce377e7ba135e4c628650",
    "traits": [
     "cli",
@@ -2611,7 +2618,7 @@
    "ranked": [
     {
      "skill": "schema-validator-duo",
-     "score": 4.97
+     "score": 4.969
     },
     {
      "skill": "grokbot-weekly-tick",
@@ -2619,11 +2626,15 @@
     },
     {
      "skill": "oracle-gates",
-     "score": 1.635
+     "score": 1.634
     },
     {
      "skill": "proof-guided-subtraction",
-     "score": 1.325
+     "score": 1.222
+    },
+    {
+     "skill": "openscale",
+     "score": 1.194
     }
    ],
    "chosen": [
@@ -2634,7 +2645,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2645,7 +2656,7 @@
       {
        "item": "apply grokbot-weekly-tick's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2656,7 +2667,7 @@
       {
        "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2667,7 +2678,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2678,7 +2689,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2689,7 +2700,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2700,7 +2711,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2711,7 +2722,7 @@
       {
        "item": "an install/uninstall box, or a written reason no installer ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2722,7 +2733,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2733,7 +2744,7 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2744,7 +2755,7 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
@@ -2752,8 +2763,8 @@
   },
   {
    "section_id": "s026",
-   "heading_path": "REPRO1 \u2014 reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Acceptance",
-   "text_sha256": "bb8a517abd08519a036f11e22341784863b6dd0a0029875b18ef065ce9a42f53",
+   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Acceptance",
+   "text_sha256": "18cfb807ec0defface83a8d28c802057b5ba3cc52f4c4abdee8b4acf3cb55b33",
    "traits": [
     "cli",
     "frontend",
@@ -2761,16 +2772,8 @@
    ],
    "ranked": [
     {
-     "skill": "gh-triage-ru",
-     "score": 1.374
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
-    },
-    {
-     "skill": "pytorch-lightning",
-     "score": 1.318
+     "skill": "system-health",
+     "score": 2.29
     },
     {
      "skill": "proof-fleet-economy",
@@ -2779,35 +2782,24 @@
    ],
    "chosen": [
     {
-     "skill": "gh-triage-ru",
+     "skill": "system-health",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply gh-triage-ru's must-have items to this section",
+       "item": "apply system-health's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
     {
-     "skill": "proof-guided-subtraction",
+     "skill": "proof-fleet-economy",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-guided-subtraction's must-have items to this section",
+       "item": "apply proof-fleet-economy's must-have items to this section",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
-      }
-     ]
-    },
-    {
-     "skill": "pytorch-lightning",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply pytorch-lightning's must-have items to this section",
-       "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2818,7 +2810,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2829,7 +2821,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2840,7 +2832,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2851,7 +2843,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     },
@@ -2862,7 +2854,7 @@
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
        "covered_by": null,
-       "reason": "Not applicable to this plan section: no shipped surface for this skill in the Wave 1 slice (see PLAN_REPRO1.md Wave 1 slice)."
+       "reason": null
       }
      ]
     }
