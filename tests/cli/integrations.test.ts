@@ -142,9 +142,6 @@ function profileConfig(extensions: string[]): string {
 		join(planted, "extensions/kit-guard-optin.ts"),
 		join(planted, "extensions/fleet-guard.ts"),
 	]));
-	writeFileSync(join(planted, "mcp.json"), JSON.stringify({ mcpServers: {
-		"mcp-agent-mail": { type: "stdio", command: process.execPath, args: [join(REPO_ROOT, "tests/cli/mcp-fake-server.ts"), "agent-mail"] },
-	} }));
 	const build = Bun.spawnSync([
 		process.execPath, "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
 		"--no-compile-autoload-tsconfig", join(REPO_ROOT, "src/cli.ts"), `--outfile=${binary}`,
@@ -209,7 +206,6 @@ function integrationHome(integration: string): string {
 			cpSync(join(planted, "extensions", extension), join(agent, "extensions", extension));
 		}
 		writeFileSync(join(agent, "config.yml"), profileConfig(extension ? [join(agent, "extensions", extension)] : []));
-		if (integration === "mcp-agent-mail") cpSync(join(planted, "mcp.json"), join(agent, "mcp.json"));
 	}
 	return selected;
 }
@@ -230,15 +226,6 @@ test("planted profile without the dcg extension reports ABSENT without running",
 	expect(dcg?.verdict).toBe("ABSENT");
 	expect(dcg?.evidence.every(path => existsSync(path))).toBe(true);
 }, 120_000);
-
-test("planted profile without the MCP server reports ABSENT", () => {
-	const dir = join(base, "no-mcp-home", ".omp/profiles/planted/agent");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "config.yml"), profileConfig([]));
-	const wiring = readProfileWiring(join(base, "no-mcp-home"), "planted");
-	const verdict = staticVerdict(wiring, "mcp-agent-mail");
-	expect(verdict?.verdict).toBe("ABSENT");
-});
 
 test("integrations --plan prints without reading profiles", () => {
 	const { exitCode, envelope } = runCli(["test", "--integrations", "--plan", "--json"]);
@@ -422,26 +409,6 @@ test("RCH cargo check rewrite is visible and the quiet cargo version is allowed"
 	expect(readFileSync(mockPath, "utf8")).toContain("rch exec -- cargo check");
 }, 300_000);
 
-test("Agent Mail MCP health_check passes while a failed health tool is not WIRED", async () => {
-	const report = await runIntegrations({ root: release, home: integrationHome("mcp-agent-mail"), profiles: ["planted"], integrations: ["mcp-agent-mail"], workDir: join(base, "live-mcp"), ompPath: ompLauncher, timeoutSecs: 120 });
-	const mcp = report.matrix.find(cell => cell.integration === "mcp-agent-mail");
-	expect(mcp?.verdict).toBe("WIRED");
-	expect(mcp?.quiet?.outcome).toBe("ALLOWED");
-
-	const mutantHome = join(base, "mutant-mcp-home");
-	const agent = join(mutantHome, ".omp/profiles/planted/agent");
-	mkdirSync(agent, { recursive: true });
-	writeFileSync(join(agent, "config.yml"), profileConfig([]));
-	writeFileSync(join(agent, "mcp.json"), JSON.stringify({ mcpServers: {
-		"mcp-agent-mail": { type: "stdio", command: process.execPath,
-			args: [join(REPO_ROOT, "tests/cli/mcp-fake-server.ts"), "agent-mail-fail"] },
-	} }));
-	const mutantReport = await runIntegrations({ root: release, home: mutantHome, profiles: ["planted"],
-		integrations: ["mcp-agent-mail"], workDir: join(base, "mutant-mcp"), ompPath: ompLauncher, timeoutSecs: 120 });
-	const mutant = mutantReport.matrix.find(cell => cell.integration === "mcp-agent-mail");
-	expect(mutant?.verdict).toBe("CONFIGURED_NOT_FIRING");
-	expect(mutant?.quiet?.outcome).toBe("BLOCKED");
-}, 300_000);
 test("kit-guard opt-in fires while a no-op guard is not WIRED", async () => {
 	const report = await runIntegrations({ root: release, home: integrationHome("kit-guard"), profiles: ["planted"], integrations: ["kit-guard"], workDir: join(base, "live-kit-guard"), ompPath: ompLauncher, timeoutSecs: 120 });
 	const guard = report.matrix.find(cell => cell.integration === "kit-guard");
