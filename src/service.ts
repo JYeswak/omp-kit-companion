@@ -4,8 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "./paths.ts";
 import { inspectStateRoot, repairStateRootMode } from "./state-root.ts";
 import { censusLoad, writeCensus } from "./load-doctor.ts";
-import { checkPlistContract, checkSystemdContract, plistEnvironment, systemdEnvironment, unquoteUnit } from "./service-contract.ts";
-import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
+import { checkPlistContract, checkSystemdContract, KIT_UPDATE_REPO_PATTERN, plistEnvironment, systemdEnvironment, unquoteUnit } from "./service-contract.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
@@ -196,6 +195,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"writewatch": { name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", intervalSeconds: 0, runAtLoad: true,
 		restart: "always", commandConfigKey: "writewatch", qos: "background",
 		ownedState: home => [{ path: writewatchStateDir(home) }] },
+	"rch-reclaim-schedule": { name: "rch-reclaim-schedule", label: "com.omp-kit.rch-reclaim-schedule", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "rch-reclaim-schedule.json") }] },
 };
 
 /**
