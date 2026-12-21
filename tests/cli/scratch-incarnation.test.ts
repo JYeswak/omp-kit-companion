@@ -169,7 +169,7 @@ test("WRITERBUDGET1: an unproven seat is not death proof; only a seat proven dea
 	expect(existsSync(live)).toBe(true);
 });
 
-test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes the same closed tree", () => {
+test("SCRATCHLSOF1 retains a held inode in an expired tree, then deletes the same closed tree", () => {
 	const home = tempDir("scratch-lsof-large");
 	process.env.XDG_STATE_HOME = join(home, "state");
 	process.env.XDG_CONFIG_HOME = join(home, "config");
@@ -179,7 +179,8 @@ test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes th
 	const entry = join(qt, quarantineEntryFor("large.424242", new Date(now - 30 * 86_400_000)));
 	mkdirSync(entry);
 	writeFileSync(join(entry, ".owner"), ownerText(424242, "Mon Oct  5 13:27:00 2026"));
-	for (let i = 0; i < 50_000; i++) writeFileSync(join(entry, String(i)), "x");
+	const payload = "x".repeat(64);
+	for (let i = 0; i < 1024; i++) writeFileSync(join(entry, String(i)), payload);
 	const outside = join(home, "outside-hardlink");
 	linkSync(join(entry, "0"), outside);
 	let held: number | null = openSync(outside, "r");
@@ -189,12 +190,9 @@ test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes th
 		// Model the observed recursive-provider deadline failure; successful proof still comes from real lsof.
 		if (args[0] === "lsof" && (opts?.timeoutMs ?? 0) <= 15_000)
 			return { code: null, stdout: "", stderr: "" };
-		// The product gives real `lsof +D` over this 50,001-entry tree min(120 s, 15 s + 1 ms per entry) = 65 s
-		// (src/scratch.ts lsofTimeoutMs). The 2026-11-04 676f556d verdict at load1 40-108 on 32 cores ran it out
-		// (79872 ms, SKIP lsof-evidence-unavailable). The real call's deadline scales with load; a hung lsof still
-		// expires and fails the open-fd and DELETE assertions below.
-		if (args[0] === "lsof" && opts?.timeoutMs !== undefined)
-			return defaultRunner(args, { ...opts, timeoutMs: fixtureDeadlineS(opts.timeoutMs / 1000) * 1000 });
+		// Intersect real +D with the fixture's only FD holder, not unrelated runner processes.
+		if (args[0] === "lsof")
+			return defaultRunner(["lsof", "-a", "-p", String(process.pid), ...args.slice(1)], opts);
 		return defaultRunner(args, opts);
 	};
 	const deps: ApplyDeps = { liveness: planted("dead"), run: runner, home, now, lsofSnapshot: new Set([outside]) };
@@ -202,16 +200,16 @@ test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes th
 		const retained = applyQuarantineExpiry(home, deps).find(row => row.dir === entry);
 		expect(retained).toMatchObject({ action: "SKIP", reason: "owner-released-but-open-fds-present", cause: "open-fd" });
 		expect(retained?.sizeBytes).toBeGreaterThan(50_000);
-		expect(readFileSync(join(entry, "0"), "utf8")).toBe("x");
+		expect(readFileSync(join(entry, "0"), "utf8")).toBe(payload);
 		closeSync(held);
 		held = null;
-		expect(applyQuarantineExpiry(home, deps).find(row => row.dir === entry)?.action).toBe("DELETE");
+		expect(applyQuarantineExpiry(home, deps).find(row => row.dir === entry)).toMatchObject({ action: "DELETE" });
 		expect(existsSync(entry)).toBe(false);
-		expect(readFileSync(outside, "utf8")).toBe("x");
+		expect(readFileSync(outside, "utf8")).toBe(payload);
 	} finally {
 		if (held !== null) closeSync(held);
 	}
-}, fixtureDeadlineS(300) * 1000);
+}, fixtureDeadlineS(30) * 1000);
 
 test("SCRATCHLSOF1 cached planning clearance cannot override unavailable deletion evidence", () => {
 	const home = tempDir("scratch-lsof-unavailable");

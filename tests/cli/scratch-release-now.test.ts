@@ -638,7 +638,7 @@ test("LSOFLOAD1: an FD opened through the original path after a clean preflight 
 	const fd = openSync(payload, "r");
 	try {
 		unlinkSync(payload);
-		const inodeMiss = defaultRunner(["lsof", "-nP", "-O", "+w", "-x", "f", "+D", dir, "-F0p"], { timeoutMs: LSOF_TIMEOUT_MS });
+		const inodeMiss = defaultRunner(["lsof", "-nP", "-O", "+w", "-xf", "+D", dir, "-F0p"], { timeoutMs: LSOF_TIMEOUT_MS });
 		expect(inodeMiss).toMatchObject({ code: 1, stdout: "", stderr: "" });
 		let staged: string | undefined;
 		const run: ScratchRunner = (argv, opts) => {
@@ -944,7 +944,7 @@ test("--now without an injected snapshot requires one system name census and one
 	if (staged === undefined) throw new Error("staged name proof never ran");
 	expect(calls).toEqual([
 		[["lsof", "-nP", "-Fn"], LSOF_TIMEOUT_MS],
-		[["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", staged], LSOF_TIMEOUT_MS],
+		[["lsof", "-nP", "-O", "+w", "-xf", "-F0p", "+D", staged], LSOF_TIMEOUT_MS],
 	]);
 });
 

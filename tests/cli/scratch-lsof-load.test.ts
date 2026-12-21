@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyQuarantineExpiry, applyReap, applyScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, planScratch, quarantineDir, quarantineEntryFor, snapshotClear, takeLsofSnapshot,
+import { applyQuarantineExpiry, applyReap, applyScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, planScratch, quarantineDir, quarantineEntryFor, releaseScratch, snapshotClear, takeLsofSnapshot,
 	type ApplyDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -34,6 +34,80 @@ test("LSOFLOAD1: a loaded host can complete a snapshot past the quiet-host deadl
 	} finally {
 		if (saved === undefined) delete process.env.OMP_KIT_LOAD_OVERRIDE;
 		else process.env.OMP_KIT_LOAD_OVERRIDE = saved;
+	}
+});
+
+test.each([
+	["quiet", "0/32", undefined, 15_000],
+	["loaded", "40/32", undefined, 60_000],
+	["explicit deadline", "40/32", 20_000, 20_000],
+] as const)("LSOFSCALE1: mutation proofs honor the %s deadline", async (_label, load, explicitMs, expectedMs) => {
+	// The planted check loads the historical implementation, not today's static imports.
+	const subject: { applyReap: typeof applyReap; inspectOne: typeof inspectOne } =
+		await import(process.env.SCRATCH_MODULE ?? "../../src/scratch.ts");
+	const tmp = ownedTmp("scratch-lsof-scale");
+	const repo = realpathSync(tmp.path);
+	const root = join(repo, "var", "agent-tmp");
+	const home = join(repo, "home");
+	const dir = join(root, "held.42001");
+	const prior = process.env.OMP_KIT_LOAD_OVERRIDE;
+	process.env.OMP_KIT_LOAD_OVERRIDE = load;
+	try {
+		mkdirSync(dir, { recursive: true });
+		mkdirSync(home);
+		writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=held\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+		const deadlines: Array<number | undefined> = [];
+		const deps: ApplyDeps = {
+			home,
+			liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null },
+			lsofSnapshot: new Set(),
+			systemTempBases: [],
+			...(explicitMs === undefined ? {} : { lsofTimeoutMs: explicitMs }),
+			run(argv, opts) {
+				if (argv[0] !== "lsof") return { code: 1, stdout: "", stderr: "" };
+				deadlines.push(opts?.timeoutMs);
+				return argv.includes("+D")
+					? { code: 1, stdout: "p22\0\n", stderr: "" }
+					: { code: 0, stdout: "p22\nn/outside\n", stderr: "" };
+			},
+		};
+		const verdict = subject.inspectOne(dir, root, deps);
+		expect(verdict?.action).toBe("REAP");
+		if (verdict === null) throw new Error("fixture did not reach mutation");
+		expect(subject.applyReap(dir, root, verdict, deps)).toMatchObject({ action: "SKIP", reason: "owner-released-but-open-fds-present" });
+		expect(deadlines).toEqual([expectedMs, expectedMs]);
+		expect(existsSync(dir)).toBe(true);
+	} finally {
+		if (prior === undefined) delete process.env.OMP_KIT_LOAD_OVERRIDE;
+		else process.env.OMP_KIT_LOAD_OVERRIDE = prior;
+		tmp.cleanup();
+	}
+});
+
+test("legacy release scales its fallback lsof proof on a loaded host", () => {
+	const tmp = ownedTmp("scratch-legacy-lsof-scale");
+	const home = realpathSync(tmp.path);
+	const root = join(home, "var", "agent-tmp");
+	const dir = join(root, "legacy.42001");
+	const prior = { OMP_KIT_LOAD_OVERRIDE: process.env.OMP_KIT_LOAD_OVERRIDE, OMP_KIT_SCRATCH_ROOTS: process.env.OMP_KIT_SCRATCH_ROOTS };
+	try {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, ".owner"), "original legacy task");
+		process.env.OMP_KIT_LOAD_OVERRIDE = "40/32";
+		process.env.OMP_KIT_SCRATCH_ROOTS = root;
+		const run: ScratchRunner = (argv, opts) => argv[0] === "lsof" && (opts?.timeoutMs ?? 0) < 60_000
+			? { code: null, stdout: "", stderr: "", timedOut: true }
+			: { code: 1, stdout: "", stderr: "" };
+		const liveness = { signalAlive: () => false, psVisible: () => false, processStart: () => null };
+		expect(releaseScratch(dir, home, { home, liveness, run }, { legacyOwner: true, reason: "completed isolated task" }))
+			.toMatchObject({ ok: true, changed: true });
+		expect(existsSync(join(dir, ".omp-kit-release"))).toBe(true);
+	} finally {
+		for (const [key, value] of Object.entries(prior)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		tmp.cleanup();
 	}
 });
 
