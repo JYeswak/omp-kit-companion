@@ -124,7 +124,7 @@ import { acknowledgeTernPending, dispatchCliSend, routeSendTarget, ternSendSeat 
 import { findSeatRecordForPane, gateSeatChannelSend, NO_SEAT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
-import { auditReservationAge } from "./reservation-age.ts";
+import { reservationAgeFinding } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
 import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
 import { readKitLoad } from "./kit-load-receipt.ts";
@@ -894,25 +894,10 @@ async function ruleCalibrationDoctor(request: ParsedCommand): Promise<CliResult>
 	}
 }
 
-/** CYCLE1: report exclusive Agent Mail holds older than the configured limit. */
-function inspectReservationAge(request: ParsedCommand): Finding {
-	const archiveRoot = process.env.AGENT_MAIL_STORAGE_ROOT;
-	if (!archiveRoot) return { component: "reservations", status: "UNVERIFIED",
-		reason: "AGENT_MAIL_STORAGE_ROOT is unset; reservation holds cannot be read",
-		recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root." };
-	const project = typeof request.flags.get("--project") === "string" ? String(request.flags.get("--project")) : process.cwd();
-	const hotPaths = readHotPaths(project);
-	const report = auditReservationAge({ archiveRoot, projectKey: project, ...(hotPaths.length ? { hotPaths } : {}) });
-	const scope = hotPaths.length ? ` on hot paths (${hotPaths.join(", ")})` : "";
-	if (report.overdue.length === 0) return { component: "reservations", status: "OK",
-		reason: `No exclusive hold older than ${report.limit_minutes} min${scope} (${report.checked} checked)`,
-		recommended_action: "No action required.",
-		evidence: { checked: report.checked, unreadable: report.unreadable, limit_minutes: report.limit_minutes, hot_paths: hotPaths } };
-	const worst = report.overdue[0]!;
-	return { component: "reservations", status: "FAIL",
-		reason: `${report.overdue.length} exclusive hold(s) older than ${report.limit_minutes} min${scope}; oldest ${worst.path_pattern} by ${worst.agent_name} at ${worst.age_minutes} min (${worst.bead || "no bead named"})`,
-		recommended_action: "Land or release the overdue hold; a hold past the push is a stop sign.",
-		evidence: { checked: report.checked, overdue: report.overdue, hot_paths: hotPaths } };
+/** CYCLE1: report exclusive Board holds older than the configured limit. */
+async function inspectReservationAge(request: ParsedCommand): Promise<Finding> {
+	const project = typeof request.flags.get("--project") === "string" ? resolve(String(request.flags.get("--project"))) : process.cwd();
+	return reservationAgeFinding({ projectKey: project, hotPaths: readHotPaths(project) });
 }
 
 function landDoctorFinding(project: string): Finding {
@@ -1046,7 +1031,7 @@ async function diagnosticInventory(request: ParsedCommand): Promise<CliResult> {
 		} else if (scope === "land") {
 			findings = [landDoctorFinding(diagnosticProject)];
 		} else if (scope === "reservations") {
-			findings = [inspectReservationAge(request)];
+			findings = [await inspectReservationAge(request)];
 		} else if (scope === "github") {
 			findings = [githubFinding(await probeGithubCapabilities({ foreignRepo: "can1357/oh-my-pi", ownedRepo: "JYeswak/omp-kit-companion" }))];
 		} else if (scope === "mission") {

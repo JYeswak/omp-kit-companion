@@ -9,6 +9,7 @@ import { parseOwnerFile } from "../src/scratch.ts";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { check as checkDurability } from "../src/fleet-guard/durability.ts";
 import { fixtureDeadlineS, runFixture } from "../tests/cli/fixture-process.ts";
+import { fakeBoard } from "../tests/cli/lib/fake-board.ts";
 import { boardLog, boardScenario, startBoard, type BoardRow } from "../tests/fleet-guard/board-fixture.ts";
 
 // plant-parent.sh points FLEET_GUARD_CANONICAL at the parent commit's fleet-guard extension for the planted box;
@@ -330,22 +331,23 @@ test("canonical edits follow the caller's attested reservation read; a free path
 }, fixtureDeadlineS(5) * 1000);
 
 
-test("filesystem refusals survive an unavailable storage-root lookup", async () => {
-	const saved = { url: process.env.AGENTMAIL_HTTP_URL, token: process.env.AGENTMAIL_HTTP_BEARER_TOKEN, root: process.env.AGENT_MAIL_STORAGE_ROOT };
-	process.env.AGENTMAIL_HTTP_URL = "http://127.0.0.1:1/api";
-	delete process.env.AGENTMAIL_HTTP_BEARER_TOKEN;
-	delete process.env.AGENT_MAIL_STORAGE_ROOT;
+test("scratch writes redirect while the Board is unavailable", async () => {
 	const pi = fakePi();
 	const { cwd, pid } = fixture();
+	const board = fakeBoard();
+	board.setDown(true);
+	const saved = { BOARD_URL: process.env.BOARD_URL, BOARD_TOKEN: process.env.BOARD_TOKEN };
+	process.env.BOARD_URL = board.url;
+	process.env.BOARD_TOKEN = "fixture-token";
 	try {
 		await seated(pi, { cwd, pid });
 		const completed = await pi.handlers[0]!({ toolName: "write", input: { path: "/tmp/refused", content: "probe\n" } }, { cwd }); // tempsafe: fake tool-input path the guard only judges, never touched on disk
-		// TMPREWRITE1: the literal completes despite the unavailable lookup; the recheck still runs first.
 		expect(completed?.additionalContext).toContain("AUTO_COMPLETED: /tmp/refused -> ");
 	} finally {
-		if (saved.url === undefined) delete process.env.AGENTMAIL_HTTP_URL; else process.env.AGENTMAIL_HTTP_URL = saved.url;
-		if (saved.token === undefined) delete process.env.AGENTMAIL_HTTP_BEARER_TOKEN; else process.env.AGENTMAIL_HTTP_BEARER_TOKEN = saved.token;
-		if (saved.root === undefined) delete process.env.AGENT_MAIL_STORAGE_ROOT; else process.env.AGENT_MAIL_STORAGE_ROOT = saved.root;
+		board.stop();
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
 	}
 });
 

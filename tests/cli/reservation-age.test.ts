@@ -1,68 +1,40 @@
-import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { auditReservationAge, projectSlug } from "../../src/reservation-age.ts";
-import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-afterAll(cleanupAllOwnedTmp);
-
-const repoRoot = resolve(import.meta.dir, "../..");
-const scratchRoot = join(repoRoot, "var", "agent-tmp");
-mkdirSync(scratchRoot, { recursive: true });
-const scratch = ownedTmp("reservation-age-test", { root: scratchRoot }).path;
+import { expect, test } from "bun:test";
+import type { Hold } from "../../src/fleet-guard/board-reservations.ts";
+import { auditReservationAge, reservationAgeFinding } from "../../src/reservation-age.ts";
 
 const NOW = Date.parse("2026-10-05T20:00:00Z");
-const PROJECT = resolve(import.meta.dir, "../..");
+const PROJECT = "fixture/kit";
+const MINUTE = 60_000;
 
-function fixtureArchive(records: Array<Record<string, unknown>>): string {
-	const root = join(scratch, "archive-" + Math.random().toString(36).slice(2));
-	const dir = join(root, "projects", projectSlug(PROJECT), "file_reservations");
-	mkdirSync(dir, { recursive: true });
-	records.forEach((record, index) => {
-		writeFileSync(join(dir, "hold-" + index + ".json"), JSON.stringify(record));
-	});
-	return root;
+const input = { nowMs: NOW, projectKey: PROJECT, hotPaths: [] };
+function hold(path: string, holder: string, minutes: number | null, extra: Partial<Hold> = {}): Hold {
+	return { id: path, path, holder, exclusive: true, bead: "ompkit-demo.1", until: NOW + MINUTE,
+		...(minutes === null ? {} : { granted_ms: NOW - minutes * MINUTE }), ...extra };
 }
 
-function hold(minutesOld: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
-	return {
-		id: 1000 + Math.floor(Math.random() * 1000),
-		agent_name: "OldHolder",
-		path_pattern: "src/old.ts",
-		exclusive: true,
-		reason: "ompkit-demo.1",
-		created_ts: new Date(NOW - minutesOld * 60000).toISOString(),
-		expires_ts: new Date(NOW + 60 * 60000).toISOString(),
-		...extra,
-	};
-}
-
-test("CYCLE1 planted: a 45-minute hold is reported, a 10-minute hold is not", () => {
-	const root = fixtureArchive([hold(45), { ...hold(10), agent_name: "FreshHolder", path_pattern: "src/new.ts", reason: "ompkit-demo.2" }]);
-	const report = auditReservationAge({ archiveRoot: root, projectKey: PROJECT, nowMs: NOW });
-	expect(report.overdue.map((row) => row.agent_name)).toEqual(["OldHolder"]);
-	expect(report.overdue[0]).toMatchObject({ path_pattern: "src/old.ts", bead: "ompkit-demo.1" });
-	expect(report.overdue[0]?.age_minutes).toBeGreaterThan(30);
-	expect(report.limit_minutes).toBe(30);
+test("CYCLE1: reports old exclusive Board holds and narrows them to hot paths", async () => {
+	const board = { attestedOpen: async () => [hold("src/hot.ts", "OldHolder", 45), hold("src/new.ts", "FreshHolder", 10), hold("src/other.ts", "OtherHolder", 40)] };
+	const all = await auditReservationAge({ ...input, board });
+	expect(all.overdue.map((row) => row.agent_name)).toEqual(["OldHolder", "OtherHolder"]);
+	const hot = await reservationAgeFinding({ ...input, board, hotPaths: ["src/hot.ts"] });
+	expect(hot).toMatchObject({ status: "FAIL", evidence: { limit_minutes: 30, overdue: [{ path_pattern: "src/hot.ts", agent_name: "OldHolder", bead: "ompkit-demo.1", age_minutes: 45 }] } });
+	const strict = await reservationAgeFinding({ ...input, board, limitMinutes: 60 });
+	expect(strict.status).toBe("OK");
 });
 
-test("CYCLE1: released, expired and non-exclusive holds are excluded; bad records count unreadable", () => {
-	const root = fixtureArchive([
-		{ ...hold(60), released_ts: new Date(NOW - 5 * 60000).toISOString() },
-		{ ...hold(60), expires_ts: new Date(NOW - 5 * 60000).toISOString() },
-		{ ...hold(60), exclusive: false },
-		{ no_shape: true },
-	]);
-	const report = auditReservationAge({ archiveRoot: root, projectKey: PROJECT, nowMs: NOW });
-	expect(report.overdue).toEqual([]);
-	expect(report.checked).toBe(0);
-	expect(report.unreadable).toBe(1);
+test("CYCLE1: ignores expired and shared holds and counts unknown grant times", async () => {
+	const board = { attestedOpen: async () => [
+		hold("src/expired.ts", "Expired", 60, { until: NOW - MINUTE }),
+		hold("src/shared.ts", "Shared", 60, { exclusive: false }),
+		hold("src/unknown.ts", "Unknown", null),
+	] };
+	const finding = await reservationAgeFinding({ ...input, board });
+	expect(finding).toMatchObject({ status: "UNVERIFIED", evidence: { checked: 0, unreadable: 1 } });
 });
 
-test("CYCLE1: missing archive reads as empty, custom limit applies", () => {
-	const empty = auditReservationAge({ archiveRoot: join(scratch, "nope"), projectKey: PROJECT, nowMs: NOW });
-	expect(empty).toMatchObject({ checked: 0, overdue: [] });
-	const root = fixtureArchive([hold(45)]);
-	const strict = auditReservationAge({ archiveRoot: root, projectKey: PROJECT, limitMinutes: 60, nowMs: NOW });
-	expect(strict.overdue).toEqual([]);
-	expect(strict.limit_minutes).toBe(60);
+test("CYCLE1: Board outage does not masquerade as an empty hold list", async () => {
+	const board = { attestedOpen: async () => { throw new Error("Board /me HTTP 503"); } };
+	const finding = await reservationAgeFinding({ ...input, board });
+	expect(finding.status).toBe("UNVERIFIED");
+	expect(finding.reason).toContain("503");
 });

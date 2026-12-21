@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -125,7 +124,7 @@ test("9 sends, 0 commits, claimed bead fires COMMUNICATION_PURGATORY", () => {
 	const rows = purgatory({ sends: 9, commits: 0, claimed: true, attributed: true });
 	expect(rows).toHaveLength(1);
 	expect(rows[0]!.status).toBe("DEGRADED");
-	expect(rows[0]!.reason).toBe(`WARN BlueFox in ${REPO}: 9 Agent Mail sends in 2 h against 0 commit(s) and 0 bead close(s) while holding cfs-1`);
+	expect(rows[0]!.reason).toBe(`WARN BlueFox in ${REPO}: 9 messages in 2 h against 0 commit(s) and 0 bead close(s) while holding cfs-1`);
 });
 
 test("9 sends against 3 attributed commits is quiet", () => {
@@ -158,22 +157,14 @@ test("missing Agent Mail store is UNVERIFIED", () => {
 	expect(inspectCommunicationPurgatory(io).map((row) => row.status)).toEqual(["UNVERIFIED"]);
 });
 
-test("live io reads Agent Mail sqlite read-only and git trailers from a real repo", () => {
+test("live io reports the retired Agent Mail census and reads git trailers from a real repo", () => {
 	const root = ownedTmp("fleet-doctor").path;
 	try {
-		const db = new Database(join(root, "storage.sqlite3"));
-		db.run("CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT, human_key TEXT, created_at INTEGER)");
-		db.run("CREATE TABLE agents (id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT)");
-		db.run("CREATE TABLE messages (id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER, created_ts INTEGER)");
-		db.run("INSERT INTO projects VALUES (1, 'r', '/repo', 0)");
-		db.run("INSERT INTO agents VALUES (1, 1, 'BlueFox'), (2, 1, 'RedOwl')");
-		const nowUs = Date.now() * 1000;
-		for (let n = 0; n < 7; n++) db.run("INSERT INTO messages (project_id, sender_id, created_ts) VALUES (1, 1, ?)", [nowUs - n * 1_000_000]);
-		db.run("INSERT INTO messages (project_id, sender_id, created_ts) VALUES (1, 2, ?)", [nowUs - 3 * 3_600_000_000]);
-		db.close();
+		const retired = "the Agent Mail store is retired and the Board exposes no per-repo send census";
 		const io = liveFleetIo({ ...process.env, AGENT_MAIL_STORAGE_ROOT: root });
-		expect(io.mailSends(nowUs - 7_200_000_000)).toEqual([{ repo: "/repo", seat: "BlueFox", count: 7 }]);
-		expect(liveFleetIo({ ...process.env, AGENT_MAIL_STORAGE_ROOT: "" }).mailSends(0)).toBe("AGENT_MAIL_STORAGE_ROOT is unset");
+		expect(io.mailSends(0)).toBe(retired);
+		expect(liveFleetIo({ ...process.env, AGENT_MAIL_STORAGE_ROOT: "" }).mailSends(0)).toBe(retired);
+		expect(inspectCommunicationPurgatory(io).map((row) => row.status)).toEqual(["UNVERIFIED"]);
 
 		const repo = join(root, "repo");
 		mkdirSync(repo);
@@ -185,7 +176,7 @@ test("live io reads Agent Mail sqlite read-only and git trailers from a real rep
 		mkdirSync(join(repo, ".beads"));
 		writeFileSync(join(repo, ".beads", "issues.jsonl"), `${JSON.stringify({ id: "r-1", status: "in_progress", assignee: "BlueFox" })}\n`);
 		const rows = inspectCommunicationPurgatory({ ...io, mailSends: () => [{ repo, seat: "BlueFox", count: 7 }] });
-		expect(rows.map((row) => row.reason)).toEqual([`WARN BlueFox in ${repo}: 7 Agent Mail sends in 2 h against 1 commit(s) and 0 bead close(s) while holding r-1`]);
+		expect(rows.map((row) => row.reason)).toEqual([`WARN BlueFox in ${repo}: 7 messages in 2 h against 1 commit(s) and 0 bead close(s) while holding r-1`]);
 		const unattributed = inspectCommunicationPurgatory({ ...io, mailSends: () => [{ repo, seat: "GreenElk", count: 7 }] });
 		expect(unattributed.map((row) => row.status)).toEqual(["OK"]);
 		writeFileSync(join(repo, ".beads", "issues.jsonl"), `${JSON.stringify({ id: "r-1", status: "in_progress", assignee: "GreenElk" })}\n`);
@@ -570,29 +561,16 @@ test("retained evidence: unreadable inputs are UNVERIFIED, never OK", () => {
 	expect(rows[0]!.reason).toContain("LOG_UNREADABLE");
 });
 
-test("doctor --scope fleet CLI names retained-evidence findings from an owned tracker and Agent Mail store", () => {
-	const store = evidenceBase();
-	const good = evidenceRepo("complete"), bad = evidenceRepo("tampered"), noLog = evidenceRepo("failures-no-log"), mail = evidenceRepo("mail-only"), other = evidenceRepo("unrelated");
-	const db = new Database(join(store, "storage.sqlite3"));
-	db.run("CREATE TABLE projects (id INTEGER PRIMARY KEY, slug TEXT, human_key TEXT, created_at INTEGER)");
-	db.run("CREATE TABLE agents (id INTEGER PRIMARY KEY, project_id INTEGER, name TEXT)");
-	db.run("CREATE TABLE messages (id INTEGER PRIMARY KEY, project_id INTEGER, sender_id INTEGER, created_ts INTEGER)");
-	[good, bad, noLog, mail, other].forEach((repo, n) => {
-		db.run("INSERT INTO projects VALUES (?, 'p', ?, 0)", [n + 1, repo]);
-		db.run("INSERT INTO agents VALUES (?, ?, 'Seat')", [n + 1, n + 1]);
-		db.run("INSERT INTO messages (project_id, sender_id, created_ts) VALUES (?, ?, ?)", [n + 1, n + 1, Date.now() * 1000]);
-	});
-	db.close();
-	const env = { ...process.env, AGENT_MAIL_STORAGE_ROOT: store, TMUX_TMPDIR: store };
+test("doctor --scope fleet CLI reports retained evidence UNVERIFIED with the Agent Mail store retired", () => {
+	const base = evidenceBase();
+	const env = { ...process.env, AGENT_MAIL_STORAGE_ROOT: base, TMUX_TMPDIR: base };
 	const child = Bun.spawnSync([process.execPath, "run", join(import.meta.dir, "../../src/cli.ts"), "doctor", "--scope", "fleet", "--json"], { env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
 	const parsed = JSON.parse(child.stdout.toString());
 	expect(Array.isArray(parsed.data.findings), child.stdout.toString() + child.stderr.toString()).toBe(true);
 	const rows = (parsed.data.findings as { component: string; status: string; reason: string }[]).filter((row) => row.component === "RETAINED_EVIDENCE");
-	expect(rows.map((row) => row.status).sort()).toEqual(["DEGRADED", "FAIL", "FAIL"]);
-	expect(rows.some((row) => row.reason.includes(noLog) && row.reason.includes("20 fail"))).toBe(true);
-	expect(rows.some((row) => row.reason.includes(bad) && row.reason.includes("LOG_HASH_MISMATCH"))).toBe(true);
-	expect(rows.some((row) => row.reason.includes(mail) && row.reason.includes("MAIL_ONLY"))).toBe(true);
-	expect(rows.some((row) => row.reason.includes(good) || row.reason.includes(other))).toBe(false);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]!.status).toBe("UNVERIFIED");
+	expect(rows[0]!.reason).toContain("Agent Mail store is retired");
 });
 
 test("inspectFleetScope includes the retained-evidence inspector", () => {
