@@ -196,9 +196,9 @@ test("overlapping-alternative fixture fails the measured doubling ratio", async 
 		expect(result.status).toBe("MEASURED");
 		expect(result.samples.length).toBe(1);
 		const sample = result.samples[0];
-		if (!sample) throw new Error("literal near-miss sample missing");
-		expect(sample.ms[2] / Math.max(sample.ms[1], 0.01)).toBeGreaterThan(2.6);
-		expect(result.failures.map(f => f.code)).toContain("NEAR_MISS_SUPERQUADRATIC");
+		if (!sample?.cpu_ms) throw new Error("literal near-miss CPU sample missing");
+		expect(sample.cpu_ms[2] / Math.max(sample.cpu_ms[1], 0.01)).toBeGreaterThan(2.6);
+		expect(result.failures.find(f => f.code === "NEAR_MISS_SUPERQUADRATIC")?.message).toContain("CPU");
 	} finally { cleanup(fixture.dir); }
 });
 

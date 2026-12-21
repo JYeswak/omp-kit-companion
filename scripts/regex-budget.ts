@@ -60,6 +60,7 @@ type WorkerSample = {
 	shape: Shape;
 	encoding: Encoding;
 	ms: number[];
+	cpu_ms: number[];
 	load1: number[];
 	matched: boolean[];
 	bytes: number[];
@@ -88,14 +89,10 @@ type WorkerRequest = {
 };
 /** Reference conditions and their encoded wires, swept exactly like the corresponding stream conditions. */
 export type StreamReference = { patterns: string[]; wire: string; write_edit?: { patterns: string[]; wire: string } };
-export type ProbeSample = {
-	shape: Shape;
-	encoding: Encoding;
-	ms: number[];
+export type ProbeSample = Omit<WorkerSample, "load1"> & {
 	sample_ms: number[][];
+	sample_cpu_ms: number[][];
 	sample_load1: number[][];
-	matched: boolean[];
-	bytes: number[];
 };
 export type MeasurementFailure = { code: string; shape?: Shape; encoding?: Encoding; message: string };
 export type ConditionMeasurement = {
@@ -130,8 +127,6 @@ export type MeasureOptions = {
 	compile?: "native";
 	streamMode?: StreamMode;
 	rulePath?: string;
-	/** Multiplier for the 5 ms near-miss floor; the gate passes the reference ratio observed so far. */
-	nearMissFloorScale?: number;
 };
 
 function classEnd(pattern: string, start: number): number {
@@ -278,16 +273,15 @@ export function lintCondition(pattern: string): string[] {
 	return [...new Set(violations)];
 }
 
-/** A non-monotone 4K/8K/16K cell is load noise, not growth, so it is not a failure.
- * Callers scale the 5 ms floor by the reference ratio observed so far. */
-export function failsNearMissBudget(times: readonly number[], floorMs: number = NEAR_MISS_FLOOR_MS): boolean {
+/** Judge steady-state thread CPU growth, independently of wall-clock reference scaling. */
+export function failsNearMissBudget(times: readonly number[]): boolean {
 	if (times.length < 3) return true;
 	const at4k = times[times.length - 3];
 	const at8k = times[times.length - 2];
 	const at16k = times[times.length - 1];
 	if (!Number.isFinite(at4k) || !Number.isFinite(at8k) || !Number.isFinite(at16k)) return true;
 	if (at4k > at8k || at8k > at16k) return false;
-	return at16k > floorMs && at16k / Math.max(at8k, 0.01) > NEAR_MISS_RATIO;
+	return at16k > NEAR_MISS_FLOOR_MS && at16k / Math.max(at8k, 0.01) > NEAR_MISS_RATIO;
 }
 
 export function failsSingleCheckCeiling(times: readonly number[], ceilingMs: number = SINGLE_CHECK_CEILING_MS): boolean {
@@ -392,11 +386,12 @@ function rawInput(shape: Shape, size: number, literal: string): string {
 	}
 }
 
-function measureRegex(re: RegExp, input: string): { ms: number; matched: boolean } {
+function measureRegex(re: RegExp, input: string): { ms: number; cpuMs: number; matched: boolean } {
 	re.lastIndex = 0;
-	const start = performance.now();
+	const start = performance.now(), cpuStart = process.threadCpuUsage();
 	const matched = re.test(input);
-	return { ms: performance.now() - start, matched };
+	const cpu = process.threadCpuUsage(cpuStart);
+	return { ms: performance.now() - start, cpuMs: (cpu.user + cpu.system) / 1000, matched };
 }
 
 /** Test every 16-byte accumulated prefix of a live-stream wire: the same sweep for the bash stream and the write/edit stream. */
@@ -452,7 +447,7 @@ async function workerMain(): Promise<void> {
 		const literal = request.literal ?? "x";
 		for (const shape of request.shapes) {
 			for (const encoding of request.encodings) {
-				const ms: number[] = [];
+				const ms: number[] = [], cpu_ms: number[] = [];
 				const load1: number[] = [];
 				const matched: boolean[] = [];
 				const bytes: number[] = [];
@@ -461,13 +456,15 @@ async function workerMain(): Promise<void> {
 					const input = encoding === "json" ? JSON.stringify({ command: raw }) : raw;
 					load1.push(loadavg()[0] ?? Number.NaN);
 					// One untimed pass per size: the first call at a size pays engine start-up and lazy growth, which is not growth in the input (omp 19.1 LinearRegExp: 10.5 ms cold at 4K, 4.5 ms at the first 16K, 0.05 ms on the next 16K; kit-structure-not-truth#3 sat 0.5 ms under the 5 ms floor and failed the verdict). A catastrophic pattern costs the same on every pass.
-					measureRegex(re, input);
+					re.lastIndex = 0;
+					re.test(input);
 					const timing = measureRegex(re, input);
 					ms.push(timing.ms);
+					cpu_ms.push(timing.cpuMs);
 					matched.push(timing.matched);
 					bytes.push(Buffer.byteLength(input, "utf8"));
 				}
-				const sample = { shape, encoding, ms, load1, matched, bytes };
+				const sample = { shape, encoding, ms, cpu_ms, load1, matched, bytes };
 				process.stdout.write(JSON.stringify({ type: "sample", sample }) + "\n");
 			}
 		}
@@ -626,23 +623,16 @@ export async function measureCondition(input: {
 	const stdout = workerDecoder.decode(worker.stdout);
 	const stderr = workerDecoder.decode(worker.stderr);
 	const result = parseWorkerOutput(stdout);
-	const samples: ProbeSample[] = result.samples.map(sample => ({
-		shape: sample.shape,
-		encoding: sample.encoding,
-		ms: sample.ms,
-		sample_ms: [sample.ms],
-		sample_load1: [sample.load1],
-		matched: sample.matched,
-		bytes: sample.bytes,
+	const samples: ProbeSample[] = result.samples.map(({ load1, ...sample }) => ({
+		...sample, sample_ms: [sample.ms], sample_cpu_ms: [sample.cpu_ms], sample_load1: [load1],
 	}));
 	const failures: MeasurementFailure[] = [];
 	// Only the proven atomic scoped case and the proven vacuous-content case skip the
 	// literal precondition; timing checks still run.
 	if (!literal && !isScratchScopedMatchAny(input.pattern, input.scope) && !isVacuousContentWithToolScope(input.pattern, input.scope)) failures.push({ code: "NO_REQUIRED_LITERAL_PROBE", message: "no consuming literal found for rule=" + input.rule + " condition=" + input.conditionIndex });
 	for (const sample of samples) {
-		if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * (input.nearMissFloorScale ?? 1))) {
-			const ratio = sample.ms[sample.ms.length - 1] / Math.max(sample.ms[sample.ms.length - 2], 0.01);
-			failures.push({ code: "NEAR_MISS_SUPERQUADRATIC", shape: sample.shape, encoding: sample.encoding, message: "rule=" + input.rule + " condition=" + input.conditionIndex + " shape=" + sample.shape + " encoding=" + sample.encoding + " 8k-to-16k=" + ratio.toFixed(2) + "x, 16k=" + sample.ms[sample.ms.length - 1].toFixed(2) + "ms" });
+		if (failsNearMissBudget(sample.cpu_ms)) {
+			failures.push(nearMissFailure(input.rule, input.conditionIndex, sample));
 		}
 		if (failsSingleCheckCeiling(sample.ms)) {
 			failures.push({ code: "SINGLE_CHECK_CEILING", shape: sample.shape, encoding: sample.encoding, message: "rule=" + input.rule + " condition=" + input.conditionIndex + " shape=" + sample.shape + " encoding=" + sample.encoding + " 16k=" + sample.ms[sample.ms.length - 1].toFixed(2) + "ms exceeds " + SINGLE_CHECK_CEILING_MS + "ms single-check ceiling" });
@@ -924,7 +914,6 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 			...(streamModel === "omp-manager" ? { streamMode: "manager" as const, rulePath: condition.file } : {}),
 			...(reference.reference && index % referenceStride === 0 ? { reference: reference.reference } : {}),
 			workerTimeoutMs: Math.min(DEFAULT_WORKER_TIMEOUT_MS, remaining - 500),
-			nearMissFloorScale: deadlineScale,
 		});
 		if (typeof measurement.reference_ms === "number" && typeof reference.calibratedMs === "number" && reference.calibratedMs > 0) {
 			const nextScale = clampedReferenceRatio(measurement.reference_ms / reference.calibratedMs);
@@ -1013,6 +1002,12 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 	};
 }
 
+function nearMissFailure(rule: string, index: number, { shape, encoding, cpu_ms }: ProbeSample): MeasurementFailure {
+	const tail = cpu_ms.at(-1) ?? Number.POSITIVE_INFINITY;
+	const ratio = tail / Math.max(cpu_ms.at(-2) ?? Number.NaN, 0.01);
+	return { code: "NEAR_MISS_SUPERQUADRATIC", shape, encoding, message: "rule=" + rule + " condition=" + index + " shape=" + shape + " encoding=" + encoding + " CPU 8k-to-16k=" + ratio.toFixed(2) + "x, 16k=" + tail.toFixed(2) + "ms" };
+}
+
 function summarizeRepeatedReports(reports: readonly GateReport[], reference: LoadedReference, loadManager: () => ManagerReference | undefined): GateReport {
 	if (reports.length < TIMING_SAMPLE_COUNT) throw new Error("regex budget requires at least " + TIMING_SAMPLE_COUNT + " interleaved timing samples");
 	const first = reports[0]!;
@@ -1024,10 +1019,11 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 			: repeated.find(measurement => measurement!.status !== "MEASURED")?.status ?? "MEASURED";
 		const samples = firstMeasurement.samples.map((firstSample, sampleIndex): ProbeSample => {
 			const repeatedSamples = repeated.map(measurement => measurement?.samples[sampleIndex]);
-			const sample_ms = repeatedSamples.map(sample => sample?.sample_ms[0] ?? sample?.ms ?? []);
+			const sample_ms = repeatedSamples.map(sample => sample?.ms ?? []);
+			const sample_cpu_ms = repeatedSamples.map(sample => sample?.cpu_ms ?? []);
 			const sample_load1 = repeatedSamples.map(sample => sample?.sample_load1[0] ?? []);
-			const ms = firstSample.ms.map((_value, sizeIndex) => medianMs(sample_ms.map(sample => sample[sizeIndex] ?? Number.POSITIVE_INFINITY)));
-			return { ...firstSample, ms, sample_ms, sample_load1 };
+			const medians = (runs: number[][]) => firstSample.ms.map((_, index) => medianMs(runs.map(run => run[index] ?? Number.POSITIVE_INFINITY)));
+			return { ...firstSample, ms: medians(sample_ms), cpu_ms: medians(sample_cpu_ms), sample_ms, sample_cpu_ms, sample_load1 };
 		});
 		const failureMap = new Map<string, MeasurementFailure>();
 		for (const measurement of repeated) {
@@ -1038,14 +1034,8 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 			}
 		}
 		for (const sample of samples) {
-			if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * clampedReferenceRatio(referenceReport.ratio))) {
-				const ratio = sample.ms[sample.ms.length - 1]! / Math.max(sample.ms[sample.ms.length - 2]!, 0.01);
-				failureMap.set("NEAR_MISS_SUPERQUADRATIC|" + sample.shape + "|" + sample.encoding, {
-					code: "NEAR_MISS_SUPERQUADRATIC",
-					shape: sample.shape,
-					encoding: sample.encoding,
-					message: "rule=" + firstMeasurement.rule + " condition=" + firstMeasurement.condition_index + " shape=" + sample.shape + " encoding=" + sample.encoding + " 8k-to-16k=" + ratio.toFixed(2) + "x, 16k=" + sample.ms[sample.ms.length - 1]!.toFixed(2) + "ms",
-				});
+			if (failsNearMissBudget(sample.cpu_ms)) {
+				failureMap.set("NEAR_MISS_SUPERQUADRATIC|" + sample.shape + "|" + sample.encoding, nearMissFailure(firstMeasurement.rule, firstMeasurement.condition_index, sample));
 			}
 			if (failsSingleCheckCeiling(sample.ms)) {
 				failureMap.set("SINGLE_CHECK_CEILING|" + sample.shape + "|" + sample.encoding, {
@@ -1210,13 +1200,13 @@ function printReport(report: GateReport): void {
 	console.log("stream model: " + report.engine.stream_model + (report.engine.stream_model === "omp-manager" ? " (" + report.measurements.filter(measurement => measurement.stream_mode === "manager").length + " bash stream conditions timed through omp's TtsrManager: partial check per 16-byte delta, final check at the end)" : " (every condition tested on every 16-byte prefix)"));
 	console.log("loadavg before=" + report.load_average_before.map(n => n.toFixed(2)).join(",") + " after=" + report.load_average_after.map(n => n.toFixed(2)).join(","));
 	console.log("rules=" + report.rules_loaded + " regex-conditions=" + report.conditions_measured + " elapsed=" + report.gate_elapsed_ms.toFixed(1) + "ms");
-	console.log("timing samples=" + report.timing_samples + " round-robin passes; JSON sample_ms and sample_load1 rows align by run and size");
-	console.log("near-miss failures (median 8K→16K ratio >2.6 and median 16K >5ms):");
+	console.log("timing samples=" + report.timing_samples + " round-robin passes; JSON sample_ms, sample_cpu_ms and sample_load1 rows align by run and size");
+	console.log("near-miss failures (thread CPU: median 8K→16K ratio >2.6 and median 16K >5ms):");
 	console.log("rule | condition | worst shape/encoding | median 4K ms | median 8K ms | median 16K ms | ratio");
 	const rows: Array<{ rule: string; condition: number; shape: string; encoding: string; ms: number[]; ratio: number }> = [];
 	for (const measurement of report.measurements) {
 		for (const sample of measurement.samples) {
-			if (failsNearMissBudget(sample.ms, NEAR_MISS_FLOOR_MS * clampedReferenceRatio(report.reference.ratio))) rows.push({ rule: measurement.rule, condition: measurement.condition_index, shape: sample.shape, encoding: sample.encoding, ms: sample.ms, ratio: sample.ms[2] / Math.max(sample.ms[1], 0.01) });
+			if (failsNearMissBudget(sample.cpu_ms)) rows.push({ rule: measurement.rule, condition: measurement.condition_index, shape: sample.shape, encoding: sample.encoding, ms: sample.cpu_ms, ratio: sample.cpu_ms[2] / Math.max(sample.cpu_ms[1], 0.01) });
 		}
 	}
 	if (!rows.length) console.log("(none)");
