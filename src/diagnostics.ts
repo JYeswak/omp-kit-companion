@@ -707,19 +707,6 @@ function inspectExtensionImports(home: string): Finding {
 		{ files_checked: report.files_checked, profiles_checked: report.profiles_checked,
 			plugin_packages: report.plugin_packages, findings: report.findings });
 }
-function inspectAgentMailGuard(): Finding {
-	const root = process.env.AGENT_MAIL_STORAGE_ROOT;
-	if (!root) return finding("agent_mail_guard", "UNVERIFIED", "AGENT_MAIL_STORAGE_ROOT is unset in this process; the pre-commit guard falls back to the legacy archive root and fails open in shells without it",
-		"Export AGENT_MAIL_STORAGE_ROOT from the live server root before committing (fleet-guard sessions do this at load); never infer reservation enforcement from a passing commit.",
-		{ storage_root: null });
-	let state: string;
-	try { state = pathState(root); } catch { state = "unsafe"; }
-	if (state !== "directory") return finding("agent_mail_guard", "DEGRADED", `AGENT_MAIL_STORAGE_ROOT names a ${state} path; the guard cannot resolve reservations against it`,
-		"Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root.", { storage_root: root });
-	return finding("agent_mail_guard", "OK", `Pre-commit guard resolves reservations against ${root}; bare shells without the variable still fail open`,
-		"None.", { storage_root: root });
-}
-
 /** Dicklesworthstone stack currency: binary to release repo (null: no release feed, so never reported behind), install tier (`core` installs first and a core tool behind makes the doctor DEGRADED; `optional` behind is informational) and the one chosen install source (tap formula preferred). Exported so the setup-guide pin test reads the same probe list as the doctor. Formula names follow the JS1 bead inventory; anything without a tap formula is undecided until Josh approves a source. Declaration order is the release-lookup alias order: append new rows at the end, never reorder. */
 export const STACK_SOURCE: Record<string, { repo: string | null; formula: string | null; tier: StackTier }> = {
 	acfs: { repo: "agentic_coding_flywheel_setup", formula: null, tier: "optional" },
@@ -875,11 +862,14 @@ export interface MailBackendDeps {
 }
 export function inspectMailBackend(deps: MailBackendDeps): Finding {
 	const backend = deps.env.FLEET_MAIL_BACKEND ?? DEFAULT_MAIL_BACKEND;
+	// NOAM2: Agent Mail is retired (J-2026-11-24-09); the Board is the only mail backend, so a
+	// request for `am` is a dead route reported unavailable, never OK from an env value alone.
 	if (backend === "am")
-		return finding("mail_backend", "OK", "Mail backend is Agent Mail; the Board is not in use", "No action required.", { backend: "am", proof: "ENV_ONLY" });
+		return finding("mail_backend", "FAIL", "MAIL_BACKEND_RETIRED: FLEET_MAIL_BACKEND requests Agent Mail, which is retired",
+			"Unset FLEET_MAIL_BACKEND or set it to board; the Board is the only mail backend.", { backend, reason_code: "MAIL_BACKEND_RETIRED", proof: "RETIRED" });
 	const fail = (code: string, reason: string, action: string, evidence: Record<string, unknown> = {}) =>
 		finding("mail_backend", "FAIL", `${code}: ${reason}`, action, { backend, reason_code: code, ...evidence });
-	if (backend !== "board") return fail("MAIL_BACKEND_UNKNOWN", `FLEET_MAIL_BACKEND is ${JSON.stringify(backend)}; expected am or board`, "Unset FLEET_MAIL_BACKEND or set it to am or board.");
+	if (backend !== "board") return fail("MAIL_BACKEND_UNKNOWN", `FLEET_MAIL_BACKEND is ${JSON.stringify(backend)}; expected board`, "Unset FLEET_MAIL_BACKEND or set it to board.");
 	const profile = deps.env.BOARD_PROFILE || deps.env.AGENT_NAME || "";
 	if (!profile) return fail("BOARD_PROFILE_MISSING", "Neither BOARD_PROFILE nor AGENT_NAME is set, so the seat cannot post as itself", "Set BOARD_PROFILE or run doctor in a named seat.");
 	const client = boardClientFromEnv(deps.env.HOME || homedir(), deps.env);
@@ -920,7 +910,7 @@ export interface PaneBinding {
 	name: string;
 	/** Project key this binding was observed under; null when the source reports none. One seat may carry several project/name bindings. */
 	project?: string | null;
-	/** Where the binding came from, e.g. "agent-mail:resolve-pane". */
+	/** Source of the observed binding, such as the target process environment. */
 	source: string;
 	strength: PaneBindingStrength;
 	/** Required when strength is unverified: why this binding cannot verify a sender. */
@@ -995,31 +985,9 @@ function paneArgs(binary: string, args: readonly string[]): { code: number; out:
 }
 
 export function defaultPaneIdentity(projectKey: string): PaneIdentityDeps {
-	const resolvePaneBinding = (id: string): PaneBinding | null => {
-		const resolved = paneArgs("am", ["agents", "resolve-pane", "--project", projectKey, "--pane", id, "--json"]);
-		if (resolved.code !== 0) return null;
-		try {
-			const value: unknown = JSON.parse(resolved.out);
-			const entry: unknown = Array.isArray(value) ? value[0] : value;
-			if (!record(entry)) return null;
-			let name: string | null = null;
-			for (const key of ["agent_name", "name"] as const) {
-				if (!(key in entry)) continue;
-				const candidate: unknown = entry[key];
-				if (typeof candidate === "string" && candidate !== "") { name = candidate; break; }
-			}
-			if (name === null) return null;
-			let seat: string | null = null;
-			for (const key of ["seat", "session", "pane"] as const) {
-				if (!(key in entry)) continue;
-				const candidate: unknown = entry[key];
-				if (typeof candidate === "string" && candidate !== "") { seat = candidate; break; }
-			}
-			return { name, project: projectKey, source: "agent-mail:resolve-pane", strength: "verified", seat };
-		} catch {
-			return null;
-		}
-	};
+	// NOAM2: Agent Mail is retired, so there is no `am agents resolve-pane` name source and the Board
+	// exposes no per-pane identity. Bindings resolve to null, so the identity scope stays UNVERIFIED
+	// (no verified sender) rather than reading a retired store; live panes still list via tmux.
 	return {
 		project: projectKey,
 		listPanes: () => {
@@ -1033,26 +1001,9 @@ export function defaultPaneIdentity(projectKey: string): PaneIdentityDeps {
 			}
 			return rows;
 		},
-		resolvePane: (id) => resolvePaneBinding(id)?.name ?? null,
-		resolvePaneBinding,
-		listAgents: () => {
-			const listed = paneArgs("am", ["agents", "list", "--project", projectKey, "--format", "json"]);
-			if (listed.code !== 0) return null;
-			try {
-				const value: unknown = JSON.parse(listed.out);
-				if (!Array.isArray(value)) return null;
-				return value
-					.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null)
-					.map((entry) => ({
-						name: typeof entry.name === "string" ? entry.name : "",
-						lastActiveMs: typeof entry.last_active_ts === "string" && Number.isFinite(Date.parse(entry.last_active_ts))
-							? Date.parse(entry.last_active_ts as string) : null,
-					}))
-					.filter((entry) => entry.name !== "");
-			} catch {
-				return null;
-			}
-		},
+		resolvePane: () => null,
+		resolvePaneBinding: () => null,
+		listAgents: () => null,
 	};
 }
 
@@ -1151,7 +1102,7 @@ export function inspectPaneIdentity(deps: PaneIdentityDeps): Finding {
 		status === "OK" ? `Every live pane resolves to exactly one verified identity (${checked}/${panes.length} checked)` :
 		shared.length ? `One identity resolves on multiple live panes: ${shared.map((row) => `${row.name} (${row.panes.join(", ")})`).join("; ")}` :
 		`Pane identity gaps (${unchecked}/${panes.length} unchecked): ${noFile.length ? `${noFile.length} live pane(s) without an identity file` : ""}${(noFile.length && (unverified.length || stale.length)) ? "; " : ""}${unverified.length ? `${unverified.length} pane(s) with unverified bindings: ${unverified.map((row) => `${row.pane}->${row.name} (${row.reason})`).join("; ")}` : ""}${((noFile.length || unverified.length) && stale.length) ? "; " : ""}${stale.length ? `idle registration(s) with no live pane: ${stale.map((row) => row.name).join(", ")}` : ""}`,
-		"Register each pane with native Agent Mail, then project its verified own-caller identity with agent-spawn-env.sh; resolve collisions before trusting writes.",
+		"Give each pane its own AGENT_NAME at launch. Resolve duplicate names before trusting writes; a name alone does not verify the pane binding.",
 		{ project: deps.project ?? null, live_panes: panes.length, checked_panes: checked, unchecked_panes: unchecked, no_file_panes: noFile, shared, stale, unverified, seats: [...seats].sort(), seat_rows, reservations: reservations === null ? "unavailable" : reservations.length });
 }
 
@@ -2604,7 +2555,6 @@ const ruleSha256 = new Map(manifest.rules.map(rule => [rule.name, rule.sha256] a
 	if (wants("extensions") && profiles && projectConfig) rows.push(inspectExtensions(root, home, profiles.profiles, projectConfig, profiles.issue));
 	if (wants("extension_imports")) rows.push(inspectExtensionImports(home));
 	if (wants("router")) rows.push(inspectRouter(input.jsmPath));
-	if (wants("agent_mail_guard")) rows.push(inspectAgentMailGuard());
 	if (wants("state_root")) {
 	const stateIssue = inspectStateRoot(stateRoot);
 	rows.push(stateIssue === null
@@ -2663,7 +2613,6 @@ export const DOCTOR_INFORMATIONAL_COMPONENTS: Record<string, true> = {
 	extensions: true,
 	policy: true,
 	router: true,
-	agent_mail_guard: true,
 	matcher: true,
 	release_skew: true,
 };

@@ -1,174 +1,113 @@
-import { lstatSync, openSync, closeSync, fstatSync, readFileSync, readdirSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
+import type { Finding } from "./diagnostics.ts";
+import { BoardReservations, resolveBoardScope, type Hold } from "./fleet-guard/board-reservations.ts";
 import { isHotPath } from "./fleet-guard/hot-cap.ts";
+import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
 
 export const DEFAULT_RESERVATION_LIMIT_MINUTES = 30;
+const MINUTE_MS = 60_000;
 
-export interface OverdueReservation {
-	path_pattern: string;
-	agent_name: string;
-	bead: string;
-	age_minutes: number;
-	granted_ts: string;
-	expires_ts: string;
+interface AuditInput {
+	projectKey: string;
+	limitMinutes?: number;
+	nowMs?: number;
+	board?: Pick<BoardReservations, "attestedOpen">;
 }
 
-export interface ReservationAgeReport {
-	archive_root: string;
-	project: string;
-	limit_minutes: number;
-	checked: number;
-	unreadable: number;
-	overdue: OverdueReservation[];
+function repoPattern(project: string, path: string): string {
+	return (isAbsolute(path) ? relative(resolve(project), path) : path).replaceAll("\\", "/");
 }
 
-export function projectSlug(projectKey: string): string {
-	return projectKey.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
-
-function readJsonFile(path: string): unknown {
-	let stat: Stats;
+async function readBoardHolds(input: AuditInput, now: number): Promise<{ holds: Hold[]; why: string | null }> {
 	try {
-		stat = lstatSync(path);
-	} catch {
-		return undefined;
+		const scope = await resolveBoardScope(input.projectKey);
+		const board = input.board ?? new BoardReservations();
+		const rows = await board.attestedOpen(scope);
+		const holds = rows.filter((hold) => hold.exclusive && hold.until > now);
+		if (scope.key) {
+			const prefix = scope.key.length + 1;
+			for (let i = 0; i < holds.length; i++) {
+				const hold = holds[i]!;
+				holds[i] = { ...hold, path: hold.path.slice(prefix) };
+			}
+		}
+		return { holds, why: null };
+	} catch (error) {
+		return { holds: [], why: error instanceof Error ? error.message : String(error) };
 	}
-	if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
-	const fd = openSync(path, "r");
-	try {
-		if (!fstatSync(fd).isFile()) return undefined;
-		return JSON.parse(readFileSync(fd, "utf8"));
-	} catch {
-		return undefined;
-	} finally {
-		closeSync(fd);
-	}
 }
 
-function asString(value: unknown): string | null {
-	return typeof value === "string" && value.length > 0 ? value : null;
-}
+export interface StaleReservedEdit { path: string; path_pattern: string; agent_name: string; bead: string; age_minutes: number }
 
-interface ActiveReservation { path_pattern: string; agent_name: string; bead: string; granted_ts: string; expires_ts: string; granted_ms: number; }
-interface ActiveReservationReport { records: ActiveReservation[]; checked: number; unreadable: number; available: boolean; }
-
-/** A live hold for renewal-cap judgment: the hold's own exclusive and path. */
-export interface ActiveHold {
-	id: number | null;
-	path_pattern: string;
-	exclusive: boolean;
-	agent_name: string;
-	granted_ms: number;
-	expires_ms: number | null;
-}
-
-export interface ActiveHoldReport { holds: ActiveHold[]; checked: number; unreadable: number; available: boolean; }
-
-/** List live (unreleased, unexpired) holds of any exclusivity for renewal judgment. */
-export function readActiveHolds(archiveRoot: string, projectKey: string, nowMs: number): ActiveHoldReport {
-	const directory = join(archiveRoot, "projects", projectSlug(projectKey), "file_reservations");
-	let names: string[];
-	try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort(); }
-	catch { return { holds: [], checked: 0, unreadable: 0, available: false }; }
-	const holds: ActiveHold[] = [];
-	let unreadable = 0;
-	for (const name of names) {
-		const parsed: unknown = readJsonFile(join(directory, name));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { unreadable++; continue; }
-		const record = parsed as Record<string, unknown>;
-		const released = record.released_ts;
-		if (released !== undefined && released !== null && String(released).length > 0) continue;
-		const expiresMs = typeof record.expires_ts === "string" && Number.isFinite(Date.parse(record.expires_ts))
-			? Date.parse(record.expires_ts as string) : null;
-		if (expiresMs !== null && expiresMs <= nowMs) continue;
-		const pathPattern = asString(record.path_pattern ?? record.path);
-		const holder = asString(record.agent_name ?? record.agent);
-		const granted = asString(record.created_ts ?? record.granted_ts);
-		if (!pathPattern || !holder || !granted || !Number.isFinite(Date.parse(granted))) { unreadable++; continue; }
-		holds.push({
-		id: typeof record.id === "number" && Number.isFinite(record.id) ? record.id : null,
-			path_pattern: pathPattern,
-			exclusive: record.exclusive === true,
-			agent_name: holder,
-			granted_ms: Date.parse(granted),
-			expires_ms: expiresMs,
-		});
-	}
-	return { holds, checked: holds.length, unreadable, available: true };
-}
-
-function readActiveReservations(archiveRoot: string, projectKey: string, nowMs: number): ActiveReservationReport {
-	const directory = join(archiveRoot, "projects", projectSlug(projectKey), "file_reservations");
-	let names: string[];
-	try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort(); }
-	catch { return { records: [], checked: 0, unreadable: 0, available: false }; }
-	const records: ActiveReservation[] = [];
-	let unreadable = 0;
-	for (const name of names) {
-		const parsed: unknown = readJsonFile(join(directory, name));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("exclusive" in parsed)) { unreadable++; continue; }
-		const record = parsed as { exclusive?: unknown; released_ts?: unknown; expires_ts?: unknown; path_pattern?: unknown; path?: unknown; agent_name?: unknown; agent?: unknown; created_ts?: unknown; reason?: unknown };
-		if (record.released_ts !== undefined && record.released_ts !== null && String(record.released_ts).length > 0) continue;
-		const expires = asString(record.expires_ts);
-		if (expires !== null && Number.isFinite(Date.parse(expires)) && Date.parse(expires) <= nowMs) continue;
-		if (record.exclusive !== true) continue;
-		const pathPattern = asString(record.path_pattern ?? record.path);
-		const holder = asString(record.agent_name ?? record.agent);
-		const granted = asString(record.created_ts);
-		if (!pathPattern || !holder || !granted || !Number.isFinite(Date.parse(granted))) { unreadable++; continue; }
-		records.push({ path_pattern: pathPattern, agent_name: holder, bead: asString(record.reason) ?? "", granted_ts: granted, expires_ts: expires ?? "", granted_ms: Date.parse(granted) });
-	}
-	return { records, checked: records.length, unreadable, available: true };
-}
-
-function relativeReservationPattern(projectKey: string, rawPattern: string): string | null {
-	let pattern = rawPattern.replaceAll("\\", "/");
-	if (isAbsolute(rawPattern)) pattern = relative(resolve(projectKey), resolve(rawPattern)).replaceAll("\\", "/");
-	while (pattern.startsWith("./")) pattern = pattern.slice(2);
-	if (!pattern || isAbsolute(pattern) || pattern.split("/").includes("..")) return null;
-	return pattern;
-}
-
-export interface StaleReservedEdit { path: string; path_pattern: string; agent_name: string; bead: string; age_minutes: number; }
-export interface StaleReservedEditReport { archive_root: string; project: string; limit_minutes: number; checked: number; unreadable: number; status: "OK" | "PARTIAL" | "UNAVAILABLE"; stale: StaleReservedEdit[]; }
-
-/** Report old dirty files only when a live exclusive reservation covers that path. */
-export function auditStaleReservedEdits(input: { archiveRoot: string; projectKey: string; dirtyFiles: readonly { path: string; modifiedMs: number }[]; limitMinutes?: number; nowMs?: number }): StaleReservedEditReport {
-	const limitMinutes = input.limitMinutes ?? DEFAULT_RESERVATION_LIMIT_MINUTES;
-	const nowMs = input.nowMs ?? Date.now();
-	const source = readActiveReservations(input.archiveRoot, input.projectKey, nowMs);
-	let unreadable = source.unreadable;
-	const reservations = source.records.flatMap((record) => {
-		const pattern = relativeReservationPattern(input.projectKey, record.path_pattern);
-		if (pattern === null) { unreadable++; return []; }
-		try { return [{ record, glob: new Bun.Glob(pattern) }]; } catch { unreadable++; return []; }
-	}).sort((a, b) => b.record.granted_ms - a.record.granted_ms);
+/** Report old dirty files only when an attested exclusive Board hold covers them. */
+export async function auditStaleReservedEdits(input: AuditInput & {
+	dirtyFiles: readonly { path: string; modifiedMs: number }[];
+}): Promise<{ status: "OK" | "UNAVAILABLE"; stale: StaleReservedEdit[]; why: string | null }> {
+	const limit = input.limitMinutes ?? DEFAULT_RESERVATION_LIMIT_MINUTES;
+	const now = input.nowMs ?? Date.now();
+	const { holds, why } = await readBoardHolds(input, now);
+	if (why !== null) return { status: "UNAVAILABLE", stale: [], why };
+	const patterns = holds.map((hold) => ({ hold, pattern: repoPattern(input.projectKey, hold.path) }));
 	const stale: StaleReservedEdit[] = [];
 	for (const file of input.dirtyFiles) {
 		const path = file.path.replaceAll("\\", "/");
 		if (!path || isAbsolute(file.path) || path.split("/").includes("..") || !Number.isFinite(file.modifiedMs)) continue;
-		const ageMinutes = (nowMs - file.modifiedMs) / 60_000;
-		if (ageMinutes <= limitMinutes) continue;
-		const reservation = reservations.find((candidate) => candidate.glob.match(path));
-		if (!reservation) continue;
-		stale.push({ path, path_pattern: reservation.record.path_pattern, agent_name: reservation.record.agent_name, bead: reservation.record.bead, age_minutes: Math.round(ageMinutes * 10) / 10 });
+		const age = (now - file.modifiedMs) / MINUTE_MS;
+		if (age <= limit) continue;
+		const match = patterns.find(({ pattern }) => reservationPatternCovers(pattern, path));
+		if (!match) continue;
+		const { hold } = match;
+		stale.push({ path, path_pattern: hold.path, agent_name: hold.holder, bead: hold.bead, age_minutes: Math.round(age * 10) / 10 });
 	}
 	stale.sort((a, b) => b.age_minutes - a.age_minutes || a.path.localeCompare(b.path));
-	return { archive_root: input.archiveRoot, project: input.projectKey, limit_minutes: limitMinutes, checked: source.checked, unreadable, status: !source.available ? "UNAVAILABLE" : unreadable ? "PARTIAL" : "OK", stale };
+	return { status: "OK", stale, why: null };
 }
 
-/** List exclusive reservation holds older than limitMinutes from an Agent Mail archive. */
-export function auditReservationAge(input: { archiveRoot: string; projectKey: string; limitMinutes?: number; nowMs?: number; hotPaths?: readonly string[] }): ReservationAgeReport {
-	const limitMinutes = input.limitMinutes ?? DEFAULT_RESERVATION_LIMIT_MINUTES;
-	const nowMs = input.nowMs ?? Date.now();
-	const source = readActiveReservations(input.archiveRoot, input.projectKey, nowMs);
-	const hotOnly = (input.hotPaths ?? []).length > 0;
-	const overdue = source.records
-		.filter((record) => (nowMs - record.granted_ms) / 60_000 > limitMinutes)
-		.filter((record) => !hotOnly || isHotPath(input.hotPaths ?? [], record.path_pattern) !== null)
-		.map((record) => ({
-		path_pattern: record.path_pattern, agent_name: record.agent_name, bead: record.bead, age_minutes: Math.round(((nowMs - record.granted_ms) / 60_000) * 10) / 10, granted_ts: record.granted_ts, expires_ts: record.expires_ts,
-	}));
-	overdue.sort((a, b) => b.age_minutes - a.age_minutes);
-	return { archive_root: input.archiveRoot, project: input.projectKey, limit_minutes: limitMinutes, checked: source.checked, unreadable: source.unreadable, overdue };
+interface OverdueReservation extends Omit<StaleReservedEdit, "path"> { granted_ts: string; expires_ts: string }
+
+/** List old exclusive Board holds. Missing grant times are counted, not treated as fresh. */
+export async function auditReservationAge(input: AuditInput & { hotPaths?: readonly string[] }): Promise<{
+	why: string | null;
+	limit_minutes: number;
+	checked: number;
+	unreadable: number;
+	overdue: OverdueReservation[];
+}> {
+	const limit = input.limitMinutes ?? DEFAULT_RESERVATION_LIMIT_MINUTES;
+	const now = input.nowMs ?? Date.now();
+	const { holds, why } = await readBoardHolds(input, now);
+	const overdue: OverdueReservation[] = [];
+	let checked = 0, unreadable = 0;
+	for (const hold of holds) {
+		if (input.hotPaths?.length && isHotPath(input.hotPaths, repoPattern(input.projectKey, hold.path)) === null) continue;
+		const granted = hold.granted_ms;
+		if (granted === undefined) { unreadable++; continue; }
+		checked++;
+		const age = (now - granted) / MINUTE_MS;
+		if (age <= limit) continue;
+		overdue.push({ path_pattern: hold.path, agent_name: hold.holder, bead: hold.bead, age_minutes: Math.round(age * 10) / 10,
+			granted_ts: new Date(granted).toISOString(), expires_ts: new Date(hold.until).toISOString() });
+	}
+	overdue.sort((a, b) => b.age_minutes - a.age_minutes || a.path_pattern.localeCompare(b.path_pattern));
+	return { why, limit_minutes: limit, checked, unreadable, overdue };
+}
+
+export async function reservationAgeFinding(input: AuditInput & { hotPaths: readonly string[] }): Promise<Finding> {
+	const report = await auditReservationAge(input);
+	if (report.why !== null) return { component: "reservations", status: "UNVERIFIED",
+		reason: `Board reservation inventory unavailable: ${report.why}`,
+		recommended_action: "Check that the local Board answers and this seat has Board credentials." };
+	const scope = input.hotPaths.length ? ` on hot paths (${input.hotPaths.join(", ")})` : "";
+	const evidence = { checked: report.checked, unreadable: report.unreadable, limit_minutes: report.limit_minutes, hot_paths: input.hotPaths };
+	const worst = report.overdue[0];
+	if (worst) return { component: "reservations", status: "FAIL",
+		reason: `${report.overdue.length} exclusive Board hold(s) older than ${report.limit_minutes} min${scope}; oldest ${worst.path_pattern} by ${worst.agent_name} at ${worst.age_minutes} min (${worst.bead || "no bead named"})`,
+		recommended_action: "Land or release the overdue hold; a hold past the push is a stop sign.",
+		evidence: { ...evidence, overdue: report.overdue } };
+	if (report.unreadable) return { component: "reservations", status: "UNVERIFIED",
+		reason: `${report.unreadable} exclusive Board hold(s) have no readable grant time${scope}`,
+		recommended_action: "Check those holds in the Board before treating the inventory as clear.", evidence };
+	return { component: "reservations", status: "OK",
+		reason: `No exclusive Board hold older than ${report.limit_minutes} min${scope} (${report.checked} checked)`,
+		recommended_action: "No action required.", evidence };
 }

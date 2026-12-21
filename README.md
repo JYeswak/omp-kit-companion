@@ -614,15 +614,15 @@ A load failure traced to a declared dependency outside the export reports
 | `--scope browsers` | Browser processes and leftover automation clones | |
 | `--scope services` | launchd jobs: running, idle, failing, path mismatch; `--services FILE` checks a required-jobs list | |
 | `--scope regex-tools` | Regex engineering tools on PATH | |
-| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
+| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; `FLEET_MAIL_BACKEND=am` fails as retired | |
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
 | `--scope dicklesworthstone` | Installed agent tools (`ntm`, `br`, `caam`, ...) behind their latest release | |
 | `--scope beads` | Acceptance criteria kept in their dedicated field | `omp-kit doctor --scope beads --project PATH` |
-| `--scope reservations` | Exclusive Agent Mail holds past the age limit | `omp-kit doctor --scope reservations --project PATH` |
+| `--scope reservations` | Exclusive Board holds past the age limit | `omp-kit doctor --scope reservations --project PATH` |
 | `--scope identity` | Pane identities that are missing, shared, or stale | `omp-kit doctor --scope identity --project PATH` |
 | `--scope flywheel` | Fleet practice grades from git and the tracker (`BEADS_DB`) | `omp-kit doctor --scope flywheel --project PATH` |
-| `--scope fleet` | Live panes and Agent Mail: `DIRECTOR_DOING_WORK`, `COMMUNICATION_PURGATORY`, frozen turns, stale steering | |
+| `--scope fleet` | Live panes: `DIRECTOR_DOING_WORK`, frozen turns, stale steering; `COMMUNICATION_PURGATORY` is unverified without a send census | |
 | `--scope ownership` | Records with no live or tracked owner | |
 | `--scope derived` | Literal facts in config files that a probe should replace | `omp-kit doctor --scope derived --project PATH` |
 | `--scope layout` | Deviations from the standard repo layout | `omp-kit doctor --scope layout --project PATH` |

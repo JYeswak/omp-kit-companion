@@ -1082,27 +1082,11 @@ test("omp_drift tracks the OMP of the last recorded test and clears only after a
 	expect(await drift()).toMatchObject({ status: "DEGRADED", reason: expect.stringContaining("did not pass (FAIL)") });
 });
 
-test("agent_mail_guard flags an unset or dangling storage root and passes a live one", async () => {
+// NOAM2 (ompkit-tnqyr.6): Agent Mail is retired, so doctor no longer reports an agent_mail_guard scope.
+test("the retired agent_mail_guard scope is no longer reported", async () => {
 	const f = fixture(); installOmp(f);
-	const saved = process.env.AGENT_MAIL_STORAGE_ROOT;
-	const liveTmp = ownedTmp("omp-kit-am1");
-	const live = liveTmp.path;
-	try {
-		delete process.env.AGENT_MAIL_STORAGE_ROOT;
-		let rows = await diagnose({ root: f.root, home: f.home, ompPath: f.ompPath });
-		expect(finding(rows, "agent_mail_guard").status).toBe("UNVERIFIED");
-		expect(finding(rows, "agent_mail_guard").reason).toContain("fails open");
-		process.env.AGENT_MAIL_STORAGE_ROOT = join(live, "missing");
-		rows = await diagnose({ root: f.root, home: f.home, ompPath: f.ompPath });
-		expect(finding(rows, "agent_mail_guard").status).toBe("DEGRADED");
-		process.env.AGENT_MAIL_STORAGE_ROOT = live;
-		rows = await diagnose({ root: f.root, home: f.home, ompPath: f.ompPath });
-		expect(finding(rows, "agent_mail_guard").status).toBe("OK");
-		expect(finding(rows, "agent_mail_guard").evidence?.storage_root).toBe(live);
-	} finally {
-		if (saved === undefined) delete process.env.AGENT_MAIL_STORAGE_ROOT; else process.env.AGENT_MAIL_STORAGE_ROOT = saved;
-		liveTmp.cleanup();
-	}
+	const rows = await diagnose({ root: f.root, home: f.home, ompPath: f.ompPath });
+	expect(rows.some((row) => row.component === "agent_mail_guard")).toBe(false);
 });
 
 test("dicklesworthstone scope reports installed vs latest with one source per tool", async () => {
@@ -1337,21 +1321,28 @@ test("director-seat override binding never verifies without qualified source", (
 	expect(row.reason).toContain("director seat substituted");
 });
 
-test("doctor identity scope reaches the pane finder through diagnose", async () => {
+// NOAM2 (ompkit-tnqyr.6): Agent Mail is retired, so the identity scope lists live tmux panes
+// but resolves no per-pane name and never consults the retired `am agents resolve-pane` route.
+test("doctor identity scope lists live panes without consulting the retired Agent Mail resolver", async () => {
 	const f = fixture();
 	const bin = join(f.base, "bin");
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(bin, "tmux"), "#!/bin/sh\nprintf 's 0 0 %%101\\ns 0 1 %%102\\n'\n");
 	chmodSync(join(bin, "tmux"), 0o755);
-	writeFileSync(join(bin, "am"), "#!/bin/sh\nprintf '{\"name\":\"SharedName\"}'\n");
+	const amLog = join(f.base, "am-argv.txt");
+	writeFileSync(join(bin, "am"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${amLog}'\nprintf '{"name":"SharedName"}'\n`);
 	chmodSync(join(bin, "am"), 0o755);
 	const savedPath = process.env.PATH;
 	process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${savedPath ?? ""}`;
 	try {
 		const rows = await diagnose({ root: f.root, home: f.home, project: f.project, scope: "identity" });
 		const row = finding(rows, "identity");
-		expect(row.status).toBe("FAIL");
-		expect(row.reason).toContain("SharedName");
+		expect(row.status).toBe("DEGRADED");
+		expect(row.reason).toContain("without an identity file");
+		expect(row.reason).not.toContain("SharedName");
+		expect(row.evidence?.live_panes).toBe(2);
+		expect(row.evidence?.checked_panes).toBe(0);
+		expect(existsSync(amLog)).toBe(false);
 	} finally {
 		if (savedPath === undefined) delete process.env.PATH;
 		else process.env.PATH = savedPath;

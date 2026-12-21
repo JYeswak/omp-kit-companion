@@ -1,9 +1,8 @@
 // doctor --scope fleet: Agent Flywheel Kernel invariant 6 (no ringleader), the
 // "Communication purgatory" anti-pattern and stuck pending input, measured from
 // the live fleet. Read-only except flushPending with apply, which sends keys.
-import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Finding } from "./diagnostics.ts";
@@ -32,7 +31,7 @@ export interface FleetIo {
 	openSessionFiles(pids: readonly number[]): Map<number, string[]>;
 	mtimeMs(path: string): number | null;
 	sleep(ms: number): void;
-	/** Agent Mail messages sent at or after sinceUs, grouped by project and sender; a string is the unavailability reason. */
+	/** Mail send census at or after sinceUs, grouped by project and sender; a string is the unavailability reason. */
 	mailSends(sinceUs: number): MailSends[] | string;
 	readFile(path: string): string | null;
 	git(repo: string, args: readonly string[]): string | null;
@@ -423,7 +422,7 @@ export function inspectCommunicationPurgatory(io: FleetIo): Finding[] {
 	const now = io.nowMs();
 	const since = now - PURGATORY_WINDOW_MS;
 	const sends = io.mailSends(since * 1000);
-	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Agent Mail store unavailable: ${sends}`, recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root (it holds storage.sqlite3)." }];
+	if (typeof sends === "string") return [{ component: "COMMUNICATION_PURGATORY", status: "UNVERIFIED", reason: `Mail send census unavailable: ${sends}`, recommended_action: "No action required; communication purgatory needs a send census." }];
 	const rows: Finding[] = [];
 	let evaluated = 0;
 	for (const { repo, seat, count } of sends) {
@@ -445,7 +444,7 @@ export function inspectCommunicationPurgatory(io: FleetIo): Finding[] {
 		}
 		const landed = commits.filter((commit) => commit.epochS * 1000 >= since && attributes(commit, seat)).length;
 		if (count > (landed + closes) * PURGATORY_RATIO) rows.push({ component: "COMMUNICATION_PURGATORY", status: "DEGRADED",
-			reason: `WARN ${seat} in ${repo}: ${count} Agent Mail sends in 2 h against ${landed} commit(s) and ${closes} bead close(s) while holding ${claimed.join(", ")}`,
+			reason: `WARN ${seat} in ${repo}: ${count} messages in 2 h against ${landed} commit(s) and ${closes} bead close(s) while holding ${claimed.join(", ")}`,
 			recommended_action: "Communication purgatory: stop messaging and land the claimed bead (commit, close) or release it.",
 			evidence: { level: "WARN", ...base, commits_2h: landed } });
 	}
@@ -485,11 +484,11 @@ function extractResultRef(text: string): { found: boolean; value: unknown } {
  * Retained evidence: a DONE/close comment in a known repo's tracker that cites a native full-test `result_ref`
  * (`result_ref: {json}`) is checked by verifyEvidenceReference against the retained bytes and the git-tracked
  * tracker pointer. A DONE that reports failures but carries no citation is incomplete too. Repos are the ones
- * that sent Agent Mail in the last 24 h; work is capped per repo and reads only readFile and git.
+ * in the mail send census from the last 24 h; work is capped per repo and reads only readFile and git.
  */
 export function inspectRetainedEvidence(io: FleetIo): Finding[] {
 	const sends = io.mailSends((io.nowMs() - EVIDENCE_WINDOW_MS) * 1000);
-	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Agent Mail store unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Point AGENT_MAIL_STORAGE_ROOT at the live Agent Mail root (it holds storage.sqlite3)." }];
+	if (typeof sends === "string") return [{ component: "RETAINED_EVIDENCE", status: "UNVERIFIED", reason: `Mail send census unavailable, so no repository's DONE/close citations were checked: ${sends}`, recommended_action: "Run retained-evidence checks on the host holding the repositories' .beads/issues.jsonl." }];
 	const repos = [...new Set(sends.map((row) => row.repo))].slice(0, EVIDENCE_MAX_REPOS);
 	const rows: Finding[] = [];
 	let verified = 0, citedChecked = 0, unreadable = 0;
@@ -510,7 +509,7 @@ export function inspectRetainedEvidence(io: FleetIo): Finding[] {
 				const failures = REPORTED_FAILURES.exec(text);
 				if (failures) rows.push({ component: "RETAINED_EVIDENCE", status: "DEGRADED",
 					reason: `INCOMPLETE_EVIDENCE ${bead} in ${repo}: DONE reports ${failures[0]} but cites no retained result_ref (no retained log, citation or pointer)`,
-					recommended_action: `Attach the native full-test result_ref (retained stdout/stderr, git citation, Agent Mail id) to the ${bead} DONE comment, or retract the result claim.`,
+					recommended_action: `Attach the full-test result_ref for retained stdout/stderr to the ${bead} DONE comment, or retract the result claim.`,
 					evidence: { bead, repo, code: "NO_RESULT_REF", reported: failures[0] } });
 				continue;
 			}
@@ -520,7 +519,7 @@ export function inspectRetainedEvidence(io: FleetIo): Finding[] {
 			const bad = result.checks.filter((check) => check.status !== "PASS");
 			rows.push({ component: "RETAINED_EVIDENCE", status: result.evidence === "FAIL" ? "FAIL" : "UNVERIFIED",
 				reason: `INCOMPLETE_EVIDENCE ${bead} in ${repo}: result_ref ${result.evidence}: ${bad.map((check) => `${check.code}${check.stream ? `(${check.stream})` : ""} ${check.detail}`).join("; ")}`,
-				recommended_action: `Retain the cited logs in git and fix the ${bead} result_ref citation and pointer (bead id, sha256 and Agent Mail id together) before treating the DONE as complete.`,
+				recommended_action: `Fix the ${bead} result_ref and the matching retained-log pointer and commit them before treating the DONE as complete.`,
 				evidence: { bead, repo, evidence: result.evidence, suite: result.suite, checks: bad.map((check) => ({ name: check.name, stream: check.stream, status: check.status, code: check.code })) } });
 		}
 	}
@@ -567,18 +566,9 @@ export function liveFleetIo(env: NodeJS.ProcessEnv = process.env): FleetIo {
 		},
 		mtimeMs: (path) => { try { return statSync(path).mtimeMs; } catch { return null; } },
 		sleep: (ms) => Bun.sleepSync(ms),
-		mailSends: (sinceUs) => {
-			const root = env.AGENT_MAIL_STORAGE_ROOT;
-			if (!root) return "AGENT_MAIL_STORAGE_ROOT is unset";
-			const path = join(root, "storage.sqlite3");
-			if (!existsSync(path)) return `${path} does not exist`;
-			let db: Database | undefined;
-			try {
-				db = new Database(path, { readonly: true });
-				return db.query("SELECT p.human_key AS repo, a.name AS seat, COUNT(*) AS count FROM messages m JOIN agents a ON a.id = m.sender_id JOIN projects p ON p.id = m.project_id WHERE m.created_ts >= ? GROUP BY p.human_key, a.name").all(sinceUs) as MailSends[];
-			} catch (error) { return `${path} unreadable: ${error instanceof Error ? error.message : String(error)}`; }
-			finally { db?.close(); }
-		},
+		// NOAM2: the Agent Mail store is retired; there is no per-repo/per-seat send census on the
+		// Board yet, so this reports the mail census as unavailable rather than reading a dead store.
+		mailSends: () => "the Agent Mail store is retired and the Board exposes no per-repo send census",
 		readFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
 		git: (repo, args) => run("git", ["-C", repo, ...args]),
 		liveset: () => loadFleetLiveset(env),
