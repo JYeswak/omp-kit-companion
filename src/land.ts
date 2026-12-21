@@ -4,6 +4,7 @@ import { ArtifactError, readLocalArtifact, strictJson } from "./kitlib/artifact.
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
+import { landFleetLockWaitMs, underFleetLandLock } from "./land-fleet-lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
@@ -4295,9 +4296,8 @@ export async function landCommand(invoked: ParsedCommand, native?: LandServicePl
 		const detail = error instanceof Error ? error.message : String(error);
 		return refused("SOURCE_ACT_REFUSED", detail, `Land refused the source act for ${repo}: ${detail}; no commit or publication was attempted.`);
 	}
-	return afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds, native)));
+	return underFleetLandLock(process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds, native))));
 }
-
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
 async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope, native?: LandServicePlatform): Promise<CliResult> {
 	// Resolve message files once for every route.
