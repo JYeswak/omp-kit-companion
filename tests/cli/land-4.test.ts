@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, command, expectLandSchema, git, remoteHead, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
-import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
+import type * as LandParentFixture from "./land-exact-parent.helpers.ts";
+// The planted run supplies the parent's fixture so it can reproduce host disk pressure.
+const { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } =
+	await import(process.env.OMP_KIT_TEST_LAND_HELPER ?? "./land-exact-parent.helpers.ts") as typeof LandParentFixture;
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
 

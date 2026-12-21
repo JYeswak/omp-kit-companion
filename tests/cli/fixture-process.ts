@@ -62,6 +62,16 @@ export function fixtureDeadlineS(floorS = 10, load = fixtureLoad()): number {
 	return floorS * load.factor;
 }
 
+/** For disposable integration fixtures whose subject is not disk policy. Admission still runs;
+ * only the child process observes controlled free space and reserve rather than the CI host's. */
+export function fixtureDiskObservation(caseRoot: string): Record<string, string> {
+	return {
+		OMP_KIT_TEST_CASE_CWD: caseRoot,
+		OMP_KIT_TEST_DISK_FREE_BYTES: "1000000000000000",
+		OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3),
+	};
+}
+
 interface FixtureOptions {
 	cwd: string;
 	env?: Record<string, string | undefined>;

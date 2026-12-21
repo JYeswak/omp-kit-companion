@@ -3,7 +3,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rea
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { applyScratch, defaultLiveness, defaultRunner, parseOwnerFile, reapLogPath } from "../../src/scratch.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 
 const base = ownedTmp("preflight-ovnfs-test").path;
 const kitScripts = new URL("../../scripts/", import.meta.url).pathname;
@@ -83,8 +83,9 @@ async function setupPair(name: string): Promise<{ checkout: string; source: stri
 	chmodSync(stub, 0o755);
 	writeFileSync(join(checkout, "probe.txt"), "probe\n");
 	const listing = JSON.stringify({ checkouts: [{ name: name + "-checkout", path: checkout, source }] });
-	const withOvnfs = cleanEnv(bin + delimiter + (process.env["PATH"] ?? ""), { OVNFS_JSON: listing });
-	const withoutOvnfs = cleanEnv(pathWithoutOvnfs());
+	const disk = fixtureDiskObservation(root);
+	const withOvnfs = cleanEnv(bin + delimiter + (process.env["PATH"] ?? ""), { ...disk, OVNFS_JSON: listing });
+	const withoutOvnfs = cleanEnv(pathWithoutOvnfs(), disk);
 	return { checkout, source, withOvnfs, withoutOvnfs };
 }
 
