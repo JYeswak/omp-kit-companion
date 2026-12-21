@@ -1,0 +1,1 @@
+- `site review show --digest` now refuses a digest prefix matching two or more full page digests with `R43_AMBIGUOUS_DIGEST` instead of counting reviews of different pages toward one quorum.

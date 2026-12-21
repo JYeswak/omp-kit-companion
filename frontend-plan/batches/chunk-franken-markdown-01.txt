@@ -1,0 +1,6 @@
+franken-markdown/monster-eye
+franken-markdown/pipeline-diagram
+franken-markdown/dependency-graph-usual
+franken-markdown/dependency-graph-monster
+franken-markdown/knuth-plass-viz
+franken-markdown/glyph-subset-viz

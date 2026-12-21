@@ -1,0 +1,3 @@
+frankentui/screenshots/showcase-set
+frankentui/images/illustration
+frankentui/images/alien-artifact

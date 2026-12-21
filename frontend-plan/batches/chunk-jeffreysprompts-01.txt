@@ -1,0 +1,16 @@
+jeffreysprompts/hero-background
+jeffreysprompts/hero-grain-texture
+jeffreysprompts/footer-grain-texture
+jeffreysprompts/agentic-scan
+jeffreysprompts/social/root-og
+jeffreysprompts/social/root-twitter
+jeffreysprompts/social/prompt-detail-og
+jeffreysprompts/social/prompt-detail-twitter
+jeffreysprompts/social/bundles-og
+jeffreysprompts/social/bundles-twitter
+jeffreysprompts/social/bundle-detail-og
+jeffreysprompts/social/bundle-detail-twitter
+jeffreysprompts/social/workflows-og
+jeffreysprompts/social/workflows-twitter
+jeffreysprompts/social/user-profile-og
+jeffreysprompts/social/user-profile-twitter

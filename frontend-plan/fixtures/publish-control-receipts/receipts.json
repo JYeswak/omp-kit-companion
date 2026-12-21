@@ -1,0 +1,4 @@
+[{"author_id":"sess-renderer-pub","cues":["route digests bound"],"date":"2026-12-21T00:00:00Z","page_sha256":"744fcf2d8aa3b5c9a597e4154748c85a90d757f90d8a6d809f8f750d81b4cba8","reviewer_id":"fable-1","reviewer_session":"sess-fable-1","verdict":"pass","viewports":["390","1440"]}
+,{"author_id":"sess-renderer-pub","cues":["checks hold"],"date":"2026-12-21T00:00:00Z","page_sha256":"744fcf2d8aa3b5c9a597e4154748c85a90d757f90d8a6d809f8f750d81b4cba8","reviewer_id":"astra-1","reviewer_session":"sess-astra-1","verdict":"pass","viewports":["390","1440"]}
+,{"author_id":"sess-renderer-pub","cues":["story approved"],"date":"2026-12-21T00:00:00Z","page_sha256":"744fcf2d8aa3b5c9a597e4154748c85a90d757f90d8a6d809f8f750d81b4cba8","reviewer_id":"joshua-1","reviewer_session":"sess-joshua-1","verdict":"pass","viewports":["390","1440"]}
+]

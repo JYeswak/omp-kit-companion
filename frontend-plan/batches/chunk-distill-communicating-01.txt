@@ -1,0 +1,12 @@
+aug/distill-communicating/affordances
+aug/distill-communicating/details-math
+aug/distill-communicating/details-vis
+aug/distill-communicating/simulation-vis
+aug/distill-communicating/you-draw-it
+aug/distill-communicating/details-illustration
+aug/distill-communicating/horse
+aug/distill-communicating/jam
+aug/distill-communicating/mosaic
+aug/distill-communicating/parametric
+aug/distill-communicating/video-example
+aug/distill-communicating/application-tabs
