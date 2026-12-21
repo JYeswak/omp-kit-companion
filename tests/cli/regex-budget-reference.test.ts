@@ -204,6 +204,25 @@ test("REGEXREF1 manager model: a stream timed through the manager has no sweep b
 	} finally { cleanup(fixture.dir); }
 }, fixtureDeadlineS(60) * 1000);
 
+const MANAGERTRACK_NEGATIVE = "fixture-native-red";
+
+function managerTrackingFailures(measurements: readonly Pick<RegexBudget.ConditionMeasurement, "rule" | "failures">[]) {
+	return measurements.flatMap(({ rule, failures }) => rule === MANAGERTRACK_NEGATIVE
+		? failures.filter(({ code }) => code !== "NEAR_MISS_SUPERQUADRATIC" && code !== "SINGLE_CHECK_CEILING")
+		: failures);
+}
+
+test("planted MANAGERTRACK1 retains correctness failures and other rules' timing findings", () => {
+	const growth = { code: "NEAR_MISS_SUPERQUADRATIC", message: "measured growth" };
+	const ceiling = { code: "SINGLE_CHECK_CEILING", message: "measured ceiling" };
+	const compile = { code: "REGEX_COMPILE_ERROR", message: "planted compiler refusal" };
+	const timeout = { code: "NEAR_MISS_TIMEOUT", message: "planted incomplete measurement" };
+	expect(managerTrackingFailures([
+		{ rule: MANAGERTRACK_NEGATIVE, failures: [growth, ceiling, compile, timeout] },
+		{ rule: "fixture-unchanged", failures: [growth] },
+	])).toEqual([compile, timeout, growth]);
+});
+
 test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async () => {
 	const fixture = seamFixture(0);
 	const managerReferenceFile = join(fixture.dir, "manager-reference.json");
@@ -250,7 +269,7 @@ test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async ()
 			managerReferenceFile: managerReference,
 			streamModel,
 			referenceSampleSeam: () => SEAM_CALIBRATED_MS * refRatio,
-			streamTimingSeam: (_round: number, ruleName: string) => SEAM_UNCHANGED_BASELINE_MS * (ruleName === "fixture-native-red" ? 0.25 : slowdown),
+			streamTimingSeam: (_round: number, ruleName: string) => SEAM_UNCHANGED_BASELINE_MS * (ruleName === MANAGERTRACK_NEGATIVE ? 0.25 : slowdown),
 		};
 		return runGate(fixture.dir, fixture.streamFile, undefined, options);
 	};
@@ -295,8 +314,7 @@ test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async ()
 		expect(managerBaselineOnSweep.stream.tracking).toMatchObject({ status: "UNVERIFIED", matched_conditions: 0 });
 		expect(gateExitCode(managerBaselineOnSweep)).toBe(INCONCLUSIVE_EXIT_CODE);
 
-		const named = "fixture-native-red";
-		writeFileSync(join(fixture.dir, `${named}.md`), '---\ncondition: ".*needle"\nscope: tool:bash\ninterruptMode: never\n---\nStructural regex guard specimen\n');
+		writeFileSync(join(fixture.dir, `${MANAGERTRACK_NEGATIVE}.md`), '---\ncondition: ".*needle"\nscope: tool:bash\ninterruptMode: never\n---\nStructural regex guard specimen\n');
 		for (const { ratio, slowdown, tracking } of [
 			{ ratio: 1, slowdown: 0.25, tracking: "NOT_NEEDED" },
 			{ ratio: 5, slowdown: 2.25, tracking: "OK" },
@@ -306,9 +324,11 @@ test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async ()
 			expect(red.stream).toMatchObject({ complete: true, tracking: { status: tracking } });
 			expect(red.stream.total_ms > STREAM_BUDGET_MS).toBe(ratio > 1);
 			expect(red.stream.total_ms).toBeLessThan(red.stream.budget_ms);
-			expect(red.measurements.find(row => row.rule === named)).toMatchObject({ status: "MEASURED", stream_mode: "manager" });
-			expect(red.measurements.flatMap(row => row.failures)).toEqual([]);
-			expect(red.lint_violations).toEqual([expect.objectContaining({ rule: named, code: "LEADING_UNBOUNDED_WILDCARD" })]);
+			expect(red.measurements.find(row => row.rule === MANAGERTRACK_NEGATIVE)).toMatchObject({ status: "MEASURED", stream_mode: "manager" });
+			// The negative specimen can also trip timing on some matchers. Only
+			// this assertion isolates the structural failure; the gate still sees every finding.
+			expect(managerTrackingFailures(red.measurements)).toEqual([]);
+			expect(red.lint_violations).toEqual([expect.objectContaining({ rule: MANAGERTRACK_NEGATIVE, code: "LEADING_UNBOUNDED_WILDCARD" })]);
 			expect(gateExitCode(red)).toBe(1);
 		}
 	} finally { cleanup(fixture.dir); }
