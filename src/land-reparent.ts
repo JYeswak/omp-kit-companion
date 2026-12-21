@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
@@ -311,6 +311,33 @@ async function runRemoteSelection(subject: SelectedRemoteSubject, local: string[
 }
 
 async function runLocalSelection(repo: string, tree: string, selected: string[], remaining: () => number, execute: typeof kitlibRun): Promise<RetestRecord> {
+	const manifest = join(tree, "MANIFEST.tsv");
+	const producer = "scripts/build-manifest.sh";
+	if (!existsSync(manifest) && lstatSync(join(tree, "scripts"), { throwIfNoEntry: false })?.isDirectory()
+		&& lstatSync(join(tree, producer), { throwIfNoEntry: false })?.isFile()) {
+		const budget = remaining();
+		const unrun = (why: string, rc: number | null = null): RetestRecord =>
+			retestUnrun(selected, `local re-test preparation: ${producer} --stdout: ${why}`, 0, rc);
+		if (budget <= 0) return unrun("re-test budget exhausted");
+		try {
+			// Match the fresh gate's source-export mode without letting Git discover the enclosing checkout.
+			const root = dirname(tree);
+			const result = await execute(["sh", producer, "--stdout"], {
+				cwd: tree, env: { ...gitEnvironment(), GIT_CEILING_DIRECTORIES: root, TMPDIR: root },
+				deadline_s: budget, max_output_bytes: 1024 * 1024,
+			});
+			if (interrupted(result)) return unrun("producer did not complete", result.rc);
+			if (result.truncated || result.total_truncated) return unrun("producer output truncated", result.rc);
+			if (result.rc !== 0) {
+				const detail = previewText(decode.decode(result.stderr).trim(), 300);
+				return unrun(`producer exited ${String(result.rc)}${detail ? `: ${detail}` : ""}`, result.rc);
+			}
+			if (!decode.decode(result.stdout).trim()) return unrun("producer output empty", result.rc);
+			writeFileSync(manifest, result.stdout, { flag: "wx" });
+		} catch (error) {
+			return unrun(previewText(error instanceof Error ? error.message : String(error), 300));
+		}
+	}
 	const scratchDir = join(tree, "var", "agent-tmp");
 	mkdirSync(scratchDir, { recursive: true });
 	if (!existsSync(join(tree, ".git"))) gitSync(tree, ["init", "-q"]);

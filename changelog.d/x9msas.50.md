@@ -1,0 +1,1 @@
+- `omp-kit land` generates the rule manifest in a bare archive before running selected local tests after a re-parent. Corpus tests no longer fail just because the archive lacks the generated manifest.

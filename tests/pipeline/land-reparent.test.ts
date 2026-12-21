@@ -6,12 +6,13 @@
  * context, then a patch whose content changed.
  */
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "../../src/cli.ts";
 import { COMMANDS } from "../../src/commands.ts";
 import type * as LandModule from "../../src/land.ts";
-import { cleanMergeQueueReparent, retestReparentedCandidate, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
+import { cleanMergeQueueReparent, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
+import type * as RetestModule from "../../src/land-reparent.ts";
 import { run, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
@@ -22,6 +23,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module (same seam as land-rebase.test.ts).
 const { landCommand } = (await import(process.env.LAND_REPARENT_MODULE ?? "../../src/land.ts")) as typeof LandModule;
+const { retestReparentedCandidate } = (await import(process.env.LAND_REPARENT_RETEST_MODULE ?? "../../src/land-reparent.ts")) as typeof RetestModule;
 
 async function gitIn(work: string, args: string[]): Promise<string> {
 	const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
@@ -333,6 +335,89 @@ function expectRedRetestRefusesPublication(remote = false): void {
 }
 
 test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent refuses without publishing", () => expectRedRetestRefusesPublication());
+
+const manifestBytes = "name\tsha256\tclass\tpack\n";
+const corpusPath = "tests/cli/corpus.test.ts";
+const manifestProducer = "scripts/build-manifest.sh";
+
+async function selectedCorpusManifest(prepared: boolean, fault?: "failure" | "empty" | "truncated") {
+	const scratch = ownedTmp("land-reparent-manifest");
+	const work = scratch.path;
+	const commit = async (message: string): Promise<string> => {
+		await gitIn(work, ["add", "-A"]);
+		await gitIn(work, ["commit", "-q", "-m", message]);
+		return gitIn(work, ["rev-parse", "HEAD"]);
+	};
+	try {
+		await gitIn(work, ["init", "-q", "-b", "main"]);
+		await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
+		await gitIn(work, ["config", "user.name", "fixture"]);
+		mkdirSync(join(work, "scripts"));
+		mkdirSync(join(work, "tests", "cli"), { recursive: true });
+		writeFileSync(join(work, "scripts", "affected-tests.ts"), `console.log(${JSON.stringify(corpusPath)});\n`);
+		writeFileSync(join(work, manifestProducer), [
+			'test "$#" -eq 1 && test "$1" = --stdout && test ! -e .git && test ! -e MANIFEST.tsv || exit 7',
+			fault === "failure" ? "echo producer-failed >&2; exit 9" : fault === "empty" ? "exit 0"
+				: `printf '%s\\n' '${manifestBytes.trimEnd()}'`,
+		].join("\n") + "\n");
+		writeFileSync(join(work, corpusPath), `
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+test("selected corpus receives the exact generated manifest", () => {
+	const manifest = existsSync("MANIFEST.tsv") ? readFileSync("MANIFEST.tsv", "utf8") : null;
+	expect(manifest).toBe(${JSON.stringify(manifestBytes)});
+});
+`);
+		if (prepared) writeFileSync(join(work, "MANIFEST.tsv"), manifestBytes);
+		const base = await commit("feat: manifest fixture base [test]");
+		writeFileSync(join(work, "reviewed.txt"), "selected patch\n");
+		const candidate = await commit("feat: manifest fixture candidate [test]");
+		writeFileSync(join(work, "MANIFEST.tsv"), "dirty worktree bytes\n");
+		writeFileSync(join(work, manifestProducer), "exit 8\n");
+		let manifest: string | null = null;
+		let productionRuns = 0;
+		const execute: typeof run = async (argv, options) => {
+			if (argv[0] === "sh" && argv.includes(manifestProducer)) {
+				productionRuns++;
+				if (fault === "truncated") return run(argv, { ...options, max_output_bytes: 1 });
+			}
+			if (argv.at(-1) === `./${corpusPath}` && options.cwd) {
+				const file = join(options.cwd, "MANIFEST.tsv");
+				manifest = existsSync(file) ? readFileSync(file, "utf8") : null;
+			}
+			return run(argv, options);
+		};
+		const result = await retestReparentedCandidate(work, base, candidate, execute);
+		expect(readFileSync(join(work, "MANIFEST.tsv"), "utf8")).toBe("dirty worktree bytes\n");
+		expect(readFileSync(join(work, manifestProducer), "utf8")).toBe("exit 8\n");
+		return { result, manifest, productionRuns };
+	} finally {
+		scratch.cleanup();
+	}
+}
+
+test("REPARENTMANIFEST1 control: generated manifest makes a selected corpus re-test green", async () => {
+	expect(await selectedCorpusManifest(true)).toMatchObject({
+		result: { status: "PASS", selected: [corpusPath], ran: 1, rc: 0 }, manifest: manifestBytes, productionRuns: 0,
+	});
+});
+
+test("REPARENTMANIFEST1 planted: selected corpus passes after bare-archive preparation", async () => {
+	expect(await selectedCorpusManifest(false)).toMatchObject({
+		result: { status: "PASS", selected: [corpusPath], ran: 1, rc: 0 }, manifest: manifestBytes, productionRuns: 1,
+	});
+});
+
+test("REPARENTMANIFEST1 producer defects leave the selected re-test unrun", async () => {
+	for (const fault of ["failure", "empty", "truncated"] as const) {
+		const actual = await selectedCorpusManifest(false, fault);
+		expect(actual, fault).toMatchObject({
+			result: { status: "UNRUN", selected: [corpusPath], ran: 0, failed: 0 }, manifest: null, productionRuns: 1,
+		});
+		expect(actual.result.detail).toContain(manifestProducer);
+		expect(actual.result.detail).toContain({ failure: "producer-failed", empty: "empty", truncated: "truncated" }[fault]);
+	}
+});
 
 type SelectedFixtureMode = "green" | "prior-tree" | "partial" | "skipped" | "cancelled";
 
