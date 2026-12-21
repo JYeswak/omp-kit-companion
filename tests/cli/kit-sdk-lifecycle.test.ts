@@ -45,6 +45,7 @@ import keepalive from \${JSON.stringify(join(kit, 'extensions/kit-goal-keepalive
 import activity from \${JSON.stringify(join(kit, 'extensions/kit-model-activity.ts'))};
 import guard from \${JSON.stringify(join(kit, 'extensions/kit-agent-mail-guard.ts'))};
 import callback, { dispatchAgentCallback } from \${JSON.stringify(join(kit, 'extensions/kit-callback.ts'))};
+import { makeHarness } from \${JSON.stringify(join(kit, 'tests/cli/kit-seat-harness.ts'))};
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type } from \${JSON.stringify(Bun.resolveSync('@oh-my-pi/omptype', sdk))};
@@ -59,11 +60,16 @@ export default async function lifecycle(pi) {
  await keepalive(pi, { env, cwd: s.cwd });
  await guard(pi, { home: s.home, env });
  callback(pi);
+ const receiver = await makeHarness({ root: s.root + '/callback-coordinator' });
+ await receiver.fire('session_start');
+ s.callbacks = receiver.sent;
  pi.on('agent_end', async event => {
   const e = s.variant === 'terminal-mutant' ? { ...event, willContinue: false } : event;
-  await dispatchAgentCallback(e, { home: s.home, pane: 'owned-worker', agent: env.AGENT_NAME,
-   readConfig: () => ({ sessions: [{ workerPanes: ['owned-worker'], coordinatorPane: 'owned-owner', coordinatorSession: 'fixture' }] }),
-   send: (_session, _pane, text) => { s.callbacks.push(text); } });
+  await dispatchAgentCallback(e, { home: s.home, pane: 'tern:424243',
+   env: { AGENT_NAME: env.AGENT_NAME, KIT_SEAT_STATE_DIR: receiver.stateDir },
+   readConfig: () => ({ sessions: [{ workerPanes: ['tern:424243'], coordinatorPane: 'tern:' + receiver.pane }] }),
+   now: () => 1_000,
+   wait: async () => { await receiver.tick(); await receiver.fire('turn_start'); } });
  });
  const read = async (_agent, _project, after) => {
   s.reads.push(after);

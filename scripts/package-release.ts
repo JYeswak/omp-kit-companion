@@ -97,7 +97,7 @@ export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/kit-agent-mail-guard.ts": "AGENT_MAIL_GUARD_BUNDLE_FAILED",
 	// UNSAVEDAGE1: the turn-end checkpoint imports src/kitlib/tmp.ts; shipped raw it would resolve outside the package.
 	"extensions/kit-save-guard.ts": "SAVE_GUARD_BUNDLE_FAILED",
-	"extensions/kit-seat.ts": "KIT_SEAT_BUNDLE_FAILED",
+	"extensions/kit-seat.ts": "KIT_SEAT_BUNDLE_FAILED", "extensions/kit-callback.ts": "KIT_CALLBACK_BUNDLE_FAILED",
 	"extensions/slb-guard-fail-closed.ts": "SLB_GUARD_BUNDLE_FAILED",
 	"extensions/skill-search.ts": "SKILL_SEARCH_BUNDLE_FAILED",
 	// UPGRADEHOLD1: the notice reads the fleet upgrade hold through src/upgrade-hold.ts, which the kit-update job shares; shipped raw it would resolve outside the package.

@@ -1,58 +1,69 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { runtimeTempRoot } from "../src/runtime.ts";
-import { ownedTmp } from "../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "../tests/cli/fixture-process.ts";
+import { makeHarness } from "../tests/cli/kit-seat-harness.ts";
 import { dispatchAgentCallback, resetCallbackDedupe, type AgentEndEvent } from "./kit-callback.ts";
 
-const fixtures: string[] = [];
-
-afterEach(() => {
-	resetCallbackDedupe();
-	for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
-});
-
-function homeWithConfig(workerPanes: string[], coordinatorPane = "%54"): string {
-	const home = ownedTmp("kit-callback", { root: runtimeTempRoot() }).path;
-	fixtures.push(home);
-	const configDir = join(home, ".config", "omp-kit");
-	mkdirSync(configDir, { recursive: true });
-	writeFileSync(join(configDir, "fleet-watch.json"), JSON.stringify({ enabled: true, sessions: [{ session: "omp-test", coordinatorPane, coordinatorSession: "omp-test", workerPanes }] }));
-	return home;
-}
+afterEach(resetCallbackDedupe);
 
 function doneEvent(text: string, willContinue?: boolean): AgentEndEvent {
 	return { willContinue, messages: [{ role: "assistant", content: [{ type: "text", text }] }] };
 }
 
+async function callbackFixture() {
+	const h = await makeHarness();
+	const coordinatorPane = `tern:${h.pane}`;
+	const worker = "tern:424243";
+	return {
+		h, worker, coordinatorPane,
+		deps: {
+			home: h.root, pane: worker, env: { AGENT_NAME: "CobaltJaguar", KIT_SEAT_STATE_DIR: h.stateDir },
+			readConfig: () => ({ sessions: [{ coordinatorPane, workerPanes: [worker] }] }),
+			now: () => 1_000,
+			wait: async () => { await h.tick(); await h.fire("turn_start"); },
+		},
+	};
+}
+
 test("agent_end sends one verbatim DONE callback and dedupes the next identical event", async () => {
-	const sent: Array<{ session: string; pane: string; text: string; tmp: string }> = [];
-	const home = homeWithConfig(["%37"]);
-	const event = doneEvent("DONE ompkit-h1ws 74e0b84 evidence; NEXT ready");
-	const send = (session: string, pane: string, text: string, tmp: string) => { sent.push({ session, pane, text, tmp }); };
-	expect(await dispatchAgentCallback(event, { home, pane: "%37", agent: "CobaltJaguar", tmuxTmpDir: "/socket", send })).toBe(true);
-	expect(await dispatchAgentCallback(event, { home, pane: "%37", agent: "CobaltJaguar", tmuxTmpDir: "/socket", send })).toBe(false);
-	expect(sent).toEqual([{ session: "omp-test", pane: "%54", text: "DONE ompkit-h1ws 74e0b84 evidence; NEXT ready", tmp: "/socket" }]);
-});
+	const { h, deps } = await callbackFixture();
+	try {
+		await h.fire("session_start");
+		const text = "DONE ompkit-h1ws 74e0b84 evidence; NEXT ready";
+		const event = doneEvent(`Progress first\n${text}\nTrailing prose`);
+		expect(await dispatchAgentCallback(event, deps)).toMatchObject({ status: "DELIVERED" });
+		expect(await dispatchAgentCallback(event, deps)).toBe(false);
+		expect(h.sent.map((message) => message.content)).toEqual([text]);
+	} finally {
+		h.owned?.cleanup();
+	}
+}, fixtureDeadlineS() * 1000);
 
 test("agent_end sends IDLE with a bounded excerpt when no DONE line exists", async () => {
-	const sent: string[] = [];
-	const home = homeWithConfig(["%37"]);
-	const event = doneEvent("No callback here\n" + "x".repeat(400));
-	expect(await dispatchAgentCallback(event, { home, pane: "%37", agent: "CobaltJaguar", send: (_session, _pane, text) => { sent.push(text); } })).toBe(true);
-	expect(sent).toHaveLength(1);
-	expect(sent[0]).toBe(`IDLE %37 CobaltJaguar: No callback here ${"x".repeat(200 - "No callback here ".length)}`);
-});
+	const { h, deps, worker } = await callbackFixture();
+	try {
+		await h.fire("session_start");
+		const event = doneEvent("No callback here\n" + "x".repeat(400));
+		expect(await dispatchAgentCallback(event, deps)).toMatchObject({ status: "DELIVERED" });
+		expect(h.sent.map((message) => message.content)).toEqual([
+			`IDLE ${worker} CobaltJaguar: No callback here ${"x".repeat(200 - "No callback here ".length)}`,
+		]);
+	} finally {
+		h.owned?.cleanup();
+	}
+}, fixtureDeadlineS() * 1000);
 
-test("agent_end is fail-silent for missing config, coordinator panes, and continuations", async () => {
-	const sent: string[] = [];
-	const send = (_session: string, _pane: string, text: string) => { sent.push(text); };
-	const missing = ownedTmp("kit-callback-missing", { root: runtimeTempRoot() }).path;
-	fixtures.push(missing);
-	expect(await dispatchAgentCallback(doneEvent("DONE x"), { home: missing, pane: "%37", send })).toBe(false);
-	const coordinator = homeWithConfig(["%54"], "%54");
-	expect(await dispatchAgentCallback(doneEvent("DONE x"), { home: coordinator, pane: "%54", send })).toBe(false);
-	const worker = homeWithConfig(["%37"]);
-	expect(await dispatchAgentCallback(doneEvent("DONE x", true), { home: worker, pane: "%37", send })).toBe(false);
-	expect(sent).toEqual([]);
-});
+test("agent_end sends nothing for missing config, coordinator panes, and continuations", async () => {
+	const { h, deps, coordinatorPane } = await callbackFixture();
+	try {
+		await h.fire("session_start");
+		expect(await dispatchAgentCallback(doneEvent("DONE x"), { ...deps, readConfig: undefined })).toBe(false);
+		expect(await dispatchAgentCallback(doneEvent("DONE x"), {
+			...deps, pane: h.pane, readConfig: () => ({ sessions: [{ coordinatorPane, workerPanes: [coordinatorPane] }] }),
+		})).toBe(false);
+		expect(await dispatchAgentCallback(doneEvent("DONE x", true), deps)).toBe(false);
+		expect(h.inboxFiles()).toEqual([]);
+		expect(h.sent).toEqual([]);
+	} finally {
+		h.owned?.cleanup();
+	}
+}, fixtureDeadlineS() * 1000);
