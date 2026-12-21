@@ -135,7 +135,7 @@ The repo is an OMP plugin. `package.json` declares 17 extensions; guards include
 | `kit-agent-mail-guard.ts` | `tool_call`, `tool_result` | Opt-in: refuses mail not sent as the seat, off-list subjects, untyped `ack_required`, long or secret bodies, bulk reads |
 | `kit-composer-state.ts` | session and turn hooks | TUI only: emptiness, SHA-256 and code-point count, never text. Uses `CC_SEATS` (default `~/.local/state/omp-kit/cc/seats.v1.json`), not repo opt-in. `OMP_KIT_COMPOSER_STATE=off` disables; `=on` enables without a registry. |
 | `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail by default; `FLEET_MAIL_BACKEND=am` opts out |
-| `kit-callback.ts` | `agent_end` | Sends worker `DONE`/`BLOCKED` lines to the coordinator via `ntm send`; never blocks |
+| `kit-callback.ts` | `agent_end` | Sends terminal callbacks via `kit-seat`; reports undelivered outcomes |
 | `secret-output-guard.ts` | `tool_call`, `tool_execution_end` | Redacts secret-shaped output; preserves safe metadata byte-identical |
 
 `omp-kit apply extensions` installs the defaults from `policy/extensions.json`
