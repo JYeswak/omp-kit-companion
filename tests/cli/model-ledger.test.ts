@@ -139,7 +139,7 @@ async function nativeFixture(caseWorkspace = root) {
 		assistant("native-reclaim", "native-close", "reclaim-call", "muse", "anthropic-api"),
 	]);
 	const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin`, HOME: scratch.path, TMPDIR: scratch.path,
-		XDG_STATE_HOME: join(scratch.path, "state"), OMP_KIT_CASE_CWD: caseWorkspace, BR_REAL: backend,
+		XDG_STATE_HOME: join(scratch.path, "state"), OMP_KIT_CASE_CWD: caseWorkspace, BR_REAL: backend, BD_ACTOR: "", BEADS_ACTOR: "",
 		PYTHONPYCACHEPREFIX: fixturePycachePrefix(), PI_SESSION_FILE: path, PI_SESSION_ID: sessionId,
 		PI_TOOL_CALL_ID: claimCall, BR_MODEL: "registered-default-must-not-win" };
 	async function call(args: string[], options: { native?: boolean; actor?: string; tool?: string } = {}) {
@@ -1299,7 +1299,7 @@ test("FIRSTVERIFY1 interrupted first replay stays UNJUDGED when a later exact ex
 	} finally { f.scratch.cleanup(); }
 }, fixtureDeadlineS(240) * 1_000);
 
-test("FIRSTVERIFY1 begin failure and environment no-replay are explicit UNJUDGED outcomes", async () => {
+test("FIRSTVERIFY1 distinguishes an unavailable recorder from an unjudged replay", async () => {
 	const f = await nativeFixture();
 	try {
 		const { project, sha } = await firstVerifyProject(f, "firstverify-no-replay", "#!/bin/sh\nprintf 'right\\n'\n");
@@ -1309,8 +1309,8 @@ test("FIRSTVERIFY1 begin failure and environment no-replay are explicit UNJUDGED
 
 		const unavailable = await verifyFixture({ bead: f.id, exportSha: sha, repo: project.dir,
 			actor: "PeerVerifier", env: { ...firstVerifyEnv(f), XDG_STATE_HOME: "relative-state-is-not-valid" }, lesson: "FIRSTVERIFY1 begin failure" });
-		expect(unavailable).toMatchObject({ code: "ENVIRONMENT", replays: [], verificationEvidence: { status: "UNAVAILABLE" } });
-		expect(unavailable.acts).toEqual([]);
+		expect(unavailable).toMatchObject({ code: "APPROVAL_MISSING", replays: [{ pass: true }] });
+		expect(unavailable.verificationEvidence).toEqual({ status: "NOT_RECORDED", reason: "INVALID_STATE_OR_CONTEXT" });
 
 		const unsafeRoot = join(f.scratch.path, "unsafe root");
 		mkdirSync(unsafeRoot, { recursive: true });
