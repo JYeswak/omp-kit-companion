@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
-import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { changeIdentity, writeApproval } from "../../src/approval-binding.ts";
+import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
+import { beginVerifyAttempt } from "../../src/verify-ledger.ts";
+import { approveFixture, brun, createBead, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity, row, tracker, trackerEnv } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 jest.setTimeout(fixtureDeadlineS(120) * 1_000);
@@ -14,8 +17,8 @@ const wireBase = ownedTmp("verify-vacuous-wire").path;
 
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 
-/** Two-commit fixture repo: commit 1 is the pre-change parent, commit 2 names kit-1. */
-async function twoCommitRepo(name: string, second: Record<string, string>, plantHarness = false, first: Record<string, string> = {}): Promise<{ dir: string; bound: string }> {
+/** Two-commit fixture repo: commit 1 is the pre-change parent, commit 2 names the bead. */
+async function twoCommitRepo(name: string, second: Record<string, string>, plantHarness = false, first: Record<string, string> = {}, bead = "kit-1"): Promise<{ dir: string; bound: string }> {
 	const dir = join(wireBase, name);
 	mkdirSync(join(dir, "scripts"), { recursive: true });
 	writeFileSync(join(dir, "scripts", "check.sh"), "#!/bin/sh\nif [ -f flag ]; then echo ' 1 pass'; exit 0; else echo ' 1 fail'; exit 1; fi\n");
@@ -44,7 +47,7 @@ async function twoCommitRepo(name: string, second: Record<string, string>, plant
 		writeFileSync(join(dir, file), contents);
 	}
 	await git(["add", "-A"]);
-	await git(["commit", "-qm", "probe [test]\n\nBead: kit-1"]);
+	await git(["commit", "-qm", `probe [test]\n\nBead: ${bead}`]);
 	const bound = await git(["rev-parse", "HEAD"]);
 	const origin = join(wireBase, `${name}.origin.git`);
 	await git(["init", "--bare", "-q", origin]);
@@ -101,6 +104,74 @@ test("a box whose expectation is not met keeps its own detail, not a vacuous one
 // against the parent's src/verify.ts (no witness gate there) and passes with the fix.
 const witnessModule = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts");
 const { parseBoxes, boxRole, isPlantedWitness, isControlBox, witnessRunsAgainstParent, judgeWitness, parentShowsTestFailure, verifyBead: witnessVerifyBead } = witnessModule;
+
+async function expiredPageReplay(name: string, command: string) {
+	const t = await tracker(wireBase, name);
+	const acceptance = `- [ ] [a] [build] planted: prove the export \`${command}\` -> rc 0`;
+	const bead = await createBead(t, name, ["--acceptance", acceptance, "--assignee", "Author"]);
+	const env = { ...trackerEnv(t), XDG_STATE_HOME: join(t.dir, "state") };
+	for (const args of [
+		["update", bead, "--status", "in_progress", "--actor", "Author"],
+		["update", bead, "--status", "in_review", "--transition-comment", "fixture ready", "--actor", "Author"],
+	]) {
+		const updated = await brun(args, t.dir, env);
+		expect(updated.rc, updated.out).toBe(0);
+	}
+	const { dir, bound } = await twoCommitRepo(`${name}-export`, { flag: "marker\n" }, false, {}, bead);
+	const identity = changeIdentity(dir, bound, env);
+	if (identity === null) throw new Error("fixture export has no change identity");
+	const digest = acceptanceDigest(parseBoxes(acceptance));
+	expect(writeApproval(env, {
+		schema: 1, bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+		acceptance_sha256: digest, approved_classes: [...identity.classes], reviewer: "Reviewer", time: new Date().toISOString(),
+	})).not.toBeNull();
+
+	const stateRoot = join(env.XDG_STATE_HOME, "omp-kit");
+	const expired = "2000-01-01";
+	const attribution = { status: "UNKNOWN", reason: "NO_CAUSAL_MODEL" } as const;
+	const seeded = await beginVerifyAttempt(stateRoot, {
+		tracker: t.db, bead, export_requested: bound, export_commit: bound, bead_created_at: null,
+		author: { status: "UNKNOWN", reason: "NO_CLAIM_EVIDENCE", operation_id: null, actor: null,
+			incarnation: null, captured_at: null, intent_sha256: null, attribution },
+		verifier: { actor: "Peer", attribution },
+	}, Date.parse(expired));
+	expect(seeded).toMatchObject({ status: "RECORDED" });
+	const evidenceDir = join(stateRoot, "verify-evidence");
+	const page = `${expired}.jsonl`;
+	const original = join(stateRoot, "original-page");
+	renameSync(join(evidenceDir, page), original);
+	writeFileSync(join(evidenceDir, page), readFileSync(original), { mode: 0o600 });
+	const result = await witnessVerifyBead({ bead, exportSha: bound, repo: dir, trackerRepo: t.dir, actor: "Peer", env });
+	return { bead, t, env, result, digest, acceptance, evidenceDir, page, original };
+}
+
+test("VERIFYLEDGERCLOSESAFE1 closes a proved export with degraded evidence", async () => {
+	const command = "sh scripts/check.sh";
+	const f = await expiredPageReplay("close-degraded", command);
+	const stored = await row(f.t, f.bead);
+	const detail = `${f.result.code}; ${f.result.verificationEvidence?.reason}; replays=${f.result.replays.length}; tracker=${stored.status}`;
+	expect(f.result.code, `not ok VERIFYLEDGERCLOSESAFE1: ${detail}`).toBe("CLOSED");
+	expect(f.result.replays).toMatchObject([{ command, pass: true, rc: 0 }]);
+	expect(f.result.log).toContain("parent replay DISCRIMINATING");
+	expect(f.result.verificationEvidence).toEqual({ status: "NOT_RECORDED", reason: "PAGE_REPLACED" });
+	expect(stored).toMatchObject({ status: "closed", acceptance_criteria: f.acceptance.replace("- [ ]", "- [x]") });
+	expect(stored.close_reason).toContain(`acceptance ${f.digest}`);
+	expect(stored.close_reason).toContain(`${command} -> rc 0`);
+	expect(stored.close_reason).not.toContain("attempt ");
+	const comments = await brun(["comments", "list", f.bead, "--json"], f.t.dir, f.env);
+	expect(comments.rc, comments.out).toBe(0);
+	expect(comments.out).toContain("NOT_RECORDED (PAGE_REPLACED)");
+	expect(readdirSync(f.evidenceDir)).toEqual([f.page]);
+	expect(readFileSync(join(f.evidenceDir, f.page))).toEqual(readFileSync(f.original));
+});
+
+test("verify ledger degraded evidence does not let a vacuous witness close", async () => {
+	const f = await expiredPageReplay("witness-degraded", "true");
+	expect(f.result.code, f.result.log).toBe("VACUOUS_WITNESS");
+	expect(f.result.verificationEvidence).toEqual({ status: "NOT_RECORDED", reason: "PAGE_REPLACED" });
+	expect(f.result.acts).toEqual([]);
+	expect(await row(f.t, f.bead)).toMatchObject({ status: "in_review", acceptance_criteria: f.acceptance });
+});
 
 test("only a [build] box starting with planted: is a witness; controls are never witnesses", () => {
 	expect(typeof boxRole).toBe("function");
