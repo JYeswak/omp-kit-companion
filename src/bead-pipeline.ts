@@ -29,6 +29,7 @@ import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_S
 export { buildRoleSpawnArgv, type RoleSpawnSpec };
 import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
+import { capacityOwnerNotice, resourceFitAdmission } from "./pipeline-resource-fit.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows, type BreakGlassRow } from "./land.ts";
 import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
@@ -1191,17 +1192,14 @@ async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	}
 	const load1 = env["PIPELINE_FAKE_LOAD1"] !== undefined ? Number(env["PIPELINE_FAKE_LOAD1"]) : loadavg()[0] ?? 0;
 	const ncpu = env["PIPELINE_FAKE_NCPU"] !== undefined ? Number(env["PIPELINE_FAKE_NCPU"]) : Math.max(cpus().length, 1);
-	if (Number.isFinite(load1) && Number.isFinite(ncpu) && ncpu > 0 && load1 >= LOAD_FACTOR * ncpu) {
-		return { ok: false, code: "admit:load", detail: `load ${load1} at or above ${LOAD_FACTOR}x${ncpu} cores; refusing to spawn`, defer: true };
-	}
+	const fit = resourceFitAdmission({ env, load1, ncpu, needBytes: need, freeBytes: space.free, capacityBytes: space.capacity, destination: where });
+	if (!fit.admitted) return { ok: false, code: fit.code, detail: fit.detail, defer: fit.defer };
 	const mount = await probeCheckoutMount(env, ledger.repo, opts.timeoutS);
 	if (!mount.ok) {
 		return { ok: false, code: "admit:mount", detail: `the checkout mount is not live; no checkout created and no role started: ${mount.detail}`, defer: true };
 	}
-	// CHECKOUTFLOOR1 (ompkit-conveyor-checkout-floor-6bn8e): the builder checkout lives on the backing
-	// volume behind the checkout root, not on the result volume priced above. Bind that volume from the
-	// same mount observation and refuse before claim: a healthy result volume never overrides a backing
-	// store that cannot hold the exact parent tree. Unresolved backing identity never grants admission.
+	// CHECKOUTFLOOR1 (ompkit-conveyor-checkout-floor-6bn8e): the builder checkout lives on the backing volume
+	// behind the checkout root; a healthy result volume never overrides it or unmeasured identity.
 	if (mount.root !== null) {
 		const backing = await backingVolumeSpace(mount.root, env, opts.timeoutS);
 		if (backing === null) {
@@ -5591,7 +5589,7 @@ async function deferOrBlock(
 		landedSha: ledger.shas.landed,
 		verifierOutcome: ledger.roles.verifier.outcome === "PENDING" ? null : ledger.roles.verifier.outcome,
 		tokensTotal: ledger.tokensTotal,
-		detail: `${code} (tick ${String(ticks)}): ${deferral.detail}`,
+		detail: `${code} (tick ${String(ticks)}): ${deferral.detail}${code === "DEFERRED:admit:capacity" && capacityOwnerNotice(ticks) ? " [capacity-owner notice]" : ""}`,
 		deferred: { code: deferral.code, reason: deferral.detail, since, ticks },
 	};
 }
