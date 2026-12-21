@@ -1,0 +1,1 @@
+- Release qualification now blocks a candidate when a required suite leg is cancelled, timed out, skipped, or missing from the current run attempt.

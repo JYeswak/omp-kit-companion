@@ -110,19 +110,25 @@ test("current-attempt containers normalize without admitting stale snapshots or 
 		writeFileSync(join(current, "asset.json"), "current");
 		writeFileSync(join(stale, "asset.json"), "stale");
 		writeFileSync(join(receipt, "receipt.json"), "current receipt");
-		const run = () => Bun.spawnSync(["bash", "-c", body], {
-			cwd: scratch, stdout: "pipe", stderr: "pipe",
-			env: { ...process.env, RUNNER_TEMP: scratch, GITHUB_RUN_ATTEMPT: "2" },
+		const run = (releaseCandidate: boolean) => runFixture(["bash", "-c", body], {
+			cwd: scratch,
+			env: {
+				...process.env, RUNNER_TEMP: scratch, GITHUB_RUN_ATTEMPT: "2",
+				RELEASE_CANDIDATE: String(releaseCandidate), SUITES_RESULT: "success",
+				RUNNERS: '["macos-15"]', SUITES: '["core"]', EXCLUDES: "[]", INCLUDES: "[]",
+			},
 		});
-		const normalized = run();
-		expect(normalized.exitCode, normalized.stderr.toString()).toBe(0);
+		const normalized = run(false);
+		expect(normalized.rc, new TextDecoder().decode(normalized.stderr)).toBe(0);
 		expect(readFileSync(join(scratch, "candidates/candidate-linux-x64-gnu/asset.json"), "utf8")).toBe("current");
 		expect(readFileSync(join(stale, "asset.json"), "utf8")).toBe("stale");
 		expect(readFileSync(join(scratch, "receipts/native-receipt-linux-x64-gnu-minimum/receipt.json"), "utf8")).toBe("current receipt");
 		mkdirSync(current);
 		writeFileSync(join(current, "asset.json"), "must not overwrite");
-		const collision = run();
-		expect(collision.exitCode).toBe(4);
+		mkdirSync(join(scratch, "release-suites/release-suite-macos-15-core-attempt-2"), { recursive: true });
+		const collision = run(true);
+		expect(collision.rc, new TextDecoder().decode(collision.stderr)).toBe(4);
+		expect(new TextDecoder().decode(collision.stderr)).toContain("ambiguous native artifact directory");
 		expect(readFileSync(join(scratch, "candidates/candidate-linux-x64-gnu/asset.json"), "utf8")).toBe("current");
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
