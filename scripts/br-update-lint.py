@@ -104,8 +104,7 @@ def run(cmd: list[str], cwd: str, timeout: int = 60) -> tuple[int, str, str]:
 def split_csv(values: list[str] | None) -> list[str]:
     out: list[str] = []
     for value in values or []:
-        out.extend(
-            token.strip() for token in value.split(",") if token.strip())
+        out.extend(token.strip() for token in value.split(",") if token.strip())
     return out
 
 
@@ -159,10 +158,8 @@ def show_bead(real: str, project: str, db: str, bead_id: str) -> dict:
     rc, out, err = run(cmd, project)
     if rc != 0:
         raise RuntimeError(f"br show failed rc={rc}: {(err or out)[:300]}")
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"br show unparsable: {exc}")
+    try: data = json.loads(out)
+    except json.JSONDecodeError as exc: raise RuntimeError(f"br show unparsable: {exc}")
     record = data[0] if isinstance(data, list) else data
     if not isinstance(record, dict) or record.get("id") != bead_id:
         raise RuntimeError(f"br show returned no such bead: {bead_id}")
@@ -170,18 +167,13 @@ def show_bead(real: str, project: str, db: str, bead_id: str) -> dict:
 
 
 def tracker_rows(real: str, project: str, db: str) -> list[dict]:
-    cmd = [real, "list", "--status", "all", "--deferred", "--limit", "0",
-           "--json"]
+    cmd = [real, "list", "--status", "all", "--deferred", "--limit", "0", "--json"]
     cmd.extend(["--no-auto-import", "--no-auto-flush"])
-    if db:
-        cmd.extend(["--db", db])
+    if db: cmd.extend(["--db", db])
     rc, out, err = run(cmd, project)
-    if rc != 0:
-        raise RuntimeError(f"br list failed rc={rc}: {(err or out)[:300]}")
-    try:
-        data = json.loads(out)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"br list unparsable: {exc}")
+    if rc != 0: raise RuntimeError(f"br list failed rc={rc}: {(err or out)[:300]}")
+    try: data = json.loads(out)
+    except json.JSONDecodeError as exc: raise RuntimeError(f"br list unparsable: {exc}")
     rows = data.get("issues", data) if isinstance(data, dict) else data
     return [row for row in rows if isinstance(row, dict) and row.get("id")]
 
@@ -328,10 +320,7 @@ def prospective(
         bead["labels"] = split_csv([args.set_labels])
     else:
         bead["labels"].extend(split_csv(args.add_label))
-        bead["labels"] = [
-            label for label in bead["labels"]
-            if label not in set(split_csv(args.remove_label))
-        ]
+        bead["labels"] = [label for label in bead["labels"] if label not in set(split_csv(args.remove_label))]
     return bead
 
 
@@ -865,6 +854,14 @@ def main(argv: list[str]) -> int:
     acceptance_changed = args.acceptance is not None or bool(args.add_acceptance)
     if not (full or claim_gate or prior_gate):
         return 0
+    if acceptance_changed:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from acceptance_shape import acceptance_shape_refusal
+        try: live = show_bead(real, project, db, args.bead_id); refusal = acceptance_shape_refusal(prospective(live, args, project).get("acceptance_criteria") or "")
+        except Exception as exc: print(f"br-shim: LINT_GATE_UNVERIFIED {exc}", file=sys.stderr); return 3
+        if refusal: print(f"br-shim: LINT_REFUSED ACCSHAPE1: {refusal}", file=sys.stderr); return 4
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)

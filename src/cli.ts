@@ -153,7 +153,7 @@ import { looksSecret } from "./mcp-sources.ts";
 import { formatNext, next } from "./next.ts";
 import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts";
 import { retainFleetCaches } from "./cache-retain.ts";
-import { beadsMigrateCommand } from "./beads-migrate.ts";
+import { beadsMigrateCommand } from "./beads-migrate.ts"; import { beadsRepairAcceptanceShapeCommand } from "./beads-acceptance-repair.ts";
 import { cleanClosesCommand } from "./clean-closes.ts";
 import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
@@ -279,7 +279,7 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"fleet liveset": ["tern"],
 	"fleet tern-window": ["tern"],
 	"planning convert": ["br"],
-	"beads migrate": ["br", "python3"],
+	"beads migrate": ["br", "python3"], "beads repair-acceptance-shape": ["br"],
 	"beads clean-closes": ["br"],
 	"drain close-queue": ["br"],
 	"drain stale-claims": ["br"],
@@ -1673,7 +1673,7 @@ registerCommandHandler("beads migrate", request => {
 			remediation: "Use a recognized source checkout or release bin/omp-kit; no tracker was changed." }], verification: "UNVERIFIED" };
 	return beadsMigrateCommand(request, root);
 });
-registerCommandHandler("beads clean-closes", cleanClosesCommand);
+registerCommandHandler("beads repair-acceptance-shape", request => beadsRepairAcceptanceShapeCommand(request)); registerCommandHandler("beads clean-closes", cleanClosesCommand);
 
 function rulesCommand(request: ParsedCommand): CliResult {
 	const root = kitIdentity().release.root, home = process.env.HOME;

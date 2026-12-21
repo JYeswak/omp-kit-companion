@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 import { assertObligationUnchanged, planBeadMigration } from "../../src/beads-migrate.ts";
 import { nativeBr } from "./lib/native-br.ts";
 
@@ -73,7 +74,7 @@ test("BACKLOGMIG1 dry-run plans lossless replay repairs and leaves label-free cl
 	expect(output.data.migrations.find((row: { id: string }) => row.id === "bm-clean").status).toBe("UNCHANGED");
 	expect(output.data.migrations.find((row: { id: string }) => row.id === "bm-label").status).toBe("UNCHANGED");
 	expect(await f.read()).toEqual(before);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 applies only derived replay repairs, preserves label-free records and exact originals, and is idempotent", async () => {
 	const f = await fixture();
@@ -100,7 +101,40 @@ test("BACKLOGMIG1 applies only derived replay repairs, preserves label-free reco
 	expect(repeat.rc).toBe(0);
 	expect(JSON.parse(new TextDecoder().decode(repeat.stdout)).data.migrations.some((row: { status: string }) => row.status === "PLANNED")).toBe(false);
 	expect(await f.read()).toEqual(after);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
+
+test("ACCSHAPE1 beads repair-acceptance-shape plans then applies only the bullet prefix", async () => {
+	const f = await fixture();
+	const before = await f.read();
+	const bad = "- [a] [build] `true` -> rc 0; planted negative rejects changes";
+	const malformed = { id: "bm-shape", title: "Validate the fixture payload", description: DESCRIPTION, acceptance_criteria: bad,
+		status: "open", priority: 2, issue_type: "task", created_at: STAMP, updated_at: STAMP,
+		created_by: "FixtureAuthor", labels: ["fixture"], dependencies: [], comments: [] };
+	const repair = (apply: boolean) => run([process.execPath, join(ROOT, "src/cli.ts"), "beads", "repair-acceptance-shape", "--project", f.project,
+		"--actor", "FixtureReviewer", "--bead", "bm-shape", ...(apply ? ["--apply", "--yes"] : []), "--json"], {
+		cwd: ROOT, env: { ...f.env }, deadline_s: fixtureDeadlineS(90), max_output_bytes: 4 << 20,
+	});
+	// Seed the malformed bead directly into the tracker JSONL and import it.
+	const list = await f.br(["list", "--all", "--limit", "0", "--json"]);
+	const parsed: unknown = JSON.parse(new TextDecoder().decode(list.stdout));
+	const rows = Array.isArray(parsed) ? parsed : parsed !== null && typeof parsed === "object" && "issues" in parsed ? parsed.issues : [];
+	writeFileSync(join(f.project, ".beads/issues.jsonl"), [...rows, malformed].map(value => JSON.stringify(value)).join("\n") + "\n");
+	await f.br(["sync", "--import-only", "--actor", "FixtureAuthor"]);
+	const planned = await repair(false);
+	expect(planned.rc, new TextDecoder().decode(planned.stdout) + new TextDecoder().decode(planned.stderr)).toBe(0);
+	const plannedOutput = JSON.parse(new TextDecoder().decode(planned.stdout));
+	expect(plannedOutput.data.repairs).toEqual([{ id: "bm-shape", status: "PLANNED", before: bad, after: "- [ ] [a] [build] `true` -> rc 0; planted negative rejects changes" }]);
+	const applied = await repair(true);
+	expect(applied.rc, new TextDecoder().decode(applied.stdout) + new TextDecoder().decode(applied.stderr)).toBe(0);
+	const appliedOutput = JSON.parse(new TextDecoder().decode(applied.stdout));
+	expect(appliedOutput.data.repairs[0].status).toBe("APPLIED");
+	const after = await f.read();
+	const current = after.find((row: { id: string }) => row.id === "bm-shape");
+	expect(current?.acceptance_criteria).toBe("- [ ] [a] [build] `true` -> rc 0; planted negative rejects changes");
+	const clean = await repair(false);
+	expect(JSON.parse(new TextDecoder().decode(clean.stdout)).data.repairs[0].status).toBe("UNCHANGED");
+	expect(await f.read()).toEqual(after);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 OBLIGATION_UNCHANGED refuses a one-word mutation of an otherwise valid plan", async () => {
 	const f = await fixture();
@@ -113,7 +147,7 @@ test("BACKLOGMIG1 OBLIGATION_UNCHANGED refuses a one-word mutation of an otherwi
 	expect(() => assertObligationUnchanged(changed)).toThrow("OBLIGATION_CHANGED");
 	assertObligationUnchanged(plan);
 	expect(await f.read()).toEqual(before);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 adding replay metadata unticks a previously unjudged box", async () => {
 	const f = await fixture();
@@ -124,7 +158,7 @@ test("BACKLOGMIG1 adding replay metadata unticks a previously unjudged box", asy
 	expect(tagged.status).toBe("PLANNED");
 	if (tagged.status !== "PLANNED") throw new Error("untagged replay requires migration");
 	expect(tagged.after.acceptance_criteria.startsWith("- [ ] ")).toBe(true);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 duplicate obligations retain separate exact edit locations", async () => {
 	const f = await fixture();
@@ -137,7 +171,7 @@ test("BACKLOGMIG1 duplicate obligations retain separate exact edit locations", a
 	expect(plan.after.acceptance_criteria.split("\n").length).toBe(2);
 	expect(plan.after.description.endsWith(duplicated.acceptance_criteria)).toBe(true);
 	assertObligationUnchanged(plan);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 description-source coordinates preserve a leading newline without importing the AC marker", async () => {
 	const f = await fixture();
@@ -151,7 +185,7 @@ test("BACKLOGMIG1 description-source coordinates preserve a leading newline with
 	expect(plan.baseAcceptance).toBe(original);
 	expect(plan.after.description.endsWith(original)).toBe(true);
 	assertObligationUnchanged(plan);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 unsupported escaped or unfinished inline carriers remain unchanged, never partially promoted", async () => {
 	const f = await fixture();
@@ -163,7 +197,7 @@ test("BACKLOGMIG1 unsupported escaped or unfinished inline carriers remain uncha
 		expect(plan.status).toBe("UNCHANGED");
 		if (plan.status === "UNCHANGED") expect(plan.reason).toBe("unsupported-acceptance-carrier");
 	}
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 the author cannot apply their own acceptance repair", async () => {
 	const f = await fixture();
@@ -176,7 +210,7 @@ test("BACKLOGMIG1 the author cannot apply their own acceptance repair", async ()
 	const row = JSON.parse(new TextDecoder().decode(result.stdout)).data.migrations[0];
 	expect(row).toMatchObject({ id: "bm-prose", status: "UNCHANGED", reason: "non-author-required" });
 	expect(await f.read()).toEqual(before);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 confirmation alone still writes no tracker data without apply", async () => {
 	const f = await fixture();
@@ -186,7 +220,7 @@ test("BACKLOGMIG1 confirmation alone still writes no tracker data without apply"
 	expect(result.rc).toBe(0);
 	expect(JSON.parse(new TextDecoder().decode(result.stdout)).data.apply).toBe(false);
 	expect(await f.read()).toEqual(before);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 a concurrent native update refuses the stale plan without overwriting its bytes", async () => {
 	const f = await fixture();
@@ -222,7 +256,7 @@ process.stdout.write(result.stdout); process.stderr.write(result.stderr); proces
 	expect(after.acceptance_criteria).toBe(before.acceptance_criteria);
 	expect(after.status).toBe(before.status);
 	expect(after.assignee).toBe(before.assignee);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);
 
 test("BACKLOGMIG1 the canonical linter cannot be replaced by the selected project's Python modules", async () => {
 	const f = await fixture();
@@ -233,4 +267,4 @@ test("BACKLOGMIG1 the canonical linter cannot be replaced by the selected projec
 	expect(result.rc, new TextDecoder().decode(result.stdout)).toBe(0);
 	expect(existsSync(marker)).toBe(false);
 	expect(await f.read()).toEqual(before);
-}, 120_000);
+}, fixtureDeadlineS(120) * 1000);

@@ -123,7 +123,7 @@ def check_b(beads: list[dict]) -> list[str]:
         acc = b.get("acceptance_criteria") or ""
         if not has_what_why(desc):
             bad.append(b["id"])
-        elif not acc.strip() or not CHECKBOX_RE.search(acc):
+        elif not acc.strip() or not CHECKBOX_RE.search(acc) or re.search(r"^\s*-\s*\[(?![ xX]\])[^\]]+\]", acc, re.M):
             bad.append(b["id"])
     return bad
 

@@ -1,4 +1,4 @@
-import { UNOWNED_ACTIVE_RULE } from "./scratch.ts";
+import { UNOWNED_ACTIVE_RULE } from "./scratch.ts"; export { acceptanceShapeOffense, acceptanceShapePopulationFinding, acceptanceShapeRefusal, repairAcceptanceLine, repairAcceptanceShape, type AcceptanceShapeOffense } from "./bead-acceptance.ts";
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE } from "./brief.ts";
 import { PROFILE_RECIPE_KINDS } from "./profile-recipes.ts";
 import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts"; import { WORKTREE_COMMAND } from "./worktree-resync.ts"; import { VERIFY_LEDGER_COMMAND } from "./verify-ledger-rebind.ts";
@@ -668,9 +668,7 @@ const lessonsDoctorData: DataSchema = { type: "object",
 		text: { type: "string" },
 	} };
 
-export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMMAND,
-	TOOLS_COMMAND,
-	SKILLS_COMMAND,
+export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMMAND, TOOLS_COMMAND, SKILLS_COMMAND,
 	{ name: "frontend", description: "Verify the 30 frontend foundations against the project build", usage: "frontend check [FLAGS]", flags: [],
 		example: "omp-kit frontend check", runnable: false, subcommands: [
 			{ name: "check", description: "Run this project's trusted verifier commands and bind their results to the build and decisions", usage: "frontend check [FLAGS]", flags: [
@@ -1417,16 +1415,14 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 	], example: "omp-kit custody check --repo /path/to/repo --json doc/README.md", runnable: false, dataSchema: custodyData },
 	{ name: "beads", description: "Preserving migrations for existing tracker obligations", usage: "beads migrate [FLAGS]", flags: [], runnable: false, subcommands: [
 		{ name: "migrate", description: "Plan lossless legacy acceptance repairs; apply only as a non-author with revision checks", usage: "beads migrate [--project PATH] [--actor NAME] [--bead ID]... [--apply]", flags: [
-			{ name: "--project", value: "PATH", description: "Tracker and candidate root (default: cwd)" },
-			{ name: "--actor", value: "NAME", description: "Non-author migration actor (default: AGENT_NAME)" },
-			{ name: "--bead", value: "ID", repeatable: true, description: "Limit to exact ids; default: all open records" },
-			{ name: "--apply", description: "Apply validated proposals with --if-unchanged and exact readback" },
+			{ name: "--project", value: "PATH", description: "Tracker and candidate root (default: cwd)" }, { name: "--actor", value: "NAME", description: "Non-author migration actor (default: AGENT_NAME)" },
+			{ name: "--bead", value: "ID", repeatable: true, description: "Limit to exact ids; default: all open records" }, { name: "--apply", description: "Apply validated proposals with --if-unchanged and exact readback" },
 			{ name: "--yes", description: "Confirm --apply after reviewing the plan; never enables apply by itself" },
-		], example: "omp-kit beads migrate --project /path/to/repo --actor Reviewer --json", runnable: false, mutation: true, dataSchema: {
-			type: "object", required: ["overall", "apply", "migrations"], properties: {
-				overall: { enum: ["OK", "FINDINGS"] }, apply: { type: "boolean" }, migrations: { type: "array" },
-			},
-		} },
+		], example: "omp-kit beads migrate --project /path/to/repo --actor Reviewer --json", runnable: false, mutation: true, dataSchema: { type: "object", required: ["overall", "apply", "migrations"], properties: { overall: { enum: ["OK", "FINDINGS"] }, apply: { type: "boolean" }, migrations: { type: "array" } } } },
+		{ name: "repair-acceptance-shape", description: "Rewrite `- [a]` acceptance bullets as `- [ ] [a]` checkboxes, preserving every other byte; plan by default, apply only as a non-author", usage: "beads repair-acceptance-shape [--project PATH] [--actor NAME] [--bead ID]... [--apply]", flags: [
+			{ name: "--project", value: "PATH", description: "Tracker root (default: cwd)" }, { name: "--actor", value: "NAME", description: "Non-author repair actor (default: AGENT_NAME)" },
+			{ name: "--bead", value: "ID", repeatable: true, description: "Limit to exact ids; default: all beads" }, { name: "--apply", description: "Apply validated prefix-only rewrites with --if-unchanged and exact readback" }, { name: "--yes", description: "Confirm --apply after reviewing the plan; never enables apply by itself" },
+		], example: "omp-kit beads repair-acceptance-shape --project /path/to/repo --actor Reviewer --json", runnable: false, mutation: true, dataSchema: { type: "object", required: ["overall", "apply", "repairs"], properties: { overall: { enum: ["OK", "FINDINGS"] }, apply: { type: "boolean" }, repairs: { type: "array" } } } },
 		{ name: "clean-closes", description: "Count beads closed cleanly since a date; every close that fails a clause (no-evidence, no-verifier, unpinned, vacuous, reopened) is named in its own bucket", usage: "beads clean-closes --since DATE [--project PATH] [--json]", flags: [
 			{ name: "--since", value: "DATE", description: "Window start: YYYY-MM-DD (UTC day start) or a full instant; required" },
 			{ name: "--project", value: "PATH", description: "Tracker root (default: cwd)" },
