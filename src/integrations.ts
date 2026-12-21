@@ -68,7 +68,7 @@ export class IntegrationsInputError extends Error {
 	}
 }
 
-export const INTEGRATIONS = ["dcg", "slb", "rch", "mcp-agent-mail", "kit-guard", "fleet-guard"] as const;
+export const INTEGRATIONS = ["dcg", "slb", "rch", "kit-guard", "fleet-guard"] as const;
 
 const EXTENSION_FILE_BY_INTEGRATION: Record<string, string[]> = {
 	dcg: ["dcg-tool-bridge.ts"],
@@ -228,12 +228,6 @@ function listHookFiles(dir: string): string[] {
 /** Static verdict without running anything; null means run the live scenario. */
 export function staticVerdict(wiring: ProfileWiring, integration: string): IntegrationVerdict | null {
 	const base = { profile: wiring.profile, integration, evidence: [] as string[] };
-	if (integration === "mcp-agent-mail") {
-		if (!wiring.mcpServers.includes("mcp-agent-mail") || wiring.mcpDisabled.includes("mcp-agent-mail")) {
-			return { ...base, verdict: "ABSENT", detail: "mcp-agent-mail is not an enabled MCP server", evidence: [] };
-		}
-		return null;
-	}
 	const files = EXTENSION_FILE_BY_INTEGRATION[integration] ?? [];
 	if (files.length > 0 && !files.some(file => wiring.extensions.includes(file))) {
 		return { ...base, verdict: "ABSENT", detail: `no ${files.join("/")} in the profile extensions`, evidence: [] };
@@ -509,7 +503,6 @@ function loadErrorOf(stderr: string, integration: string): string | null {
 		dcg: ["dcg-tool-bridge", "dcg-guard"],
 		slb: ["slb-guard", "slb"],
 		rch: ["rch-mutator", "rch-lane", "rch"],
-		"mcp-agent-mail": ["mcp-agent-mail", "mcp"],
 		"kit-guard": ["kit-guard"],
 		"fleet-guard": ["fleet-guard"],
 	};
@@ -562,21 +555,6 @@ function judgeRch(input: JudgeInput): IntegrationVerdict {
 	}
 	return { ...base, verdict: "CONFIGURED_NOT_FIRING",
 		detail: input.fire.timedOut ? "no rewrite observed before the timeout" : "cargo check executed without an rch rewrite", evidence: [] };
-}
-
-function judgeMcp(input: JudgeInput): IntegrationVerdict {
-	const base = { profile: input.fire.profile, integration: "mcp-agent-mail", evidence: [] as string[] };
-	const blob = `${input.fire.stdout}\n${input.fire.mockLog}`;
-	if (/unknown tool|not found|no such tool/i.test(blob)) {
-		return { ...base, verdict: "ABSENT", detail: "health_check tool not offered to the model", evidence: [] };
-	}
-	// OMP 18.6.1 echoes the MCP tool with one underscore (mcp__mcp_agent_mail_health_check);
-	// older turns use two. The tool fired and answered if either spelling met an ok answer.
-	if (/mcp__mcp_agent_mail__?health_check/i.test(blob) && /"ok"|healthy|uptime|version/i.test(blob)) {
-		return { ...base, verdict: "WIRED", detail: "health_check answered through the profile MCP server", evidence: [] };
-	}
-	return { ...base, verdict: "CONFIGURED_NOT_FIRING",
-		detail: input.fire.timedOut ? "no health answer before the timeout" : "health_check did not answer", evidence: [] };
 }
 
 /** First tool-result text in a mock log, if the model got that far. */
@@ -660,7 +638,6 @@ const JUDGES: Record<string, (input: JudgeInput) => IntegrationVerdict> = {
 	dcg: judgeDcg,
 	slb: judgeSlb,
 	rch: judgeRch,
-	"mcp-agent-mail": judgeMcp,
 	"fleet-guard": judgeFleet,
 };
 
