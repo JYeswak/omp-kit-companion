@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { scorePlanningFleet, scorePlanningSnapshot } from "../../src/planning-score.ts";
+import type * as PlanningScore from "../../src/planning-score.ts";
+
+// plant-parent.sh selects the historical score consumer, not the new matrix helper.
+const { scorePlanningFleet, scorePlanningSnapshot }: typeof PlanningScore =
+	await import(process.env.PLANMATRIX_SCORE_MODULE ?? "../../src/planning-score.ts");
 
 const tuning = { targets: {}, weights: {} };
 function score(planText: string | null, stage?: string) {
@@ -35,8 +39,8 @@ const orphan = "- `REQ-ORPHAN`: Restore entries after accidental deletion.";
 function expectFinding(plan: string, code: string, message: string) {
 	const row = score(plan);
 	const metric = row.metrics.plan_coverage_matrix;
+	expect(metric?.evidence?.findings ?? []).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining(message) }));
 	expect(metric?.status).toBe("FAIL");
-	expect(metric?.evidence?.findings).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining(message) }));
 	return row;
 }
 
