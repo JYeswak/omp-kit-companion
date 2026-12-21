@@ -1,12 +1,16 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import {
+import type * as LandHelpers from "./private-index-land.helpers.ts";
+
+// Parent replay can select the old helper without replacing the test assertions.
+const landHelpers: typeof LandHelpers = await import(process.env.KIT_PRIVATE_INDEX_LAND_HELPERS ?? "./private-index-land.helpers.ts");
+const {
 	EXPECTED_SERVICE, SERVICE_BASE, cliPath, command, commandEnvironment, expectLandSchema, fixture, git, hunkSetup, landArgs, landSchema, patchHold, remoteHead, repoRoot, responseCode, schemaViolations, scratch, stringEnvironment, verdictPath, LAND_COMMAND_DEADLINE_MS, LAND_DEFAULT_TIMEOUT_MS,
-} from "./private-index-land.helpers.ts";
+} = landHelpers;
 
 setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
 const fixtureDecoder = new TextDecoder();
@@ -28,8 +32,54 @@ test("the published grammar lists exit 77 as not_run", () => {
 	const body = JSON.parse(fixtureDecoder.decode(child.stdout)) as { data: { exit_codes: Record<string, number> } };
 	expect(body.data.exit_codes).toMatchObject({ not_run: 77, success: 0, finding: 1 });
 });
-test("checks the exact candidate with the base-registered push check before publishing", { timeout: fixtureDeadlineS(300) * 1000 }, async () => {
-	const { work, fakeBin } = fixture();
+const LOCAL_QUALIFICATION = "tests/cli/br-create-guard-lockfd.test.sh";
+const REMOTE_QUALIFICATION = "tests/cli/actuator-admission.test.ts";
+const PUSH_CASE_MS = fixtureDeadlineS(300) * 1000;
+
+function installQualificationRole(work: string, home: string, fakeBin: string): void {
+	const result = runFixture(["python3", "-B", "scripts/full-suite-remote.py", "pins"], { cwd: work, floor_s: 30 });
+	expect(result.rc, fixtureDecoder.decode(result.stderr)).toBe(0);
+	const pins = Object.fromEntries(fixtureDecoder.decode(result.stdout).trim().split(" ").map(field => field.split("=")));
+	const bin = join(home, ".local/share/omp-kit/test-role/active/bin");
+	mkdirSync(bin, { recursive: true });
+	// The fixture tests publication, not the Studio's tool installation. Keep the real
+	// role verifier, and provide version-only fixture tools. Gate Bun commands still run real Bun.
+	const versions = { node: `v${pins.node}`, npm: pins.npm, omp: `omp/${pins.omp}`,
+		tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, "python3.11": `Python ${pins.python311}`,
+		uv: `uv ${pins.uv}`, rch: `rch ${pins.rch}` };
+	for (const [tool, version] of Object.entries(versions))
+		writeFileSync(join(bin, tool), `#!/bin/sh\n[ "$*" = --version ] || exit 2\nprintf '%s\\n' '${version}'\n`, { mode: 0o755 });
+	symlinkSync(process.execPath, join(bin, "bun"));
+	for (const name of ["regexploit", "regexploit-js"])
+		writeFileSync(join(bin, name), '#!/bin/sh\n[ "$*" = --help ]\n', { mode: 0o755 });
+	writeFileSync(join(bin, "python"), `#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ] || exit 2\nprintf '%s\\n' '${pins.regexploit}'\n`, { mode: 0o755 });
+	writeFileSync(join(bin, "docker"), `#!/bin/sh\n[ "$*" = 'image inspect ${pins.shellcheck}' ]\n`, { mode: 0o755 });
+	writeFileSync(join(fakeBin, "br"), `#!/bin/sh
+if [ "$*" = --version ]; then printf '%s\\n' 'br ${pins.br}'; exit 0; fi
+for arg do
+	[ "$arg" = "ompkit-kup44.5" ] && exit 0
+done
+exit 3
+`, { mode: 0o755 });
+	symlinkSync(join(fakeBin, "br"), join(bin, "br"));
+}
+
+function fixtureReleaseSelection(work: string, excludedContracts: string[]): void {
+	// These are synthetic timing inputs for the unrelated push-checker stubs,
+	// not observed timings or changes to the shipped release policy.
+	const tier = runFixture(["python3", "-B", "-c", [
+		"import importlib, json, pathlib, sys",
+		"store = importlib.import_module('full-suite-verdict-store')",
+		"p = pathlib.Path('../.github/release-test-tiers.json')",
+		"source = json.loads(p.read_bytes())['source']",
+		"timings = {path: store.LONG_AFTER_MS + 1 for path in sys.argv[1:]}",
+		"p.write_bytes(store.tier_bytes(store.tier_document(source, timings)))",
+	].join("\n"), ...excludedContracts], { cwd: join(work, "scripts"), floor_s: 30 });
+	expect(tier.rc, fixtureDecoder.decode(tier.stderr)).toBe(0);
+}
+
+async function publishQualification(qualificationSuite: string) {
+	const { work, fakeBin } = fixture({ qualificationSuite });
 	const prePushFixtureFiles = [
 		".github/workflows/release-train.yml", ".github/workflows/release.yml",
 		"README.md",
@@ -43,8 +93,7 @@ test("checks the exact candidate with the base-registered push check before publ
 		"scripts/public-files-check.sh", "scripts/pysafe_check.py", "scripts/release-notes.sh",
 		"scripts/release-notes.ts", "scripts/release-train.sh", "scripts/br_init_check.py",
 		"scripts/stamp-release-line.sh",
-		"src/actuator-admission.ts",
-		"tests/cli/actuator-admission.test.ts", "tests/cli/agent-trailer.test.sh",
+		"tests/cli/agent-trailer.test.sh",
 		"tests/cli/br-shim.test.sh", "tests/cli/check-pushed-beads.test.sh",
 		"tests/cli/check-staged-br-init.test.sh", "tests/cli/commit-msg-bead.test.sh",
 		"tests/cli/derived-check.test.sh", "tests/cli/dispatch-check.test.sh",
@@ -62,10 +111,12 @@ test("checks the exact candidate with the base-registered push check before publ
 		if (path.endsWith(".test.sh")) writeFileSync(join(work, path), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 		else cpSync(join(repoRoot, path), join(work, path));
 	}
-	for (const name of ["full-suite-verdict-incomplete.test.sh", "pre-push-gate.test.sh"])
-		writeFileSync(join(work, "tests", "cli", name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	const extraContracts = ["tests/cli/full-suite-verdict-incomplete.test.sh", "tests/cli/pre-push-gate.test.sh"];
+	for (const path of extraContracts) writeFileSync(join(work, path), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	fixtureReleaseSelection(work, [...prePushFixtureFiles.filter(path => path.endsWith(".test.sh")), ...extraContracts]);
 	writeFileSync(join(work, "scripts", "fresh-gate.sh"), "#!/bin/sh\nif [ \"${1-}\" = \"--test-workers\" ]; then printf '1\\n'; fi\nexit 0\n", { mode: 0o755 });
-	writeFileSync(join(fakeBin, "br"), "#!/bin/sh\nfor arg do\n\t[ \"$arg\" = \"ompkit-kup44.5\" ] && exit 0\ndone\nexit 3\n", { mode: 0o755 });
+	const home = join(fakeBin, "home");
+	installQualificationRole(work, home, fakeBin);
 	mkdirSync(join(work, ".omp"), { recursive: true });
 	const checkBody = [
 		"#!/bin/bash",
@@ -78,6 +129,7 @@ test("checks the exact candidate with the base-registered push check before publ
 	git(work, ["add", "-A"]);
 	git(work, ["commit", "-m", "register push check [test]"]);
 	git(work, ["push", "origin", "HEAD:refs/heads/main"]);
+	const base = remoteHead(work);
 
 	writeFileSync(join(work, "owned.txt"), "candidate owned content\n");
 	writeFileSync(join(work, ".git", "hooks", "post-commit"),
@@ -98,20 +150,29 @@ test("checks the exact candidate with the base-registered push check before publ
 	writeFileSync(prePushHook, "#!/bin/sh\nexec sh scripts/pre-push-gate.sh \"$@\" >\"$OMP_KIT_TEST_PRE_PUSH_OUTPUT\" 2>&1\n", { mode: 0o755 });
 	const landCommandArgs = landArgs("owned.txt");
 	landCommandArgs[landCommandArgs.indexOf("--message") + 1] = "feat(land): publish reserved fixture ompkit-kup44.5 [test]";
-	const run = command(work, landCommandArgs, hold, {
-		// A 120 s floor; command() hands it to runFixture, which applies the load factor once.
+	const options = {
+		// command() applies the load factor once.
 		timeoutMs: LAND_COMMAND_DEADLINE_MS * 4,
 		amDir: fakeBin,
 		gitEnv: {
+			HOME: home,
+			FULL_SUITE_REMOTE: "0",
+			OMP_KIT_RELEASE_VERDICT: "0",
 			OMP_LAND_CHECK_SHA_FILE: checkShaFile,
 			OMP_LAND_REPOSITORY: work,
 			OMP_LAND_CHECK_CONTENT_FILE: checkContentFile,
 			OMP_KIT_TEST_PRE_PUSH_OUTPUT: prePushOutput,
-			// GATESPEED1: the push defers the complete suite to the release by default; this case asserts
-			// the in-push main-role verdict, so it opts in.
+			// Opt in to the real in-push main-role verdict instead of deferring it to release.
 			PRE_PUSH_FULL_SUITE: "push",
 		},
-	});
+	};
+	const run = command(work, landCommandArgs, hold, options);
+	return { work, base, run, hold, options, checkBody, checkShaFile, checkContentFile, prePushOutput, expectedChecks };
+}
+
+test("checks the exact candidate with the base-registered push check before publishing", { timeout: PUSH_CASE_MS }, async () => {
+	const { work, run, hold, options, checkBody, checkShaFile, checkContentFile, prePushOutput, expectedChecks } =
+		await publishQualification(LOCAL_QUALIFICATION);
 	expect(run.status, `${JSON.stringify(run.body)}\n${readFileSync(prePushOutput, "utf8")}`).toBe(0);
 	const data = run.body.data as {
 		overall: string;
@@ -140,19 +201,13 @@ test("checks the exact candidate with the base-registered push check before publ
 	expect(readFileSync(checkContentFile, "utf8")).toBe("candidate owned content\n");
 	expect(readFileSync(join(work, "owned.txt"), "utf8")).toBe("post-commit worktree edit\n");
 	const tree = git(work, ["rev-parse", `${data.commit}^{tree}`]).trim();
-	const verificationEnv = commandEnvironment(work, hold, {
-		amDir: fakeBin,
-		gitEnv: {
-			OMP_LAND_CHECK_SHA_FILE: checkShaFile,
-			OMP_LAND_REPOSITORY: work,
-			OMP_LAND_CHECK_CONTENT_FILE: checkContentFile,
-		},
-	});
+	const verificationEnv = commandEnvironment(work, hold, options);
 	const verdictFile = verdictPath(work, tree, "main", verificationEnv, expectedChecks);
 	const verdict = JSON.parse(readFileSync(verdictFile, "utf8")) as {
-		tree: string; checks: string; verdict: string; evidence: { complete: boolean };
+		tree: string; checks: string; verdict: string; evidence: { complete: boolean; declared_files: string[] };
 	};
 	expect(verdict).toMatchObject({ tree, checks: expectedChecks, verdict: "PASS", evidence: { complete: true } });
+	expect(verdict.evidence.declared_files).toEqual([LOCAL_QUALIFICATION]);
 	const judgeArchive = ownedTmp("land-prepush-verdict", { root: scratch });
 	try {
 		const gitEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", GIT_TERMINAL_PROMPT: "0",
@@ -184,6 +239,19 @@ test("checks the exact candidate with the base-registered push check before publ
 	}
 	expect(remoteHead(work)).toBe(data.commit);
 });
+
+test("PRIVATEINDEXFIX1 planted remote-required fixture file cannot publish", { timeout: PUSH_CASE_MS }, async () => {
+	const { work, base, run, checkShaFile, checkContentFile, prePushOutput } = await publishQualification(REMOTE_QUALIFICATION);
+	const output = readFileSync(prePushOutput, "utf8");
+	expect(run.status, `${JSON.stringify(run.body)}\n${output}`).toBe(1);
+	expect(output).toContain(`RELEASE_WORKER_UNAVAILABLE: remote execution is required for ${REMOTE_QUALIFICATION}; no local fallback`);
+	expect(output).toContain("RED full-suite-verdict producer_rc=75");
+	const checked = readFileSync(checkShaFile, "utf8").trim();
+	expect(git(work, ["show", `${checked}:owned.txt`]).trim()).toBe("candidate owned content");
+	expect(readFileSync(checkContentFile, "utf8")).toBe("candidate owned content\n");
+	expect(remoteHead(work)).toBe(base);
+});
+
 // Floor 120: three sequential 30 s verdict runs plus fixture overhead.
 test("contradictory cached PASS evidence is a cache miss and cannot publish", () => {
 	const { work } = fixture();
