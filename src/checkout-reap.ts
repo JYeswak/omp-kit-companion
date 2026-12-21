@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { MountpointGuardError, requireArchiveVolume } from "./kitlib/mountpoint.ts";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
@@ -297,9 +298,10 @@ export function archiveCheckout(input: ArchiveInput): ArchiveResult {
 	if (Buffer.byteLength(patch, "utf8") > CHECKOUT_MAX_PATCH_BYTES) return fail("archive-too-large");
 	if (patch.trim() === "") return fail("archive-empty-diff");
 	try {
+		requireArchiveVolume(input.destDir);
 		mkdirSync(input.destDir, { recursive: true, mode: 0o700 });
-	} catch {
-		return fail("archive-mkdir-failed");
+	} catch (error) {
+		return fail(error instanceof MountpointGuardError ? `ARCHIVE_MOUNT_REFUSED: ${error.message}` : "archive-mkdir-failed");
 	}
 	const patchPath = join(input.destDir, "checkout.patch");
 	try {

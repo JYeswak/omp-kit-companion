@@ -1,1 +1,1 @@
-- Archive writers can now refuse a target that is not a mounted directory before creating or writing files, preventing an absent volume path from silently landing on its containing filesystem.
+- `checkouts reap` and `scratch apply` preserve checkouts instead of writing their archives to an unmounted macOS volume. For volumes mounted elsewhere, set `OMP_KIT_ARCHIVE_MOUNT` to the absolute mountpoint and place `XDG_STATE_HOME` underneath it.
