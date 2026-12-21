@@ -67,3 +67,34 @@ test("admission mode: the CLI flag refuses not-admissible", async () => {
 	expect(reasons(doc.items[0]!.refused)).toEqual(["not-admissible"]);
 	expect(doc.items[0]!.advisory).toEqual([]);
 });
+
+test("admission mode: the CLI names a zero-box bead's missing prerequisite without changing ordinary lint", async () => {
+	const prose = "Legacy acceptance was never recorded as runnable boxes.";
+	const items = [
+		{ id: "legacy", acceptance: prose, baseline: prose },
+		{ id: "new", acceptance: "", baseline: null },
+		{ id: "ready", acceptance: CONTROL + PLANTED, baseline: null },
+	];
+	const call = async (flags: string[]) => {
+		const entry = process.env.BOX_LINT_MODULE ?? "scripts/box-lint.ts";
+		const result = await run(["bun", entry, ...flags], {
+			deadline_s: fixtureDeadlineS(30),
+			stdin: JSON.stringify({ items }),
+		});
+		expect(result.rc).toBe(0);
+		const doc = JSON.parse(new TextDecoder().decode(result.stdout)) as { items: Verdict[] };
+		expect(doc.items).toHaveLength(items.length);
+		return doc.items;
+	};
+	const [legacy, empty, ready] = await call(["--admission"]);
+	for (const verdict of [legacy, empty]) expect(verdict!.replayable).toBe(false);
+	expect(legacy!.legacy[0]?.detail).toContain("no runnable acceptance boxes");
+	expect(legacy!.refused).toEqual([]);
+	expect(empty!.refused[0]?.detail).toContain("no runnable acceptance boxes");
+	expect(ready).toMatchObject({ boxes: 2, replayable: true, refused: [], legacy: [], advisory: [] });
+
+	const ordinary = await call([]);
+	for (const verdict of ordinary.slice(0, 2)) {
+		expect(verdict).toMatchObject({ boxes: 0, replayable: false, refused: [], legacy: [], advisory: [] });
+	}
+});

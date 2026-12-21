@@ -1,0 +1,1 @@
+- Box lint in admission mode now names the missing runnable acceptance boxes on a bead with no parsed boxes, instead of reporting empty findings.
