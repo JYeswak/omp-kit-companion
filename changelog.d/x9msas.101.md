@@ -1,0 +1,2 @@
+- The pre-push fresh gate no longer ships release long-tier tests to Linux workers that refuse them. The remote selection is intersected with the candidate's own declared suite before planning shards, so long-tier files run on this host from the start instead of failing the whole remote share into a full local rerun.
+- A remote share that ends without complete evidence because a worker refused its files now fails the gate naming those files and the reason. Only a genuinely unreachable remote (no worker ready or reachable) falls back to running the share locally.

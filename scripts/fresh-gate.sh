@@ -587,15 +587,12 @@ test_workers() {
 }
 
 # FRESHREMOTE1 begin (ompkit-e5uf8): the selected affected tests run where the cores are idle.
-# The gate used to run every selected file on this Mac, so its verdict moved with whatever else the Mac was doing
-# (FlakeCensus 2026-12-06: clean rate 13/25 below load 20, 3/10 at load 40 and above). With a remote transport the
-# selected files that are not local-required (scripts/full-suite-verdict-store.py LOCAL_REQUIRED: the Mac-only files) run
-# on the Linux workers the full suite already uses (scripts/full-suite-remote.py: the same exact `git archive`, hermetic
-# environment and per-file rows) while this host runs the local-required files; one verdict merges both. FRESH_GATE_REMOTE
-# is auto (default: only a gate that exports its own commit, never inside a measured suite), 1 (try, and say why when it
-# cannot) or 0 (off). FRESH_GATE_REMOTE_CMD names another transport with the same plan/run/merge subcommands (tests);
-# FRESH_GATE_REMOTE_DEADLINE_S bounds the shards. No ready worker, or a shard that ends without complete evidence, runs the
-# files here and says "remote-unavailable"; the gate never skips a file.
+# Files outside the candidate's worker-declared suite never ship (scripts/fresh-gate-remote-shard.sh
+# filter intersects the selection with tier-selection): the intersection runs on the Linux workers
+# (scripts/full-suite-remote.py) while this host runs the rest from the start; one verdict merges both.
+# FRESH_GATE_REMOTE is auto (default), 1 or 0; FRESH_GATE_REMOTE_CMD names another transport (tests). No
+# ready worker runs the files here and says "remote-unavailable"; a refusing shard (INCOMPLETE) reports
+# its files and reason and never falls back. The gate never skips a file.
 remote_run_cmd() {
 	if [ -n "${FRESH_GATE_REMOTE_CMD:-}" ]; then
 		# The override is a command word list, like the other FRESH_GATE_* command hooks.
@@ -606,9 +603,8 @@ remote_run_cmd() {
 	fi
 }
 
-# remote_select TEST...: plan the split and start the workers' share in the background. Returns 0 with
-# $remote_dir/local-files naming what this host still runs, 1 (and a "remote-unavailable" line when it was asked for) when
-# every file runs here.
+# remote_select: plan the split and start the workers' share in the background. Returns 0 with local-files naming
+# what this host still runs; 1 when every file runs here (remote-unavailable, or the leg skipped when all routed).
 remote_select() {
 	remote_dir=
 	remote_pid=
@@ -638,6 +634,8 @@ remote_select() {
 	remote_dir="$WORK/remote"
 	mkdir -p "$remote_dir"
 	printf '%s\n' "$@" >"$remote_dir/files"
+	"$SCRIPT_DIR/fresh-gate-remote-shard.sh" filter --suite-root "$ARCHIVE_DIR" --files "$remote_dir/files" --shippable "$remote_dir/shippable" --routed "$remote_dir/routed-local" >>"$remote_dir/err" 2>&1; cat "$remote_dir/shippable" >"$remote_dir/files"
+	[ "$(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/shippable")" -gt 0 ] || { printf '%s\n' "$@" >"$remote_dir/local-files"; echo "FRESH-GATE: remote leg skipped: every selected file routed locally (outside the candidate declared suite)"; remote_dir=; return 1; }
 	remote_repo=${FRESH_GATE_REPO:-$ROOT}
 	remote_reason=
 	remote_tree=$(git -C "$remote_repo" rev-parse "$COMMIT^{tree}" 2>>"$remote_dir/err") || remote_tree=
@@ -660,7 +658,7 @@ remote_select() {
 		if [ "$remote_plan_rc" -ne 0 ]; then
 			remote_reason="no worker is configured, ready and reachable (plan rc=$remote_plan_rc)"
 		elif [ ! -s "$remote_dir/remote-files" ]; then
-			remote_reason="every selected file is local-required"
+			remote_reason="every selected file is local-required or routed outside the candidate declared suite"
 		fi
 	fi
 	# HEAVYSPLIT1 (ompkit-sdj2m): the remote leg's wall time is recorded separately as well as in the
@@ -672,17 +670,11 @@ remote_select() {
 		remote_dir=
 		return 1
 	fi
-	remote_names=" $(tr '\n' ' ' <"$remote_dir/remote-files") "
-	: >"$remote_dir/local-files"
-	for remote_name in "$@"; do
-		case "$remote_names" in
-			*" $remote_name "*) ;;
-			*) printf '%s\n' "$remote_name" >>"$remote_dir/local-files" ;;
-		esac
-	done
+	printf '%s\n' "$@" >"$remote_dir/selected"
+	"$SCRIPT_DIR/fresh-gate-remote-shard.sh" partition --remote-files "$remote_dir/remote-files" --selected "$remote_dir/selected" --local-files "$remote_dir/local-files"
 	remote_run_cmd run --out "$remote_dir" --deadline "${FRESH_GATE_REMOTE_DEADLINE_S:-1500}" >"$remote_dir/run.out" 2>&1 &
 	remote_pid=$!
-	echo "FRESH-GATE: remote: $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files on Linux workers; this host runs $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/local-files")"
+	echo "FRESH-GATE: remote: $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files on Linux workers; this host runs $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/local-files") (routed locally: $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/routed-local" 2>/dev/null || echo 0))"
 }
 
 # remote_settle: wait for the workers and read their status rows. Sets remote_ok (1 when every shard finished with complete
@@ -693,10 +685,16 @@ remote_settle() {
 	remote_failed=0
 	remote_rc=0
 	remote_run_rc=0
+	remote_refused=0
 	wait "$remote_pid" || remote_run_rc=$?
 	remote_pid=
 	sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$remote_dir/run.out"
 	if [ "$remote_run_rc" -ne 0 ]; then
+		if "$SCRIPT_DIR/fresh-gate-remote-shard.sh" refused --run-out "$remote_dir/run.out"; then
+			remote_failed=$(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files")
+			remote_refused=1
+			return 0
+		fi
 		echo "FRESH-GATE: remote-unavailable: the shards did not finish with complete evidence (coordinator rc=$remote_run_rc); running $(awk 'NF { n++ } END { print n + 0 }' "$remote_dir/remote-files") files locally"
 		return 0
 	fi
@@ -921,6 +919,7 @@ run_affected_tests() {
 	remote_ran=0
 	remote_failed=0
 	remote_rc=0
+	remote_refused=0
 	# remote_fallback sets these when the workers' share ran here; the budget below counts that share too.
 	fb_bun_count=0
 	fb_script_count=0
@@ -1028,7 +1027,8 @@ run_affected_tests() {
 	if [ -n "$remote_pid" ]; then
 		remote_settle
 		# GATEUNJUDGED1: which leg set the exit code decides the verdict word, so the step is recorded with it.
-		if [ "$remote_ok" != 1 ]; then remote_fallback; fi
+		if [ "${remote_refused:-0}" = 1 ]; then tests_rc=1; tests_step="remote-refused"
+		elif [ "$remote_ok" != 1 ]; then remote_fallback; fi
 		if [ "$tests_rc" -eq 0 ] && [ "$remote_rc" -ne 0 ]; then
 			tests_rc=$remote_rc
 			if [ "$remote_ok" = 1 ]; then tests_step="remote-shards"; else tests_step="remote-fallback"; fi
@@ -1068,7 +1068,7 @@ run_affected_tests() {
 	# (tests/flake-quarantine.json: owner bead + store evidence, validated by the store) do not fail the gate, and each is
 	# named. A failing worker row, any row outside the list, a refused row or an incomplete row set stays RED.
 	: >"$WORK/quarantined-files"
-	if [ "$tests_rc" -eq 1 ] && [ -s "$metric_declared" ] && { [ "${remote_ok:-0}" != 1 ] || [ "${remote_failed:-0}" -eq 0 ]; }; then
+	if [ "$tests_rc" -eq 1 ] && [ -s "$metric_declared" ] && [ "${remote_refused:-0}" != 1 ] && { [ "${remote_ok:-0}" != 1 ] || [ "${remote_failed:-0}" -eq 0 ]; }; then
 		quarantine_logs=
 		for quarantine_log in "$tests_out" "$WORK/fallback-bun.out"; do
 			[ ! -f "$quarantine_log" ] || quarantine_logs="$quarantine_logs --log $quarantine_log"
