@@ -2,8 +2,8 @@
 // AC1: record rule/work rows in intake.jsonl (work -> br search, else print new
 // bead arguments with acceptance, parent and blocks edge), resolve the receiving seat's
 // role, print DO or ROUTE <bead> -> <seat> plus the one-line reply.
-// AC2: ROUTE delivers through the existing path (br assignee + Agent Mail +
-// tern delivery) via deliverRoute and proves delivery from the session file.
+// AC2: ROUTE updates the br assignee, delivers through Tern via deliverRoute,
+// and proves delivery from the recipient session file.
 // AC3: every run reports the hourly ledger counts (received/routed/done/overridden).
 // AC4 (role-prompt citations + Joshua approval) is explicitly out of scope here.
 
@@ -64,9 +64,6 @@ export interface IntakeVerbOptions {
 	pane?: string;
 	windowKey?: string;
 	dropDir?: string;
-	project?: string;
-	mailFrom?: string;
-	mailSubject?: string;
 	directorSeat?: string;
 	workerSeat?: string;
 	now?: () => string;
@@ -242,7 +239,7 @@ export async function runIntakeVerb(opts: IntakeVerbOptions, deps: { runBr?: BrR
 	let exit: 0 | 1 | 2 = 0;
 	if (verdict.action === "ROUTE") {
 		if (opts.deliver === true) {
-			for (const [key, value] of [["session", opts.session], ["pane", opts.pane], ["windowKey", opts.windowKey], ["dropDir", opts.dropDir], ["project", opts.project]] as const) {
+			for (const [key, value] of [["session", opts.session], ["pane", opts.pane], ["windowKey", opts.windowKey], ["dropDir", opts.dropDir]] as const) {
 				if (typeof value !== "string" || value.trim() === "") {
 					const tallied = countForRepo(repo, nowMs);
 					return {
@@ -255,12 +252,11 @@ export async function runIntakeVerb(opts: IntakeVerbOptions, deps: { runBr?: BrR
 			}
 			deliver = await deliverRoute({
 				bead, seat: verdict.seat, text, repo,
-				project: opts.project!.trim(), session: opts.session!.trim(), pane: opts.pane!.trim(),
+				session: opts.session!.trim(), pane: opts.pane!.trim(),
 				windowKey: opts.windowKey!.trim(), dropDir: opts.dropDir!.trim(),
-				from: opts.mailFrom, subject: opts.mailSubject,
 			}, deps.deliverDeps ?? opts.deliverDeps ?? {});
 			stdout += `delivery: ${deliver.status} ${deliver.detail}\n`;
-			if (deliver.status === "BR_FAILED" || deliver.status === "MAIL_FAILED" || deliver.status === "FALLBACK") exit = 1;
+			if (deliver.status === "BR_FAILED" || deliver.status === "FALLBACK") exit = 1;
 			const tallied = { counts: deliver.counts, countsLine: deliver.countsLine };
 			stdout += `${tallied.countsLine}\n`;
 			return {
@@ -319,7 +315,6 @@ export async function intakeCommand(request: ParsedCommand): Promise<CliResult> 
 		pane: flagOf(request.flags, "--pane"),
 		windowKey: flagOf(request.flags, "--window-key"),
 		dropDir: flagOf(request.flags, "--drop-dir"),
-		project: flagOf(request.flags, "--project"),
 		directorSeat: flagOf(request.flags, "--director-seat"),
 		workerSeat: flagOf(request.flags, "--worker-seat"),
 	});

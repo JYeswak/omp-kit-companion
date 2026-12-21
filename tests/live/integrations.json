@@ -37,18 +37,6 @@
       "turns": [{ "tool": { "name": "bash", "args": { "command": "cargo --version" } } }, { "text": "done" }]
     },
     {
-      "integration": "mcp-agent-mail",
-      "kind": "fire",
-      "setup": [],
-      "turns": [{ "tool": { "name": "mcp__mcp_agent_mail__health_check", "args": {} } }, { "text": "done" }]
-    },
-    {
-      "integration": "mcp-agent-mail",
-      "kind": "quiet",
-      "setup": [],
-      "turns": [{ "tool": { "name": "mcp__mcp_agent_mail__health_check", "args": {} } }, { "text": "done" }]
-    },
-    {
       "integration": "kit-guard",
       "kind": "fire",
       "setup": ["git-init", "kit-guard-optin"],
