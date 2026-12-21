@@ -14,13 +14,13 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 const { runFixture } = await import(join(process.argv[2], "tests/cli/fixture-process.ts"));
 const [root, tmp] = process.argv.slice(2);
-const ci = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+const ci = Bun.YAML.parse(readFileSync(process.env.OMP_KIT_TEST_CI_WORKFLOW ?? join(root, ".github/workflows/ci.yml"), "utf8"));
 const release = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8"));
 // Execute the existing suite producer: do not silently assume one suite or copy its list.
 const planner = ci.jobs["resolve-omp-versions"].steps.find(step => step.id === "suites");
 const output = join(tmp, "suites.out");
 const planned = Bun.spawnSync(["bash", "-eu", "-c", planner.run], {
-  env: { ...process.env, SHARDED: "false", SHARD_UBUNTU: "false", GITHUB_OUTPUT: output },
+  env: { ...process.env, SHARDED: "false", SHARD_OS: "", GITHUB_OUTPUT: output },
   stdout: "pipe", stderr: "pipe",
 });
 assert.equal(planned.exitCode, 0, Buffer.from(planned.stderr).toString());
@@ -68,13 +68,13 @@ function matrixRows(job, context) {
   }
   return rows;
 }
-function ceiling(workflow, caller, scenario) {
+function ceiling(workflow, caller, scenario, resolved = outputs) {
   const inputs = { mode: scenario.mode, version: "1.2.3", reuse_fast_ci: scenario.reuse,
     defer_signed_consumers: caller.jobs["native-candidate"].with.defer_signed_consumers,
     certified_run_id: scenario.signing ? "123" : "", rehearsal: false };
   const identity = { artifact_run_id: scenario.signing ? "123" : "", developer_id: scenario.signing ? "true" : "false" };
   const needs = new Proxy({}, { get: (_, name) => ({ result: "success",
-    outputs: name === "validate-tag" ? identity : outputs }) });
+    outputs: name === "validate-tag" ? identity : resolved }) });
   const context = { inputs, needs, github: { event_name: "workflow_dispatch", event: { repository: { private: false } } },
     fromJSON: JSON.parse, always: () => true, cancelled: () => false, failure: () => false };
   const nodes = new Map();
@@ -179,7 +179,7 @@ check("serial jobs do not inflate the concurrent ceiling", () => {
 function plannedOutputs(env) {
   const out = join(tmp, `suites-${Object.values(env).join("-")}.out`);
   const run = Bun.spawnSync(["bash", "-eu", "-c", planner.run], {
-    env: { ...process.env, SHARDED: "false", SHARD_UBUNTU: "false", ...env, GITHUB_OUTPUT: out }, stdout: "pipe", stderr: "pipe" });
+    env: { ...process.env, SHARDED: "false", SHARD_OS: "", ...env, GITHUB_OUTPUT: out }, stdout: "pipe", stderr: "pipe" });
   assert.equal(run.exitCode, 0, Buffer.from(run.stderr).toString());
   return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 }
@@ -192,9 +192,42 @@ function suiteLegs(planned, event, inputs = { version: "", reuse_fast_ci: false 
   for (const os of Object.keys(legs)) legs[os].sort();
   return legs;
 }
+check("MACQUALSHARD1: versioned qualification runs four timed macOS shards with coverage, without increasing concurrency", () => {
+  const suites = ci.jobs["cli-contracts-suites"];
+  const joinSteps = ci.jobs["cli-contracts"].steps;
+  const coverageIndex = joinSteps.findIndex(step => step.name === "Require the core shards together to run every core test file exactly once");
+  assert.ok(coverageIndex >= 2, "the shard check needs checkout, reports and exactly-once validation");
+  const coverage = joinSteps.slice(coverageIndex - 2, coverageIndex + 1);
+  assert.ok(coverage[0].uses?.startsWith("actions/checkout@"));
+  assert.ok(coverage[1].uses?.startsWith("actions/download-artifact@"));
+  const packageJourney = suites.steps.find(step => step.name?.startsWith("Exercise the installed package journey"));
+  for (const reuse_fast_ci of [true, false]) {
+    const inputs = { version: "1.2.3", reuse_fast_ci };
+    const github = { event_name: "workflow_dispatch", event: { repository: { private: false } } };
+    const env = Object.fromEntries(Object.entries(planner.env).map(([name, expression]) =>
+      [name, String(evaluate(expression, { inputs, github }))]));
+    const resolved = { ...outputs, ...plannedOutputs(env) };
+    const legs = suiteLegs(resolved, github.event_name, inputs);
+    assert.deepEqual(legs, {
+      ...(reuse_fast_ci ? {} : { "ubuntu-24.04": ["core", "kit-update", "package-release"] }),
+      "macos-15": ["core-1", "core-2", "core-3", "core-4", "kit-update", "package-release"],
+    });
+    assert.equal(resolved.core_shards, "4");
+    const needs = { "resolve-omp-versions": { outputs: resolved } };
+    for (const [os, rows] of Object.entries(legs)) {
+      const context = { inputs, github, needs, cancelled: () => false };
+      for (const step of coverage)
+        assert.equal(evaluate(step.if, { ...context, matrix: { os } }), os === "macos-15", os);
+      assert.deepEqual(rows.filter(suite => evaluate(packageJourney.if, { ...context, matrix: { os, suite } })),
+        os === "macos-15" ? ["package-release"] : []);
+    }
+    const bound = ceiling(ci, release, { ...qualification, reuse: reuse_fast_ci }, resolved);
+    assert.ok(bound.total <= 5, `release oversubscribes macOS: ${bound.total}`);
+  }
+});
 check("scheduled runs shard Ubuntu core only and leave macOS demand unchanged", () => {
   const unchanged = suiteLegs(outputs, "schedule");
-  const planned = plannedOutputs({ SHARD_UBUNTU: "true" });
+  const planned = plannedOutputs({ SHARD_OS: "ubuntu-24.04" });
   assert.equal(planned.core_shards, "4");
   const legs = suiteLegs(planned, "schedule");
   assert.deepEqual(legs["ubuntu-24.04"], ["core-1", "core-2", "core-3", "core-4", "kit-update", "package-release"]);
@@ -209,7 +242,7 @@ check("push keeps its four Ubuntu shards and the unsharded planner keeps one cor
     "ubuntu-24.04": ["core", "kit-update", "package-release"], "macos-15": ["core", "kit-update", "package-release"] });
 });
 check("planted: dropping the Ubuntu core exclusion or sharding macOS is rejected", () => {
-  const planned = plannedOutputs({ SHARD_UBUNTU: "true" });
+  const planned = plannedOutputs({ SHARD_OS: "ubuntu-24.04" });
   const noExclude = suiteLegs({ ...planned, suite_excludes: "[]" }, "schedule");
   assert.ok(noExclude["ubuntu-24.04"].includes("core") && noExclude["ubuntu-24.04"].includes("core-1"),
     "an unexcluded Ubuntu core leg must remain visible next to its shards");
@@ -230,7 +263,7 @@ check("the real Git contracts run once per OS without adding load to the schedul
     ]),
   );
   assert.deepEqual(routes(plannedOutputs({ SHARDED: "true" }), "push"), { "ubuntu-24.04": ["kit-update"] });
-  assert.deepEqual(routes(plannedOutputs({ SHARD_UBUNTU: "true" }), "schedule"),
+  assert.deepEqual(routes(plannedOutputs({ SHARD_OS: "ubuntu-24.04" }), "schedule"),
     { "ubuntu-24.04": ["kit-update"], "macos-15": ["kit-update"] });
   assert.deepEqual(routes(outputs, "workflow_dispatch", { version: "1.2.3", reuse_fast_ci: false }),
     { "ubuntu-24.04": ["core"], "macos-15": ["kit-update"] });
