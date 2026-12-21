@@ -13,7 +13,7 @@ import { gitReadArgv, RLIMIT_PROLOGUE, run, runSync, type RunOptions, type RunRe
 import { safePid } from "../../src/kitlib/proc";
 import { pollUntil } from "../../src/kitlib/poll";
 import { PYSAFE_SHA256, PYSAFE_SOURCE_BASE64 } from "../../src/kitlib/pysafe-source";
-import { fixtureDeadlineS } from "./fixture-process";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process";
 
 type Expect = {
 	rc?: number; rc_signal?: string; timed_out?: boolean; killed?: boolean; truncated?: boolean;
@@ -539,6 +539,57 @@ process.kill(process.pid, "SIGKILL");
 		}
 	}, fixtureDeadlineS(60) * 3000);
 });
+
+test("GROUPBUFFER1 header and add frame survive one pipe write", async () => {
+	const modulePath = process.env.KIT_GROUP_REAPER_RUN_MODULE ?? join(import.meta.dir, "../../src/kitlib/run.ts");
+	// Observe the bootstrap argv via a real run in an isolated Bun process; the
+	// plant changes only the loaded module, not the producer or Python.
+	const observe = `
+const spawn = Bun.spawn;
+Bun.spawn = (argv, options) => {
+	if (argv[0] === "python3" && argv[1] === "-I" && argv[2] === "-c")
+		console.log(JSON.stringify(argv.slice(1)));
+	return spawn(argv, options);
+};
+const { run } = await import(process.argv[1]);
+const result = await run(["true"], { deadline_s: Number(process.argv[2]) });
+if (result.rc !== 0) throw new Error("registration driver failed");
+`;
+	const deadline = String(fixtureDeadlineS(5));
+	const observed = await runFixtureAsync([process.execPath, "-e", observe, modulePath, deadline], {});
+	expect(observed.rc, decoder.decode(observed.stderr)).toBe(0);
+	const bootstrapArgs: string[] = JSON.parse(decoder.decode(observed.stdout));
+
+	// Prefill a pipe once before starting the bootstrap. A compact source fits
+	// with its frame within PIPE_BUF, making read-ahead independent of scheduling.
+	const probe = String.raw`
+import os, subprocess, sys
+
+source = b"""import json, os, sys
+def _reaper_main():
+    raw = os.read(sys.stdin.fileno(), 4096)
+    buffered = sys.stdin.buffer.read(4096)
+    print(json.dumps(dict(raw=raw.decode("ascii"), buffered=buffered.decode("ascii"))))
+    return 0
+"""
+packet = str(len(source)).encode("ascii") + b"\n" + source + b"add 4321\n"
+read_fd, write_fd = os.pipe()
+try:
+    assert len(packet) <= os.fpathconf(write_fd, "PC_PIPE_BUF")
+    assert os.write(write_fd, packet) == len(packet)
+finally:
+    os.close(write_fd)
+try:
+    subprocess.run([sys.executable, *sys.argv[2:]], stdin=read_fd,
+                   timeout=float(sys.argv[1]), check=True)
+finally:
+    os.close(read_fd)
+`;
+	const trace = await runFixtureAsync(["python3", "-I", "-c", probe, deadline, ...bootstrapArgs], {});
+	expect(trace.rc, decoder.decode(trace.stderr)).toBe(0);
+	expect(JSON.parse(decoder.decode(trace.stdout)), "first add must reach the raw registry, not remain in Python's buffered reader")
+		.toEqual({ raw: "add 4321\n", buffered: "" });
+}, fixtureDeadlineS(20) * 1000);
 
 // runSync: the synchronous leaf-command twin (ompkit-5m6ej). No group ownership, so the corpus's descendant cases do not apply.
 describe("kitlib runSync", () => {

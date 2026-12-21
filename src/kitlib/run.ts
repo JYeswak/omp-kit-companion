@@ -180,7 +180,29 @@ if (createHash("sha256").update(reaperSource).digest("hex") !== PYSAFE_SHA256)
 	throw new Error("kitlib run: embedded pysafe source does not match its SHA-256; run python3 -I installer/embed-bootstrap.py");
 
 function startReaper(): FileSink {
-	const child = Bun.spawn(["python3", "-I", "-c", "import sys, types\nsize = int(sys.stdin.buffer.readline(32))  # pysafe: stdin is the registry pipe run() owns, never a terminal\nsource = sys.stdin.buffer.read(size)  # pysafe: the length-prefixed reaper source run() writes first on its own pipe\nmodule = types.ModuleType('pysafe_reaper')\nmodule.__file__ = 'pysafe.py'\nsys.modules['pysafe_reaper'] = module\nexec(compile(source, 'pysafe.py', 'exec'), module.__dict__)\nsys.exit(module._reaper_main())\n"], { stdin: "pipe", stdout: "ignore", stderr: "ignore", detached: true });
+	// Match the registry's unbuffered reads: consuming source must leave the
+	// next add frame on the descriptor, even when it arrived with the source.
+	const child = Bun.spawn(["python3", "-I", "-c", `import sys, types
+with open(sys.stdin.fileno(), "rb", buffering=0, closefd=False) as pipe:
+    header = pipe.readline(32)
+    if not header.endswith(b"\\n"):
+        sys.exit("kitlib run: invalid reaper source header")
+    size = int(header)
+    if not 0 < size <= int(sys.argv[1]):
+        sys.exit("kitlib run: invalid reaper source length")
+    source = bytearray(size)
+    unread = memoryview(source)
+    while unread:
+        count = pipe.readinto(unread)
+        if not count:
+            sys.exit("kitlib run: truncated reaper source")
+        unread = unread[count:]
+module = types.ModuleType("pysafe_reaper")
+module.__file__ = "pysafe.py"
+sys.modules["pysafe_reaper"] = module
+exec(compile(source, "pysafe.py", "exec"), module.__dict__)
+sys.exit(module._reaper_main())
+`, String(reaperSource.byteLength)], { stdin: "pipe", stdout: "ignore", stderr: "ignore", detached: true });
 	child.unref();
 	const stdin = child.stdin;
 	stdin.unref();
