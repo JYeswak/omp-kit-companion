@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inspectLessons, type LessonsDoctorReport } from "./lessons.ts";
+import { LEARNING_ROWS_RELATIVE_PATH, readLearningRows } from "./lessons-learning.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 /** LESSONSDOCTOR1 (ompkit-js7z4): the interval a close has to be followed by a check-in within, in minutes. */
@@ -29,10 +30,19 @@ export function renderLessonsDoctor(report: LessonsDoctorReport): string {
 	return lines.join("\n");
 }
 
-/**
- * LESSONSDOCTOR1 (ompkit-js7z4): wire the existing inspectLessons doctor behind a native verb. The report is
- * passed through unchanged; overall maps to the exit code (OK 0, FAIL 1, UNVERIFIED 2). No mutation.
- */
+function appendLearningFinding(report: LessonsDoctorReport, root: string): void {
+	const learning = readLearningRows(root);
+	if (!learning.issue) return;
+	const { code, line, reason } = learning.issue;
+	const invalid = learning.status === "INVALID";
+	const status = invalid ? "FAIL" : "UNVERIFIED";
+	const remedy = invalid ? "Restore valid learning rows" : "Restore safe read access to the local learning store";
+	report.findings.push({ code, status, ...(line === undefined ? {} : { line }),
+		message: `${LEARNING_ROWS_RELATIVE_PATH}: ${reason}. ${remedy} and rerun lessons doctor.` });
+	if (report.overall !== "FAIL") report.overall = status;
+}
+
+/** Compose the core report and optional learning diagnostics; neither check writes to the project. */
 export function lessonsDoctorCommand(request: ParsedCommand): CliResult {
 	const flags = request.flags;
 	const project = flags.get("--project");
@@ -52,6 +62,7 @@ export function lessonsDoctorCommand(request: ParsedCommand): CliResult {
 	const trackerRoot = typeof trackerFlag === "string" && trackerFlag.trim() !== "" ? resolve(trackerFlag)
 		: (existsSync(join(root, ".beads")) ? root : null);
 	const report = inspectLessons(root, { intervalMs: intervalMin * 60_000, ...(now === undefined ? {} : { now }), trackerRoot });
+	appendLearningFinding(report, root);
 	const code = report.overall === "OK" ? 0 : report.overall === "FAIL" ? 1 : 2;
 	return { code, data: { ...report, text: renderLessonsDoctor(report) }, verification: "PERFORMED" };
 }
