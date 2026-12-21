@@ -392,8 +392,7 @@ relinks only after a successful postcheck. See [docs/release-procedure.md](docs/
 ### What a check proves
 
 `status` reports installed files, project shadowing and the effective profile,
-including which evidence it could not observe. Matcher proof classes are listed
-in [Why use omp-kit](#why-use-omp-kit).
+including which evidence it could not observe.
 
 ## Quick start
 
@@ -520,7 +519,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit rch`, `omp-kit repro` | `rch lease --slots N --plan -- CMD`; `repro check --artifact CMD --hosts H1,H2` | `rch` plan (`status --json`); `repro` = two-host byte-identical build | `omp-kit repro check --artifact 'bun build' --hosts A,B --json` |
 | `omp-kit converge` | `converge --repo PATH [--apply [--yes]] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...` | Report shared-main convergence; lead-only writes (`--apply --yes` confirms apply). Preserves peer work, refuses owner conflicts, never force-pushes | `omp-kit converge --repo . --json` |
 | `omp-kit land` | `land --paths PATH...\|land --patch FILE\|land --exact-parent SHA [--queue --approved-diff HASH]\|land --checkout NAME --bead ID --review auto -m MSG --apply --yes` | [Push check](docs/land.md) protects publication; `--queue` waits behind live pre-FIFO holders and clears them once their PID is gone | `omp-kit help land` |
-| `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT\|stats --result-root DIR` | Third dispatch needs a checked split or an `oversize-justified` note; stats lists capped beads | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
+| `omp-kit pipeline` | `pipeline run --bead ID --repo PATH --parent SHA --result-dir DIR\|check --bead ID [--repo PATH] [--parent SHA] [--paths PATH...] [--result-dir DIR]\|serve --once --repo PATH --result-dir DIR\|cancel --bead ID --result-dir DIR --reason TEXT\|stats --result-root DIR` | Third dispatch: checked split or `oversize-justified`; stats: capped beads; check is read-only, writes nothing | `omp-kit pipeline serve --repo . --result-dir var/pipeline --once --json` |
 | `omp-kit push-check` | `push-check --commit SHA [--repo PATH]` | Record a commit's `.omp/push-check` verdict | `omp-kit help push-check` |
 | `omp-kit pr` | `pr open --bead ID [--reviewer NAME] [--base BRANCH] [--slug SUFFIX] [--repo PATH]` | Push exact HEAD to `wip/<agent>/<bead-slug>`, open its pull request for hosted CI before land (J-2026-12-11-34), set the bead `in_review` | `omp-kit pr open --bead ompkit-y6j5k.2 --json` |
 | `omp-kit shipsignal` | `shipsignal [--json]` | Read-only: oldest reviewed-unshipped change/pod; journal-bound kit bytes/seat or UNKNOWN | `omp-kit shipsignal --json` |
@@ -705,8 +704,7 @@ Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
   `--profile`; `reservations` and `fleet` need `AGENT_MAIL_STORAGE_ROOT`; and
   `flywheel` needs a tracker database.
 
-What was tried and did not work is in [NEGATIVE_EVIDENCE.md](NEGATIVE_EVIDENCE.md);
-what is planned is in [ROADMAP.md](ROADMAP.md).
+Tried and failed: [NEGATIVE_EVIDENCE.md](NEGATIVE_EVIDENCE.md); planned: [ROADMAP.md](ROADMAP.md).
 
 ## FAQ
 
