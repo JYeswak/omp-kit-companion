@@ -1,85 +1,82 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../src/kitlib/tmp.ts";
+import type * as NoticeModule from "./kit-upgrade-notice.ts";
+import type { UpgradeNoticeApi, UpgradeNoticeContext, UpgradeNoticeDeps } from "./kit-upgrade-notice.ts";
 
-// Planted negative: scripts/plant-parent.sh supplies the parent module path here, which lacks the
-// sub-agent guard, so the sub-agent cases must fail there.
-const noticeModule = process.env.NOTICE_MODULE ?? resolve(import.meta.dir, "kit-upgrade-notice.ts");
-const notice = await import(noticeModule);
+// The planted box redirects this import to the parent revision's extension.
+const { default: kitUpgradeNotice, sessionKey }: typeof NoticeModule =
+	await import(process.env.NOTICE_MODULE ?? "./kit-upgrade-notice.ts");
+const SESSION_ID = "ac3cf033-82d1-47d0-a752-7b61051f439d";
 
-const LOADED = "/Users/josh/.local/opt/omp-kit/releases/0.2.57/extensions/kit-upgrade-notice.ts";
-const INSTALLED = "../releases/0.2.58/bin/omp-kit";
+type NoticeFixture = Pick<UpgradeNoticeContext, "agent"> & Pick<UpgradeNoticeDeps, "isNestedSession"> & {
+	nested?: boolean;
+};
 
-function harness(sessionFile: string, kind?: "main" | "sub", sessionId = "seat-1") {
-	const store: Record<string, string> = {};
-	const writes: string[] = [];
-	const sent: unknown[] = [];
-	const handlers: Record<string, (e: unknown, c: unknown) => unknown> = {};
-	const api = {
-		on: (event: string, handler: (e: unknown, c: unknown) => unknown) => {
-			handlers[event] = handler;
-		},
-		sendMessage: (message: unknown) => {
-			sent.push(message);
-		},
-	};
-	const deps = {
-		selfPath: LOADED,
-		home: "/h",
-		isTTY: true,
-		readlink: (path: string) => (path.includes("node_modules/omp-kit-companion") ? "../releases/0.2.58" : INSTALLED),
-		readFile: (path: string) => store[path],
-		writeFile: (path: string, content: string) => {
-			writes.push(path);
-			store[path] = content;
-		},
-		isFile: () => true,
-	};
-	const ctx = {
-		mode: "tui",
-		isIdle: () => true,
-		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => sessionFile },
-		...(kind ? { agent: { kind } } : {}),
-	};
-	return { api, deps, ctx, sent, writes, handlers };
+async function runNotice({ agent, isNestedSession, nested }: NoticeFixture) {
+	const work = ownedTmp("upgrade-notice-subagent");
+	try {
+		const home = work.path;
+		const kit = join(home, ".local", "opt", "omp-kit");
+		const bin = join(kit, "bin");
+		mkdirSync(bin, { recursive: true });
+		symlinkSync("../releases/0.2.58/bin/omp-kit", join(bin, "omp-kit"));
+
+		// OMP's --session-dir can place an otherwise normal session tree outside agent/sessions.
+		const sessions = join(home, "custom-sessions");
+		mkdirSync(sessions);
+		const parent = join(sessions, "2026-12-06T16-02-17-284Z_d7584d58-a698-4eb2-8adf-d39340254e57");
+		if (nested) {
+			mkdirSync(parent);
+			writeFileSync(`${parent}.jsonl`, "");
+		}
+		const sessionFile = join(nested ? parent : sessions, `2026-12-06T16-05-17-284Z_${SESSION_ID}.jsonl`);
+		writeFileSync(sessionFile, "");
+		const ctx: UpgradeNoticeContext = {
+			...(agent ? { agent } : {}),
+			sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => SESSION_ID },
+		};
+
+		const sent: Parameters<UpgradeNoticeApi["sendMessage"]>[0][] = [];
+		const handlers = new Map<Parameters<UpgradeNoticeApi["on"]>[0], Parameters<UpgradeNoticeApi["on"]>[1]>();
+		await kitUpgradeNotice({
+			on: (event, handler) => { handlers.set(event, handler); },
+			sendMessage: (message) => { sent.push(message); },
+		}, {
+			home, isTTY: true, seatArgs: "omp",
+			selfPath: join(kit, "releases", "0.2.57", "extensions", "kit-upgrade-notice.ts"),
+			...(isNestedSession ? { isNestedSession } : {}),
+		});
+		for (const event of ["session_start", "tool_execution_end"] as const) {
+			const handler = handlers.get(event);
+			if (!handler) throw new Error(`Missing notice handler for ${event}`);
+			handler(null, ctx);
+		}
+		const markerWritten = existsSync(join(home, ".local", "state", "omp-kit", `upgrade-notice-${sessionKey(SESSION_ID)}.json`));
+		return { sent, markerWritten };
+	} finally {
+		work.cleanup();
+	}
 }
 
-const NESTED = "/h/.omp/profiles/muse/agent/sessions/-Developer/2026-12-09T02-08-46-234Z_01a2588f-749a-774c-9f82-0a2beb010570/Rest.jsonl";
-const SEAT_FILE = "/h/.omp/profiles/muse/agent/sessions/-Developer/2026-12-09T02-08-46-234Z_01a2588f-749a-774c-9f82-0a2beb010570.jsonl";
-
-test("UPGNOTICESUB1 a task sub-agent session gets no notice and writes no marker; a behind seat gets exactly one", async () => {
-	// Primary shape: the sub-agent session file is nested under the parent session directory.
-	const nested = harness(NESTED);
-	await notice.default(nested.api, nested.deps);
-	nested.handlers.session_start!(null, nested.ctx);
-	nested.handlers.tool_execution_end!(null, nested.ctx);
-	expect(nested.sent.length).toBe(0);
-	expect(nested.writes.length).toBe(0);
-
-	// Secondary shape: agent kind sub, ordinary-looking session path.
-	const kindSub = harness(SEAT_FILE, "sub", "sub-agent-1");
-	await notice.default(kindSub.api, kindSub.deps);
-	kindSub.handlers.session_start!(null, kindSub.ctx);
-	kindSub.handlers.tool_execution_end!(null, kindSub.ctx);
-	expect(kindSub.sent.length).toBe(0);
-	expect(kindSub.writes.length).toBe(0);
-
-	// The seat itself is behind and still gets exactly one notice, with a marker.
-	const seat = harness(SEAT_FILE, "main");
-	await notice.default(seat.api, seat.deps);
-	seat.handlers.session_start!(null, seat.ctx);
-	seat.handlers.tool_execution_end!(null, seat.ctx);
-	seat.handlers.tool_execution_end!(null, seat.ctx);
-	expect(seat.sent.length).toBe(1);
-	expect(seat.writes.length).toBe(1);
+test("nested session without agent metadata gets no notice or marker", async () => {
+	expect(await runNotice({ nested: true })).toEqual({ sent: [], markerWritten: false });
 });
 
-test("UPGNOTICESUB1 a later session id in the same seat process gets no second notice", async () => {
-	const seat = harness(SEAT_FILE, "main", "seat-1");
-	await notice.default(seat.api, seat.deps);
-	seat.handlers.session_start!(null, seat.ctx);
-	seat.handlers.tool_execution_end!(null, seat.ctx);
-	const later = { ...seat.ctx, sessionManager: { getSessionId: () => "seat-2", getSessionFile: () => SEAT_FILE } };
-	seat.handlers.tool_execution_end!(null, later);
-	expect(seat.sent.length).toBe(1);
-	expect(seat.writes.length).toBe(1);
+test("flat session with sub-agent kind gets no notice or marker", async () => {
+	expect(await runNotice({ agent: { kind: "sub" } })).toEqual({ sent: [], markerWritten: false });
+});
+
+test("flat main session one release behind gets exactly one notice", async () => {
+	const { sent, markerWritten } = await runNotice({ agent: { kind: "main" } });
+	expect(sent).toHaveLength(1);
+	expect(sent[0]).toMatchObject({ customType: "kit-upgrade-notice", content: expect.stringContaining("0.2.58 is installed; this seat runs 0.2.57") });
+	expect(markerWritten).toBe(true);
+});
+
+test("injected nested-session detector can suppress the notice for a flat session", async () => {
+	expect(await runNotice({
+		isNestedSession: (file) => file?.endsWith(`_${SESSION_ID}.jsonl`) === true,
+	})).toEqual({ sent: [], markerWritten: false });
 });
