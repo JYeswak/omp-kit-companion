@@ -164,7 +164,6 @@ test("self-do without Joshua's words refuses; his quote lets the seat do it and 
 test("ROUTE with --deliver proves delivery from the session file", async () => {
 	const root = repo("deliver");
 	const seenBr: string[][] = [];
-	const seenMail: string[][] = [];
 	const sessionFile = join(root, "session.log");
 	const text = "fix this test";
 	const marker = markerFor("b1", "director", text);
@@ -172,12 +171,11 @@ test("ROUTE with --deliver proves delivery from the session file", async () => {
 	const result = await runIntakeVerb(base(text, root, {
 		seat: "chief",
 		runBr: stubBr(seenBr, { searchBead: "b1" }),
-		deliver: true, session: "s", pane: "p", windowKey: "w", dropDir: join(root, "drop"), project: "proj",
+		deliver: true, session: "s", pane: "p", windowKey: "w", dropDir: join(root, "drop"),
 	}), {
 		runBr: stubBr(seenBr, { searchBead: "b1" }),
 		deliverDeps: {
 			runBr: stubBr(seenBr, { searchBead: "b1" }),
-			runMail: (argv: string[]) => { seenMail.push(argv); return { argv, code: 0, out: "sent" }; },
 			deliver: async () => ({ status: "OK", marker, sends: 1, sessionFile, offset: 5, drop_path: null, detail: "tern ok", code: "ok" }),
 			readSessionFile: (path: string) => (path === sessionFile ? readFileSync(path, "utf8") : null),
 			wait: async () => {},
@@ -189,7 +187,6 @@ test("ROUTE with --deliver proves delivery from the session file", async () => {
 	assert.equal(result.deliver?.status, "DELIVERED");
 	assert.equal(result.deliver?.sessionFile, sessionFile);
 	assert.ok(seenBr.some((argv) => argv.includes("update") && argv.includes("director")));
-	assert.ok(seenMail.some((argv) => argv.includes("send")));
 	assert.ok(result.stdout.includes("delivery: DELIVERED"));
 	assert.ok(result.stdout.includes(marker));
 });

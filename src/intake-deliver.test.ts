@@ -1,5 +1,5 @@
 // intake-deliver.test.ts — INTAKE1 deliver slice (ompkit-fp72.19.1.19):
-// ROUTE delivery (br assignee + agent mail + tern) with a session-file
+// ROUTE delivery (br assignee + tern) with a session-file
 // marker proof (one retry, then the drop-folder fallback), deterministic
 // markers for idempotent redelivery, and hourly fleet_report counts from
 // the record slice's ledger. All externals are fakes; no subprocess runs.
@@ -20,7 +20,6 @@ import {
 const BEAD = "ompkit-fp72-19";
 const SEAT = "w1";
 const TEXT = "fix this flaky test";
-const PROJECT = "omp-kit";
 const SESSION = "fleet";
 const PANE = "1";
 const WINDOW = "fleet-window";
@@ -43,7 +42,6 @@ function baseInput(repo: string, dropDir: string, sessionFile: string) {
 		bead: BEAD,
 		seat: SEAT,
 		text: TEXT,
-		project: PROJECT,
 		session: SESSION,
 		pane: PANE,
 		windowKey: WINDOW,
@@ -52,14 +50,13 @@ function baseInput(repo: string, dropDir: string, sessionFile: string) {
 	};
 }
 
-test("ROUTE delivery runs br + mail + tern and proves the marker", async () => {
+test("ROUTE delivery runs br + tern and proves the marker", async () => {
 	const repo = fixtureRepo();
 	const dropDir = join(repo, "send-drop");
 	const sessionFile = join(repo, "session-journal.jsonl");
 	const journal: { text: string | null } = { text: null };
 	const marker = markerFor(BEAD, SEAT, TEXT);
 	const brCalls: string[][] = [];
-	const mailCalls: string[][] = [];
 	let ternCalls = 0;
 	try {
 		const result = await deliverRoute(baseInput(repo, dropDir, sessionFile), {
@@ -67,10 +64,6 @@ test("ROUTE delivery runs br + mail + tern and proves the marker", async () => {
 				brCalls.push(argv);
 				expect(opts.cwd).toBe(repo);
 				return { argv, code: 0, out: "{}" };
-			},
-			runMail: (argv) => {
-				mailCalls.push(argv);
-				return { code: 0, out: "{}" };
 			},
 			deliver: async () => {
 				ternCalls++;
@@ -87,10 +80,6 @@ test("ROUTE delivery runs br + mail + tern and proves the marker", async () => {
 		expect(result.sends).toBe(1);
 		expect(result.dropPath).toBeNull();
 		expect(brCalls).toEqual([["br", "update", BEAD, "--assignee", SEAT, "--json"]]);
-		expect(mailCalls.length).toBe(1);
-		expect(mailCalls[0]!.slice(0, 3)).toEqual(["am", "mail", "send"]);
-		expect(mailCalls[0]).toContain("--to");
-		expect(mailCalls[0]![mailCalls[0]!.indexOf("--to") + 1]).toBe(SEAT);
 		expect(ternCalls).toBe(1);
 		expect(result.countsLine).toBe(intakeCountsLine(result.counts));
 	} finally {
@@ -107,7 +96,6 @@ test("NEG: session file without the marker fails proof and takes the fallback, c
 	try {
 		const result = await deliverRoute(baseInput(repo, dropDir, sessionFile), {
 			runBr: (argv) => ({ argv, code: 0, out: "{}" }),
-			runMail: () => ({ code: 0, out: "{}" }),
 			deliver: async () => ({ status: "OK", marker, sends: 1, sessionFile, offset: null, drop_path: null,
 				detail: "tern claims effect, journal disagrees", code: "PROVEN" }),
 			readSessionFile: (path) => {
@@ -138,16 +126,11 @@ test("NEG: second identical delivery is idempotent, counted once", async () => {
 	const journal: { text: string | null } = { text: null };
 	const marker = markerFor(BEAD, SEAT, TEXT);
 	let brCalls = 0;
-	let mailCalls = 0;
 	let ternCalls = 0;
 	const deps = {
 		runBr: (argv: string[]) => {
 			brCalls++;
 			return { argv, code: 0, out: "{}" };
-		},
-		runMail: () => {
-			mailCalls++;
-			return { code: 0, out: "{}" };
 		},
 		deliver: async () => {
 			ternCalls++;
@@ -167,7 +150,6 @@ test("NEG: second identical delivery is idempotent, counted once", async () => {
 		expect(second.sends).toBe(0);
 		expect(second.dropPath).toBeNull();
 		expect(brCalls).toBe(1);
-		expect(mailCalls).toBe(1);
 		expect(ternCalls).toBe(1);
 		const rows: IntakeCountRow[] = [
 			{ at: new Date(HOUR + 3_000).toISOString(), kind: "work", route: `ROUTE ${BEAD} -> ${SEAT}`, text: TEXT, role: "worker" },
@@ -181,18 +163,13 @@ test("NEG: second identical delivery is idempotent, counted once", async () => {
 	}
 });
 
-test("br failure aborts before mail and tern", async () => {
+test("br failure aborts before tern", async () => {
 	const repo = fixtureRepo();
 	const dropDir = join(repo, "send-drop");
-	let mailCalls = 0;
 	let ternCalls = 0;
 	try {
 		const result = await deliverRoute(baseInput(repo, dropDir, join(repo, "journal")), {
 			runBr: (argv) => ({ argv, code: 1, out: "tracker unavailable" }),
-			runMail: () => {
-				mailCalls++;
-				return { code: 0, out: "{}" };
-			},
 			deliver: async () => {
 				ternCalls++;
 				throw new Error("must not run");
@@ -202,7 +179,6 @@ test("br failure aborts before mail and tern", async () => {
 			now: () => HOUR,
 		});
 		expect(result.status).toBe("BR_FAILED");
-		expect(mailCalls).toBe(0);
 		expect(ternCalls).toBe(0);
 		expect(result.dropPath).toBeNull();
 		expect(existsSync(dropDir)).toBe(false);

@@ -187,16 +187,15 @@ test("LANDPIPE1 review auto FIX lands nothing and routes findings to the author 
 	const data = result.data as { review: { verdict: string; routed: string[]; findings: string[] } };
 	expect(data.review.verdict).toBe("FIX");
 	expect(data.review.routed).toContain("checkout-file");
-	expect(data.review.routed).toContain("mail");
+	// NOAM2: Agent Mail is retired, so the checkout file is the only author seam.
+	expect(data.review.routed).not.toContain("mail");
 	expect(calls.review).toBe(1);
 	expect(remoteHead(work)).toBe(before);
 	expect(git(work, ["rev-parse", "HEAD"]).trim()).toBe(headBefore);
 	const findings = join(co, "land-review-TEST.md");
 	expect(existsSync(findings)).toBe(true);
 	expect(readFileSync(findings, "utf8")).toContain("No test covers the new branch.");
-	const mail = readFileSync(files.mail, "utf8");
-	expect(mail).toContain("AuthorSeat");
-	expect(mail).toContain("No test covers the new branch.");
+	expect(readFileSync(files.mail, "utf8")).toBe("");
 });
 
 test("LANDPIPE1 planted negative: an unparseable review verdict lands nothing", async () => {
