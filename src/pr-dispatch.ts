@@ -39,10 +39,9 @@ function gitOut(repo: string, args: readonly string[]): { rc: number | null; out
 	}
 }
 
-function ghApi(repo: string, path: string): { rc: number | null; out: string } | null {
-	const seam = process.env.OMP_KIT_GH;
+function ghApi(repo: string, path: string, args: readonly string[] = []): { rc: number | null; out: string } | null {
 	try {
-		const run = kitlibRunSync(seam === undefined ? ["gh", "api", path] : [seam, "api", path],
+		const run = kitlibRunSync([process.env.OMP_KIT_GH ?? "gh", "api", path, ...args],
 			{ cwd: repo, deadline_s: 60, max_output_bytes: 4 * 1024 * 1024, env: inheritedEnv() });
 		return { rc: run.rc ?? null, out: decoder.decode(run.stdout) };
 	} catch {
@@ -98,8 +97,8 @@ export function usesOf(text: string): Use[] {
 }
 
 /** The mode `git ls-tree` reports for one path on `origin/main`, or null when it names nothing. */
-function treeMode(repo: string, path: string): string | null {
-	const listed = gitOut(repo, ["ls-tree", "origin/main", "--", path]);
+function treeMode(repo: string, path: string, revision = "origin/main"): string | null {
+	const listed = gitOut(repo, ["ls-tree", revision, "--", path]);
 	if (listed.rc !== 0) return null;
 	const first = listed.out.split("\n")[0] ?? "";
 	const mode = /^(\d{6})\s/.exec(first)?.[1];
@@ -122,7 +121,7 @@ function linkPath(from: string, body: string): { path: string } | { why: string 
 }
 
 /** Every local file a workflow reaches, transitively, depth-bounded, following Git symlinks. */
-function localClosure(repo: string, root: string): { paths: string[] } | { why: string } {
+function localClosure(repo: string, root: string, revision = "origin/main"): { paths: string[] } | { why: string } {
 	const seen = new Set<string>();
 	const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }];
 	/** Follow every Git symlink at `path`, returning the file it finally names. */
@@ -136,8 +135,8 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 		// file is a diamond, not a cycle, and a shared target must not refuse either of them.
 		const onPath = new Set<string>();
 		for (;;) {
-			if (treeMode(repo, resolved) !== "120000") break;
-			const body = gitOut(repo, ["show", `origin/main:${resolved}`]);
+			if (treeMode(repo, resolved, revision) !== "120000") break;
+			const body = gitOut(repo, ["show", `${revision}:${resolved}`]);
 			if (body.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
 			const linked = linkPath(resolved, body.out);
 			if ("why" in linked) return { why: linked.why };
@@ -146,7 +145,7 @@ function localClosure(repo: string, root: string): { paths: string[] } | { why: 
 			links.push(resolved);
 			resolved = linked.path;
 		}
-		const file = gitOut(repo, ["show", `origin/main:${resolved}`]);
+		const file = gitOut(repo, ["show", `${revision}:${resolved}`]);
 		if (file.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
 		return { path: resolved, file, links };
 	};
@@ -241,31 +240,28 @@ export function runIdOf(detailsUrl: string): number | null {
 	return match?.[1] === undefined ? null : Number(match[1]);
 }
 
+function fieldOf(value: unknown, key: string): unknown {
+	return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : null;
+}
+
 function stringField(value: unknown, key: string): string | null {
-	if (typeof value !== "object" || value === null) return null;
-	const record: Record<string, unknown> = Object.fromEntries(Object.entries(value));
-	const field = record[key];
+	const field = fieldOf(value, key);
 	return typeof field === "string" ? field : null;
 }
 
 function numberField(value: unknown, key: string): number | null {
-	if (typeof value !== "object" || value === null) return null;
-	const record: Record<string, unknown> = Object.fromEntries(Object.entries(value));
-	const field = record[key];
+	const field = fieldOf(value, key);
 	return typeof field === "number" ? field : null;
 }
 
 function objectField(value: unknown, key: string): Record<string, unknown> | null {
-	if (typeof value !== "object" || value === null) return null;
-	const field = (value as Record<string, unknown>)[key];
+	const field = fieldOf(value, key);
 	return typeof field === "object" && field !== null && !Array.isArray(field)
 		? field as Record<string, unknown> : null;
 }
 
 function listField(value: unknown, key: string): unknown[] | null {
-	if (typeof value !== "object" || value === null) return null;
-	const record: Record<string, unknown> = Object.fromEntries(Object.entries(value));
-	const field = record[key];
+	const field = fieldOf(value, key);
 	return Array.isArray(field) ? field : null;
 }
 
@@ -299,24 +295,190 @@ export function closureMismatch(repo: string, route: GateRoute, sha: string, all
 	return null;
 }
 
-/**
- * A gate transition needs both the candidate's ordinary CI and the prior policy
- * run in a separate PR context. This reader does not replace non-author review.
- * It never permits a mutable remote workflow in the ordinary closure checker.
- */
-export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, pr: number, url: string | null): PrCiVerdict {
-	const verdict = (state: PrCiVerdict["state"], detail: string, failed: string[] = []): PrCiVerdict =>
+const POLICY_WRAPPER = ".github/workflows/gate-transition.yml";
+const POLICY_CI = ".github/workflows/ci.yml";
+const POLICY_JOIN = "cli-contracts (ubuntu-24.04)";
+const SHA = /^[0-9a-f]{40}$/;
+const HISTORICAL_TITLE = "prior-policy PR ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }}";
+const REPLAY_TITLE = "${{ github.event_name == 'workflow_dispatch' && "
+	+ "format('prior-policy replay PR {0} {1} base {2} successor {3}', inputs.pr, inputs.reviewed_sha, github.sha, inputs.successor) || "
+	+ "format('prior-policy PR {0} {1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}";
+
+type PriorPolicyScope = { base: string; successor: string; runId?: number };
+type PriorPolicyVerdict = PrCiVerdict & {
+	replay?: { base: string; successor: string; reviewed: string; pr: number; runId: number; attempt: number; proposedRunId: number; proposedAttempt: number };
+};
+type RepoApi = (path: string, args?: readonly string[]) => unknown;
+type PolicyResult = (state: PrCiVerdict["state"], detail: string, failed?: string[]) => PriorPolicyVerdict;
+
+function positiveId(value: number | null): value is number {
+	return value !== null && Number.isSafeInteger(value) && value > 0;
+}
+
+function completeRows(value: unknown, key: string): unknown[] | null {
+	const rows = listField(value, key);
+	return rows !== null && numberField(value, "total_count") === rows.length ? rows : null;
+}
+
+function attemptJobs(api: RepoApi, id: number, attempt: number, head: string): unknown[] | null {
+	const jobs = completeRows(api(`actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`), "jobs");
+	return jobs !== null && jobs.every(job => stringField(job, "name") !== null && numberField(job, "run_id") === id
+		&& numberField(job, "run_attempt") === attempt && stringField(job, "head_sha") === head
+		&& stringField(job, "status") === "completed") ? jobs : null;
+}
+
+function matchesRepo(row: unknown, slug: string, id: number): boolean {
+	return numberField(row, "id") === id && stringField(row, "full_name") === slug && fieldOf(row, "private") === false;
+}
+
+function matchesPull(row: unknown, pr: number, sha: string, repositoryId: number): boolean {
+	const head = objectField(row, "head");
+	const base = objectField(row, "base");
+	return numberField(row, "number") === pr && stringField(head, "sha") === sha && stringField(base, "ref") === "main"
+		&& numberField(objectField(head, "repo"), "id") === repositoryId && numberField(objectField(base, "repo"), "id") === repositoryId;
+}
+
+function trustedReplayWrapper(workflow: unknown): boolean {
+	const dispatcher = objectField(objectField(objectField(workflow, "on"), "workflow_dispatch"), "inputs");
+	const jobs = objectField(workflow, "jobs");
+	const replay = objectField(jobs, "replay-policy");
+	const inputs = objectField(replay, "with");
+	return stringField(workflow, "run-name") === REPLAY_TITLE && jobs !== null && Object.keys(jobs).length === 3
+		&& objectField(jobs, "replay-scope") !== null
+		&& ["base", "successor", "reviewed_sha", "pr"].every(key =>
+			stringField(objectField(dispatcher, key), "type") === "string" && fieldOf(objectField(dispatcher, key), "required") === true)
+		&& stringField(replay, "needs") === "replay-scope" && stringField(replay, "uses") === `./${POLICY_CI}`
+		&& replay !== null && !Object.hasOwn(replay, "secrets")
+		&& inputs !== null && Object.keys(inputs).length === 2 && stringField(inputs, "source_sha") === "${{ inputs.successor }}"
+		&& fieldOf(inputs, "defer_signed_consumers") === true;
+}
+
+/** The original PR remains separate evidence: the proposed CI must run its own join on the reviewed head. */
+function proposedPolicy(api: RepoApi, slug: string, repositoryId: number, pull: unknown, pr: number, sha: string, verdict: PolicyResult):
+	{ id: number; attempt: number } | PrCiVerdict {
+	const workflow = api("actions/workflows/ci.yml");
+	const workflowId = numberField(workflow, "id");
+	const runs = completeRows(api(`actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=100`), "workflow_runs");
+	if (!positiveId(workflowId) || stringField(workflow, "path") !== POLICY_CI || stringField(workflow, "state") !== "active" || runs === null)
+		return verdict("unavailable", "cannot authenticate the proposed CI workflow and its complete run list");
+	let newest: { id: number; row: unknown } | undefined;
+	for (const row of runs) {
+		const id = numberField(row, "id");
+		if (!positiveId(id)) return verdict("unavailable", "proposed CI run has no provider ID");
+		if (newest === undefined || id > newest.id) newest = { id, row };
+	}
+	if (newest === undefined) return verdict("pending", "proposed CI has not reported on the reviewed head");
+	const { id, row } = newest;
+	const attempt = numberField(row, "run_attempt");
+	const related = listField(row, "pull_requests");
+	const branch = stringField(objectField(pull, "head"), "ref");
+	if (!positiveId(attempt) || numberField(row, "workflow_id") !== workflowId || stringField(row, "path") !== POLICY_CI
+		|| stringField(row, "event") !== "pull_request" || stringField(row, "head_sha") !== sha
+		|| branch === null || stringField(row, "head_branch") !== branch
+		|| !matchesRepo(objectField(row, "repository"), slug, repositoryId) || !matchesRepo(objectField(row, "head_repository"), slug, repositoryId)
+		|| related === null || (related.length > 0 && !related.some(item => matchesPull(item, pr, sha, repositoryId))))
+		return verdict("unavailable", "proposed CI run does not bind the original PR and reviewed head");
+	if (stringField(row, "status") !== "completed") return verdict("pending", `proposed CI run ${id} has not completed`);
+	if (stringField(row, "conclusion") !== "success") return verdict("red", `proposed CI run ${id} did not pass`, [POLICY_CI]);
+	const jobs = attemptJobs(api, id, attempt, sha);
+	if (jobs === null) return verdict("unavailable", "could not authenticate the proposed CI run attempt's jobs");
+	const joins = jobs.filter(job => stringField(job, "name") === POLICY_JOIN);
+	if (joins.length !== 1 || stringField(joins[0], "conclusion") !== "success")
+		return verdict("unavailable", "proposed CI has no passing cli-contracts join");
+	if (jobs.some(job => !["success", "skipped"].includes(stringField(job, "conclusion") ?? "")))
+		return verdict("red", `proposed CI run ${id} has failed jobs`, [POLICY_CI]);
+	return { id, attempt };
+}
+
+/** Dispatch only on protected main. A resumed read names the returned run ID; it never searches old PR evidence. */
+function replayPolicy(api: RepoApi, slug: string, sha: string, pr: number, scope: PriorPolicyScope, verdict: PolicyResult,
+	mainIsCurrent: () => boolean, shards: readonly number[]): PriorPolicyVerdict {
+	const { base, successor } = scope;
+	const pull = api(`pulls/${pr}`);
+	const repositoryId = numberField(objectField(objectField(pull, "base"), "repo"), "id");
+	if (!positiveId(repositoryId) || stringField(pull, "state") !== "open" || !matchesPull(pull, pr, sha, repositoryId))
+		return verdict("unavailable", "live pull request does not bind the original same-repository PR and reviewed head");
+	const commit = api(`git/commits/${successor}`);
+	const parents = listField(commit, "parents");
+	if (stringField(commit, "sha") !== successor || parents?.length !== 1 || stringField(parents[0], "sha") !== base)
+		return verdict("unavailable", "provider does not carry the exact successor with protected main as sole parent");
+	const wrapper = api("actions/workflows/gate-transition.yml");
+	const workflowId = numberField(wrapper, "id");
+	if (!positiveId(workflowId) || stringField(wrapper, "path") !== POLICY_WRAPPER || stringField(wrapper, "state") !== "active")
+		return verdict("unavailable", "protected replay workflow is not active on the provider");
+	const proposed = proposedPolicy(api, slug, repositoryId, pull, pr, sha, verdict);
+	if ("state" in proposed) return proposed;
+	if (!mainIsCurrent()) return verdict("unavailable", "protected main changed before replay qualification");
+
+	const id = scope.runId ?? numberField(api("actions/workflows/gate-transition.yml/dispatches", [
+		"-X", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10", "-f", "ref=main",
+		"-f", `inputs[base]=${base}`, "-f", `inputs[successor]=${successor}`, "-f", `inputs[reviewed_sha]=${sha}`, "-f", `inputs[pr]=${pr}`,
+	]), "workflow_run_id");
+	if (!positiveId(id)) return verdict("unavailable", "provider did not return an exact protected dispatch run ID");
+	const attempt = 1; // A rerun is not a new dispatch. Obtain a new run ID instead.
+	const finish: PolicyResult = (state, detail, failed) => ({
+		...verdict(state, detail, failed),
+		replay: { base, successor, reviewed: sha, pr, runId: id, attempt, proposedRunId: proposed.id, proposedAttempt: proposed.attempt },
+	});
+
+	const run = api(`actions/runs/${id}`);
+	if (numberField(run, "id") !== id || numberField(run, "run_attempt") !== attempt || numberField(run, "workflow_id") !== workflowId
+		|| stringField(run, "path") !== POLICY_WRAPPER || stringField(run, "event") !== "workflow_dispatch"
+		|| stringField(run, "head_sha") !== base || stringField(run, "head_branch") !== "main"
+		|| stringField(run, "display_title") !== `prior-policy replay PR ${pr} ${sha} base ${base} successor ${successor}`
+		|| !matchesRepo(objectField(run, "repository"), slug, repositoryId)
+		|| !matchesRepo(objectField(run, "head_repository"), slug, repositoryId))
+		return finish("unavailable", "run identity does not bind the protected wrapper, original PR and exact replay tuple");
+	if (stringField(run, "status") !== "completed") return finish("pending", `protected replay run ${id} has not completed`);
+	const references = listField(run, "referenced_workflows");
+	if (references?.length !== 1 || stringField(references[0], "path") !== `${slug}/${POLICY_CI}@${base}`
+		|| stringField(references[0], "ref") !== "refs/heads/main" || stringField(references[0], "sha") !== base)
+		return finish("unavailable", "provider did not bind the replay to the reusable CI at the exact protected base");
+	if (stringField(run, "conclusion") !== "success") return finish("red", `protected replay run ${id} did not pass`, [POLICY_WRAPPER]);
+	const jobs = attemptJobs(api, id, attempt, base);
+	if (jobs === null) return finish("unavailable", "could not authenticate the protected replay attempt's jobs");
+	const required = new Set(["replay-scope", "replay-policy / resolve-omp-versions", `replay-policy / ${POLICY_JOIN}`,
+		...shards.map(shard => `replay-policy / fast-tests (${shard})`)]);
+	const seen = new Set<string>();
+	for (const job of jobs) {
+		const name = stringField(job, "name") ?? "";
+		const conclusion = stringField(job, "conclusion");
+		if (required.has(name) && seen.has(name)) return finish("unavailable", `required job ${name} is ambiguous`);
+		if (conclusion === "success") seen.add(name);
+		else if (conclusion !== "skipped" || required.has(name)) return finish("red", `job ${name} did not pass`, [name]);
+	}
+	if ([...required].some(name => !seen.has(name))) return finish("unavailable", "required protected replay jobs did not run");
+	const current = api(`actions/runs/${id}`);
+	const currentPull = api(`pulls/${pr}`);
+	const currentProposed = api(`actions/runs/${proposed.id}`);
+	if (numberField(current, "id") !== id || numberField(current, "run_attempt") !== attempt
+		|| stringField(current, "status") !== "completed" || stringField(current, "conclusion") !== "success"
+		|| numberField(currentProposed, "id") !== proposed.id || numberField(currentProposed, "run_attempt") !== proposed.attempt
+		|| stringField(currentProposed, "status") !== "completed" || stringField(currentProposed, "conclusion") !== "success"
+		|| stringField(currentPull, "state") !== "open" || !matchesPull(currentPull, pr, sha, repositoryId) || !mainIsCurrent())
+		return finish("unavailable", "protected main, original PR or CI attempt changed during qualification");
+	return finish("green", `protected run ${id} attempt ${attempt} passed base ${base} on exact successor ${successor}`);
+}
+
+/** Use the historical PR proof on unchanged main, or dispatch/read an explicitly scoped protected replay. */
+export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, pr: number, url: string | null,
+	scope?: PriorPolicyScope): PriorPolicyVerdict {
+	const verdict: PolicyResult = (state, detail, failed = []) =>
 		({ state, sha, pr, url, detail: `prior-policy ${detail}`, failed });
 	const slug = slugOf(repo);
-	const wrapper = ".github/workflows/gate-transition.yml";
-	if (slug?.toLowerCase() !== "jyeswak/omp-kit-companion" || route.kind !== "pr" || route.path !== ".github/workflows/ci.yml")
+	const wrapper = POLICY_WRAPPER;
+	if (slug?.toLowerCase() !== "jyeswak/omp-kit-companion" || route.kind !== "pr" || route.path !== POLICY_CI)
 		return verdict("unavailable", "transition is not installed for this gate");
 	const base = gitOut(repo, ["rev-parse", "origin/main"]).out.trim();
-	const prior = localClosure(repo, route.path);
+	if (scope !== undefined && (!SHA.test(sha) || !SHA.test(scope.successor) || !SHA.test(base) || base !== scope.base || !positiveId(pr)
+		|| (scope.runId !== undefined && !positiveId(scope.runId))))
+		return verdict("unavailable", "replay needs exact commits, the observed main base and a valid PR and run ID");
+	const prior = localClosure(repo, route.path, base);
 	if ("why" in prior || prior.paths.length !== 1 || prior.paths[0] !== route.path)
 		return verdict("unavailable", "cannot authenticate the complete main CI workflow closure");
 	// The candidate will become the next prior policy. Do not land a workflow
 	// that would strand the installed wrapper's exact-source call.
+	let shards: number[] = [];
 	for (const revision of [base, sha]) {
 		const source = gitOut(repo, ["show", `${revision}:${route.path}`]);
 		let definition: unknown;
@@ -331,10 +493,22 @@ export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, 
 			stringField(step, "uses")?.startsWith("actions/checkout@"));
 		if (checkouts?.length !== 1 || stringField(objectField(checkouts[0], "with"), "ref") !== "${{ inputs.source_sha }}")
 			return verdict("unavailable", `${role} CI fast-tests does not check out the exact wrapper source_sha`);
+		if (scope !== undefined) {
+			if (stringField(objectField(objectField(callable, "inputs"), "defer_signed_consumers"), "type") !== "boolean")
+				return verdict("unavailable", `${role} CI cannot defer signed release consumers during replay`);
+			if (revision === base) {
+				const matrix = objectField(objectField(fast, "strategy"), "matrix");
+				const declared = listField(matrix, "shard");
+				if (declared === null || declared.length === 0 || !declared.every((n): n is number => typeof n === "number" && positiveId(n))
+					|| new Set(declared).size !== declared.length)
+					return verdict("unavailable", "cannot derive required replay shards from the trusted base CI matrix");
+				shards = declared;
+			}
+		}
 	}
 	const trustedWrapper = gitOut(repo, ["rev-parse", `${base}:${wrapper}`]);
 	const candidateWrapper = gitOut(repo, ["rev-parse", `${sha}:${wrapper}`]);
-	if (trustedWrapper.rc !== 0 || candidateWrapper.rc !== 0 || trustedWrapper.out !== candidateWrapper.out || treeMode(repo, wrapper) !== "100644")
+	if (trustedWrapper.rc !== 0 || candidateWrapper.rc !== 0 || trustedWrapper.out !== candidateWrapper.out || treeMode(repo, wrapper, base) !== "100644")
 		return verdict("unavailable", "wrapper is missing or differs from the trusted main copy");
 	const wrapperSource = gitOut(repo, ["show", `${base}:${wrapper}`]);
 	const expected = `${slug}/${route.path}`;
@@ -342,20 +516,33 @@ export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, 
 	try { workflow = Bun.YAML.parse(wrapperSource.out); } catch { return verdict("unavailable", "wrapper is not readable YAML"); }
 	const declaredJobs = objectField(workflow, "jobs");
 	const caller = objectField(declaredJobs, "prior-policy");
-	if (wrapperSource.rc !== 0 || declaredJobs === null || Object.keys(declaredJobs).length !== 1
-		|| stringField(caller, "uses") !== `${expected}@main`
-		|| stringField(objectField(caller, "with"), "source_sha") !== "${{ github.event.pull_request.head.sha }}"
-		|| stringField(workflow, "run-name") !== "prior-policy PR ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }}")
-		return verdict("unavailable", "wrapper does not bind the sole main CI call to the exact PR source");
-	function readApi(path: string): unknown {
-		const response = ghApi(repo, `repos/${slug}/${path}`);
+	const hasReplay = trustedReplayWrapper(workflow);
+	const historical = declaredJobs !== null && Object.keys(declaredJobs).length === 1
+		&& stringField(workflow, "run-name") === HISTORICAL_TITLE;
+	if (wrapperSource.rc !== 0 || (!historical && !hasReplay) || stringField(caller, "uses") !== `${expected}@main`
+		|| stringField(objectField(caller, "with"), "source_sha") !== "${{ github.event.pull_request.head.sha }}")
+		return verdict("unavailable", "wrapper does not bind the trusted main CI call to the exact PR source");
+	function readApi(path: string, args?: readonly string[]): unknown {
+		const response = ghApi(repo, `repos/${slug}/${path}`, args);
 		if (response?.rc !== 0) return null;
 		try { return JSON.parse(response.out) as unknown; } catch { return null; }
 	}
-	const live = readApi("git/ref/heads/main");
-	const object = objectField(live, "object");
-	if (stringField(live, "ref") !== "refs/heads/main" || stringField(object, "type") !== "commit" || stringField(object, "sha") !== base)
-		return verdict("unavailable", "local main tracking ref does not match the provider; fetch and requalify");
+	function mainIsCurrent(): boolean {
+		const live = readApi("git/ref/heads/main");
+		const object = objectField(live, "object");
+		return stringField(live, "ref") === "refs/heads/main" && stringField(object, "type") === "commit" && stringField(object, "sha") === base;
+	}
+	if (!mainIsCurrent()) return verdict("unavailable", "local main tracking ref does not match the provider; fetch and requalify");
+	if (scope !== undefined) {
+		if (!hasReplay) return verdict("unavailable", "protected exact replay is not installed on the observed main base");
+		const proposedCI = gitOut(repo, ["rev-parse", `${sha}:${route.path}`]);
+		const successorCI = gitOut(repo, ["rev-parse", `${scope.successor}:${route.path}`]);
+		const successorWrapper = gitOut(repo, ["rev-parse", `${scope.successor}:${wrapper}`]);
+		if (proposedCI.rc !== 0 || successorCI.rc !== 0 || successorCI.out !== proposedCI.out
+			|| successorWrapper.rc !== 0 || successorWrapper.out !== trustedWrapper.out)
+			return verdict("unavailable", "successor does not carry the reviewed CI and trusted wrapper");
+		return replayPolicy(readApi, slug, sha, pr, scope, verdict, mainIsCurrent, shards);
+	}
 	const result = readApi(`actions/workflows/gate-transition.yml/runs?head_sha=${sha}&event=pull_request&per_page=100`);
 	const runs = listField(result, "workflow_runs");
 	if (runs === null || numberField(result, "total_count") !== runs.length)
