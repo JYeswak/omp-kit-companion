@@ -78,20 +78,19 @@ Stranded-work visibility remains on demand via `omp-kit doctor --scope work`
 
 `omp-kit imessage poll` relays Joshua's handle into the lead seat from the
 `imessage` object: `handle`, `seat` and `pane`, with `OMP_KIT_IMESSAGE_HANDLE`
-(`_SEAT`, `_PANE`) overrides. Two optional keys route a Tern seat: `cwd` is
-the seat's working directory for the Tern send and `project` is its Agent
-Mail project for `resolve-pane` (overrides `OMP_KIT_IMESSAGE_CWD`,
-`OMP_KIT_IMESSAGE_PROJECT`; both must be absolute paths). A
-`pane: "tern:<id>"` delivers through the same Tern send path as
-`omp-kit send <session> tern:<id> --cwd <cwd>` with `project` as the
-identity project; any other pane keeps the tmux send. A first poll with no
-cursor file starts at the current newest row and delivers nothing: only rows
-arriving after the bridge starts reach the seat. History arrives
-newest-first; rows before the cursor are the new arrivals and deliver
-oldest-first. A dispatched native steer whose proof is still pending at the
-seat's next turn boundary (`PROOF_TIMEOUT` / `GOAL_NOT_ADOPTED`) is recorded
-as `QUEUED` and advances the cursor, so the next tick never re-steers it;
-any other failure keeps the cursor for retry. In self-chat mode each typed
-message delivers once: the received echo (same text within 2 s, opposite
-is_from_me) is suppressed, and the reply-loop guard covers both copies of a
-reply.
+(`_SEAT`, `_PANE`) overrides. Use `pane: "tern:<id>"` for a lead seat with
+`kit-seat` loaded. The optional absolute `cwd` (`OMP_KIT_IMESSAGE_CWD`)
+restricts delivery to that working directory. The bridge no longer uses
+`project` or `OMP_KIT_IMESSAGE_PROJECT` to resolve an identity.
+
+The bridge submits one request to the seat's inbox and waits for its receipt;
+it never types into the composer. A missing, stale or wrong-directory seat
+record returns `NO_SEAT`, and tmux targets still return `TMUX_SEND_DISABLED`.
+These refusals leave the cursor in place for retry. A published request with
+unproved delivery is recorded as `QUEUED` with its request ID, not as
+delivered; the next poll does not submit it again.
+
+A first poll with no cursor starts at the current newest row and delivers
+nothing. Later polls relay new arrivals oldest-first. In self-chat mode the
+received echo (same text within 2 s, opposite `is_from_me`) is suppressed,
+and the reply-loop guard covers both copies of a reply.

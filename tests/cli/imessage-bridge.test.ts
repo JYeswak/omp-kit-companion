@@ -14,14 +14,12 @@ import {
 	pickChatForHandle,
 	pollBridge,
 	readBridgeConfig,
-	resolveBridgeSendTarget,
 	runBrief,
 	sanitizeInbound,
 	sendReply,
 	type BridgeConfig,
 	type Deliver,
 } from "../../src/imessage-bridge.ts";
-import { ternSteerQueued } from "../../src/send.ts";
 
 const source = resolve(import.meta.dir, "../..");
 const scratchRoot = join(source, "var", "agent-tmp");
@@ -575,23 +573,14 @@ test("IMSGLIVE1 fresh cursor delivers nothing pre-existing", async () => {
 	}
 });
 
-test("IMSGLIVE1 Tern seat config routes pane, cwd and identity project", () => {
+test("IMSGLIVE1 native seat config reads the pane and cwd binding", () => {
 	const home = join(scratch.path, "live-tern-config");
 	mkdirSync(home, { recursive: true });
 	const seatDir = join(scratch.path, "live-seat");
-	const projectDir = join(scratch.path, "live-project");
 	const watchPath = join(home, "fleet-watch.json");
-	writeFileSync(watchPath, JSON.stringify({ imessage: { handle: HANDLE, seat: "omp-chief", pane: "tern:8380920008540167", cwd: seatDir, project: projectDir } }));
+	writeFileSync(watchPath, JSON.stringify({ imessage: { handle: HANDLE, seat: "omp-chief", pane: "tern:8380920008540167", cwd: seatDir } }));
 	const resolved = readBridgeConfig(home, { ...unitEnv, OMP_KIT_FLEET_WATCH_CONFIG: watchPath });
-	expect(resolved.ok).toBe(true);
-	if (!resolved.ok) return;
-	expect(resolved.config.cwd).toBe(seatDir);
-	expect(resolved.config.project).toBe(projectDir);
-	expect(resolveBridgeSendTarget(resolved.config)).toEqual(
-		{ route: "tern", session: "omp-chief", pane: "tern:8380920008540167", cwd: seatDir, identityProject: projectDir });
-	// A bare pane with no Tern keys keeps the legacy tmux route.
-	expect(resolveBridgeSendTarget({ handle: HANDLE, seat: "s", pane: "%1", configPath: "unit" }))
-		.toEqual({ route: "tmux", session: "s", pane: "%1" });
+	expect(resolved).toMatchObject({ ok: true, config: { seat: "omp-chief", pane: "tern:8380920008540167", cwd: seatDir } });
 	// Env overrides win over the file.
 	const over = readBridgeConfig(home, { ...unitEnv, OMP_KIT_FLEET_WATCH_CONFIG: watchPath, OMP_KIT_IMESSAGE_CWD: seatDir });
 	expect(over.ok).toBe(true);
@@ -672,8 +661,8 @@ test("IMSGLIVE1 self-chat echo pair delivers once and the guard covers both repl
 	}
 });
 
-test("IMSGLIVE1 dispatched pending steer advances the cursor as QUEUED", async () => {
-	const stalled: Deliver = async () => ({ ok: false, marker: "m-queued", code: "PROOF_TIMEOUT", queued: true });
+test("IMSGLIVE1 a published request without delivery proof advances the cursor as QUEUED", async () => {
+	const stalled: Deliver = async () => ({ ok: false, marker: "m-queued", code: "SEAT_RECEIPT_TIMEOUT", queued: true });
 	const poll = await runUnitPoll("livequeued", unitConfig, stalled, undefined, undefined, toJsonLines(allowedRows));
 	expect(poll.status).toBe("OK");
 	expect(poll.queued).toBe(1);
@@ -684,29 +673,19 @@ test("IMSGLIVE1 dispatched pending steer advances the cursor as QUEUED", async (
 	expect(JSON.parse(readFileSync(join(jobs, "imessage-bridge.cursor.json"), "utf8"))).toMatchObject({ last_key: "g1" });
 	expect(lines(join(jobs, "imessage-bridge.deliveries.jsonl"))
 		.some(line => line.includes('"status":"QUEUED"') && line.includes('"marker":"m-queued"'))).toBe(true);
-	// The next tick does not re-steer the queued message.
+	// The next tick does not publish the queued message again.
 	const retry = await runUnitPoll("livequeued", unitConfig, async () => ({ ok: true, marker: "m2", code: "OK" }), undefined, undefined, toJsonLines(allowedRows));
 	expect(retry.delivered).toBe(0);
 	expect(retry.queued).toBe(0);
 });
 
-test("IMSGLIVE1 undispatched pending keeps the cursor for retry", async () => {
-	const ambiguous: Deliver = async () => ({ ok: false, marker: "", code: "SEND_AMBIGUOUS" });
+test("IMSGLIVE1 a request that was not published keeps the cursor for retry", async () => {
+	const ambiguous: Deliver = async () => ({ ok: false, marker: "", code: "SEAT_REQUEST_WRITE_FAILED" });
 	const poll = await runUnitPoll("liveamb", unitConfig, ambiguous, undefined, undefined, toJsonLines(allowedRows));
 	expect(poll.status).toBe("DELIVERY_FAILED");
 	expect(poll.queued).toBe(0);
-	expect(poll.receipt.delivery_code).toBe("SEND_AMBIGUOUS");
+	expect(poll.receipt.delivery_code).toBe("SEAT_REQUEST_WRITE_FAILED");
 	expect(poll.lastKey).toBe("g1");
-});
-
-test("IMSGLIVE1 ternSteerQueued admits only dispatched pendings", () => {
-	expect(ternSteerQueued("PENDING_CONSUME", "PROOF_TIMEOUT")).toBe(true);
-	expect(ternSteerQueued("PENDING_CONSUME", "GOAL_NOT_ADOPTED")).toBe(true);
-	expect(ternSteerQueued("PENDING_CONSUME", "SEND_AMBIGUOUS")).toBe(false);
-	expect(ternSteerQueued("PENDING_CONSUME", "SUPPRESSED_PENDING")).toBe(false);
-	expect(ternSteerQueued("OK", "PROVEN")).toBe(false);
-	expect(ternSteerQueued("NOT_DELIVERED", "UNTIL_DELIVERED_EXHAUSTED")).toBe(false);
-	expect(ternSteerQueued("REFUSED", "TERN_WINDOW_UNBOUND")).toBe(false);
 });
 
 // IMSGRUN1 (ompkit-1ra0d.240): the scheduled tick is `service run imessage-bridge`. Its job is

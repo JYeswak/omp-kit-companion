@@ -395,15 +395,16 @@ export function ternSendSeat(config: unknown, session: string, pane: string,
 		cwd: flags.cwd?.trim() || text(entry?.cwd) || text(entry?.repo) || (entry ? callerCwd : "") };
 }
 
-/**
- * IMSGLIVE1: a PENDING_CONSUME that actually dispatched this message —
- * proof pending at the seat's next turn boundary (PROOF_TIMEOUT for text,
- * GOAL_NOT_ADOPTED for goal-set). SEND_AMBIGUOUS (dispatch failed or
- * unknown) and SUPPRESSED_PENDING (an earlier attempt is pending; this one
- * never ran) are not dispatches of this message, so the cursor stays put.
- */
-export function ternSteerQueued(status: string, code: string): boolean {
-	return status === "PENDING_CONSUME" && (code === "PROOF_TIMEOUT" || code === "GOAL_NOT_ADOPTED");
+export async function dispatchCliSend(input: {
+	session: string; pane: string; message: string; dropDir: string;
+	noBeadReason?: string; untilDeliveredMs?: number; ternSeat?: TernSeatBinding;
+}) {
+	const { ternSeat, ...options } = input;
+	// The retired tmux route refuses before admission or any transport IO.
+	return ternSeat === undefined
+		? { route: "tmux" as const, result: await proveSend(options) }
+		: { route: "tern" as const, result: await proveTernCliSend({ ...options,
+			session: ternSeat.session, cwd: ternSeat.cwd, windowKey: ternSeat.windowKey }) };
 }
 
 /** SEND1 Tern route (rz5.125) for the CLI: a malformed address and an uncited dispatch each refuse with zero io and no
@@ -476,9 +477,7 @@ export async function proveTernCliSend(input: {
 /**
  * Tern verified delivery (ompkit-kdbz.2.4 TERNSEND). Observation and identity
  * come from plane-tern.ts (observeTernSeat/identifyTernSeat, imported, never
- * reimplemented); this file owns the send envelope: gating, one admission,
- * session-file proof, pending persistence and drop files. tmux/herdr paths
- * above are untouched.
+ * reimplemented); this file owns admission, proof, pending state and drop files.
  *
  * Admission (TERNADDR1, ompkit-fixjo): a seat with a window key (a `tern
  * --control EP` endpoint) gets one native turn via `tern ctl carly lua`, never

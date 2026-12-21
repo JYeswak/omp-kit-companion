@@ -86,13 +86,8 @@ export interface BridgeConfig {
 	seat: string;
 	pane: string;
 	configPath: string;
-	/**
-	 * IMSGLIVE1: optional Tern seat routing. When pane is `tern:<id>`,
-	 * cwd is the seat's working directory for the Tern send and project
-	 * is its Agent Mail identity project for resolve-pane.
-	 */
+	/** When set, only a native seat record from this working directory can receive the message. */
 	cwd?: string;
-	project?: string;
 }
 
 /** IMSGLIVE1: absolute-path form for the optional bridge cwd/project keys; longer than a handle line. */
@@ -112,8 +107,8 @@ export type BridgeConfigResult =
 
 /**
  * Resolve the bridge config: fleet-watch.json `imessage` object
- * ({handle, seat, pane}, plus optional Tern routing keys cwd and project)
- * with OMP_KIT_IMESSAGE_HANDLE/_SEAT/_PANE/_CWD/_PROJECT overrides.
+ * ({handle, seat, pane}, plus optional cwd binding)
+ * with OMP_KIT_IMESSAGE_HANDLE/_SEAT/_PANE/_CWD overrides.
  * No handle is configured by default; without one the bridge refuses to start.
  */
 export function readBridgeConfig(home: string, env: NodeJS.ProcessEnv = process.env): BridgeConfigResult {
@@ -151,31 +146,7 @@ export function readBridgeConfig(home: string, env: NodeJS.ProcessEnv = process.
 	if (cwd !== null && !isAbsolute(cwd)) {
 		return { ok: false, code: "IMESSAGE_CONFIG_INVALID", message: `${configPath} imessage.cwd must be an absolute path`, remediation: `Set imessage.cwd in ${configPath} (or OMP_KIT_IMESSAGE_CWD) to the Tern seat's absolute working directory; nothing was delivered.` };
 	}
-	const project = cleanPath(env.OMP_KIT_IMESSAGE_PROJECT ?? section.project);
-	if (project !== null && !isAbsolute(project)) {
-		return { ok: false, code: "IMESSAGE_CONFIG_INVALID", message: `${configPath} imessage.project must be an absolute path`, remediation: `Set imessage.project in ${configPath} (or OMP_KIT_IMESSAGE_PROJECT) to the seat's Agent Mail project directory; nothing was delivered.` };
-	}
-	return { ok: true, config: { handle, seat, pane, configPath, ...(cwd === null ? {} : { cwd }), ...(project === null ? {} : { project }) } };
-}
-
-/**
- * IMSGLIVE1: where one bridge text goes. A `tern:<id>` pane is a Tern seat
- * and delivers through the Tern send with the bridge cwd and identity
- * project; anything else is a tmux pane for the legacy proveSend path.
- */
-export interface BridgeSendTarget {
-	route: "tern" | "tmux";
-	session: string;
-	pane: string;
-	cwd?: string;
-	identityProject?: string;
-}
-
-export function resolveBridgeSendTarget(config: BridgeConfig): BridgeSendTarget {
-	if (!config.pane.startsWith("tern:")) return { route: "tmux", session: config.seat, pane: config.pane };
-	return { route: "tern", session: config.seat, pane: config.pane,
-		...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-		...(config.project === undefined ? {} : { identityProject: config.project }) };
+	return { ok: true, config: { handle, seat, pane, configPath, ...(cwd === null ? {} : { cwd }) } };
 }
 
 /** Locate the imsg binary: explicit OMP_KIT_IMSG_BIN first, then PATH. Null when absent. */
@@ -626,10 +597,8 @@ export async function pollBridge(options: PollOptions): Promise<PollResult> {
 		if (clean.trim() === "") { skipped += 1; continue; }
 		const proof = await deliver(inboundPrompt(config.handle, clean));
 		if (proof.queued === true) {
-			// Dispatched native steer with proof pending: the seat consumes
-			// it at its next turn boundary, so the cursor advances and the
-			// next tick never re-steers it. Only an explicit failure keeps
-			// the cursor for retry.
+			// The request was published but delivery is unproved. Advancing
+			// the cursor avoids publishing another copy on the next tick.
 			queued += 1;
 			if (proof.marker !== "") markers.push(proof.marker);
 			appendJsonLine(statePath(home, "imessage-bridge.deliveries.jsonl"),
