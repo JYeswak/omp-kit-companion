@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, truncateSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
-import { runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
+const MiB = 1024 * 1024;
+// Bun's default 5s can kill the test before the subprocess's own load-scaled guard.
+const readbackTest = (name: string, body: () => Promise<void>) => test(name, body, fixtureDeadlineS(15) * 1000);
 const repo = resolve(import.meta.dir, "../..");
 const script = resolve(repo, process.env.NOTICE_READBACK ?? "scripts/notice-subagent-readback.py");
 const decoder = new TextDecoder();
@@ -25,6 +28,15 @@ function put(path: string, text: string) {
 
 function jsonl(path: string, rows: unknown[]) {
 	return put(path, rows.map(row => JSON.stringify(row) + "\n").join(""));
+}
+
+function writeAt(path: string, offset: number, text: string) {
+	const fd = openSync(path, "r+");
+	try {
+		expect(writeSync(fd, text, offset)).toBe(Buffer.byteLength(text));
+	} finally {
+		closeSync(fd);
+	}
 }
 
 const homes: OwnedTmp[] = [];
@@ -55,17 +67,19 @@ function fixture() {
 		parentNotice(loaded: string, timestamp = parentTimestamp) {
 			return { ...notice, content: notice.content.replace("0.2.167", loaded), timestamp };
 		},
-		run(rc: number, stdout: string, ...args: string[]) {
-			const result = runFixture(["python3", script, ...args], {
+		async run(rc: number, stdout: string, ...args: string[]) {
+			const result = await runFixtureAsync(["python3", script, ...args], {
 				cwd: repo, env: { PATH: process.env.PATH, HOME: home },
 			});
-			expect(decoder.decode(result.stdout).trim(), decoder.decode(result.stderr)).toBe(stdout);
-			expect(result.rc).toBe(rc);
+			const actual = decoder.decode(result.stdout).trim();
+			const diagnostic = `python rc=${result.rc} stdout=${JSON.stringify(actual)} stderr=${JSON.stringify(decoder.decode(result.stderr))}`;
+			expect(result.rc, diagnostic).toBe(rc);
+			expect(actual, diagnostic).toBe(stdout);
 		},
 	};
 }
 
-test("attributes only a clean child started after its fixed parent's actual notice record", () => {
+readbackTest("attributes only a clean child started after its fixed parent's actual notice record", async () => {
 	const f = fixture();
 	f.release("0.2.168");
 	f.release("0.2.167");
@@ -77,54 +91,68 @@ test("attributes only a clean child started after its fixed parent's actual noti
 	f.child("changes.jsonl", later, [notice]);
 	const stale = f.child("stale.jsonl", later, [notice]);
 	utimesSync(stale, 1, 1);
-	f.run(0, "scanned=3 attributed=1 notices=0 skipped=0 fix=0.2.167", "--days", "1");
+	await f.run(0, "scanned=3 attributed=1 notices=0 skipped=0 fix=0.2.167", "--days", "1");
 });
 
-test("an old seat does not provide evidence, even across a version digit boundary", () => {
+readbackTest("an old seat does not provide evidence, even across a version digit boundary", async () => {
 	const f = fixture();
 	f.release("0.2.10");
 	f.release("0.2.11");
 	f.release("0.2.9", "NOTUPGNOTICESUB2");
 	jsonl(f.parent, [f.parentNotice("0.2.9"), { ...notice, content: "bad parent notice text" }]);
 	f.child("clean.jsonl", later);
-	f.run(1, "scanned=1 attributed=0 notices=0 skipped=0 fix=0.2.10");
+	await f.run(1, "scanned=1 attributed=0 notices=0 skipped=0 fix=0.2.10");
 });
 
-test("a notice in an attributed child fails, even when its content cannot be parsed", () => {
+readbackTest("a notice in an attributed child fails, even when its content cannot be parsed", async () => {
 	const f = fixture();
 	f.release("0.2.167");
 	jsonl(f.parent, [notice]);
 	f.child("leaked.jsonl", later, [notice, { ...notice, content: "malformed notice content" }]);
 	f.child("second-leak.jsonl", later, [{ ...notice, content: "malformed notice content" }]);
-	f.run(1, "scanned=2 attributed=2 notices=2 skipped=0 fix=0.2.167");
+	await f.run(1, "scanned=2 attributed=2 notices=2 skipped=0 fix=0.2.167");
 });
 
-test("refuses when no installed release records the fix", () => {
+readbackTest("refuses when no installed release records the fix", async () => {
 	const f = fixture();
 	f.release("0.2.167", "other fix");
 	f.child("clean.jsonl", later);
-	f.run(1, "scanned=0 attributed=0 notices=0 skipped=0 fix=none");
+	await f.run(1, "scanned=0 attributed=0 notices=0 skipped=0 fix=none");
 });
 
-test("deadline zero reports incomplete evidence with counts", () => {
+readbackTest("deadline zero reports incomplete evidence with counts", async () => {
 	const f = fixture();
 	f.release("0.2.167");
 	jsonl(f.parent, [notice]);
 	f.child("clean.jsonl", later);
-	f.run(1, "deadline\nscanned=0 attributed=0 notices=0 skipped=0 fix=none", "--deadline", "0");
+	await f.run(1, "deadline\nscanned=0 attributed=0 notices=0 skipped=0 fix=none", "--deadline", "0");
 });
 
-test("attributes a clean child after a large parent notice", () => {
+readbackTest("attributes a clean child after a large parent notice", async () => {
 	const f = fixture();
 	f.release("0.2.168");
 	f.release("0.2.167");
-	jsonl(f.parent, [notice]);
-	truncateSync(f.parent, 20 * 1024 * 1024);
+	jsonl(f.parent, [{ type: "session", timestamp: earlier }]);
+	// The notice starts more than 1 MiB before a read boundary and ends after it.
+	const largeNotice = { ...notice, details: { ...notice.details, text: "x".repeat(2 * MiB) } };
+	writeAt(f.parent, 8 * MiB - 5 * MiB / 4, `\n${JSON.stringify(largeNotice)}\n`);
+	truncateSync(f.parent, 20 * MiB);
 	f.child("clean.jsonl", later);
-	f.run(0, "scanned=1 attributed=1 notices=0 skipped=0 fix=0.2.167", "--days", "1");
+	truncateSync(f.child("big.jsonl", later), 17 * MiB);
+	await f.run(0, "scanned=2 attributed=1 notices=0 skipped=1 fix=0.2.167", "--days", "1");
 });
 
-test("oversize files and missing early headers cannot provide clean evidence", () => {
+readbackTest("does not treat the suffix of an over-limit parent row as a notice", async () => {
+	const f = fixture();
+	f.release("0.2.167");
+	jsonl(f.parent, [{ type: "session", timestamp: earlier }]);
+	// No line break before the notice-shaped bytes: they end a record larger than 16 MiB.
+	writeAt(f.parent, 24 * MiB, `${JSON.stringify(notice)}\n`);
+	f.child("clean.jsonl", later);
+	await f.run(1, "scanned=1 attributed=0 notices=0 skipped=0 fix=0.2.167");
+});
+
+readbackTest("oversize files and missing early headers cannot provide clean evidence", async () => {
 	const f = fixture();
 	f.release("0.2.167");
 	jsonl(f.parent, [notice]);
@@ -134,5 +162,5 @@ test("oversize files and missing early headers cannot provide clean evidence", (
 		...Array.from({ length: 5 }, () => ({ type: "title" })),
 		{ type: "session", timestamp: later, parentSession: f.parent },
 	]);
-	f.run(1, "scanned=2 attributed=0 notices=0 skipped=2 fix=0.2.167");
+	await f.run(1, "scanned=2 attributed=0 notices=0 skipped=2 fix=0.2.167");
 });
