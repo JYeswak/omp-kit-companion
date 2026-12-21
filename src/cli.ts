@@ -4,7 +4,7 @@ import { pipelineCommand } from "./bead-pipeline.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { reviewApproveCommand } from "./approval-command.ts";
 import { sliceVerify } from "./slice-verify.ts";
-import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject, verifySweep } from "./verify.ts";
+import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject, verifySweep } from "./verify.ts"; import { rebindVerifyLedger, resolveVerifyStateRoot } from "./verify-ledger.ts"; import { runLedgerRebindCommand } from "./verify-ledger-rebind.ts";
 import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-close.ts";
 import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
@@ -6158,7 +6158,7 @@ registerCommandHandler("verify", async request => {
 	const res = await verifyBead({ bead: request.argument, exportSha: exportSha.trim(), repo, trackerRepo, actor: recorder, family, lesson, dryRun, ...(lessonClass === undefined ? {} : { lessonClass }), ...(lessonTarget === undefined ? {} : { lessonTarget }), ...(selfReplay ? { selfReplay } : {}), ...(verifier === undefined ? {} : { verifier }), ...(inputs.length > 0 ? { inputs, inputProducer: process.ppid } : {}) });
 	const code = res.code === "SELF_REPLAY" ? (res.ok ? (res.receipt?.path === null ? 2 : 0) : 1) : res.code === "CLOSED" || res.code === "DRY_RUN" ? 0 : res.code === "REWORK" ? 1 : 2;
 	return { code, data: { overall: res.code, bead: res.bead, export: res.export, replays: res.replays, acts: res.acts, log: res.log, ...(res.receipt === undefined ? {} : { receipt: res.receipt }), ...(res.child === undefined ? {} : { child: res.child }), ...(res.rollback === undefined ? {} : { rollback: res.rollback }) }, verification: res.code === "DRY_RUN" || res.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
-});
+}); registerCommandHandler("verify ledger", request => runLedgerRebindCommand(request, resolveVerifyStateRoot(process.env), rebindVerifyLedger));
 registerCommandHandler("verify sweep", async request => {
 	const flag = request.flags.get("--tracker");
 	const trackers = typeof flag === "string" ? flag.split("\n") : [];
