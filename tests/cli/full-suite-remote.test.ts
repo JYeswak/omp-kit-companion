@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readlinkSync, readdirSync, readFileSy
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
 import "./full-suite-likely-first-fixture.ts";
 
@@ -331,7 +331,7 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 		installFixtureRole(home, pins, ready);
 	}
 	const env = cleanEnv();
-	Object.assign(env, {
+	Object.assign(env, fixtureDiskObservation(dir), {
 		FULL_SUITE_REMOTE: "1", FULL_SUITE_REMOTE_WORKERS: "omp-suite@worker-1 omp-suite@worker-2",
 		FULL_SUITE_REMOTE_SSH: join(dir, "ssh"), FIXTURE_HOSTS: hosts, FIXTURE_BIN: bin,
 	});

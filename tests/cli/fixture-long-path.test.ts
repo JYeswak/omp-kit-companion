@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("fixture-long-path");
@@ -14,6 +14,7 @@ afterAll(() => scratch.cleanup());
 const repo = join(scratch.path, "repo");
 const env: Record<string, string | undefined> = {
 	...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+	...fixtureDiskObservation(scratch.path),
 	TMPDIR: scratch.path,
 	GIT_CEILING_DIRECTORIES: scratch.path,
 	GIT_CONFIG_GLOBAL: "/dev/null",

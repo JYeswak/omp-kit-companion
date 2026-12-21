@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtureDiskObservation } from "./fixture-process.ts";
 import { command, fixture, git, registerPushCheck, remoteHead, repoRoot, scratch } from "./private-index-land.helpers.ts";
 
 /** LANDSIBLING1 (ompkit-1ra0d.218.2): a fake ovnfs that models `new --name N --rev R` as a full copy of the calling
@@ -105,7 +106,7 @@ export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, ba
 	}
 	return {
 		work, fakeBin, bare, base, reviewed, held, calls, copyRoot,
-		env: { OVNFS_CALL_LOG: calls, OVNFS_COPY_ROOT: copyRoot },
+		env: { ...fixtureDiskObservation(work), OVNFS_CALL_LOG: calls, OVNFS_COPY_ROOT: copyRoot },
 		hold: [{ agent: "DarkFern", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }],
 	};
 }
