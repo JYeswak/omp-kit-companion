@@ -9,6 +9,10 @@ case ${1-} in
   --plant-release-cancel)
     cd "$ROOT" || exit 1
     exec sh scripts/plant-parent.sh .github/workflows/ci.yml OMP_KIT_TEST_CI_WORKFLOW -- sh tests/cli/ci-concurrency.test.sh ;;
+  --plant-release-ratchet)
+    cd "$ROOT" || exit 1
+    exec sh scripts/plant-parent.sh scripts/test-quarantine.ts RELEASE_RATCHET_PLANT -- \
+      bun test ./tests/cli/test-quarantine.test.ts -t 'qualifies a complete run' ;;
 esac
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$ROOT/scripts/kitlib-tmp.sh"

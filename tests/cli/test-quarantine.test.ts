@@ -2,9 +2,12 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkRegistry, gate, readJunit, type QuarantineEntry } from "../../scripts/test-quarantine.ts";
+import type * as Quarantine from "../../scripts/test-quarantine.ts";
 
-const script = resolve(import.meta.dir, "../../scripts/test-quarantine.ts");
+type QuarantineEntry = Quarantine.QuarantineEntry;
+const script = process.env.RELEASE_RATCHET_PLANT ?? resolve(import.meta.dir, "../../scripts/test-quarantine.ts");
+// The planted witness loads the parent module rather than the candidate.
+const { checkRegistry, checkReleaseBaselineTransition, gate, readJunit }: typeof Quarantine = await import(script);
 const TODAY = "2026-10-19";
 const FAILING = "fixture.test.ts::flaky group > intermittent";
 const PASSING = "fixture.test.ts::steady";
@@ -20,6 +23,59 @@ function entry(overrides: Partial<QuarantineEntry> = {}): QuarantineEntry {
 	};
 }
 const registry = (...entries: QuarantineEntry[]) => JSON.stringify({ schema_version: 1, entries });
+const priorFailure = { test: FAILING, owner_bead: "ompkit-v66l.27.2", first_seen_run: "12345" };
+const releaseRegistry = (...entries: typeof priorFailure[]) => ({ schema_version: 1, seed_run: "12345", entries });
+
+test("RELEASERATCHET1 qualifies a complete run with only baseline failures", () => {
+	const xml = readFileSync(junit, "utf8");
+	const result = gate(checkRegistry(registry(), TODAY), readJunit(xml), 1, {
+		xml, baseline: releaseRegistry(priorFailure),
+	});
+	expect(result.exitCode, result.lines.join("\n")).toBe(0);
+	expect(result.lines).toContain(`RELEASE-BASELINE-FAIL ${FAILING} (bead ompkit-v66l.27.2, first seen run 12345)`);
+});
+
+test("RELEASERATCHET1 refuses a new failure or a truncated known failure run", () => {
+	const xml = readFileSync(junit, "utf8");
+	const release = { xml, baseline: releaseRegistry(priorFailure) };
+	const known = readJunit(xml);
+	const newFailure = gate(checkRegistry(registry(), TODAY), readJunit(xml.replace("intermittent", "new failure")), 1,
+		{ ...release, xml: xml.replace("intermittent", "new failure") });
+	expect(newFailure.exitCode).toBe(1);
+	expect(newFailure.lines).toContain("FAIL fixture.test.ts::flaky group > new failure");
+	const truncated = gate(checkRegistry(registry(), TODAY), known, 1, { ...release, xml: xml.split("</testsuites>")[0]! });
+	expect(truncated.exitCode).toBe(1);
+	expect(truncated.lines.join("\n")).toContain("incomplete release core JUnit");
+	const killed = gate(checkRegistry(registry(), TODAY), known, -15, release);
+	expect(killed.exitCode).toBe(1);
+	expect(killed.lines.join("\n")).toContain("exit -15");
+});
+test("RELEASERATCHET1 accepts shrink but refuses growth and re-bootstrap", () => {
+	const next = { ...priorFailure, test: PASSING };
+	const seeded = releaseRegistry(priorFailure);
+	expect(() => checkReleaseBaselineTransition(seeded, releaseRegistry())).not.toThrow();
+	expect(() => checkReleaseBaselineTransition(seeded, releaseRegistry(priorFailure, next))).toThrow("growth refused");
+	expect(() => checkReleaseBaselineTransition(releaseRegistry(), {
+		schema_version: 1, seed_run: "23456", entries: [{ ...priorFailure, first_seen_run: "23456" }],
+	}, { run: "23456", failures: new Set([FAILING]) })).toThrow("seed_run is immutable");
+});
+
+test("RELEASERATCHET1 bootstrap matches the complete run exactly and rejects mixed attribution", () => {
+	const empty = { schema_version: 1, seed_run: null, entries: [] };
+	// The seed's expected set comes from the actual Bun fixture rather than copying next.entries.
+	const failures = new Set(readJunit(readFileSync(junit, "utf8")).filter(row => row.status === "fail").map(row => row.id));
+	const evidence = { run: "12345", failures };
+	expect(() => checkReleaseBaselineTransition(empty, releaseRegistry(priorFailure), evidence)).not.toThrow();
+	expect(() => checkReleaseBaselineTransition(empty, releaseRegistry(
+		priorFailure, { ...priorFailure, test: PASSING },
+	), evidence)).toThrow("exactly match");
+	expect(() => checkReleaseBaselineTransition(empty, releaseRegistry(), evidence)).toThrow("exactly match");
+	expect(() => checkReleaseBaselineTransition(empty, releaseRegistry(priorFailure))).toThrow("exactly match");
+	expect(() => checkReleaseBaselineTransition(empty, releaseRegistry(
+		priorFailure, { ...priorFailure, test: PASSING, first_seen_run: "23456" },
+	), evidence)).toThrow("foreign-run");
+});
+
 function cli(args: string[], entries: QuarantineEntry[]) {
 	const file = join(temp, `registry-${Math.random().toString(36).slice(2)}.json`);
 	writeFileSync(file, registry(...entries));

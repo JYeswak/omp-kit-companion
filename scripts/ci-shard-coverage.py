@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import runpy
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -83,7 +84,9 @@ def check(repo: Path, junit_dir: Path, shards: int, roots: list[str], ignores: l
                 problems.append(f"DUPLICATE_FILE {name} shards={seen[name]},{index}")
             else:
                 seen[name] = index
-    expected = expected_files(repo, roots, ignores)
+    tier_tools = Path(__file__).resolve().parents[1] / ".github" / "long-tier-tools.py"
+    declared = runpy.run_path(str(tier_tools))["excluded"]()
+    expected = expected_files(repo, roots, [*ignores, *declared])
     problems += [f"NOT_RUN {name}" for name in sorted(expected - set(seen))]
     problems += [f"UNEXPECTED_FILE {name}" for name in sorted(set(seen) - expected)]
     if not problems:
