@@ -5,8 +5,13 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import { defaultLiveness, fleetTestTmpBase, planScratch, resolveScratchRootEntries, resolveScratchRoots } from "../../src/scratch.ts";
+import * as Candidate from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+
+// The planted replay loads the exact parent's resolver; the CLI fixture still exercises the candidate.
+const scratch: typeof Candidate = process.env.KIT_SCRATCH_ROOTS_MODULE
+	? await import(process.env.KIT_SCRATCH_ROOTS_MODULE) : Candidate;
+const { applyScratch, defaultLiveness, fleetTestTmpBase, planScratch, resolveScratchRootEntries, resolveScratchRoots } = scratch;
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const scratchParent = join(repoRoot, "var", "agent-tmp");
@@ -144,7 +149,11 @@ test("a symlink alias and its real path are one root, whichever way each is name
 	const link = join(aliasParent, "only-alias");
 	symlinkSync(target, link);
 	writeWatch(only, { sessions: [{ session: "alias-only", repo: link }] });
-	expect(entryFor(only, join(target, "var", "agent-tmp"))).toEqual({ root: join(target, "var", "agent-tmp"), sources: ["fleet-watch:alias-only"] });
+	const targetRoot = join(target, "var", "agent-tmp");
+	expect(entryFor(only, targetRoot)).toEqual({ root: targetRoot, sources: ["fleet-watch:alias-only"] });
+	expect(resolveScratchRootEntries(only, "retirement").find(entry => entry.root === targetRoot)).toBeUndefined();
+	expect(resolveScratchRootEntries(home, "retirement").find(entry => entry.root === root))
+		.toEqual({ root, sources: ["developer", "fleet-watch:b"] });
 });
 
 test("without fleet-watch.json the roots equal the earlier list exactly, in order", () => {
@@ -200,11 +209,20 @@ test("an unusable fleet-watch.json, a relative repo, a missing or symlinked scra
 	// The symlinked `var` leads somewhere that really holds agent-tmp, so only the symlink check can refuse it.
 	mkdirSync(join(parent, "elsewhere", "agent-tmp"), { recursive: true });
 	symlinkSync(join(parent, "elsewhere"), join(linked, "var"));
+	const linkedRepo = join(parent, "linked-repo");
+	const missing = join(parent, "missing");
+	const cycle = join(parent, "cycle");
+	symlinkSync("linked-var", linkedRepo);
+	symlinkSync("absent", missing);
+	symlinkSync("cycle", cycle);
 	// A relative repo that resolves against the working directory (the repository root) must still be refused.
 	const relativeRepo = repoWithScratch(fixtureDir("roots-relative"), "rel");
 	cleanup.push(join(relativeRepo, ".."));
 	const relative = relativeRepo.slice(repoRoot.length + 1);
-	for (const config of ["not json", "[]", "null", { sessions: "x" }, { sessions: [{ session: "s", repo: relative }, { session: "s", repo: noScratch }, { session: "s", repo: linked }, { session: "s" }, 7, null] }]) {
+	for (const config of ["not json", "[]", "null", { sessions: "x" }, {
+		sessions: [...[relative, noScratch, linked, linkedRepo, missing, cycle].map(repo => ({ session: "s", repo })),
+			{ session: "s" }, 7, null],
+	}]) {
 		writeWatch(home, config);
 		expect(resolveScratchRoots(home)).toEqual(baseline);
 	}
@@ -212,6 +230,33 @@ test("an unusable fleet-watch.json, a relative repo, a missing or symlinked scra
 	writeWatch(home, { sessions: [{ session: "s", repo: real }] });
 	process.env.OMP_KIT_SCRATCH_ROOTS = `/a${delimiter}/b`;
 	expect(resolveScratchRootEntries(home)).toEqual([{ root: "/a", sources: ["override"] }, { root: "/b", sources: ["override"] }]);
+});
+
+test("a fleet-watch alias into a blocked mount is not discovered", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-mount");
+	cleanup.push(parent);
+	const target = repoWithScratch(parent, "mount");
+	const alias = join(parent, "alias");
+	symlinkSync("mount", alias);
+	const targetRoot = join(target, "var", "agent-tmp");
+	writeWatch(home, { sessions: [{ session: "blocked", repo: alias }] });
+	expect(entryFor(home, targetRoot)?.sources).toEqual(["fleet-watch:blocked"]);
+	let discovered: string[] | undefined;
+	const result = applyScratch(home, {
+		home, liveness: defaultLiveness(), systemTempBases: [], cursorStore: null, probeNetworkMounts: true,
+		run: args => args[0] === "mount" ? { code: 0, stdout: `server:/ on ${target} (nfs, nodev)\n`, stderr: "" }
+			: { code: null, stdout: "", stderr: "" },
+		statfs: () => {
+			discovered ??= resolveScratchRoots(home);
+			// Scope the destructive walker to an empty fixture root, never to ambient temp roots.
+			process.env.OMP_KIT_SCRATCH_ROOTS = join(parent, "empty");
+			return { bavail: 500, blocks: 1000 };
+		},
+	});
+	expect(result.blockedMounts?.map(mount => mount.mount)).toEqual([target]);
+	expect(discovered).toBeDefined();
+	expect(discovered).not.toContain(targetRoot);
 });
 
 test("roots are de-duplicated by real path even when the home directory is named through an alias", () => {
