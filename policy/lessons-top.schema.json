@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:omp-kit:lessons-top:v1",
+  "title": "omp-kit lessons top --json response",
+  "description": "Draft contract for the producer shipping after garrytan-lessons revision 8 builds; not implemented at the parent. Only data.schema versions the lessons payload; tool_version is the installed package version. A caller consumes rows only on process rc 0, ok:true and data.schema=omp-kit.lessons-top/v1. Unknown future versions and refusals are not empty results.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ok", "tool_version", "data", "meta", "warnings", "commands", "errors"],
+  "properties": {
+    "ok": {"type": "boolean"},
+    "tool_version": {"type": "string", "minLength": 1},
+    "data": {},
+    "meta": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "verification"],
+      "properties": {
+        "schema_version": {"const": "1"},
+        "verification": {"enum": ["PERFORMED", "NOT_RUN", "UNVERIFIED"]}
+      }
+    },
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "commands": {"type": "array", "items": {"type": "string"}},
+    "errors": {"type": "array", "items": {"$ref": "#/$defs/error"}}
+  },
+  "oneOf": [
+    {"properties": {
+      "ok": {"const": true},
+      "meta": {"properties": {"verification": {"const": "PERFORMED"}}},
+      "errors": {"maxItems": 0},
+      "data": {"$ref": "#/$defs/top"}
+    }},
+    {"properties": {
+      "ok": {"const": false},
+      "meta": {"properties": {"verification": {"enum": ["NOT_RUN", "UNVERIFIED"]}}},
+      "errors": {"minItems": 1},
+      "data": {"$ref": "#/$defs/refusal"}
+    }}
+  ],
+  "$defs": {
+    "kind": {"enum": ["loss", "win", "hindsight"]},
+    "id": {"type": "string", "pattern": "^lesson_[0-9a-f]{64}$"},
+    "error": {
+      "type": "object", "additionalProperties": false,
+      "required": ["code", "message", "remediation"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string", "minLength": 1},
+        "remediation": {"type": "string", "minLength": 1}
+      }
+    },
+    "refusal": {
+      "description": "Kit-standard refusal; no rows on error. rc 2 invalid flags/filter/limit, rc 3 configured source invalid or unavailable. Standard CLI errors can also surface (for example rc 1 HANDLER_FAILED). Match errors[*].code, never parse message text.",
+      "type": "object", "additionalProperties": false,
+      "required": ["overall"],
+      "properties": {
+        "overall": {"enum": ["NOT_RUN", "UNVERIFIED"]},
+        "diagnostics_path": {"type": ["string", "null"]}
+      }
+    },
+    "top": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "overall", "kind", "limit", "rows"],
+      "properties": {
+        "schema": {"const": "omp-kit.lessons-top/v1"},
+        "overall": {"const": "OK"},
+        "kind": {"oneOf": [{"$ref": "#/$defs/kind"}, {"type": "null"}], "description": "Canonical filter, null for all kinds."},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10},
+        "rows": {"type": "array", "maxItems": 30, "items": {"$ref": "#/$defs/row"}, "description": "At most limit rows. Filter first, cluster before truncating. Order by score descending, recurrence descending, representative id ascending (code-unit order). On a non-null kind filter every row matches it."}
+      }
+    },
+    "row": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "class", "what", "evidence", "multiplier", "recurrence", "score"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id", "description": "Representative lesson id; selected by highest member multiplier, then smallest member id."},
+        "kind": {"$ref": "#/$defs/kind"},
+        "class": {"type": "string", "minLength": 1, "maxLength": 64},
+        "what": {"type": "string", "minLength": 1, "maxLength": 320, "description": "Representative, single-line, instruction-neutral lesson summary."},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 240, "description": "Representative bounded opaque evidence reference, not a transcript or dereference authority."},
+        "multiplier": {"type": "number", "minimum": 1, "maximum": 100, "multipleOf": 0.25, "description": "Maximum member multiplier; legacy and non-estimated rows contribute 1. Estimated ease is not observed speedup."},
+        "recurrence": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "Number of distinct attributable occurrences in the cluster, not the number of imports or ledger copies."},
+        "score": {"type": "number", "minimum": 1, "maximum": 100000000, "multipleOf": 0.25, "description": "Exactly multiplier * recurrence; rank on this value, not display rounding."}
+      }
+    }
+  },
+  "examples": [
+    {
+      "ok": true,
+      "tool_version": "0.0.0-example",
+      "data": {
+        "schema": "omp-kit.lessons-top/v1", "overall": "OK", "kind": "hindsight", "limit": 10,
+        "rows": [{"id": "lesson_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "kind": "hindsight", "class": "NOT_REPLAYABLE", "what": "Rehearse acceptance against the exact parent before writing the bead.", "evidence": "verify:fixture-1:acceptance-2", "multiplier": 4, "recurrence": 3, "score": 12}]
+      },
+      "meta": {"schema_version": "1", "verification": "PERFORMED"},
+      "warnings": [], "commands": [], "errors": []
+    },
+    {
+      "ok": false,
+      "tool_version": "0.0.0-example",
+      "data": {"overall": "NOT_RUN"},
+      "meta": {"schema_version": "1", "verification": "NOT_RUN"},
+      "warnings": [], "commands": [],
+      "errors": [{"code": "LESSONS_TOP_KIND_INVALID", "message": "Invalid --kind.", "remediation": "Use --kind loss, win, or hindsight."}]
+    }
+  ]
+}
