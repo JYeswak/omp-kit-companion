@@ -1,7 +1,7 @@
 import { UNOWNED_ACTIVE_RULE } from "./scratch.ts";
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE } from "./brief.ts";
 import { PROFILE_RECIPE_KINDS } from "./profile-recipes.ts";
-import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts"; import { WORKTREE_COMMAND } from "./worktree-resync.ts";
+import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts"; import { WORKTREE_COMMAND } from "./worktree-resync.ts"; import { VERIFY_LEDGER_COMMAND } from "./verify-ledger-rebind.ts";
 import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
@@ -1029,7 +1029,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 					properties: { bead: { type: "string" }, box: { type: "string" }, repo: { type: "string" }, reason: { type: "string" } },
 				} },
 			} },
-		},
+		}, VERIFY_LEDGER_COMMAND,
 		{ name: "sweep", description: "Classify EVERY acceptance box of every in_review bead as decidable, unparseable or pending-live, and exit 3 when any box cannot be judged: verification is exhaustive rather than sampled", usage: "verify sweep --tracker PATH [--json]", flags: [
 			{ name: "--tracker", value: "PATH", description: "Tracker repo to read (PATH/.beads/beads.db)" },
 		], example: "omp-kit verify sweep --tracker ~/Developer/omp-kit --json", runnable: false },

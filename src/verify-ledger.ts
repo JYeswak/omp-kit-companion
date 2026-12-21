@@ -5,6 +5,7 @@ import { appendJsonl, readJsonl } from "./kitlib/jsonl.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { privateLock } from "./kitlib/lock.ts";
 import type { WorkingModelEvidence } from "./model-ledger.ts";
+import { createLedgerRebind, hasUnknownPriorVerifyEpoch } from "./verify-ledger-rebind.ts";
 
 export interface OriginalClaimEvidence {
 	status: "KNOWN" | "UNKNOWN";
@@ -95,12 +96,12 @@ const CONTROL_NAMESPACE = "verify-ledger-control";
 const CONTROL = "control.json";
 const DAY_MS = 86_400_000;
 
-type VerifyEvent = {
+export type VerifyEvent = {
 	schema_version: 1; producer: typeof PRODUCER; phase: "begin" | "finalize" | "correction";
 	id: string; sequence: number; at: string; begin_digest: string;
 	context?: VerifyAttemptContext; evidence?: VerifyFinalEvidence; correction?: { reason: string; author?: OriginalClaimEvidence };
 };
-type Control = {
+export type Control = {
 	schema_version: 1; producer: typeof PRODUCER; epoch: string; coverage_floor: string; next_sequence: number;
 	pages: { day: string; dev: number; ino: number; size: number }[]; integrity_sha256?: string;
 };
@@ -348,7 +349,7 @@ function prepareRetention(directory: string, root: string, state: Control, now: 
 	expirePages(directory, state, now);
 	writeControl(root, state);
 }
-interface JournalRead { events: VerifyEvent[]; problems: string[]; bytes: number; pages: number; coverage_start: string | null; }
+interface JournalRead { events: VerifyEvent[]; problems: string[]; bytes: number; pages: number; coverage_start: string | null; priorEpochUnknown?: boolean; }
 function readJournal(root: string | null, now: number): JournalRead {
 	const events: VerifyEvent[] = [], problems: string[] = [];
 	let bytes = 0, pagesRead = 0;
@@ -409,7 +410,8 @@ function readJournal(root: string | null, now: number): JournalRead {
 			if (!after || after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size) problems.push("PAGE_REPLACED_DURING_READ");
 		} catch { problems.push("PAGE_UNREADABLE_OR_UNSAFE"); }
 	}
-	return { events, problems: [...new Set(problems)], bytes, pages: pagesRead, coverage_start: metadata?.coverage_floor ?? null };
+	return { events, problems: [...new Set(problems)], bytes, pages: pagesRead, coverage_start: metadata?.coverage_floor ?? null,
+		priorEpochUnknown: metadata !== null && hasUnknownPriorVerifyEpoch(metadata.epoch) };
 }
 function keyOf(context: VerifyAttemptContext): string { return `${context.tracker}\0${context.bead}`; }
 function refFor(event: VerifyEvent, root: string): VerifyAttemptRef {
@@ -418,14 +420,23 @@ function refFor(event: VerifyEvent, root: string): VerifyAttemptRef {
 function matchingBegin(events: VerifyEvent[], ref: VerifyAttemptRef): VerifyEvent | null {
 	return events.find(event => event.phase === "begin" && event.id === ref.id && event.begin_digest === ref.digest && keyOf(event.context!) === ref.key) ?? null;
 }
-async function withControl<T>(root: string, now: number, action: (directory: string, controlState: Control) => Promise<T>): Promise<T> {
+async function withControlLock<T>(root: string, action: () => T | Promise<T>): Promise<T> {
 	ensureStateRoot(root);
 	const lock = await privateLock({ namespace: CONTROL_NAMESPACE, name: "global" }, { deadline_s: 1, state_dir: root });
-	try {
-		const directory = directoryPath(root, true), state = ensureControl(directory, root, now);
-		return await action(directory, state);
-	} finally { lock.release(); }
+	try { return await action(); } finally { lock.release(); }
 }
+async function withControl<T>(root: string, now: number, action: (directory: string, controlState: Control) => Promise<T>): Promise<T> {
+	return withControlLock(root, () => {
+		const directory = directoryPath(root, true);
+		return action(directory, ensureControl(directory, root, now));
+	});
+}
+export const rebindVerifyLedger = createLedgerRebind({
+	withLedger: (root, action) => withControlLock(root, () => action({ directory: join(root, VERIFY_LEDGER_DIRECTORY),
+		controlPath: controlPath(root), control: readControl(root), publish: state => writeControl(root, state) })),
+	privateFile, validEvent, matchesRegisteredPage, maxDayBytes: VERIFY_LEDGER_MAX_DAY_BYTES, maxControlBytes: VERIFY_LEDGER_MAX_CONTROL_BYTES,
+	maxReadBytes: VERIFY_LEDGER_MAX_READ_BYTES, maxRecords: VERIFY_LEDGER_MAX_RECORDS,
+});
 async function appendEvent(directory: string, root: string, state: Control, event: VerifyEvent, now: number): Promise<void> {
 	const day = new Date(now).toISOString().slice(0, 10), page = pageFor(directory, now);
 	const info = privateFile(page), registered = state.pages.find(value => value.day === day);
@@ -478,7 +489,7 @@ export async function finalizeVerifyAttempt(attempt: VerifyAttemptRef, evidence:
 			const scan = readJournal(attempt.state_root, now);
 			if (scan.problems.length) throw new Error(`HISTORY_UNAVAILABLE:${scan.problems.join(",")}`);
 			const begin = matchingBegin(scan.events, attempt);
-			if (!begin) return { status: "CONFLICT", reason: "BEGIN_NOT_FOUND_OR_MISMATCHED" };
+			if (!begin) return { status: "CONFLICT", reason: scan.priorEpochUnknown ? "PRE_EPOCH_HISTORY_UNKNOWN" : "BEGIN_NOT_FOUND_OR_MISMATCHED" };
 			const previous = scan.events.find(event => event.phase === "finalize" && event.id === attempt.id);
 			if (previous) {
 				return JSON.stringify(normalizedFinal(previous.evidence)) === JSON.stringify(final)
@@ -506,7 +517,7 @@ export async function appendVerifyCorrection(
 			const scan = readJournal(attempt.state_root, now);
 			if (scan.problems.length) throw new Error(`HISTORY_UNAVAILABLE:${scan.problems.join(",")}`);
 			const begin = matchingBegin(scan.events, attempt);
-			if (!begin) return { status: "CONFLICT", reason: "BEGIN_NOT_FOUND_OR_MISMATCHED" };
+			if (!begin) return { status: "CONFLICT", reason: scan.priorEpochUnknown ? "PRE_EPOCH_HISTORY_UNKNOWN" : "BEGIN_NOT_FOUND_OR_MISMATCHED" };
 			const final = scan.events.some(event => event.phase === "finalize" && event.id === attempt.id);
 			if (!final) return { status: "CONFLICT", reason: "ATTEMPT_NOT_FINALIZED" };
 			if (now < Date.parse(begin.at)) return { status: "UNAVAILABLE", reason: "CLOCK_ROLLBACK_BEFORE_BEGIN" };
@@ -576,6 +587,7 @@ export function inspectVerifyLedger(stateRoot: string | null, now = Date.now(), 
 		else if (attempt.outcome === "INCOMPLETE") counts.incomplete++;
 		else counts.unjudged++;
 	}
+	if (scan.priorEpochUnknown) scan.problems.push("PRE_EPOCH_HISTORY_UNKNOWN");
 	return { status: scan.problems.length === 0 ? "KNOWN" : "UNKNOWN", problems: [...new Set(scan.problems)], attempts,
 		first_attempts: firstAttempts, counts,
 		counts_definition: "Counts cover all recorded attempts in the requested tracker scope, not only first_attempts.",
