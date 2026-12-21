@@ -217,7 +217,9 @@ export function judgeItem(item: Item, opts?: { admission?: boolean }) {
 		const load = hostLoad(box);
 		if (load !== null) (before.has(key(box)) ? legacy : refused).push(load);
 	}
-	if (boxes.length > 0) {
+	// Ordinary tracker lint owns its own zero-box rules. A requested admission
+	// verdict must still report the conveyor's prerequisite when no boxes exist.
+	if (boxes.length > 0 || opts?.admission) {
 		const covered = [...refused, ...legacy].some(entry => entry.reason !== "host-load" && entry.reason !== "unsourced-expectation");
 		const verdict = notAdmissible(item.acceptance, covered);
 		const unchanged = baselineBoxes !== null && JSON.stringify(baselineBoxes.map(key).sort()) === JSON.stringify(boxes.map(key).sort());
