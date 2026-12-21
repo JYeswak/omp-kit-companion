@@ -1,13 +1,13 @@
 {
  "kind": "planning-skills",
  "plan": "/Users/josh/checkouts/kkjdg4-plancheck/PLAN_REPRO1.md",
- "plan_sha256": "a46e78849781544742a755e6116986c203c00f38b62529714de3cf5d588e3016",
+ "plan_sha256": "937077005771804056fe39c3174b25c3aa8916ef1b875d63cd1afe8edc4deff7",
  "corpus_fingerprint": "338e29d89ad55050f5b6e534f2e942ac0d0a5fdaa8cecedc3ac31809826e62ec",
  "sections": [
   {
    "section_id": "s001",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / What it is",
-   "text_sha256": "e2675abc978d6b43a8b7a2c0171c5815dbf4b50f31c4a551528f571ac36eb83b",
+   "text_sha256": "d7e56d53ebc10927c7dc4e6caa31c1a7eee55a6d4dfabc9ae71fe8ce9d32b3b7",
    "traits": [
     "cli",
     "frontend",
@@ -647,12 +647,11 @@
   {
    "section_id": "s007",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Recorded candidate evidence — positive byte evidence, unresolved strict gates",
-   "text_sha256": "3d13ff2081351306264c3960b0ca970dd692749510658fc24ca33d030ba3e66e",
+   "text_sha256": "731483af3ccd0e4012a6b60a23e11c073ec92622695184c07d2d38b2f3e583db",
    "traits": [
     "frontend",
     "reproducible",
-    "schema",
-    "typescript"
+    "schema"
    ],
    "ranked": [],
    "chosen": [
@@ -695,17 +694,6 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "typescript-best-practices",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
        "reason": null
       }
@@ -1238,7 +1226,7 @@
   {
    "section_id": "s013",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Blocking admission and decisions",
-   "text_sha256": "587ce0d4b98a134452f3b26633f3b83c8550964b3adaf4f2a49cb7e8f3ae4ba6",
+   "text_sha256": "60d6eaa72637b954407d7417fdbdaa76b8c65982d494f1c638a37ef7e593d1f9",
    "traits": [
     "cli",
     "frontend",
@@ -1329,7 +1317,7 @@
   {
    "section_id": "s014",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / BTP and terminal installed receipts (outside native delivery cut)",
-   "text_sha256": "913d3841bb136bf16c282f6f2c4302bf1b99d087e03ce47e78e95088690b5366",
+   "text_sha256": "d1284e69bdf8adef88b1f5608a87670412ec3d5984c13eaae834a8ea989ec673",
    "traits": [
     "cli",
     "frontend",
@@ -1875,7 +1863,7 @@
   {
    "section_id": "s019",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items / Parent replay and oracle contract",
-   "text_sha256": "097777bee15f1c8cbeb0ba49a67312b87c338e1cd3a6e8e4d4a8d583fa6ce123",
+   "text_sha256": "f48d06fb25948ca3ad48d425d0236248f048f868d98de03cec7a329a833c1ce1",
    "traits": [
     "cli",
     "frontend",
@@ -2042,11 +2030,12 @@
   {
    "section_id": "s020",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Wave 1 slice",
-   "text_sha256": "ac75841f8f2894e3709e2e6cca413accd357f1853b123987215f42ef592a5964",
+   "text_sha256": "6f90b072f65705cda3c0b546e48f3ba2556a2ada1d59a6362848d7008ee6e958",
    "traits": [
     "cli",
     "frontend",
     "reproducible",
+    "tests_table",
     "typescript"
    ],
    "ranked": [],
@@ -2107,6 +2096,28 @@
      ]
     },
     {
+     "skill": "oracle-gates",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "fix-flaky-tests",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+       "covered_by": null,
+       "reason": null
+      }
+     ]
+    },
+    {
      "skill": "typescript-best-practices",
      "source": "agents:user",
      "items": [
@@ -2122,7 +2133,7 @@
   {
    "section_id": "s021",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Later waves (prose only; not converter items)",
-   "text_sha256": "765a9851bf94145e04c57d183836225e5d9cc0f1e25cb0de690bd6cfaa45b110",
+   "text_sha256": "4a284bd5e6cdd7d73cf21a141192f1b1ac79f9ec4fec2fb9e3b9cb45a7a46a7b",
    "traits": [
     "cli",
     "frontend",
@@ -2606,7 +2617,7 @@
   {
    "section_id": "s025",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Skill coverage to bind (B03)",
-   "text_sha256": "e042c4b79e3339ed279ccec7591fce93cf679d092e2ce377e7ba135e4c628650",
+   "text_sha256": "ca53d5bfdc0245fd23508eef2bba3c670f71f052f6ae124ef158d1e2cf747e1c",
    "traits": [
     "cli",
     "frontend",
@@ -2764,7 +2775,7 @@
   {
    "section_id": "s026",
    "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Acceptance",
-   "text_sha256": "18cfb807ec0defface83a8d28c802057b5ba3cc52f4c4abdee8b4acf3cb55b33",
+   "text_sha256": "a684020dbf3aa3c7972929d424bdd8e707b3dbbf9e5c5c915e56396b11f6bf5f",
    "traits": [
     "cli",
     "frontend",
