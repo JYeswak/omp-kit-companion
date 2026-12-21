@@ -1,0 +1,1 @@
+- Commit preflight now gives the stale-worktree check the same time as the commit hook: 30 seconds normally and 60 seconds for at least 200 staged text-line removals, including partial commits. Other preflight checks keep their existing limits.

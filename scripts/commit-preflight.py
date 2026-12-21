@@ -200,8 +200,9 @@ def shellcheck_judge(path, staging, env):
                                removed.stderr.decode(errors='replace').strip() + ')')
 
 
-def command(argv, env=None, cwd=None):
-    result = run(argv, deadline_s=scaled_deadline(15), grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
+def command(argv, env=None, cwd=None, *, deadline_s: Optional[float] = None):
+    result = run(argv, deadline_s=scaled_deadline(15) if deadline_s is None else deadline_s,
+                 grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
                  env=env, cwd=cwd)
     if result.timed_out or result.truncated:
         raise RuntimeError("command was not completely judged: " + str(argv))
@@ -222,7 +223,6 @@ def typecheck_report(root: Path, env: dict) -> str:
         # run. The checker only uses the flag when this is set; a cold cache costs what it always did.
         cache = Path(os.environ.get('XDG_CACHE_HOME') or (Path.home() / '.cache')) / 'omp-kit' / 'typecheck'
         cache.mkdir(parents=True, exist_ok=True)
-        import hashlib
         tag = hashlib.sha256(str(root).encode()).hexdigest()[:16]
         check_env = dict(env, OMP_KIT_TYPECHECK_BUILDINFO=str(cache / (tag + '.tsbuildinfo')))
         result = run(['bun', 'run', '--no-env-file', '--config=/dev/null',
@@ -919,10 +919,7 @@ def main():
         if args.message:
             checks.extend(message_checks)
             if command(['git', 'cat-file', '-e', 'HEAD:changelog.d'], env).rc == 0:
-                # The commit member judges since the release floor. A fragment
-                # already published after that floor cannot cover this new
-                # direct commit in the push delta. Reuse the SAME native judge
-                # with HEAD as its floor; an untouched fragment earns no credit.
+                # Also judge the HEAD delta: a previously added fragment cannot cover this commit.
                 checks.append(('commit-notes-delta', ['sh', str(HERE / 'release-notes.sh'),
                                'fragment-for', '--message', str(message), '--base', 'HEAD']))
         else:
@@ -965,12 +962,8 @@ def main():
             # Local 0.11 misses SC2015 that pinned CI 0.9 reports.
             # Never download during cheap feedback or silently substitute local.
             checks.append(('shellcheck:' + path, None))
-        # PREFLIGHTPAR1: the checks are independent judges of one staged tree, and the staged members alone
-        # measured ~5 s serially with six of them near a second each. They run concurrently up to a fixed cap;
-        # output and the failure list are replayed in check order, so the verdict (any refusal refuses) and the
-        # first refusal named stay deterministic by check order. The pinned-engine probe is shared and locked so
-        # concurrent ShellCheck checks inspect the image once. Caller index bytes are copied before any check
-        # (see the private index and object directory above), so no two checks write one index.
+        # PREFLIGHTPAR1: parallel judges report in check order and share one locked
+        # ShellCheck image probe. Each gets a private index with shared append-only objects.
         check_probe = {'result': None}
         probe_lock = threading.Lock()
 
@@ -978,11 +971,8 @@ def main():
             slot, name, argv = item
             chunks = []
             refused = 0
-            # PREFLIGHTPAR1-FIX: the private index is one file, and more than one member writes it
-            # (`git write-tree`/`read-tree` create index.lock). Each check judges a private copy named by its
-            # slot - collision-free by construction - and the objects directory stays shared and append-only.
-            # A copy that cannot be made is UNJUDGED, never a silent fall back to the shared index: an absent
-            # index would make `git write-tree` succeed with the empty tree and report a false PASS.
+            # Several members create index.lock; use slot-local copies. A failed
+            # copy cannot fall back: write-tree on a missing index can falsely pass.
             check_env = dict(env)
             index_copy = scratch / ('index.' + str(slot))
             try:
@@ -1000,10 +990,20 @@ def main():
                     if probe.rc:
                         raise RuntimeError('pinned ShellCheck unavailable: ' + probe.stderr.decode(errors='replace').strip())
                     result = shellcheck_judge(name[len('shellcheck:'):], shell_root, check_env)
+                elif name == 'stale-worktree':
+                    from gate_event_replay import DEFAULT_MEMBER_DEADLINE_S, STALE_WORKTREE_LARGE_DEADLINE_S
+                    # The shared classifier inherits Git context; isolate it with the member's own index.
+                    probe = command([sys.executable, '-I', '-B', '-c',
+                                     'import sys; sys.path.insert(0, sys.argv[1]); '
+                                     'from gate_event_replay import large_staged_removal; sys.exit(not large_staged_removal())',
+                                     str(HERE)], check_env, cwd=root)
+                    if probe.rc not in (0, 1):
+                        raise RuntimeError('stale-worktree deadline classifier failed (exit ' + str(probe.rc) + ')')
+                    deadline = STALE_WORKTREE_LARGE_DEADLINE_S if probe.rc == 0 else DEFAULT_MEMBER_DEADLINE_S
+                    result = command(argv, check_env, cwd=root, deadline_s=deadline)
                 else:
                     result = command(argv, check_env)
-                chunks.append(result.stdout.decode(errors='replace'))
-                chunks.append(result.stderr.decode(errors='replace'))
+                chunks.extend((result.stdout.decode(errors='replace'), result.stderr.decode(errors='replace')))
                 if name.startswith('shellcheck:') and result.rc not in (0, 1):
                     raise RuntimeError('pinned ShellCheck did not judge the file (exit ' + str(result.rc) + ')')
                 if result.rc:
