@@ -34,6 +34,8 @@ permissions:
   contents: read
 env:
   PACKAGE_LIVE_TEST: tests/cli/package-release-live.test.ts
+  # SLOPPYTRACK1: an isolated specimen runtime, not an upgrade to the certified OMP track.
+  SLOPPYTRACK1_CAPABLE_VERSION: '19.8.6'
 
 # Same queueing rule as ci.yml: a newer push cancels the older run on other
 # refs, but every landed commit keeps its own verdict.
@@ -54,6 +56,7 @@ jobs:
       source: ${{ steps.source.outputs.sha }}
       minimum: ${{ steps.resolve.outputs.minimum }}
       certified: ${{ steps.resolve.outputs.certified }}
+      sloppy_capable: ${{ steps.resolve.outputs.sloppy_capable }}
       matrix: ${{ steps.resolve.outputs.matrix }}
       suites: ${{ steps.suites.outputs.suites }}
       core_shards: ${{ steps.suites.outputs.core_shards }}
@@ -87,7 +90,7 @@ jobs:
         with:
           ref: ${{ steps.source.outputs.sha }}
           persist-credentials: false
-      - name: Read minimum and certified OMP versions from scripts/omp-compat.json
+      - name: Resolve minimum, certified and sloppy-capable OMP pins
         id: resolve
         shell: bash
         run: |
@@ -95,7 +98,7 @@ jobs:
           package="@oh-my-pi/pi-coding-agent"
           minimum="$(jq -er '.minimum' scripts/omp-compat.json)"
           certified="$(jq -er '.certified' scripts/omp-compat.json)"
-          for version in "$minimum" "$certified"; do
+          for version in "$minimum" "$certified" "$SLOPPYTRACK1_CAPABLE_VERSION"; do
             if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "invalid OMP version in scripts/omp-compat.json: $version" >&2
               exit 1
@@ -112,6 +115,7 @@ jobs:
           {
             printf 'minimum=%s\n' "$minimum"
             printf 'certified=%s\n' "$certified"
+            printf 'sloppy_capable=%s\n' "$SLOPPYTRACK1_CAPABLE_VERSION"
             printf 'matrix=%s\n' "$matrix"
           } >> "$GITHUB_OUTPUT"
       - name: Plan cli-contracts suite legs (core is sharded on push and pull_request, and on Ubuntu for scheduled and certification runs)
@@ -361,6 +365,8 @@ jobs:
         shell: bash
         env:
           OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+          SLOPPYTRACK1_CERTIFIED_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+          SLOPPYTRACK1_CAPABLE_VERSION: ${{ needs.resolve-omp-versions.outputs.sloppy_capable }}
           SUITE: ${{ matrix.suite }}
           CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
         # Both core modes consume the same planner; the long gate checks actual conveyor JUnit.
