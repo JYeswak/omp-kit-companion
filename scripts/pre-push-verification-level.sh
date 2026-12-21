@@ -23,10 +23,11 @@
 #   pre-push-verification-level.sh --repo DIR --base SHA --tip SHA
 #       refuse (exit 4) when git rev-list TIP --not BASE holds a non-exempt
 #       level-less commit. BASE is the exclusion floor (the remote sha).
-#   pre-push-verification-level.sh --pre-push [<remote-name>] [--repo DIR]
+#   pre-push-verification-level.sh --pre-push [<remote-name> [<remote-url>]] [--repo DIR]
 #       pre-push hook body: read "<lref> <lsha> <rref> <rsha>" lines on stdin
 #       and check each pushed range. Deletions pass; a zero remote sha (new
 #       ref) is judged against the remote-tracking refs of <remote-name>.
+#       Use a named remote for pushes; Git passes the URL twice for direct pushes.
 #   pre-push-verification-level.sh --check [REPO]
 #       both installed chain members (pre-push 41 and paired commit-msg 41)
 #       present, executable and current (exit 3), like
@@ -172,8 +173,8 @@ check_range() {
 }
 
 pre_push() {
-	# pre_push REMOTE REPO: check every pushed range from stdin
-	remote="${1:-origin}" repo="$2" rc=0 line=""
+	# pre_push REMOTE_NAME REMOTE_URL REPO: check every pushed range from stdin
+	remote="${1:-origin}" remote_url="$2" repo="$3" rc=0 line=""
 	# VLEVELDRIFT1: as an installed chain member, refuse the push while the
 	# paired commit-msg member is missing or stale (the rule must close at
 	# commit time too, not only strand commits here).
@@ -185,6 +186,11 @@ pre_push() {
 			}
 			;;
 	esac
+	# githooks(5): Git passes the destination twice when there is no named remote.
+	if [ -n "$remote_url" ] && [ "$remote" = "$remote_url" ]; then
+		printf 'pre-push-verification-level: REFUSED push: push to a configured remote name instead of a URL\n' >&2
+		return 4
+	fi
 	while IFS= read -r line || [ -n "$line" ]; do
 		# shellcheck disable=SC2086
 		set -- $line
@@ -199,8 +205,7 @@ pre_push() {
 				;;
 			*) base="$rsha" ;;
 		esac
-		# shellcheck disable=SC2086
-		check_range "$repo" $base "$lsha" "$rref" || rc=$?
+		check_range "$repo" "$base" "$lsha" "$rref" || rc=$?
 	done
 	return "$rc"
 }
@@ -493,7 +498,7 @@ EOF
 	[ "$fail" -eq 0 ]
 }
 
-MODE="" REPO="" BASE="" TIP="" REMOTE="origin"
+MODE="" REPO="" BASE="" TIP="" REMOTE="" REMOTE_URL=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--repo) REPO=${2:-}; shift 2 ;;
@@ -507,9 +512,20 @@ while [ $# -gt 0 ]; do
 		--selftest) MODE=selftest; shift ;;
 		--) shift; break ;;
 		-*) printf 'pre-push-verification-level: unknown argument %s\n' "$1" >&2; exit 2 ;;
-		# A bare positional after --check is the repo (usage: --check [REPO]);
-		# elsewhere it is the remote name for --pre-push passthrough.
-		*) if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then REPO="$1"; else REMOTE="$1"; fi; shift ;;
+		# --check takes a repo; pre-push takes the remote name, then the URL.
+		*)
+			if [ "$MODE" = "check" ] && [ -z "$REPO" ]; then
+				REPO="$1"
+			elif [ -z "$REMOTE" ]; then
+				REMOTE="$1"
+			elif [ -z "$REMOTE_URL" ]; then
+				REMOTE_URL="$1"
+			else
+				printf 'pre-push-verification-level: unexpected argument %s\n' "$1" >&2
+				exit 2
+			fi
+			shift
+			;;
 	esac
 done
 case "$MODE" in
@@ -518,7 +534,7 @@ case "$MODE" in
 			printf 'pre-push-verification-level: --pre-push needs --repo DIR or a checkout cwd\n' >&2
 			exit 2
 		}
-		pre_push "$REMOTE" "$REPO"
+		pre_push "$REMOTE" "$REMOTE_URL" "$REPO"
 		;;
 	check) do_check "${1:-${REPO:-.}}" ;;
 	pair) paired_fresh "$PAIR_ROOT/$CM_MEMBER" ;;
@@ -531,10 +547,10 @@ case "$MODE" in
 			check_range "$REPO" "$BASE" "$TIP"
 		else
 			[ -n "$REPO" ] || REPO=$(git rev-parse --show-toplevel 2>/dev/null) || {
-				printf 'usage: pre-push-verification-level.sh --repo DIR --base SHA --tip SHA | [--pre-push [REMOTE] [--repo DIR]] | --check [REPO] | --selftest\n' >&2
+				printf 'usage: pre-push-verification-level.sh --repo DIR --base SHA --tip SHA | [--pre-push [REMOTE [URL]] [--repo DIR]] | --check [REPO] | --selftest\n' >&2
 				exit 2
 			}
-			pre_push "$REMOTE" "$REPO"
+			pre_push "$REMOTE" "$REMOTE_URL" "$REPO"
 		fi
 		;;
 esac
