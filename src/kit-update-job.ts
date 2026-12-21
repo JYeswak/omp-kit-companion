@@ -1,10 +1,10 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { spawnSync } from "node:child_process";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
 import { parseReleaseIndexJson } from "./kit-release.ts";
+import { pollTupleVerified, qualifyPublishedReceipt } from "./pipeline-release-receipt.ts";
 import { applyKitUpdate, assertKitUpdateTarget, fetchAttestationBundleFor, isLiveDeferredOnly, judgeKitPostcheck, KitUpdateHoldError, kitPostcheckDetail, kitRollbackHolds, pendingKitTarget, planKitUpdate, reconcilePendingUpdate, runKitPostcheck, selectUpdateOmp, undoKitUpdate, UNSIGNED_PQ_WARNING, type KitPostcheck, type KitPostcheckDetail, type KitReconcileResult, type KitUndoResult, type KitUpdateInput, type KitUpdatePlan, type KitUpdatePreview, type KitUpdateRefusal, type KitUpdateResult, type LiveDeferredOnlyDetail, type UpdateOmpSelection } from "./kit-update.ts";
 import type { FullTestReport } from "./full-test-runner.ts";
 import { refreshFleetHooksLive, type HookRefreshReport } from "./hook-refresh.ts";
@@ -36,6 +36,11 @@ export type KitUpdateJobDependencies = {
 	notify?: (message: string) => Promise<void> | void;
 	/** Test seam for GitHub and plugin relink commands. Production uses spawnSync. */
 	exec?: (argv: readonly string[]) => Promise<{ exit: number; stdout: string; stderr: string }>;
+	/**
+	 * Signed release-cut receipt path for a polled release; absent keeps the
+	 * existing index/archive poll behaviour unchanged.
+	 */
+	releaseReceiptPath?: string;
 	relink?: (binary: string, store: string) => Promise<PluginRelinkResult>;
 	/** Test seam for the attestation-bundle fetch; production runs the installer's anonymous fetch (fetchAttestationBundleFor). */
 	fetchBundle?: (archivePath: string, version: string, home: string, tmpdir: string) => Promise<Buffer>;
@@ -298,6 +303,11 @@ export async function pollPublishedRelease(prefix: string, stateRoot: string, pl
 		if (resolve(indexPath) !== indexPath || dirname(indexPath) !== dirname(archivePath)) throw new Error("KIT_UPDATE_POLL_UNVERIFIED: downloaded tuple failed the same-directory file check");
 		if (!pollTupleVerified(indexPath, archivePath, version, target))
 			throw new Error("KIT_UPDATE_POLL_UNVERIFIED: downloaded archive does not match published index");
+		// Release-repro: the receipt must name this commit, platform and artifact bytes before the bundle fetch.
+		if (dependencies.releaseReceiptPath !== undefined) {
+			const receipt = qualifyPublishedReceipt({ receiptPath: dependencies.releaseReceiptPath, repo, version, platform: target, archivePath });
+			if (!receipt.ok) throw new Error(`KIT_UPDATE_POLL_UNVERIFIED: ${receipt.code}: ${receipt.reason}`);
+		}
 		const work = join(dir, ".bundle-fetch");
 		rmSync(work, { recursive: true, force: true });
 		mkdirSync(work, { recursive: true, mode: 0o700 });
@@ -310,19 +320,6 @@ export async function pollPublishedRelease(prefix: string, stateRoot: string, pl
 	} finally { lock.release(); }
 }
 
-/**
- * True when `indexPath` is this release's index for `assetKey` and `archivePath` hashes to its digest:
- * the check `planKitUpdate` applies before any activation. A missing, partial or tampered file is false.
- */
-function pollTupleVerified(indexPath: string, archivePath: string, version: string, assetKey: string): boolean {
-	try {
-		for (const path of [indexPath, archivePath]) if (!lstatSync(path).isFile()) return false;
-		const index = parseReleaseIndexJson(readFileSync(indexPath, "utf8"));
-		const asset = index.assets[assetKey];
-		return index.version === version && index.source_tag === `v${version}` && asset?.filename === basename(archivePath) &&
-			createHash("sha256").update(readFileSync(archivePath)).digest("hex") === asset.sha256;
-	} catch { return false; }
-}
 
 function retentionVersion(value: string): boolean {
 	return value.length <= 64 && !value.includes("\n") && SEMVER.test(value) &&
@@ -797,7 +794,10 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		if (hold.held) return { status: "SKIPPED", receiptId: null, activeVersion: installedVersion(config.prefix), notification: false, reason: "KIT_UPDATE_HELD", relink: "NOT_RUN", service: "NOT_RUN" };
 		// Install-on-publish: a newer published release replaces the static tuple.
 		// Anything else (disabled poll, nothing newer) keeps today's static path.
-		const published = await pollPublishedRelease(config.prefix, config.stateRoot, config.platform, dependencies);
+		// Release-local passes its release-cut receipt path through the job environment.
+		const releaseReceiptPath = dependencies.releaseReceiptPath ?? process.env.OMP_KIT_RELEASE_RECEIPT;
+		const published = await pollPublishedRelease(config.prefix, config.stateRoot, config.platform,
+			releaseReceiptPath === undefined ? dependencies : { ...dependencies, releaseReceiptPath });
 		const source = published ?? await config.pollRelease();
 		// STATERETAIN1: a CURRENT tick changes and fails nothing, so it writes no
 		// per-run record; records exist for runs that change or fail something.
