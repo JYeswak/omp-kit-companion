@@ -13,7 +13,7 @@
 # the change is committed (shared mode, where HEAD is already the parent) exports
 # PLANT_PARENT=<parent sha>.
 #
-# Three distinct outcomes, so a vacuous pass is impossible:
+# Four distinct outcomes, so a vacuous pass is impossible:
 #   1. the parent ref does not resolve (shallow clone, no history) or its tree
 #      cannot be read: exit 3 with PLANT_HISTORY_UNREADABLE on stderr. CMD never runs.
 #   2. FILE exists at the parent: its content is written beside FILE as
@@ -24,6 +24,15 @@
 #   3. FILE is absent at the parent (a new module): CMD runs with
 #      ENVVAR=$PWD/dir/stem.plant-absent.ext, a path that does not exist, and CMD's
 #      exit status is returned (the test fails because the module does not exist).
+#   4. CMD names at least one existing test file (*.test.*) and none of their
+#      texts or relative imports mention ENVVAR: the tests cannot load the
+#      planted copy, so the planted run would equal the control. Exit 4 with
+#      PLANT_ENVVAR_UNUSED on stderr, naming each named test file that does
+#      not mention ENVVAR. CMD never runs. When CMD names several test files,
+#      the plant proceeds if any named test file mentions ENVVAR. The check
+#      follows relative import specifiers up to 200 files; a test that names
+#      ENVVAR only through a runtime-built path, or names it but still falls
+#      back to the live module, stays undetected.
 # Exit 2 is a usage error. The copy is removed on exit, SIGINT, SIGTERM and SIGHUP;
 # on a signal CMD is sent SIGTERM first and the status is 128+signal.
 
@@ -35,6 +44,7 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 
 usage() {
 	printf 'usage: sh scripts/plant-parent.sh FILE ENVVAR -- CMD [ARG...]\n' >&2
+	printf 'exit 4 PLANT_ENVVAR_UNUSED: CMD names test files and none mentions ENVVAR\n' >&2
 	exit 2
 }
 
@@ -71,6 +81,58 @@ unreadable() {
 psha=$(git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || psha=
 [ -n "$psha" ] ||
 	unreadable "parent ref '$ref' does not resolve to a commit in $PWD (shallow clone or no history); the box proves nothing here"
+
+# 4. Before planting, refuse when CMD names at least one existing test file and
+# none of them mentions ENVVAR or imports a file that does: the tests would
+# import the live module and the planted run would equal the control. If any
+# named test file mentions ENVVAR, the plant proceeds even when other named
+# test files do not. Runs after the parent check so an unreadable parent keeps
+# outcome 1 (exit 3).
+file_uses_envvar() {
+	seen=" $1 "
+	queue=$1
+	count=0
+	while [ -n "$queue" ] && [ "$count" -lt 200 ]; do
+		count=$((count + 1))
+		file=${queue%%" "*}
+		if [ "$file" = "$queue" ]; then queue=; else queue=${queue#*" "}; fi
+		grep -F -q -- "$ENVVAR" "$file" 2>/dev/null && return 0
+		dir=$(dirname -- "$file")
+		specs=$(grep -oE '(from|import|require)[[:space:]]*\(?[[:space:]]*["'\''][.][^"'\'']*["'\'']' "$file" 2>/dev/null | sed -E 's/.*["'\'']([^"'\'']*)["'\'']/\1/' | sort -u)
+		for spec in $specs; do
+			for cand in "$dir/$spec" "$dir/$spec.ts" "$dir/$spec.tsx" "$dir/$spec.mts" "$dir/$spec.cts" "$dir/$spec.js" "$dir/$spec.jsx" "$dir/$spec.mjs" "$dir/$spec.cjs" "$dir/$spec.json" "$dir/$spec/index.ts" "$dir/$spec/index.tsx" "$dir/$spec/index.js" "$dir/$spec/index.mjs"; do
+				if [ -f "$cand" ]; then
+					case "$seen" in
+						*" $cand "*) ;;
+						*) seen="$seen$cand "; queue="${queue}${queue:+ }$cand" ;;
+					esac
+					break
+				fi
+			done
+		done
+	done
+	return 1
+}
+unused=
+checked=0
+used=0
+for arg in "$@"; do
+	case $arg in
+		*.test.ts | *.test.tsx | *.test.js | *.test.mjs | *.test.mts | *.test.cjs | *.test.sh) ;;
+		*) continue ;;
+	esac
+	[ -f "$arg" ] || continue
+	checked=$((checked + 1))
+	if file_uses_envvar "$arg"; then
+		used=1
+	else
+		unused=${unused}${unused:+, }$arg
+	fi
+done
+if [ "$checked" -gt 0 ] && [ "$used" -eq 0 ]; then
+	printf 'PLANT_ENVVAR_UNUSED: %s neither names %s nor imports a file that does (relative imports followed up to 200 files), so the planted copy would never be loaded (a relative import or a fallback to the live module); the planted run would equal the control. Name %s in the test or an imported helper (for example process.env.%s).\n' "$unused" "$ENVVAR" "$ENVVAR" "$ENVVAR" >&2
+	exit 4
+fi
 
 dir=$(dirname -- "$FILE")
 base=$(basename -- "$FILE")
