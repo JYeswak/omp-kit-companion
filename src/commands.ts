@@ -1258,7 +1258,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 			usage: "review approve BEAD --export SHA [--project PATH] [--actor NAME] [--approve-classes LIST]", flags: [
 				{ name: "--export", value: "SHA", description: "The exact export commit the land step names; the record binds its tree and patch digest" }, { name: "--project", value: "PATH", description: "Tracker holding the bead; defaults to the current directory" },
 				{ name: "--actor", value: "NAME", description: "Reviewing seat; defaults to AGENT_NAME, and is refused when it equals the bead assignee" }, { name: "--approve-classes", value: "LIST", description: "Comma list of every class the change touches, from test,oracle,gate,authority" },
-			], example: "omp-kit review approve ompkit-x --export <full-sha> --approve-classes test --json", runnable: false },
+			], example: "omp-kit review approve <bead> --export <full-sha> --approve-classes test --json", runnable: false },
 	], example: "omp-kit help review rules", runnable: true },
 	{ name: "update", description: "Preview or guardedly update the kit; OMP updates are managed externally", usage: "update [--plan|--apply] --version X.Y.Z --index PATH --archive PATH [--retry-held X.Y.Z] | update --reconcile RECEIPT --yes | update status", flags: [
 		...planApply,

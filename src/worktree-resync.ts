@@ -10,8 +10,8 @@ export const WORKTREE_COMMAND: Command = {
 		{ name: "resync", description: "Restore tracked paths with ref-reachable bytes or a committed keep-origin disposition. Report and keep other edits. Run without concurrent writers.", usage: "worktree resync --repo PATH --reason BEAD", flags: [
 			{ name: "--repo", value: "PATH", description: "Root of the Git worktree to resync" },
 			{ name: "--reason", value: "BEAD", description: "Bead explaining why the worktree is being resynced" },
-		], example: "omp-kit worktree resync --repo . --reason ompkit-123 --json", runnable: false, mutation: true },
-	], example: "omp-kit worktree resync --repo . --reason ompkit-123", runnable: false,
+		], example: "omp-kit worktree resync --repo . --reason <bead> --json", runnable: false, mutation: true },
+	], example: "omp-kit worktree resync --repo . --reason <bead>", runnable: false,
 };
 
 type Request = { flags: ReadonlyMap<string, string | true> };
