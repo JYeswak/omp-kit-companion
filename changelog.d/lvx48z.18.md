@@ -1,0 +1,1 @@
+- The kit updater now qualifies a polled release against its signed release-cut receipt and refuses a release whose artifact bytes differ from the receipt before downloading its attestation bundle or activating it.
