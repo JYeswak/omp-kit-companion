@@ -1,7 +1,7 @@
 /** Shared fixture and command helpers for the private-index-land test files (split for the per-file test budget). */
 import { expect } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -308,13 +308,22 @@ try {
 	throw error;
 }
 
-export function fixture(): Fixture {
+export function fixture({ qualificationSuite }: { qualificationSuite?: string } = {}): Fixture {
 	const id = fixtureNumber++;
 	const bare = join(scratch, `origin-${id}.git`);
 	const work = join(scratch, `work-${id}`);
 	copyTreeSync(templateBare, bare);
 	mkdirSync(join(bare, "hooks"), { recursive: true });
 	copyTreeSync(templateWork, work);
+	if (qualificationSuite !== undefined) {
+		// Use only the selected specimen in this fixture's main-role verdict.
+		unlinkSync(join(work, "tests/cli/land-suite.test.sh"));
+		const body = qualificationSuite.endsWith(".sh")
+			? "#!/bin/sh\nset -eu\ngrep -Fxq 'candidate owned content' owned.txt\n"
+			: 'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\n'
+				+ 'test("qualified candidate bytes", () => expect(readFileSync("owned.txt", "utf8")).toBe("candidate owned content\\n"));\n';
+		writeFileSync(join(work, qualificationSuite), body, { mode: 0o755 });
+	}
 	const configPath = join(work, ".git", "config");
 	const config = readFileSync(configPath, "utf8");
 	if (!config.includes(templateBare)) throw new Error(`template config does not name its origin ${templateBare}`);
