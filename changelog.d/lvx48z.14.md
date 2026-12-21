@@ -1,0 +1,1 @@
+- Conveyor admission now reserves backing, quota and inode capacity at the actual destination before claiming: OS load is advisory for a measured host, a temporary shortfall defers once under the capacity owner, and a permanently impossible fit refuses without spawning.
