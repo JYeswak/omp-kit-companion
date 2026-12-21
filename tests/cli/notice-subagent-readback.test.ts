@@ -114,6 +114,16 @@ test("deadline zero reports incomplete evidence with counts", () => {
 	f.run(1, "deadline\nscanned=0 attributed=0 notices=0 skipped=0 fix=none", "--deadline", "0");
 });
 
+test("attributes a clean child after a large parent notice", () => {
+	const f = fixture();
+	f.release("0.2.168");
+	f.release("0.2.167");
+	jsonl(f.parent, [notice]);
+	truncateSync(f.parent, 20 * 1024 * 1024);
+	f.child("clean.jsonl", later);
+	f.run(0, "scanned=1 attributed=1 notices=0 skipped=0 fix=0.2.167", "--days", "1");
+});
+
 test("oversize files and missing early headers cannot provide clean evidence", () => {
 	const f = fixture();
 	f.release("0.2.167");
