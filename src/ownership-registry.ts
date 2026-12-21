@@ -130,6 +130,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one file per repository git dir; a stale one is reclaimed on the next land", ownerBead: "ompkit-r8opa",
 	},
 	{
+		id: "land-fleet-lock", title: "Fleet land lock <state>/land-fleet/<sha256>.lock and <key>.holder.json",
+		rows: [], class: "RELEASE", ownerKey: "pid+token", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/land-fleet-lock.ts"],
+		cancel: "the land releases the flock and removes its holder record in underFleetLandLock's finally",
+		crash: "the kernel releases the flock when the holder dies; the next land overwrites the stale holder record",
+		respawn: "a short-lived CLI lock, not a seat",
+		terminal: { outcome: "released", producer: "src/land-fleet-lock.ts underFleetLandLock release" },
+		census: null, noCensus: "one lock and holder record per XDG state root; the next holder overwrites a stale record", ownerBead: "ompkit-auqbu",
+	},
+	{
 		id: "kit-execution-receipt", title: "Native Kit activation evidence in the composer state directory",
 		rows: [], class: "RELEASE", ownerKey: "pid+start+session", scope: "child-process", survivesRespawn: false,
 		writers: ["src/kit-load-receipt.ts"],

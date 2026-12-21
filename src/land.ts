@@ -4,6 +4,7 @@ import { ArtifactError, readLocalArtifact, strictJson } from "./kitlib/artifact.
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
+import { landFleetLockWaitMs, underFleetLandLock, underFleetLandLockUnless } from "./land-fleet-lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
@@ -2062,7 +2063,7 @@ async function publishQualifiedCandidate(
 	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[] },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 ): Promise<CliResult> {
-	const { candidate, base, paths, owner, checkPreflight } = input;
+	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input;
 	for (const member of input.chainMembers ?? [input]) {
 		const qualified = qualifyCandidateForPublication(repo, {
 			...member, owner, publicationRef: LAND_PUBLICATION_REF,
@@ -2218,7 +2219,7 @@ async function publishQualifiedCandidate(
 		const phases = landPhaseEvidence(repo, candidate, convergenceStarted, convergenceResult);
 		const check = { ...checkResult, pushed_sha: null };
 		return { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: checkedCandidateSha ?? candidate, pushed_sha: null, owner, paths, base, check, phases }, errors: [{ code: "LAND_PUBLICATION_UNVERIFIED", message: `The candidate was saved but publication could not be verified: ${error instanceof Error ? error.message : String(error)}`, remediation: "Inspect local main and origin/main before retrying; no force-push or fallback was attempted." }], verification: "UNVERIFIED" };
-	}
+	} });
 }
 
 /** Commit exactly the owned worktree paths on local main and publish main
@@ -3431,7 +3432,7 @@ async function landExactParentCommand(repo: string, request: ParsedCommand, hold
 	}
 }
 
-async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
+async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> { return underFleetLandLock(process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async (release) => {
 	const originalFlag = request.flags.get("--exact-parent");
 	const service: ExactLandServiceContext = { native, originalCandidate: typeof originalFlag === "string" ? originalFlag : "", owner: null, witness: null };
 	const started = performance.now();
@@ -3454,7 +3455,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 	const releaseTipLock = () => {
 		if (!held) return;
 		held = false;
-		lock.release();
+		lock.release(); release();
 		timing.tip_lock_held = performance.now() - acquired;
 	};
 	let result: CliResult;
@@ -3466,7 +3467,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		if (published !== undefined) recordLandTipEvent(repo, { ...published, timing_ms: timing });
 	}
 	return finish(result, timing.total);
-}
+}); }
 
 // LANDREBASE1: either tip check can trigger a patch-identical reparent. A third tip move refuses instead of retrying.
 export const LAND_REBASE_MAX_RETRIES = 2;
@@ -4289,7 +4290,6 @@ export async function landCommand(invoked: ParsedCommand, native?: LandServicePl
 	}
 	return afterLand(repo, await withLandHolds(repo, (holds) => landDispatch(repo, request, holds, native)));
 }
-
 /** The route-specific half of land: every publishing route runs here, and landCommand sees its single result. */
 async function landDispatch(repo: string, request: ParsedCommand, holds: LandHoldScope, native?: LandServicePlatform): Promise<CliResult> {
 	// Resolve message files once for every route.

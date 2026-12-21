@@ -1,0 +1,1 @@
+- `omp-kit land` now takes the fleet land lock itself for the publish step, after any queue ticket ordering and gates, so two seats landing at once queue behind the first and the second publishes instead of racing into `LAND_EXACT_PARENT_NOT_TIP`; a land that cannot take the lock reports `LAND_BUSY`, and the lock is released on refusal or kill.

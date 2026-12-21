@@ -30,6 +30,8 @@ execution is `UNRUN`.
  admission or publication could not be verified. `SKIP` does not prove that a full suite passed.
 On `PUSHED`, land removes every matching ovnfs checkout whose whole diff was published, after re-checking its diff and bytes plus modes right before `ovnfs rm`; `--checkout NAME` (or `land --patch` when the patch file lies inside a checkout's path) pins the removal to one checkout, and a checkout with any further change is kept and named. All files inside a removed checkout, including untracked and ignored ones, are removed with it. Pass `--keep-checkout` to keep all checkouts; `ovnfs rm <name>` is for abandoned ones.
 
+LANDSERIAL1: `land` takes the fleet land lock itself at the publish step, after any queue ticket ordering and its gates or tip checks, for every publishing route, so two seats landing at once queue instead of racing on the tip. A waiting seat prints `land: queued behind <owner> <pid>`; a land that cannot take the lock within its timeout refuses `LAND_BUSY` and publishes nothing. The wait defaults to 300000 ms and `OMP_KIT_LAND_LOCK_WAIT_MS` (a non-negative integer) overrides it. The lock lives under `$XDG_STATE_HOME/omp-kit` (default `~/.local/state/omp-kit`) and is released on publication, refusal, or process exit, so a killed land never blocks the next.
+
 | Result | Exit | Meaning |
 |---|---|---|
 | `PUSHED` | 0 | The exact candidate that was checked is now origin `main`. |
