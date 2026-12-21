@@ -1,10 +1,14 @@
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { deliverFirstSeats, type FirstSeatDelivery, type PartialReceipt } from "../../src/project-add-liveness.ts";
 import type { TernObserverIo } from "../../src/plane-tern.ts";
-import { assistantEntry } from "./project-add.helpers.ts";
+import * as projectAdd from "../../src/project-add.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { ROOT, assistantEntry, decoder, fixture } from "./project-add.helpers.ts";
+
+afterAll(cleanupAllOwnedTmp);
 
 const GOAL = "/goal set Grow the skill library";
 const ORIENTATION = "Take goals from the director\n[kit-send-deadbeefcafe]";
@@ -27,11 +31,27 @@ interface Harness {
 	set onSubmit(fn: (block: string, payload: string) => void);
 }
 
-function harness(): Harness {
+function harness(legacyTransport = false): Harness {
 	const writes: string[] = [];
+	let staged: { block: string; payload: string } | undefined;
 	let onSubmit: (block: string, payload: string) => void = () => {};
 	const io: TernObserverIo = {
 		run(argv) {
+			// The original parent predates the native ctl turn. Record its actual
+			// paste + Enter delivery rather than causing an artificial send failure.
+			if (legacyTransport && argv[1] === "send" && argv.length === 5) {
+				const block = argv[2]!;
+				if (argv[3] === "paste") {
+					staged = { block, payload: argv[4]! };
+					return { code: 0, out: "" };
+				}
+				if (argv[3] === "keys" && argv[4] === "Enter" && staged?.block === block) {
+					writes.push(staged.payload);
+					onSubmit(block, staged.payload);
+					staged = undefined;
+					return { code: 0, out: "" };
+				}
+			}
 			// NATIVESEND1a: a virgin seat's first goal goes through tern ctl carly lua;
 			// the lua carries block and payload as string.char chunks.
 			if (argv[1] === "ctl" && argv[2] === "carly") {
@@ -68,6 +88,105 @@ function observeWith(files: Record<string, string>, preexisting: string | null) 
 		return { sessionFile: existsSync(file) ? file : null };
 	};
 }
+
+test("LIVEREADBACK planted: the driver names forced mismatches without a live success", async () => {
+	const result = await runFixtureAsync(["bash", "tests/cli/project-add-workforce-live.test.sh"], {
+		cwd: ROOT, env: { ...process.env, PYTHON: undefined, PYTHONDONTWRITEBYTECODE: "1", OMP_KIT_WORKFORCE_FIXTURE: "planted-mismatch" },
+	});
+	const output = decoder.decode(result.stdout) + decoder.decode(result.stderr);
+	expect(result.rc, output).toBe(1);
+	expect(output).toContain("REFUSED PLAN_STARTUP_MISMATCH: director TurquoisePuma pane tern:11 model expected ");
+	expect(output).toContain("REFUSED planted-mismatch:");
+	expect(output).not.toContain("LIVEREADBACK PASS");
+}, fixtureDeadlineS(10) * 1000);
+
+/** The landed proof predates a Tern module move. Load the historical source and
+ * its own imports, not a historical entry point with current sibling modules. */
+async function loadProjectAdd(): Promise<typeof projectAdd> {
+	const planted = process.env.LIVEREADBACK_PROJECT_ADD;
+	if (!planted) return projectAdd;
+	const prior = process.env.PLANT_PARENT;
+	if (!prior) throw new Error("LIVEREADBACK parent requires the original landing's first parent");
+	const snapshot = ownedTmp("livereadback-parent");
+	const archive = join(snapshot.path, "parent.tar");
+	try {
+		for (const argv of [
+			["git", "archive", "--format=tar", `--output=${archive}`, prior, "--", "src", "extensions"],
+			["tar", "-xf", archive, "-C", snapshot.path],
+		]) {
+			const result = await runFixtureAsync(argv, { cwd: ROOT });
+			if (result.rc !== 0) throw new Error(`LIVEREADBACK parent export: ${decoder.decode(result.stderr)}`);
+		}
+		const entry = join(snapshot.path, "src", "project-add.ts");
+		if (!readFileSync(entry).equals(readFileSync(planted))) throw new Error("LIVEREADBACK export is not the module selected by plant-parent");
+		// applyProjectAdd (and its runtime imports) stay in this source tree until test teardown.
+		const loaded: typeof projectAdd = await import(entry);
+		return loaded;
+	} catch (error) {
+		snapshot.cleanup();
+		throw error;
+	}
+}
+
+test("LIVEREADBACK planted: an observed partial start reaches the named late-model mismatch", async () => {
+	const { applyProjectAdd } = await loadProjectAdd();
+	const f = await fixture();
+	const h = harness(Boolean(process.env.LIVEREADBACK_PROJECT_ADD));
+	const objective = GOAL.slice("/goal set ".length);
+	const director = f.sessionFile(f.directorBlock);
+	const pane = `tern:${f.directorBlock}`;
+	h.onSubmit = (block, payload) => {
+		if (block === f.directorBlock) writeFileSync(director, journal(f.repo, payload));
+	};
+	const helper = (args: string[]) => runFixtureAsync(["python3", "-B", "tests/cli/project-add-workforce-live.helper.py", ...args], { cwd: ROOT });
+	try {
+		const added = await applyProjectAdd({
+			repo: f.repo, session: "skillgrowth", workers: 1, profile: "codex",
+			goal: objective, env: f.env, deadlineMs: 1, pollMs: 1,
+			deps: {
+				exec: { async run(argv, options) {
+					const result = await runFixtureAsync(argv, { cwd: options?.cwd ?? f.repo, env: f.env });
+					return { code: result.rc ?? 1, out: decoder.decode(result.stdout), err: decoder.decode(result.stderr) };
+				} },
+				io: h.io, observe: observeWith({ [pane]: director }, null), async wait() {},
+			},
+		});
+		expect(h.writes).toEqual([GOAL]);
+		const expectedModel = "cheaper-inference/gpt-6-luna";
+		const wrongModel = "cheaper-inference/deepseek-v4.1-flash";
+		const mismatch = `REFUSED PLAN_STARTUP_MISMATCH: director TurquoisePuma pane ${pane} model expected ${expectedModel} observed ${wrongModel}`;
+		let output: string;
+		if (added.ok || !added.partial) {
+			output = added.ok ? "project add claimed APPLIED before adoption" : `${added.code}: ${added.detail}`;
+		} else {
+			const receipt = JSON.parse(readFileSync(join(f.stateRoot, `project-add-${added.receiptId}.json`), "utf8"));
+			expect(receipt).toMatchObject({ state: "PARTIAL", coordinatorPane: f.directorBlock, delivery: { confirmed: "goal", unproven: "goal" } });
+			// The expected contract is the approved profile, not the model in the late row.
+			appendFileSync(director, [
+				{ type: "mode_change", mode: "goal", id: "g1", data: { goal: { id: "first-goal", status: "active", objective } } },
+				{ type: "message", id: "m2", message: { role: "assistant", provider: "cheaper-inference", model: "deepseek-v4.1-flash" } },
+			].map(row => JSON.stringify(row) + "\n").join(""));
+			const next = await helper(["journal-next", director, "goal", objective]);
+			expect(next.rc, decoder.decode(next.stderr)).toBe(0);
+			const { combined, status } = JSON.parse(decoder.decode(next.stdout));
+			expect(status).toBe("KNOWN");
+			const seat = { role: "director", name: receipt.agents[0], pane, program: "omp", goal: objective };
+			const expected = join(f.dir, "expected.json");
+			const observed = join(f.dir, "observed.json");
+			writeFileSync(expected, JSON.stringify({ seats: [{ ...seat, model: expectedModel }] }));
+			writeFileSync(observed, JSON.stringify({ seats: [{ ...seat, model: combined }] }));
+			const result = await helper(["validate", expected, observed]);
+			output = decoder.decode(result.stdout) + decoder.decode(result.stderr);
+			expect(result.rc, output).toBe(1);
+		}
+		expect(output).not.toContain("LIVEREADBACK PASS");
+		expect(output.trim()).toBe(mismatch);
+		console.log(output.trim());
+	} finally {
+		f.killDecoys();
+		f.mail.server.stop(true);
+	}
+}, fixtureDeadlineS(20) * 1000);
 
 const seats = (panes: string[]): FirstSeatDelivery[] => panes.map((pane, index) => ({
 	label: index === 0 ? "goal" : `orientation ${String(index - 1)}`,
