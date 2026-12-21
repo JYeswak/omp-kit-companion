@@ -231,9 +231,9 @@ exemption. See [commit import hooks](docs/commit-imports.md) for activation and 
 Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 `load-watch`, `ci-poller`, `fleet-flush`, `imessage-bridge`; 300 s:
 `kit-update`, `close-pass`; hourly: `claude-save`, [`am-retain`](docs/service-contract.md#agent-mail-retention),
-`session-retain`, `cache-retain`, `autocut`; 6 h: `scratch-reaper`,
+`session-retain`, `cache-retain`, `autocut`, `rch-reclaim-schedule`; 6 h: `scratch-reaper`,
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `cc-retain`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
-Install previews a diff first, keeps a backup, and retires installed definitions.
+Install previews diffs, keeps backups, and retires definitions.
 
 Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
 The job appends tracker notes without changing existing descriptions. New refusal

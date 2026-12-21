@@ -9,9 +9,8 @@ import { readLoopCloseConfig, runLoopClose, type LoopCloseConfig } from "./loop-
 import { gateEventsPath } from "../extensions/gate-events.ts";
 import { inspectModelLedger, observeWorkingModel, MODEL_JOURNAL_WINDOW_BYTES, MODEL_LEDGER_MAX_FILES, MODEL_LEDGER_MAX_READ_BYTES, MODEL_LEDGER_RETENTION_DAYS, MODEL_LEDGER_MAX_DAY_BYTES, MODEL_LEDGER_MAX_EVENT_BYTES } from "./model-ledger.ts";
 import { renderEnvelope } from "./kitlib/findings.ts";
-import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync, readdirSync, lstatSync, readlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { cpus, loadavg, tmpdir } from "node:os";
 import { createInterface } from "node:readline";
@@ -4195,6 +4194,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					message: `${result.summary}; findings: ${result.findings.slice(0, 3).join("; ")}`,
 					remediation: "Read the summary row and findings; rerun after repairing the named input." }] };
 		}
+		if (job.name === "rch-reclaim-schedule") return import("./rch/reclaim-schedule.ts").then(m => m.runRchReclaimService(home, recordJobReceipt)).finally(() => lock.release());
 		const launcher = stableLauncher(home);
 		if (!executableFile(launcher)) {
 			lock.release();
