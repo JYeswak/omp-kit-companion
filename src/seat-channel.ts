@@ -9,12 +9,16 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
-	SEAT_MAX_RECEIPT_BYTES, SEAT_MAX_REQUEST_BYTES, SEAT_OK, seatInboxDir, seatReceiptPath, seatRequestPath,
+	SEAT_AGENT_IDENTITY_SCHEMA, SEAT_MAX_RECEIPT_BYTES, SEAT_MAX_REQUEST_BYTES, SEAT_OK,
+	seatAgentBinding, seatAgentIdentityPath, seatAgentName, seatInboxDir, seatReceiptPath, seatRequestPath,
 	seatStateDir, sha256Hex, type SeatReceipt, type SeatRecord, type SeatRequest,
 } from "../extensions/kit-seat.ts";
+import { gateFleetWake, livesetProject, type FleetLiveset } from "./fleet-liveset.ts";
+import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { readSeatState } from "./plane-tern.ts";
+import { isRecord } from "./type-guards.ts";
 
 /** Named no-seat refusal code: the pane is a bare shell or has no fresh seat record. */
 export const NO_SEAT = "NO_SEAT";
@@ -113,6 +117,35 @@ export function findSeatRecordForPane(
 		if (reason === "SEAT_RECORD_UNAVAILABLE" || state.reason !== "SEAT_RECORD_UNAVAILABLE") reason = state.reason;
 	}
 	return { status: "MISSING", reason };
+}
+
+type FreshSeat = Extract<SeatRecordLookup, { status: "FRESH" }>;
+
+/** Trust only an identity published for this exact fresh native seat record. */
+function readBoundSeatAgent(seat: FreshSeat): string | null {
+	const binding = seatAgentBinding(seat.record);
+	if (binding === null) return null;
+	const path = seatAgentIdentityPath(seat.recordPath);
+	try {
+		const artifact = readLocalArtifact(path, { allowedRoot: dirname(seat.recordPath), maxBytes: 16 * 1024 });
+		const identity = strictJson(artifact.bytes, { path, maxDepth: 2 });
+		if (!isRecord(identity) || identity.schema !== SEAT_AGENT_IDENTITY_SCHEMA
+			|| Object.entries(binding).some(([key, value]) => identity[key] !== value)) return null;
+		return seatAgentName(identity.agent);
+	} catch {
+		return null;
+	}
+}
+
+/** A pane rule cannot authorize while a same-project agent rule is unresolved. */
+export function gateSeatChannelSend(policy: FleetLiveset, seat: FreshSeat, address: string) {
+	const project = livesetProject(seat.record.repo);
+	for (const row of policy.rows.values()) {
+		if (row.project !== project || row.agent === undefined) continue;
+		const agent = readBoundSeatAgent(seat);
+		return gateFleetWake(policy, { project, seat: address, agent }, { action: "send", incomplete: agent === null });
+	}
+	return gateFleetWake(policy, { project, seat: address }, { action: "send" });
 }
 
 export type WriteSeatRequestResult =
