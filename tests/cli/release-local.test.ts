@@ -447,7 +447,6 @@ ${releaseStage("substep verdict.signing-preflight", "# -------------------------
 const packageTargets = ["darwin-arm64-none", "linux-arm64-gnu", "linux-x64-gnu"];
 const unsignedBuild = releaseStage("stage build\n", 'for platform in "${SHIP[@]}"; do\n\tpython3 -I');
 const packageAdmission = releaseStage("substep source.spawn-smoke", "substep verdict.signing-preflight");
-const releaseCleanup = releaseStage("cleanup() {", "kitlib_tmp_atexit cleanup");
 const buildFixtureScript = `${stagePrelude}
 ROOT=$2; SRC="$WORK/src"
 export WORK ROOT
@@ -455,7 +454,7 @@ SHIP=(${packageTargets.join(" ")})
 PACKAGE_PENDING=0
 CHILD=''
 UNLOCKED=0
-${releaseCleanup}
+. "$ROOT/scripts/release-local-process.sh"
 trap cleanup EXIT
 trap 'exit 143' TERM
 ${packageAdmission}
@@ -467,6 +466,7 @@ function packageFanoutFixture(mode: "overlap" | "refusal" | "cancel" | "disk") {
 	const tmp = ownedTmp("release-pack-fanout", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") });
 	const work = realpathSync(tmp.path);
 	for (const dir of ["bin", "ready", "terminated", "src/scripts", "tmp"]) mkdirSync(join(work, dir), { recursive: true });
+	expect(runFixture(["mkfifo", join(work, "await-term")], { cwd: work }).rc).toBe(0);
 	writeFileSync(join(work, "bin/bun"), `#!/bin/sh
 [ "$*" != "$WORK/src/scripts/spawn-smoke.ts" ] || exit 0
 [ "$*" = "run --no-env-file --config=/dev/null $ROOT/src/cli.ts disk-admit --bytes 3221225472 --path $WORK" ] || exit 12
@@ -487,11 +487,8 @@ done
 if [ "$PACK_MODE" = refusal ] && [ "$target" = darwin-arm64-none ]; then
 	echo "fixture refused $target" >&2; exit 9
 fi
-if [ "$PACK_MODE" != overlap ]; then
-	i=0
-	while [ "$i" -lt 100 ]; do i=$((i + 1)); sleep .02; done
-	exit 10
-fi
+# The driver never writes this FIFO: only TERM may unblock these live siblings.
+if [ "$PACK_MODE" != overlap ]; then read -r _ <"$WORK/await-term"; exit 10; fi
 filename="omp-kit-v$2-$target.tar.gz"
 printf 'unsigned %s %s\\n' "$2" "$target" >"$out/$filename"
 sha=$(shasum -a 256 "$out/$filename"); sha=\${sha%% *}
