@@ -235,6 +235,8 @@ const REMOTE_SCRIPT = [
 	'cd "$1"',
 	"export SOURCE_DATE_EPOCH=$2 TZ=UTC LC_ALL=C",
 	'sh -c "$3"',
+	// RCH refuses symlinks in result directories; the comparison already skips them.
+	"find . -type l -delete",
 ].join("\n");
 
 function labelFor(host: string): string {
