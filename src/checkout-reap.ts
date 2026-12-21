@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { MountpointGuardError, requireArchiveVolume, statArchiveFile } from "./kitlib/mountpoint.ts";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
@@ -297,15 +298,20 @@ export function archiveCheckout(input: ArchiveInput): ArchiveResult {
 	if (Buffer.byteLength(patch, "utf8") > CHECKOUT_MAX_PATCH_BYTES) return fail("archive-too-large");
 	if (patch.trim() === "") return fail("archive-empty-diff");
 	try {
+		requireArchiveVolume(input.destDir);
 		mkdirSync(input.destDir, { recursive: true, mode: 0o700 });
-	} catch {
-		return fail("archive-mkdir-failed");
+	} catch (error) {
+		return fail(error instanceof MountpointGuardError ? `ARCHIVE_MOUNT_REFUSED: ${error.message}` : "archive-mkdir-failed");
 	}
 	const patchPath = join(input.destDir, "checkout.patch");
+	const manifestPath = join(input.destDir, "manifest.json");
+	const flag = constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY;
 	try {
-		writeFileSync(patchPath, patch, { encoding: "utf8", mode: 0o600 });
-	} catch {
-		return fail("archive-write-failed");
+		if (statArchiveFile(patchPath) !== undefined || statArchiveFile(manifestPath) !== undefined)
+			return fail(`archive-destination-exists: ${input.destDir}`);
+		writeFileSync(patchPath, patch, { encoding: "utf8", mode: 0o600, flag });
+	} catch (error) {
+		return fail(`archive-write-failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	const patchBytes = Buffer.byteLength(patch, "utf8");
 	const patchSha256 = createHash("sha256").update(patch, "utf8").digest("hex");
@@ -321,9 +327,9 @@ export function archiveCheckout(input: ArchiveInput): ArchiveResult {
 		verifier: "git apply --check against the recorded HEAD tree",
 	};
 	try {
-		writeFileSync(join(input.destDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-	} catch {
-		return fail("archive-write-failed");
+		writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag });
+	} catch (error) {
+		return fail(`archive-write-failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	if (!verifyArchivePatch(patchPath, input.sourceRepo, input.sourceHead, input.tmpRoot)) return { verified: false, archiveDir: input.destDir, patchBytes, reason: "archive-unverifiable" };
 	return { verified: true, archiveDir: input.destDir, patchBytes, reason: "archive-verified" };

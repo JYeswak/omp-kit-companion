@@ -1,1 +1,1 @@
-- Archive writers can now refuse a target that is not a mounted directory before creating or writing files, preventing an absent volume path from silently landing on its containing filesystem.
+- Checkout reaping and scratch state retention refuse unmounted macOS volumes, paths that resolve outside the expected volume, and symlinked archive files. `scratch apply` checks the volume before it creates state or acquires a lock. For mounts elsewhere, set `OMP_KIT_ARCHIVE_MOUNT` to the absolute mountpoint and put the archive state underneath it.
