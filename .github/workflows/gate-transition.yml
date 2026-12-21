@@ -1,5 +1,8 @@
 name: Prior-policy CI
-run-name: prior-policy PR ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }}
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+  format('prior-policy replay PR {0} {1} base {2} successor {3}', inputs.pr, inputs.reviewed_sha, github.sha, inputs.successor) ||
+  format('prior-policy PR {0} {1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
 
 on:
   pull_request:
@@ -7,13 +10,31 @@ on:
     paths:
       - .github/workflows/ci.yml
       - .github/workflows/gate-transition.yml
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Expected protected main commit
+        required: true
+        type: string
+      successor:
+        description: Exact commit to test
+        required: true
+        type: string
+      reviewed_sha:
+        description: Reviewed head of the original PR
+        required: true
+        type: string
+      pr:
+        description: Original pull request number
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   prior-policy:
-    if: github.event.repository.private == false && github.event.pull_request.head.repo.id == github.event.repository.id
+    if: github.event_name == 'pull_request' && github.event.repository.private == false && github.event.pull_request.head.repo.id == github.event.repository.id
     # GitHub validates every called job's permissions, even the release-only
     # published journey that is skipped in this pull-request context.
     permissions:
@@ -24,3 +45,41 @@ jobs:
     uses: JYeswak/omp-kit-companion/.github/workflows/ci.yml@main
     with:
       source_sha: ${{ github.event.pull_request.head.sha }}
+
+  replay-scope:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.base && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Bind replay to the existing same-repository PR and its exact successor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_ID: ${{ github.event.repository.id }}
+          PR: ${{ inputs.pr }}
+          REVIEWED: ${{ inputs.reviewed_sha }}
+          SUCCESSOR: ${{ inputs.successor }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$REVIEWED" =~ ^[0-9a-f]{40}$ && "$SUCCESSOR" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg sha "$REVIEWED" --argjson pr "$PR" --argjson repo "$REPOSITORY_ID" \
+              '.number == $pr and .state == "open" and .head.sha == $sha and .base.ref == "main" and
+                .head.repo.id == $repo and .base.repo.id == $repo'
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$SUCCESSOR" |
+            jq -e --arg sha "$SUCCESSOR" --arg base "$GITHUB_SHA" \
+              '.sha == $sha and [.parents[].sha] == [$base]'
+
+  replay-policy:
+    needs: replay-scope
+    permissions:
+      contents: read
+      attestations: read
+    # A local reusable call resolves at this wrapper's protected commit, not
+    # at the candidate or at the next main tip. No secrets are forwarded.
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ inputs.successor }}
+      defer_signed_consumers: true

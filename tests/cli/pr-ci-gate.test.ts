@@ -2,6 +2,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { priorPolicyVerdict } from "../../src/pr-dispatch.ts";
 import { prCiForCommit } from "../../src/pr.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
@@ -21,8 +22,8 @@ function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; buck
 		`if [ "$1 $2" = "pr list" ]; then cat <<'JSON'\n${list}\nJSON\nexit 0; fi`,
 		`if [ "$1 $2" = "pr view" ]; then cat <<'JSON'\n${view}\nJSON\nexit 0; fi`,
 		`if [ "$1 $2" = "pr checks" ]; then cat <<'JSON'\n${rows}\nJSON\nexit 0; fi`,
-		...Object.entries(api).map(([path, payload]) =>
-			`if [ "$1" = api ] && [ "$2" = '${path}' ]; then cat <<'JSON'\n${JSON.stringify(payload)}\nJSON\nexit 0; fi`),
+		...Object.entries(api).map(([request, payload]) =>
+			`if [ "$*" = 'api ${request}' ]; then cat <<'JSON'\n${JSON.stringify(payload)}\nJSON\nexit 0; fi`),
 		"exit 1",
 		"",
 	].join("\n"));
@@ -135,6 +136,136 @@ jobs:
 	expect(decide(candidate, { missingPR: true, readbackBase: candidate }).detail).toMatch(/live pull request does not bind/);
 	expect(decide(candidate, { missingPR: true, readbackHead: base }).detail).toMatch(/live pull request does not bind/);
 });
+
+async function replayPolicy(options: {
+	conclusion?: string;
+	resume?: boolean;
+	change?: "successor" | "reference" | "attempt" | "job-attempt" | "missing-shard" | "proposed" | "proposed-attempt" | "historical";
+} = {}) {
+	const { work, fakeBin } = fixture();
+	const slug = "JYeswak/omp-kit-companion";
+	const ci = ".github/workflows/ci.yml";
+	const wrapper = ".github/workflows/gate-transition.yml";
+	mkdirSync(join(work, ".github/workflows"), { recursive: true });
+	const baseline = `name: CI
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+      defer_signed_consumers:
+        type: boolean
+jobs:
+  fast-tests:
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@${"0".repeat(40)}
+        with:
+          ref: \${{ inputs.source_sha }}
+`;
+	writeFileSync(join(work, ci), baseline);
+	writeFileSync(join(work, wrapper), readFileSync(new URL(`../../${wrapper}`, import.meta.url)));
+	git(work, ["add", "--", ci, wrapper]);
+	git(work, ["commit", "-m", "fixture: install trusted policy"]);
+	const original = git(work, ["rev-parse", "HEAD"]).trim();
+	writeFileSync(join(work, ci), `${baseline}# Independently reviewed CI transition\n`);
+	git(work, ["add", "--", ci]);
+	git(work, ["commit", "-m", "fixture: propose new CI"]);
+	const reviewed = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "--detach", original]);
+	writeFileSync(join(work, "advanced.txt"), "main has moved\n");
+	git(work, ["add", "--", "advanced.txt"]);
+	git(work, ["commit", "-m", "fixture: advance main past PR event"]);
+	const base = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["update-ref", "refs/remotes/origin/main", base]);
+	git(work, ["cherry-pick", reviewed]);
+	const successor = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["remote", "set-url", "origin", `https://github.com/${slug}.git`]);
+
+	const repository = { id: 13, full_name: slug, private: false };
+	const pull = { number: 7, state: "open", head: { sha: reviewed, ref: "wip/fixture", repo: repository },
+		base: { sha: base, ref: "main", repo: repository } };
+	const historical = { ...pull, base: { ...pull.base, sha: original } };
+	const run = { id: 123, run_attempt: options.change === "attempt" ? 2 : 1, workflow_id: 56,
+		path: wrapper, event: "workflow_dispatch", head_sha: base, head_branch: "main",
+		display_title: `prior-policy replay PR 7 ${reviewed} base ${base} successor ${options.change === "successor" ? reviewed : successor}`,
+		repository, head_repository: repository, pull_requests: [],
+		status: "completed", conclusion: options.conclusion ?? "success",
+		referenced_workflows: [{ path: `${slug}/${ci}@${base}`, ref: "refs/heads/main", sha: options.change === "reference" ? original : base }] };
+	const proposed = { id: 124, run_attempt: 1, workflow_id: 57, path: ci, event: "pull_request", head_sha: reviewed,
+		head_branch: "wip/fixture", repository, head_repository: repository, pull_requests: [historical],
+		status: "completed", conclusion: options.change === "proposed" ? "failure" : "success" };
+	const joinName = "cli-contracts (ubuntu-24.04)";
+	const jobs = ["resolve-omp-versions", joinName, ...[1, 2, 3, 4, 5].map(n => `fast-tests (${n})`)]
+		.filter(name => options.change !== "missing-shard" || name !== "fast-tests (3)")
+		.map(name => ({ name: `replay-policy / ${name}`, status: "completed", conclusion: "success",
+			run_id: 123, run_attempt: options.change === "job-attempt" ? 2 : 1, head_sha: base }));
+	jobs.push({ name: "replay-scope", status: "completed", conclusion: "success", run_id: 123, run_attempt: 1, head_sha: base });
+	const prefix = `repos/${slug}`;
+	const actions = `${prefix}/actions`;
+	const wrap = `${actions}/workflows/gate-transition.yml`;
+	const dispatch = `${wrap}/dispatches -X POST -H X-GitHub-Api-Version: 2026-03-10 -f ref=main -f inputs[base]=${base} -f inputs[successor]=${successor} -f inputs[reviewed_sha]=${reviewed} -f inputs[pr]=7`;
+	const gh = ghStub(fakeBin, reviewed, [{ name: joinName, bucket: "pass" }], {
+		[`${prefix}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: base } },
+		[`${prefix}/pulls/7`]: pull,
+		[`${prefix}/git/commits/${successor}`]: { sha: successor, parents: [{ sha: base }] },
+		[wrap]: { id: 56, path: wrapper, state: "active" },
+		[`${actions}/workflows/ci.yml`]: { id: 57, path: ci, state: "active" },
+		[`${actions}/workflows/ci.yml/runs?head_sha=${reviewed}&event=pull_request&per_page=100`]: { total_count: 1, workflow_runs: [proposed] },
+		[`${actions}/runs/124/attempts/1/jobs?per_page=100`]: { total_count: 1,
+			jobs: [{ name: joinName, status: "completed", conclusion: "success", run_id: 124, run_attempt: 1, head_sha: reviewed }] },
+		[`${actions}/runs/124`]: options.change === "proposed-attempt" ? { ...proposed, run_attempt: 2 } : proposed,
+		...(options.resume ? {} : { [dispatch]: { workflow_run_id: 123 } }),
+		[`${actions}/runs/123`]: options.change === "historical"
+			? { ...run, event: "pull_request", head_sha: reviewed, display_title: `prior-policy PR 7 ${reviewed}`, pull_requests: [historical] }
+			: run,
+		[`${wrap}/runs?head_sha=${reviewed}&event=pull_request&per_page=100`]: { total_count: 1, workflow_runs: [
+			{ ...run, event: "pull_request", head_sha: reviewed, display_title: `prior-policy PR 7 ${reviewed}`, pull_requests: [historical] },
+		] },
+		[`${actions}/runs/123/attempts/1/jobs?per_page=100`]: { total_count: jobs.length, jobs },
+	});
+	// The planted box selects the real parent module at runtime.
+	const policy: { priorPolicyVerdict: typeof priorPolicyVerdict } =
+		await import(process.env.LAND_PRIOR_POLICY_MODULE ?? "../../src/pr-dispatch.ts");
+	const savedGh = process.env.OMP_KIT_GH;
+	process.env.OMP_KIT_GH = gh;
+	try {
+		const result = policy.priorPolicyVerdict(work, { kind: "pr", path: ci, workflow: "ci.yml" }, reviewed, 7, "https://example.invalid/pr/7",
+			{ base, successor, ...(options.resume ? { runId: 123 } : {}) });
+		return { result, base, successor, reviewed };
+	} finally {
+		if (savedGh === undefined) delete process.env.OMP_KIT_GH;
+		else process.env.OMP_KIT_GH = savedGh;
+	}
+}
+
+test("PRIORPOLICYREPLAY1 freshly judged base and successor qualify despite the original PR event", async () => {
+	const { result, base, successor, reviewed } = await replayPolicy();
+	expect(result.state, JSON.stringify(result)).toBe("green");
+	expect(result.replay).toMatchObject({ base, successor, reviewed, pr: 7, runId: 123, attempt: 1 });
+});
+
+test("PRIORPOLICYREPLAY1 a fresh exact base policy failure is red", async () => {
+	const { result } = await replayPolicy({ conclusion: "failure" });
+	expect(result.state, JSON.stringify(result)).toBe("red");
+	expect(result.replay).toMatchObject({ runId: 123, attempt: 1 });
+});
+
+test("PRIORPOLICYREPLAY1 resumes the returned run without another dispatch", async () => {
+	const { result } = await replayPolicy({ resume: true });
+	expect(result.state, JSON.stringify(result)).toBe("green");
+	expect(result.replay).toMatchObject({ runId: 123, attempt: 1 });
+});
+
+test.each(["successor", "reference", "attempt", "job-attempt", "missing-shard", "proposed", "proposed-attempt", "historical"] as const)(
+	"PRIORPOLICYREPLAY1 refuses incomplete or mismatched evidence: %s", async (change) => {
+		const { result } = await replayPolicy({ change });
+		expect(result.state, JSON.stringify(result)).toBe(change === "proposed" ? "red" : "unavailable");
+	},
+);
 
 test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published commit (tip moves: %s)", (moves) => {
 	const setup = exactParentSetup();

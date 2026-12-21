@@ -1,0 +1,1 @@
+- CI policy transitions can obtain fresh hosted proof for an exact successor when main moves. The protected workflow tests that successor under the policy on the new base without replacing the reviewed PR’s own CI checks.
