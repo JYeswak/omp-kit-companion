@@ -674,6 +674,23 @@ export function recordPrCi(repo: string, verdict: PrCiVerdict, outcome: string, 
 	}
 }
 
+export type PrOpenAckInput = { candidate: string; number: number | null; head: string | null; hooks: "green" | "red" | "unavailable"; ancestor?: "fresh" | "stale"; remote?: "accepted" | "denied" | "http-500" | "unavailable"; binding?: "bound" | "missing"; reparent?: boolean; reviewHead?: string | null; hosted?: "available" | "exhausted" };
+export type PrOpenAck = { action: "accept"; number: number } | { action: "retest"; base: "stale" } | { action: "retry"; reason: "transport-500"; readHeadBeforeRetry: true } | { action: "hold"; reason: "hosted-budget-exhausted"; create: false; routePromotion: false } | { action: "refuse"; reason: "red-affected-hooks" | "hook-unavailable" | "stale-review" | "reparent" | "remote-denial" | "missing-identity" | "missing-binding" | "wrong-head" | "transport-unavailable" };
+/** C07 pr-open acknowledgement (P-F04, P-U09, P-U21, P-H40): red hooks stop before the PR, a stale base admits only a bound retest, a swapped head or stale review is refused, and an exhausted hosted budget holds without fanout or policy downgrade. */
+export function prOpenAck(o: PrOpenAckInput): PrOpenAck {
+	const refuse = (reason: Extract<PrOpenAck, { action: "refuse" }>["reason"]): PrOpenAck => ({ action: "refuse", reason });
+	if (o.hooks !== "green") return refuse(o.hooks === "red" ? "red-affected-hooks" : "hook-unavailable");
+	if (o.hosted === "exhausted") return { action: "hold", reason: "hosted-budget-exhausted", create: false, routePromotion: false };
+	if (o.reparent === true || (o.reviewHead != null && o.reviewHead !== o.candidate)) return refuse(o.reviewHead != null && o.reviewHead !== o.candidate ? "stale-review" : "reparent");
+	if (o.remote === "denied" || o.remote === "unavailable") return refuse(o.remote === "denied" ? "remote-denial" : "transport-unavailable");
+	if (o.ancestor === "stale") return (o.binding ?? "bound") === "bound" ? { action: "retest", base: "stale" } : refuse("missing-binding");
+	if (o.remote === "http-500") return { action: "retry", reason: "transport-500", readHeadBeforeRetry: true };
+	if (o.number === null || !Number.isSafeInteger(o.number) || o.number < 1) return refuse("missing-identity");
+	if ((o.binding ?? "bound") === "missing") return refuse("missing-binding");
+	if (o.head !== o.candidate) return refuse("wrong-head");
+	return { action: "accept", number: o.number };
+}
+
 /** `omp-kit pr open --bead <id> [--reviewer NAME] [--agent NAME] [--base main] [--repo PATH]`.
  * Pushes the exact HEAD commit to `refs/heads/wip/<agent>/<bead-slug>` and opens or updates the pull
  * request that carries it, with the bead, reviewer and digest in the body. */
@@ -755,18 +772,26 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const written = reuse === undefined
 		? gh(repo, ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body])
 		: gh(repo, ["pr", "edit", String(reuse.number), "--title", title, "--body", body]);
-	if (written === null || written.rc !== 0) return refusal(2, { code: "PR_WRITE_REFUSED", message: `The branch ${branch} was pushed, but the pull request was not ${reuse === undefined ? "created" : "updated"}: ${written === null ? "the gh binary could not be started" : decoder.decode(written.stderr).trim().slice(0, 400) || `gh exited ${String(written.rc)}`}`, remediation: "Restore `gh auth` and run the verb again; it reuses the same branch and pull request." }, { branch, sha });
+	if (written === null || written.rc !== 0) {
+		const err = written === null ? "" : decoder.decode(written.stderr);
+		const failed = prOpenAck({ candidate: sha, number: reuse?.number ?? null, head: reuse === undefined ? null : sha, hooks: "green", hosted: /minutes|spending limit|quota|payment|billing/i.test(err) ? "exhausted" : "available", remote: /\b5\d\d\b|server error|timed out/i.test(err) ? "http-500" : /denied|forbidden|403|422|not permitted/i.test(err) ? "denied" : "unavailable" });
+		return refusal(2, { code: failed.action === "hold" ? "PR_HOSTED_BUDGET_EXHAUSTED" : failed.action === "retry" ? "PR_TRANSPORT_RETRY" : "PR_WRITE_REFUSED", message: `The branch ${branch} was pushed, but the pull request was not ${reuse === undefined ? "created" : "updated"}${failed.action === "hold" ? " because the hosted minute budget is exhausted" : ""}: ${written === null ? "the gh binary could not be started" : err.trim().slice(0, 400) || `gh exited ${String(written.rc)}`}`, remediation: failed.action === "hold" ? "Wait for the hosted minutes reset and rerun; no retry, alternate route or duplicate pull request was created." : "Restore `gh auth` and run the verb again; it reuses the same branch and pull request." }, { branch, sha, ack: failed.action });
+	}
 	const printed = decoder.decode(written.stdout).trim().split("\n").filter(Boolean).pop();
 	// `gh pr create` prints the new pull request's URL, so its number is read back from that URL when the
 	// verb created one; an update keeps the number it already had.
 	const created = /\/(?:pull|pulls)\/(\d+)\b/.exec(printed ?? "");
+	let number = reuse?.number ?? (created === null ? null : Number(created[1]));
+	if (number === null) { const found = prForCommit(repo, sha); if ("pr" in found) number = found.pr; } // Lost acknowledgement: read the exact head before any retry, never create again.
+	const acked = prOpenAck({ candidate: sha, number, head: sha, hooks: "green" });
+	if (acked.action === "refuse" && acked.reason !== "missing-identity") return refusal(2, { code: `PR_OPEN_${acked.reason.replaceAll("-", "_").toUpperCase()}`, message: `The pull request was written but not acknowledged for ${sha.slice(0, 12)}: ${acked.reason}; no duplicate pull request was created`, remediation: "Read the exact head before retrying; no second pull request is created." }, { branch, sha, ack: acked.reason });
 	// REVIEWSTATE1: the bead moves to in_review only after the pull request exists; a refused move is reported, never fatal.
-	const tracker = await recordCandidateReview(repo, bead, agent ?? null, reuse?.number ?? (created === null ? null : Number(created[1])), printed ?? reuse?.url ?? null, sha);
+	const tracker = await recordCandidateReview(repo, bead, agent ?? null, number, printed ?? reuse?.url ?? null, sha);
 	return {
 		code: 0,
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
-			pr: { number: reuse?.number ?? (created === null ? null : Number(created[1])), url: printed ?? reuse?.url ?? null },
+			pr: { number, url: printed ?? reuse?.url ?? null },
 			hooks: { dir: hooks.dir, repo: hooks.repo, source: hooks.source },
 			tracker,
 		},
