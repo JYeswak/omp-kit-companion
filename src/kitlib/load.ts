@@ -25,3 +25,13 @@ export function loadFactor(): number {
 	const { load1, ncpu } = hostLoad();
 	return scaleLoad(load1, ncpu);
 }
+
+/** GATEDEADLINES1B: run `attempt` under floorMs x loadFactor() and retry once on a timeout, so a
+ * transient stall (a 35+ s fetch under fleet load) is absorbed while a dead peer still fails closed. */
+export function withLoadScaledRetry<R extends { timedOut: boolean }>(floorMs: number, attempt: (timeoutMs: number) => R): { result: R; elapsedMs: number } {
+	const started = performance.now();
+	const budgetMs = floorMs * loadFactor();
+	let result = attempt(budgetMs);
+	if (result.timedOut) result = attempt(budgetMs);
+	return { result, elapsedMs: Math.max(0, performance.now() - started) };
+}

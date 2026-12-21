@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now gives the fresh `origin/main` fetch a measured, load-scaled budget with one timeout retry, so a load-slowed 35+ s fetch no longer refuses with `LAND_ORIGIN_UNAVAILABLE`; an unreachable origin still fails closed.

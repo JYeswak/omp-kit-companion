@@ -6,7 +6,7 @@ import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { landFleetLockWaitMs, underFleetLandLock, underFleetLandLockUnless } from "./land-fleet-lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
-import { loadFactor } from "./kitlib/load.ts";
+import { loadFactor, withLoadScaledRetry } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, homedir, userInfo } from "node:os";
@@ -3877,10 +3877,10 @@ async function prepareExactParentAttempt(
 	const commonDir = git(repo, ["rev-parse", "--git-common-dir"]);
 	if (gitDir.code !== 0 || commonDir.code !== 0 || resolve(repo, commonDir.out.trim()) !== resolve(gitDir.out.trim()))
 		return refused("LAND_CANONICAL_REQUIRED", "Land requires the primary shared checkout, not a linked worktree", "Use the canonical shared main checkout; nothing was created or published.");
-	const fetch = git(repo, ["fetch", "origin", "refs/heads/main"]);
-	const tip = fetch.code === 0 && !fetch.interrupted ? git(repo, ["rev-parse", "--verify", "refs/remotes/origin/main"]) : null;
+	const fetch = withLoadScaledRetry(80_000, (ms) => git(repo, ["fetch", "origin", "refs/heads/main"], undefined, ms)); // 2x the observed 40 s fetch p99 under fleet load
+	const tip = fetch.result.code === 0 && !fetch.result.interrupted ? git(repo, ["rev-parse", "--verify", "refs/remotes/origin/main"]) : null;
 	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
-		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", "Restore origin reachability and retry; nothing was created or published.");
+		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", `Restore origin reachability and retry; nothing was created or published. elapsed_s=${(fetch.elapsedMs / 1000).toFixed(2)}`);
 	const base = tip.out.trim();
 	let chain: ChainReceipt | undefined;
 	if (reviewedTip !== undefined) {
