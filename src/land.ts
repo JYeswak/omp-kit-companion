@@ -34,7 +34,8 @@ import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-
 import { prCiForCommit, recordPrCi } from "./pr.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
-import { incarnationSync, isDead, normalizeStart, probeIncarnation, safePid, type Incarnation } from "./kitlib/proc.ts";
+import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
+import { probeLandQueueOwner } from "./land-guard.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
@@ -2851,15 +2852,15 @@ type LandQueueRecord = {
 	retest?: RetestRecord;
 };
 
-type QueueHolder = { pid: number; candidate: string; since: string };
+type QueueHolder = { pid: number; candidate: string; since: string; start?: string };
+type QueueBlocker = { id: string | null; owner: QueueHolder };
 type QueueProgress = { ticket: string | null; position: number | null; holder: QueueHolder | null };
 type QueueAdmission = { release: () => void; joined: QueueProgress } | { refusal: CliResult };
-const LAND_QUEUE_WAIT_ENV = "OMP_KIT_LAND_QUEUE_WAIT_S";
 
-function readQueueHolder(path: string): (QueueHolder & { start?: string }) | null {
+function readQueueHolder(path: string): QueueHolder | null {
 	try {
 		const { bytes } = readLocalArtifact(path, { allowedRoot: dirname(path), maxBytes: 4096 });
-		const row = JSON.parse(new TextDecoder().decode(bytes)) as Partial<QueueHolder & Incarnation> | null;
+		const row = JSON.parse(new TextDecoder().decode(bytes)) as Partial<QueueHolder> | null;
 		if (typeof row?.candidate !== "string" || typeof row.since !== "string") throw new Error(`Invalid queue record: ${path}`);
 		return { pid: safePid(row.pid), candidate: row.candidate, since: row.since, start: row.start };
 	} catch (error) {
@@ -2869,21 +2870,12 @@ function readQueueHolder(path: string): (QueueHolder & { start?: string }) | nul
 }
 
 const sameQueueHolder = (a: QueueHolder | null, b: QueueHolder) => a?.pid === b.pid && a.candidate === b.candidate && a.since === b.since;
-const queuePosition = ({ ticket, position, holder }: QueueProgress) =>
-	`ticket ${ticket ?? "not assigned"}, position ${position ?? "unknown"}, holder ${holder ? `${holder.candidate} (pid ${holder.pid})` : "none observed"}`;
+const queuePosition = ({ ticket, position, holder }: QueueProgress, legacy = false) =>
+	`ticket ${ticket ?? "not assigned"}, position ${position ?? "unknown"}, ${legacy ? "legacy (pre-FIFO) " : ""}holder ${holder ? `${holder.candidate} (pid ${holder.pid})` : "none observed"}`;
 
 function queueRefusal(code: string, detail: string, state?: QueueProgress): { refusal: CliResult } {
 	const result = refused(code, detail, "Inspect the land queue and retry after the blocker clears; nothing was published.");
 	return { refusal: state ? { ...result, data: { ...result.data, land_queue: state } } : result };
-}
-
-async function queueOwnerStatus(owner: Incarnation, deadline: number) {
-	return probeIncarnation(owner, { ps: async (pid) => {
-		const run = await kitlibRun(["ps", "-o", "stat=", "-o", "lstart=", "-p", String(pid)], {
-			deadline_s: admissionRemaining(deadline), max_output_bytes: 4096, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
-		});
-		return { rc: run.rc, timed_out: run.timed_out, stdout: new TextDecoder().decode(run.stdout) };
-	} });
 }
 
 /** The holder keeps the head ticket until release. Only enqueue, promotion and dead-owner retirement take the lock. */
@@ -2893,11 +2885,11 @@ async function admitLandQueue(repo: string, candidate: string): Promise<QueueAdm
 	if (gitDir.code !== 0 || gitDir.interrupted || !gitDir.out.trim() || owner === null) throw new Error("Cannot resolve the Git directory or queue caller's process incarnation");
 	const dir = join(gitDir.out.trim(), "omp-kit"), path = join(dir, "land-queue.json"), tickets = join(dir, "land-queue-tickets");
 	const record = { pid: owner.pid, candidate, since: new Date().toISOString() };
-	const deadline = performance.now() + Math.min(parentGateDeadlineMs(Number(process.env[LAND_QUEUE_WAIT_ENV])), parentGateDeadlineMs(Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV])));
+	const deadline = performance.now() + Math.min(parentGateDeadlineMs(Number(process.env.OMP_KIT_LAND_QUEUE_WAIT_S)), parentGateDeadlineMs(Number(process.env[LAND_EXACT_GATE_DEADLINE_ENV])));
 	const write = (target: string, row: QueueHolder) => atomicReplaceBytes(target, new TextEncoder().encode(JSON.stringify(row)), { mode: 0o600, durability: "full" });
-	let ticket: string | null = null, reaped: string | null = null, joined: QueueProgress | undefined;
+	let ticket: string | null = null, reaped: QueueBlocker | undefined, joined: QueueProgress | undefined;
 	let observed: QueueProgress = { ticket: null, position: null, holder: null };
-	let promoting = false, admitted = false;
+	let promoting = false, admitted = false, legacy = false;
 	const retire = () => {
 		if (promoting && sameQueueHolder(readQueueHolder(path), record)) rmSync(path, { force: true });
 		if (ticket !== null) rmSync(join(tickets, ticket), { force: true });
@@ -2906,8 +2898,8 @@ async function admitLandQueue(repo: string, candidate: string): Promise<QueueAdm
 		mkdirSync(tickets, { recursive: true, mode: 0o700 });
 		while (admissionRemaining(deadline) > 0) {
 			const lock = await privateLock({ namespace: "land-queue", name: "mutation" }, { state_dir: join(dir, "locks"), deadline_s: admissionRemaining(deadline) });
-			let blocker: { id: string; owner: QueueHolder & Incarnation } | undefined;
-			let duplicate = false, changed = false;
+			let blocker: QueueBlocker | undefined;
+			let changed = false;
 			try {
 				let holder = readQueueHolder(path);
 				const pending = readdirSync(tickets).filter((name) => !name.startsWith(".")).sort().flatMap((id) => {
@@ -2915,49 +2907,52 @@ async function admitLandQueue(repo: string, candidate: string): Promise<QueueAdm
 					const file = join(tickets, id), row = readQueueHolder(file);
 					if (!row) return [];
 					if (typeof row.start !== "string" || !row.start.trim()) throw new Error(`Missing process incarnation for ${id}`);
-					if (id !== reaped) return [{ id, owner: { ...row, start: row.start } }];
+					if (id !== reaped?.id || row.start !== reaped.owner.start || !sameQueueHolder(row, reaped.owner)) return [{ id, owner: row }];
 					if (sameQueueHolder(holder, row)) { rmSync(path, { force: true }); holder = null; }
 					rmSync(file, { force: true });
 					return [];
 				});
 				if (holder && (!pending[0] || !sameQueueHolder(holder, pending[0].owner))) {
-					holder = readQueueHolder(path); // The previous owner can remove its holder and ticket between reads.
-					if (holder) return queueRefusal("LAND_QUEUE_OWNER_UNKNOWN", `Cannot prove the incarnation of holder ${holder.candidate} (pid ${holder.pid})`);
-				}
-				if (ticket === null) {
-					blocker = pending.find((entry) => entry.owner.candidate === candidate);
-					duplicate = blocker !== undefined;
-					if (!duplicate && admissionRemaining(deadline) > 0) {
-						const order = BigInt(pending.at(-1)?.id.split(".", 1)[0] ?? "0") + 1n;
-						ticket = `${String(order).padStart(16, "0")}.${randomUUID()}`;
-						const row = { ...record, start: owner.start };
-						write(join(tickets, ticket), row);
-						pending.push({ id: ticket, owner: row });
+					holder = readQueueHolder(path); // A native holder can retire before its ticket is read.
+					if (holder && (holder.start !== undefined || pending.some(entry => sameQueueHolder(holder, entry.owner))))
+						return queueRefusal("LAND_QUEUE_OWNER_UNKNOWN", `Cannot identify the ticket for holder ${holder.candidate} (pid ${holder.pid})`);
+					if (holder && reaped?.id === null && sameQueueHolder(holder, reaped.owner)) {
+						rmSync(path, { force: true }); holder = null;
 					}
+					legacy = holder !== null;
+				} else legacy = false;
+				reaped = undefined;
+				if (ticket === null && !(blocker = pending.find(entry => entry.owner.candidate === candidate))) {
+					if (admissionRemaining(deadline) === 0) break;
+					const order = BigInt(pending.at(-1)?.id.split(".", 1)[0] ?? "0") + 1n;
+					ticket = `${String(order).padStart(16, "0")}.${randomUUID()}`;
+					write(join(tickets, ticket), { ...record, start: owner.start });
+					pending.push({ id: ticket, owner: record });
 				}
 				if (ticket !== null) {
 					const position = pending.findIndex((entry) => entry.id === ticket) + 1;
 					if (!position) throw new Error(`Queue ticket ${ticket} disappeared`);
-					changed = position !== observed.position || holder?.pid !== observed.holder?.pid || holder?.since !== observed.holder?.since;
+					changed = position !== observed.position || (holder !== observed.holder && (holder === null || !sameQueueHolder(observed.holder, holder)));
 					observed = { ticket, position, holder };
 					joined ??= observed;
 					if (position === 1 && holder === null && admissionRemaining(deadline) > 0) {
 						promoting = true;
 						write(path, record);
 					} else if (position > 1) blocker = pending[0];
+					else if (legacy && holder) blocker = { id: null, owner: holder };
 				}
 			} finally { lock.release(); }
-			if (changed) console.error(`omp-kit land: ${queuePosition(observed)}`);
+			if (changed) console.error(`omp-kit land: ${queuePosition(observed, legacy)}`);
 			if (promoting && joined && admissionRemaining(deadline) > 0) {
 				admitted = true;
 				return { joined, release: () => { try { retire(); } catch (error) { console.error(`omp-kit land: queue release failed: ${previewText(String(error), 300)}`); } } };
 			}
 			if (blocker && admissionRemaining(deadline) > 0) {
-				const probe = await queueOwnerStatus(blocker.owner, deadline);
-				if (isDead(probe)) { reaped = blocker.id; continue; }
+				const probe = await probeLandQueueOwner(blocker.owner, admissionRemaining(deadline));
+				if (blocker.id === null ? probe.state === "dead" : isDead(probe)) { reaped = blocker; continue; }
 				if (admissionRemaining(deadline) === 0) break;
 				if (probe.state === "unknown") return queueRefusal("LAND_QUEUE_OWNER_UNKNOWN", `Cannot prove the incarnation of ${blocker.owner.candidate} (pid ${blocker.owner.pid}): ${probe.evidence.reason}`, observed);
-				if (duplicate) return queueRefusal("LAND_QUEUE_DUPLICATE", `${candidate} already has queue ticket ${blocker.id}`);
+				if (ticket === null) return queueRefusal("LAND_QUEUE_DUPLICATE", `${candidate} already has queue ticket ${blocker.id}`);
 			}
 			if (promoting) break;
 			await Bun.sleep(Math.min(500, admissionRemaining(deadline) * 1000));
@@ -2965,7 +2960,7 @@ async function admitLandQueue(repo: string, candidate: string): Promise<QueueAdm
 	} catch (error) {
 		if (!(error instanceof PrivateLockError && error.code === "DEADLINE")) throw error;
 	} finally { if (!admitted) retire(); }
-	return queueRefusal("LAND_QUEUE_WAIT_TIMEOUT", `Land queue wait expired: ${queuePosition(observed)}`, observed);
+	return queueRefusal("LAND_QUEUE_WAIT_TIMEOUT", `Land queue wait expired: ${queuePosition(observed, legacy)}`, observed);
 }
 
 const LAND_EXACT_GATE_DEADLINE_ENV = "OMP_KIT_LAND_EXACT_GATE_DEADLINE_S";
