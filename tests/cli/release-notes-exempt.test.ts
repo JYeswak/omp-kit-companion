@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runFixture } from "./fixture-process.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
-import { collectHistory } from "../../scripts/release-notes.ts";
+import type * as ReleaseNotesModule from "../../scripts/release-notes.ts";
+
+// Runtime-selected: the planted box sets RELEASE_NOTES_MODULE to the parent commit's release-notes.ts,
+// which a static import cannot express.
+const { collectHistory } = (await import(process.env["RELEASE_NOTES_MODULE"] ?? "../../scripts/release-notes.ts")) as typeof ReleaseNotesModule;
 
 const repo = resolve(import.meta.dir, "../..");
 const scratch = join(repo, "var", "agent-tmp");
@@ -212,4 +216,42 @@ test("a bead-named fragment in the range not touched by the squash merge still r
 		try { git(...args); return true; } catch { return false; }
 	}, base, squash, "v0.2.2", "fixture", lookup))
 		.rejects.toThrow(/must have one Bead/);
+});
+
+test("a squash-merged next-version PR with its own-line [no-changelog] waiver is covered (RELEASEWAIVER1)", async () => {
+	const base = git("rev-parse", "v0.2.2");
+	const tree = treeWithFiles(base, {
+		"src/fixture-release.ts": "// release metadata change with no fragment of its own\n",
+		"package.json": "{\"version\":\"0.2.3\"}\n",
+	});
+	const waiver = "release next-version commit; its notes are the promoted CHANGELOG section";
+	const squash = commitTree(tree, [base], "chore(release): next version 0.2.3 after v0.2.2 [pending] (#1220)", [
+		"NEXTVERSION1: the fixture states the next version.",
+		`[no-changelog] ${waiver}`,
+	]);
+	git("update-ref", "refs/heads/main", squash);
+	const history = await collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+		try { git(...args); return true; } catch { return false; }
+	}, base, squash, "v0.2.2", "fixture");
+	expect(history.mergedPrs).toContain("1220");
+	expect(history.waivedPrs.get("1220")).toBe(waiver);
+	expect(history.directCommits.some((entry) => "noChangelogReason" in entry && entry.noChangelogReason === waiver)).toBe(true);
+});
+
+test("a squash-merged PR with no waiver, an empty waiver or two waivers still refuses (planted)", async () => {
+	const base = git("rev-parse", "v0.2.2");
+	const tree = treeWithFiles(base, { "src/fixture-release.ts": "// release metadata without any waiver\n" });
+	const cases = [
+		{ pr: "1221", body: [], message: /merged PR #1221 has no changelog\.d fragment/ },
+		{ pr: "1222", body: ["[no-changelog]"], message: /merged PR #1222 has no changelog\.d fragment/ },
+		{ pr: "1223", body: ["[no-changelog] one reason", "[no-changelog] a second reason"], message: /merged PR #1223 has no changelog\.d fragment/ },
+	];
+	for (const item of cases) {
+		const squash = commitTree(tree, [base], `chore(release): next version 0.2.4 after v0.2.2 (#${item.pr})`, item.body);
+		git("update-ref", "refs/heads/main", squash);
+		await expect(collectHistory((args) => git(...args), (args) => git(...args), (args) => {
+			try { git(...args); return true; } catch { return false; }
+		}, base, squash, "v0.2.2", "fixture"))
+			.rejects.toThrow(item.message);
+	}
 });
