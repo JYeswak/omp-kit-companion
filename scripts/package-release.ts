@@ -80,7 +80,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/site/scenes/orbit.mjs", "scripts/site/scenes/client.iife.js", "scripts/site/scenes/client.js", "scripts/site/scenes/LICENSE",
 	"scripts/site/fixtures/content.btp.json",
 ];
-export const PACKAGE_FILES = files;
+export const RELEASE_DIRECTORIES = [...roots].sort(), PACKAGE_FILES = files;
 export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",
