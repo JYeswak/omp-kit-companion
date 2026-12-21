@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { scorePlanningSnapshot } from "../../src/planning-score.ts";
+import type * as PlanningScore from "../../src/planning-score.ts";
+
+// plant-parent.sh supplies the original consumer's path at runtime.
+const { scorePlanningSnapshot }: typeof PlanningScore =
+	await import(process.env.PLANSUCCESSOR_SCORE_MODULE ?? "../../src/planning-score.ts");
 
 function score(planText: string) {
 	return scorePlanningSnapshot({
@@ -20,8 +24,8 @@ function plan(trigger = buildingBead, buildStage = build, verifyStage = verify, 
 
 function expectFinding(text: string, code: string, message: string): void {
 	const metric = score(text);
+	expect(metric?.evidence?.findings ?? []).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining(message) }));
 	expect(metric?.status).toBe("FAIL");
-	expect(metric?.evidence?.findings).toContainEqual(expect.objectContaining({ code, message: expect.stringContaining(message) }));
 }
 
 test("PLANSUCCESSOR1 control: named builder, each stage verb and owner delivery pass", () => {
