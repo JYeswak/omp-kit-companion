@@ -15,7 +15,7 @@ const CONTRACT_REPOS = 4;
 const MAX_REPORT_GROUPS = 100;
 const ATTEMPT_FALLBACK_MS = 5_000;
 const SEAT_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const EVENT_KINDS: Record<string, true> = { pass: true, refuse: true, inject: true, auto_complete: true, notice: true };
+const EVENT_KINDS: Record<string, true> = { pass: true, refuse: true, timeout: true, inject: true, auto_complete: true, notice: true };
 
 type SourceStatus = "READ" | "PARTIAL" | "MISSING" | "UNAVAILABLE";
 type ExplainEvent = {

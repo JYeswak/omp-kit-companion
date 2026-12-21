@@ -323,7 +323,7 @@ with owned_tmp('gate-event-replay') as scratch:
     assert timed.rc == 124 and b'MEMBER_TIMEOUT' in timed.stderr and timed.stdout == data, timed
     observed = [json.loads(line) for line in ledger.read_text().splitlines()[pre:]]
     assert [(row['member'], row['kind'], row['rc']) for row in observed] == [
-        ('00-hung-fixture', 'refuse', 124), ('01-after-timeout', 'pass', 0)]
+        ('00-hung-fixture', 'timeout', 124), ('01-after-timeout', 'pass', 0)]
     assert 'MEMBER_TIMEOUT' in observed[0]['detail']
     hung.chmod(0o600); tail.chmod(0o600)
     terminal = push_members / '00-tty-fixture'

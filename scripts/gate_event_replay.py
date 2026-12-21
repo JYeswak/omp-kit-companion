@@ -456,6 +456,22 @@ STALE_WORKTREE_LARGE_REMOVALS = 200
 # Provisional: the 227-removal incident took 46.6s at load 80–110;
 # 60s leaves 13.4s over that observation, not a measured p99.
 STALE_WORKTREE_LARGE_DEADLINE_S = 60
+MEMBER_DEADLINE_ENV = 'OMP_KIT_GATE_MEMBER_DEADLINE_S'
+MIN_MEMBER_DEADLINE_S = 30
+MAX_MEMBER_DEADLINE_S = 1800
+KITLIB_GATE_TIMEOUT_ENV = 'KITLIB_GATE_TIMEOUT'
+KITLIB_GATE_TIMEOUT_DEFAULT_S = 60
+
+
+def member_deadline_override():
+    """OMP_KIT_GATE_MEMBER_DEADLINE_S as whole seconds in range; unset is None."""
+    raw = os.environ.get(MEMBER_DEADLINE_ENV)
+    if raw is None or raw == '':
+        return None
+    if not re.fullmatch(r'[0-9]{1,4}', raw) or not MIN_MEMBER_DEADLINE_S <= int(raw) <= MAX_MEMBER_DEADLINE_S:
+        raise ValueError(f'{MEMBER_DEADLINE_ENV} must be a whole number of seconds in '
+                         f'{MIN_MEMBER_DEADLINE_S}..{MAX_MEMBER_DEADLINE_S}')
+    return int(raw)
 
 
 def large_staged_removal():
@@ -490,12 +506,25 @@ def large_staged_removal():
     return removals >= STALE_WORKTREE_LARGE_REMOVALS
 
 
-def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
+def run_chain(here, kind, argv, *, member_deadline_s=None):
     from kitlib_tmp import owned_tmp
 
     directory = Path(here) / 'hooks.d' / kind
     act = ('commit' if kind in ('pre-commit', 'commit-msg', 'prepare-commit-msg') else
            'publish' if kind == 'pre-push' else kind)
+    defaulted_deadline = member_deadline_s is None
+    override_deadline = None
+    if defaulted_deadline:
+        try:
+            override_deadline = member_deadline_override()
+        except ValueError as error:
+            print(f'{act} REFUSED: {error}', file=sys.stderr, flush=True)
+            return 1
+        member_deadline_s = (DEFAULT_MEMBER_DEADLINE_S if override_deadline is None
+                             else override_deadline)
+    member_env = {}
+    if override_deadline is not None and KITLIB_GATE_TIMEOUT_ENV not in os.environ:
+        member_env[KITLIB_GATE_TIMEOUT_ENV] = str(max(override_deadline, KITLIB_GATE_TIMEOUT_DEFAULT_S))
     # Git prints "HEAD" on the first commit even as it reports an unborn revision on stderr.
     target, _lost = observe_git(os.getcwd(), ['rev-parse', '--abbrev-ref', 'HEAD'], keep_failed_stdout=True)
     env = dict(os.environ, GATE_EVENT_ACT=act, OMP_KIT_GATE_EVENT_HOOK=kind,
@@ -529,17 +558,19 @@ def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
             channel.write_bytes(b'')
             deadline = member_deadline_s
             if (kind == 'commit-msg' and hook.name == '49-omp-kit-stale-worktree'
-                    and deadline == DEFAULT_MEMBER_DEADLINE_S and large_staged_removal()):
-                deadline = STALE_WORKTREE_LARGE_DEADLINE_S
+                    and (defaulted_deadline or deadline == DEFAULT_MEMBER_DEADLINE_S)
+                    and large_staged_removal()):
+                deadline = max(deadline, STALE_WORKTREE_LARGE_DEADLINE_S)
             started_epoch = time.time()
             started = time.clock_gettime(time.CLOCK_MONOTONIC)
             problem = None
             try:
                 result = run([*command, *argv], stdin=input_bytes, deadline_s=deadline,
-                             env={**os.environ, 'KITLIB_FINDINGS_FD': str(channel)})
+                             env={**os.environ, **member_env, 'KITLIB_FINDINGS_FD': str(channel)})
                 out, stderr = result.stdout.split(b'\n'), result.stderr
                 if result.timed_out:
-                    rc, problem = 124, (b'MEMBER_TIMEOUT', b'member exceeded its execution deadline')
+                    rc, problem = 124, (b'MEMBER_TIMEOUT',
+                                        f'member exceeded its {deadline:g} s execution deadline'.encode())
                 elif result.killed or result.truncated or result.rc is None:
                     rc, problem = 1, (b'MEMBER_UNVERIFIED', b'member output or process exit was incomplete')
                 else:
@@ -556,10 +587,16 @@ def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
                     sys.stdout.buffer.write(line + b'\n')
             sys.stdout.buffer.flush()
             sys.stderr.buffer.write(stderr)
+            timed_out = problem is not None and problem[0] == b'MEMBER_TIMEOUT'
             if problem or (rc and not rows):
                 label, detail = problem or (b'MEMBER_REFUSED', refusal_detail(stderr, rc))
+                if timed_out:
+                    remedy = (f'raise {MEMBER_DEADLINE_ENV} ({MIN_MEMBER_DEADLINE_S}..{MAX_MEMBER_DEADLINE_S}) '
+                              'or fix the slow member').encode()
+                else:
+                    remedy = b'read the member output above'
                 rows.append(FINDING + os.fsencode(hook.name) + b'\t' + label + b'\t' + detail +
-                            b'\tread the member output above\t-')
+                            b'\t' + remedy + b'\t-')
             findings.extend(rows)
             if rows and not code:
                 code = rc or 1
@@ -570,7 +607,7 @@ def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
                     detail += ' ' + problem[0].decode('ascii')
                 try:
                     write_event(argv, screen, dict(env, GATE_EVENT_LEDGER=ledger, GATE_EVENT_GATE=hook.name,
-                                GATE_EVENT_KIND='refuse' if rc else 'pass',
+                                GATE_EVENT_KIND=('timeout' if timed_out else 'refuse') if rc else 'pass',
                                 GATE_EVENT_DETAIL=detail, OMP_KIT_GATE_EVENT_RC=str(rc),
                                 OMP_KIT_GATE_EVENT_STARTED_EPOCH=str(started_epoch),
                                 OMP_KIT_GATE_EVENT_STARTED_MONO=str(started),
@@ -578,7 +615,16 @@ def run_chain(here, kind, argv, *, member_deadline_s=DEFAULT_MEMBER_DEADLINE_S):
                 except EVENT_ERRORS:
                     pass
     if code:
-        print(f'{act} REFUSED: {len(findings)} finding(s); fix every one, then retry once:', file=sys.stderr, flush=True)
+        timed_out = sum(1 for row in findings if row.split(b'\t', 3)[2:3] == [b'MEMBER_TIMEOUT'])
+        if timed_out and timed_out == len(findings):
+            print(f'{act} TIMED OUT: {len(findings)} finding(s); raise {MEMBER_DEADLINE_ENV} '
+                  f'({MIN_MEMBER_DEADLINE_S}..{MAX_MEMBER_DEADLINE_S}) or fix the slow member, then retry once:',
+                  file=sys.stderr, flush=True)
+        elif timed_out:
+            print(f'{act} REFUSED: {len(findings)} finding(s), {timed_out} timed out; fix every refusal, '
+                  f'raise {MEMBER_DEADLINE_ENV} for the deadline, then retry once:', file=sys.stderr, flush=True)
+        else:
+            print(f'{act} REFUSED: {len(findings)} finding(s); fix every one, then retry once:', file=sys.stderr, flush=True)
         for row in findings:
             _, gate, label, detail, remedy, fix = (row.split(b'\t', 5) + [b''] * 5)[:6]
             sys.stderr.buffer.write(b'  ' + gate + b' ' + label + b': ' + detail + b'\n    remedy: ' + remedy + b'\n')
