@@ -9,6 +9,15 @@ import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 afterAll(cleanupAllOwnedTmp);
 
+// Every heavy CLI spawn warms several MB of bun cache under XDG_CACHE_HOME.
+// Share one cache home across this file's fixtures so per-fixture cleanup stays
+// small; the cache itself is content-addressed and safe to reuse.
+let sharedCacheHome: string | undefined;
+function cacheEnv(): Record<string, string> {
+	if (sharedCacheHome === undefined) sharedCacheHome = join(fixture(), "cache");
+	return { XDG_CACHE_HOME: sharedCacheHome };
+}
+
 test("census names leftover owners, zombie parents and aged per-session MCP candidates", () => {
 	const old = "Thu Nov  5 00:00:00 2026";
 	const now = new Date("2026-11-06T12:00:00Z");
@@ -39,7 +48,7 @@ test("an occupied slot at high load diagnoses before deferring; the same load ad
 	const jobs = await seedJob(root, { id: "measurement-holder" });
 	const marker = join(root, "measured");
 	const args = ["heavy", "--no-wait", "--label", "measurement", "--", process.execPath, "-e", `require('fs').writeFileSync(${JSON.stringify(marker)}, 'measured')`];
-	const refused = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
+	const refused = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000", ...cacheEnv() });
 	expect(refused.code, refused.stderr).toBe(75);
 	expect(refused.stderr).toContain("LOAD_DIAGNOSIS");
 	expect(refused.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
@@ -54,12 +63,12 @@ test("an occupied slot at high load diagnoses before deferring; the same load ad
 	expect(census.machine.load1).toBe(100000);
 	expect(census.processes).toContainEqual(expect.objectContaining({ command: expect.any(String), owner: expect.any(String) }));
 	unlinkSync(join(jobs, "measurement-holder.json"));
-	const admitted = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
+	const admitted = await invoke(root, args, { OMP_KIT_HEAVY_FAKE_LOAD1: "100000", ...cacheEnv() });
 	expect(admitted.code, admitted.stderr).toBe(0);
 	expect(readFileSync(marker, "utf8")).toBe("measured");
 }, fixtureDeadlineS(60) * 1000);
 
-test("high-load contention stops only an expired incarnation-bound kit job, never an unregistered or reused pid", async () => {
+test("load never selects a signal: an expired owned row and a reused pid both survive a blocked slot", async () => {
 	const root = fixture();
 	configure(root, { slots: 1 });
 	const launch = async () => {
@@ -82,12 +91,17 @@ test("high-load contention stops only an expired incarnation-bound kit job, neve
 		const privateLabel = "private-load-label";
 		writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), label: privateLabel, max_runtime_s: 1 }));
 		await seedJob(root, { id: "reused", pid: foreign.pid, process_start: "Thu Jan 1 00:00:00 1970" });
-		const result = await invoke(root, ["heavy", "--no-wait", "--", "true"], { OMP_KIT_HEAVY_FAKE_LOAD1: "100000" });
-		expect(result.code, result.stderr).toBe(75);
-		expect(result.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
-		expect(result.stderr).toContain(`LOAD_ACTION stopped-expired-kit-job pid=${expired.pid}`);
-		expect(result.stderr).not.toContain(privateLabel);
-		expect((await expired.exited).rc).toBe(-15);
+		// NOLOADGATE1: the load sample is reported only. Neither the quiet nor the
+		// busy sample stops any process; the occupied slot still refuses.
+		for (const sample of ["0", "100000"]) {
+			const result = await invoke(root, ["heavy", "--no-wait", "--", "true"], { OMP_KIT_HEAVY_FAKE_LOAD1: sample, ...cacheEnv() });
+			expect(result.code, result.stderr).toBe(75);
+			expect(result.stderr).toContain("RESOURCE_DEFERRED: all 1 heavy-work slot is occupied");
+			expect(result.stderr).toContain("LOAD_DIAGNOSIS");
+			expect(result.stderr).not.toContain("LOAD_ACTION stopped-expired-kit-job");
+			expect(result.stderr).not.toContain(privateLabel);
+		}
+		expect(incarnationSync(expired.pid)).not.toBeNull();
 		expect(incarnationSync(foreign.pid)).not.toBeNull();
 	} finally {
 		expired.controller.abort();
@@ -105,7 +119,7 @@ import { mock } from 'bun:test';
 import * as os from 'node:os';
 mock.module('node:os', () => ({ ...os, loadavg: () => [] }));
 `);
-	const result = await invoke(root, ["heavy", "--no-wait", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "" }, { preload });
+	const result = await invoke(root, ["heavy", "--no-wait", "--label", "measurement", "--", "echo", "MEASUREMENT_RAN"], { OMP_KIT_HEAVY_FAKE_LOAD1: "", ...cacheEnv() }, { preload });
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toBe("MEASUREMENT_RAN\n");
 	expect(existsSync(join(root, "state/omp-kit/load/census.json"))).toBe(false);

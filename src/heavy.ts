@@ -6,7 +6,7 @@ import process from "node:process";
 import { inspectStateRoot } from "./state-root.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { PrivateLockError, tryPrivateLock } from "./kitlib/lock.ts";
-import { incarnation, incarnationSync, isDead, normalizeStart, probeIncarnation, probeIncarnationSync, safePid } from "./kitlib/proc.ts";
+import { incarnation, incarnationSync, isDead, normalizeStart, probeIncarnation, probeIncarnationSync } from "./kitlib/proc.ts";
 import type { ProbeState } from "./kitlib/proc.ts";
 import { run } from "./kitlib/run.ts";
 import type { RunTimings } from "./kitlib/run.ts";
@@ -783,31 +783,17 @@ function statusLine(jobs: readonly HeavyJob[], id: string, reason: string): stri
 }
 
 
-/** Diagnose load when the queue is blocked. Only expired, incarnation-bound kit children may be stopped. */
+/**
+ * Report the load census when the queue is blocked. NOLOADGATE1: the sample is
+ * reported only — it never admits, defers, signals, or stops any process.
+ * Expired budgets are enforced solely by each admitted job's own monotonic
+ * runtime once it runs (RUNTIME_BUDGET_EXCEEDED); other ledger rows are data.
+ */
 async function diagnoseQueuedLoad(stateRoot: string, jobs: readonly HeavyJob[], load: MachineLoad): Promise<void> {
 	const census = censusLoad({ stateRoot, jobs, machine: load });
 	// censusLoad already orders exceptional findings before active work, then by CPU.
 	writeLoadDiagnostic(load, census);
 	writeCensus(stateRoot, census);
-	for (const job of jobs) {
-		if (job.state !== "running" || job.pid === process.pid || !job.started_at ||
-			!Number.isSafeInteger(job.max_runtime_s) || job.max_runtime_s! <= 0) continue;
-		const elapsed = (Date.now() - Date.parse(job.started_at)) / 1000;
-		if (!Number.isFinite(elapsed) || elapsed <= job.max_runtime_s!) continue;
-		// Ledger custody plus start identity, never an age, command-name or bare-pid kill.
-		const path = join(stateRoot, "jobs", `${job.id}.json`);
-		let current: HeavyJob;
-		try { current = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
-		if (current.pid !== job.pid || current.process_start !== job.process_start || current.state !== "running" ||
-			current.started_at !== job.started_at || current.max_runtime_s !== job.max_runtime_s) continue;
-		if ((await probeIncarnation({ pid: job.pid, start: job.process_start })).state !== "live") continue;
-		try {
-			process.kill(safePid(job.pid), "SIGTERM");
-			process.stderr.write(`LOAD_ACTION stopped-expired-kit-job pid=${job.pid} budget_s=${job.max_runtime_s}\n`);
-		} catch (error) {
-			process.stderr.write(`LOAD_ACTION stop-failed pid=${job.pid}: ${String(error)}\n`);
-		}
-	}
 	process.stderr.write("LOAD_ACTION foreign and unbudgeted processes require their named owner\n");
 }
 
@@ -934,7 +920,10 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	const waitSeconds = priority === "release" ? RELEASE_WAIT_SECONDS : config.max_wait_s;
 	const deadline = Date.now() + Math.min(waitSeconds, waitCapS ?? waitSeconds) * 1000;
 	let nextStatus = 0;
-	let nextDiagnosis = 0;
+	// Last ledger snapshot that refused this job for an independent slot, lane or
+	// pane reason. Diagnosis reports it only, at refusal time, never while waiting.
+	let slotBlocked = false;
+	let waitingJobs: HeavyJob[] = [];
 	let signal: HeavySignal | null = null;
 	let child: HeavyChild | undefined;
 	let childStartedAt = 0;
@@ -952,6 +941,10 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 	try {
 		while (true) {
 			if (rowCreated && Date.now() >= deadline) {
+				if (slotBlocked) {
+					const load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
+					await diagnoseQueuedLoad(stateRoot, waitingJobs, load);
+				}
 				await removeQueuedJob(storage, job.id, owner);
 				process.stderr.write("RESOURCE_DEFERRED: queue timeout\n");
 				process.stderr.write("deferred: queue timeout\n");
@@ -981,9 +974,9 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				process.stderr.write(`deferred: ${reason}\n`);
 				return 75;
 			}
-			let waitingJobs: HeavyJob[] = [];
+			waitingJobs = [];
 			let reason: string | null = null;
-			let slotBlocked = false;
+			slotBlocked = false;
 			let observerFailure: Extract<DiskVerdict, { kind: "unavailable" | "timeout" }> | null = null;
 			try {
 				waitingJobs = await readJobs(storage.jobs);
@@ -1035,12 +1028,6 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				releaseLock(storage.lock, owner);
 			}
 			if (observerFailure !== null) return refuseObserver(observerFailure);
-			if (slotBlocked && Date.now() >= nextDiagnosis) {
-				// Load selects diagnostics only, after an independent reason to wait.
-				const load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
-				if (load.load1 > load.ncpu * 2.5) await diagnoseQueuedLoad(stateRoot, waitingJobs, load);
-				nextDiagnosis = Date.now() + STATUS_INTERVAL_MS;
-			}
 			if (child) {
 				let timer: NodeJS.Timeout | undefined;
 				const timeout = Promise.withResolvers<"deadline">();
@@ -1078,6 +1065,12 @@ export async function runHeavy(command: readonly string[], options: { label?: st
 				return signal ? SIGNAL_EXIT_CODES[signal] : result;
 			}
 			if (options.noWait || Date.now() >= deadline) {
+				if (slotBlocked) {
+					// NOLOADGATE1: the load sample is reported only, after an independent
+					// slot, lane or pane reason to wait. It never votes on admission.
+					const load = { load1: testFakeLoad() ?? loadavg()[0] ?? Number.NaN, ncpu: cpus().length };
+					await diagnoseQueuedLoad(stateRoot, waitingJobs, load);
+				}
 				await removeQueuedJob(storage, id, owner);
 				process.stderr.write(`RESOURCE_DEFERRED: ${reason ?? "admission unavailable"}${options.noWait ? " (--no-wait)" : " (queue timeout)"}\n`);
 				process.stderr.write(`deferred: ${reason ?? "admission unavailable"}${options.noWait ? " (--no-wait)" : " (queue timeout)"}\n`);
