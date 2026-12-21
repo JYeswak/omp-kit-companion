@@ -5,11 +5,16 @@
 set -eu
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH='' cd -- "$HERE/../.." && pwd)
+case ${1-} in
+  --plant-release-cancel)
+    cd "$ROOT" || exit 1
+    exec sh scripts/plant-parent.sh .github/workflows/ci.yml OMP_KIT_TEST_CI_WORKFLOW -- sh tests/cli/ci-concurrency.test.sh ;;
+esac
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp TMP ci-concurrency-test || exit 1
 bun --no-env-file --config=/dev/null run - "$ROOT" "$TMP" <<'JS'
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 const { runFixture } = await import(join(process.argv[2], "tests/cli/fixture-process.ts"));
@@ -305,6 +310,48 @@ check("CILADDERPOOL1 planted missing or disabled pool override is rejected", () 
     else step.env.OMP_KIT_E2E_JOBS = disabled;
     assert.throws(() => assertHostedLadderPool(mutant), /G4 pool width schedule\/ubuntu-.*\/minimum/);
   }
+});
+const qualificationPlan = plannedOutputs({ SHARD_OS: "macos-15" });
+function qualificationGate(label, suiteResult, { missing, reuse = false } = {}) {
+  const directory = join(tmp, label);
+  mkdirSync(directory);
+  const job = ci.jobs["candidate-index"];
+  const step = job.steps.find(row => row.name === "Normalize current-attempt artifact containers");
+  const attempt = "7";
+  const context = { inputs: { version: "1.2.3", reuse_fast_ci: reuse }, fromJSON: JSON.parse,
+    github: { event_name: "workflow_dispatch", run_attempt: attempt },
+    needs: { "resolve-omp-versions": { outputs: qualificationPlan }, "cli-contracts-suites": { result: suiteResult } } };
+  for (const { os, suite } of matrixRows(ci.jobs["cli-contracts-suites"], context)) {
+    const leg = `${os}-${suite}`;
+    mkdirSync(join(directory, "release-suites", `release-suite-${leg}-attempt-${missing === leg ? "6" : attempt}`),
+      { recursive: true });
+  }
+  const env = Object.fromEntries(Object.entries({ ...job.env, ...step.env }).map(([name, expression]) =>
+    [name, String(evaluate(expression, context))]));
+  return runFixture(["bash", "-c", step.run], {
+    cwd: root, env: { ...process.env, ...env, GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: directory },
+  });
+}
+check("RELEASEGATECANCEL1 rejects an absent current macOS core completion despite aggregate success", () => {
+  const core = matrixRows(ci.jobs["cli-contracts-suites"], { inputs: { version: "1.2.3", reuse_fast_ci: true },
+    github: { event_name: "workflow_dispatch" }, needs: { "resolve-omp-versions": { outputs: qualificationPlan } }, fromJSON: JSON.parse })
+    .find(row => row.os === "macos-15" && row.suite.startsWith("core"));
+  assert.ok(core);
+  const missing = `${core.os}-${core.suite}`;
+  const refused = qualificationGate("missing", "success", { missing, reuse: true });
+  assert.equal(refused.rc, 1, "candidate index accepted a missing required macOS core leg");
+  assert.ok(new TextDecoder().decode(refused.stderr).includes(`missing release-suite-${missing}-attempt-7`));
+});
+check("RELEASEGATECANCEL1 refuses non-success and reports track exclusions", () => {
+  for (const status of ["cancelled", "timed_out", "skipped", "action_required", ""]) {
+    const refused = qualificationGate(`status-${status}`, status);
+    assert.equal(refused.rc, 1, `candidate index accepted ${status || "missing"} suites`);
+    assert.ok(new TextDecoder().decode(refused.stderr).includes(`CLI contract suites: ${status || "missing"}`));
+  }
+  assert.equal(qualificationGate("all-success", "success").rc, 0);
+  const reused = qualificationGate("reuse", "success", { reuse: true });
+  assert.equal(reused.rc, 0);
+  assert.match(new TextDecoder().decode(reused.stdout), /not applicable: ubuntu-24.04 suite legs/);
 });
 const joinJob = ci.jobs["cli-contracts"];
 const joinStep = joinJob.steps.find(step => step.name === "Require the fast lane (push/PR) or the full matrix to pass");
