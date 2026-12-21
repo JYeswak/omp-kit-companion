@@ -10,3 +10,8 @@ test -s "$ubuntu_sources"
 apt_ubuntu=(sudo apt-get -o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=/dev/null")
 "${apt_ubuntu[@]}" update -y -o Acquire::Retries=3
 "${apt_ubuntu[@]}" install -y --no-install-recommends bubblewrap
+# Same ephemeral Ubuntu runner setting as the full contracts lane: 24.04 AppArmor
+# otherwise refuses the user namespace to bwrap even when its package is present.
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+bwrap --unshare-all --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib \
+  --ro-bind /lib64 /lib64 --proc /proc --dev /dev --die-with-parent -- /bin/true

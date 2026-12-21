@@ -7,7 +7,7 @@ import { planningFixture } from "./planning-convert.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
-const f = planningFixture();
+const f = planningFixture(["tests/cli/planning-must-enforcer.test.ts"]);
 
 // Dynamic import keeps the parent-revision check absent as a failed assertion, not a module load error.
 async function enforcerApi() {
@@ -71,7 +71,7 @@ test("PLANMUST1 control: enforcer and negative test pass score and dry-run", asy
 	const planPath = writePlanWithProse("must-control", prose);
 	const resultDir = join(f.scratch, "must-control-pipeline");
 	mkdirSync(resultDir, { recursive: true });
-	writeFileSync(join(resultDir, "must-fixture.json"), JSON.stringify({ v: 1, bead: "must-fixture", repo: f.repoRoot, attempt: 1, state: "CLOSED" }));
+	writeFileSync(join(resultDir, "must-fixture.json"), JSON.stringify({ v: 1, bead: "must-fixture", repo: f.productCwd, attempt: 1, state: "CLOSED" }));
 	const { result, report } = await dryRun(planPath, "must-control-db", { PIPELINE_RESULT_DIR: resultDir });
 	expect(result.exitCode, result.stdout + result.stderr).toBe(0);
 	expect(report.overall).toBe("CLEAN");

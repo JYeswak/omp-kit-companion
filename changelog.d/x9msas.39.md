@@ -1,0 +1,2 @@
+- `planning convert` rehearses acceptance boxes in a clean export of each item’s pinned parent before it creates or amends any beads. It names the failing item and box when a command, path, test selection, or planted assertion cannot be verified.
+- Dry runs still write only to their isolated projection database. For an explicit amendment, pass `--tracker-root` separately so conversion can confirm the live target is open without writing to it.

@@ -5927,7 +5927,7 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 }
 registerTernHandlers(registerCommandHandler);
 registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand);
-function planningConvertCommand(request: ParsedCommand): CliResult {
+async function planningConvertCommand(request: ParsedCommand): Promise<CliResult> {
 	const planFlag = request.flags.get("--plan");
 	const missionFlag = request.flags.get("--mission");
 	const dryRun = request.flags.has("--dry-run");
@@ -5952,7 +5952,7 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 		return refusal("INVALID_FLAG", "--plan requires a non-empty Markdown path", "Use omp-kit planning convert --plan PATH --mission M with one explicit mode.");
 	if (typeof missionFlag !== "string" || !missionFlag.trim())
 		return refusal("INVALID_FLAG", "--mission requires a non-empty slug", "Use omp-kit planning convert --plan PATH --mission M with one explicit mode.");
-	const actor = request.flags.get("--actor");
+	const actor = request.flags.get("--actor"), trackerRoot = request.flags.get("--tracker-root");
 	if (request.flags.has("--actor") && !apply)
 		return refusal("INVALID_FLAG", "--actor is valid only with --apply or --admit.", "Dry-run writes use the synthetic planning-convert-dry-run actor, not a verified identity; --admit accepts it as the admitting actor.");
 	if (apply) {
@@ -5960,13 +5960,12 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 			return refusal("INVALID_FLAG", "--apply requires an explicit --actor for native audit attribution.", "Pass the actual writer name; this flag does not verify pane identity or authorize policy bypass.");
 		if (request.flags.has("--db"))
 			return refusal("INVALID_FLAG", "--db is valid only with --dry-run.", "Use --apply with --tracker-root DIR.");
-		const trackerRoot = request.flags.get("--tracker-root");
 		if (typeof trackerRoot !== "string" || !trackerRoot.trim())
 			return refusal("INVALID_FLAG", "--tracker-root requires a non-empty selected tracker path", "Use omp-kit planning convert --plan PATH --mission M --apply --tracker-root DIR --actor ACTOR.");
 		return runPlanningConvert({ planPath: planFlag, mission: missionFlag, apply: true, trackerRoot, actor, amendAcceptance: request.flags.has("--amend-acceptance"), cwd: process.cwd() });
 	}
-	if (request.flags.has("--tracker-root"))
-		return refusal("INVALID_FLAG", "--tracker-root is valid only with --apply.", "Use --dry-run with --db DIR.");
+	if (request.flags.has("--tracker-root") && (typeof trackerRoot !== "string" || !trackerRoot.trim()))
+		return refusal("INVALID_FLAG", "--tracker-root requires a non-empty read-only tracker path.", "Use --dry-run with --db DIR --tracker-root TRACKER for explicit amendments.");
 	if (request.flags.has("--yes"))
 		return refusal("INVALID_FLAG", "--yes is valid only with --apply.", "Use --dry-run with --db DIR, or choose --apply to confirm a tracker write.");
 	if (request.flags.has("--amend-acceptance"))
@@ -5974,7 +5973,7 @@ function planningConvertCommand(request: ParsedCommand): CliResult {
 	const databaseFlag = request.flags.get("--db");
 	if (typeof databaseFlag !== "string" || !databaseFlag.trim())
 		return refusal("INVALID_FLAG", "--db requires a non-empty isolated directory", "Use a fresh path under var/agent-tmp with an .owner file.");
-	return runPlanningConvert({ planPath: planFlag, mission: missionFlag, dbDir: databaseFlag, cwd: process.cwd() });
+	return runPlanningConvert({ planPath: planFlag, mission: missionFlag, dbDir: databaseFlag, cwd: process.cwd(), ...(typeof trackerRoot === "string" ? { trackerRoot } : {}) });
 }
 registerCommandHandler("planning convert", planningConvertCommand);
 function planningPromptCommand(request: ParsedCommand): CliResult {
