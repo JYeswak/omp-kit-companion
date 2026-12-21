@@ -1,0 +1,1 @@
+- Keep optional hindsight tied to a finalized verification attempt. If the note cannot be saved, the verification close still stands.
