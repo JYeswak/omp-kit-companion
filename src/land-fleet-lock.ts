@@ -1,0 +1,163 @@
+/**
+ * LANDSERIAL1 (ompkit-auqbu): fleet-wide land serialization.
+ *
+ * `omp-kit land` publishes to one fleet-shared origin/main, and every
+ * publishing route mints (or adopts) its candidate against the tip it saw.
+ * Without a fleet lock, two seats landing at once race: one wins and the
+ * other is refused LAND_EXACT_PARENT_NOT_TIP after a full gate. The
+ * pre-existing tip lock only covers exact-parent publication, and only
+ * after admission; this lock wraps the whole dispatch so every route
+ * serializes on the same flock.
+ *
+ * Holder record: a small JSON sidecar next to the lock file, carrying the
+ * seat (`owner`), the process id, and an acquisition timestamp. The flock
+ * is the exclusion primitive; the record is diagnostic only. It is written
+ * before any waiter can be told who holds the lock and is removed by the
+ * holder only while its token still matches.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { privateLock, PrivateLockError, resolveLock } from "./kitlib/lock.ts";
+import { safePid } from "./kitlib/proc.ts";
+import { previewText } from "../extensions/secret-output-guard.ts";
+
+export type FleetLandLock = { release: () => void };
+export type FleetLandLockRefusal = { refusal: { code: string; message: string; remediation: string } };
+export type FleetLandLockOutcome = FleetLandLock | FleetLandLockRefusal;
+
+export const LAND_FLEET_LOCK_NAMESPACE = "land-fleet";
+export const LAND_FLEET_LOCK_NAME = "land";
+export const LAND_FLEET_LOCK_WAIT_MS = 300_000;
+/** Bounds a land's wait for the fleet lock; tests and operators share this one knob. */
+export const LAND_FLEET_LOCK_WAIT_ENV = "OMP_KIT_LAND_LOCK_WAIT_MS";
+
+/** The configured wait in milliseconds: a finite non-negative integer, else the default. */
+export function landFleetLockWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+	const raw = env[LAND_FLEET_LOCK_WAIT_ENV];
+	if (raw === undefined || !/^\d+$/.test(raw.trim())) return LAND_FLEET_LOCK_WAIT_MS;
+	const value = Number(raw.trim());
+	return Number.isSafeInteger(value) ? value : LAND_FLEET_LOCK_WAIT_MS;
+}
+
+export type FleetLandHolder = { pid?: number; owner?: string; since?: string; token?: string };
+
+function holderPath(stateDir: string | undefined): { dir: string; path: string } {
+	const resolved = resolveLock({ namespace: LAND_FLEET_LOCK_NAMESPACE, name: LAND_FLEET_LOCK_NAME }, stateDir === undefined ? {} : { state_dir: stateDir });
+	const holder = join(dirname(resolved.path), `${resolved.key}.holder.json`);
+	return { dir: resolved.dir, path: holder };
+}
+
+function readHolder(path: string): FleetLandHolder {
+	try {
+		const parsed = JSON.parse(readFileSync(path, "utf8")) as FleetLandHolder | null;
+		return parsed !== null && typeof parsed === "object" ? parsed : {};
+	} catch { return {}; }
+}
+
+function holderSeat(holder: FleetLandHolder): string {
+	return holder.owner ?? "unknown owner";
+}
+
+export function fleetLandLockMessage(holder: FleetLandHolder, waitedS: number): string {
+	const since = holder.since ?? "unknown";
+	return `land: queued behind ${holderSeat(holder)} ${String(holder.pid ?? "unknown")}; waited ${String(waitedS)} s since ${since}`;
+}
+
+/** Readable holder record, or null when no record is present. */
+export function readFleetLandHolder(stateDir?: string): FleetLandHolder | null {
+	const { path } = holderPath(stateDir);
+	if (!existsSync(path)) return null;
+	return readHolder(path);
+}
+
+/** A second seat's timeout while the holder is alive: LAND_BUSY, not a race. */
+export function landBusyRefusal(holder: FleetLandHolder, waitedS: number): FleetLandLockRefusal {
+	return {
+		refusal: {
+			code: "LAND_BUSY",
+			message: fleetLandLockMessage(holder, waitedS),
+			remediation: `Another land holds the fleet lock (pid ${String(holder.pid ?? "unknown")}, ${holderSeat(holder)} since ${holder.since ?? "unknown"}); wait ${String(waitedS)} s elapsed and retry; nothing was published.`,
+		},
+	};
+}
+
+export async function acquireFleetLandLock(
+	owner: string,
+	waitMs: number = landFleetLockWaitMs(),
+	stateDir?: string,
+): Promise<FleetLandLockOutcome> {
+	const { dir, path } = holderPath(stateDir);
+	const options = stateDir === undefined ? {} : { state_dir: stateDir };
+	try {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+	} catch { /* privateLock re-verifies the directory below */ }
+	let lock;
+	try {
+		lock = await privateLock({ namespace: LAND_FLEET_LOCK_NAMESPACE, name: LAND_FLEET_LOCK_NAME }, { ...options, deadline_s: waitMs / 1000 });
+	} catch (error) {
+		if (error instanceof PrivateLockError && error.code === "DEADLINE")
+			return landBusyRefusal(readHolder(path), Math.round(Number(error.evidence.waited_s) ?? 0));
+		throw error;
+	}
+	const token = randomUUID();
+	try {
+		const tmp = join(dir, `${token}.tmp`);
+		const bytes = Buffer.from(JSON.stringify({ pid: process.pid, token, owner, since: new Date().toISOString() }), "utf8");
+		writeFileSync(tmp, bytes, { flag: "wx", mode: 0o600 });
+		renameSync(tmp, path);
+	} catch (error) {
+		try { lock.release(); } catch { /* release must not mask the holder-write failure */ }
+		throw error;
+	}
+	let released = false;
+	return {
+		release: () => {
+			if (released) return;
+			released = true;
+			try {
+				const holder = readHolder(path);
+				if (holder.token === token || holder.pid === undefined || safePid(holder.pid) === process.pid) {
+					try { rmSync(path, { force: true }); } catch { /* diagnostic cleanup must not override the release */ }
+				}
+			} catch { /* a torn holder record must not mask the release */ }
+			lock.release();
+		},
+	};
+}
+
+export async function underFleetLandLock<T>(
+	owner: string,
+	waitMs: number,
+	refuse: (code: string, message: string, remediation: string) => T,
+	body: (release: () => void) => Promise<T>,
+): Promise<T> {
+	const preHolder = readFleetLandHolder();
+	let lock: FleetLandLockOutcome;
+	try {
+		lock = await acquireFleetLandLock(owner, waitMs);
+	} catch (error) {
+		return refuse("LAND_FLEET_LOCK_UNAVAILABLE", `Could not take the fleet land lock: ${previewText(error instanceof Error ? error.message : String(error), 300)}`, "Retry land; nothing was published.");
+	}
+	if ("refusal" in lock) return refuse(lock.refusal.code, lock.refusal.message, lock.refusal.remediation);
+	if (preHolder !== null && preHolder.pid !== process.pid)
+		process.stderr.write(`land: queued behind ${holderSeat(preHolder)} ${String(preHolder.pid ?? "unknown")}\n`);
+	let released = false;
+	const release = () => {
+		if (released) return;
+		released = true;
+		lock.release();
+	};
+	try { return await body(release); } finally { release(); }
+}
+
+/** Skip the lock only when the caller already serialized this publication. */
+export async function underFleetLandLockUnless<T>(
+	skip: boolean,
+	owner: string,
+	waitMs: number,
+	refuse: (code: string, message: string, remediation: string) => T,
+	body: (release: () => void) => Promise<T>,
+): Promise<T> {
+	return skip ? body(() => undefined) : underFleetLandLock(owner, waitMs, refuse, body);
+}
