@@ -11,7 +11,7 @@
  * machine or a live rch worker.
  */
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
@@ -214,25 +214,24 @@ export async function runArtifact(host: string, root: string, artifact: string, 
 	}
 }
 
-/** Export one commit into `root` without its `.git`, so both hosts start from identical inputs. */
-function exportCommit(repo: string, commit: string, root: string): void {
-	const archive = join(root, "..", `${commit.slice(0, 12)}.tar`);
-	const exported = kitlibRunSync(["git", "-C", repo, "archive", "--format=tar", `--output=${archive}`, commit], { deadline_s: 300, max_output_bytes: 1 << 20 });
+/** Export the pinned commit locally; RCH's worker-side sync has no Git metadata. */
+function archiveCommit(repo: string, commit: string, archive: string): void {
+	const exported = kitlibRunSync(["git", "-C", repo, "archive", "--format=tar.gz", `--output=${archive}`, commit], { deadline_s: 300, max_output_bytes: 1 << 20 });
 	if (exported.rc !== 0 || exported.timed_out) {
 		throw new ReproError("REPRO_EXPORT_FAILED", `The commit ${commit} could not be exported from ${repo}`, "Pass a commit present in the repository and retry; nothing was compared.", 77);
 	}
-	const extracted = kitlibRunSync(["tar", "-xf", archive, "-C", root], { deadline_s: 300, max_output_bytes: 1 << 20 });
-	if (extracted.rc !== 0 || extracted.timed_out) {
-		throw new ReproError("REPRO_EXPORT_FAILED", `The commit ${commit} tree could not be extracted`, "Ensure tar can write the owned build root and retry; nothing was compared.", 77);
-	}
 }
 
-/** Worker-side build: export the exact commit into the result directory, then run the artifact there.
- * `rch exec --job` admits a non-compilation command and syncs only `--result-dir` back. */
+/** Only the archive is sent to the worker; `--result-dir` returns the extracted tree and build outputs. */
+const SOURCE_ARCHIVE = "source.tar.gz";
+const RESULT_DIR = "tree";
 const REMOTE_SCRIPT = [
 	"set -eu",
-	'mkdir -p "$1"',
-	'git archive "$4" | tar -x -C "$1"',
+	'mkdir "$1"',
+	'if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$4"); else sum=$(shasum -a 256 "$4"); fi',
+	'test "${sum%% *}" = "$5" || { echo "source archive checksum mismatch" >&2; exit 1; }',
+	'tar -x -f "$4" -C "$1"',
+	'rm -f "$4"',
 	'cd "$1"',
 	"export SOURCE_DATE_EPOCH=$2 TZ=UTC LC_ALL=C",
 	'sh -c "$3"',
@@ -243,18 +242,17 @@ function labelFor(host: string): string {
 	return `repro-${cleaned === "" ? "host" : cleaned}`.slice(0, 48);
 }
 
-/** rch syncs `--result-dir` back into the caller's repository, so the directory is named per host,
- * refused if it already exists, and removed once its bytes are hashed. */
-function resultDirFor(host: string): string {
-	const cleaned = host.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-	return `.repro-check-out-${cleaned === "" ? "host" : cleaned}`;
-}
-
-async function fetchRemoteSnapshot(rch: string, host: string, input: ReproBuildInput, resultDir: string): Promise<void> {
-	const argv = [rch, "exec", "--job", "--worker", host, "--result-dir", resultDir, "--",
-		"sh", "-c", REMOTE_SCRIPT, "sh-repro", resultDir, String(input.sourceDateEpoch), input.artifact, input.commit];
-	const result = await kitlibRun(argv, { cwd: input.repo, deadline_s: input.deadlineS, max_output_bytes: 1 << 20 });
-	if (result.timed_out) throw new ReproError("REPRO_BUILD_TIMEOUT", `The remote build on ${host} did not finish within ${input.deadlineS}s`, "Raise --timeout-s or shorten the build, then re-run; nothing was compared.", 77);
+async function fetchRemoteSnapshot(rch: string, input: ReproBuildInput, transferDir: string, sha256: string): Promise<void> {
+	const { host, sourceDateEpoch, artifact, deadlineS } = input;
+	const argv = [rch, "exec", "--job", "--worker", host, "--result-dir", RESULT_DIR, "--",
+		"sh", "-c", REMOTE_SCRIPT, "sh-repro", RESULT_DIR, String(sourceDateEpoch), artifact, SOURCE_ARCHIVE, sha256];
+	const result = await kitlibRun(argv, {
+		cwd: transferDir,
+		// Owned scratch may be outside the configured repository topology.
+		env: { ...process.env, RCH_CANONICAL_PROJECT_ROOT: transferDir },
+		deadline_s: deadlineS, max_output_bytes: 1 << 20,
+	});
+	if (result.timed_out) throw new ReproError("REPRO_BUILD_TIMEOUT", `The remote build on ${host} did not finish within ${deadlineS}s`, "Raise --timeout-s or shorten the build, then re-run; nothing was compared.", 77);
 	if (result.rc !== 0) {
 		const stderr = new TextDecoder().decode(result.stderr).trim().split("\n").slice(-3).join(" ");
 		throw new ReproError("REPRO_BUILD_FAILED", `The remote build on ${host} failed (rc ${result.rc === null ? "signal" : result.rc})${stderr === "" ? "" : `: ${stderr}`}`, "Verify rch can reach the host and the build exits 0 there, then re-run; nothing was compared.", 77);
@@ -275,38 +273,30 @@ export function defaultHostRunner(options: DefaultRunnerOptions): ReproHostRunne
 		try { scratch = ownedTmp(labelFor(input.host)); }
 		catch { throw new ReproError("REPRO_UNAVAILABLE", "An owned build directory could not be created", "Restore temporary-directory access and re-run; nothing was compared.", 77); }
 		const cleanup = () => { try { scratch.cleanup(); } catch { /* the owned-temp exit hook retries */ } };
-		if (input.host === options.localHost) {
-			try {
-				const root = join(scratch.path, "tree");
-				mkdirSync(root, { recursive: true });
-				exportCommit(options.repo, input.commit, root);
-				await runArtifact(input.host, root, input.artifact, input.sourceDateEpoch, input.deadlineS);
-				return { host: input.host, root, cleanup };
-			} catch (error) {
-				cleanup();
-				throw error;
-			}
-		}
-		const resultDir = resultDirFor(input.host);
-		const root = join(options.repo, resultDir);
-		// The snapshot must survive until runReproCheck hashed it, so the synced directory and its
-		// scratch are removed by the returned cleanup, never before the snapshot is handed back.
-		const discarded = () => {
-			try { rmSync(root, { recursive: true, force: true }); } catch { /* the next run refuses a leftover */ }
-			cleanup();
-		};
-		if (existsSync(root)) {
-			cleanup();
-			throw new ReproError("REPRO_RESULT_DIR_PRESENT", `${resultDir} already exists in ${options.repo}`, "Remove that leftover directory and re-run; nothing was compared.", 77);
-		}
 		try {
-			await fetchRemoteSnapshot(options.rch ?? RCH_DEFAULT, input.host, input, resultDir);
-			if (!existsSync(root)) throw new ReproError("REPRO_UNAVAILABLE", `rch returned no ${resultDir} from ${input.host}`, "Check that the build writes inside the result directory and re-run; nothing was compared.", 77);
+			// RCH syncs the job cwd. Keep it separate from the source checkout and scratch owner record.
+			const transferDir = join(scratch.path, "omp-kit-repro");
+			mkdirSync(transferDir);
+			const archive = join(transferDir, SOURCE_ARCHIVE);
+			const root = join(transferDir, RESULT_DIR);
+			archiveCommit(options.repo, input.commit, archive);
+			if (input.host === options.localHost) {
+				mkdirSync(root);
+				const extracted = kitlibRunSync(["tar", "-xf", archive, "-C", root], { deadline_s: 300, max_output_bytes: 1 << 20 });
+				if (extracted.rc !== 0 || extracted.timed_out) {
+					throw new ReproError("REPRO_EXPORT_FAILED", `The commit ${input.commit} tree could not be extracted`, "Ensure tar can write the owned build root and retry; nothing was compared.", 77);
+				}
+				unlinkSync(archive);
+				await runArtifact(input.host, root, input.artifact, input.sourceDateEpoch, input.deadlineS);
+			} else {
+				await fetchRemoteSnapshot(options.rch ?? RCH_DEFAULT, input, transferDir, hashFile(archive).sha256);
+				if (!existsSync(root)) throw new ReproError("REPRO_UNAVAILABLE", `rch returned no result directory from ${input.host}`, "Check that the build writes inside the result directory and re-run; nothing was compared.", 77);
+			}
+			return { host: input.host, root, cleanup };
 		} catch (error) {
-			discarded();
+			cleanup();
 			throw error;
 		}
-		return { host: input.host, root, cleanup: discarded };
 	};
 }
 

@@ -1,0 +1,1 @@
+- `omp-kit repro check` now sends workers a verified archive of the selected commit, so builds no longer need a remote Git checkout or pick up the caller’s uncommitted files.

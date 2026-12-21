@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 // Dynamic import only for the plant-parent seam: scripts/plant-parent.sh sets this env var to the
 // parent copy of the module so the planted-negative box exercises the before-change code.
@@ -66,30 +67,71 @@ describe("REPROXM1 repro check compares two machines byte for byte", () => {
 		expect(report.right).toBe("missing");
 	});
 
-	test("REPROXM1-remote a synced remote snapshot survives until it is compared", async () => {
-		// The rch transport is stubbed as a PATH entry: it must put files in --result-dir and exit 0,
-		// which is exactly what `rch exec --job` does after the worker finishes.
-		const bin = ownedTmp("repro-rch-stub");
-		const stub = join(bin.path, "rch");
-		writeFileSync(stub, "#!/bin/sh\nset -eu\ndir=''\nwhile [ $# -gt 0 ]; do case \"$1\" in --result-dir) dir=$2; shift 2 ;; --) shift; break ;; *) shift ;; esac; done\nmkdir -p \"$dir\"\nprintf 'remote bytes\\n' > \"$dir/out.txt\"\n");
-		chmodSync(stub, 0o755);
-		const repo = ownedTmp("repro-remote-repo").path;
+	test.each([false, true])("REPROXM1 builds the pinned Git tree without .git (corrupt transfer: %s)", async (corrupt) => {
+		const fixture = ownedTmp("repro-rch");
 		try {
-			const report = await runReproCheck({
-				artifact: 'printf "remote bytes\\n" > out.txt',
-				hosts: ["contabo-1", "contabo-3"], commit: "0".repeat(40), repo,
-				sourceDateEpoch: EPOCH, deadlineS: 60,
-				runner: defaultHostRunner({ localHost: "studio", repo, rch: stub }),
+			const repo = join(fixture.path, "repo");
+			const worker = join(fixture.path, "worker");
+			const stub = join(fixture.path, "rch");
+			mkdirSync(repo);
+			mkdirSync(worker);
+			const git = (...args: string[]) => {
+				const result = runFixture(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+					cwd: repo, env: { ...process.env, GIT_CEILING_DIRECTORIES: fixture.path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+				});
+				expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+				return new TextDecoder().decode(result.stdout).trim();
+			};
+			git("init", "--quiet", "--template=");
+			writeFileSync(join(repo, "input.txt"), "pinned\n");
+			git("add", "input.txt");
+			git("commit", "--quiet", "-m", "pinned");
+			const commit = git("rev-parse", "HEAD");
+			writeFileSync(join(repo, "input.txt"), "new HEAD\n");
+			git("commit", "--quiet", "-am", "advance HEAD");
+			writeFileSync(join(repo, "input.txt"), "dirty working tree\n");
+
+			// Model rch's transport, not the build: run the real job in a separate cwd without .git,
+			// then collect its result directory back to the dispatch cwd.
+			writeFileSync(stub, `#!/bin/sh
+set -eu
+export GIT_CEILING_DIRECTORIES="$(dirname "$0")"
+worker="$GIT_CEILING_DIRECTORIES/worker"
+while [ "$1" != -- ]; do
+	case "$1" in --result-dir) dir=$2; shift ;; esac
+	shift
+done
+shift
+for f in *; do
+	if [ -f "$f" ]; then cp "$f" "$worker/"; fi
+done
+cd "$worker"
+${corrupt ? 'for f in *.tar.gz; do if [ -f "$f" ]; then printf corrupt >>"$f"; fi; done' : ""}
+"$@"
+mv "$dir" "$OLDPWD/$dir"
+`);
+			chmodSync(stub, 0o755);
+			const checkPinned = runReproCheck({
+				artifact: 'test "$(cat input.txt)" = pinned && cp input.txt out.txt',
+				hosts: HOSTS, commit, repo,
+				sourceDateEpoch: EPOCH, deadlineS: fixtureDeadlineS(),
+				runner: defaultHostRunner({ localHost: HOSTS[0], repo, rch: stub }),
 			});
-			expect(report.ok).toBe(true);
-			if (!report.ok) throw new Error(`identical remote snapshots must pass: ${report.file} ${report.left} vs ${report.right}`);
-			expect(report.files.map((file) => file.path)).toEqual(["out.txt"]);
-			expect(report.host_sha256["contabo-1"]).toBe(report.host_sha256["contabo-3"]);
-			// Both synced directories are gone once every snapshot has been hashed.
-			expect(existsSync(join(repo, ".repro-check-out-contabo-1"))).toBe(false);
-			expect(existsSync(join(repo, ".repro-check-out-contabo-3"))).toBe(false);
+			if (corrupt) {
+				await expect(checkPinned).rejects.toMatchObject({
+					code: "REPRO_BUILD_FAILED",
+					exit: 77,
+					message: expect.stringContaining("source archive checksum mismatch"),
+				});
+			} else {
+				const report = await checkPinned;
+				expect(report.ok).toBe(true);
+				if (!report.ok) throw new Error(`pinned snapshots differ at ${report.file}`);
+				expect(report.files.map((file) => file.path)).toEqual(["input.txt", "out.txt"]);
+			}
+			expect(existsSync(join(repo, "tree"))).toBe(false);
 		} finally {
-			bin.cleanup();
+			fixture.cleanup();
 		}
 	});
 
