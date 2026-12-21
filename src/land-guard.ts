@@ -1,4 +1,36 @@
 import { spawnSync } from "node:child_process";
+import { basename } from "node:path";
+import { probeIncarnation, type Probe } from "./kitlib/proc.ts";
+import { run } from "./kitlib/run.ts";
+
+export async function probeLandQueueOwner(
+	{ pid, start, candidate }: { pid: number; start?: string; candidate: string }, deadline_s: number,
+): Promise<Probe> {
+	const legacy = start === undefined;
+	let command: string[] = [];
+	// Legacy holders have no start identity. Kitlib still corroborates an absent ps
+	// row with ESRCH; only a live row needs the command checked below.
+	const probe = await probeIncarnation({ pid, start: start ?? "pre-FIFO" }, { detectReuse: !legacy, ps: async () => {
+		const result = await run(["ps", "-ww", "-o", "stat=", "-o", "lstart=", ...(legacy ? ["-o", "command="] : []), "-p", String(pid)], {
+			deadline_s, max_output_bytes: 4096, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+		});
+		let stdout = new TextDecoder().decode(result.stdout);
+		if (legacy && result.rc === 0 && !stdout.trim().includes("\n")) {
+			const fields = stdout.trim().split(/\s+/);
+			command = fields.splice(6); // STAT plus the five lstart fields are handled by kitlib.
+			stdout = fields.join(" ");
+		}
+		return { rc: result.truncated ? null : result.rc, timed_out: result.timed_out, stdout };
+	} });
+	if (!legacy || probe.state !== "live") return probe;
+	const [exe = "", verb, ...args] = command;
+	const end = args.indexOf("--");
+	if (end >= 0) args.length = end;
+	const option = args.findLastIndex(arg => arg === "--exact-parent" || arg.startsWith("--exact-parent="));
+	if (basename(exe) === "omp-kit" && verb === "land" && option >= 0 &&
+		(args[option] === `--exact-parent=${candidate}` || (args[option] === "--exact-parent" && args[option + 1] === candidate))) return probe;
+	return { state: "unknown", evidence: { ...probe.evidence, reason: "ps command is not omp-kit land for the recorded candidate" } };
+}
 
 export interface StaleDeletion {
 	commit: string;

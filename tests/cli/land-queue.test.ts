@@ -345,6 +345,73 @@ test("LANDFIFO refuses a holder without incarnation evidence and reaps a proven 
 	expect(existsSync(staleTicket)).toBe(false);
 });
 
+async function legacyHolder(setup: ExactParentSetup) {
+	const ready = join(setup.fakeBin, "holder.pid");
+	const release = () => writeFileSync(join(setup.fakeBin, "holder.release"), "");
+	writeFileSync(join(setup.fakeBin, "land"), [
+		'printf "%s\\n" "$$" > holder.pid',
+		"while [ ! -f holder.release ]; do sleep 0.05; done",
+	].join("\n"));
+	// Keep a real child with the installed CLI's argv, but give its lifetime to the fixture.
+	const child = runFixtureAsync(["/bin/bash", "-c", 'exec -a omp-kit /bin/bash "$@"',
+		"legacy-fixture", "land", "--exact-parent", setup.reviewed], { cwd: setup.fakeBin, floor_s: 30 });
+	const stop = async () => {
+		release();
+		expect((await child).rc).toBe(0);
+	};
+	try {
+		const deadline = performance.now() + fixtureDeadlineS(5) * 1000;
+		// Fake time cannot publish the forked child's ready marker.
+		while ((!existsSync(ready) || !readFileSync(ready, "utf8").trim()) && performance.now() < deadline) await Bun.sleep(25);
+		const pid = Number(readFileSync(ready, "utf8"));
+		expect(pid).toBeGreaterThan(1);
+		const dir = join(setup.work, ".git", "omp-kit");
+		const path = join(dir, "land-queue.json");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path, JSON.stringify({ pid, candidate: setup.reviewed, since: new Date().toISOString() }));
+		return { pid, path, stop };
+	} catch (error) {
+		await stop();
+		throw error;
+	}
+}
+
+test("LANDQUEUELEGACY1 waits behind a live legacy holder and reports its pid and candidate", async () => {
+	const setup = exactParentSetup();
+	const queued = contender(setup, "after-legacy.txt");
+	const legacy = await legacyHolder(setup);
+	let run: QueuedLand | undefined;
+	try {
+		// An observed timeout while the holder lives proves the command match, not merely enqueue.
+		const blocked = await startQueuedLand(setup, queued, Math.ceil(fixtureDeadlineS(1))).result;
+		expect(responseCode(blocked.body), JSON.stringify(blocked.body)).toBe("LAND_QUEUE_WAIT_TIMEOUT");
+		expect(blocked.stderr).toContain("position 1");
+		expect(blocked.stderr).toContain(`legacy (pre-FIFO) holder ${setup.reviewed} (pid ${legacy.pid})`);
+		expect(existsSync(legacy.path)).toBe(true);
+		run = startQueuedLand(setup, queued);
+		await waitForLand(run, () => pendingTickets(setup).length === 1, "contender queued but not admitted");
+		expect(remoteHead(setup.work)).toBe(setup.base);
+	} finally {
+		await legacy.stop();
+		await run?.result;
+	}
+	const outcome = await run?.result;
+	expect(outcome?.status, JSON.stringify(outcome?.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe(queued);
+	expect(existsSync(legacy.path)).toBe(false);
+});
+
+test("LANDQUEUELEGACY1 dead legacy holder is reaped before queued publication", async () => {
+	const setup = exactParentSetup();
+	const queued = contender(setup, "after-legacy.txt");
+	const legacy = await legacyHolder(setup);
+	await legacy.stop();
+	const run = await startQueuedLand(setup, queued).result;
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe(queued);
+	expect(existsSync(legacy.path)).toBe(false);
+});
+
 test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused by name", () => {
 	inheritedTrunkChangeRefused();
 });
