@@ -4,8 +4,8 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { priorPolicyVerdict } from "../../src/pr-dispatch.ts";
 import { prCiForCommit } from "../../src/pr.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
-import { command, fixture, git, remoteHead, responseCode } from "./private-index-land.helpers.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { cliPath, command, commandEnvironment, fixture, git, remoteHead, repoRoot, responseCode, stringEnvironment } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
@@ -136,6 +136,101 @@ jobs:
 	expect(decide(candidate, { missingPR: true, readbackBase: candidate }).detail).toMatch(/live pull request does not bind/);
 	expect(decide(candidate, { missingPR: true, readbackHead: base }).detail).toMatch(/live pull request does not bind/);
 });
+
+function prMergeReferenceFixture(mode: "skipped" | "executed" | "foreign") {
+	const { work, fakeBin } = fixture();
+	const slug = "JYeswak/omp-kit-companion";
+	const ci = ".github/workflows/ci.yml";
+	const wrapper = ".github/workflows/gate-transition.yml";
+	mkdirSync(join(work, ".github/workflows"), { recursive: true });
+	const workflow = `name: CI
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+jobs:
+  fast-tests:
+    steps:
+      - uses: actions/checkout@${"0".repeat(40)}
+        with:
+          ref: \${{ inputs.source_sha }}
+`;
+	writeFileSync(join(work, ci), workflow);
+	writeFileSync(join(work, wrapper), readFileSync(join(repoRoot, wrapper)));
+	git(work, ["add", "--", ci, wrapper]);
+	git(work, ["commit", "-m", "fixture: install the dual-route policy"]);
+	const base = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["update-ref", "refs/remotes/origin/main", base]);
+	writeFileSync(join(work, ci), `${workflow}# Change the proposed CI\n`);
+	git(work, ["commit", "-am", "fixture: change CI policy"]);
+	const sha = git(work, ["rev-parse", "HEAD"]).trim();
+	const merge = git(work, ["commit-tree", "HEAD^{tree}", "-p", base, "-p", sha, "-m", "fixture: provider merge commit"]).trim();
+	// Preserve the origin slug without contacting GitHub or providing a writable target.
+	git(work, ["remote", "set-url", "origin", `file://${work}/github.com/${slug}.git`]);
+
+	const repo = { id: 13, full_name: slug, private: false };
+	const pull = { number: 7, state: "open", base: { sha: base, ref: "main", repo }, head: { sha, repo } };
+	const id = 123;
+	const attempt = 2;
+	const references = [
+		{ path: `${slug}/${mode === "foreign" ? ".github/workflows/foreign.yml" : ci}@${merge}`, ref: "refs/pull/7/merge", sha: merge },
+		{ path: `${slug}/${ci}@main`, ref: "refs/heads/main", sha: base },
+	];
+	const run = { id, run_attempt: attempt, path: wrapper, event: "pull_request", head_sha: sha,
+		display_title: `prior-policy PR 7 ${sha}`, repository: repo, head_repository: repo,
+		status: "completed", conclusion: "success", pull_requests: [pull], referenced_workflows: references };
+	const joinName = "cli-contracts (ubuntu-24.04)";
+	const jobs = [
+		["replay-scope", "skipped"],
+		[mode === "executed" ? "replay-policy / fast-tests (1)" : "replay-policy", mode === "executed" ? "success" : "skipped"],
+		...["resolve-omp-versions", joinName, "fast-tests (1)"].map(name => [`prior-policy / ${name}`, "success"]),
+	].map(([name, conclusion]) => ({ name, conclusion, status: "completed", run_id: id, run_attempt: attempt, head_sha: sha }));
+	const api = `repos/${slug}`;
+	const gh = ghStub(fakeBin, sha, [{ name: joinName, bucket: "pass" }], {
+		[`${api}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: base } },
+		[`${api}/pulls/7`]: pull,
+		[`${api}/actions/workflows/gate-transition.yml/runs?head_sha=${sha}&event=pull_request&per_page=100`]: { total_count: 1, workflow_runs: [run] },
+		[`${api}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`]: { total_count: jobs.length, jobs },
+	});
+	return { work, fakeBin, gh, sha };
+}
+
+test("PRIORPOLICYPRREFS1 accepts skipped PR merge replay", () => {
+	const { work, fakeBin, gh, sha } = prMergeReferenceFixture("skipped");
+	const env = commandEnvironment(work, [], { amDir: fakeBin, gitEnv: { OMP_KIT_GH: gh } });
+	// Substitute only the actual parent reader, inside this isolated CLI process.
+	const entry = env.LAND_PRIOR_POLICY_MODULE === undefined ? [cliPath] : ["-e", `
+		import { mock } from "bun:test";
+		const parent = await import(process.env.LAND_PRIOR_POLICY_MODULE);
+		mock.module(${JSON.stringify(join(repoRoot, "src/pr-dispatch.ts"))}, () => parent);
+		const { runCli } = await import(${JSON.stringify(cliPath)});
+		process.exitCode = await runCli(process.argv.slice(1));
+	`, "--"];
+	const run = runFixture(["bun", ...entry, "land", "--exact-parent", sha, "--apply", "--yes", "--json"],
+		{ cwd: work, env: stringEnvironment(env), floor_s: 30 });
+	const body = JSON.parse(new TextDecoder().decode(run.stdout));
+	expect(responseCode(body), JSON.stringify(body)).not.toBe("LAND_PR_CI_UNAVAILABLE");
+	const receipt = JSON.parse(readFileSync(join(work, ".git", "omp-kit", "pr-ci.jsonl"), "utf8").trim());
+	expect(receipt).toMatchObject({ sha, state: "green", outcome: "land-dispatch-exact-parent" });
+});
+
+for (const [name, mode] of [["executed PR merge replay", "executed"], ["foreign reusable workflow", "foreign"]] as const) {
+	test(`PRIORPOLICYPRREFS1 refuses ${name}`, () => {
+		const { work, gh, sha } = prMergeReferenceFixture(mode);
+		const savedGh = process.env.OMP_KIT_GH;
+		process.env.OMP_KIT_GH = gh;
+		try {
+			const verdict = prCiForCommit(work, sha);
+			expect(verdict.state, JSON.stringify(verdict)).toBe("unavailable");
+			expect(verdict.detail).toContain(mode === "executed" ? "PR run executed a replay job" : "unexpected reusable workflow reference");
+		} finally {
+			if (savedGh === undefined) delete process.env.OMP_KIT_GH;
+			else process.env.OMP_KIT_GH = savedGh;
+		}
+	});
+}
 
 async function replayPolicy(options: {
 	conclusion?: string;

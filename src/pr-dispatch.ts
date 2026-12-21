@@ -569,10 +569,21 @@ export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, 
 	if (stringField(run, "status") !== "completed") return verdict("pending", `run ${id} attempt ${attempt} has not completed`);
 	if (stringField(run, "conclusion") !== "success") return verdict("red", `run ${id} did not pass`, [wrapper]);
 	const references = listField(run, "referenced_workflows");
-	if (references?.length !== 1 || stringField(references[0], "path") !== `${expected}@main`
-		|| stringField(references[0], "ref") !== "refs/heads/main")
-		return verdict("unavailable", "provider did not bind the expected reusable workflow reference");
-	if (stringField(references[0], "sha") !== base) return verdict("unavailable", "workflow revision differs from fresh main");
+	if (references === null) return verdict("unavailable", "provider did not bind the expected reusable workflow reference");
+	let mainReference = false;
+	for (const reference of references) {
+		const path = stringField(reference, "path");
+		const ref = stringField(reference, "ref");
+		const revision = stringField(reference, "sha");
+		if (path === `${expected}@main` && ref === "refs/heads/main") {
+			if (mainReference) return verdict("unavailable", "provider reported duplicate main reusable workflow references");
+			if (revision !== base) return verdict("unavailable", "workflow revision differs from fresh main");
+			mainReference = true;
+		} else if (!hasReplay || ref !== `refs/pull/${pr}/merge` || revision === null || !SHA.test(revision) || path !== `${expected}@${revision}`) {
+			return verdict("unavailable", "provider reported an unexpected reusable workflow reference");
+		}
+	}
+	if (!mainReference) return verdict("unavailable", "provider did not bind the expected reusable workflow reference");
 	// GitHub can return an empty run association. The checked wrapper derives
 	// its title from the actual event, not a PR title or a workflow input.
 	// Require a separate live PR readback even if the run included a snapshot.
@@ -599,6 +610,9 @@ export function priorPolicyVerdict(repo: string, route: GateRoute, sha: string, 
 		if (name === null || numberField(job, "run_id") !== id || numberField(job, "run_attempt") !== attempt
 			|| stringField(job, "head_sha") !== sha || stringField(job, "status") !== "completed")
 			return verdict("unavailable", "job row does not belong to the selected run, attempt and head");
+		// GitHub enumerates the local replay call even when its jobs are skipped (run 50752162644).
+		if ((name === "replay-scope" || name === "replay-policy" || name.startsWith("replay-policy / ")) && result !== "skipped")
+			return verdict("unavailable", "PR run executed a replay job; only the trusted main call may run");
 		const fastShard = name.startsWith("prior-policy / fast-tests (");
 		if (result === "success") {
 			resolved ||= name === resolver;
