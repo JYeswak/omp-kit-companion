@@ -1,0 +1,1 @@
+- Test native sloppy-edit admission on a pinned compatible OMP and verify that certified OMP still refuses the unsupported dialect. The write guard is unchanged.

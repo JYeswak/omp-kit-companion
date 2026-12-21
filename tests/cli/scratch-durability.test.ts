@@ -310,38 +310,57 @@ test("SLOPPYEDIT1: sloppy sections parse to per-file added lines", () => {
 		.toBeUndefined();
 });
 
-test("SLOPPYEDIT1: a sloppy edit to an owned scratch path is admitted and its target is judged", async () => {
-	const f = await editPayloadFixture("durability-sloppy");
-	const abs = join(f.scratch, "notes.txt");
-	writeFileSync(abs, "hello\n");
-	const patch = `@@:open ${abs}\n@@:find\nhello\n@@:rep\ndisposable line\n`;
-	// The sloppy target is read and reported, and the scratch judgment runs on the added row.
-	expect(await targets({ toolName: "edit", input: { input: patch } })).toEqual([{ path: abs }]);
-	expect(await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context)).toBeUndefined();
-	// The same row as canonical tracked-source content is refused, exactly like a hashline section's rows.
-	await f.index("src/canonical.ts", "disposable line\n");
-	const denied = await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context);
-	expect(denied?.block).toBe(true);
-	expect(denied?.reason).toContain("tracked-source-copy content");
-}, fixtureDeadlineS() * 1000);
+// sloppy-track.test.ts runs these native specimens under explicit isolated runtime identities.
+if (process.env.SLOPPYTRACK1_LANE === "capable") {
+	test("SLOPPYEDIT1: a sloppy edit to an owned scratch path is admitted and its target is judged", async () => {
+		const f = await editPayloadFixture("durability-sloppy");
+		const abs = join(f.scratch, "notes.txt");
+		writeFileSync(abs, "hello\n");
+		const patch = `@@:open ${abs}\n@@:find\nhello\n@@:rep\ndisposable line\n`;
+		// A known unsupported result must hit the target assertion, while any other error still fails the fixture.
+		const inspected = await targets({ toolName: "edit", input: { input: patch } }).catch((error: unknown) => {
+			if (error instanceof Error && error.message === "native edit targets are unavailable") return [];
+			throw error;
+		});
+		expect(inspected, "SLOPPYTRACK1 capable inspector must report the owned scratch target").toEqual([{ path: abs }]);
+		expect(await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context)).toBeUndefined();
+		await f.index("src/canonical.ts", "disposable line\n");
+		const denied = await durabilityCheck({ toolName: "edit", input: { input: patch } }, f.context);
+		expect(denied?.block).toBe(true);
+		expect(denied?.reason).toContain("tracked-source-copy content");
+	}, fixtureDeadlineS() * 1000);
 
-test("SLOPPYEDIT1: a sloppy edit adding home source content refuses exactly like a hashline edit", async () => {
-	const f = await editPayloadFixture("durability-sloppy-control");
-	const abs = join(f.scratch, "notes.txt");
-	writeFileSync(abs, "hello\n");
-	// The canonical home file's bytes are the forbidden content both dialects must refuse.
-	await f.index("src/canonical.ts", "present\n");
-	const sloppy = { toolName: "edit", input: { input: `@@:open ${abs}\n@@:find\nhello\n@@:rep\npresent\n` } };
-	// Runtime-selected like the guard itself: the owning OMP installation provides this module, so no static import can name it.
-	const native = await import(pathToFileURL(join(resolveOmpIdentity().nativeRoot!, "native", "index.js")).href);
-	const tag = new native.EditStore().recordSnapshotFile(abs);
-	const hashline = { toolName: "edit", input: { input: `*** Begin Patch\n[${abs}#${tag}]\nPUT 1.=1:\n+present\n*** End Patch` } };
-	const sloppyVerdict = await durabilityCheck(sloppy, f.context);
-	const hashlineVerdict = await durabilityCheck(hashline, f.context);
-	expect(sloppyVerdict?.block).toBe(true);
-	expect(sloppyVerdict?.reason).toContain("tracked-source-copy content");
-	expect(hashlineVerdict).toEqual(sloppyVerdict);
-}, fixtureDeadlineS() * 1000);
+	test("SLOPPYEDIT1: a sloppy edit adding home source content refuses exactly like a hashline edit", async () => {
+		const f = await editPayloadFixture("durability-sloppy-control");
+		const abs = join(f.scratch, "notes.txt");
+		writeFileSync(abs, "hello\n");
+		await f.index("src/canonical.ts", "present\n");
+		const sloppy = { toolName: "edit", input: { input: `@@:open ${abs}\n@@:find\nhello\n@@:rep\npresent\n` } };
+		// The owning OMP installation provides this module at runtime, so a static import cannot name it.
+		const native = await import(pathToFileURL(join(resolveOmpIdentity().nativeRoot, "native", "index.js")).href);
+		const tag = new native.EditStore().recordSnapshotFile(abs);
+		const hashline = { toolName: "edit", input: { input: `*** Begin Patch\n[${abs}#${tag}]\nPUT 1.=1:\n+present\n*** End Patch` } };
+		const sloppyVerdict = await durabilityCheck(sloppy, f.context);
+		const hashlineVerdict = await durabilityCheck(hashline, f.context);
+		expect(sloppyVerdict?.block).toBe(true);
+		expect(sloppyVerdict?.reason, "SLOPPYTRACK1 capable inspector must reach the content refusal").toContain("tracked-source-copy content");
+		expect(hashlineVerdict).toEqual(sloppyVerdict);
+	}, fixtureDeadlineS() * 1000);
+}
+
+if (process.env.SLOPPYTRACK1_LANE === "certified") {
+	test("SLOPPYTRACK1 certified inspector refuses a valid unsupported sloppy edit", async () => {
+		const f = await editPayloadFixture("durability-certified");
+		const abs = join(f.scratch, "notes.txt");
+		writeFileSync(abs, "hello\n");
+		const event = { toolName: "edit", input: { input: `@@:open ${abs}\n@@:find\nhello\n@@:rep\npresent\n` } };
+		await expect(targets(event)).rejects.toThrow("native edit targets are unavailable");
+		const refused = await durabilityCheck(event, { ...f.context, warn: () => {} });
+		expect(refused).toMatchObject({ block: true, status: "UNKNOWN", read: "filesystem targets from tool payload" });
+		expect(refused?.reason).toContain("native edit targets are unavailable");
+		expect(readFileSync(abs, "utf8")).toBe("hello\n");
+	}, fixtureDeadlineS() * 1000);
+}
 
 test("SLOPPYEDIT1: an unparseable payload still refuses", async () => {
 	const f = await editPayloadFixture("durability-sloppy-unparseable");
