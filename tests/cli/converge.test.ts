@@ -1,10 +1,11 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { convergeCommand, convergeRepository, type ConvergeOptions, type ConvergeResult } from "../../src/converge.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { incarnationSync } from "../../src/kitlib/proc.ts";
+import * as processRunner from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../.."), scratchRoot = join(root, "var", "agent-tmp");
@@ -16,6 +17,7 @@ if (!realGit) throw new Error("Git is required for converge integration tests");
 const cleanEnv: NodeJS.ProcessEnv = {};
 for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) cleanEnv[key] = value;
 cleanEnv.GIT_TERMINAL_PROMPT = "0";
+cleanEnv.GIT_CEILING_DIRECTORIES = scratch;
 cleanEnv.TMPDIR = scratch;
 let number = 0;
 type World = { bare: string; a: string; b: string; dir: string };
@@ -371,6 +373,61 @@ test("dead CAS authority is replaced using its exact token, not its pathname", a
 	git(w.a, "update-ref", "refs/omp-kit/converge-lock", token.stdout.trim()); put(w.a, ".git/git_converge.lock", String(pid)); remote(w, "f1", "remote\n");
 	expect((await apply(w)).applied).toBe(true); expect(read(w.a, "f1")).toBe("remote\n"); expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
 });
+async function convergeBootProbe(mode: "transient" | "timeout" | "foreign") {
+	// Switch only the module under test for parent replay; Git and its lock state are real.
+	const source = await import(process.env.CONVERGE_BOOT_MODULE ?? "../../src/converge.ts");
+	const w = world(), pid = exitedPid();
+	const dir = git(w.a, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const identity = statSync(dir, { bigint: true });
+	const boot = "11111111-2222-4333-8444-555555555555";
+	const scope = { dir, boot, dev: String(identity.dev), ino: String(identity.ino),
+		start: "Sat Jan 1 00:00:00 2000", nonce: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" };
+	const marker = join(w.dir, "owner-boot-token"), ref = "refs/omp-kit/converge-lock";
+	writeFileSync(marker, `${pid}\nscope-v1:${JSON.stringify(scope)}\n`);
+	const token = git(w.a, "hash-object", "-w", "--no-filters", "--", marker);
+	git(w.a, "update-ref", ref, token);
+	put(w.a, ".git/git_converge.lock", String(pid));
+	if (mode === "transient") remote(w, "f1", "remote after boot retry\n");
+
+	let probes = 0;
+	const run = processRunner.run;
+	const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+	const seam = spyOn(processRunner, "run").mockImplementation(async (argv, options) => {
+		if (argv[0] !== "/usr/sbin/sysctl" || argv[1] !== "-n" || argv[2] !== "kern.bootsessionuuid") return run(argv, options);
+		const timedOut = (++probes === 1 && mode === "transient") || mode === "timeout";
+		const stdout = new TextEncoder().encode(timedOut ? "" : mode === "foreign" ? "21111111-2222-4333-8444-555555555555" : boot);
+		return { rc: timedOut ? null : 0, timed_out: timedOut, killed: timedOut, truncated: false, total_truncated: false,
+			stdout, stderr: new Uint8Array(), elapsed_s: timedOut ? (probes === 1 ? 1.1 : 1.2) : 0.01, captured_bytes: stdout.length,
+			streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null };
+	});
+	try {
+		Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+		const result = await source.convergeRepository({ repo: w.a, apply: true });
+		if (mode === "transient") {
+			expect({ reason: result.reason, applied: result.applied, probes }).toEqual({ reason: null, applied: true, probes: 2 });
+			expect(read(w.a, "f1")).toBe("remote after boot retry\n");
+			expect(git(w.a, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+			expect(read(w.a, ".git/git_converge.lock")).toBeNull();
+		} else {
+			expect({ reason: result.reason, applied: result.applied, probes }).toEqual(mode === "timeout"
+				? { reason: "TOOL_TIMEOUT", applied: false, probes: 2 }
+				: { reason: "CONVERGE_LOCK_UNVERIFIED", applied: false, probes: 1 });
+			expect(git(w.a, "rev-parse", ref)).toBe(token);
+			expect(read(w.a, ".git/git_converge.lock")).toBe(String(pid));
+			if (mode === "timeout") {
+				expect(result.conflicts).toEqual([expect.objectContaining({ kind: "TOOL_TIMEOUT", detail: expect.stringContaining("1.1s, 1.2s") })]);
+			}
+		}
+	} finally {
+		seam.mockRestore();
+		Object.defineProperty(process, "platform", platform);
+	}
+}
+
+test("CONVERGEBOOT1 retries a timed boot query before judging the same owner", () => convergeBootProbe("transient"), fixtureDeadlineS(20) * 1000);
+test("CONVERGEBOOT1 persistent timeout is named without changing custody", () => convergeBootProbe("timeout"), fixtureDeadlineS(20) * 1000);
+test("CONVERGEBOOT1 an actual foreign boot remains unverified", () => convergeBootProbe("foreign"), fixtureDeadlineS(20) * 1000);
+
 test("SAVEFAST3: only a proved copy bypasses the live canonical lease", async () => {
 	const canonical = world(), privateRepo = world(), ref = "refs/omp-kit/converge-lock";
 	const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
