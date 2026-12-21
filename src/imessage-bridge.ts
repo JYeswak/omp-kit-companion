@@ -86,16 +86,11 @@ export interface BridgeConfig {
 	seat: string;
 	pane: string;
 	configPath: string;
-	/**
-	 * IMSGLIVE1: optional Tern seat routing. When pane is `tern:<id>`,
-	 * cwd is the seat's working directory for the Tern send and project
-	 * is its Agent Mail identity project for resolve-pane.
-	 */
+	/** When set, only a native seat record from this working directory can receive the message. */
 	cwd?: string;
-	project?: string;
 }
 
-/** IMSGLIVE1: absolute-path form for the optional bridge cwd/project keys; longer than a handle line. */
+/** IMSGLIVE1: absolute-path form for the optional bridge cwd; longer than a handle line. */
 function cleanPath(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const trimmed = value.trim();
@@ -112,8 +107,8 @@ export type BridgeConfigResult =
 
 /**
  * Resolve the bridge config: fleet-watch.json `imessage` object
- * ({handle, seat, pane}, plus optional Tern routing keys cwd and project)
- * with OMP_KIT_IMESSAGE_HANDLE/_SEAT/_PANE/_CWD/_PROJECT overrides.
+ * ({handle, seat, pane}, plus optional cwd binding)
+ * with OMP_KIT_IMESSAGE_HANDLE/_SEAT/_PANE/_CWD overrides.
  * No handle is configured by default; without one the bridge refuses to start.
  */
 export function readBridgeConfig(home: string, env: NodeJS.ProcessEnv = process.env): BridgeConfigResult {
@@ -151,31 +146,7 @@ export function readBridgeConfig(home: string, env: NodeJS.ProcessEnv = process.
 	if (cwd !== null && !isAbsolute(cwd)) {
 		return { ok: false, code: "IMESSAGE_CONFIG_INVALID", message: `${configPath} imessage.cwd must be an absolute path`, remediation: `Set imessage.cwd in ${configPath} (or OMP_KIT_IMESSAGE_CWD) to the Tern seat's absolute working directory; nothing was delivered.` };
 	}
-	const project = cleanPath(env.OMP_KIT_IMESSAGE_PROJECT ?? section.project);
-	if (project !== null && !isAbsolute(project)) {
-		return { ok: false, code: "IMESSAGE_CONFIG_INVALID", message: `${configPath} imessage.project must be an absolute path`, remediation: `Set imessage.project in ${configPath} (or OMP_KIT_IMESSAGE_PROJECT) to the seat's Agent Mail project directory; nothing was delivered.` };
-	}
-	return { ok: true, config: { handle, seat, pane, configPath, ...(cwd === null ? {} : { cwd }), ...(project === null ? {} : { project }) } };
-}
-
-/**
- * IMSGLIVE1: where one bridge text goes. A `tern:<id>` pane is a Tern seat
- * and delivers through the Tern send with the bridge cwd and identity
- * project; anything else is a tmux pane for the legacy proveSend path.
- */
-export interface BridgeSendTarget {
-	route: "tern" | "tmux";
-	session: string;
-	pane: string;
-	cwd?: string;
-	identityProject?: string;
-}
-
-export function resolveBridgeSendTarget(config: BridgeConfig): BridgeSendTarget {
-	if (!config.pane.startsWith("tern:")) return { route: "tmux", session: config.seat, pane: config.pane };
-	return { route: "tern", session: config.seat, pane: config.pane,
-		...(config.cwd === undefined ? {} : { cwd: config.cwd }),
-		...(config.project === undefined ? {} : { identityProject: config.project }) };
+	return { ok: true, config: { handle, seat, pane, configPath, ...(cwd === null ? {} : { cwd }) } };
 }
 
 /** Locate the imsg binary: explicit OMP_KIT_IMSG_BIN first, then PATH. Null when absent. */
@@ -565,13 +536,14 @@ export async function pollBridge(options: PollOptions): Promise<PollResult> {
 	// the reply-loop guard cover both copies of a reply.
 	const { suppressed, twin } = selfChat ? echoPairs(messages) : { suppressed: new Set<string>(), twin: new Map<string, string>() };
 	const baseChat = { ...base, chat_id: chatId, self_chat: selfChat };
+	const cursorPath = statePath(home, "imessage-bridge.cursor.json");
 	const lastSeen = readCursor(home);
 	if (lastSeen === null) {
 		// IMSGLIVE1: history arrives newest-first, so the tail is
 		// messages[0]. Rows that already exist are never delivered; only
 		// rows arriving after this tick reach the seat.
 		const lastKey = messages[0]?.key ?? null;
-		writeJsonFile(statePath(home, "imessage-bridge.cursor.json"), { last_key: lastKey, started_at: now });
+		writeJsonFile(cursorPath, { last_key: lastKey, started_at: now });
 		const receipt = { ...baseChat, status: "OK", delivered: 0, dropped: 0, skipped: messages.length, queued: 0, last_key: lastKey, fresh_cursor: true };
 		return { status: "OK", chatId, delivered: 0, dropped: 0, skipped: messages.length, queued: 0, lastKey, markers: [], selfChat, receipt };
 	}
@@ -580,13 +552,13 @@ export async function pollBridge(options: PollOptions): Promise<PollResult> {
 	const cursorIndex = messages.findIndex(message => message.key === lastSeen);
 	if (cursorIndex === -1) {
 		const lastKey = messages[0]?.key ?? lastSeen;
-		writeJsonFile(statePath(home, "imessage-bridge.cursor.json"), { last_key: lastKey, reset_at: now });
+		writeJsonFile(cursorPath, { last_key: lastKey, reset_at: now });
 		appendJsonLine(statePath(home, "imessage-bridge.deliveries.jsonl"), { ...baseChat, status: "CURSOR_RESET", skipped: messages.length });
 		return { status: "CURSOR_RESET", chatId, delivered: 0, dropped: 0, skipped: messages.length, queued: 0, lastKey, markers: [], selfChat,
 			receipt: { ...baseChat, status: "CURSOR_RESET", skipped: messages.length, queued: 0 } };
 	}
 	let delivered = 0, dropped = 0, skipped = 0, queued = 0;
-	let lastKey: string | null = lastSeen;
+	let lastKey = lastSeen, savedKey = lastSeen;
 	const markers: string[] = [];
 	const want = normalizeHandle(config.handle);
 	// Deliver oldest-first so the at-least-once cursor advances chronologically.
@@ -625,33 +597,25 @@ export async function pollBridge(options: PollOptions): Promise<PollResult> {
 		const clean = sanitizeInbound(message.text);
 		if (clean.trim() === "") { skipped += 1; continue; }
 		const proof = await deliver(inboundPrompt(config.handle, clean));
-		if (proof.queued === true) {
-			// Dispatched native steer with proof pending: the seat consumes
-			// it at its next turn boundary, so the cursor advances and the
-			// next tick never re-steers it. Only an explicit failure keeps
-			// the cursor for retry.
-			queued += 1;
-			if (proof.marker !== "") markers.push(proof.marker);
-			appendJsonLine(statePath(home, "imessage-bridge.deliveries.jsonl"),
-				{ at: now, chat_id: chatId, key: message.key, marker: proof.marker, chars: clean.length, status: "QUEUED" });
-			continue;
-		}
-		if (!proof.ok) {
-			// At-least-once cursor: the cursor file keeps the last fully
-			// processed key, so the next tick replays this message. The
-			// receipt carries the marker and delivery code only; never
-			// detail text, which could quote the untrusted body.
+		if (!proof.ok && proof.queued !== true) {
+			// Do not advance the cursor to a refused row. The receipt still
+			// names that row, but omits detail that could quote its body.
 			const receipt = { ...baseChat, status: "DELIVERY_FAILED", delivered, dropped, skipped, queued, last_key: lastKey,
 				marker: proof.marker, delivery_code: proof.code };
 			appendJsonLine(statePath(home, "imessage-bridge.deliveries.jsonl"), receipt);
 			return { status: "DELIVERY_FAILED", chatId, delivered, dropped, skipped, queued, lastKey, markers, selfChat, receipt };
 		}
-		delivered += 1;
+		// A later refusal must not replay a request that is already in the inbox.
+		writeJsonFile(cursorPath, { last_key: lastKey });
+		savedKey = lastKey;
+		if (proof.queued === true) queued += 1;
+		else delivered += 1;
 		if (proof.marker !== "") markers.push(proof.marker);
 		appendJsonLine(statePath(home, "imessage-bridge.deliveries.jsonl"),
-			{ at: now, chat_id: chatId, key: message.key, marker: proof.marker, chars: clean.length });
+			{ at: now, chat_id: chatId, key: message.key, marker: proof.marker, chars: clean.length,
+				status: proof.queued === true ? "QUEUED" : undefined });
 	}
-	writeJsonFile(statePath(home, "imessage-bridge.cursor.json"), { last_key: lastKey });
+	if (lastKey !== savedKey) writeJsonFile(cursorPath, { last_key: lastKey });
 	const receipt = { ...baseChat, status: "OK", delivered, dropped, skipped, queued, last_key: lastKey };
 	return { status: "OK", chatId, delivered, dropped, skipped, queued, lastKey, markers, selfChat, receipt };
 }
