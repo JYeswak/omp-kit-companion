@@ -13,6 +13,7 @@ from typing import NoReturn
 import unicodedata
 
 import kitlib_lock  # sibling in scripts/ and in every release (KL08 persistent private resource locks)
+import kitlib_run
 
 SIMILARITY_THRESHOLD = 0.30
 MIN_SHARED_TOKENS = 3
@@ -504,21 +505,24 @@ def send_sweep_page(policy: tuple[int, tuple[str, str] | None], issues: list[dic
     message = "\n".join(lines)
     coordinator = policy[1]
     if coordinator is None:
-        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNKNOWN no configured project director\n{message}",
+        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED NO_SEAT no configured project director\n{message}",
               file=sys.stderr)
         return
     session, pane = coordinator
-    command = ["omp-kit", "send", session, pane, message, "--no-bead-reason",
-               "creation-sweep-review", "--until-delivered", "15", "--json"]
+    script = Path(__file__).resolve().with_name("seat-channel-send.ts")
+    release_bin = script.parent.parent / "bin" / "omp-kit"
+    if release_bin.is_file() and os.access(release_bin, os.X_OK):
+        runtime, env = str(release_bin), {**os.environ, "BUN_BE_BUN": "1"}
+    else:
+        runtime, env = os.environ.get("OMP_KIT_BUN") or "bun", None
     try:
-        result = subprocess.run(command, cwd=os.environ["BR_SHIM_PROJECT"], capture_output=True,  # pysafe: leaf omp-kit send with --until-delivered 15; timeout bounds the wait, DEVNULL stdin
-                                text=True, timeout=30, stdin=subprocess.DEVNULL)
+        result = kitlib_run.run([runtime, script, pane], env=env, cwd=os.environ["BR_SHIM_PROJECT"],
+                                stdin=message.encode("utf-8"), deadline_s=30, max_output_bytes=4096)
         receipt = json.loads(result.stdout) if result.stdout else {}
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
-        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED {error}; review list follows:\n{message}",
-              file=sys.stderr)
-        return
-    if result.returncode or receipt.get("status") != "OK" or receipt.get("overall") != "OK":
-        print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED rc={result.returncode} "
-              f"receipt={result.stdout.strip()[:300]} stderr={result.stderr.strip()[:300]}\n{message}",
-              file=sys.stderr)
+        if result.rc == 0 and receipt.get("status") == "DELIVERED":
+            return
+        detail = (f"{receipt['code']} {receipt['detail']}" if receipt else
+                  f"rc={result.rc} timed_out={result.timed_out} stderr={result.stderr.decode(errors='replace').strip()}")
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        detail = str(error)
+    print(f"br-shim: BR_CREATE_SWEEP_PAGE_UNVERIFIED {session}/{pane}: {detail}\n{message}", file=sys.stderr)

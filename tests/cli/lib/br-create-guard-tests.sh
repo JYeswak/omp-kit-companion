@@ -145,7 +145,7 @@ else
 	printf 'FAIL p0-displacement-recorded: rc=%s out<<<%s>>> log<<<%s>>>\n' "$got_rc" "$(cat "$TMP/out")" "$(cat "$BR_CREATE_LOG")"
 fi
 
-# 16. the twenty-first same-agent creation pages the configured project director with the sweep
+# 16. an unavailable director leaves the twenty-first creation successful and prints its sweep.
 python3 - "$BR_CREATE_FIXTURE" <<'PY'
 import datetime, json, sys
 stamp = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -153,18 +153,19 @@ rows = [{"id":f"sweep-{i:02}","title":f"Work item {i}","status":"open","priority
          "created_at":stamp,"created_by":"TestShim"} for i in range(20)]
 json.dump({"issues":rows,"total":len(rows),"offset":0,"has_more":False}, open(sys.argv[1], "w"))
 PY
-printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"%%57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"
+printf '{"sessions":[{"repo":"%s","coordinatorSession":"fixture-director","coordinatorPane":"tern:57","p0Cap":1}]}\n' "$REPO_ROOT" > "$OMP_KIT_FLEET_WATCH_CONFIG"
 : > "$TMP/argv"
-: > "$OMP_KIT_SEND_LOG"
-BR_CREATE_MUTATE_FIXTURE=1 BR_CREATE_ID=sweep-20 BR_CREATE_TITLE="planned sweep item" \
-	BR_CREATE_PRIORITY=2 BR_CREATE_CREATED="$TMP/sweep-created" br_create_valid --title "planned sweep item" > "$TMP/out" 2>&1
+KIT_SEAT_STATE_DIR="$TMP/no-seat-state" BR_CREATE_MUTATE_FIXTURE=1 BR_CREATE_ID=sweep-20 \
+	BR_CREATE_TITLE="planned sweep item" BR_CREATE_PRIORITY=2 BR_CREATE_CREATED="$TMP/sweep-created" \
+	br_create_valid --title "planned sweep item" > "$TMP/out" 2>&1
 got_rc=$?
-if [ "$got_rc" = "0" ] && grep -Fq "fixture-director" "$OMP_KIT_SEND_LOG" \
-	&& grep -Fq "sweep-19" "$OMP_KIT_SEND_LOG" && grep -Fq "planned sweep item" "$OMP_KIT_SEND_LOG"; then
+if [ "$got_rc" = "0" ] && grep -Fq "fixture-director/tern:57: NO_SEAT" "$TMP/out" \
+	&& grep -Fq -- "- sweep-19: Work item 19" "$TMP/out" \
+	&& grep -Fq -- "- sweep-20: planned sweep item" "$TMP/out"; then
 	pass=$((pass + 1))
 else
 	fail=$((fail + 1))
-	printf 'FAIL creation-sweep-page: rc=%s send<<<%s>>> out<<<%s>>>\n' "$got_rc" "$(cat "$OMP_KIT_SEND_LOG")" "$(cat "$TMP/out")"
+	printf 'FAIL creation-sweep-page: rc=%s out<<<%s>>>\n' "$got_rc" "$(cat "$TMP/out")"
 fi
 
 # 17. controlled P0 race: the vulnerable fixture admits two writes, the shim serializes them

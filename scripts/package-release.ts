@@ -33,7 +33,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/package-release.sh", "scripts/receipt.py", "scripts/pysafe.py", "scripts/kitlib_run.py", "scripts/pysafe_check.py", "scripts/pysafe_inline.py", "scripts/pysafe_inline_literals.py", "scripts/check-staged-pysafe.sh",
 	"scripts/br-shim.sh", "scripts/claim_verdict.py", "scripts/writewatch.py", "scripts/writewatch-producers.json",
 	"scripts/br-fixture-scope.py", "scripts/model-mutation.py",
-	"scripts/br-create-guard.py",
+	"scripts/br-create-guard.py", "scripts/seat-channel-send.ts",
 	"scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/fresh-gate.sh",
 	"scripts/release-preflight.sh", "scripts/fixed-env.sh",
 	"scripts/suite-metrics.py", "scripts/suite-hermetic-env.sh", "scripts/suite-lease.sh",
@@ -106,8 +106,8 @@ export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"scripts/ttsr-harness.ts": "HARNESS_BUNDLE_FAILED",
 	"scripts/external-live.mjs": "EXTERNAL_LIVE_BUNDLE_FAILED",
 	"scripts/foundations-runtime.mjs": "FOUNDATIONS_RUNTIME_BUNDLE_FAILED",
-	// REPLAYABLE1: bead_lint's box grammar is src/verify.ts's own; bundled, the installed lint needs no checkout src/.
 	"scripts/box-lint.ts": "BOX_LINT_BUNDLE_FAILED",
+	"scripts/seat-channel-send.ts": "SEAT_CHANNEL_SEND_BUNDLE_FAILED",
 	"tests/live/admission-extension.mjs": "ADMISSION_FIXTURE_BUNDLE_FAILED",
 };
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
