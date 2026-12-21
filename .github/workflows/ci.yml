@@ -67,6 +67,7 @@ jobs:
       matrix: ${{ steps.resolve.outputs.matrix }}
       suites: ${{ steps.suites.outputs.suites }}
       core_shards: ${{ steps.suites.outputs.core_shards }}
+      sharded_os: ${{ steps.suites.outputs.sharded_os }}
       suite_excludes: ${{ steps.suites.outputs.suite_excludes }}
       suite_includes: ${{ steps.suites.outputs.suite_includes }}
     steps:
@@ -100,32 +101,34 @@ jobs:
             printf 'certified=%s\n' "$certified"
             printf 'matrix=%s\n' "$matrix"
           } >> "$GITHUB_OUTPUT"
-      - name: Plan cli-contracts suite legs (core is sharded on push and pull_request, and on Ubuntu for certification runs)
+      - name: Plan cli-contracts suite legs
         id: suites
         shell: bash
         env:
-          # Push and PR run Ubuntu only, where four core shards cut the 12.0 min p50 critical path. Release
-          # qualification (inputs.version) keeps one core leg per OS: sharding there would multiply macOS jobs
-          # against the five-slot macOS pool (tests/cli/ci-concurrency.test.sh).
           SHARDED: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && !inputs.reuse_fast_ci }}
-          # The unsharded Ubuntu core leg outgrew its 40 min cap: all eight scheduled runs 2026-11-08..11-20
-          # (the first at 42466843421) ended with that job cancelled at 40 min. Scheduled and OMP-certification
-          # runs therefore shard Ubuntu core only; macOS keeps its single core leg.
-          SHARD_UBUNTU: ${{ github.event_name != 'push' && github.event_name != 'pull_request' && inputs.version == '' && !inputs.reuse_fast_ci }}
+          # The unsharded macOS release core repeatedly used the full 40-minute job budget
+          # (e.g. 50632861057). Shard it without raising the per-job or concurrency limit.
+          # Unversioned certification keeps its existing Ubuntu-only split.
+          SHARD_OS: ${{ github.event_name != 'push' && github.event_name != 'pull_request' && (inputs.version != '' && 'macos-15' || !inputs.reuse_fast_ci && 'ubuntu-24.04') || '' }}
         run: |
           set -euo pipefail
           shards=1
+          sharded_os="${SHARD_OS:-}"
           excludes='[]'
           includes='[]'
-          if [[ "$SHARDED" == "true" ]]; then shards=4; fi
-          suites="$(jq -cn --argjson n "$shards" '(if $n > 1 then [range(1; $n + 1) | "core-\(.)"] else ["core"] end) + ["package-release", "kit-update"]')"
-          if [[ "${SHARD_UBUNTU:-false}" == "true" ]]; then
+          if [[ "$SHARDED" == "true" ]]; then
             shards=4
-            excludes='[{"os":"ubuntu-24.04","suite":"core"}]'
-            includes="$(jq -cn --argjson n "$shards" '[range(1; $n + 1) | {os: "ubuntu-24.04", suite: "core-\(.)"}]')"
+            sharded_os=ubuntu-24.04
+          fi
+          suites="$(jq -cn --argjson n "$shards" '(if $n > 1 then [range(1; $n + 1) | "core-\(.)"] else ["core"] end) + ["package-release", "kit-update"]')"
+          if [[ -n "${SHARD_OS:-}" ]]; then
+            shards=4
+            excludes="$(jq -cn --arg os "$sharded_os" '[{os: $os, suite: "core"}]')"
+            includes="$(jq -cn --arg os "$sharded_os" --argjson n "$shards" '[range(1; $n + 1) | {os: $os, suite: "core-\(.)"}]')"
           fi
           {
             printf 'core_shards=%s\n' "$shards"
+            printf 'sharded_os=%s\n' "$sharded_os"
             printf 'suites=%s\n' "$suites"
             printf 'suite_excludes=%s\n' "$excludes"
             printf 'suite_includes=%s\n' "$includes"
@@ -294,7 +297,7 @@ jobs:
           base_tag="$(python3 scripts/release_reuse.py notes-floor --repository "$GITHUB_REPOSITORY" --source-sha "$GITHUB_SHA")"
           sh scripts/release-notes.sh check --base-tag "$base_tag" --head "$GITHUB_SHA"
       - name: Install bubblewrap for Linux integration containment
-        if: runner.os == 'Linux' && (startsWith(matrix.suite, 'core') || matrix.suite == 'package-release' || (matrix.suite == 'kit-update' && needs.resolve-omp-versions.outputs.core_shards != '1'))
+        if: runner.os == 'Linux' && (startsWith(matrix.suite, 'core') || matrix.suite == 'package-release' || (matrix.suite == 'kit-update' && matrix.os == needs.resolve-omp-versions.outputs.sharded_os))
         run: |
           set -euo pipefail
           # Ubuntu provides bubblewrap; third-party runner feeds are not dependencies.
@@ -341,7 +344,7 @@ jobs:
         run: sh scripts/build-manifest.sh
       - name: Exercise real Git import and hook installer contracts
         # Scheduled macOS core hit 40m with 449s spent here; its existing kit-update leg took 754s (run 45973339035).
-        if: (matrix.suite == 'core' && runner.os == 'Linux') || (matrix.suite == 'kit-update' && (runner.os == 'macOS' || needs.resolve-omp-versions.outputs.core_shards != '1'))
+        if: (matrix.suite == 'core' && runner.os == 'Linux') || (matrix.suite == 'kit-update' && (runner.os == 'macOS' || matrix.os == needs.resolve-omp-versions.outputs.sharded_os))
         env:
           TMPDIR: ${{ github.workspace }}/var/agent-tmp
         run: |
@@ -419,9 +422,9 @@ jobs:
           bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-package-release.xml" \
             --report "$RUNNER_TEMP/test-reports/quarantine-package-release.json" -- bun test ./tests/cli/package-release.test.ts
       # The live package journey took 486 s of the slowest core test step's
-      # 1,296 s on run 45900797593. The unsharded core keeps it.
-      - name: Exercise the installed package journey for sharded Ubuntu CI
-        if: matrix.suite == 'package-release' && matrix.os == 'ubuntu-24.04' && needs.resolve-omp-versions.outputs.core_shards != '1'
+      # 1,296 s on run 45900797593. Each unsharded core keeps it.
+      - name: Exercise the installed package journey outside the core shards
+        if: matrix.suite == 'package-release' && matrix.os == needs.resolve-omp-versions.outputs.sharded_os
         env:
           OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
         run: |
@@ -546,18 +549,18 @@ jobs:
           done
       # The coverage check runs even when a suite failed, so a red run still shows whether every core file ran.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.os == needs.resolve-omp-versions.outputs.sharded_os && github.event_name != 'push' && github.event_name != 'pull_request' }}
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.os == needs.resolve-omp-versions.outputs.sharded_os && github.event_name != 'push' && github.event_name != 'pull_request' }}
         with:
           pattern: core-shard-junit-*
           merge-multiple: true
           path: ${{ runner.temp }}/core-shard
       - name: Require the core shards together to run every core test file exactly once
-        if: ${{ !cancelled() && needs.resolve-omp-versions.outputs.core_shards != '1' && github.event_name != 'push' && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.os == needs.resolve-omp-versions.outputs.sharded_os && github.event_name != 'push' && github.event_name != 'pull_request' }}
         env:
           CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
         run: |
