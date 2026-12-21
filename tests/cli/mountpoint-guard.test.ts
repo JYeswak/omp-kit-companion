@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -28,46 +28,121 @@ function writeArchive(root: string, mount: string | undefined, dest: string, sou
 	return JSON.parse(decode.decode(result.stdout)) as ArchiveResult;
 }
 
-// Only the test runner's own TMPDIR may supply a writable mount. Never scan or write to host volumes.
-function controlMount(): string | undefined {
+interface ControlMount { root: string; cleanup?: () => void }
+
+function imageControlMount(): ControlMount | string {
+	const hdiutil = "/usr/bin/hdiutil";
+	if (!existsSync(hdiutil)) return `${hdiutil} is unavailable`;
+	// A recursive exit cleanup must never cross the mount. Detach before cleaning this owned tree.
+	const fixture = ownedTmp("mountpoint-image", {
+		root: mutableFixtureRoot(join(repo, "var", "agent-tmp")), autoCleanup: false,
+	});
+	const image = join(fixture.path, "control.dmg");
+	const mount = join(fixture.path, "mnt");
+	const parentDevice = statSync(fixture.path).dev;
+	let removed = false;
+	let handedOff = false;
+	const hdi = (verb: string, ...args: string[]): string | undefined => {
+		try {
+			const result = runFixture([hdiutil, verb, ...args], { cwd: fixture.path });
+			if (result.rc !== 0) return `hdiutil ${verb} rc=${result.rc}: ${JSON.stringify(decode.decode(result.stderr).trim())}`;
+		} catch (error) {
+			return `hdiutil ${verb}: ${error instanceof Error ? error.message : String(error)}`;
+		}
+	};
+	const isAttached = () => {
+		const entry = statSync(mount, { throwIfNoEntry: false });
+		return entry !== undefined && entry.dev !== parentDevice;
+	};
+	const cleanup = () => {
+		if (removed) return;
+		if (isAttached()) {
+			const detach = hdi("detach", mount);
+			if (isAttached()) {
+				const force = hdi("detach", "-force", mount);
+				if (isAttached()) throw new Error(`cannot detach owned fixture ${mount}: ${force ?? detach ?? "still mounted"}`);
+			}
+		}
+		fixture.cleanup();
+		removed = true;
+	};
+
 	try {
-		const root = realpathSync(ownedTmpRoot());
-		if (root === dirname(root) || statSync(root).dev === statSync(dirname(root)).dev) return;
-		accessSync(root, constants.W_OK | constants.X_OK);
-		return root;
-	} catch {
-		return undefined;
+		mkdirSync(mount);
+		const reason = hdi("create", "-size", "2m", "-fs", "APFS", "-volname", "ompkit-mountpoint-ctl", image)
+			?? hdi("attach", "-nobrowse", "-noverify", "-mountpoint", mount, image);
+		if (reason !== undefined) return reason;
+		const stat = runFixture(["/usr/bin/stat", "-f", "%d", mount, fixture.path], { cwd: fixture.path });
+		const [device, parent] = decode.decode(stat.stdout).trim().split("\n");
+		if (stat.rc !== 0 || !device || !parent || device === parent || !isAttached())
+			return `image device not distinct (${device ?? "?"} vs ${parent ?? "?"}): ${JSON.stringify(decode.decode(stat.stderr).trim())}`;
+		accessSync(mount, constants.W_OK | constants.X_OK);
+		handedOff = true;
+		return { root: mount, cleanup };
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	} finally {
+		if (!handedOff) cleanup();
 	}
 }
 
-const mounted = controlMount();
-const skipped = "no writable volume mount at test runner TMPDIR";
-test.skipIf(!mounted)(`control-mounted: ${mounted ? "archive is written and verified inside the owned fixture" : skipped}`, () => {
-	const fixture = ownedTmp("mountpoint-control", { root: mounted });
+function controlMount(): ControlMount | string {
+	const image = process.platform === "darwin" ? imageControlMount() : "disk-image control requires macOS";
+	if (typeof image !== "string") return image;
+	// Only the runner's own TMPDIR may be used as the fallback; never search host volumes.
 	try {
-		const source = join(fixture.path, "source");
-		mkdirSync(source);
-		const git = (...args: string[]) => {
-			const result = runFixture(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-				"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
-				cwd: source, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-					GIT_CEILING_DIRECTORIES: fixture.path },
-			});
-			expect(result.rc, decode.decode(result.stderr)).toBe(0);
-			return decode.decode(result.stdout).trim();
-		};
-		git("init", "-q");
-		writeFileSync(join(source, "a.txt"), "one\n");
-		git("add", "a.txt");
-		git("commit", "-qm", "seed");
-		const dest = join(fixture.path, "archive");
-		const archived = writeArchive(fixture.path, mounted!, dest, git("rev-parse", "HEAD"));
-		expect(archived.verified, archived.reason).toBe(true);
-		expect(readFileSync(join(dest, "checkout.patch"), "utf8")).toBe(patch);
-	} finally {
-		fixture.cleanup();
+		const root = realpathSync(ownedTmpRoot());
+		if (root !== dirname(root) && statSync(root).dev !== statSync(dirname(root)).dev) {
+			accessSync(root, constants.W_OK | constants.X_OK);
+			return { root };
+		}
+	} catch (error) {
+		return `${image}; TMPDIR probe failed: ${error instanceof Error ? error.message : String(error)}`;
 	}
-}, fixtureDeadlineS(15) * 1000);
+	return `${image}; no writable volume mount at test runner TMPDIR`;
+}
+
+const control = controlMount();
+if (typeof control !== "string" && control.cleanup !== undefined) {
+	const cleanup = control.cleanup;
+	// A filter may omit the control test after the image has been prepared.
+	afterAll(cleanup);
+	process.once("exit", () => {
+		try { cleanup(); } catch (error) { console.error(error); }
+	});
+}
+
+test.skipIf(typeof control === "string")(`control-mounted: ${typeof control === "string" ? control : "archive is written and verified inside the owned fixture"}`, () => {
+	if (typeof control === "string") throw new Error(control);
+	try {
+		const fixture = ownedTmp("mountpoint-control", { root: control.root });
+		try {
+			const source = join(fixture.path, "source");
+			mkdirSync(source);
+			const git = (...args: string[]) => {
+				const result = runFixture(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+					"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+					cwd: source, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+						GIT_CEILING_DIRECTORIES: fixture.path },
+				});
+				expect(result.rc, decode.decode(result.stderr)).toBe(0);
+				return decode.decode(result.stdout).trim();
+			};
+			git("init", "-q");
+			writeFileSync(join(source, "a.txt"), "one\n");
+			git("add", "a.txt");
+			git("commit", "-qm", "seed");
+			const dest = join(fixture.path, "archive");
+			const archived = writeArchive(fixture.path, control.root, dest, git("rev-parse", "HEAD"));
+			expect(archived.verified, archived.reason).toBe(true);
+			expect(readFileSync(join(dest, "checkout.patch"), "utf8")).toBe(patch);
+		} finally {
+			fixture.cleanup();
+		}
+	} finally {
+		control.cleanup?.();
+	}
+}, fixtureDeadlineS(40) * 1000);
 
 for (const shape of ["existing-directory", "missing-path"] as const) {
 	test(`planted-unmounted-${shape}: archive refusal leaves the writer's destination untouched`, () => {
