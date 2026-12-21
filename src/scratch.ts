@@ -619,7 +619,7 @@ export async function updateScratchUsers(path: string, pid: number, mode: "use" 
 	}
 	const refuse = (reason: string): ScratchUseResult => ({ ok: false, dir, reason, user: null, users: [], pruned: [] });
 	if (!Number.isSafeInteger(pid) || pid < 1) return refuse("pid-invalid");
-	const roots = resolveScratchRoots(deps.home ?? process.env.HOME ?? homedir()).flatMap(root => {
+	const roots = resolveScratchRoots(deps.home ?? process.env.HOME ?? homedir(), "retirement").flatMap(root => {
 		try { return [realpathSync(root)]; } catch { return []; }
 	});
 	if (!roots.includes(dirname(dir))) return refuse("outside-scratch-root");
@@ -1622,12 +1622,12 @@ function gateWorkDirProblem(dir: string): string | null {
 	return null;
 }
 
-/** Resolve cache aliases one component at a time. realpath could open a path on a refused mount before returning it. */
-function readableCachePath(cache: string): string | null {
-	if (!isAbsolute(cache)) return null;
+/** Inspect one component at a time so a link cannot send realpath onto a blocked mount. */
+function readableDirectoryPath(path: string, followAliases = true): string | null {
+	if (!isAbsolute(path)) return null;
 	let directory: string = sep;
 	let links = 0;
-	const pending = cache.split(sep).reverse();
+	const pending = path.split(sep).reverse();
 	while (pending.length > 0) {
 		const part = pending.pop();
 		if (!part || part === ".") continue;
@@ -1636,7 +1636,7 @@ function readableCachePath(cache: string): string | null {
 		if (underBlockedMount(next)) return null;
 		const info = lstatSync(next);
 		if (info.isSymbolicLink()) {
-			if (++links > 40) return null;
+			if (!followAliases || ++links > 40) return null;
 			const target = readlinkSync(next);
 			if (isAbsolute(target)) directory = sep;
 			for (const component of target.split(sep).reverse()) pending.push(component);
@@ -1655,7 +1655,7 @@ function sourceStageRoots(home: string | undefined): string[] {
 	for (const cache of [standard, configured]) {
 		if (!cache || underBlockedMount(cache)) continue;
 		try {
-			const physical = readableCachePath(cache);
+			const physical = readableDirectoryPath(cache);
 			if (physical === null || underBlockedMount(join(physical, ".staging"))) continue;
 			const root = ompSourceStagingRoot(physical);
 			if (root !== null) roots.add(root);
@@ -2402,20 +2402,18 @@ function registerScratchRoot(root: string): boolean {
  * Scratch roots with their sources, de-duplicated by real path so a symlink alias and its target are one root:
  * the explicit override alone, else ~/Developer/*, every repo fleet-watch.json names (outside ~/Developer too),
  * every repo root `scratch new` registered from inside that repo (PRINTDIRCAP1), the fleet test base and the omp-*
- * temp dirs. Without fleet-watch.json or registrations this is exactly the earlier list.
+ * temp dirs. A fleet alias supplies discovery provenance, never retirement scope.
  */
-export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
+export function resolveScratchRootEntries(home: string, purpose: "discovery" | "retirement" = "discovery"): ScratchRootEntry[] {
 	const override = process.env.OMP_KIT_SCRATCH_ROOTS;
 	if (override !== undefined && override !== "") {
 		return override.split(delimiter).map(part => part.trim()).filter(part => part !== "" && !underBlockedMount(part)).map(root => ({ root, sources: ["override"] }));
 	}
 	const byReal = new Map<string, ScratchRootEntry>();
-	const add = (root: string, source: string): void => {
-		if (underBlockedMount(root)) return; // NFSPROBE1: realpath of a root on a blocked mount is the call that never returns
+	const add = (root: string, source: string, physical = false): void => {
+		if (underBlockedMount(root)) return; // NFSPROBE1: never realpath a blocked mount
 		let key = root;
-		try {
-			key = realpathSync(root);
-		} catch { /* keep the spelling */ }
+		if (!physical) try { key = realpathSync(root); } catch { /* keep the spelling */ }
 		const known = byReal.get(key);
 		if (known === undefined) byReal.set(key, { root, sources: [source] });
 		else if (!known.sources.includes(source)) known.sources.push(source);
@@ -2439,13 +2437,11 @@ export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
 	}
 	for (const { repo, source } of fleetWatchRepos(home)) {
 		try {
-			if (underBlockedMount(repo) || isSymlink(repo)) continue;
-			const real = realpathSync(repo);
-			const candidate = join(real, "var", "agent-tmp");
-			if (!isSymlink(join(real, "var")) && !isSymlink(candidate) && statSync(candidate).isDirectory()) add(candidate, source);
-		} catch {
-			continue;
-		}
+			const real = readableDirectoryPath(repo, purpose === "discovery");
+			if (real === null) continue;
+			const parent = join(real, "var"), candidate = join(parent, "agent-tmp");
+			if (!underBlockedMount(candidate) && isRealDirectoryNoFollow(parent) && isRealDirectoryNoFollow(candidate)) add(candidate, source, true);
+		} catch { /* missing or inaccessible fleet repo */ }
 	}
 	for (const root of registeredScratchRoots()) add(root, "registered");
 	try {
@@ -2474,12 +2470,12 @@ export function resolveScratchRootEntries(home: string): ScratchRootEntry[] {
 	return [...byReal.values()];
 }
 
-export function resolveScratchRoots(home: string): string[] {
-	return resolveScratchRootEntries(home).map(entry => entry.root);
+export function resolveScratchRoots(home: string, purpose?: "discovery" | "retirement"): string[] {
+	return resolveScratchRootEntries(home, purpose).map(entry => entry.root);
 }
 function scratchRootForDirectory(dir: string, home: string): string | null {
 	const resolvedDir = resolve(dir);
-	for (const root of resolveScratchRoots(home)) {
+	for (const root of resolveScratchRoots(home, "retirement")) {
 		const candidate = resolve(root);
 		if (dirname(resolvedDir) === candidate && !isSymlink(candidate)) return candidate;
 	}
@@ -2777,7 +2773,7 @@ function inspectScratchOrphanMetadata(proc: OrphanProcess, home: string, deps: I
 	const uid = process.getuid?.();
 	if (uid === undefined || meta.uid !== uid) return refuse("foreign-uid", "preserved");
 	if (meta.ppid !== 1) return refuse("parent-live-or-unproven", "preserved");
-	const roots = resolveScratchRootEntries(home).map(entry => resolve(entry.root));
+	const roots = resolveScratchRoots(home, "retirement").map(root => resolve(root));
 	const exeStat = statSync(meta.executable, { throwIfNoEntry: false });
 	if (exeStat === undefined || !exeStat.isFile()) return refuse("executable-image-unproven");
 	const links = orphanLinks(proc.pid, uid, meta.executable, exeStat, deps.run);
@@ -2847,7 +2843,7 @@ function inspectScratchOrphanMetadata(proc: OrphanProcess, home: string, deps: I
 		ownerRecord: ownerRecord.identity, usersRecord: usersRecord.identity, command: meta.command })).digest("hex");
 	if (JSON.stringify(orphanMetadata(proc.pid, deps.run)) !== JSON.stringify(meta)
 		|| (meta.script !== null && scriptIdentity !== privateObjectIdentity(meta.script, uid, false))) return refuse("process-metadata-changed");
-	if (!resolveScratchRootEntries(home).some(entry => resolve(entry.root) === session.root)) return refuse("root-recognition-changed");
+	if (!resolveScratchRoots(home, "retirement").some(root => resolve(root) === session.root)) return refuse("root-recognition-changed");
 	const currentImage = statSync(meta.executable);
 	if (currentImage.dev !== exeStat.dev || currentImage.ino !== exeStat.ino || currentImage.ctimeMs !== exeStat.ctimeMs)
 		return refuse("executable-image-changed");
@@ -2940,7 +2936,7 @@ function scratchOrphanDecisions(home: string, deps: InspectDeps,
 		}
 		return decisions;
 	}
-	const roots = resolveScratchRootEntries(home).map(entry => resolve(entry.root));
+	const roots = resolveScratchRoots(home, "retirement").map(root => resolve(root));
 	const seen = new Set<string>();
 	let linked = false;
 	for (const path of snapshot) {
@@ -5423,7 +5419,7 @@ export function applyQuarantineExpiry(home: string, deps: ApplyDeps): ScratchVer
 	};
 	// A cross-device fallback quarantine inside a scratch root drains through the same expiry as the global one.
 	const todo: { qt: string; entry: string }[] = [];
-	for (const qt of quarantineDirsFor(home, resolveScratchRoots(home))) {
+	for (const qt of quarantineDirsFor(home, resolveScratchRoots(home, "retirement"))) {
 		try {
 			for (const entry of readdirSync(qt)) todo.push({ qt, entry });
 		} catch (error) {
@@ -6617,7 +6613,7 @@ function applyScratchInner(home: string, deps: ApplyDeps): ScratchApplyResult {
 	// quarantine grew to 21 GB. Entries quarantined by this run are not yet expired, so the order is otherwise free.
 	const lsofProbeBudget = makeLsofProbeBudget(deps.deadlineMs);
 	const expired = applyQuarantineExpiry(home, { ...deps, lsofProbeBudget });
-	const entries = resolveScratchRootEntries(home);
+	const entries = resolveScratchRootEntries(home, "retirement");
 	const roots = entries.map(entry => entry.root);
 	const systemWorkDirs = resolveSystemWorkDirs({ ...deps, home });
 	const allRoots = [...new Set([...roots, ...systemWorkDirs.map(dirname)])];
@@ -7060,7 +7056,7 @@ function cleanupTaskScratch(home: string, deps: InspectDeps): TaskScratchCleanup
 	if (agent === null || own === undefined || !sessions.includes(own)) return result;
 	const ledgerPath = defaultBudgetLedgerPath();
 	const releaseDeps = { ...deps, callerSeat: () => seat };
-	for (const root of resolveScratchRoots(home)) {
+	for (const root of resolveScratchRoots(home, "retirement")) {
 		let names: string[];
 		try { names = readdirSync(root).sort(); } catch { continue; }
 		for (const name of names) {
