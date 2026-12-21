@@ -25,7 +25,7 @@ import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
 import { inspectTestScope } from "./test-scope.ts";
-import { inspectAccess } from "./access-doctor.ts";
+import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
 import type { BoardClient } from "./board-events.ts";
@@ -1730,12 +1730,9 @@ function inspectBeadAcceptance(project: string): Finding {
 	let rows: unknown[];
 	try { rows = fileBytes(trackerPath).toString("utf8").split("\n").filter(line => line.trim().length > 0).map(line => JSON.parse(line)); }
 	catch { return finding("beads", "UNVERIFIED", "Tracker issues export cannot be read as JSONL", "Repair the read-only tracker export before checking acceptance-field placement.", { tracker_path: trackerPath }); }
-	const missingAcceptance = rows.filter(record).flatMap((row) => {
-		const description = typeof row.description === "string" ? row.description : "";
-		const acceptance = typeof row.acceptance_criteria === "string" ? row.acceptance_criteria.trim() : "";
-		if (acceptance || !descriptionHasAcceptanceSection(description)) return [];
-		return [{ id: typeof row.id === "string" ? row.id : "UNKNOWN", title: typeof row.title === "string" ? row.title : "" }];
-	});
+	const malformedAcceptance = rows.filter(record).flatMap((row) => { const acceptance = typeof row.acceptance_criteria === "string" ? row.acceptance_criteria : ""; const offense = acceptanceShapeOffense(acceptance); return offense === null ? [] : [{ id: typeof row.id === "string" ? row.id : "UNKNOWN", line: offense.lineNumber }]; });
+	const missingAcceptance = rows.filter(record).flatMap((row) => { const description = typeof row.description === "string" ? row.description : ""; const acceptance = typeof row.acceptance_criteria === "string" ? row.acceptance_criteria.trim() : ""; if (acceptance || !descriptionHasAcceptanceSection(description)) return []; return [{ id: typeof row.id === "string" ? row.id : "UNKNOWN", title: typeof row.title === "string" ? row.title : "" }]; });
+	if (malformedAcceptance.length > 0) return finding("beads", "FAIL", `${malformedAcceptance.length} bead(s) carry acceptance bullets that are not checkboxes (${malformedAcceptance.map(row => row.id).join(", ")})`, "Run omp-kit beads repair-acceptance-shape --project PATH --actor Reviewer --apply (rewrites only the bullet prefix).", { tracker_path: trackerPath, malformed_acceptance: malformedAcceptance });
 	return missingAcceptance.length
 		? finding("beads", "FAIL", "Beads put acceptance in the description while the acceptance_criteria field is empty", "Move tests and acceptance into acceptance_criteria; do not restate them in the description.", { tracker_path: trackerPath, missing_acceptance: missingAcceptance })
 		: finding("beads", "OK", "No description acceptance section is missing its acceptance_criteria field", "No action required.", { tracker_path: trackerPath, checked_beads: rows.length });

@@ -1,0 +1,2 @@
+- Acceptance text that is not a checkbox list is now refused before any bead is written: a bullet such as `- [a] [build] ...` names the first offending line and the `- [ ] [a] ...` fix.
+- The repair rewrites only the bullet prefix, leaving every obligation and command byte-identical, and `doctor` reports the existing malformed population as one finding with that repair.

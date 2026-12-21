@@ -48,18 +48,14 @@ def parse_priority(value: object) -> int:
 
 
 def parse_timestamp(value: object) -> dt.datetime:
-    if not isinstance(value, str) or not value:
-        raise AdmissionError("tracker inventory has a missing creation timestamp")
-    try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise AdmissionError(f"tracker inventory has a malformed creation timestamp: {value!r}") from error
+    if not isinstance(value, str) or not value: raise AdmissionError("tracker inventory has a missing creation timestamp")
+    try: parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error: raise AdmissionError(f"tracker inventory has a malformed creation timestamp: {value!r}") from error
     return parsed.replace(tzinfo=dt.timezone.utc) if parsed.tzinfo is None else parsed
 
 
 class CreateArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> NoReturn:
-        raise AdmissionError(message)
+    def error(self, message: str) -> NoReturn: raise AdmissionError(message)
 
 
 def strip_custom_options(arguments: list[str]) -> list[str]:
@@ -323,8 +319,11 @@ def lint_prospective(
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in _sys.path:
         _sys.path.insert(0, here)
+    from acceptance_shape import acceptance_shape_failure
     from bead_lint import BoxGrammarUnavailable, lint_bead_failures, priorart_failure, replayable_findings
     bead = prospective_bead(parsed, project, now)
+    if (shape_failures := acceptance_shape_failure(bead.get("acceptance_criteria") or "")):
+        return sorted(shape_failures)
     byid = {row["id"] for row in issues} | {"<new>"}
     failures = lint_bead_failures(bead, byid) + priorart_failure(bead)
     baseline = readback_baseline(parsed, issues)
