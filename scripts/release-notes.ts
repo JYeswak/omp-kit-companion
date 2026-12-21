@@ -30,7 +30,7 @@ type ReleaseHistory = {
 	mergedPrs: string[];
 	fragments: Fragment[];
 	byPr: Map<string, Fragment>;
-	unreleasedByPr: Map<string, UnreleasedLine>;
+	unreleasedByPr: Map<string, UnreleasedLine>; waivedPrs: Map<string, string>;
 	directCommits: DirectCommitCoverage[];
 };
 type DirectCommitCoverage =
@@ -151,10 +151,8 @@ async function run(): Promise<void> {
 		if (fragment) {
 			console.log(`PR #${pr} covered by ${fragment.path}: ${fragment.content}`);
 		} else {
-			const line = history.unreleasedByPr.get(pr);
-			console.log(line
-				? `PR #${pr} covered by CHANGELOG.md:${line.lineNumber} (Unreleased): ${line.text.trim()}`
-				: `PR #${pr} covered by the release section in CHANGELOG.md`);
+			const waived = history.waivedPrs.get(pr), line = history.unreleasedByPr.get(pr);
+			console.log(waived !== undefined ? `PR #${pr} covered by [no-changelog]: ${waived}` : line ? `PR #${pr} covered by CHANGELOG.md:${line.lineNumber} (Unreleased): ${line.text.trim()}` : `PR #${pr} covered by the release section in CHANGELOG.md`);
 		}
 	}
 	for (const commit of history.directCommits) {
@@ -414,7 +412,7 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 	const unreleased = readUnreleasedSection(gitRaw(["show", `${head}:CHANGELOG.md`]));
 	const baseReleaseSection = readUnreleasedSection(gitRaw(["show", `${base}:CHANGELOG.md`]));
 	const priorUnreleased = new Set(baseReleaseSection.entries.map(line => line.text));
-	const unreleasedByPr = new Map<string, UnreleasedLine>();
+	const unreleasedByPr = new Map<string, UnreleasedLine>(); const waivedPrs = new Map<string, string>();
 	for (const line of unreleased.entries) {
 		const references = [...line.text.matchAll(/\(PR #(\d+)\)/g)].map(match => match[1]!);
 		if (references.length > 1) fail(`CHANGELOG.md:${line.lineNumber} names multiple PRs`);
@@ -441,6 +439,8 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		const line = unreleasedByPr.get(pr);
 		if (fragment && line) fail(`merged PR #${pr} has both a changelog.d fragment and a tagged line in CHANGELOG.md ## [Unreleased]`);
 		if (fragment || line || releasedPrs.has(pr)) continue;
+		const waivers = [...git(["log", "-1", "--format=%B", merge]).matchAll(/^[ \t]*\[no-changelog\][ \t]*(.*)$/gm)]; // A squash merge is one first-parent commit: the direct rule (judgeDirectCommit) honours its own-line [no-changelog] <reason> waiver, so the merged-PR rule reads that same commit the same way (PR #1220, 2026-12-20).
+		if (git(["rev-list", "--parents", "-n", "1", merge]).trim().split(" ").length === 2 && git(["log", "-1", "--format=%s", merge]).trimEnd().endsWith(`(#${pr})`) && waivers.length === 1 && (waivers[0]![1] ?? "").trim() !== "") { waivedPrs.set(pr, (waivers[0]![1] ?? "").trim()); continue; }
 		// A merge that changes only tests/ or docs/ needs no release note. The direct-commit gate already
 		// exempts those paths (judgeDirectCommit's SHIPPED_PATH), and such a PR cannot name its own pull
 		// request before it opens, so demanding a note buys nothing but a fragment-only repair PR that
@@ -511,7 +511,7 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		if (content.includes("(commit ")) namedFoldedNotes.push({ path: "CHANGELOG.md", content });
 	}
 	const directCommits = collectDirectCommitCoverage(git, gitRaw, base, head, [...currentFragments, ...folded, ...namedFoldedNotes]);
-	return { mergedPrs, fragments: currentFragments, byPr, unreleasedByPr, directCommits };
+	return { mergedPrs, fragments: currentFragments, byPr, unreleasedByPr, waivedPrs, directCommits };
 }
 
 function toFragment(path: string, content: string): Fragment {
