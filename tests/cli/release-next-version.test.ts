@@ -3,8 +3,15 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFile
 import { join } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import { CONVERGE, ROOT, advance, advanceOnly, decode, fixture, helpers, installReadmeHook, originMain, prelude, publishEvidence, publishedFixture, readmeCheckSource, segment, showMain } from "./release-fixture.ts";
-import type { Fixture } from "./release-fixture.ts";
+import type * as ReleaseFixture from "./release-fixture.ts";
+
+// The planted box supplies the parent module's runtime path.
+const releaseFixture: typeof ReleaseFixture =
+	await import(process.env.KIT_RELEASE_FIXTURE_MODULE ?? "./release-fixture.ts");
+const { CONVERGE, ROOT, advance, advanceOnly, decode, fixture, helpers, installReadmeHook, originMain,
+	prelude, publishEvidence, publishedFixture, readmeCheckSource, segment, showMain } = releaseFixture;
+type Fixture = ReleaseFixture.Fixture;
+
 // The cleanup walks every owned temp tree; under load it exceeds Bun's default hook deadline and the file fails
 // with "a beforeEach/afterEach hook timed out", which has nothing to do with any test's assertion.
 afterAll(cleanupAllOwnedTmp, fixtureDeadlineS(120) * 1_000);
