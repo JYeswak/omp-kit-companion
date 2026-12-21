@@ -4,14 +4,10 @@ import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, o
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Stats } from "node:fs";
 import type { CliResult, ParsedCommand } from "./cli.ts";
-import { run as kitlibRun } from "./kitlib/run.ts";
+import { run as kitlibRun, runSync } from "./kitlib/run.ts";
 import { incarnationSync, probeIncarnationSync } from "./kitlib/proc.ts";
 
-/** Native implementation based on git_converge.py (a58ef61, blob 9ffa2446cb6016132897059f4348028f468a98bb).
- * The .138 owner gate additionally covers every independently both-changed path, even equal results;
- * the qualified helper only detected merge-tree conflicts. Its qualification does not certify TS.
- * Temporary indexes are transactions on the real index, never publication candidates.
- */
+/** Native implementation based on git_converge.py (a58ef61, blob 9ffa2446cb6016132897059f4348028f468a98bb); the .138 owner gate covers every independently both-changed path, temp indexes are real-index transactions, never publication candidates. */
 export type ConvergeOptions = {
 	repo: string;
 	apply?: boolean;
@@ -20,16 +16,9 @@ export type ConvergeOptions = {
 	resolutions?: Readonly<Record<string, "ours" | "theirs">>;
 	beforePush?: (candidateSha: string, baseSha: string) =>
 		{ allow: boolean; reason?: string } | Promise<{ allow: boolean; reason?: string }>;
-	/** Bound in seconds for the publication push alone (the pre-push hook chain
-	 * runs under it). Absent runs the push unbounded, as before. A timeout is
-	 * unverified, never failed: the push may still complete, so the caller
-	 * must verify the remote before retrying. LANDPATCH1: patch mode passes
-	 * the land push deadline here so the shared publisher keeps LANDPUSH1's
-	 * guarantee; path mode omits it and is unchanged. */
+	/** Bound in seconds for the publication push alone (pre-push hooks run under it); absent is unbounded; a timeout is unverified and the remote is verified before retrying (LANDPATCH1). */
 	pushDeadlineS?: number;
-	/** CONVERGEWAIT1: how long a live peer's converge lock is waited out (polled) before
-	 * CONVERGE_BUSY. Absent or 0 refuses at once, as the converge CLI always has; land
-	 * waits, since a peer's land holds the lock only for its own push. */
+	/** CONVERGEWAIT1: how long to poll a live peer's converge lock before CONVERGE_BUSY; absent or 0 refuses at once; land waits. */
 	lockWaitMs?: number;
 };
 export type ConvergeConflict = { path: string; kind: string; detail?: string; class?: "true_divergence"; hint?: "theirs_behind" | "ours_behind" };
@@ -55,17 +44,14 @@ export type ConvergeResult = {
 	published_commits?: number;
 	remote_after?: string;
 	push_error?: string;
-	/** Captured push output (stdout/stderr) when the push ran under pushDeadlineS
-	 * and did not finish: the caller persists the pre-push hook log from it. */
+	/** Captured push output (stdout/stderr) when a bounded push did not finish: the caller persists the pre-push hook log. */
 	push_output?: { out: string; err: string };
 };
 type Side = readonly [mode: string, oid: string] | null;
 type DiskSide = Side | readonly ["dir", null];
 type Entry = readonly [mode: string, oid: string, stage: string];
 type Entries = Map<string, Entry[]>;
-/** CONVERGEDIRTY1: `owner` marks a path whose worktree bytes matched neither side and which the caller
- * resolved by name. Only such a path may skip the pre-write race recheck, because the decision is
- * precisely to overwrite the bytes the plan observed. */
+/** CONVERGEDIRTY1: `owner` marks a caller-resolved path whose worktree bytes matched neither side; only it skips the pre-write race recheck. */
 type Change = { path: string; old: Side; new: Side; seen: Entry[]; index: "update" | "keep"; worktree: "write" | "keep"; owner?: "ours" | "theirs" };
 type Plan = { remote: "origin"; old: string; up: string; state: "AHEAD" | "FAST_FORWARD" | "MERGED"; tree: string | null; changes: Change[]; filemode: boolean; resolutions: Record<string, "ours" | "theirs"> };
 type IndexRecord = { path: string; seen: Entry[]; side: Side };
@@ -199,9 +185,7 @@ function indexBody(records: { path: string; side: Side }[]): Buffer {
 	return Buffer.from(records.map(({ path, side: s }) => `${s ? `${s[0]} ${s[1]}` : `0 ${ZERO}`}\t${path}\0`).join(""));
 }
 function resolveConflicts(repo: string, old: string, up: string, tree: string, conflicted: string[], resolutions: Readonly<Record<string, "ours" | "theirs">>): { tree: string; labels: Record<string, "ours" | "theirs"> } {
-	// CONVERGEDIRTY1: a resolution may name a path the worktree pass below resolves (a dirty overlap), so
-	// this stage cannot decide what is unused. planBetween checks the union once both stages have run, which
-	// keeps a resolution for a path neither stage consumed a typed refusal.
+	// CONVERGEDIRTY1: a dirty overlap resolution is unused only after both stages run; planBetween checks the union.
 	const bases = conflicted.length ? out(repo, ["merge-base", "--all", old, up]).split("\n").filter(Boolean) : [];
 	const chosen: { path: string; side: Side }[] = [], labels: Record<string, "ours" | "theirs"> = {}, unresolved: ConvergeConflict[] = [];
 	for (const path of conflicted) {
@@ -235,9 +219,7 @@ function planConverge(repo: string, fetch: boolean, resolutions: Readonly<Record
 	return planBetween(repo, old, up, resolutions);
 }
 
-/** The plan for one observed pair of commits, with no fetch and no ref lookup: both sides are named by
- * the caller. planConverge resolves local main and the tracked remote ref and delegates here; the
- * post-publication catch-up names the hosted commit it already verified (convergePublishedTip). */
+/** The plan for one observed pair of commits, with no fetch or ref lookup; planConverge and convergePublishedTip delegate here. */
 function planBetween(repo: string, old: string, up: string, resolutions: Readonly<Record<string, "ours" | "theirs">>): Plan {
 	const ahead = ancestor(repo, up, old), behind = ancestor(repo, old, up);
 	// CONVERGEDIRTY1: only AHEAD has nothing to resolve, because it has no incoming path at all. A FAST_FORWARD
@@ -289,11 +271,7 @@ function planBetween(repo: string, old: string, up: string, resolutions: Readonl
 	if (unused.length) throw new Refused("RESOLUTION_UNUSED", unused.map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
 	return plan;
 }
-/**
- * PUBLISHGATE1: would `repo`'s local main merge `target` without a content conflict? Read-only; the same
- * merge-tree call and the same whole-path rule planConverge applies, so it is co-extensive with the
- * MERGE_CONFLICT that land otherwise discovers only after publishing.
- */
+/** PUBLISHGATE1: whether local main would merge `target` without a content conflict, read-only, using planConverge's merge-tree whole-path rule. */
 export interface CatchUpPreflight { state: "AHEAD" | "FAST_FORWARD" | "MERGED"; conflicts: string[] }
 
 export function preflightCatchUp(repo: string, target: string): CatchUpPreflight {
@@ -338,8 +316,7 @@ function indexTransaction(repo: string, paths: string[], decide: (now: Entries) 
 	});
 }
 
-/** Make only the previously absent patch paths eligible for commit --only. A refused patch may
- * undo that stage only while both HEAD and the exact shared index written here are still current. */
+/** Make only previously absent patch paths eligible for commit --only; a refused patch undoes it only while HEAD and the shared index are current. */
 export function stagePatchNewPaths(repo: string, paths: string[], expectedHead: string): () => string | null {
 	const headMoved = () => out(repo, ["rev-parse", "--verify", "HEAD^{commit}"]) !== expectedHead;
 	const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -439,8 +416,7 @@ function applyConverge(repo: string, plan: Plan): { new_head: string; worktree_w
 	for (const c of plan.changes) {
 		if (c.worktree !== "write") continue;
 		try {
-			// CONVERGEDIRTY1: a dirty overlap exists precisely because the worktree did not match c.old, so the
-			// recheck would always reject the write the owner just authorised. Every other path keeps it.
+			// CONVERGEDIRTY1: a dirty overlap did not match c.old; only the owner-resolved path skips the recheck.
 			if (c.owner === undefined && !equal(worktreeSides(repo, [c.path], plan.filemode).get(c.path) ?? null, c.old, plan.filemode)) { races.push(c.path); continue; }
 			writePath(repo, c.path, c.new); written++;
 		} catch (error) {
@@ -538,11 +514,37 @@ function refusedRefUpdate(repo: string, ref: string, failure: string): Refused {
 	if (target.kind === "unverified") return unverifiedLock(`Unverified ref store entry: ${target.detail} (${observed})`);
 	return unverifiedLock(`git update-ref failed with no competing ref lock at ${lockPath} (${observed})`);
 }
+export type StaleRefLockVerdict = "stale" | "held" | "unverified";
+/** Holder proof for a ref-store lock: stale only for an unchanged regular empty file older than custody with no holder; never unlinks. */
+export function judgeStaleRefLock(path: string, custodySinceMs: number): StaleRefLockVerdict {
+	const shape = refStoreShape(path);
+	if (shape.kind !== "regular") return "unverified";
+	let first: Stats, second: Stats; try { first = lstatSync(path); } catch { return "unverified"; }
+	if (!first.isFile() || first.size !== 0) return first.isFile() ? "held" : "unverified";
+	if (!(first.mtimeMs < custodySinceMs)) return "held";
+	let clear: boolean | null = null;
+	try { const run = runSync(["lsof", "-F", "pc", "--", path], { deadline_s: 5, max_output_bytes: 65536 }), stdout = new TextDecoder().decode(run.stdout), stderr = new TextDecoder().decode(run.stderr); clear = run.rc === null || run.timed_out || run.truncated || stderr.trim() !== "" ? null : run.rc === 1 && stdout.trim() === "" ? true : run.rc === 0 && /^p\d+/m.test(stdout) ? false : null; } catch { clear = null; }
+	if (clear === false) return "held";
+	if (clear !== true) return "unverified";
+	try { second = lstatSync(path); } catch { return "unverified"; }
+	return second.isFile() && second.size === 0 && second.dev === first.dev && second.ino === first.ino && second.mtimeMs === first.mtimeMs && second.ctimeMs === first.ctimeMs ? "stale" : "unverified";
+}
+function preflightRefLocks(repo: string, refs: string[], custodySinceMs: number): Refused | null {
+	const common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	for (const path of [join(common, "packed-refs.lock"), ...refs.map(ref => join(common, `${ref}.lock`))]) {
+		const shape = refStoreShape(path);
+		if (shape.kind === "absent") continue;
+		if (shape.kind === "unverified") return unverifiedLock(`Hostile ref lock: ${shape.detail} (${path})`);
+		const verdict = judgeStaleRefLock(path, custodySinceMs);
+		if (verdict === "stale") return new Refused("CONVERGE_STALE_REF_LOCK", [{ path: "", kind: "CONVERGE_STALE_REF_LOCK", detail: `Stale empty Git ref-store lock ${path} predates custody and has no holder; inspect it without unlinking from this command.` }]);
+		if (verdict === "held") return new Refused("CONVERGE_REF_LOCKED", [{ path: "", kind: "CONVERGE_REF_LOCKED", detail: `Git ref-store lock ${path} exists (owner unverified); inspect the lock without deleting it; retry after the contention is resolved.` }]);
+		return unverifiedLock(`Git ref-store lock ${path} is not proven stale or held (holder proof unavailable)`);
+	}
+	return null;
+}
 function liveOwner(text: string): number | null {
 	const pidText = text.split("\n")[0]?.trim() ?? "";
-	// git_converge.py keeps the same path as JSON {pid,start_time} under a kernel flock and leaves it in place
-	// after a run, so every repo it has published holds one. Its owner is an incarnation (PIDIDENT1 ompkit-a0vy1):
-	// only a live pid with the recorded start holds it; a zombie, a reused pid or a gone pid is dead.
+	// git_converge.py leaves JSON {pid,start_time} in place; PIDIDENT1: only a live pid with the recorded start holds it.
 	if (pidText.startsWith("{")) return liveIncarnationOwner(pidText);
 	const pid = Number(pidText);
 	if (!pidText || !Number.isSafeInteger(pid) || pid < 0 || [...pidText].some(c => c < "0" || c > "9")) throw unverifiedLock("Lock owner PID is not verifiable");
@@ -561,24 +563,32 @@ function knownIncarnationOwner(pid: number, start: string): number | null {
 	if (probe.state === "unknown") throw unverifiedLock(`Unable to verify the lock owner's process incarnation: ${probe.evidence.reason}`);
 	return probe.state === "live" ? pid : null;
 }
-function releaseLock(repo: string, lock: ConvergeLock): void {
-	// Keep the CAS authority until the conventional PID file has been released.
-	// Another conforming acquirer cannot replace that file during this interval.
-	if (out(repo, ["rev-parse", "--verify", lock.ref]) !== lock.token) throw new Error("Converge lock authority changed before release");
+type LockRelease = { reason: "CONVERGE_LOCK_LOST" | "CONVERGE_REF_RELEASE_FAILED"; detail: string } | null;
+function releaseLock(repo: string, lock: ConvergeLock): LockRelease {
+	const lost = (detail = "Converge lock authority changed before release"): LockRelease => ({ reason: "CONVERGE_LOCK_LOST", detail });
+	const observed = git(repo, ["rev-parse", "-q", "--verify", lock.ref]);
+	if (observed.code === 0 && observed.out.toString().trim() !== lock.token) return lost();
+	if (observed.code === 1) return lost("Converge lock authority no longer holds our token before release");
+	if (observed.code !== 0) return { reason: "CONVERGE_REF_RELEASE_FAILED", detail: observed.err };
+	// Keep CAS authority until the PID file has been released; another conforming acquirer cannot replace it meanwhile.
+	let pidError: unknown = null;
 	try {
 		if (readFileSync(lock.path, "utf8") !== String(process.pid)) throw new Error("Converge PID file changed before release");
 		unlinkSync(lock.path);
-	} finally {
-		if (git(repo, ["update-ref", "-d", lock.ref, lock.token]).code !== 0) throw new Error("Converge lock authority changed before release");
-	}
+	} catch (error) { if (!errno(error, "ENOENT")) pidError = error; }
+	const env = Object.fromEntries(Object.entries(environment()).filter((entry): entry is [string, string] => entry[1] !== undefined));
+	const removed = runSync(["git", "-C", repo, "update-ref", "-d", lock.ref, lock.token], { cwd: repo, env, deadline_s: 30, max_output_bytes: 8 * 1024 * 1024 });
+	const stderr = new TextDecoder().decode(removed.stderr);
+	let released: LockRelease = null;
+	if (removed.rc !== 0 || removed.timed_out || removed.truncated) { const reread = git(repo, ["rev-parse", "-q", "--verify", lock.ref]), stored = reread.code === 0 ? reread.out.toString().trim() : null; released = stored !== null && stored !== lock.token ? lost() : { reason: "CONVERGE_REF_RELEASE_FAILED", detail: stderr }; }
+	if (pidError) throw pidError;
+	return released;
 }
 function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 	const path = join(out(repo, ["rev-parse", "--absolute-git-dir"]), "git_converge.lock"), ref = "refs/omp-kit/converge-lock";
-	// Git serializes ref updates and compares the exact prior unique token. Unlike
-	// pathname check/unlink, stale takeover cannot delete a replacement owner's lock.
+	// Git serializes ref updates and compares the exact prior token, so stale takeover cannot delete a replacement owner's lock.
 	const nonce = randomUUID(), owner = local && incarnationSync(process.pid);
-	// Keep the numeric first line and a single nonce line so older readers
-	// still mutually exclude by PID. Only newer readers can prove a copy.
+	// Keep the numeric first line and a single nonce line so older readers still mutually exclude by PID.
 	const stamp = owner ? SCOPED_LOCK + JSON.stringify({ ...local, start: owner.start, nonce }) : nonce;
 	const token = out(repo, ["hash-object", "-w", "--stdin"], `${process.pid}\n${stamp}\n`);
 	for (let attempt = 0; attempt < 20; attempt++) {
@@ -595,27 +605,23 @@ function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 		}
 		const update = git(repo, ["update-ref", ref, token, previous ?? "0".repeat(token.length)]);
 		if (update.code !== 0) {
-			// A moved token is a lost CAS and can be retried. An unchanged token
-			// cannot make a possibly stale entry safe to wait on or touch.
+			// A moved token is a lost CAS and can be retried; an unchanged token is never safe to touch.
 			const reread = git(repo, ["rev-parse", "-q", "--verify", ref]);
 			if (reread.code !== 0 && reread.code !== 1) throw new Error(`git rev-parse lock authority: ${reread.err}`);
 			if ((reread.code === 0 ? reread.out.toString().trim() : null) !== previous) { sleep(10); continue; }
 			throw refusedRefUpdate(repo, ref, update.err);
 		}
-		// A native Git operation can replace a copied ref independently of
-		// this protocol. Do not touch the PID file if our claim was displaced.
+		// A native Git operation can replace a copied ref independently; do not touch the PID file if our claim was displaced.
 		if (copied) {
 			const claimed = git(repo, ["rev-parse", "-q", "--verify", ref]);
 			if (claimed.code !== 0 || claimed.out.toString().trim() !== token) throw new Refused("CONVERGE_BUSY");
 		}
 		let heldFile = false;
 		try {
-			// Admission for the incumbent PID-file protocol is serialized by our CAS
-			// authority. Never reclaim it on an unprotected read/check/unlink path.
+			// Admission for the incumbent PID-file protocol is serialized by our CAS authority.
 			try {
 				const text = readFileSync(path, "utf8");
-				// A dead CAS token also proves ownership of an interrupted empty PID-file write.
-				// Without that prior authority an empty file is not safely reclaimable.
+				// A dead CAS token proves ownership of an interrupted empty PID-file write; without it an empty file is not reclaimable.
 				const holder = !text.trim() && previous && !copied ? null : liveOwner(text);
 				if (holder !== null) throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
 				if (copied) throw unverifiedLock("A copied lock token cannot authorize removing a local PID file");
@@ -646,15 +652,7 @@ async function takeLockWaiting(repo: string, waitMs: number): Promise<ConvergeLo
 		await Bun.sleep(Math.min(LOCK_POLL_MS, Math.max(0, deadline - Date.now())));
 	}
 }
-/**
- * PRBRANCH1 follow-up (Board 114676, contract 34335): the catch-up that runs AFTER a verified publication
- * must not touch the network. It binds local main to the exact hosted commit that was already proved:
- * the commit object must exist locally, the update is a fast-forward (or already applied), the ref update
- * stays a compare-and-swap against the observed local main, the lock is taken without waiting, and there is
- * no fetch on any path here. Anything else returns a typed reason; the caller reports the local catch-up
- * as deferred, because the publication itself already succeeded and a stale or busy local view must not
- * turn a green land red or wait on a peer.
- */
+/** PRBRANCH1 follow-up (Board 114676, contract 34335): after a verified publication, bind local main to the proved hosted commit without network, fetch or waiting; any other path returns a typed deferral. */
 export async function convergePublishedTip(options: { repo: string; sha: string; lockWaitMs?: number }): Promise<ConvergeResult> {
 	const repo = resolve(options.repo), start = performance.now();
 	const result: ConvergeResult = { repo, state: null, reason: null, applied: false, pushed: false, conflicts: [], elapsed_s: 0 };
@@ -665,6 +663,8 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 	if (object.code !== 0) { result.reason = "TIP_OBJECT_MISSING"; return done(); }
 	let lock: ConvergeLock | undefined;
 	try {
+		const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
+		if (blocked) throw blocked;
 		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
 	} catch (error) {
 		if (error instanceof Refused) {
@@ -679,28 +679,22 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 		const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
 		const target = out(repo, ["rev-parse", "--verify", `${requested}^{commit}`]);
 		if (old === target) { Object.assign(result, { state: "MERGED", applied: false }); return done(); }
-		// Local main may hold its own commits (the exact-parent flow keeps held work there), so the catch-up is
-		// a local merge of the exact hosted commit, computed from local objects only.
+		// Local main may hold its own commits; the catch-up merges the hosted commit from local objects only.
 		const plan = planBetween(repo, old, target, {});
 		Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions });
 		try {
 			Object.assign(result, applyConverge(repo, plan), { applied: true });
 		} catch (error) {
-			// A peer moved local main between the observation and the compare-and-swap. No retry: the caller
-			// already published, and re-reading would be the same race again.
+			// A peer moved local main between observation and CAS; no retry: the caller already published.
 			if (error instanceof RefMoved) { result.reason = "LOCAL_REF_MOVED"; return done(); }
 			throw error;
 		}
 		return done();
 	} finally {
-		try {
-			releaseLock(repo, lock);
-		} catch (error) {
-			// Another owner replaced the lock while this catch-up ran. The catch-up result is already
-			// decided, so a release race is reported as a typed deferral: throwing here would surface as an
-			// opaque reason on a land that already published, and would leave the release half-done.
-			if (!(error instanceof Error) || !/lock authority changed/.test(error.message)) throw error;
-			result.reason ??= "CONVERGE_LOCK_LOST";
+		const released = releaseLock(repo, lock);
+		if (released) {
+			result.reason ??= released.reason;
+			if (released.reason === "CONVERGE_REF_RELEASE_FAILED") result.conflicts.push({ path: "", kind: released.reason, detail: released.detail });
 		}
 	}
 }
@@ -712,7 +706,11 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 	const done = (): ConvergeResult => { result.elapsed_s = Math.round((performance.now() - start)) / 1000; return result; };
 	let lock: ConvergeLock | undefined;
 	try {
-		if (apply) lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
+		if (apply) {
+			const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
+			if (blocked) throw blocked;
+			lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
+		}
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const plan = planConverge(repo, options.fetch !== false || attempt > 0, options.resolutions ?? {});
 			Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions });
@@ -729,12 +727,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 					result.reason = admission.reason ?? "PRE_PUSH_REFUSED";
 					return done();
 				}
-				// LANDSAVED1 (ompkit-1ra0d.170): the check judged exactly `head`.
-				// Local main may have advanced while it ran; pushing the stale
-				// head would publish a candidate the new tip never judged and
-				// strand the new tip on local main. Re-resolve and refuse
-				// one-shot without pushing when it moved; the caller re-runs so
-				// the new tip is checked before anything publishes.
+				// LANDSAVED1 (ompkit-1ra0d.170): the check judged `head`; if local main moved, refuse without pushing so the new tip is checked.
 				const freshHead = out(repo, ["rev-parse", "refs/heads/main"]);
 				if (freshHead !== head) {
 					result.state = "REFUSED";
@@ -742,10 +735,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 					return done();
 				}
 			}
-			// The publication push alone may run under a caller deadline (LANDPUSH1):
-			// the pre-push hook chain runs under it, and an interruption is
-			// unverified, never failed — the push may still complete, so the
-			// remote is verified before anything is reported, exactly as below.
+			// LANDPUSH1: the bounded push may still complete on interruption; it is unverified, never failed, and the remote is verified below.
 			let pushCode = 1, pushErr = "", pushTimedOut = false;
 			const transport = result.transport_ms ??= { push: 0, hosted_verify: 0 };
 			const pushStarted = performance.now();
@@ -767,8 +757,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 			transport.push += performance.now() - pushStarted;
 			const verifyStarted = performance.now();
 			let remote = out(repo, ["ls-remote", plan.remote, "refs/heads/main"]).split("\t")[0];
-			// A successful or silent push followed by the old ref is inconclusive.
-			// Re-observe the exact ref once; never send another push to settle it.
+			// A successful or silent push followed by the old ref is inconclusive; re-observe once, never push again.
 			const ambiguousReadback = !pushTimedOut && remote === plan.up && (pushCode === 0 || pushErr.trim() === "");
 			if (ambiguousReadback) {
 				try {
@@ -809,7 +798,15 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 	} catch (error) {
 		if (!(error instanceof Refused)) throw error;
 		result.state = "REFUSED"; result.reason = error.reason; result.conflicts = error.conflicts; return done();
-	} finally { if (lock) releaseLock(repo, lock); }
+	} finally {
+		if (lock) {
+			const released = releaseLock(repo, lock);
+			if (released) {
+				result.reason = released.reason;
+				result.conflicts.push({ path: "", kind: released.reason, detail: released.detail });
+			}
+		}
+	}
 }
 export async function convergeCommand(request: ParsedCommand): Promise<CliResult> {
 	const usage = (message: string): CliResult => ({ code: 2, data: { overall: "NOT_RUN" }, errors: [{ code: "CONVERGE_USAGE", message, remediation: "Use converge --repo PATH [--apply] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]..." }], verification: "NOT_RUN" });

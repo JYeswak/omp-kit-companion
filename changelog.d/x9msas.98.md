@@ -1,0 +1,1 @@
+- Converge now reports stale, active, and obstructed Git ref-store locks before writing: stale locks refuse with `CONVERGE_STALE_REF_LOCK`, active locks with `CONVERGE_REF_LOCKED` or `CONVERGE_LOCK_UNVERIFIED`, and a failed lock release preserves Git's error text as `CONVERGE_REF_RELEASE_FAILED` without deleting an unverified lock.

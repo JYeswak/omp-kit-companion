@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { convergeCommand, convergeRepository, type ConvergeOptions, type ConvergeResult } from "../../src/converge.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -586,3 +586,91 @@ test("report mode acquires no CAS authority or PID file and changes no refs or i
 	const r = await convergeRepository({ repo: w.a, fetch: false });
 	expect(r.state).toBe("FAST_FORWARD"); expect(r.applied).toBe(false); expect(git(w.a, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(refs); expect(readFileSync(join(w.a, ".git/index"))).toEqual(index); expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false); expect(read(w.a, "f1")).toBe("f1 v0\n");
 });
+
+// CONVERGELOCK1 frozen TEST-ONLY capsule: only tests, no product code.
+const convergeLockRef = "refs/omp-kit/converge-lock";
+async function releaseSpecimen(options: ConvergeOptions) {
+	const modulePath = process.env.CONVERGE_MODULE ?? "../../src/converge.ts";
+	const { convergeRepository: execute } = await import(modulePath);
+	try {
+		const result: ConvergeResult = await execute(options);
+		return { reason: result.reason, diagnostic: result.conflicts.map(item => item.detail ?? "").join("\n") };
+	} catch (error) {
+		return { reason: null, diagnostic: error instanceof Error ? error.message : String(error) };
+	}
+}
+async function latePackedRelease(mode: "storage" | "lost") {
+	const w = world(), packed = join(w.a, ".git/packed-refs.lock");
+	local(w.a, "f1", "candidate kept private\n");
+	const baselineRemote = git(w.bare, "rev-parse", "refs/heads/main");
+	let acquired = "", replacement = "";
+	const result = await releaseSpecimen({
+		repo: w.a, push: true,
+		beforePush: () => {
+			acquired = git(w.a, "rev-parse", convergeLockRef);
+			if (mode === "storage") writeFileSync(packed, "");
+			else {
+				const payload = join(w.dir, "other-owner-token");
+				writeFileSync(payload, "other contender fixture\n");
+				replacement = git(w.a, "hash-object", "-w", "--", payload);
+				git(w.a, "update-ref", convergeLockRef, replacement, acquired);
+			}
+			return { allow: false, reason: "FIXTURE_NO_PUSH" };
+		},
+	});
+	expect(acquired).not.toBe("");
+	expect(git(w.bare, "rev-parse", "refs/heads/main")).toBe(baselineRemote);
+	if (mode === "storage") {
+		const failed = runFixture(["git", "-C", w.a, "update-ref", "-d", convergeLockRef, acquired], {
+			label: "same exact CAS delete with fixture packed lock",
+		});
+		const stderr = new TextDecoder().decode(failed.stderr);
+		expect(failed.rc).toBe(1);
+		expect(stderr).toMatch(/packed-refs\.lock.*File exists/);
+		expect(git(w.a, "rev-parse", convergeLockRef)).toBe(acquired);
+		expect(existsSync(packed)).toBe(true);
+		expect(result.diagnostic, `not ok CONVERGELOCK1_B1: real Git stderr was masked: ${JSON.stringify(result)}`).toContain(stderr);
+		expect(result.reason).toBe("CONVERGE_REF_RELEASE_FAILED");
+		expect(result.diagnostic).not.toContain("authority changed");
+	} else {
+		expect(git(w.a, "rev-parse", convergeLockRef)).toBe(replacement);
+		expect(replacement).not.toBe(acquired);
+		expect(result.reason).toBe("CONVERGE_LOCK_LOST");
+		expect(result.diagnostic).not.toContain("packed-refs.lock");
+	}
+}
+test("CONVERGELOCK1_B1 release preserves verbatim Git store failure", () => latePackedRelease("storage"), fixtureDeadlineS(25) * 1000);
+test("CONVERGELOCK1_B1 release keeps a proved changed authority OID as CONVERGE_LOCK_LOST", () => latePackedRelease("lost"), fixtureDeadlineS(25) * 1000);
+
+async function preflightRefStore(mode: "stale" | "active") {
+	const w = world(), packed = join(w.a, ".git/packed-refs.lock"), pinPrefix = "refs/omp-kit/land-candidates/";
+	local(w.a, "f1", "must not publish\n");
+	const before = state(w.a), index = readFileSync(join(w.a, ".git/index")), remoteBefore = git(w.bare, "rev-parse", "refs/heads/main");
+	const tokenPath = join(w.dir, "dead-token");
+	writeFileSync(tokenPath, `${exitedPid()}\nfixture-dead-owner-token\n`);
+	const token = git(w.a, "hash-object", "-w", "--", tokenPath);
+	git(w.a, "update-ref", convergeLockRef, token);
+	writeFileSync(packed, mode === "stale" ? "" : "held by another writer\n");
+	utimesSync(packed, 946684800, 946684800);
+	let reachedPush = false;
+	const result = await releaseSpecimen({
+		repo: w.a, push: true, beforePush: () => { reachedPush = true; return { allow: false, reason: "FIXTURE_NO_PUSH" }; },
+	});
+	if (mode === "stale") {
+		expect(result.reason, `not ok CONVERGELOCK1_B2: expected early stale Git ref-lock classification, received ${JSON.stringify(result)}`)
+			.toBe("CONVERGE_STALE_REF_LOCK");
+		expect(result.diagnostic).toContain(packed);
+	} else {
+		expect(["CONVERGE_REF_LOCKED", "CONVERGE_LOCK_UNVERIFIED"]).toContain(result.reason);
+		expect(result.reason).not.toBe("CONVERGE_STALE_REF_LOCK");
+	}
+	expect(reachedPush).toBe(false);
+	expect(git(w.a, "rev-parse", convergeLockRef)).toBe(token);
+	expect(git(w.a, "for-each-ref", "--format=%(refname)", pinPrefix)).toBe("");
+	expect(git(w.bare, "rev-parse", "refs/heads/main")).toBe(remoteBefore);
+	expect(state(w.a)).toEqual(before);
+	expect(readFileSync(join(w.a, ".git/index"))).toEqual(index);
+	expect(readFileSync(packed, "utf8")).toBe(mode === "stale" ? "" : "held by another writer\n");
+}
+test("CONVERGELOCK1_B2 preflight refuses a proven stale store lock before any write", () => preflightRefStore("stale"), fixtureDeadlineS(25) * 1000);
+test("CONVERGELOCK1_B2 preflight holds an active store lock without claiming stale", () => preflightRefStore("active"), fixtureDeadlineS(25) * 1000);
