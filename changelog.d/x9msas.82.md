@@ -1,0 +1,1 @@
+- `omp-kit converge` retries a timed-out macOS boot identity probe once. If it times out again, converge reports `TOOL_TIMEOUT` and leaves the existing lock untouched.

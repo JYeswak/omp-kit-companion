@@ -467,15 +467,15 @@ function directoryIdentity(dir: string): { dev: string; ino: string } | null {
 	}
 }
 async function lockScope(repo: string): Promise<LockScope | null> {
-	// Worktrees share refs in the common directory; path aliases cannot give a
-	// second owner authority over that directory. Device/inode alone can collide
-	// across hosts, so require positively identified execution in the same boot.
-	const dir = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const identity = directoryIdentity(dir);
+	// Worktrees and aliases share the common Git directory; device/inode alone cannot distinguish boots.
+	const dir = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), identity = directoryIdentity(dir);
 	let boot = "";
 	if (process.platform === "darwin") {
-		const result = await kitlibRun(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], { deadline_s: 1, max_output_bytes: 128 });
-		if (result.rc === 0 && !result.killed && !result.timed_out && !result.truncated) boot = new TextDecoder().decode(result.stdout);
+		const argv = ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], limits = { deadline_s: 1, max_output_bytes: 128 };
+		const first = await kitlibRun(argv, limits);
+		const result = first.timed_out ? await kitlibRun(argv, limits) : first;
+		if (result.timed_out) throw new Refused("TOOL_TIMEOUT", [{ path: "", kind: "TOOL_TIMEOUT", detail: `sysctl kern.bootsessionuuid timed out twice (${first.elapsed_s}s, ${result.elapsed_s}s; ${limits.deadline_s}s deadline per attempt)` }]);
+		if (result.rc === 0 && !result.killed && !result.truncated) boot = new TextDecoder().decode(result.stdout);
 	} else if (process.platform === "linux") {
 		try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8"); }
 		catch (error) { if (!errno(error, "ENOENT") && !errno(error, "EACCES") && !errno(error, "EPERM")) throw error; }
