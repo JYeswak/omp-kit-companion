@@ -97,7 +97,7 @@ import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaul
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
-import { retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
+import { ledgerRetentionMountRefusal, retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
@@ -5282,9 +5282,9 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		const root = receiptStateRoot();
 		const jobsDir = root ? join(root, "jobs") : join(home, ".local", "state", "omp-kit", "jobs");
-		try {
-			mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
-		} catch { /* acquireRunLock reports unusable directories */ }
+		const mountRefusal = ledgerRetentionMountRefusal(dirname(jobsDir));
+		if (mountRefusal !== undefined) return refusal("ARCHIVE_MOUNT_REFUSED", mountRefusal, "Mount the archive volume and retry; scratch apply did not start.");
+		try { mkdirSync(jobsDir, { recursive: true, mode: 0o700 }); } catch { /* acquireRunLock reports unusable directories */ }
 		const claimed = acquireRunLock(jobsDir, "scratch-reaper");
 		if (claimed.status !== "ACQUIRED")
 			return { code: OVERLAP_EXIT, data: { overall: "BUSY", holder_pid: claimed.holderPid }, verification: "UNVERIFIED" };

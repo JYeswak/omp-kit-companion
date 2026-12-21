@@ -41,6 +41,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { atomicReplaceBytes, AtomicReplaceError } from "./kitlib/io.ts";
 import { privateLock, PrivateLockError } from "./kitlib/lock.ts";
+import { MountpointGuardError, requireArchiveVolume, statArchiveFile } from "./kitlib/mountpoint.ts";
 import { fsyncDirectory } from "./mutations.ts";
 
 /** Append-only ledgers this rotation owns. mail-wake.jsonl is out; see the module header. */
@@ -127,7 +128,7 @@ function identify(path: string): FileIdentity | null {
 		return null;
 	}
 	if (!current.isFile() || current.isSymbolicLink()) return null;
-	return { dev: current.dev, ino: current.ino, size: current.size, mtimeMs: current.mtimeMs };
+	return current;
 }
 
 function sameFile(before: FileIdentity, path: string): boolean {
@@ -135,13 +136,11 @@ function sameFile(before: FileIdentity, path: string): boolean {
 	return current !== null && current.dev === before.dev && current.ino === before.ino
 		&& current.size === before.size && current.mtimeMs === before.mtimeMs;
 }
-function writeArchive(path: string, bytes: Uint8Array, created?: ArchiveInode): void {
-	let fd: number;
-	try {
-		fd = openSync(path, "wx", 0o600);
-	} catch (error) {
-		throw error;
-	}
+function writeArchive(path: string, bytes: Uint8Array): FileIdentity {
+	requireArchiveVolume(dirname(path));
+	statArchiveFile(path);
+	const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY, 0o600);
+	let created: FileIdentity;
 	try {
 		let written = 0;
 		while (written < bytes.length) {
@@ -150,11 +149,7 @@ function writeArchive(path: string, bytes: Uint8Array, created?: ArchiveInode): 
 			written += count;
 		}
 		fsyncSync(fd);
-		if (created !== undefined) {
-			const stat = fstatSync(fd);
-			created.dev = stat.dev;
-			created.ino = stat.ino;
-		}
+		created = fstatSync(fd);
 	} catch (error) {
 		try { closeSync(fd); } catch { /* best effort */ }
 		try { unlinkSync(path); } catch { /* best effort: only our own partial file */ }
@@ -162,6 +157,7 @@ function writeArchive(path: string, bytes: Uint8Array, created?: ArchiveInode): 
 	}
 	closeSync(fd);
 	fsyncDirectory(dirname(path));
+	return created;
 }
 
 /** The errno code of a filesystem failure, or null when the failure names none. */
@@ -173,31 +169,45 @@ function failureCode(error: unknown): string | null {
 /**
  * Publish `archiveBytes` under a collision-proof name: the canonical
  * `<stem>.jsonl.<timestamp>.gz`, reused when an orphan already holds exactly
- * these rows, else the first free `-N` sibling. Returns the archive name.
- * Throws only when no name can be published.
+ * these rows, else the first free `-N` sibling. Pin the resulting file's identity
+ * through ledger publication so a replacement cannot authorize truncation.
  */
-function publishArchive(stateRoot: string, stem: string, timestamp: string, archiveBytes: Uint8Array, plainBytes: Buffer): string {
-	const attempt = (name: string): boolean => {
+function publishArchive(stateRoot: string, stem: string, timestamp: string, archiveBytes: Uint8Array, plainBytes: Buffer):
+	{ name: string; identity: FileIdentity; created: boolean } {
+	const attempt = (name: string): FileIdentity | undefined => {
 		try {
-			writeArchive(join(stateRoot, name), archiveBytes);
-			return true;
+			return writeArchive(join(stateRoot, name), archiveBytes);
 		} catch (error) {
 			if (failureCode(error) !== "EEXIST") throw error;
-			return false;
+			return undefined;
 		}
 	};
 	const canonical = `${stem}.jsonl.${timestamp}.gz`;
 	if (!ARCHIVE_NAME_PATTERN.test(canonical)) throw new Error(`LEDGER_RETENTION_ARGUMENT_INVALID: archive name refused: ${canonical}`);
-	if (attempt(canonical)) return canonical;
-	let orphan: Buffer | null = null;
-	try {
-		orphan = gunzipSync(readFileSync(join(stateRoot, canonical)));
-	} catch { orphan = null; }
-	if (orphan !== null && Buffer.compare(orphan, plainBytes) === 0) return canonical;
+	const fresh = attempt(canonical);
+	if (fresh !== undefined) return { name: canonical, identity: fresh, created: true };
+	const canonicalPath = join(stateRoot, canonical);
+	const existing = statArchiveFile(canonicalPath);
+	if (existing !== undefined) {
+		const fd = openSync(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+		try {
+			const identity = fstatSync(fd);
+			if (!identity.isFile() || identity.dev !== existing.dev || identity.ino !== existing.ino)
+				throw new Error(`archive changed before orphan reuse: ${canonicalPath}`);
+			const bytes = readFileSync(fd);
+			let orphan: Buffer | null = null;
+			try { orphan = gunzipSync(bytes); } catch { /* mismatched archives use a new name */ }
+			if (orphan !== null && Buffer.compare(orphan, plainBytes) === 0)
+				return { name: canonical, identity, created: false };
+		} finally {
+			closeSync(fd);
+		}
+	}
 	for (let suffix = 2; suffix <= 100; suffix++) {
-		const candidate = `${stem}.jsonl.${timestamp}-${suffix}.gz`;
-		if (!ARCHIVE_NAME_PATTERN.test(candidate)) throw new Error(`LEDGER_RETENTION_ARGUMENT_INVALID: archive name refused: ${candidate}`);
-		if (attempt(candidate)) return candidate;
+		const name = `${stem}.jsonl.${timestamp}-${suffix}.gz`;
+		if (!ARCHIVE_NAME_PATTERN.test(name)) throw new Error(`LEDGER_RETENTION_ARGUMENT_INVALID: archive name refused: ${name}`);
+		const identity = attempt(name);
+		if (identity !== undefined) return { name, identity, created: true };
 	}
 	throw new Error(`LEDGER_RETENTION_ARCHIVE_EXHAUSTED: no free archive name for ${stem}.jsonl.${timestamp}.gz`);
 }
@@ -275,16 +285,20 @@ async function rotateLedger(stateRoot: string, ledger: string, options: { maxByt
 		return;
 	}
 	// Unlocked: the slow archive write never blocks writers.
-	let archiveName: string;
-	let wroteArchive = false;
+	let archive;
 	try {
-		const before = identify(join(stateRoot, `${stem}.jsonl.${options.timestamp}.gz`));
-		archiveName = publishArchive(stateRoot, stem, options.timestamp, archiveBytes, plainBytes);
-		wroteArchive = before === null || archiveName !== `${stem}.jsonl.${options.timestamp}.gz`;
+		archive = publishArchive(stateRoot, stem, options.timestamp, archiveBytes, plainBytes);
 	} catch (error) {
 		report.errors.push(`${ledger}: ${error instanceof Error ? error.message : String(error)}; left untouched`);
 		return;
 	}
+	const archivePath = join(stateRoot, archive.name);
+	const withdrawArchive = () => {
+		if (!archive.created) return;
+		try {
+			if (sameFile(archive.identity, archivePath)) unlinkSync(archivePath);
+		} catch { /* best effort: never remove a replacement or reused archive */ }
+	};
 	// Phase 2 (locked): publish only when the ledger is exactly what was read; a
 	// writer that landed meanwhile aborts this run (its rows stay in the ledger)
 	// and the just-written archive is withdrawn so no row archives twice.
@@ -292,9 +306,7 @@ async function rotateLedger(stateRoot: string, ledger: string, options: { maxByt
 		const lock = await privateLock(lockOptions, { deadline_s: options.lockDeadlineS, state_dir: dirname(path) });
 		try {
 			if (!sameFile(snapshot, path)) {
-				if (wroteArchive) {
-					try { unlinkSync(join(stateRoot, archiveName)); } catch { /* best effort */ }
-				}
+				withdrawArchive();
 				report.errors.push(`${ledger}: changed while archiving; left untouched for the next run`);
 				return;
 			}
@@ -309,12 +321,11 @@ async function rotateLedger(stateRoot: string, ledger: string, options: { maxByt
 					durability: "file",
 					validate: () => {
 						if (!sameFile(snapshot, path)) throw new Error(`LEDGER_RETENTION_CHANGED: ${ledger} changed under its rotation`);
+						if (!sameFile(archive.identity, archivePath)) throw new Error(`archive changed before ledger rotation: ${archivePath}`);
 					},
 				});
 			} catch (error) {
-				if (wroteArchive) {
-					try { unlinkSync(join(stateRoot, archiveName)); } catch { /* best effort: no duplicate archive on retry */ }
-				}
+				withdrawArchive();
 				const reason = error instanceof AtomicReplaceError ? error.message : error instanceof Error ? error.message : String(error);
 				report.errors.push(`${ledger}: publish refused (${reason}); left untouched`);
 				return;
@@ -323,16 +334,14 @@ async function rotateLedger(stateRoot: string, ledger: string, options: { maxByt
 			lock.release();
 		}
 	} catch (error) {
-		if (wroteArchive) {
-			try { unlinkSync(join(stateRoot, archiveName)); } catch { /* best effort */ }
-		}
+		withdrawArchive();
 		const reason = error instanceof PrivateLockError
 			? `writer lock unavailable within ${options.lockDeadlineS}s`
 			: error instanceof Error ? error.message : String(error);
 		report.errors.push(`${ledger}: ${reason}; left untouched for the next run`);
 		return;
 	}
-	report.rotated.push({ ledger, archive: archiveName, archivedRows: archiveRows.length, keptRows: keptRows.length, archivedBytes: archiveBytes.length });
+	report.rotated.push({ ledger, archive: archive.name, archivedRows: archiveRows.length, keptRows: keptRows.length, archivedBytes: archiveBytes.length });
 }
 
 function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: number }, report: LedgerRetentionReport): void {
@@ -373,9 +382,9 @@ function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: 
 			report.errors.push(`${entry}: gzip failed: ${error instanceof Error ? error.message : String(error)}`);
 			continue;
 		}
-		const created = { dev: 0, ino: 0 };
+		let created: FileIdentity;
 		try {
-			writeArchive(archivePath, compressed, created);
+			created = writeArchive(archivePath, compressed);
 		} catch (error) {
 			const reason = failureCode(error) === "EEXIST"
 				? "archive already exists"
@@ -398,9 +407,19 @@ function archiveReceipts(stateRoot: string, options: { maxAgeMs: number; nowMs: 
 		report.receiptsArchived.push({
 			receipt: entry, archive: archiveName, bytes: compressed.length,
 			before: { dev: snapshot.dev, ino: snapshot.ino, sha256: createHash("sha256").update(raw).digest("hex") },
-			after: { ...created, sha256: createHash("sha256").update(compressed).digest("hex") },
+			after: { dev: created.dev, ino: created.ino, sha256: createHash("sha256").update(compressed).digest("hex") },
 			completedAtMs: Date.now(),
 		});
+	}
+}
+
+/** Shared by scratch apply before it can create the same state root for run locks. */
+export function ledgerRetentionMountRefusal(stateRoot: string): string | undefined {
+	try {
+		requireArchiveVolume(stateRoot);
+	} catch (error) {
+		if (!(error instanceof MountpointGuardError)) throw error;
+		return error.message;
 	}
 }
 
@@ -422,6 +441,11 @@ export async function retainStateLedgers(stateRoot: string, options: LedgerReten
 	const timestamp = options.timestamp ?? rotationTimestamp(nowMs);
 	if (!TIMESTAMP_PATTERN.test(timestamp)) throw new Error(`LEDGER_RETENTION_ARGUMENT_INVALID: timestamp must match ${TIMESTAMP_PATTERN}`);
 	const report: LedgerRetentionReport = { stateRoot, rotated: [], receiptsArchived: [], skipped: [], errors: [] };
+	const refusal = ledgerRetentionMountRefusal(stateRoot);
+	if (refusal !== undefined) {
+		report.errors.push(refusal);
+		return report;
+	}
 	let rootStat;
 	try {
 		rootStat = lstatSync(stateRoot);
