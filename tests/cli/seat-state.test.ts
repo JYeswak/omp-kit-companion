@@ -68,7 +68,7 @@ function ternIo(h: Harness, options: { working?: boolean; journal?: boolean } = 
 	};
 }
 
-const seatOf = (h: Harness) => ({ session: "Default", pane: h.pane, windowKey: "", cwd: h.repo, identityProject: h.repo });
+const seatOf = (h: Harness) => ({ session: "Default", pane: h.pane, windowKey: "", cwd: h.repo });
 
 /** A journal whose goal mode entry sits at the top and 650 lines follow it, past a 600-line tail. */
 function longJournal(h: Harness, objective: string): string {

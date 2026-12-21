@@ -62,21 +62,16 @@ interface TernFixtureOpts {
 	// wire text, exactly as `tern inspect --json` emits it.
 	paneId?: string;
 	repo?: string;
-	identityProject?: string;
-	agentName?: string;
-	agentNameSequence?: string[];
-	agentMailName?: string;
-	binding?: string;
+	agentNameSequence?: (string | null)[];
 	sessionUuid?: string;
 	working?: boolean;
 	exited?: number | null;
 	listSession?: boolean;
-	resolveAgent?: boolean;
 	journal?: (repo: string, uuid: string) => string;
 }
 
 /**
- * Totally owned Tern surface: inspect/process/ps/am answers are canned, and
+ * Totally owned Tern surface: inspect/process/ps answers are canned, and
  * the one native admission turn (`ctl carly lua`) decodes its string.char
  * payload and journals it as a USER entry, exactly like the OMP composer.
  * `taken.luaDispatches` counts native effects: negatives must stay zero.
@@ -86,17 +81,12 @@ function ternFixture(opts: TernFixtureOpts = {}) {
 	const paneId = opts.paneId ?? "5";
 	if (!/^[0-9]+$/.test(paneId)) throw new Error(`fixture pane id must be decimal digits: ${paneId}`);
 	const repo = opts.repo ?? repoDir();
-	const identityProject = opts.identityProject ?? repo;
-	const agentName = opts.agentName ?? "FixtureSeat";
-	const agentNameSequence = opts.agentNameSequence ?? [agentName];
-	const agentMailName = opts.agentMailName ?? "FixtureSeat";
+	const agentNameSequence = opts.agentNameSequence ?? ["FixtureSeat"];
 	let psAgentNameReads = 0;
-	const binding = opts.binding ?? "verified-live";
 	const uuid = opts.sessionUuid ?? "sess-uuid-1";
 	let working = opts.working ?? false;
 	const exited = opts.exited ?? null;
 	const listSession = opts.listSession ?? true;
-	const resolveAgent = opts.resolveAgent ?? true;
 	const sessionFile = join(scratch, `session-${Math.random().toString(36).slice(2)}.jsonl`);
 	let journal = (opts.journal ?? idleJournal)(repo, uuid);
 	let activeParentId = opts.journal === busyJournal ? "m3" : "m2";
@@ -140,15 +130,9 @@ function ternFixture(opts: TernFixtureOpts = {}) {
 			if (argv.includes("paste") || argv.includes("keys")) throw new Error("composer transport is forbidden");
 			if (argv[0] === "/bin/ps") {
 				const index = Math.min(psAgentNameReads, Math.max(0, agentNameSequence.length - 1));
-				const observedAgentName = agentNameSequence[index] ?? agentName;
+				const observedAgentName = agentNameSequence[index];
 				psAgentNameReads++;
-				return { code: 0, out: `Mon Oct 20 02:00:00 2026 omp AGENT_NAME=${observedAgentName}` };
-			}
-			if (argv[0] === "am") {
-				return resolveAgent
-					? { code: 0, out: JSON.stringify({ agent_name: agentMailName, pane_id: `tern:${paneId}`,
-						project_key: resolve(identityProject), binding }) }
-					: { code: 1, out: "" };
+				return { code: 0, out: `Mon Oct 20 02:00:00 2026 omp${observedAgentName ? ` AGENT_NAME=${observedAgentName}` : ""}` };
 			}
 			if (argv.includes("process")) return { code: 0, out: process };
 			if (argv[1] === "inspect") return { code: 0, out: inspect(argv[2] === "--window") };
@@ -216,7 +200,7 @@ test("SEND1 tern route: delivered message returns OK with the marker proven in t
 	const { io, taken, repo } = ternFixture();
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50, wait: noWait,
-		io, env: { AGENT_MAIL_PROJECT: repo } });
+		io });
 	expect(got).toMatchObject({ status: "OK", code: "PROVEN" });
 	expect(got.sends).toBe(1);
 	expect(taken.luaDispatches).toBe(1);
@@ -227,15 +211,14 @@ test("SEND1 tern route: delivered message returns OK with the marker proven in t
 	expect(readdirSync(dir)).toEqual([]);
 	expect(got.detail).toContain("USER entry proven at offset");
 });
-test("SENDANY1: matching target runtime identity proves a legacy-unverified seat from a separate identity project", async () => {
+test("SENDANY1: target runtime identity proves a seat independently of the caller name", async () => {
 	const dir = dropDir();
-	const identityProject = "/agent-mail-project";
-	const { io, taken, repo } = ternFixture({ session: "Default", identityProject, binding: "legacy-unverified" });
+	const { io, taken, repo } = ternFixture({ session: "Default" });
 	const seat = ternSendSeat(null, "any-label", "tern:5", {}, "/caller");
 	const got = await proveTernCliSend({ session: seat.session, pane: seat.pane, message: "status update",
 		dropDir: dir, cwd: repo, windowKey: seat.windowKey, knownPrefixes: EMPTY_PREFIXES,
 		pollMs: 1, deadlineMs: 50, wait: noWait, io, composer: () => ({ state: "EMPTY" }),
-		env: { AGENT_MAIL_PROJECT: identityProject, AGENT_NAME: "CallerIsNotTheTarget" } });
+		env: { AGENT_NAME: "CallerIsNotTheTarget" } });
 	expect(got).toMatchObject({ status: "OK", code: "PROVEN" });
 	expect(got.sends).toBe(1);
 	expect(got.offset).toBeGreaterThan(0);
@@ -243,37 +226,23 @@ test("SENDANY1: matching target runtime identity proves a legacy-unverified seat
 	expect(taken.luaDispatches).toBe(1);
 	expect(taken.runs.some(argv => argv.includes("paste") || argv.includes("keys"))).toBe(false);
 });
-test("SENDANY1 planted: mismatched target AGENT_NAME refuses with zero sends", async () => {
-	const dir = dropDir();
-	const identityProject = "/agent-mail-project";
-	const fx = ternFixture({ session: "Default", identityProject, agentName: "OtherAgent", binding: "legacy-unverified" });
-	const got = await proveTernCliSend({ session: "", pane: "tern:5", message: "status update",
-		dropDir: dir, cwd: fx.repo, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50, wait: noWait,
-		io: fx.io, env: { AGENT_MAIL_PROJECT: identityProject, AGENT_NAME: "FixtureSeat" } });
-	expect(got).toMatchObject({ status: "REFUSED", code: "SEAT_REBOUND", sends: 0 });
-	expect(fx.taken.luaDispatches).toBe(0);
-	expect(readdirSync(dir)).toEqual([]);
-});
 test("SENDANY1 planted: target AGENT_NAME rebound after initial observation refuses with zero sends", async () => {
 	const dir = dropDir();
-	const identityProject = "/agent-mail-project";
-	const fx = ternFixture({ session: "Default", identityProject, binding: "legacy-unverified",
-		agentNameSequence: ["FixtureSeat", "FixtureSeat", "OtherAgent", "OtherAgent"], agentMailName: "OtherAgent" });
+	const fx = ternFixture({ session: "Default",
+		agentNameSequence: ["FixtureSeat", "FixtureSeat", "OtherAgent", "OtherAgent"] });
 	const got = await proveTernCliSend({ session: "", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50, wait: noWait,
-		io: fx.io, env: { AGENT_MAIL_PROJECT: identityProject, AGENT_NAME: "CallerIsNotTheTarget" } });
+		io: fx.io, env: {} });
 	expect(got).toMatchObject({ status: "REFUSED", code: "SEAT_REBOUND", sends: 0 });
 	expect(fx.taken.luaDispatches).toBe(0);
 	expect(readdirSync(dir)).toEqual([]);
 });
 test("SENDANY1 planted: foreign session-file cwd refuses before sending", async () => {
 	const dir = dropDir();
-	const identityProject = "/agent-mail-project";
-	const fx = ternFixture({ session: "Default", identityProject, binding: "legacy-unverified",
-		journal: (_repo, uuid) => idleJournal("/another-agent-repo", uuid) });
+	const fx = ternFixture({ session: "Default", journal: (_repo, uuid) => idleJournal("/another-agent-repo", uuid) });
 	const got = await proveTernCliSend({ session: "", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50, wait: noWait,
-		io: fx.io, env: { AGENT_MAIL_PROJECT: identityProject } });
+		io: fx.io, env: {} });
 	expect(got).toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", sends: 0 });
 	expect(fx.taken.luaDispatches).toBe(0);
 	expect(readdirSync(dir)).toEqual([]);
@@ -285,7 +254,7 @@ test("SENDANY1: an inspected closed block reports BLOCK_GONE without sending", a
 	const seat = ternSendSeat(null, "any-label", "tern:5", {}, "/caller");
 	const got = await proveTernCliSend({ session: seat.session, pane: seat.pane, message: "status update",
 		dropDir: dir, cwd: seat.cwd, windowKey: seat.windowKey, knownPrefixes: EMPTY_PREFIXES,
-		pollMs: 1, deadlineMs: 50, wait: noWait, io: fx.io });
+		pollMs: 1, deadlineMs: 50, wait: noWait, io: fx.io, env: {} });
 	expect(got.status).toBe("REFUSED");
 	expect(got.code).toBe("BLOCK_GONE");
 	expect(got.sends).toBe(0);
@@ -310,7 +279,7 @@ test("SENDANY1: a busy Tern seat queues by default and reports QUEUED then DELIV
 	const fx = ternFixture({ working: true, journal: busyJournal });
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
-		...pollClock(fx.finishTurn), io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+		...pollClock(fx.finishTurn), io: fx.io });
 	expect(got).toMatchObject({ status: "OK", queue_states: ["QUEUED", "DELIVERED"] });
 	expect(fx.taken.luaDispatches).toBe(1);
 });
@@ -321,7 +290,7 @@ test("SENDANY1: a Tern turn ending at the admission deadline cannot receive a go
 	const arrivedAtDeadline = pollClock(fx.finishTurn);
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "/goal set Ship the change",
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, untilDeliveredMs: 3, pollMs: 9,
-		...arrivedAtDeadline, io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+		...arrivedAtDeadline, io: fx.io });
 	expect(got).toMatchObject({ status: "NOT_DELIVERED", code: "UNTIL_DELIVERED_EXHAUSTED", sends: 0, queue_states: ["QUEUED", "EXPIRED"] });
 	expect(fx.taken.luaDispatches).toBe(0);
 	expect(arrivedAtDeadline.now()).toBe(3);
@@ -372,23 +341,23 @@ test("SEND1 tern route planted: malformed tern: address refuses with zero io cal
 	expect(readdirSync(dir)).toEqual([]);
 });
 
-test("SEND1 tern route planted: unresolvable agent identity refuses with zero native effects", async () => {
+test("SEND1 tern route planted: caller AGENT_NAME cannot rescue unreadable target identity", async () => {
 	const dir = dropDir();
-	const { io, taken, repo } = ternFixture({ resolveAgent: false });
+	const { io, taken, repo } = ternFixture({ agentNameSequence: [null] });
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dir, cwd: repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
-		wait: noWait, io, env: { AGENT_MAIL_PROJECT: repo } });
-	expect(got.status).toBe("REFUSED");
-	expect(got.code).toBe("PLANE_SEAT_UNBOUND");
+		wait: noWait, io, env: { AGENT_NAME: "FixtureSeat" } });
+	expect(got).toMatchObject({ status: "REFUSED", code: "IDENTITY_UNKNOWN", sends: 0, drop_path: null });
+	expect(got.detail).toContain("AGENT_NAME_UNREADABLE");
 	expect(taken.luaDispatches).toBe(0);
-	expect(got.drop_path).toBeNull();
+	expect(readdirSync(dir)).toEqual([]);
 });
 
 test("TERNADDR1: the native admission turn addresses the configured control endpoint", async () => {
 	const { io, taken, repo } = ternFixture();
 	const got = await proveTernCliSend({ session: "omp-test", pane: "tern:5", message: "status update",
 		dropDir: dropDir(), cwd: repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
-		wait: noWait, io, env: { AGENT_MAIL_PROJECT: repo } });
+		wait: noWait, io });
 	expect(got).toMatchObject({ status: "OK", code: "PROVEN" });
 	expect(taken.controlWindows).toEqual([WINDOW, WINDOW]);
 });
@@ -402,7 +371,7 @@ test("WAKEPENDING1: sends to 64-bit Tern blocks deliver to exactly that pane and
 		const { io, taken, repo } = ternFixture({ paneId: id });
 		const got = await proveTernCliSend({ session: "omp-test", pane: `tern:${id}`, message: "status update",
 			dropDir: dir, cwd: repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES, pollMs: 1, deadlineMs: 50,
-			wait: noWait, io, env: { AGENT_MAIL_PROJECT: repo } });
+			wait: noWait, io });
 		expect(got).toMatchObject({ status: "OK", code: "PROVEN" });
 		expect(got.sends).toBe(1);
 		expect(taken.luaDispatches).toBe(1);
@@ -425,7 +394,7 @@ test("WAKEDEADLINE1: a marker that lands after the short poll ends is proven and
 	const proofClock = pollClock(() => { if (proofClock.now() >= LAND_AT) fx.landSteered(); });
 	const send = (message: string) => proveTernCliSend({ session: "omp-test", pane: "tern:5", message,
 		dropDir: dir, cwd: fx.repo, windowKey: WINDOW, knownPrefixes: EMPTY_PREFIXES,
-		untilDeliveredMs: 600_000, pollMs: 1, ...proofClock, io: fx.io, env: { AGENT_MAIL_PROJECT: fx.repo } });
+		untilDeliveredMs: 600_000, pollMs: 1, ...proofClock, io: fx.io });
 	const first = await send("status update alpha");
 	expect(first).toMatchObject({ status: "OK", code: "PROVEN", sends: 1 });
 	expect(first.drop_path).toBeNull();

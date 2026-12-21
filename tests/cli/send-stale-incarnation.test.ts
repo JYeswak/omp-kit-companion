@@ -63,7 +63,7 @@ async function exercise(foregroundStarted: string | null, options: { consumed?: 
 				return { code: 0, out: '{"ok":true}' };
 			},
 		};
-		const result = await deliverToTernSeat({ seat: { session: "s", pane: "7", windowKey: "W", cwd: "/repo", identityProject: "/repo" },
+		const result = await deliverToTernSeat({ seat: { session: "s", pane: "7", windowKey: "W", cwd: "/repo" },
 			text: options.planBound ? `/goal set ${newPayload}` : newPayload, dropDir, io, observe: async () => observation,
 			...(options.planBound ? { beforeEffect: () => { throw new Error("Admission can run only after acquiring the lock"); } } : {}),
 			identify: async () => ({ status: "IDENTIFIED", agent: "Fixture", binding: "b", cwdOk: true, runtimeBinding: binding }),

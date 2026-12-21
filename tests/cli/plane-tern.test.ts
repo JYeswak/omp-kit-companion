@@ -38,7 +38,7 @@ function parseSessionJournal(text: string): SessionJournalResult {
 }
 
 
-const seat = { session: "Default", pane: "123", windowKey: "window-1", cwd: "/repo", identityProject: "/repo" };
+const seat = { session: "Default", pane: "123", windowKey: "window-1", cwd: "/repo" };
 const inspectFixture = {
 	sessions: [{ id: 41, name: "Default", shown: true, tabs: [{ id: 42, number: 1, name: "test", shown: true,
 		zoomed: false, blocks: [{ id: 123, cwd: "/repo", program: "/bin/zsh", title: "shell", exited: null }] }] }],
@@ -332,7 +332,7 @@ test("observer fails closed when a CLI runner throws", async () => {
 test("identity returns the registered Tern pane and runtime binding", async () => {
 	const result = await identifyTernSeat(seat, testIo(false, terminalJournal));
 	expect(result).toMatchObject({
-		binding: "verified-live",
+		binding: "runtime-verified",
 		agent: "SilverCondor",
 		cwdOk: true,
 		runtimeBinding: { sessionId: "41", sessionFile: "/sessions/session-1.jsonl", sessionUuid: "session-1",
@@ -340,19 +340,19 @@ test("identity returns the registered Tern pane and runtime binding", async () =
 			foregroundArgv: ["omp", "--profile", "codex"], cwd: "/repo" },
 	});
 });
-test("identity upgrades a legacy Agent Mail candidate when target AGENT_NAME agrees", async () => {
-	const legacyAgent = { ...agentResolution, binding: "legacy-unverified" };
-	expect(await identifyTernSeat(seat, testIo(false, terminalJournal, legacyAgent)))
+test("identity reports runtime-verified from a readable live AGENT_NAME", async () => {
+	expect(await identifyTernSeat(seat, testIo(false, terminalJournal)))
 		.toMatchObject({ status: "IDENTIFIED", binding: "runtime-verified", agent: "SilverCondor", cwdOk: true });
 });
-test("identity refuses an unregistered Agent Mail pane", async () => {
-	expect(await identifyTernSeat(seat, testIo(false, terminalJournal, null)))
-		.toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", agent: null });
+test("identity stays UNKNOWN when the live AGENT_NAME is unreadable", async () => {
+	// NOAM2: Agent Mail is retired, so an unreadable AGENT_NAME has no fallback name source.
+	expect(await identifyTernSeat(seat, testIo(false, terminalJournal, null, [], "Wed Oct 14 19:39:32 2026 omp --profile codex\n")))
+		.toMatchObject({ status: "UNKNOWN", reason: "AGENT_NAME_UNREADABLE", agent: null });
 });
-test("identity requires a separate Agent Mail project", async () => {
+test("identity identifies a seat without any project key", async () => {
 	const unscopedSeat = { session: seat.session, pane: seat.pane, windowKey: seat.windowKey, cwd: seat.cwd };
 	expect(await identifyTernSeat(unscopedSeat, testIo(false, terminalJournal)))
-		.toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", agent: null });
+		.toMatchObject({ status: "IDENTIFIED", agent: "SilverCondor", cwdOk: true });
 });
 test("identity trusts matching runtime proof over a stale fleet-watch prior binding", async () => {
 	const previousBinding = { sessionId: "40", sessionFile: "/sessions/old-session.jsonl", sessionUuid: "old-session",
@@ -362,15 +362,6 @@ test("identity trusts matching runtime proof over a stale fleet-watch prior bind
 	const result = await identifyTernSeat({ ...seat, previousBinding }, testIo(false, terminalJournal, legacyAgent));
 	expect(result).toMatchObject({ status: "IDENTIFIED", agent: "SilverCondor", binding: "runtime-verified", cwdOk: true });
 });
-test("identity refuses a stale-prior seat when target AGENT_NAME differs from Agent Mail", async () => {
-	const previousBinding = { sessionId: "40", sessionFile: "/sessions/old-session.jsonl", sessionUuid: "old-session",
-		paneId: "123", foregroundPid: 99, foregroundName: "18.11.0", foregroundStarted: "Wed Oct 13 19:39:32 2026",
-		foregroundArgv: ["omp", "--profile", "codex"], cwd: "/old-repo" };
-	const otherAgent = { ...agentResolution, agent_name: "OtherAgent", binding: "legacy-unverified" };
-	const result = await identifyTernSeat({ ...seat, previousBinding }, testIo(false, terminalJournal, otherAgent));
-	expect(result).toMatchObject({ status: "REFUSED", code: "SEAT_REBOUND", binding: "legacy-unverified", agent: null });
-});
-
 test("Tern process parser refuses a result for another block", () => {
 	expect(parseTernProcess({ ...processFixture, pane: 456 }, "/repo", "123"))
 		.toMatchObject({ status: "UNKNOWN", reason: "PROCESS_PANE_MISMATCH" });
@@ -531,12 +522,6 @@ test("identity refuses a session file whose project cwd differs from the target 
 	const otherAgentJournal = terminalJournal.replace('"/repo"', '"/another-agent-repo"');
 	const result = await identifyTernSeat(seat, testIo(false, otherAgentJournal));
 	expect(result).toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", agent: null, cwdOk: false });
-});
-
-test("Tern identity refuses an Agent Mail row bound to another block", async () => {
-	const wrongAgent = { ...agentResolution, agent_name: "OtherAgent", pane_id: "tern:456" };
-	const result = await identifyTernSeat(seat, testIo(false, terminalJournal, wrongAgent));
-	expect(result).toMatchObject({ status: "REFUSED", code: "PLANE_SEAT_UNBOUND", agent: null });
 });
 
 // ---- native OMP v3 toolResult records (ompkit-kdbz.2.12): toolCallId and details.async live
