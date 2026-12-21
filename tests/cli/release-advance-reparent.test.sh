@@ -58,8 +58,34 @@ git init -q -b main "$repo" || exit 1
 git -C "$repo" config user.name fixture
 git -C "$repo" config user.email fixture@example.invalid
 mkdir -p "$repo/scripts" "$repo/changelog.d" "$TMP/bin"
-for name in release-notes.sh release-notes.ts release-preflight.sh release-train.sh stamp-release-line.sh kitlib-tmp.sh fixed-env.sh pysafe.py; do
-	cp "$REPO/scripts/$name" "$repo/scripts/$name" || exit 1
+# Resolve the cutter's known script roots to fixture-relative paths. Bare scripts/ paths
+# include commands run after cd and files passed to git archive, diff, or show.
+script_refs=$(LC_ALL=C awk '
+	/^[[:space:]]*#/ {next}
+	{
+		gsub(/\$\{OMP_KIT_RELEASE_CONTROL_SCRIPTS:-\$ROOT\/scripts\}\//, "scripts/")
+		gsub(/\$(\{scripts\}|scripts)\//, "scripts/")
+		gsub(/\$(\{(ROOT|SRC|export|clone)\}|ROOT|SRC|export|clone)\/scripts\//, "scripts/")
+		gsub(/\$(\{(ROOT|store)\}|ROOT|store)\/skills\//, "skills/")
+		while (match($0, /(^|[[:space:]"=;(])(scripts\/|skills\/[[:alnum:]_.-]+\/scripts\/)[[:alnum:]_.\/-]+/)) {
+			path = substr($0, RSTART, RLENGTH)
+			sub(/^[[:space:]"=;(]/, "", path)
+			# The fixture owns these two $clone hook installers; they are created below.
+			if (path != "scripts/install-commit-msg-bead.sh" && path != "scripts/install-pre-push-gate.sh")
+				print path
+			$0 = substr($0, RSTART + RLENGTH)
+		}
+	}' "$RELEASE_LOCAL") || exit 1
+[ -n "$script_refs" ] || { bad "RELEASE_FIXTURE_DEPENDENCIES_EMPTY"; exit 1; }
+# Keep the explicit exported-note inputs even when testing a cutter that names them indirectly.
+required_scripts=$(printf '%s\n' "$script_refs" scripts/release-notes.ts scripts/stamp-release-line.sh | LC_ALL=C sort -u) || exit 1
+for path in $required_scripts; do
+	[ "${path#scripts/}" != "${RELEASE_FIXTURE_OMIT_SCRIPT:-}" ] || continue
+	mkdir -p "$(dirname -- "$repo/$path")" || exit 1
+	cp "$REPO/$path" "$repo/$path" || exit 1
+done
+for path in $required_scripts; do
+	[ -f "$repo/$path" ] || { bad "RELEASE_FIXTURE_DEPENDENCY_MISSING: $path"; exit 1; }
 done
 printf '# fixture\n\n<!-- kit-release:start -->\nCurrent release: v1.2.3\n<!-- kit-release:end -->\n' >"$repo/README.md"
 printf '{\n  "name": "fixture",\n  "version": "1.2.4",\n  "omp": {\n    "version": "1.2.4"\n  }\n}\n' >"$repo/package.json"
@@ -108,10 +134,9 @@ HOOK
 chmod +x "\$1/.git/hooks/pre-commit"
 EOF
 printf '#!/bin/sh\nexit 0\n' >"$repo/scripts/install-pre-push-gate.sh"
-# The scripts the advance needs from hosted main: the unit under test ships next-version-advance.sh.
-cp "$REPO/scripts/next-version-advance.sh" "$repo/scripts/next-version-advance.sh" || exit 1
+# The real cutter is invoked from the fixture worktree; its helper files were committed above.
 cp "$RELEASE_LOCAL" "$repo/scripts/release-local.sh" || exit 1
-git -C "$repo" add scripts/install-commit-msg-bead.sh scripts/install-pre-push-gate.sh scripts/next-version-advance.sh
+git -C "$repo" add scripts/install-commit-msg-bead.sh scripts/install-pre-push-gate.sh
 git -C "$repo" commit -qm 'advance tooling' || exit 1
 git -C "$repo" push -q origin main || exit 1
 git -C "$repo" fetch -q origin '+refs/heads/main:refs/remotes/origin/main'
