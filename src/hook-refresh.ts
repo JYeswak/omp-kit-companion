@@ -29,10 +29,10 @@
 //   installed is never planted one (its MISSING lines are not drift).
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
 import { run, runSync } from "./kitlib/run.ts";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "./diagnostics.ts";
 import { fleetWatchRepos } from "./scratch.ts";
 
@@ -415,10 +415,15 @@ function gitOut(repo: string, args: string[]): string | null {
  * own (PUSHGATEREFRESH1), so both outputs merge into one member list.
  * A pre-push MISSING line is not drift: the gate is managed where installed,
  * never planted by the refresh into a repo that never had it. Only its STALE
- * lines join the merged output.
+ * lines join the merged output, plus a MISSING pysafe helper while its gate is
+ * installed beside it (a gated checkout that would fail every push).
  */
 function dropNeverInstalledGateLines(output: string): string {
-	return output.split("\n").filter((line) => !line.startsWith(PRE_PUSH_MISSING_PREFIX)).join("\n");
+	return output.split("\n").filter((line) => {
+		if (!line.startsWith(PRE_PUSH_MISSING_PREFIX)) return true;
+		const dest = line.slice(PRE_PUSH_MISSING_PREFIX.length).trim();
+		return basename(dest) === "pysafe.py" && existsSync(join(dirname(dest), "40-omp-kit-fresh-gate"));
+	}).join("\n");
 }
 async function checkOne(script: string, repo: string): Promise<HookCheckResult> {
 	try {
@@ -609,11 +614,12 @@ export async function refreshFleetHooks(io: HookRefreshIo): Promise<HookRefreshR
  * Rewrite a stale installed pre-push gate from the active release's copy
  * (PUSHGATEREFRESH1). Detection reuses the pre-push installer's own --check,
  * the same member list the merged live check reads; only STALE members named
- * there are ever written, each a byte copy of the release source. A repo that
- * never had the gate installed is untouched (its MISSING lines never reach
- * the refresh; see liveCheck). Fail closed: an unreadable source, or one
- * outside the release, refuses the whole installer run, and the refresh
- * after-check verifies the rewrite.
+ * there are ever written, each a byte copy of the release source. A gate
+ * installed before pysafe shipped beside it also gets the helper module, but only
+ * where the gate itself is installed; a repo that never had the gate installed
+ * is untouched (its MISSING lines never reach the refresh; see liveCheck).
+ * Fail closed: an unreadable source, or one outside the release, refuses the
+ * whole installer run, and the refresh after-check verifies the rewrite.
  */
 function syncPrePushGate(kitRoot: string, repo: string): { ok: boolean; detail: string; synced: number } {
 	let output: string;
@@ -628,15 +634,25 @@ function syncPrePushGate(kitRoot: string, repo: string): { ok: boolean; detail: 
 	} catch (error) {
 		return { ok: false, detail: `pre-push gate --check failed: ${error instanceof Error ? error.message : String(error)}`, synced: 0 };
 	}
-	const stale = parseCheckMembers(output).filter((problem) => problem.kind === "STALE");
-	if (stale.length === 0) return { ok: true, detail: "pre-push gate fresh", synced: 0 };
+	const problems = parseCheckMembers(output);
+	const stale = problems.filter((problem) => problem.kind === "STALE");
+	// A gate installed before pysafe shipped beside it lacks its module: repair the module
+	// only where the gate itself is installed, never plant a gate in a repo without one.
+	const module = problems.find((problem) => problem.kind === "MISSING"
+		&& basename(problem.dest) === "pysafe.py"
+		&& existsSync(join(dirname(problem.dest), "40-omp-kit-fresh-gate")));
+	const copies = [
+		...stale.map((problem) => ({ src: problem.src, dest: problem.dest })),
+		...(module ? [{ src: join(kitRoot, "scripts", "pysafe.py"), dest: module.dest }] : []),
+	];
+	if (copies.length === 0) return { ok: true, detail: "pre-push gate fresh", synced: 0 };
 	let root: string;
 	try {
 		root = realpathSync(kitRoot);
 	} catch {
 		root = resolve(kitRoot);
 	}
-	for (const problem of stale) {
+	for (const problem of copies) {
 		if (problem.src === null) return { ok: false, detail: `pre-push gate source missing for ${problem.dest}`, synced: 0 };
 		let realSrc: string;
 		try {
@@ -650,11 +666,12 @@ function syncPrePushGate(kitRoot: string, repo: string): { ok: boolean; detail: 
 		}
 		try {
 			copyFileSync(realSrc, problem.dest);
+			if (basename(problem.dest) === "pysafe.py") chmodSync(problem.dest, 0o644);
 		} catch (error) {
 			return { ok: false, detail: `pre-push gate copy failed: ${error instanceof Error ? error.message : String(error)}`, synced: 0 };
 		}
 	}
-	return { ok: true, detail: `synced ${stale.length} pre-push gate member(s)`, synced: stale.length };
+	return { ok: true, detail: `synced ${copies.length} pre-push gate member(s)`, synced: copies.length };
 }
 
 export function liveHookRefreshIo(home: string, kitRoot: string): HookRefreshIo {

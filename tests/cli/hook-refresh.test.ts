@@ -500,6 +500,35 @@ test("MODEDRIFT1: the census keeps an inactive member and runner STALE through t
 	}
 }, fixtureDeadlineS(120) * 1000);
 
+test("PREPUSHMODULE1: a gate-installed repo lacking pysafe is STALE in the census and hooks doctor", async () => {
+	const root = resolve(import.meta.dir, "../..");
+	const scratch = ownedTmp("hookrefresh-pysafe-missing", { bead: "ompkit-80kzx" });
+	try {
+		const repo = join(scratch.path, "repo");
+		const env = gitEnv(scratch.path);
+		expect(runFixture(["git", "init", "-q", repo], { cwd: scratch.path, env }).rc).toBe(0);
+		const installed = await run(["sh", join(root, "scripts/install-commit-msg-bead.sh"), repo], { deadline_s: fixtureDeadlineS(120) });
+		expect(installed.rc).toBe(0);
+		const rev = runFixture(["git", "-C", repo, "rev-parse", "--git-path", "hooks"], { cwd: scratch.path, env });
+		expect(rev.rc).toBe(0);
+		const hooks = resolve(repo, Buffer.from(rev.stdout).toString("utf8").trim());
+		const gate = join(hooks, "hooks.d/pre-push/40-omp-kit-fresh-gate");
+		mkdirSync(join(gate, ".."), { recursive: true });
+		copyFileSync(join(root, "scripts/pre-push-gate.sh"), gate);
+		rmSync(join(hooks, "hooks.d/pre-push/pysafe.py"));
+		const live = liveHookFreshnessIo(scratch.path, root);
+		const io: HookFreshnessIo = { ...live, repos: () => [{ repo, source: "t:prepushmodule" }] };
+		const rows = await censusHookFreshness(io);
+		expect(rows[0]!.state).toBe("STALE");
+		expect(rows[0]!.stale.some((member) => member.endsWith("hooks.d/pre-push/pysafe.py"))).toBe(true);
+		const findings = await inspectHooks(io);
+		expect(findings[0]!.status).toBe("DEGRADED");
+		expect(findings[0]!.reason).toContain("pysafe.py");
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(120) * 1000);
+
 test("hooks doctor runs both installer checks: fresh, stale, missing and restored", async () => {
 	const root = resolve(import.meta.dir, "../..");
 	const repo = ownedTmp("hook-installer-doctor").path;
@@ -569,6 +598,11 @@ test("PUSHGATEREFRESH1: a stale installed pre-push gate is rewritten by the same
 		const oldRefresh = await run(["sh", join(root, "scripts/install-commit-msg-bead.sh"), gated], { deadline_s: fixtureDeadlineS(120) });
 		expect(oldRefresh.rc).toBe(0);
 		expect(readFileSync(gateDest, "utf8")).toBe("# stale installed gate\n");
+		const bare = join(scratch.path, "bare");
+		expect(runFixture(["git", "init", "-q", bare], { cwd: scratch.path, env }).rc).toBe(0);
+		const bareHooks = join(bare, ".git/hooks");
+		mkdirSync(join(bareHooks, "hooks.d/pre-push"), { recursive: true });
+		copyFileSync(join(hooksOf(gated), "pre-push"), join(bareHooks, "pre-push"));
 		const live = liveHookRefreshIo(scratch.path, root);
 		const both = [{ repo: gated, source: "t:pushgate" }, { repo: ungated, source: "t:pushgate" }];
 		const io: HookRefreshIo = { ...live, repos: () => both, pullRepos: () => both };
@@ -592,6 +626,9 @@ test("PUSHGATEREFRESH1: a stale installed pre-push gate is rewritten by the same
 		expect(member.refreshed).toBe(true);
 		expect(readFileSync(gateDest)).toEqual(readFileSync(src));
 		expect(existsSync(join(hooksOf(ungated), "hooks.d/pre-push/40-omp-kit-fresh-gate"))).toBe(false);
+		const pysafeDest = join(hooksOf(gated), "hooks.d/pre-push/pysafe.py");
+		expect(existsSync(pysafeDest)).toBe(true);
+		expect(statSync(pysafeDest).mode & 0o777).toBe(0o644);
 		// A current gate is left byte-identical: the next pass is FRESH and changes nothing.
 		const before = sha(readFileSync(gateDest));
 		const gatedOnly: HookRefreshIo = { ...io, pullRepos: () => [{ repo: gated, source: "t:pushgate" }] };
@@ -600,6 +637,13 @@ test("PUSHGATEREFRESH1: a stale installed pre-push gate is rewritten by the same
 		expect(again.refreshed).toBe(0);
 		expect(again.fresh).toBe(1);
 		expect(sha(readFileSync(gateDest))).toBe(before);
+		// A repo with no kit member installed is never planted the gate or its module.
+		const bareOnly: HookRefreshIo = { ...io, pullRepos: () => [{ repo: bare, source: "t:pushgate" }] };
+		const bareReport = await refreshFleetHooks(bareOnly);
+		expect(bareReport.failed).toBe(0);
+		expect(bareReport.refreshed).toBe(0);
+		expect(bareReport.fresh).toBe(1);
+		expect(existsSync(join(bareHooks, "hooks.d/pre-push/pysafe.py"))).toBe(false);
 	} finally {
 		scratch.cleanup();
 	}

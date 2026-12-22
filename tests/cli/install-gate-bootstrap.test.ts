@@ -57,7 +57,7 @@ function fixture() {
 	const backup = join(repo, "var", "agent-tmp", "hook-backups");
 	const runner = (phase: string) => join(hooks, phase);
 	const member = (phase: string, name: string) => join(hooks, "hooks.d", phase, name);
-	const names = ["pre-push-gate.sh", "check-staged-board-reservations.sh"] as const;
+	const names = ["pre-push-gate.sh", "check-staged-board-reservations.sh", "pysafe.py"] as const;
 	for (const name of names) copyFileSync(join(scripts, name), join(repo, "scripts", name));
 	const path = join(repo, "scripts", "install-pre-push-gate.sh");
 	copyFileSync(installer, path);
@@ -65,6 +65,7 @@ function fixture() {
 	for (const [phase, name, source] of [
 		["pre-commit", "50-omp-kit-board-reservations", names[1]], ["pre-push", "40-omp-kit-fresh-gate", names[0]],
 	]) executable(member(phase, name), readFileSync(join(scripts, source), "utf8"));
+	executable(member("pre-push", "pysafe.py"), readFileSync(join(scripts, names[2]), "utf8"));
 	return { tmp, repo, backup, runner, member, git, executable, install: (...args: string[]) => run("sh", path, ...args) };
 }
 

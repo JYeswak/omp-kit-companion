@@ -32,6 +32,7 @@ case "$HOOKS" in
 	*) HOOKS="$TARGET/$HOOKS" ;;
 esac
 DEST="$HOOKS/hooks.d/pre-push/40-omp-kit-fresh-gate"
+PYSAFE="$HOOKS/hooks.d/pre-push/pysafe.py"
 BOARD_MEMBER="$HOOKS/hooks.d/pre-commit/50-omp-kit-board-reservations"
 BACKUP="$TARGET/var/agent-tmp/hook-backups"
 missing=""
@@ -39,7 +40,7 @@ case "$MODE" in
 	install|check-compatible)
 		# The fresh gate runs these from the target's Git archive, not from
 		# the installer or the target worktree. The Board member uses omp-kit.
-		for dependency in scripts/fresh-gate.sh scripts/regexploit-gate.py scripts/suite-metrics.py; do
+		for dependency in scripts/fresh-gate.sh scripts/regexploit-gate.py scripts/suite-metrics.py scripts/pysafe.py; do
 			if [ "$(git -C "$TARGET" cat-file -t "HEAD:$dependency" 2>/dev/null)" != blob ]; then
 				missing="${missing}${missing:+, }$dependency"
 			fi
@@ -53,6 +54,20 @@ case "$MODE" in
 		fi
 		;;
 esac
+# Verify every member this install would write exists in the source tree before anything is
+# written. An installer that produces a checkout whose installed gate cannot import its module
+# is worse than no installer.
+if [ "$MODE" != check ] && [ "$MODE" != check-compatible ]; then
+	set -- check-staged-board-reservations.sh
+	[ -n "$missing" ] || set -- "$@" pre-push-gate.sh pysafe.py
+	for member do
+		source="$ROOT/scripts/$member"
+		if [ ! -f "$source" ] || [ -L "$source" ]; then
+			printf 'install-pre-push-gate: REFUSED missing source member: %s\n' "$source" >&2
+			exit 2
+		fi
+	done
+fi
 
 # Retire only the explicitly marked block from the legacy bootstrap installer.
 # Inspect both runners before writing either: a malformed second runner must
@@ -154,10 +169,20 @@ check_member() {
 		return 1
 	fi
 }
+# pysafe.py is a helper imported by the gate and shared with the commit-msg installer.
+# It must stay inert: the chain runner executes every executable member arg-less.
+check_helper() {
+	check_member "$1" "$2" || return 1
+	if [ -x "$1" ]; then
+		printf 'install-pre-push-gate: STALE installed member: %s differs from %s; rerun %s (helper executable, the chain would run it arg-less)\n' "$1" "$2" "$0" >&2
+		return 1
+	fi
+}
 case "$MODE" in
 	check|check-compatible)
 		stale=0
 		[ -n "$missing" ] || check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
+		[ -n "$missing" ] || check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
 		check_member "$BOARD_MEMBER" "$ROOT/scripts/check-staged-board-reservations.sh" || stale=1
 		storage_bootstraps check || stale=1
 		[ "$stale" = 0 ] || exit 3
@@ -194,7 +219,7 @@ for hook in pre-push pre-commit; do
 done
 if [ "$MODE" = install ]; then
 	set -- "$BOARD_MEMBER"
-	[ -n "$missing" ] || set -- "$@" "$DEST"
+	[ -n "$missing" ] || set -- "$@" "$DEST" "$PYSAFE"
 	for path do
 		case "$path" in
 			"$TARGET/"*) tracked=$(git -C "$TARGET" ls-files -- "$path") || exit 2 ;;
@@ -213,9 +238,16 @@ install_member() {
 	cp "$ROOT/scripts/$1" "$2"
 	chmod +x "$2"
 }
+install_helper() {
+	mkdir -p "$(dirname "$2")"
+	cp "$ROOT/scripts/$1" "$2"
+	chmod -x "$2"
+}
 if [ -z "$missing" ]; then
 	install_member pre-push-gate.sh "$DEST"
 	printf 'installed pre-push fresh gate: %s\n' "$DEST"
+	install_helper pysafe.py "$PYSAFE"
+	printf 'installed pre-push pysafe module: %s\n' "$PYSAFE"
 fi
 install_member check-staged-board-reservations.sh "$BOARD_MEMBER"
 printf 'installed board reservation member: %s\n' "$BOARD_MEMBER"

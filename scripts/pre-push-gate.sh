@@ -550,11 +550,10 @@ else
 		exit "$rc"
 	fi
 fi
-# RXRANGE1 (ompkit-cjgav): the scanner module loads from the base archive (its ROOT is
-# Path(__file__).parent.parent), which has no .git. Pass the checkout that owns the commits as
-# --repo so Git reads run there without relying on ambient GIT_DIR/GIT_WORK_TREE. The module still
-# comes from the base archive, so a candidate cannot weaken the checker.
-if [ -n "${base_ref:-}" ]; then
+# RXRANGE1 (ompkit-cjgav): scanner from the base archive (no .git); --repo names the checkout with the commits; skipped when absent.
+if [ ! -f "$gate_scripts/scripts/regexploit-gate.py" ]; then
+	printf 'SKIP regexploit-range: checker absent from base archive\n' >&2
+elif [ -n "${base_ref:-}" ]; then
 	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --repo "$ROOT" --base "$base_ref" --head "$local_sha"
 else
 	PYTHONPATH="$gate_scripts/scripts" python3 -B -m regexploit-gate --repo "$ROOT" --head "$local_sha"

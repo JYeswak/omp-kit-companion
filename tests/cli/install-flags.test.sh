@@ -84,6 +84,18 @@ ok "$rc" "2" "pre-push-install-positional-rc"
 ok_grep "$TMP/extra4.log" "Usage:" "pre-push-install-positional-usage"
 ok "$(snapshot "$R")" "$BEFORE" "extra-positionals-write-nothing"
 
+# 3b. PREPUSHMODULE1 source pre-flight: an installer whose own scripts dir lacks
+# pysafe.py refuses before writing anything.
+P=$(new_repo sourcemissing)
+mkdir -p "$P/scripts" "$P/.git/hooks/hooks.d/pre-push" "$P/.git/hooks/hooks.d/pre-commit"
+for hook in pre-commit pre-push; do printf '#!/bin/sh\n# hooks.d %s\nexit 0\n' "$hook" > "$P/.git/hooks/$hook"; chmod +x "$P/.git/hooks/$hook"; done
+cp "$SCRIPTS/install-pre-push-gate.sh" "$SCRIPTS/pre-push-gate.sh" "$SCRIPTS/check-staged-board-reservations.sh" "$P/scripts/"
+P_BEFORE=$(snapshot "$P")
+if sh "$P/scripts/install-pre-push-gate.sh" >"$TMP/source-missing.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "2" "source-missing-pysafe-refused"
+ok_grep "$TMP/source-missing.log" "REFUSED missing source member: .*pysafe.py" "source-missing-names-pysafe"
+ok "$(snapshot "$P")" "$P_BEFORE" "source-missing-writes-nothing"
+
 # 4. pre-push --check: MISSING member reports and exits 3, writes nothing.
 C=$(new_repo checkmissing)
 mkdir -p "$C/.git/hooks/hooks.d/pre-push"
@@ -100,6 +112,8 @@ F=$(new_repo checkfresh)
 mkdir -p "$F/.git/hooks/hooks.d/pre-push"
 printf 'dummy\n' > "$F/.git/hooks/hooks.d/pre-push/00-dummy"
 cp "$SCRIPTS/pre-push-gate.sh" "$F/.git/hooks/hooks.d/pre-push/40-omp-kit-fresh-gate"
+cp "$SCRIPTS/pysafe.py" "$F/.git/hooks/hooks.d/pre-push/pysafe.py"
+chmod -x "$F/.git/hooks/hooks.d/pre-push/pysafe.py"
 mkdir -p "$F/.git/hooks/hooks.d/pre-commit"
 cp "$SCRIPTS/check-staged-board-reservations.sh" "$F/.git/hooks/hooks.d/pre-commit/50-omp-kit-board-reservations"
 F_BEFORE=$(snapshot "$F")
@@ -128,7 +142,7 @@ ok "$rc" "2" "check-norepo-rc"
 # is a disposable kit copy (the installer resolves its own checkout as ROOT) with a PATH `am` that records any call.
 K=$(new_repo bk)
 mkdir -p "$K/scripts" "$K/.git/hooks/hooks.d/pre-commit" "$K/.git/hooks/hooks.d/pre-push" "$TMP/bin"
-cp "$SCRIPTS/install-pre-push-gate.sh" "$SCRIPTS/pre-push-gate.sh" "$SCRIPTS/check-staged-board-reservations.sh" "$K/scripts/"
+cp "$SCRIPTS/install-pre-push-gate.sh" "$SCRIPTS/pre-push-gate.sh" "$SCRIPTS/check-staged-board-reservations.sh" "$SCRIPTS/pysafe.py" "$K/scripts/"
 for hook in pre-commit pre-push; do printf '#!/bin/sh\n# hooks.d %s\nexit 0\n' "$hook" > "$K/.git/hooks/$hook"; chmod +x "$K/.git/hooks/$hook"; done
 for old in pre-commit/50-agent-mail.py pre-push/50-agent-mail.py pre-commit/10-omp-kit-storage-root; do printf 'old\n' > "$K/.git/hooks/hooks.d/$old"; done
 printf '#!/bin/sh\nprintf called >> "%s/am-called"\nexit 0\n' "$TMP" > "$TMP/bin/am"; chmod +x "$TMP/bin/am"
@@ -139,6 +153,17 @@ ok "$([ -e "$K/.git/hooks/hooks.d/pre-commit/50-agent-mail.py" ] && echo present
 ok "$([ -e "$K/.git/hooks/hooks.d/pre-push/50-agent-mail.py" ] && echo present || echo absent)" "absent" "boardhook-no-agent-mail-prepush"
 ok "$(find "$K/var/agent-tmp/hook-backups" -type f | wc -l | tr -d ' ')" "3" "boardhook-old-members-backed-up-not-deleted"
 ok "$([ -e "$TMP/am-called" ] && echo called || echo never)" "never" "boardhook-installer-never-runs-am"
+# PREPUSHMODULE1 (ompkit-80kzx): the installed hook directory carries the module the gate
+# imports, the check passes on the installed checkout, and a planted install without the
+# module is refused at check instead of discovered at push.
+ok "$([ -f "$K/.git/hooks/hooks.d/pre-push/pysafe.py" ] && echo yes || echo no)" "yes" "boardhook-pysafe-member-installed"
+if sh "$K/scripts/install-pre-push-gate.sh" --check "$K" >"$TMP/pysafe-check.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "0" "installed-check-rc"
+mv "$K/.git/hooks/hooks.d/pre-push/pysafe.py" "$TMP/pysafe.saved"
+if sh "$K/scripts/install-pre-push-gate.sh" --check "$K" >"$TMP/pysafe-missing.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "3" "planted-missing-pysafe-refused"
+ok_grep "$TMP/pysafe-missing.log" "MISSING installed member: .*hooks.d/pre-push/pysafe.py" "planted-missing-pysafe-named"
+mv "$TMP/pysafe.saved" "$K/.git/hooks/hooks.d/pre-push/pysafe.py"
 
 # 9. A non-kit repo's own pre-push hook stays intact, and uncommitted kit
 # scripts cannot make the archive gate installable. The parent witness runs
@@ -149,10 +174,10 @@ git -C "$X" config core.hooksPath .githooks
 mkdir -p "$X/.githooks" "$X/scripts"
 cp -p "$K/.git/hooks/pre-commit" "$X/.githooks/pre-commit"
 cp -p "$R/.git/hooks/pre-push" "$X/.githooks/pre-push"
-for dep in fresh-gate.sh regexploit-gate.py suite-metrics.py; do cp "$SCRIPTS/$dep" "$X/scripts/$dep"; done
+for dep in fresh-gate.sh regexploit-gate.py suite-metrics.py pysafe.py; do cp "$SCRIPTS/$dep" "$X/scripts/$dep"; done
 if sh "$FOREIGN_INSTALLER" --install "$X" >"$TMP/foreign.log" 2>&1; then rc=0; else rc=$?; fi
 ok "$rc" "0" "foreign-install-rc"
-ok_grep "$TMP/foreign.log" "SKIP 40-omp-kit-fresh-gate: missing from target HEAD: scripts/fresh-gate.sh, scripts/regexploit-gate.py, scripts/suite-metrics.py" "foreign-install-skip-with-reason"
+ok_grep "$TMP/foreign.log" "SKIP 40-omp-kit-fresh-gate: missing from target HEAD: scripts/fresh-gate.sh, scripts/regexploit-gate.py, scripts/suite-metrics.py, scripts/pysafe.py" "foreign-install-skip-with-reason"
 if sh "$FOREIGN_INSTALLER" --check-compatible "$X" >"$TMP/foreign-check.log" 2>&1; then rc=0; else rc=$?; fi
 ok "$rc" "0" "foreign-install-passes-compatible-check"
 ok_grep "$TMP/foreign-check.log" "SKIP 40-omp-kit-fresh-gate" "foreign-check-names-skip"
