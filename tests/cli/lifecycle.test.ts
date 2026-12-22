@@ -204,3 +204,158 @@ test.skipIf(process.env.LIFECYCLE_GAP === undefined)("LIFECYCLEGAPFILLED1: the n
 		expect(typeof row!.note === "string" && row!.note.trim() !== "").toBe(true);
 	}
 });
+
+// OPSMAP1: the version 2 manifest fixture (ompkit-0oxx27.1). Both tests load the module under test
+// dynamically: LIFECYCLE_MODULE names the planted parent copy when scripts/plant-parent.sh runs them.
+function opsmapV2Manifest(): LifecycleManifest {
+	const links: Record<string, { to: string; via: string[] }> = {
+		discover: { to: "validate", via: ["intake"] },
+		validate: { to: "plan", via: [] },
+		plan: { to: "build", via: ["planning convert"] },
+		build: { to: "verify", via: ["land"] },
+		verify: { to: "release", via: ["verify"] },
+		release: { to: "launch", via: ["scripts/release-local.sh"] },
+		launch: { to: "operate", via: ["milestone launch"] },
+		operate: { to: "measure-value", via: ["value"] },
+		"measure-value": { to: "revenue", via: [] },
+		revenue: { to: "learn", via: [] },
+		learn: { to: "discover", via: ["mine", "lessons add"] },
+	};
+	const base = fixtureManifest();
+	return {
+		version: 2,
+		rows: base.rows.map(row => ({ ...row, links: [links[row.phase]!] })),
+		speeds: [
+			{ name: "land_tip_elapsed", source: "git-dir:omp-kit/land-tip-events.jsonl", field: "elapsed_ms", unit: "ms" },
+			{ name: "conveyor_end_states", source: "dir:var/pipeline", field: "state", unit: "count" },
+		],
+		breaks: [
+			{ class: "BLOCKED:plan-gate", phase: "plan" },
+			{ class: "BLOCKED:needs-spec", phase: "plan" },
+			{ class: "BLOCKED:admit:preflight", phase: "plan" },
+			{ class: "BLOCKED:packet-over-budget", phase: "plan" },
+			{ class: "BLOCKED:pr-open", phase: "build" },
+			{ class: "BLOCKED:ROLE_NO_RESULT", phase: "build" },
+			{ class: "BLOCKED:ROLE_TIMEOUT", phase: "build" },
+			{ class: "BLOCKED:SECOND_REVIEW_STALE", phase: "build" },
+			{ class: "BLOCKED:replay-fail", phase: "build" },
+			{ class: "BLOCKED:replay-checkout", phase: "build" },
+			{ class: "PARKED:pr-ci-red", phase: "build" },
+			{ class: "BLOCKED:pr-ci-unavailable", phase: "build" },
+			{ class: "CANCELLED:operator", phase: "build" },
+			{ class: "BLOCKED:land--15", phase: "build" },
+			{ class: "BLOCKED:reviewer-gate", phase: "build" },
+			{ class: "BLOCKED:BUILDER_NOT_DONE", phase: "build" },
+			{ class: "BLOCKED:CANDIDATE_ESCAPES_PATHS", phase: "build" },
+			{ class: "BLOCKED:CANDIDATE_NOT_DESCENDANT", phase: "build" },
+			{ class: "BLOCKED:pr-land-unverified", phase: "build" },
+			{ class: "BLOCKED:verify-refused", phase: "verify" },
+			{ class: "BLOCKED:boxes-open", phase: "verify" },
+		],
+	};
+}
+
+function opsmapClone(manifest: LifecycleManifest): LifecycleManifest {
+	return JSON.parse(JSON.stringify(manifest)) as LifecycleManifest;
+}
+
+async function opsmapValidate(manifest: unknown, root: string): Promise<string[]> {
+	const modulePath = process.env.LIFECYCLE_MODULE ?? resolve(import.meta.dir, "../../src/lifecycle.ts");
+	const lifecycle = (await import(modulePath)) as typeof import("../../src/lifecycle.ts");
+	return lifecycle.validateLifecycleManifest(manifest, root);
+}
+
+test("OPSMAP1 manifest v2 links", async () => {
+	const root = ownedTmp("opsmap-manifest-links").path;
+	try {
+		mkdirSync(join(root, "scripts"), { recursive: true });
+		writeFileSync(join(root, "doc.md"), "fixture doc");
+		writeFileSync(join(root, "test.ts"), "fixture test");
+		writeFileSync(join(root, "scripts", "release-local.sh"), "#!/bin/sh\nexit 0\n");
+		const manifest = opsmapV2Manifest();
+		expect(await opsmapValidate(manifest, root)).toEqual([]);
+
+		const unknownTo = opsmapClone(manifest);
+		unknownTo.rows[0]!.links![0]!.to = "nowhere";
+		const unknownToFindings = await opsmapValidate(unknownTo, root);
+		expect(unknownToFindings.length).toBe(1);
+		expect(unknownToFindings[0]!.startsWith("LIFECYCLE_LINK_UNKNOWN_PHASE:")).toBe(true);
+
+		const missing = opsmapClone(manifest);
+		delete missing.rows[0]!.links;
+		const missingFindings = await opsmapValidate(missing, root);
+		expect(missingFindings.length).toBe(1);
+		expect(missingFindings[0]!.startsWith("LIFECYCLE_LINK_MISSING:")).toBe(true);
+
+		const unresolved = opsmapClone(manifest);
+		unresolved.rows[0]!.links![0]!.via = ["no-such-via"];
+		const unresolvedFindings = await opsmapValidate(unresolved, root);
+		expect(unresolvedFindings.length).toBe(1);
+		expect(unresolvedFindings[0]!.startsWith("LIFECYCLE_LINK_VIA_UNRESOLVED:")).toBe(true);
+
+		const future = opsmapClone(manifest);
+		future.version = 3 as 1 | 2;
+		const futureFindings = await opsmapValidate(future, root);
+		expect(futureFindings.length).toBe(1);
+		expect(futureFindings[0]!.startsWith("LIFECYCLE_MANIFEST_VERSION:")).toBe(true);
+
+		const legacy = opsmapClone(manifest);
+		legacy.version = 1;
+		for (const row of legacy.rows) delete row.links;
+		delete legacy.speeds;
+		delete legacy.breaks;
+		expect(await opsmapValidate(legacy, root)).toEqual([]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("OPSMAP1 manifest v2 facets", async () => {
+	const root = ownedTmp("opsmap-manifest-facets").path;
+	try {
+		mkdirSync(join(root, "scripts"), { recursive: true });
+		writeFileSync(join(root, "doc.md"), "fixture doc");
+		writeFileSync(join(root, "test.ts"), "fixture test");
+		writeFileSync(join(root, "scripts", "release-local.sh"), "#!/bin/sh\nexit 0\n");
+		const manifest = opsmapV2Manifest();
+		expect(await opsmapValidate(manifest, root)).toEqual([]);
+
+		const speedsMissing = opsmapClone(manifest);
+		delete speedsMissing.speeds;
+		const speedsMissingFindings = await opsmapValidate(speedsMissing, root);
+		expect(speedsMissingFindings.length).toBe(1);
+		expect(speedsMissingFindings[0]!.startsWith("LIFECYCLE_SPEEDS_MISSING:")).toBe(true);
+
+		const emptyUnit = opsmapClone(manifest);
+		emptyUnit.speeds![0]!.unit = "";
+		const emptyUnitFindings = await opsmapValidate(emptyUnit, root);
+		expect(emptyUnitFindings.length).toBe(1);
+		expect(emptyUnitFindings[0]!.startsWith("LIFECYCLE_SPEEDS_INVALID:")).toBe(true);
+
+		const duplicateName = opsmapClone(manifest);
+		duplicateName.speeds![1]!.name = duplicateName.speeds![0]!.name;
+		const duplicateFindings = await opsmapValidate(duplicateName, root);
+		expect(duplicateFindings.length).toBe(1);
+		expect(duplicateFindings[0]!.startsWith("LIFECYCLE_SPEEDS_INVALID:")).toBe(true);
+
+		const breaksMissing = opsmapClone(manifest);
+		delete breaksMissing.breaks;
+		const breaksMissingFindings = await opsmapValidate(breaksMissing, root);
+		expect(breaksMissingFindings.length).toBe(1);
+		expect(breaksMissingFindings[0]!.startsWith("LIFECYCLE_BREAKS_MISSING:")).toBe(true);
+
+		const unknownPhase = opsmapClone(manifest);
+		unknownPhase.breaks![0]!.phase = "nowhere";
+		const unknownPhaseFindings = await opsmapValidate(unknownPhase, root);
+		expect(unknownPhaseFindings.length).toBe(1);
+		expect(unknownPhaseFindings[0]!.startsWith("LIFECYCLE_BREAKS_UNKNOWN_PHASE:")).toBe(true);
+
+		const missingClass = opsmapClone(manifest);
+		Reflect.deleteProperty(missingClass.breaks![0]!, "class");
+		const missingClassFindings = await opsmapValidate(missingClass, root);
+		expect(missingClassFindings.length).toBe(1);
+		expect(missingClassFindings[0]!.startsWith("LIFECYCLE_BREAKS_INVALID:")).toBe(true);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
