@@ -619,7 +619,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false): PrCiVerdict {
 	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow"]);
 	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
-	if (checks.rc !== 0) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
+	if (checks.rc !== 0 && checks.rc !== 1 && checks.rc !== 8) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
 	const rows = parseJson(checks.stdout);
 	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks did not return a JSON array", failed: [] };
 	const failed: string[] = [];

@@ -246,6 +246,7 @@ exit 0
 	"release"*) exit 0;;
 	"pr open") exec bun "\${PIPELINE_TEST_PR_CLI:?}" "$@";;
 	"land "*)
+		if [ "\${KIT_TEST_LAND_QUEUE:-0}" = "1" ]; then exec python3 "${dir}/land-queue.py" "$@"; fi
 		if [ "\${KIT_LAND_RC:-0}" != "0" ]; then printf '%s\\n' "\${KIT_LAND_TEXT:-RED MAIN andon: main-role FAIL}"; exit "\${KIT_LAND_RC:-1}"; fi
 		sha="$KIT_LANDED_SHA"
 		if [ "\${KIT_TEST_LAND_EXACT:-0}" = "1" ]; then
