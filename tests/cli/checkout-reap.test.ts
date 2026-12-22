@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { closeSync, mkdirSync, openSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type * as CheckoutReap from "../../src/checkout-reap.ts";
+import { preserveCheckout, restorePreservedCheckout, supersessionVerdict, verifyPreservedArchive } from "../../src/checkout-preservation.ts";
+import { isPreservedManifest } from "../../src/checkout-reap-schema.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -205,3 +207,305 @@ test("CHECKOUTREAP2 unverifiable patch: a patch that fails git apply --check is 
 	// control: the same checkout with an appliable patch is removed
 	expect(run(VALID_PATCH).reaped).toEqual(["orphan"]);
 });
+
+function gitWith(env: Record<string, string>, cwd: string, ...args: string[]): string {
+	const run = runSync(["git", ...args], { cwd, deadline_s: fixtureDeadlineS(), max_output_bytes: 1 << 20, env: { ...GIT_ENV, ...env } });
+	expect(run.rc).toBe(0);
+	return new TextDecoder().decode(run.stdout).trim();
+}
+
+function initPreserveSource(root: string, name: string): { source: string; baseOid: string } {
+	const source = join(root, name);
+	mkdirSync(source, { recursive: true });
+	git(source, "init", "-q");
+	writeFileSync(join(source, "a.txt"), "one\n");
+	writeFileSync(join(source, "b.bin"), Buffer.from([0, 1, 2, 255, 10, 0]));
+	writeFileSync(join(source, "keep.txt"), "keep\n");
+	writeFileSync(join(source, ".gitignore"), "ignored/\n*.log\n");
+	git(source, "add", "-A");
+	git(source, "commit", "-qm", "seed [pending]");
+	return { source, baseOid: git(source, "rev-parse", "HEAD") };
+}
+function cloneCheckout(root: string, source: string, name: string): string {
+	const path = join(root, name);
+	git(root, "clone", "-q", source, path);
+	return path;
+}
+function committed(repo: string, message: string): string {
+	git(repo, "add", "-A");
+	git(repo, "commit", "-qm", message);
+	return git(repo, "rev-parse", "HEAD");
+}
+function realRow(name: string, path: string, source: string): Row {
+	return { name, path, source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
+		touched: new Date(NOW - 8 * DAY).toISOString(), session: null };
+}
+
+test("preserve-then-reap control", () => {
+	const root = base();
+	const { source, baseOid } = initPreserveSource(root, "control-source");
+	const archiveRoot = join(root, "archive");
+	const DAY_MS = 10 * 1024 * 1024 * 1024;
+
+	// T3 checkout-base binary and ignored/private-byte restore.
+	const co1 = cloneCheckout(root, source, "co-binary");
+	writeFileSync(join(co1, "b.bin"), Buffer.from([9, 8, 0, 255, 7, 1, 2, 3]));
+	writeFileSync(join(co1, "a.txt"), "changed\n");
+	mkdirSync(join(co1, "ignored"), { recursive: true });
+	writeFileSync(join(co1, "ignored", "private.bin"), Buffer.from([0, 255, 1, 2, 3]));
+	chmodSync(join(co1, "ignored", "private.bin"), 0o600);
+	committed(co1, "binary work [pending]");
+	writeFileSync(join(co1, "untracked.txt"), "private bytes\n");
+	const r1 = preserveCheckout({ name: "control-binary", checkoutPath: co1, sourceRepo: source, archiveRoot, now: NOW, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r1.reason).toBe("archive-verified");
+	expect(r1.verified).toBe(true);
+	expect(isPreservedManifest(JSON.parse(readFileSync(join(r1.archiveDir, "manifest.json"), "utf8")))).toBe(true);
+	expect(r1.manifest?.base.commit).toBe(baseOid);
+	expect(r1.manifest?.privateData.some((entry) => entry.path === "ignored/private.bin" && entry.type === "file")).toBe(true);
+	expect(r1.manifest?.privateData.some((entry) => entry.path === "untracked.txt")).toBe(true);
+	expect(verifyPreservedArchive(r1.archiveDir).verified).toBe(true);
+	// Atomic archive: no staging directory is left beside the complete archive.
+	expect(readdirSync(dirname(r1.archiveDir)).every((entry) => !entry.startsWith(".control-binary-"))).toBe(true);
+	const restore1 = join(root, "restore-binary");
+	const rr1 = restorePreservedCheckout(r1.archiveDir, restore1, { sourceRepo: source });
+	expect(rr1.reason).toBe("restore-verified");
+	expect(rr1.verified).toBe(true);
+	expect(readFileSync(join(restore1, "b.bin"))).toEqual(Buffer.from([9, 8, 0, 255, 7, 1, 2, 3]));
+	expect(readFileSync(join(restore1, "ignored", "private.bin"))).toEqual(Buffer.from([0, 255, 1, 2, 3]));
+	expect(statSync(join(restore1, "ignored", "private.bin")).mode & 0o777).toBe(0o600);
+	expect(readFileSync(join(restore1, "untracked.txt"), "utf8")).toBe("private bytes\n");
+
+	// Staged-only blob/index restore with a base-identical working file.
+	const co2 = cloneCheckout(root, source, "co-staged");
+	const stagedOid = (() => {
+		writeFileSync(join(co2, "a.txt"), "staged bytes\n");
+		git(co2, "add", "a.txt");
+		const oid = git(co2, "rev-parse", ":a.txt");
+		writeFileSync(join(co2, "a.txt"), "one\n");
+		git(co2, "update-index", "--skip-worktree", "--", "keep.txt");
+		return oid;
+	})();
+	const r2 = preserveCheckout({ name: "control-staged", checkoutPath: co2, sourceRepo: source, archiveRoot, now: NOW + 1000, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r2.verified).toBe(true);
+	expect(r2.manifest?.index).not.toBeNull();
+	const idx2 = JSON.parse(readFileSync(join(r2.archiveDir, r2.manifest!.index!.file), "utf8")) as { entries: { path: string; oid: string; skipWorktree: boolean }[] };
+	expect(idx2.entries.find((entry) => entry.path === "a.txt")?.oid).toBe(stagedOid);
+	expect(idx2.entries.find((entry) => entry.path === "keep.txt")?.skipWorktree).toBe(true);
+	const restore2 = join(root, "restore-staged");
+	const rr2 = restorePreservedCheckout(r2.archiveDir, restore2, { sourceRepo: source });
+	expect(rr2.verified).toBe(true);
+	expect(rr2.isolatedIndex).not.toBeNull();
+	expect(rr2.objectStore).not.toBeNull();
+	const idxEnv2 = { GIT_DIR: rr2.objectStore!, GIT_INDEX_FILE: rr2.isolatedIndex!, GIT_WORK_TREE: restore2 };
+	expect(gitWith(idxEnv2, restore2, "ls-files", "--stage", "-z")).toContain(`${stagedOid} 0\ta.txt`);
+	expect(gitWith(idxEnv2, restore2, "ls-files", "-v", "-z")).toContain("S keep.txt");
+	expect(readFileSync(join(restore2, "a.txt"), "utf8")).toBe("one\n");
+
+	// Non-HEAD roots.
+	const co3 = cloneCheckout(root, source, "co-roots");
+	git(co3, "checkout", "-q", "-b", "feature");
+	writeFileSync(join(co3, "feature.txt"), "unique\n");
+	const featureOid = committed(co3, "feature work [pending]");
+	git(co3, "checkout", "-q", "--detach", baseOid);
+	const r3 = preserveCheckout({ name: "control-roots", checkoutPath: co3, sourceRepo: source, archiveRoot, now: NOW + 2000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(r3.reason).toBe("archive-verified");
+	expect(r3.verified).toBe(true);
+	expect(r3.manifest?.roots.unlanded).toContain(featureOid);
+	expect(r3.manifest?.bundle?.roots).toContain(featureOid);
+	const rr3 = restorePreservedCheckout(r3.archiveDir, join(root, "restore-roots"), { sourceRepo: source });
+	expect(rr3.verified).toBe(true);
+	expect(rr3.commitsDir).not.toBeNull();
+	expect(git(rr3.commitsDir!, "cat-file", "-e", `${featureOid}^{commit}`)).toBe("");
+
+	// Whitespace-divergent supersession refusal.
+	const left = join(root, "super-left"), right = join(root, "super-right");
+	mkdirSync(left); mkdirSync(right);
+	writeFileSync(join(left, "w.txt"), "alpha beta\n");
+	writeFileSync(join(right, "w.txt"), "alpha   beta\n");
+	expect(supersessionVerdict(left, right)).toMatchObject({ equivalent: false, reason: "supersession-whitespace-divergent" });
+	writeFileSync(join(right, "w.txt"), "alpha beta\n");
+	expect(supersessionVerdict(left, right)).toMatchObject({ equivalent: true, reason: "supersession-equivalent" });
+
+	// Ref conflict and alternate bundle: the existing anchor is never clobbered.
+	const co5 = cloneCheckout(root, source, "co-conflict");
+	writeFileSync(join(co5, "a.txt"), "conflict commit\n");
+	const conflictOid = committed(co5, "conflict work [pending]");
+	git(source, "fetch", "-q", co5, "HEAD:refs/heads/donor");
+	git(source, "update-ref", "refs/omp-kit/preserved/control-conflict", baseOid);
+	const r5 = preserveCheckout({ name: "control-conflict", checkoutPath: co5, sourceRepo: source, archiveRoot, now: NOW + 3000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(r5.reason).toBe("archive-verified");
+	expect(r5.verified).toBe(true);
+	expect(r5.manifest?.anchor).toMatchObject({ status: "conflict", existingOid: baseOid });
+	expect(r5.manifest?.bundle?.verified).toBe(true);
+	expect(git(source, "rev-parse", "refs/omp-kit/preserved/control-conflict")).toBe(baseOid);
+	const rr5 = restorePreservedCheckout(r5.archiveDir, join(root, "restore-conflict"), { sourceRepo: source });
+	expect(rr5.verified).toBe(true);
+	expect(git(rr5.commitsDir!, "cat-file", "-e", `${conflictOid}^{commit}`)).toBe("");
+
+	// Empty-worktree receipt.
+	const co6 = cloneCheckout(root, source, "co-empty");
+	const r6 = preserveCheckout({ name: "control-empty", checkoutPath: co6, sourceRepo: source, archiveRoot, now: NOW + 4000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(r6.reason).toBe("archive-verified");
+	expect(r6.verified).toBe(true);
+	expect(r6.emptyWorktree).toBe(true);
+	expect(r6.manifest?.emptyWorktree).toBe(true);
+	expect(r6.manifest?.patch).toBeNull();
+	const rr6 = restorePreservedCheckout(r6.archiveDir, join(root, "restore-empty"), { sourceRepo: source });
+	expect(rr6.verified).toBe(true);
+	expect(readFileSync(join(root, "restore-empty", "a.txt"), "utf8")).toBe("one\n");
+
+	// Offsite fallback when local capacity is exhausted.
+	const offsiteRoot = join(root, "offsite");
+	const r7 = preserveCheckout({ name: "control-offsite", checkoutPath: co1, sourceRepo: source, archiveRoot: join(root, "archive-offsite"), now: NOW + 5000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => 1024, floorBytes: 0, offsiteRoot });
+	expect(r7.reason).toBe("offsite-archive-verified");
+	expect(r7.verified).toBe(true);
+	expect(r7.offsite).toBe(true);
+	expect(r7.archiveDir.startsWith(offsiteRoot)).toBe(true);
+	expect(verifyPreservedArchive(r7.archiveDir).verified).toBe(true);
+	expect(existsSync(join(root, "archive-offsite"))).toBe(false);
+
+	// Preserve before remove: a failed capacity/admission retains the checkout and names the refusal.
+	const removed: string[] = [];
+	const keptAp = reap.applyCheckoutReap({ now: NOW + 6000, idleDays: 7, archiveRoot: join(root, "archive-reap"), tmpRoot: root,
+		freeBytes: () => DAY_MS, list: () => ({ rows: [realRow("control-reap", co6, source)] }), diff: () => CHANGED,
+		lastWriteMs: () => NOW - 8 * DAY, ownerState: () => "none", baseCommit: () => baseOid, authoritativeTip: baseOid,
+		rm: (name) => { removed.push(name); return true; } });
+	expect(keptAp.reaped).toEqual(["control-reap"]);
+	expect(removed).toEqual(["control-reap"]);
+	expect(keptAp.archives.length).toBe(1);
+	expect(isPreservedManifest(JSON.parse(readFileSync(join(keptAp.archives[0]!, "manifest.json"), "utf8")))).toBe(true);
+	const removedRefuse: string[] = [];
+	const refused = reap.applyCheckoutReap({ now: NOW + 7000, idleDays: 7, archiveRoot: join(root, "archive-refuse"), tmpRoot: root,
+		freeBytes: () => 1024, list: () => ({ rows: [realRow("refuse-remove", co6, source)] }), diff: () => CHANGED,
+		lastWriteMs: () => NOW - 8 * DAY, ownerState: () => "none", baseCommit: () => baseOid, authoritativeTip: baseOid,
+		rm: (name) => { removedRefuse.push(name); return true; } });
+	expect(refused.reaped).toEqual([]);
+	expect(removedRefuse).toEqual([]);
+	expect(refused.kept).toEqual([{ name: "refuse-remove", reason: "archive-capacity-refused" }]);
+	expect(existsSync(co6)).toBe(true);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);
+
+test("preserve-then-reap plants", () => {
+	const root = base();
+	const { source, baseOid } = initPreserveSource(root, "plant-source");
+	const archiveRoot = join(root, "archive");
+	const DAY_MS = 10 * 1024 * 1024 * 1024;
+
+	// Missed staged-only: base-identical working file, staged blob and index flag restored independently.
+	const co1 = cloneCheckout(root, source, "pco-staged");
+	writeFileSync(join(co1, "a.txt"), "plant staged\n");
+	git(co1, "add", "a.txt");
+	const plantStagedOid = git(co1, "rev-parse", ":a.txt");
+	writeFileSync(join(co1, "a.txt"), "one\n");
+	git(co1, "update-index", "--assume-unchanged", "--", "keep.txt");
+	const r1 = preserveCheckout({ name: "plant-staged", checkoutPath: co1, sourceRepo: source, archiveRoot, now: NOW, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r1.verified).toBe(true);
+	expect(r1.manifest?.index).not.toBeNull();
+	const saveIdx = JSON.parse(readFileSync(join(r1.archiveDir, r1.manifest!.index!.file), "utf8")) as { entries: { path: string; oid: string; assumeUnchanged: boolean }[] };
+	expect(saveIdx.entries.find((entry) => entry.path === "a.txt")?.oid).toBe(plantStagedOid);
+	expect(saveIdx.entries.find((entry) => entry.path === "keep.txt")?.assumeUnchanged).toBe(true);
+	const restore1 = join(root, "prestore-staged");
+	const rr1 = restorePreservedCheckout(r1.archiveDir, restore1, { sourceRepo: source });
+	expect(rr1.verified).toBe(true);
+	expect(readFileSync(join(restore1, "a.txt"), "utf8")).toBe("one\n");
+	const idxEnv1 = { GIT_DIR: rr1.objectStore!, GIT_INDEX_FILE: rr1.isolatedIndex!, GIT_WORK_TREE: restore1 };
+	expect(gitWith(idxEnv1, restore1, "ls-files", "--stage", "-z")).toContain(`${plantStagedOid} 0\ta.txt`);
+	expect(gitWith(idxEnv1, restore1, "ls-files", "-v", "-z")).toContain("h keep.txt");
+
+	// Missed ignored-only: ignored bytes/mode are preserved even with no tracked patch.
+	const co2 = cloneCheckout(root, source, "pco-ignored");
+	mkdirSync(join(co2, "ignored"), { recursive: true });
+	writeFileSync(join(co2, "ignored", "only.bin"), Buffer.from([0, 9, 8, 255]));
+	chmodSync(join(co2, "ignored", "only.bin"), 0o600);
+	const r2 = preserveCheckout({ name: "plant-ignored", checkoutPath: co2, sourceRepo: source, archiveRoot, now: NOW + 1000, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r2.verified).toBe(true);
+	expect(r2.emptyWorktree).toBe(false);
+	expect(r2.manifest?.patch).toBeNull();
+	expect(r2.manifest?.privateData.some((entry) => entry.path === "ignored/only.bin")).toBe(true);
+	const restore2 = join(root, "prestore-ignored");
+	expect(restorePreservedCheckout(r2.archiveDir, restore2, { sourceRepo: source }).verified).toBe(true);
+	expect(readFileSync(join(restore2, "ignored", "only.bin"))).toEqual(Buffer.from([0, 9, 8, 255]));
+	expect(statSync(join(restore2, "ignored", "only.bin")).mode & 0o777).toBe(0o600);
+
+	// Missed non-HEAD work: a branch root not on the authoritative tip is preserved in the bundle and reachable after restore.
+	const co3 = cloneCheckout(root, source, "pco-roots");
+	git(co3, "checkout", "-q", "-b", "feature");
+	writeFileSync(join(co3, "feature.txt"), "plant unique\n");
+	const plantFeature = committed(co3, "plant feature [pending]");
+	git(co3, "checkout", "-q", "--detach", baseOid);
+	const r3 = preserveCheckout({ name: "plant-roots", checkoutPath: co3, sourceRepo: source, archiveRoot, now: NOW + 2000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(r3.verified).toBe(true);
+	expect(r3.manifest?.roots.unlanded).toContain(plantFeature);
+	expect(r3.manifest?.bundle?.roots).toContain(plantFeature);
+	const rr3 = restorePreservedCheckout(r3.archiveDir, join(root, "prestore-roots"), { sourceRepo: source });
+	expect(rr3.verified).toBe(true);
+	expect(git(rr3.commitsDir!, "cat-file", "-e", `${plantFeature}^{commit}`)).toBe("");
+
+	// Failed verification: a corrupted patch fails verification and removal is refused.
+	const co4 = cloneCheckout(root, source, "pco-corrupt");
+	writeFileSync(join(co4, "a.txt"), "corrupt work\n");
+	committed(co4, "corrupt work [pending]");
+	const r4 = preserveCheckout({ name: "plant-corrupt", checkoutPath: co4, sourceRepo: source, archiveRoot, now: NOW + 3000, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r4.verified).toBe(true);
+	const patchPath4 = join(r4.archiveDir, "checkout.patch");
+	writeFileSync(patchPath4, `${readFileSync(patchPath4, "utf8")}corrupt\n`);
+	expect(verifyPreservedArchive(r4.archiveDir).verified).toBe(false);
+	const rr4 = restorePreservedCheckout(r4.archiveDir, join(root, "prestore-corrupt"), { sourceRepo: source });
+	expect(rr4.verified).toBe(false);
+	expect(rr4.reason).toBe("payload-mismatch: checkout.patch");
+
+	// Wrong base: the captured base tree is the actual diff base, not HEAD; a tampered base refuses.
+	const r5 = preserveCheckout({ name: "plant-wrongbase", checkoutPath: co4, sourceRepo: source, archiveRoot, now: NOW + 4500, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r5.verified).toBe(true);
+	const baseFile = join(r5.archiveDir, "base", "a.txt");
+	writeFileSync(baseFile, `${readFileSync(baseFile, "utf8")}tampered\n`);
+	expect(verifyPreservedArchive(r5.archiveDir).verified).toBe(false);
+	expect(restorePreservedCheckout(r5.archiveDir, join(root, "prestore-wrongbase"), { sourceRepo: source }).verified).toBe(false);
+
+	// Ref clobber: a pre-existing preserved ref pointing elsewhere stays unchanged; the alternate bundle is verified.
+	const co6 = cloneCheckout(root, source, "pco-conflict");
+	writeFileSync(join(co6, "a.txt"), "clobber work\n");
+	const clobberHead = committed(co6, "clobber work [pending]");
+	git(source, "fetch", "-q", co6, "HEAD:refs/heads/donor-plant");
+	git(source, "update-ref", "refs/omp-kit/preserved/plant-conflict", baseOid);
+	const r6 = preserveCheckout({ name: "plant-conflict", checkoutPath: co6, sourceRepo: source, archiveRoot, now: NOW + 5000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(r6.verified).toBe(true);
+	expect(r6.manifest?.anchor).toMatchObject({ status: "conflict", existingOid: baseOid });
+	expect(r6.manifest?.bundle?.verified).toBe(true);
+	expect(git(source, "rev-parse", "refs/omp-kit/preserved/plant-conflict")).toBe(baseOid);
+	const rr6 = restorePreservedCheckout(r6.archiveDir, join(root, "prestore-conflict"), { sourceRepo: source });
+	expect(rr6.verified).toBe(true);
+	expect(git(rr6.commitsDir!, "cat-file", "-e", `${clobberHead}^{commit}`)).toBe("");
+
+	// Partial manifest: a dropped payload entry or missing payload file refuses custody.
+	writeFileSync(join(co2, "a.txt"), "partial work\n");
+	committed(co2, "partial work [pending]");
+	writeFileSync(join(co2, "untracked-partial.txt"), "partial payload\n");
+	const r7 = preserveCheckout({ name: "plant-partial", checkoutPath: co2, sourceRepo: source, archiveRoot, now: NOW + 6000, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(r7.verified).toBe(true);
+	const manifestPath7 = join(r7.archiveDir, "manifest.json");
+	const originalManifest7 = readFileSync(manifestPath7, "utf8");
+	const partial = JSON.parse(originalManifest7) as { payload: { path: string }[] };
+	partial.payload = partial.payload.filter((entry) => entry.path !== "private/untracked-partial.txt");
+	writeFileSync(manifestPath7, `${JSON.stringify(partial, null, 2)}\n`);
+	expect(verifyPreservedArchive(r7.archiveDir)).toMatchObject({ verified: false, reason: "payload-count-mismatch" });
+	writeFileSync(manifestPath7, originalManifest7);
+	rmSync(join(r7.archiveDir, "private", "untracked-partial.txt"));
+	expect(verifyPreservedArchive(r7.archiveDir)).toMatchObject({ verified: false, reason: "payload-count-mismatch" });
+	expect(restorePreservedCheckout(r7.archiveDir, join(root, "prestore-partial"), { sourceRepo: source }).verified).toBe(false);
+
+	// Whitespace-only supersession false positive: normalized text matches, byte-exact verdict refuses.
+	const superLeft = join(root, "psuper-left"), superRight = join(root, "psuper-right");
+	mkdirSync(superLeft); mkdirSync(superRight);
+	const leftText = "line one\nline two\n";
+	const rightText = "line   one\nline\ttwo\n";
+	writeFileSync(join(superLeft, "w.txt"), leftText);
+	writeFileSync(join(superRight, "w.txt"), rightText);
+	expect(leftText.replace(/\s+/g, "")).toBe(rightText.replace(/\s+/g, ""));
+	const whitespace = supersessionVerdict(superLeft, superRight);
+	expect(whitespace.equivalent).toBe(false);
+	expect(whitespace.reason).toBe("supersession-whitespace-divergent");
+	expect(whitespace.differences).toEqual(["whitespace: w.txt"]);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);

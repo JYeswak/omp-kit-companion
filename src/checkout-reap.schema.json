@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zeststream.example/omp-kit/checkout-reap.schema.json",
+  "title": "checkout preservation manifest schema 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "kind", "instance", "checkoutPath", "source", "archivedAt", "base", "worktree", "patch", "privateData", "index", "roots", "anchor", "bundle", "emptyWorktree", "payload", "complete"],
+  "properties": {
+    "schema": { "const": 1 },
+    "kind": { "const": "checkout-preservation" },
+    "instance": { "type": "string", "minLength": 1 },
+    "checkoutPath": { "type": "string", "minLength": 1 },
+    "source": { "type": "string", "minLength": 1 },
+    "archivedAt": { "type": "string", "minLength": 1 },
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "entries"],
+      "properties": {
+        "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/file" } }
+      }
+    },
+    "worktree": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries"],
+      "properties": { "entries": { "type": "array", "items": { "$ref": "#/$defs/file" } } }
+    },
+    "patch": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "sha256", "bytes"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "privateData": { "type": "array", "items": { "$ref": "#/$defs/file" } },
+    "index": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "sha256", "bytes", "count"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "roots": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captured", "reachable", "unlanded"],
+      "properties": {
+        "captured": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["oid", "refs", "kind", "reachable"],
+            "properties": {
+              "oid": { "$ref": "#/$defs/oid" },
+              "refs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "kind": { "type": "array", "minItems": 1, "items": { "enum": ["head", "ref", "reflog"] } },
+              "reachable": { "type": "boolean" }
+            }
+          }
+        },
+        "reachable": { "type": "array", "items": { "$ref": "#/$defs/oid" } },
+        "unlanded": { "type": "array", "items": { "$ref": "#/$defs/oid" } }
+      }
+    },
+    "anchor": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["ref", "oid", "status", "existingOid"],
+      "properties": {
+        "ref": { "type": "string", "pattern": "^refs/omp-kit/preserved/" },
+        "oid": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+        "status": { "enum": ["created", "existing-same", "conflict", "none"] },
+        "existingOid": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" }
+      }
+    },
+    "bundle": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["file", "sha256", "bytes", "roots", "prerequisites", "verified"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "roots": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/oid" } },
+        "prerequisites": { "type": "array", "items": { "$ref": "#/$defs/oid" } },
+        "verified": { "const": true }
+      }
+    },
+    "emptyWorktree": { "type": "boolean" },
+    "payload": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "type", "sha256", "bytes", "target"],
+        "properties": {
+          "path": { "$ref": "#/$defs/relpath" },
+          "type": { "enum": ["file", "symlink"] },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "target": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "complete": { "const": true }
+  },
+  "$defs": {
+    "oid": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "relpath": { "type": "string", "minLength": 1, "pattern": "^[^/][^\\u0000]*$" },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "type", "mode", "size", "sha256", "target"],
+      "properties": {
+        "path": { "$ref": "#/$defs/relpath" },
+        "type": { "enum": ["file", "dir", "symlink", "absent"] },
+        "mode": { "type": "integer", "minimum": 0, "maximum": 4095 },
+        "size": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "target": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
