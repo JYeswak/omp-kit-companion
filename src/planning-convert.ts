@@ -281,6 +281,8 @@ function parseBlock(lines: string[], header: BlockHeader, line: number): { item:
 		if (reason) reasons.push(reason);
 	}
 	if (fields.has("parent") && !fieldValue(fields, "parent")) reasons.push("optional field `parent:` must not be empty when present");
+	const what = fieldValue(fields, "WHAT");
+	if (what && !what.replace(/^\s*\([a-z]\)\s*$/i, "").replace(/^\s*\[[a-z]\]\s*$/i, "").trim()) reasons.push("WHAT is a scoped label only; add substantive text after the scope label");
 	if (reasons.length) return { item: null, reasons };
 	const labels = parseDelimited(fieldValue(fields, "labels"));
 	const item: PlanItem = {
@@ -681,7 +683,6 @@ function safeTrackerRoot(path: string, cwd: string): { trackerRoot: string; comm
 	}
 }
 
-
 function runBrCommand(args: string[], database: string, cwd: string, input?: string, actor = "planning-convert-dry-run"): CapturedCommand {
 	try {
 		const result = spawnSync("br", [...args, "--db", database, "--actor", actor, ...NATIVE_ARGS, "--json"], {
@@ -956,7 +957,6 @@ function baseReport(planPath: string, mission: string, dbDir: string): ConvertRe
 		beads_over_one_product_file: [], claim_citations: emptyPlanCitationReport(), plan_must_enforcers: { status: "PASS", normative_sentences: 0, findings: [] },
 	};
 }
-
 
 function descriptionDependencies(item: PlanItem, candidateSlugs: Set<string>): string[] {
 	return item.dependsOn.filter((slug) => !candidateSlugs.has(slug));
