@@ -30,34 +30,98 @@ export function receiptProblems(receipt, html) {
 	return problems;
 }
 
-/** Aggregate receipts for one digest: distinct PASSING seats against the level bar. */
-export function showReceipts(receipts, html, level = 1) {
-	const sha = sha256(html);
-	const mine = receipts.filter((r) => r.page_sha256 === sha);
-	const valid = mine.filter((r) => receiptProblems(r, html).length === 0);
-	const passing = valid.filter((r) => r.verdict === 'pass');
-	const failing = valid.filter((r) => r.verdict === 'fail');
-	const seats = [...new Set(passing.map((r) => r.reviewer_id))];
-	const need = level >= 1 ? 3 : 1;
-	return { digest: sha, receipts: mine.length, valid: valid.length, passing: passing.length, failing: failing.length, distinct_seats: seats, need, ok: seats.length >= need && failing.length === 0 };
+const isRenderReceipt = (r) => Boolean(r) && typeof r === 'object' && r.type === 'render';
+
+/** The author session the store's render receipt binds to one page digest. */
+function renderAuthor(receipts, digest) {
+	const renders = receipts.filter(isRenderReceipt);
+	const binding = renders.find((r) => r.page_sha256 === digest && typeof r.author_session === 'string' && r.author_session.length > 0);
+	return { renders, binding: binding ?? null };
 }
 
-/** Digest lookup without a page: seats that reviewed the bytes named by the digest prefix. */
-export function showByDigest(receipts, prefix, level = 1) {
-	const mine = receipts.filter((r) => typeof r.page_sha256 === 'string' && r.page_sha256.startsWith(prefix));
-	// A prefix naming two or more full digests carries no quorum: neither full digest holds
-	// the seats, and counting them together would certify reviews of different pages. Refuse
-	// before counting sessions. (Zero matches keep the legacy uncoded refusal below.)
-	const full = [...new Set(mine.map((r) => r.page_sha256))];
-	if (full.length > 1) return { digest_prefix: prefix, receipts: mine.length, valid: 0, passing: 0, failing: 0, distinct_seats: [], need: level >= 1 ? 3 : 1, ok: false, code: 'R43_AMBIGUOUS_DIGEST' };
-	// Without the page there is no rendered-by to compare, so the strongest check available is that
-	// the receipt carries a harness session and a cue; a forged receipt still needs both.
-	const valid = mine.filter((r) => r.reviewer_id && r.reviewer_session && Array.isArray(r.cues) && r.cues.length > 0 && (r.verdict === 'pass' || r.verdict === 'fail'));
-	const passing = valid.filter((r) => r.verdict === 'pass');
-	const failing = valid.filter((r) => r.verdict === 'fail');
+/** What makes a review receipt structurally valid; session binding is checked separately. */
+function reviewProblems(receipt) {
+	const problems = [];
+	if (!receipt || typeof receipt !== 'object') return ['no receipt'];
+	if (!receipt.reviewer_id) problems.push('no reviewer identity');
+	if (!receipt.reviewer_session) problems.push('no reviewer session');
+	if (!Array.isArray(receipt.cues) || receipt.cues.length < 1) problems.push('no cue recorded');
+	if (receipt.verdict !== 'pass' && receipt.verdict !== 'fail') problems.push('verdict must be pass or fail');
+	return problems;
+}
+
+/** Count distinct non-author reviewer sessions bound to one page digest. */
+function countReviews(reviews, authorSession, level) {
+	let sameSession = false;
+	const accepted = [];
+	const sessions = new Set();
+	for (const r of reviews) {
+		if (reviewProblems(r).length > 0) continue;
+		if (r.reviewer_session === authorSession || sessions.has(r.reviewer_session)) {
+			sameSession = true;
+			continue;
+		}
+		sessions.add(r.reviewer_session);
+		accepted.push(r);
+	}
+	const passing = accepted.filter((r) => r.verdict === 'pass');
+	const failing = accepted.filter((r) => r.verdict === 'fail');
 	const seats = [...new Set(passing.map((r) => r.reviewer_id))];
+	const passingSessions = [...new Set(passing.map((r) => r.reviewer_session))];
 	const need = level >= 1 ? 3 : 1;
-	return { digest_prefix: prefix, receipts: mine.length, valid: valid.length, passing: passing.length, failing: failing.length, distinct_seats: seats, need, ok: seats.length >= need && failing.length === 0 };
+	const ok = !sameSession && passingSessions.length >= need && failing.length === 0;
+	return {
+		valid: accepted.length,
+		passing: passing.length,
+		failing: failing.length,
+		distinct_seats: seats,
+		distinct_sessions: passingSessions,
+		need,
+		ok,
+		...(sameSession ? { code: 'R43_SAME_SESSION' } : {}),
+	};
+}
+
+/** Aggregate receipts for one page: the author session comes from the store's render receipt. */
+export function showReceipts(receipts, html, level = 1) {
+	const sha = sha256(html);
+	const mine = receipts.filter((r) => r && typeof r === 'object' && r.page_sha256 === sha);
+	const { renders, binding } = renderAuthor(receipts, sha);
+	const need = level >= 1 ? 3 : 1;
+	const tampered = renders.some((r) => r.page_sha256 !== sha);
+	if (tampered || !binding) {
+		return {
+			digest: sha,
+			receipts: mine.length,
+			valid: 0,
+			passing: 0,
+			failing: 0,
+			distinct_seats: [],
+			distinct_sessions: [],
+			need,
+			ok: false,
+			code: tampered ? 'R43_TAMPERED_BINDING' : 'R43_MISSING_BINDING',
+		};
+	}
+	const reviews = mine.filter((r) => !isRenderReceipt(r));
+	return { digest: sha, receipts: mine.length, ...countReviews(reviews, binding.author_session, level) };
+}
+
+/** Digest lookup: ambiguity and render binding are refused before session comparison. */
+export function showByDigest(receipts, prefix, level = 1) {
+	const mine = receipts.filter((r) => r && typeof r === 'object' && typeof r.page_sha256 === 'string' && r.page_sha256.startsWith(prefix));
+	const full = [...new Set(mine.map((r) => r.page_sha256))];
+	const need = level >= 1 ? 3 : 1;
+	const empty = { digest_prefix: prefix, receipts: mine.length, valid: 0, passing: 0, failing: 0, distinct_seats: [], distinct_sessions: [], need, ok: false };
+	// A prefix naming two or more full digests carries no quorum: refuse before counting.
+	if (full.length > 1) return { ...empty, code: 'R43_AMBIGUOUS_DIGEST' };
+	// Zero matches keep the legacy uncoded refusal.
+	if (full.length === 0) return empty;
+	const target = full[0];
+	const binding = receipts.filter(isRenderReceipt).find((r) => r.page_sha256 === target && typeof r.author_session === 'string' && r.author_session.length > 0);
+	if (!binding) return { ...empty, code: 'R43_MISSING_BINDING' };
+	const reviews = mine.filter((r) => !isRenderReceipt(r));
+	return { digest_prefix: prefix, receipts: mine.length, ...countReviews(reviews, binding.author_session, level) };
 }
 
 function identity() {
