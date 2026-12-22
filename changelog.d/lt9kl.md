@@ -1,0 +1,1 @@
+- The gate's own verdict-incomplete checker contract now stages its fixture repositories on the local gate-work root inside an ovnfs checkout and scales its parallel-wait polls with host load, so a busy machine or an ovnfs checkout no longer turns a real parallel-harness failure into a refused save.

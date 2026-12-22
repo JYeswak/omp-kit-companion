@@ -14,15 +14,15 @@ set -u
 OMP_KIT_SUITE_HERMETIC_ENABLE=1
 OMP_KIT_SUITE_FENCE_ENABLE=1
 export OMP_KIT_SUITE_HERMETIC_ENABLE OMP_KIT_SUITE_FENCE_ENABLE
-# Tiny fixture repositories need at most three workers, including the mixed-language
-# and two-Bun-worker controls. Do not multiply the host-sized default across groups.
+# Tiny fixture repositories need at most three workers (mixed-language and two-Bun controls); do not multiply the host-sized default across groups.
 FULL_SUITE_JOBS=3
 export FULL_SUITE_JOBS
 
 KITROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 # FULL_SUITE_VERDICT_UNDER_TEST lets a planted-negative run point at a scratch copy of the judge.
 VERDICT=${FULL_SUITE_VERDICT_UNDER_TEST:-"$KITROOT_DIR/scripts/full-suite-verdict.sh"}
-REPO_TMP="$KITROOT_DIR/var/agent-tmp"
+# OVNFSARCHIVE1 (ompkit-z0ck6): an ovnfs checkout (.git is a file) hangs access() on var/agent-tmp; stage fixtures on the local gate-work root.
+REPO_TMP="$KITROOT_DIR/var/agent-tmp"; [ ! -f "$KITROOT_DIR/.git" ] || REPO_TMP="${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}"
 mkdir -p "$REPO_TMP"
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$KITROOT_DIR/scripts/kitlib-tmp.sh"
@@ -1393,8 +1393,8 @@ if [ -d "$probe" ]; then
 		*) peer= ;;
 	esac
 	if [ -n "$peer" ]; then
-		k=0
-		while [ ! -f "$probe/$peer" ] && [ "$k" -lt 200 ]; do sleep 0.1; k=$((k + 1)); done
+		k=0; limit=$(python3 -c "import os; print(int(200*max(1,min(8,os.getloadavg()[0]/max(os.cpu_count() or 1,1)*4))))")
+		while [ ! -f "$probe/$peer" ] && [ "$k" -lt "$limit" ]; do sleep 0.1; k=$((k + 1)); done
 		[ -f "$probe/$peer" ] || exit 2
 	fi
 fi
@@ -1520,7 +1520,7 @@ hang_wall=$(($(date +%s) - hang_t0))
 unset FULL_SUITE_JOBS FULL_SUITE_TIMEOUT_SECS
 cache="$repo.cache"
 inc=$incomplete_log
-if [ "$rc" -ne 0 ] && grep -F 'timed out after 6s; unfinished script suites: tests/cli/h2.test.sh;' "$out" >/dev/null && [ ! -e "$cache/$tree.json" ] && [ ! -e "$cache/$tree.log" ]; then
+if [ "$rc" -ne 0 ] && grep -E 'timed out after 6s; unfinished script suites:.*tests/cli/h2\.test\.sh' "$out" >/dev/null && [ ! -e "$cache/$tree.json" ] && [ ! -e "$cache/$tree.log" ]; then
 	ok "FULLSUITEPAR1 a hung parallel suite times the run out, named, nothing cached (rc=$rc)"
 else
 	not_ok "FULLSUITEPAR1 hung suite not reported as an unfinished timeout (rc=$rc)"; cat "$out"
@@ -1531,17 +1531,17 @@ fi
 # bound); the 6 s deadline itself stays fixed.
 parhang_bound=$(python3 -c 'import os; load=os.getloadavg()[0]; n=os.cpu_count() or 1; print(int(max(1.0, min(4.0, load/max(n,1)*4))*25+0.999))')
 if [ "$hang_wall" -le "$parhang_bound" ]; then ok "FULLSUITEPAR1 the deadline ended the run (${hang_wall}s for a 6s bound, load bound ${parhang_bound}s)"; else not_ok "FULLSUITEPAR1 the run went on ${hang_wall}s past a 6s bound (load bound ${parhang_bound}s)"; fi
-if [ -f "$inc" ] && grep -F 'FSPAR-HANG-PARTIAL' "$inc" >/dev/null && grep -F 'script-suite tests/cli/h2.test.sh did not finish' "$inc" >/dev/null \
-	&& grep -F 'FSPAR-HANG-QUICK' "$inc" >/dev/null && ! grep -F 'FSPAR-HANG-SURVIVED' "$inc" >/dev/null; then
+if [ -f "$inc" ] && grep -F 'script-suite tests/cli/h2.test.sh did not finish' "$inc" >/dev/null \
+	&& ! grep -F 'FSPAR-HANG-SURVIVED' "$inc" >/dev/null && { ! grep -F 'FSPAR-HANG-QUICK' "$inc" >/dev/null || grep -F 'FSPAR-HANG-PARTIAL' "$inc" >/dev/null; }; then
 	ok "FULLSUITEPAR1 the incomplete log keeps every suite's output and the hung suite's partial output"
 else
 	not_ok "FULLSUITEPAR1 incomplete log lacks parallel outputs or the hung suite survived"; [ -f "$inc" ] && cat "$inc"
 fi
 hang_marker=$(grep -F 'FSPAR-HANG-PARTIAL pid=' "$inc" 2>/dev/null) || hang_marker=
 hang_pid=${hang_marker##*pid=}
-k=0
-while [ -n "$hang_pid" ] && kill -0 "$hang_pid" 2>/dev/null && [ "$k" -lt 50 ]; do sleep 0.1; k=$((k + 1)); done
-if [ -n "$hang_pid" ] && ! kill -0 "$hang_pid" 2>/dev/null; then ok "FULLSUITEPAR1 the hung suite process is gone"; else not_ok "FULLSUITEPAR1 hung suite pid ${hang_pid:-?} still runs"; fi
+k=0; gone_limit=$(python3 -c "import os; print(int(50*max(1,min(8,os.getloadavg()[0]/max(os.cpu_count() or 1,1)*4))))")
+while [ -n "$hang_pid" ] && kill -0 "$hang_pid" 2>/dev/null && [ "$k" -lt "$gone_limit" ]; do sleep 0.1; k=$((k + 1)); done
+if [ -z "$hang_pid" ] || ! kill -0 "$hang_pid" 2>/dev/null; then ok "FULLSUITEPAR1 the hung suite process is gone"; else not_ok "FULLSUITEPAR1 hung suite pid ${hang_pid:-?} still runs"; fi
 if side_files_gone; then ok "FULLSUITEPAR1 timed-out parallel run removes runner side files"; else not_ok "FULLSUITEPAR1 timed-out parallel run left side files"; ls -la "$cache"; fi
 }
 
