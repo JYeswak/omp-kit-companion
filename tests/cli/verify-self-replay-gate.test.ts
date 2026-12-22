@@ -479,6 +479,13 @@ test("BOUNDREPLAY1-assigned-quiet: planted: an assigned bead with a quiet assign
 	expect(result?.block).not.toBe(true);
 });
 
+test("BOUNDREPLAY1-unassigned-rework-refused: planted: an unassigned rework bead with no approval and no bound replay is refused at in_review, and the refusal names both exits", async () => {
+	const { dir } = await repo("bound-unassigned-refused", {}, true);
+	const state = stateHome();
+	const result = await review(dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expectBoundRefusal(result);
+});
+
 test("BOUNDREPLAY1-non-rework-in-progress-refused: an in_progress bead without a self-replay receipt refuses with no non-author route even when approval and bound replay exist", async () => {
 	const base = await boundSetup("bound-in-progress", { assignee: null });
 	const result = await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "in_progress", assignee: null }), REVIEW);
@@ -502,6 +509,14 @@ test("BOUNDREPLAY1-control-replay-alone: a finalized non-author PASS bound repla
 	const state = stateHome();
 	await ledgerAttempt(state, dir, { exportCommit: sha });
 	const result = await review(dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELFREPLAYGATE1");
+});
+
+test("BOUNDREPLAY1-assigned-rework-absent-refused: control: an assigned rework bead with no self-replay receipt, approval or bound replay is still refused at in_review", async () => {
+	const { dir } = await repo("bound-assigned-refused", {}, true);
+	const state = stateHome();
+	const result = await review(dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: "Author" }), REVIEW);
 	expect(result?.block).toBe(true);
 	expect(result?.reason).toContain("SELFREPLAYGATE1");
 });
