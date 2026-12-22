@@ -511,12 +511,19 @@ function selectedRunner(fixture: SelectedFixture, mode: SelectedFixtureMode, loc
 	return { execute, calls, planned };
 }
 
-test("LANDRETESTREMOTE1 small local and exact remote selections preserve publication rules", async () => {
+test("LANDRETESTREMOTE1 small and large selections run remote first and preserve publication rules", async () => {
+	// RETESTREMOTE1: a selection that would fit the local budget still runs on the workers, never on the Studio.
 	const fast = await selectedFixture({ "tests/small.test.ts": 500 });
-	const local = selectedRunner(fast, "green");
-	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, local.execute))
+	const small = selectedRunner(fast, "green");
+	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, small.execute))
 		.toMatchObject({ status: "PASS", selected: ["tests/small.test.ts"], ran: 1 });
-	expect(local.calls).toEqual(["./tests/small.test.ts"]);
+	expect(small.calls).toEqual(["plan", "run"]);
+	expect(small.planned).toEqual(["tests/small.test.ts"]);
+	// An UNRUN remote result falls back to the Studio only when the selection fits its budget.
+	const fallback = selectedRunner(fast, "cancelled");
+	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, fallback.execute))
+		.toMatchObject({ status: "PASS", selected: ["tests/small.test.ts"], ran: 1 });
+	expect(fallback.calls).toEqual(["plan", "run", "./tests/small.test.ts"]);
 
 	const paths = ["tests/a-long.test.ts", "tests/b-script.test.sh", "tests/z-mac.test.ts"];
 	// A single measured long file is enough to offload, not a test-count threshold.

@@ -417,11 +417,18 @@ export async function retestReparentedCandidate(repo: string, base: string, cand
 			cwd: scripts, env: toolEnv, deadline_s: Math.min(budget, remaining()), max_output_bytes: 1024 * 1024,
 		});
 		const timingDir = await timingDirectory(candidateTree.cwd, repo, tool);
-		if (await estimatedLocalMs(candidateTree.cwd, timingDir, selected) < remaining() * 1000)
-			return await runLocalSelection(repo, candidateTree.cwd, selected, remaining, execute);
+		// RETESTREMOTE1: the workers run the selection first, so a loaded Studio never times out a re-test. The
+		// Studio runs only platform-local files, or the whole selection when the remote run is UNRUN and fits.
+		const fitsLocal = await estimatedLocalMs(candidateTree.cwd, timingDir, selected) < remaining() * 1000;
+		const localFallback = (unrun: RetestRecord) => fitsLocal && remaining() > 0 ? runLocalSelection(repo, candidateTree.cwd, selected, remaining, execute) : unrun;
 		const subject = { repo, candidate, tree, exported: candidateTree.cwd, selected, timingDir, tool, remaining };
-		const local = await remoteLocalFiles(subject);
-		if (local.length === selected.length) return retestUnrun(selected, "over-budget selection is entirely platform-local; full gate required");
+		let local: string[];
+		try {
+			local = await remoteLocalFiles(subject);
+		} catch (error) {
+			return await localFallback(retestUnrun(selected, `remote selected re-test unqualified: ${previewText(error instanceof Error ? error.message : String(error), 300)}`));
+		}
+		if (local.length === selected.length) return await localFallback(retestUnrun(selected, "over-budget selection is entirely platform-local; full gate required"));
 		// Platform-local tests may write in their export. Never let them race the packaging
 		// of the coordinator's judge closure; isolate them only for a mixed selection.
 		if (local.length) {
@@ -437,7 +444,7 @@ export async function retestReparentedCandidate(repo: string, base: string, cand
 		const ran = remoteResult.ran + (localResult?.ran ?? 0);
 		const failure = remoteResult.status === "FAIL" ? remoteResult : localResult?.status === "FAIL" ? localResult : null;
 		if (failure !== null) return { ...failure, selected, ran, failed: remoteResult.failed + (localResult?.failed ?? 0) };
-		if (remoteResult.status === "UNRUN") return { ...remoteResult, ran };
+		if (remoteResult.status === "UNRUN") return await localFallback({ ...remoteResult, ran });
 		if (localResult?.status === "UNRUN") return { ...localResult, selected, ran };
 		const selectorCommit = selector === baseSelector ? base : candidate;
 		return { ...remoteResult, ran: selected.length,
