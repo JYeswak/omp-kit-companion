@@ -8,7 +8,7 @@ import { nativeBr } from "./lib/native-br.ts";
 import { unlinkSync } from "node:fs";
 import { callerScratchRoot } from "../../src/runtime.ts";
 import { readJsonl } from "../../src/kitlib/jsonl.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, mutableFixtureRoot } from "./fixture-process.ts";
 import { fixturePycachePrefix } from "./lib/fixture-pycache.ts";
 
 // Each scenario owns its scratch, tracker, authority and environment. No case
@@ -945,9 +945,9 @@ type HermeticFixture = {
 	backend: string;
 	cleanup(): void;
 };
-
+/** br 0.7.6 publishes `.beads/beads.base.jsonl` beside `issues.jsonl` on `sync --flush-only`; an ovnfs mount cannot certify it, so the database stays on mutableFixtureRoot()'s real disk. */
 function hermeticFixture(): HermeticFixture {
-	const fixtureRoot = join(root, "var/agent-tmp");
+	const fixtureRoot = mutableFixtureRoot(join(root, "var/agent-tmp"));
 	mkdirSync(fixtureRoot, { recursive: true });
 	const scratch = ownedTmp("shim-hermetic-test", { root: fixtureRoot });
 	const bin = join(scratch.path, "bin");
