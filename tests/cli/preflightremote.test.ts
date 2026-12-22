@@ -127,6 +127,10 @@ async function runPython(mode: string, tamper = false) {
 		env: {
 			...process.env,
 			PREFLIGHTREMOTE_MODULE: process.env.PREFLIGHTREMOTE_MODULE ?? "",
+			// The fixture repo commits; the host's global config (fleet core.hooksPath) must not judge it.
+			GIT_CONFIG_GLOBAL: "/dev/null",
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CEILING_DIRECTORIES: work,
 			RCH_STUB_LOG: log,
 			RCH_STUB_TAMPER: tamper ? "1" : "0",
 			TMPDIR: join(work, "tmp"),
