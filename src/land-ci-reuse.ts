@@ -8,6 +8,7 @@ import { prCiForCommit, type PrCiVerdict } from "./pr.ts";
  */
 export function exactCandidateGreenPrCi(repo: string, candidate: string, supplied?: PrCiVerdict): PrCiVerdict | null {
 	if (supplied !== undefined && supplied.state === "green" && supplied.sha === candidate) return supplied;
+	if (process.env.OMP_KIT_LAND_REUSE_PR_CI !== "1") return null;
 	const read = prCiForCommit(repo, candidate);
 	return read.state === "green" && read.sha === candidate ? read : null;
 }

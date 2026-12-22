@@ -3948,7 +3948,7 @@ async function prepareExactParentAttempt(
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
-	admission.timing = timing; admission.ci = ci;
+	admission.timing = timing; if (process.env.OMP_KIT_LAND_REUSE_PR_CI === "1") admission.ci = ci; // default land runs the local fresh gate; PR CI reuse is opt-in
 	let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
 	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
