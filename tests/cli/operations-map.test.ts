@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { loadLifecycleManifest, renderOperationsMapDoc, validateLifecycleManifest, type LifecycleManifest } from "../../src/lifecycle.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
+// The planted parent run names OPSMAP_SCRIPT so the test drives the parent script copy.
+const OPSMAP_SCRIPT = process.env.OPSMAP_SCRIPT ?? "scripts/lifecycle-check.ts";
 
 const EXPECTED_OPERATIONS_MAP = `---
 status: current
@@ -148,3 +154,417 @@ test("OPSMAP1 render link chain", async () => {
 	// Golden equality is the determinism assertion: the renderer reads no clock.
 	expect(renderOperationsMapDoc(manifest, metrics)).toBe(EXPECTED_OPERATIONS_MAP);
 });
+
+type Snapshot = {
+	version: number;
+	land_tip: {
+		source: string;
+		unknown: boolean;
+		event_count: number;
+		by_event: Record<string, number>;
+		elapsed_ms: { n: number; median: number; p95: number };
+	};
+	conveyor: {
+		source: string;
+		unknown: boolean;
+		sampled_attempts: number;
+		end_states: Record<string, number>;
+	};
+};
+
+const SCRIPT = resolve(ROOT, OPSMAP_SCRIPT);
+
+function runOpsmap(argv: string[], cwd: string) {
+	return runFixture([process.execPath, SCRIPT, ...argv], { cwd });
+}
+
+function stderrText(result: { stderr: Uint8Array }): string {
+	return new TextDecoder().decode(result.stderr);
+}
+
+function writeText(path: string, content: string): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, content);
+}
+
+function copyRepoFile(rel: string, root: string): void {
+	writeText(join(root, rel), readFileSync(join(ROOT, rel), "utf8"));
+}
+
+function seedRoot(root: string): LifecycleManifest {
+	copyRepoFile("docs/lifecycle.json", root);
+	const manifest = JSON.parse(readFileSync(join(ROOT, "docs", "lifecycle.json"), "utf8")) as LifecycleManifest;
+	for (const row of manifest.rows) {
+		for (const rel of [row.doc, row.test]) {
+			if (typeof rel === "string" && rel !== "") copyRepoFile(rel, root);
+		}
+		for (const link of row.links ?? []) {
+			for (const via of link.via) {
+				if (existsSync(join(ROOT, via)) && statSync(join(ROOT, via)).isFile()) copyRepoFile(via, root);
+			}
+		}
+	}
+	return manifest;
+}
+
+function writeLedger(dir: string, file: string, bead: string, repo: string, attempt: number, state: string): void {
+	writeText(join(dir, file), `${JSON.stringify({ v: 1, bead, repo, attempt, state })}\n`);
+}
+
+function writeEvents(path: string, rows: { event: string; elapsed_ms: number }[]): void {
+	writeText(path, `${rows.map((row, index) => JSON.stringify({
+		version: 1, at: `2026-12-0${(index % 9) + 1}T00:00:00Z`, candidate: `candidate-${index}`, base: "base", ...row,
+	})).join("\n")}\n`);
+}
+
+function setMtime(path: string, seconds: number): void {
+	utimesSync(path, seconds, seconds);
+}
+
+function readSnapshot(path: string): Snapshot {
+	return JSON.parse(readFileSync(path, "utf8")) as Snapshot;
+}
+
+function sourceTree(root: string): string {
+	const entries: string[] = [];
+	const walk = (dir: string): void => {
+		for (const name of readdirSync(dir).sort()) {
+			const path = join(dir, name);
+			const stat = statSync(path);
+			const rel = relative(root, path);
+			if (stat.isDirectory()) {
+				entries.push(`d ${rel}`);
+				walk(path);
+			} else {
+				const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+				entries.push(`f ${rel} ${stat.size} ${Math.trunc(stat.mtimeMs)} ${digest}`);
+			}
+		}
+	};
+	walk(root);
+	return entries.join("\n");
+}
+
+test("OPSMAP1 derive fixture counts", () => {
+	const source = ownedTmp("opsmap-derive-counts-src").path;
+	const out = ownedTmp("opsmap-derive-counts-out").path;
+	const manifest = seedRoot(out);
+	const pipeline = join(source, "var", "pipeline");
+	writeLedger(pipeline, "a.attempt1.json", "a", source, 1, "BLOCKED:plan-gate");
+	setMtime(join(pipeline, "a.attempt1.json"), 1_700_000_100);
+	writeLedger(pipeline, "a.json", "a", source, 1, "CLOSED");
+	setMtime(join(pipeline, "a.json"), 1_700_000_200);
+	writeLedger(pipeline, "b.json", "b", source, 1, "BLOCKED:needs-spec");
+	writeText(join(pipeline, "c.result.json"), "{}");
+	writeLedger(pipeline, "d.json", "d", join(source, "other-dir"), 1, "CLOSED");
+	writeLedger(pipeline, "e.json", "e", source, 1, "ADMITTED");
+	writeEvents(join(source, ".git", "omp-kit", "land-tip-events.jsonl"), [
+		{ event: "PUBLISHED", elapsed_ms: 900 },
+		{ event: "NOT_TIP", elapsed_ms: 50 },
+		{ event: "PUBLISHED", elapsed_ms: 100 },
+		{ event: "PUBLISHED", elapsed_ms: 500 },
+		{ event: "PUBLISHED", elapsed_ms: 300 },
+	]);
+	const result = runOpsmap(["--operations-map-derive", "--census-root", source, "--root", out], out);
+	expect(result.rc).toBe(0);
+	const metricsPath = join(out, "docs", "operations-map.metrics.json");
+	const docPath = join(out, "docs", "operations-map.md");
+	const metrics = readSnapshot(metricsPath);
+	expect(metrics.version).toBe(1);
+	expect(metrics.land_tip).toEqual({
+		source: "git-dir:omp-kit/land-tip-events.jsonl", unknown: false, event_count: 5,
+		by_event: { NOT_TIP: 1, PUBLISHED: 4 }, elapsed_ms: { n: 4, median: 300, p95: 900 },
+	});
+	expect(metrics.conveyor).toEqual({
+		source: "dir:var/pipeline", unknown: false, sampled_attempts: 2,
+		end_states: { CLOSED: 1, "BLOCKED:needs-spec": 1 },
+	});
+	expect(readFileSync(docPath, "utf8")).toBe(renderOperationsMapDoc(manifest, metrics));
+	const firstMetrics = readFileSync(metricsPath);
+	const firstDoc = readFileSync(docPath);
+	const shuffled: [string, string][] = [
+		["e.json", "ADMITTED"], ["c.result.json", ""], ["b.json", "BLOCKED:needs-spec"],
+		["d.json", "CLOSED"], ["a.attempt1.json", "BLOCKED:plan-gate"], ["a.json", "CLOSED"],
+	];
+	for (const [name, state] of shuffled) {
+		const path = join(pipeline, name);
+		if (name === "c.result.json") writeText(path, "{}");
+		else writeLedger(pipeline, name, name.slice(0, 1), name === "d.json" ? join(source, "other-dir") : source, 1, state);
+		setMtime(path, name === "a.json" ? 1_700_000_200 : 1_700_000_100);
+	}
+	const again = runOpsmap(["--operations-map-derive", "--census-root", source, "--root", out], out);
+	expect(again.rc).toBe(0);
+	expect(readFileSync(metricsPath).equals(firstMetrics)).toBe(true);
+	expect(readFileSync(docPath).equals(firstDoc)).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+test("OPSMAP1 derive absent source UNKNOWN", () => {
+	const eventsOnly = ownedTmp("opsmap-absent-events").path;
+	const out1 = ownedTmp("opsmap-absent-events-out").path;
+	seedRoot(out1);
+	writeEvents(join(eventsOnly, ".git", "omp-kit", "land-tip-events.jsonl"), [
+		{ event: "PUBLISHED", elapsed_ms: 100 }, { event: "PUBLISHED", elapsed_ms: 300 },
+		{ event: "PUBLISHED", elapsed_ms: 500 }, { event: "PUBLISHED", elapsed_ms: 900 },
+	]);
+	let result = runOpsmap(["--operations-map-derive", "--census-root", eventsOnly, "--root", out1], out1);
+	expect(result.rc).toBe(0);
+	let metrics = readSnapshot(join(out1, "docs", "operations-map.metrics.json"));
+	expect(metrics.land_tip.unknown).toBe(false);
+	expect(metrics.land_tip.elapsed_ms.median).toBe(300);
+	expect(metrics.conveyor.unknown).toBe(true);
+	expect(metrics.conveyor.sampled_attempts).toBe(0);
+	expect(metrics.conveyor.end_states).toEqual({});
+	let doc = readFileSync(join(out1, "docs", "operations-map.md"), "utf8");
+	expect(doc).toContain("| `conveyor_end_states` | `dir:var/pipeline` | `state` | `count` | UNKNOWN |");
+
+	const ledgerOnly = ownedTmp("opsmap-absent-ledger").path;
+	const out2 = ownedTmp("opsmap-absent-ledger-out").path;
+	seedRoot(out2);
+	writeLedger(join(ledgerOnly, "var", "pipeline"), "b.json", "b", ledgerOnly, 1, "BLOCKED:needs-spec");
+	result = runOpsmap(["--operations-map-derive", "--census-root", ledgerOnly, "--root", out2], out2);
+	expect(result.rc).toBe(0);
+	metrics = readSnapshot(join(out2, "docs", "operations-map.metrics.json"));
+	expect(metrics.land_tip.unknown).toBe(true);
+	expect(metrics.land_tip.elapsed_ms).toEqual({ n: 0, median: 0, p95: 0 });
+	expect(metrics.conveyor.unknown).toBe(false);
+	expect(metrics.conveyor.sampled_attempts).toBe(1);
+	expect(metrics.conveyor.end_states).toEqual({ "BLOCKED:needs-spec": 1 });
+	doc = readFileSync(join(out2, "docs", "operations-map.md"), "utf8");
+	expect(doc).toContain("| `land_tip_elapsed` | `git-dir:omp-kit/land-tip-events.jsonl` | `elapsed_ms` | `ms` | UNKNOWN |");
+
+	const neither = ownedTmp("opsmap-absent-neither").path;
+	const out3 = ownedTmp("opsmap-absent-neither-out").path;
+	seedRoot(out3);
+	result = runOpsmap(["--operations-map-derive", "--census-root", neither, "--root", out3], out3);
+	expect(result.rc).toBe(0);
+	metrics = readSnapshot(join(out3, "docs", "operations-map.metrics.json"));
+	expect(metrics.land_tip.unknown).toBe(true);
+	expect(metrics.conveyor.unknown).toBe(true);
+	expect(metrics.conveyor.end_states).toEqual({});
+	doc = readFileSync(join(out3, "docs", "operations-map.md"), "utf8");
+	expect(doc).toContain("| `land_tip_elapsed` | `git-dir:omp-kit/land-tip-events.jsonl` | `elapsed_ms` | `ms` | UNKNOWN |");
+	expect(doc).toContain("| `conveyor_end_states` | `dir:var/pipeline` | `state` | `count` | UNKNOWN |");
+}, fixtureDeadlineS() * 1000);
+
+test("OPSMAP1 doc drift", () => {
+	const root = ownedTmp("opsmap-doc-drift").path;
+	const manifest = seedRoot(root);
+	const metrics: Snapshot = {
+		version: 1,
+		land_tip: {
+			source: "git-dir:omp-kit/land-tip-events.jsonl", unknown: false, event_count: 4,
+			by_event: { PUBLISHED: 4 }, elapsed_ms: { n: 4, median: 300, p95: 900 },
+		},
+		conveyor: {
+			source: "dir:var/pipeline", unknown: false, sampled_attempts: 2,
+			end_states: { CLOSED: 1, "BLOCKED:needs-spec": 1 },
+		},
+	};
+	const metricsPath = join(root, "docs", "operations-map.metrics.json");
+	const docPath = join(root, "docs", "operations-map.md");
+	writeText(metricsPath, `${JSON.stringify(metrics, null, "\t")}\n`);
+	writeText(docPath, renderOperationsMapDoc(manifest, metrics));
+	expect(existsSync(join(root, ".git"))).toBe(false);
+	let result = runOpsmap(["--operations-map-check", "--root", root], root);
+	expect(result.rc).toBe(0);
+	const original = readFileSync(docPath, "utf8");
+	writeText(docPath, original.replace("`CLOSED`: 1", "`CLOSED`: 999"));
+	result = runOpsmap(["--operations-map-check", "--root", root], root);
+	expect(result.rc).toBe(1);
+	expect(stderrText(result).trim()).toBe("OPSMAP_DOC_DRIFT: docs/operations-map.md does not match docs/lifecycle.json and docs/operations-map.metrics.json");
+	writeText(docPath, original);
+	unlinkSync(docPath);
+	result = runOpsmap(["--operations-map-check", "--root", root], root);
+	expect(result.rc).toBe(1);
+	expect(stderrText(result).startsWith("OPSMAP_DOC_ABSENT:")).toBe(true);
+	writeText(docPath, original);
+	unlinkSync(metricsPath);
+	result = runOpsmap(["--operations-map-check", "--root", root], root);
+	expect(result.rc).toBe(1);
+	expect(stderrText(result).startsWith("OPSMAP_METRICS_ABSENT:")).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+test("OPSMAP1 derive census root split", () => {
+	const source = ownedTmp("opsmap-census-split-src").path;
+	const out = ownedTmp("opsmap-census-split-out").path;
+	const manifest = seedRoot(out);
+	const pipeline = join(source, "var", "pipeline");
+	writeLedger(pipeline, "a.attempt1.json", "a", source, 1, "BLOCKED:plan-gate");
+	setMtime(join(pipeline, "a.attempt1.json"), 1_700_000_100);
+	writeLedger(pipeline, "a.json", "a", source, 1, "CLOSED");
+	setMtime(join(pipeline, "a.json"), 1_700_000_200);
+	writeLedger(pipeline, "b.json", "b", source, 1, "BLOCKED:needs-spec");
+	writeText(join(pipeline, "c.result.json"), "{}");
+	writeLedger(pipeline, "d.json", "d", join(source, "other-dir"), 1, "CLOSED");
+	writeEvents(join(source, ".git", "omp-kit", "land-tip-events.jsonl"), [
+		{ event: "PUBLISHED", elapsed_ms: 100 }, { event: "PUBLISHED", elapsed_ms: 300 },
+		{ event: "PUBLISHED", elapsed_ms: 500 }, { event: "PUBLISHED", elapsed_ms: 900 },
+		{ event: "NOT_TIP", elapsed_ms: 50 },
+	]);
+	const before = sourceTree(source);
+	const metricsPath = join(out, "docs", "operations-map.metrics.json");
+	const docPath = join(out, "docs", "operations-map.md");
+	expect(existsSync(metricsPath)).toBe(false);
+	expect(existsSync(docPath)).toBe(false);
+	const result = runOpsmap(["--operations-map-derive", "--census-root", source, "--root", out], out);
+	expect(result.rc).toBe(0);
+	expect(sourceTree(source)).toBe(before);
+	const metrics = readSnapshot(metricsPath);
+	expect(metrics.land_tip.unknown).toBe(false);
+	expect(metrics.land_tip.elapsed_ms).toEqual({ n: 4, median: 300, p95: 900 });
+	expect(metrics.conveyor.unknown).toBe(false);
+	expect(metrics.conveyor.sampled_attempts).toBe(2);
+	expect(metrics.conveyor.end_states).toEqual({ CLOSED: 1, "BLOCKED:needs-spec": 1 });
+	const doc = readFileSync(docPath, "utf8");
+	expect(doc).toBe(renderOperationsMapDoc(manifest, metrics));
+	expect(doc).toContain("| `land_tip_elapsed` | `git-dir:omp-kit/land-tip-events.jsonl` | `elapsed_ms` | `ms` | 300 |");
+	expect(doc).toContain("| `conveyor_end_states` | `dir:var/pipeline` | `state` | `count` | 2 |");
+	expect(doc).toContain("| `BLOCKED:needs-spec` | `plan` | 1 |");
+	expect(doc).toContain("`CLOSED`: 1");
+	const firstMetrics = readFileSync(metricsPath);
+	const firstDoc = readFileSync(docPath);
+	const again = runOpsmap(["--operations-map-derive", "--census-root", source, "--root", out], out);
+	expect(again.rc).toBe(0);
+	expect(sourceTree(source)).toBe(before);
+	expect(readFileSync(metricsPath).equals(firstMetrics)).toBe(true);
+	expect(readFileSync(docPath).equals(firstDoc)).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+const CENSUS_STATES = [
+	"BLOCKED:plan-gate", "BLOCKED:needs-spec", "BLOCKED:admit:preflight", "BLOCKED:packet-over-budget",
+	"BLOCKED:pr-open", "BLOCKED:ROLE_NO_RESULT", "BLOCKED:ROLE_TIMEOUT", "BLOCKED:SECOND_REVIEW_STALE",
+	"BLOCKED:replay-fail", "BLOCKED:replay-checkout", "PARKED:pr-ci-red", "BLOCKED:pr-ci-unavailable",
+	"CANCELLED:operator", "BLOCKED:land--15", "BLOCKED:reviewer-gate", "BLOCKED:BUILDER_NOT_DONE",
+	"BLOCKED:CANDIDATE_ESCAPES_PATHS", "BLOCKED:CANDIDATE_NOT_DESCENDANT", "BLOCKED:pr-land-unverified",
+	"BLOCKED:verify-refused", "BLOCKED:boxes-open", "CLOSED", "BLOCKED:mystery",
+];
+
+const EXPECTED_BREAKS: Record<string, string> = {
+	"BLOCKED:plan-gate": "plan", "BLOCKED:needs-spec": "plan",
+	"BLOCKED:admit:preflight": "plan", "BLOCKED:packet-over-budget": "plan",
+	"BLOCKED:pr-open": "build", "BLOCKED:ROLE_NO_RESULT": "build",
+	"BLOCKED:ROLE_TIMEOUT": "build", "BLOCKED:SECOND_REVIEW_STALE": "build",
+	"BLOCKED:replay-fail": "build", "BLOCKED:replay-checkout": "build",
+	"PARKED:pr-ci-red": "build", "BLOCKED:pr-ci-unavailable": "build",
+	"CANCELLED:operator": "build", "BLOCKED:land--15": "build",
+	"BLOCKED:reviewer-gate": "build", "BLOCKED:BUILDER_NOT_DONE": "build",
+	"BLOCKED:CANDIDATE_ESCAPES_PATHS": "build", "BLOCKED:CANDIDATE_NOT_DESCENDANT": "build",
+	"BLOCKED:pr-land-unverified": "build", "BLOCKED:verify-refused": "verify",
+	"BLOCKED:boxes-open": "verify",
+};
+
+const EXPECTED_LINKS = [
+	{ from: "discover", to: "validate", via: ["intake"] },
+	{ from: "validate", to: "plan", via: [] },
+	{ from: "plan", to: "build", via: ["planning convert"] },
+	{ from: "build", to: "verify", via: ["land"] },
+	{ from: "verify", to: "release", via: ["verify"] },
+	{ from: "release", to: "launch", via: ["scripts/release-local.sh"] },
+	{ from: "launch", to: "operate", via: ["milestone launch"] },
+	{ from: "operate", to: "measure-value", via: ["value"] },
+	{ from: "measure-value", to: "revenue", via: [] },
+	{ from: "revenue", to: "learn", via: [] },
+	{ from: "learn", to: "discover", via: ["mine", "lessons add"] },
+];
+
+const EXPECTED_SPEEDS = [
+	{ name: "land_tip_elapsed", source: "git-dir:omp-kit/land-tip-events.jsonl", field: "elapsed_ms", unit: "ms" },
+	{ name: "conveyor_end_states", source: "dir:var/pipeline", field: "state", unit: "count" },
+];
+
+const EXPECTED_EDGES = [
+	"D[discover] -->|intake| V[validate]",
+	"V[validate] -->|gap| P[plan]",
+	"P -->|planning convert| B[build]",
+	"B[build] -->|land| Ve[verify]",
+	"Ve -->|verify| R[release]",
+	"R[release] -->|scripts/release-local.sh| L[launch]",
+	"L -->|milestone launch| O[operate]",
+	"O[operate] -->|value| M[measure-value]",
+	"M -->|gap| Rev[revenue]",
+	"Rev[revenue] -->|gap| Learn[learn]",
+	"Learn -->|mine, lessons add| D",
+];
+
+test("OPSMAP1 shipped breaks map", () => {
+	const source = ownedTmp("opsmap-shipped-src").path;
+	const out = ownedTmp("opsmap-shipped-out").path;
+	seedRoot(out);
+	const pipeline = join(source, "var", "pipeline");
+	CENSUS_STATES.forEach((state, index) => {
+		writeLedger(pipeline, `census-${index}.json`, `census-${index}`, source, 1, state);
+	});
+	writeEvents(join(source, ".git", "omp-kit", "land-tip-events.jsonl"), [
+		{ event: "PUBLISHED", elapsed_ms: 100 }, { event: "PUBLISHED", elapsed_ms: 300 },
+	]);
+	const metricsPath = join(out, "docs", "operations-map.metrics.json");
+	const docPath = join(out, "docs", "operations-map.md");
+	expect(existsSync(metricsPath)).toBe(false);
+	expect(existsSync(docPath)).toBe(false);
+	const result = runOpsmap(["--operations-map-derive", "--census-root", source, "--root", out], out);
+	expect(result.rc).toBe(0);
+	const loaded = loadLifecycleManifest(join(out, "docs", "lifecycle.json"));
+	expect(loaded.reason).toBe("ok");
+	const shipped = loaded.manifest as LifecycleManifest;
+	expect(validateLifecycleManifest(shipped, out)).toEqual([]);
+	const metrics = readSnapshot(metricsPath);
+	expect(metrics.conveyor.unknown).toBe(false);
+	expect(metrics.conveyor.sampled_attempts).toBe(23);
+	expect(metrics.conveyor.end_states).toEqual(Object.fromEntries(CENSUS_STATES.map(state => [state, 1])));
+	const doc = readFileSync(docPath, "utf8");
+	expect(doc).toBe(renderOperationsMapDoc(shipped, metrics));
+
+	const assertHandoffs = (manifest: LifecycleManifest): void => {
+		const links = manifest.rows.flatMap(row => (row.links ?? []).map(link => ({ from: row.phase, to: link.to, via: link.via })));
+		expect(links).toEqual(EXPECTED_LINKS);
+		expect(manifest.speeds).toEqual(EXPECTED_SPEEDS);
+	};
+	assertHandoffs(shipped);
+	const mermaidStart = doc.indexOf("```mermaid");
+	const mermaid = doc.slice(mermaidStart, doc.indexOf("```", mermaidStart + 3));
+	for (const edge of EXPECTED_EDGES) expect(mermaid).toContain(edge);
+
+	const assertBreaks = (manifest: LifecycleManifest, rendered: string): void => {
+		expect((manifest.breaks ?? []).length).toBe(21);
+		const table = Object.fromEntries((manifest.breaks ?? []).map(entry => [entry.class, entry.phase]));
+		expect(Object.keys(table).length).toBe(21);
+		expect(table).toEqual(EXPECTED_BREAKS);
+		const section = rendered.slice(rendered.indexOf("## Breaks"), rendered.indexOf("## Unmapped"));
+		for (const [cls, phase] of Object.entries(EXPECTED_BREAKS)) {
+			expect(section).toContain(`| \`${cls}\` | \`${phase}\` | 1 |`);
+		}
+		expect(section).not.toContain("`CLOSED`");
+		const unmapped = rendered.slice(rendered.indexOf("## Unmapped"), rendered.indexOf("## CLOSED"));
+		expect(unmapped).toContain("| `BLOCKED:mystery` | 1 |");
+		expect(unmapped).not.toContain("BLOCKED:plan-gate");
+	};
+	assertBreaks(shipped, doc);
+	const clone = (): LifecycleManifest => JSON.parse(JSON.stringify(shipped)) as LifecycleManifest;
+	const redirectedVia = clone();
+	redirectedVia.rows.find(row => row.phase === "build")!.links![0]!.via = ["planning convert"];
+	expect(() => assertHandoffs(redirectedVia)).toThrow();
+	const redirectedTo = clone();
+	redirectedTo.rows.find(row => row.phase === "verify")!.links![0]!.to = "launch";
+	expect(() => assertHandoffs(redirectedTo)).toThrow();
+	const emptiedVia = clone();
+	emptiedVia.rows.find(row => row.phase === "build")!.links![0]!.via = [];
+	expect(() => assertHandoffs(emptiedVia)).toThrow();
+	const changedSource = clone();
+	changedSource.speeds!.find(speed => speed.name === "land_tip_elapsed")!.source = "dir:var/pipeline";
+	expect(() => assertHandoffs(changedSource)).toThrow();
+	const changedField = clone();
+	changedField.speeds!.find(speed => speed.name === "conveyor_end_states")!.field = "elapsed_ms";
+	expect(() => assertHandoffs(changedField)).toThrow();
+	const deletedClass = clone();
+	deletedClass.breaks = deletedClass.breaks!.filter(entry => entry.class !== "BLOCKED:plan-gate");
+	expect(() => assertBreaks(deletedClass, renderOperationsMapDoc(deletedClass, metrics))).toThrow();
+	const movedClass = clone();
+	movedClass.breaks!.find(entry => entry.class === "BLOCKED:boxes-open")!.phase = "plan";
+	expect(() => assertBreaks(movedClass, renderOperationsMapDoc(movedClass, metrics))).toThrow();
+	const wildcard = clone();
+	wildcard.breaks = [
+		...wildcard.breaks!.filter(entry => entry.class !== "BLOCKED:ROLE_NO_RESULT" && entry.class !== "BLOCKED:ROLE_TIMEOUT"),
+		{ class: "BLOCKED:ROLE_*", phase: "build" },
+	];
+	expect(() => assertBreaks(wildcard, renderOperationsMapDoc(wildcard, metrics))).toThrow();
+}, fixtureDeadlineS() * 1000);

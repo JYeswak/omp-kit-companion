@@ -1,0 +1,46 @@
+{
+	"version": 1,
+	"land_tip": {
+		"source": "git-dir:omp-kit/land-tip-events.jsonl",
+		"unknown": false,
+		"event_count": 1642,
+		"by_event": {
+			"NOT_TIP": 857,
+			"PUBLISHED": 774,
+			"TIP_MOVED_DURING_GATE": 11
+		},
+		"elapsed_ms": {
+			"n": 774,
+			"median": 29875,
+			"p95": 128141
+		}
+	},
+	"conveyor": {
+		"source": "dir:var/pipeline",
+		"unknown": false,
+		"sampled_attempts": 100,
+		"end_states": {
+			"BLOCKED:BUILDER_NOT_DONE": 1,
+			"BLOCKED:CANDIDATE_ESCAPES_PATHS": 1,
+			"BLOCKED:CANDIDATE_NOT_DESCENDANT": 1,
+			"BLOCKED:ROLE_NO_RESULT": 5,
+			"BLOCKED:ROLE_TIMEOUT": 1,
+			"BLOCKED:SECOND_REVIEW_STALE": 4,
+			"BLOCKED:admit:preflight": 2,
+			"BLOCKED:boxes-open": 1,
+			"BLOCKED:land--15": 1,
+			"BLOCKED:needs-spec": 17,
+			"BLOCKED:packet-over-budget": 1,
+			"BLOCKED:plan-gate": 21,
+			"BLOCKED:pr-ci-unavailable": 2,
+			"BLOCKED:pr-open": 5,
+			"BLOCKED:replay-checkout": 1,
+			"BLOCKED:replay-fail": 2,
+			"BLOCKED:reviewer-gate": 1,
+			"BLOCKED:verify-refused": 1,
+			"CANCELLED:operator": 13,
+			"CLOSED": 16,
+			"PARKED:pr-ci-red": 3
+		}
+	}
+}

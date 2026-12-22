@@ -69,7 +69,7 @@ function supplied(value: string): boolean {
 	return !["", "-", "—", "(none)", "none", "n/a"].includes(value.toLowerCase());
 }
 
-function ledgerEndStates(resultDir: string, cwd: string): Histogram | null {
+export function ledgerEndStates(resultDir: string, cwd: string): Histogram | null {
 	const dir = lstatSync(resultDir, { throwIfNoEntry: false });
 	if (dir === undefined) return null;
 	if (!dir.isDirectory()) throw new Error("expected a real conveyor result directory");
