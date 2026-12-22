@@ -1,1 +1,0 @@
-- Give the stale-worktree check up to 60 seconds for commits with at least 200 staged text-line removals. Other checks and smaller diffs keep their 30-second limit, and stale or undeclared reverts are still refused.

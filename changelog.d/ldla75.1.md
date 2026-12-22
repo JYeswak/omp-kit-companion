@@ -1,2 +1,0 @@
-- Add a local Annus static-build consumer that refuses unpinned sources with `UNPINNED_SOURCE`, refuses an empty output with `EMPTY_DIST`, and requires a nonempty `dist/index.html` root entry page.
-- Read the Annus git HEAD from stdout so a bare checkout resolves its pinned revision instead of always refusing `UNPINNED_SOURCE`.

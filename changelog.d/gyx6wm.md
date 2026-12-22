@@ -1,1 +1,0 @@
-- `omp-kit planning score` and `omp-kit planning convert --dry-run` now refuse normative plan prose (must, never, always, only, required) unless it names an enforcing mechanism and a negative test that fails without it, or is labelled a convention with a reason; judgment words need an operational definition or named judge.

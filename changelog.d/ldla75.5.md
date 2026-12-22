@@ -1,1 +1,0 @@
-- Compose the real local Annus build, loopback serve, parity compare and site-repro CLI stages into one local pipeline run; refuse a skipped stage with `COMPOSED_STAGE_SKIPPED` and composed served bytes differing from the pinned reference at 390x844 or 1440x900 with `COMPOSED_PARITY_MISMATCH`.

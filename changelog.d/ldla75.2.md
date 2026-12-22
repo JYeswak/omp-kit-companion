@@ -1,1 +1,0 @@
-- `src/annus-local-serve.ts`: serve a fixture/local Annus dist over a loopback-only server; refuse `NON_LOOPBACK_SERVE` for any non-loopback bind and `SERVED_BYTES_MISMATCH` when served bytes differ from dist bytes.

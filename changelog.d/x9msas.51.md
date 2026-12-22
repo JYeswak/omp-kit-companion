@@ -1,1 +1,0 @@
-- `omp-kit land --queue` waits behind a verified pre-FIFO land process, reports the waiting position and holder's PID and candidate, and clears a stale holder after its PID is gone. If it cannot identify the process, it refuses without publishing.

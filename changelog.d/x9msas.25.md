@@ -1,1 +1,0 @@
-- `omp-kit land --queue` now waits its turn in a durable first-in, first-out queue. Progress shows position and the current holder; if the wait expires, the ticket leaves the queue without publishing.

@@ -1,1 +1,0 @@
-- Added a read-only conveyor preflight that returns the replay contract or reports missing prerequisites and packet problems before a role starts.

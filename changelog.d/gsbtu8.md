@@ -1,1 +1,0 @@
-- `planning convert --admit` reads bead details and dependency edges in batches, so large missions no longer start two tracker processes per bead. Timed-out, incomplete, or changed reads still return `UNKNOWN`.

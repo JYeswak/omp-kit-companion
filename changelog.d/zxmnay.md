@@ -1,1 +1,0 @@
-- Ordinary Bash commands no longer wait for the ZestStream Cast Codex pane-cap check. Matching spawn requests still fail closed if the check times out.

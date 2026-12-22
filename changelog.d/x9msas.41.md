@@ -1,1 +1,0 @@
-- Remind agents to run the next light step or use a remote worker instead of repeatedly sampling machine load and sleeping. One-shot diagnostics stay quiet.

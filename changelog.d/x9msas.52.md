@@ -1,2 +1,1 @@
-- CI policy transitions can obtain fresh hosted proof for an exact successor when main moves. The protected workflow tests that successor under the policy on the new base without replacing the reviewed PR’s own CI checks.
 - A CI-changing pull request can use its trusted prior-policy check when GitHub also lists an unused replay workflow. Land still refuses if that replay ran.

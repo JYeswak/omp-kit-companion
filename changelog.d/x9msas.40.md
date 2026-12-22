@@ -1,1 +1,0 @@
-- `omp-kit heavy` no longer defers ordinary, nested, or release-priority commands based on machine load. Slot, disk, and lease checks still apply; `--priority release` still takes precedence over queued ordinary work. The old `load.json` setting `release_load1_max` is ignored.

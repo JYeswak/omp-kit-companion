@@ -1,1 +1,0 @@
-- Recover a finalized pipeline builder result after an interrupted checkpoint without launching a second builder. Hold unresolved intents and refuse damaged checkpoints instead of treating them as missing.

@@ -4,6 +4,140 @@
 
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
+## [0.2.225] - 2026-12-22
+
+### Added
+
+- `omp-kit frontend check` auto-selects a sole look, accepts `--look NAME` for one named look, and checks every look with `--all`.
+- UI bead closes require passing frontend evidence for the reviewed export and a matching screenshot digest. The flywheel guard withholds finalized readiness claims after observed UI edits when the current evidence is missing or stale.
+- A standalone label update cannot shed `ui` or `frontend` from a UI bead to bypass that close gate; `--remove-label`, `--set-labels`, `--labels` and `br label remove` or `rename` are refused when they would drop the gating label.
+- `DESIGNGATE1` refuses a batch `br label remove` that would drop `ui` or `frontend` from a UI bead, even when that bead is not the first target.
+- Readiness checks cover shell edits as well as editor writes. Readiness and UI close replay the frontend verifiers against the exact reviewed build and require an independent approval that passed the good render and rejected a planted broken render for judge items.
+- **Credit is a gate: every tool, skill and method a page recommends names its author, and Jeffrey
+  Emanuel's work names him and his paid skill service.** The story data carries one `install` item per
+  recommended tool — `{command_or_path, author, source_url, license}` with license
+  `"open-source <SPDX id>"`, `"paid"` or `"ours"` — and a skill from his JSM library (`jsm list --json`
+  `is_jeffreys: true`, snapshotted in `skills/frontend-foundations/reference/credits/jsm-skills.json`)
+  also carries `paid_service_url: "https://jeffreys-skills.md"`. `site render` refuses a story that
+  breaks the contract and emits the credits section itself (framing sentence plus one credited line per
+  item); it refuses content that hand-writes `id="credits"`. `site check --story lessons.json` re-proves
+  the same rules on the data and the page without needing a page positional, and `frontend check` runs them on `install` in
+  `frontend.foundations.json`. New refusal codes: `CREDIT_MISSING`, `CREDIT_LICENSE_INVALID`,
+  `CREDIT_PAID_SERVICE_MISSING`, `CREDIT_SECTION_RESERVED`, `CREDIT_NO_SECTION`,
+  `CREDIT_PAGE_OMITS_AUTHOR`. The planted negatives for all six run in `omp-kit site selftest`.
+- **README and `docs/credits.md` name the authors.** README gains a `## Credits` section and
+  `docs/credits.md` lists every tool `docs/setup.md` tells a reader to install, with its author, use and
+  source; a test greps the install commands in both documents against those lists so a new tool cannot
+  arrive uncredited.
+- **`config/credits/derived.json` records every kit file derived from Jeffrey Emanuel's published
+  skills**, with source, license and redistribution status. `skills/jeff-planning-enhanced` now carries a
+  credit header, its frontmatter no longer claims `license: MIT`, and its source and paid service are
+  named; the redistribution question stays open as an owner decision rather than silently assumed. The
+  two reference-site measurement records carry a root `credit` object.
+- Bead: ompkit-jh6fwx
+
+### Changed
+
+- Interactive OMP seats on a registered fleet can now report whether their composer is empty even when launched outside a fleet-enabled repository. Goal updates can check for unsent drafts without reading their text. Set `OMP_KIT_COMPOSER_STATE=off` to turn reporting off, or `=on` to enable it without fleet registration. RPC and print sessions do not publish composer state.
+- Unchanged composer records refresh every 10 seconds instead of every 5. Starting an interactive session clears stale records from dead writers.
+- The shipped writewatch producer registry now declares `lean-toolchains`, `fuzz-corpora` and `mutation-sandboxes` on `/Volumes/ZestWork` ahead of the `/Volumes/` catch-all, each with its own owner, byte ceiling and lifecycle.
+- `omp-kit tern-ref` and `src/tern-ref.ts` are removed (`omp-kit tern-ref --help` is an unknown command, exit 2); the tern-ref fixtures and tests are gone.
+- `src/tern-window.ts` and `src/send-payload-guard.ts` are folded into `src/tern-native.ts` (`inspectTernWindow`, `inspectTernWindowAsync`, `desktopTernWindow`, `ternWindowCommand`, `paneRunsShell`, `refuseShellPayload`), and every caller (`src/send.ts`, `src/cli.ts`, `src/plane-tern.ts`, `src/project-add.ts`, `src/seat-from-session.ts`, `src/fleet-liveset.ts`, `src/holder-liveness.ts`, `src/load-doctor.ts`, `tests/cli/send-payload-guard.test.ts`) imports the native module. `omp-kit send` stays the kit-seat request/receipt channel (TealPuma decision 2026-12-20 on Board #201116: no send verb deletion).
+- `omp-kit land --exact-parent BASE..TIP --queue --approved-diff SHA256` can publish two reviewed commits together on current `main`, in order, only when both patches remain byte-for-byte identical. The approval must cover the complete ordered chain and its tip: hash `git log --reverse --format=%H --patch --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --no-notes BASE..TIP --` with SHA-256.
+- `omp-kit verify` now judges a `planted:` witness whose test the landed commit adds by replaying that command in a mixed tree (parent source plus the commit's changed `tests/` files); it records DISCRIMINATING when the added test fails against the parent's source and stays UNJUDGED/VACUOUS otherwise.
+- `omp-kit planning convert --dry-run` now reports station checks as `NOT_MEASURED` for an unreviewed draft without a Station pre-mortem when the default conveyor ledger has no terminal attempts for the repository.
+- `omp-kit review approve` now requires `--approve-classes gate` for changes to admission checks. If the same change also touches tests, use `--approve-classes test,gate`.
+- `omp-kit project add` records an armed-goal receipt after the Tern agent adopts the director goal. If the agent endpoint is unavailable, registration stops without typing the goal or orienting workers.
+- The iMessage bridge now delivers through the lead seat’s native inbox and checks the seat’s receipt, without typing into its composer. A missing or stale native seat returns `NO_SEAT` without consuming the message. The bridge no longer needs a Tern control window or an Agent Mail project setting.
+- If a message in a batch is refused, the bridge retries it without resubmitting earlier messages already sent to the lead seat’s inbox.
+- The iMessage bridge honors fleet liveset rules keyed by the receiving agent as well as rules keyed by its pane address.
+- The bridge holds messages when agent rules apply but the receiving seat cannot prove its identity, even if a pane rule would allow delivery.
+- `omp-kit doctor --scope ownership` now describes how native seat records and their identity sidecars are replaced or removed.
+- `omp-kit send` now refuses tmux pane addresses with `TMUX_SEND_DISABLED` without sending keys or writing a seat request. Use `tern:<block-id>` to address a native seat.
+- Review routing wakes registered Tern seats through the native send command. An undelivered wake names the intended seat and reason without blocking the move to `in_review`.
+- `omp-kit skills find` ranks the skills selected by `omp skill list --json` without showing shadowed copies from lower-precedence providers. `--root` still searches the directories you specify.
+- `skills find` now uses the native BM25 skill index without calling Ollama embeddings by default.
+- `skill_search` ranks the native skill set with BM25 and makes no embedding requests.
+- Seats now record live goal changes only in the seat record. The kit no longer creates or updates separate `goal-state` files.
+- Start a conveyor run from an OMP seat with `/conveyor <bead-id>`. It appears in that seat’s jobs; cancelling the job stops its role processes and records the cancellation in the conveyor ledger.
+- Document the observed Tern pane-exit event (`pane_exited`) with the Tern version and a ten-second capture bound.
+- OpenScale Unlimited is recognized as the DeepSeek lab and is the first DeepSeek fallback for review and verification, with CheaperInference kept as the last backup.
+- Disk-pressure reports now distinguish unreadable paths from measured growth, and the first stop or critical tick records a baseline for later comparisons.
+- `omp-kit planning convert --dry-run` now checks `## Station pre-mortem` against the latest 100 terminal conveyor attempts in `var/pipeline` (or `PIPELINE_RESULT_DIR`). It names missing station proofs and uncovered failure classes above 5%, and checks the plan's close-rate baseline against that sample. An unreviewed draft with no ledger directory or station section reports `NOT_MEASURED`, not a station pass.
+- In the section, declare `Delivery route: local`, `hosted`, or `release` and `Expected close rate: <observed>% -> <target>%`. Add `Work item | Station | Proof` rows and, for material failures, `Station | Failure class | Evidence | Mitigation | Residual | Indicator | Owner | Revisit` rows. A mitigation is a ready prerequisite of the feature work; otherwise record all four residual fields and a `YYYY-MM-DD` revisit date.
+- `omp-kit planning score` now reports two-way coverage between requirements, decisions, invariants, and planned work. It names uncited work items and uncovered plan IDs; entries that need no work can record an explicit reason.
+- `omp-kit verify` now replays planted checks that only mention or test `plant-parent.sh` at the parent revision. Only a check run by the harness itself is judged from its bound receipt.
+- Default scratch paths resolve symlinks on macOS, both under the system temporary directory and when scratch moves off a copy-hostile mount, so tracker commands can use them.
+- `omp-kit pipeline run` now refuses a third dispatch unless the bead records why it cannot be split or the operator names linked child beads that preserve every original acceptance box and cites the box that exposed the planning miss.
+- `omp-kit pipeline stats` now lists beads with at least three surviving dispatches and their counts, independent of how many builder rounds ran inside each dispatch.
+- `planning convert --admit` reads bead details and dependency edges in batches, so large missions no longer start two tracker processes per bead. Timed-out, incomplete, or changed reads still return `UNKNOWN`.
+- `omp-kit planning score` and `omp-kit planning convert --dry-run` now refuse normative plan prose (must, never, always, only, required) unless it names an enforcing mechanism and a negative test that fails without it, or is labelled a convention with a reason; judgment words need an operational definition or named judge.
+- The planning skill now requires acceptance checks to run the test technique they name, including reproducible fuzzing for untrusted inputs.
+- The packaged planning skill now asks you to name the limits your approach works against, review current methods, and check load-bearing invariants in Lean 4 at build time.
+- Plans now cite independently verified, dated research for their proof, fuzzing, and test methods, refreshed each review round and whenever the plan's date is more than a week old.
+- Plans for systems that run work now require a station map and a failure table covering observed and plausible failures, with a recovery owner and a test for each.
+- The planning skill asks whether each new bead has a plan without blocking creation. Build beads link to a graded plan revision, and failure beads feed back into the plan’s failure table.
+- The planning skill puts readiness checks at claim and build admission; bead creation reports lint findings as advice and refuses only records the tracker cannot safely store.
+- Use `omp-kit worktree resync --repo PATH --reason BEAD` to restore stale tracked files to the checkout’s own HEAD. The command leaves staged changes, untracked files and unapproved unique edits untouched and reports each refusal.
+- Archive writers can now refuse a target that is not a mounted directory before creating or writing files, preventing an absent volume path from silently landing on its containing filesystem.
+- `omp-kit verify` now treats a planted `grep`/`rg -l` witness whose parent run lists matching file paths (rc 0) as discriminating, while empty output, usage errors (rc 2/127), and parent rc 1 no-match runs keep their existing refusal.
+- Full-test ladder stages capture their output without named pipes, so claim-selftest case reports survive inside the write-fenced sandbox.
+- `omp-kit planning score` now reports `plan_successor` for the planning stage, with findings for unresolved successor triggers, stage actions, or owner-action delivery. Use `- Successor trigger: bead <id>` to name the bead that builds the queue-exhaustion trigger; `omp-kit next` and `omp-kit pipeline serve` do not trigger a successor plan. Give each `## Stage: NAME` a `- Next action:` using `omp-kit pipeline run`, `omp-kit pipeline resume`, `omp-kit land`, `omp-kit verify`, `omp-kit pr open`, `omp-kit project goal`, or `omp-kit send`. Follow each `- Owner action:` with its own `- Delivery mechanism: omp-kit send SESSION PANE MESSAGE`; posting a task to a busy seat does not count as delivery. The score checks declarations; it does not dispatch work or grant admission.
+- `omp-kit converge --apply --yes` accepts noninteractive confirmation. Without `--yes`, noninteractive apply still refuses without changing the repository.
+- Add a local Annus static-build consumer that refuses unpinned sources with `UNPINNED_SOURCE`, refuses an empty output with `EMPTY_DIST`, and requires a nonempty `dist/index.html` root entry page.
+- Read the Annus git HEAD from stdout so a bare checkout resolves its pinned revision instead of always refusing `UNPINNED_SOURCE`.
+- `src/annus-local-serve.ts`: serve a fixture/local Annus dist over a loopback-only server; refuse `NON_LOOPBACK_SERVE` for any non-loopback bind and `SERVED_BYTES_MISMATCH` when served bytes differ from dist bytes.
+- Annus Wave 1 parity compare checks local build sha256 against pinned reference bytes and compares decoded pixels at 390x844 and 1440x900, refusing `REFERENCE_BYTE_DIFFERENCE` and `DECODED_PIXEL_DIFFERENCE`.
+- `omp-kit site repro <site>` local dispatcher runs build, serve, and parity-compare stages in order, stops later stages at the first refused prerequisite with `STAGE_EXECUTED_AFTER_REFUSAL`, and returns a mode-bound receipt that refuses a mismatched mode with `MODE_RECEIPT_MISMATCH`.
+- Compose the real local Annus build, loopback serve, parity compare and site-repro CLI stages into one local pipeline run; refuse a skipped stage with `COMPOSED_STAGE_SKIPPED` and composed served bytes differing from the pinned reference at 390x844 or 1440x900 with `COMPOSED_PARITY_MISMATCH`.
+- The hosted long test suite now runs the conveyor tests and names any tracked conveyor test file missing an executed test case from its reports.
+- Pipeline roles accept only results finalized for the current launch before its deadline. A stalled role cannot keep running past its wall budget or let another driver start the same bead while it is still in flight.
+- Add a pipeline role capability check that rejects ungranted requests before dispatch and records only the refusal type and source.
+- Conveyor effect keys stay stable across retries that reuse the same admitted attempt, even when the result directory or capability changes. A changed proof no longer matches a prior intent under that key.
+- Recover a finalized pipeline builder result after an interrupted checkpoint without launching a second builder. Hold unresolved intents and refuse damaged checkpoints instead of treating them as missing.
+- The bead pipeline now refuses acceptance boxes that use a scope letter not declared under WHAT, before starting a builder. It lists every scope problem alongside malformed outcomes so authors can fix them together.
+- Added a read-only conveyor preflight that returns the replay contract or reports missing prerequisites and packet problems before a role starts.
+- `omp-kit pr open` now proves the exact candidate through `scripts/fresh-gate.sh` before pushing or requesting review, preserves the manual hook route when that module is incomplete, and refuses typed red, unjudged, unqualified, malformed or unavailable proof results.
+- Install compatible Board and pre-push hooks in another Git checkout with `scripts/install-pre-push-gate.sh --install REPO`; `--check-compatible REPO` reports why a repo without the kit’s fresh-gate scripts keeps its own pre-push gate.
+- `omp-kit planning convert --admit` no longer asks for citations for command operands in complete acceptance boxes or for declared target paths. Current claims still require evidence, including prose written on a `paths:` line.
+- The planning skill now shows how to turn a reviewed plan into an admissible bead graph, rehearse the tracker changes in scratch, and hand off only the admitted work.
+- Set `OMP_KIT_LAND_REVIEW_TIMEOUT_S` to change how many whole seconds `omp-kit land --review auto` waits for its reviewer. The default is 300 seconds; timeout refusals show both the deadline and elapsed time.
+- When a checkout has no uncommitted changes, `land --review auto` now explains that it cannot review a committed candidate and points to the independently approved `land --exact-parent` route.
+- Hook installation backs up and removes retired Agent Mail startup blocks before moving their hook members. `--check` reports a runner whose startup block still calls a missing member.
+- `planning convert` now refuses undispositioned unknowns and `BLOCKS_PLAN` rows before rehearsing, writing beads, or admitting a plan. Record each unknown in a Markdown `Question` / `Disposition` table. Findings name the source line and any missing details, such as a human decision's `Recommendation`, `Default`, or `Approver`.
+- `omp-kit next` reports the current planning or build stage and at most one mission-scoped action. It explains missing required evidence and unavailable live targets without changing the plan or tracker.
+- `omp-kit planning adopt --repo PATH --actor SEAT` writes `.omp/adoption.json` (`omp-kit-adoption-v1`) for an adopted plan with its plan sha256, missions and scope labels, live in-scope tracker counts, legacy-acceptance flag and land route. `--write-config` fills only missing `[plan]`/`[land]` keys and the repo-local decision file; matching reruns leave the receipt, plan and tracker bytes unchanged.
+- Add signed clean-Linux release receipts for independent verification of the documented installer and public test journey. A changed release archive is refused before installation.
+- `omp-kit verify` now records `WITNESS_UNJUDGED` in its output and close comment when a planted check’s parent replay is inconclusive. Close still requires passing export checks and a matching non-author approval. A planted check that passes against parent source, including with the candidate’s tests, still blocks close with `VACUOUS_WITNESS`. Parent replay recognizes failure output from Bun, pytest, unittest, node:test/TAP, Jest, Cargo, and Go.
+- `omp-kit land --queue` now waits its turn in a durable first-in, first-out queue. Progress shows position and the current holder; if the wait expires, the ticket leaves the queue without publishing.
+- `omp-kit land` sends oversized re-parented test selections to the configured Linux workers and checks the results against the exact successor tree. Small selections and platform-only tests still run locally; incomplete remote results cannot carry approval to the successor.
+- When a claim hits the work-in-progress limit, the refusal gives a release command for a specific held bead and its current revision. Releasing rework clears the assignee without reopening the bead or losing review feedback.
+- `omp-kit heavy` no longer defers ordinary, nested, or release-priority commands based on machine load. Slot, disk, and lease checks still apply; `--priority release` still takes precedence over queued ordinary work. The old `load.json` setting `release_load1_max` is ignored.
+- Remind agents to run the next light step or use a remote worker instead of repeatedly sampling machine load and sleeping. One-shot diagnostics stay quiet.
+- Give the stale-worktree check up to 60 seconds for commits with at least 200 staged text-line removals. Other checks and smaller diffs keep their 30-second limit, and stale or undeclared reverts are still refused.
+- Keep large-diff pipeline reviews within the packet limit even when worker paths are long, without dropping the diff digest or the omitted-path count.
+- The edit classifier now reports the source and destination of a move or rename, including whether the edit format can replace an existing destination. Ambiguous moves remain unapproved; classification changes no files.
+- `omp-kit land` generates the rule manifest in a bare archive before running selected local tests after a re-parent. Corpus tests no longer fail just because the archive lacks the generated manifest.
+- `omp-kit land --queue` waits behind a verified pre-FIFO land process, reports the waiting position and holder's PID and candidate, and clears a stale holder after its PID is gone. If it cannot identify the process, it refuses without publishing.
+- CI policy transitions can obtain fresh hosted proof for an exact successor when main moves. The protected workflow tests that successor under the policy on the new base without replacing the reviewed PR’s own CI checks.
+- `omp-kit verify` now keeps temporary storage and read-only tracker access available during parent and mixed-tree witness replays, so tests that need scratch space can prove their assertions instead of being marked unjudged.
+- Keep wins and hindsight in a private project lesson store without changing existing lesson history. Replaying the same event does not add another row.
+- Commit preflight now gives the stale-worktree check the same time as the commit hook: 30 seconds normally and 60 seconds for at least 200 staged text-line removals, including partial commits. Other preflight checks keep their existing limits.
+- `omp-kit review approve` and `omp-kit verify` can bind patches larger than 4 MiB, including tracker backup exports. Patch digests use the exact Git output bytes. The commands report Git or temporary storage failures and ask you to split an export if its patch reaches the 256 MiB limit.
+- `omp-kit planning score` now flags underpowered rate comparisons, milestones without kill criteria, and risky changes without a rollback trigger, exact backout command, or rehearsable check. It checks the declared evidence without running commands from the plan.
+- Ordinary Bash commands no longer wait for the ZestStream Cast Codex pane-cap check. Matching spawn requests still fail closed if the check times out.
+
+### Fixed
+
+- When an expired scratch entry's open-file proof times out, `scratch-reaper` keeps the entry for the next run and reports an incomplete scan. Other eligible entries can still be reclaimed and counted. An unavailable proof that did not time out still fails closed.
+- `omp-kit frontend check` now reports a missing headline promptly even when a page contains thousands of unclosed `<h1>` tags. The rules for accepting a headline are unchanged.
+- Bead: ompkit-c2x1so
+- `omp-kit verify` reports `ENVIRONMENT` instead of `REWORK` when a module-load
+  failure points to a declared dependency that resolves outside the export.
+  The diagnostic names the dependency and its resolution path, and the bead's
+  tracker state stays unchanged. Missing, undeclared, and in-export dependencies
+  do not excuse a replay failure. Bead: ompkit-fp72.120.16.143.
+
 ## [0.2.224] - 2026-12-20
 
 ### Added

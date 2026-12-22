@@ -1,1 +1,0 @@
-- `omp-kit review approve` now requires `--approve-classes gate` for changes to admission checks. If the same change also touches tests, use `--approve-classes test,gate`.

@@ -1,1 +1,0 @@
-- `omp-kit verify` now judges a `planted:` witness whose test the landed commit adds by replaying that command in a mixed tree (parent source plus the commit's changed `tests/` files); it records DISCRIMINATING when the added test fails against the parent's source and stays UNJUDGED/VACUOUS otherwise.

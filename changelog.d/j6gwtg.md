@@ -1,1 +1,0 @@
-- Full-test ladder stages capture their output without named pipes, so claim-selftest case reports survive inside the write-fenced sandbox.

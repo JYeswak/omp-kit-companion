@@ -1,1 +1,0 @@
-- `omp-kit site repro <site>` local dispatcher runs build, serve, and parity-compare stages in order, stops later stages at the first refused prerequisite with `STAGE_EXECUTED_AFTER_REFUSAL`, and returns a mode-bound receipt that refuses a mismatched mode with `MODE_RECEIPT_MISMATCH`.

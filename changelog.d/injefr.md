@@ -1,1 +1,0 @@
-- `omp-kit verify` now treats a planted `grep`/`rg -l` witness whose parent run lists matching file paths (rc 0) as discriminating, while empty output, usage errors (rc 2/127), and parent rc 1 no-match runs keep their existing refusal.

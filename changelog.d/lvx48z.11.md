@@ -1,1 +1,0 @@
-- Add a pipeline role capability check that rejects ungranted requests before dispatch and records only the refusal type and source.

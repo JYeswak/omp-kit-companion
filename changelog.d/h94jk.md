@@ -1,1 +1,0 @@
-- Use `omp-kit worktree resync --repo PATH --reason BEAD` to restore stale tracked files to the checkout’s own HEAD. The command leaves staged changes, untracked files and unapproved unique edits untouched and reports each refusal.

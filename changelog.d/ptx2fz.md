@@ -1,2 +1,0 @@
-- Set `OMP_KIT_LAND_REVIEW_TIMEOUT_S` to change how many whole seconds `omp-kit land --review auto` waits for its reviewer. The default is 300 seconds; timeout refusals show both the deadline and elapsed time.
-- When a checkout has no uncommitted changes, `land --review auto` now explains that it cannot review a committed candidate and points to the independently approved `land --exact-parent` route.

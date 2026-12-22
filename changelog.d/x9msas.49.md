@@ -1,1 +1,0 @@
-- Keep large-diff pipeline reviews within the packet limit even when worker paths are long, without dropping the diff digest or the omitted-path count.
