@@ -50,7 +50,7 @@ import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.
 import { jsonDocument } from "./output-json.ts";
 import { CLOSE_CHILDREN_CODE, checkPublishedCommits, preflightBead } from "./preflight.ts";
 import { checkTrackerDesignClose, isUiLabelList } from "./frontend-looks.ts";
-import { closeGate } from "./approval-binding.ts";
+import { closeGate, reworkVerifyAdmitted } from "./approval-binding.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
@@ -1290,7 +1290,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		publication = (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
 		landedAdmission = publication.status === "PUBLISHED";
 	}
-	if ((unlanded.length > 0 && !landedAdmission) || unjudged || activeChildren) {
+	if ((unlanded.length > 0 && !landedAdmission && !(!selfReplay && unlanded.every(f => f.detail.endsWith(" is rework")) && await reworkVerifyAdmitted({ repo: input.repo, export: input.exportSha, bead: input.bead, actor: input.actor, env, read: () => showBead(input.bead, trackerCwd, env), parse: parseBoxes }))) || unjudged || activeChildren) {
 		const findings = blocking.map(f => `${f.code}: ${f.detail}${f.code === "NOT_IN_REVIEW" ? "; complete the author's supported in_review handoff before verify" : ""}`);
 		return { ok: false, code: activeChildren ? "PENDING" : "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(findings).join("\n"), acts };
 	}

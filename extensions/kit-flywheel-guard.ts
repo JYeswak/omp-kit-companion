@@ -21,7 +21,7 @@ import { resolveCustodyScript } from "../src/custody.ts";
 import { classifyMineResult, budgetLedgerGate } from "../src/mine-cause.ts";
 import { briefHandbackRefusal, briefHasCommitPreflight, completeTaskBrief, isBuildBriefTask, isVerifyOnlyBriefTask, type BriefCompletion } from "../src/brief.ts";
 import { parseBoxes } from "../src/verify.ts";
-import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts";
+import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts"; import { nonAuthorReplayRoute } from "../src/approval-binding.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
@@ -2548,7 +2548,7 @@ async function checkSelfReplayReceipt(request: TrackerRequest, deps: TrackerMuta
 		const trackerFlag = resolve(tracker) === resolve(deps.sessionCwd) ? "" : ` --tracker ${tracker}`;
 		const command = (sha: string | null) => `omp-kit verify ${found.id} --export ${sha ?? "<sha>"} --self-replay${trackerFlag}`;
 		const check = selfReplayCheck(stateEnv, found.id, found.assignee, found.acceptance, parseBoxes, command, done);
-		if ("refusal" in check) return refuse(check.refusal);
+		if ("refusal" in check) { const route = nonAuthorReplayRoute({ env: stateEnv, repo: bound.cwd, tracker: resolve(bound.cwd, bound.db ?? join(".beads", "beads.db")), bead: found.id, assignee: found.assignee, boxes: parseBoxes(found.acceptance), done, trackerFlag, why: check.refusal }); if (route.ok) { notes.push(route.note); continue; } return refuse(route.refusal); }
 		if (check.receipt !== null) notes.push(`kit-flywheel-guard ${SELF_REPLAY_GATE}: ${found.id} admitted on the self-replay receipt of export ${check.receipt.export} (${check.receipt.time}).`);
 	}
 	return undefined;
