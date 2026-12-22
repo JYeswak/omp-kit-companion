@@ -1,0 +1,6 @@
+franken-ocr/pipeline-anatomy
+franken-ocr/moe-routing
+franken-ocr/bits-bf16-int4
+franken-ocr/table-to-bars
+franken-ocr/wasm-walls-rail
+franken-ocr/detection-overlay

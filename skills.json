@@ -1,51 +1,19 @@
 {
  "kind": "planning-skills",
- "plan": "/Users/josh/checkouts/kkjdg4-plancheck/PLAN_REPRO1.md",
- "plan_sha256": "9a86efb6cd283fc7f9c7561a6d262c42935fb2d85cc09b98d97c7846294c08c5",
- "corpus_fingerprint": "338e29d89ad55050f5b6e534f2e942ac0d0a5fdaa8cecedc3ac31809826e62ec",
+ "plan": "/Users/josh/checkouts/frontend-plan-revise/FRONTEND_PLAN.md",
+ "plan_sha256": "84ca5ffbc6a7db279d697a224a151186282bda723b9329ee2f449258a190393a",
+ "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
    "section_id": "s001",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / What it is",
-   "text_sha256": "d7e56d53ebc10927c7dc4e6caa31c1a7eee55a6d4dfabc9ae71fe8ce9d32b3b7",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Where we are (tick rewrites these five lines from the tracker)",
+   "text_sha256": "fd1317c388caca41a3f12195057066f2b2d68c4a094291d89352a46c227778ed",
    "traits": [
     "cli",
-    "frontend",
-    "reproducible"
+    "frontend"
    ],
-   "ranked": [
-    {
-     "skill": "ripwire-orient",
-     "score": 1.302
-    },
-    {
-     "skill": "state-management",
-     "score": 1.28
-    }
-   ],
+   "ranked": [],
    "chosen": [
-    {
-     "skill": "ripwire-orient",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply ripwire-orient's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "state-management",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply state-management's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
     {
      "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
      "source": "agents:user",
@@ -53,7 +21,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -64,7 +32,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -75,7 +43,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -86,18 +54,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -105,93 +62,84 @@
   },
   {
    "section_id": "s002",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Who uses it",
-   "text_sha256": "555de4931cc81ae60cadf1e5aa6c2037180d2ea4215560d0cf0e8f5496a696c3",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / What it is",
+   "text_sha256": "03401f8af99133204ee2b168c82d123877bd1ca6862576484e892085c3245b24",
    "traits": [
-    "backend",
-    "frontend",
-    "reproducible"
+    "frontend"
    ],
    "ranked": [
     {
-     "skill": "cross-orch-handoff",
-     "score": 2.519
+     "skill": "web-renderer-test",
+     "score": 4.756
     },
     {
-     "skill": "background-omp-workers",
-     "score": 2.01
+     "skill": "lazy-invalidation-and-digest-caches",
+     "score": 3.658
     },
     {
-     "skill": "fleet-round",
-     "score": 1.651
+     "skill": "cavecrew",
+     "score": 3.452
     },
     {
-     "skill": "n8n-migration-v1-to-v2",
-     "score": 1.538
+     "skill": "omp-kit-native",
+     "score": 3.077
     },
     {
-     "skill": "epoch-key-lifecycle",
-     "score": 1.236
+     "skill": "rust-cli-with-sqlite",
+     "score": 2.947
     },
     {
-     "skill": "triage-surviving-report",
-     "score": 1.229
+     "skill": "ripwire-mcp",
+     "score": 2.711
     },
     {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
+     "skill": "zcast-metal-twin",
+     "score": 2.683
     },
     {
-     "skill": "openscale",
-     "score": 1.194
+     "skill": "runtime-work-budgets",
+     "score": 2.646
     },
     {
-     "skill": "rigor-atlas",
-     "score": 1.078
+     "skill": "all-the-receipts",
+     "score": 2.577
+    },
+    {
+     "skill": "youtube-content",
+     "score": 2.427
     }
    ],
    "chosen": [
     {
-     "skill": "cross-orch-handoff",
+     "skill": "web-renderer-test",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply cross-orch-handoff's must-have items to this section",
+       "item": "apply web-renderer-test's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no Remotion web-renderer surface in wave-1 (static render.mjs verb only); rendering is covered by the render-smoke acceptance"
       }
      ]
     },
     {
-     "skill": "background-omp-workers",
+     "skill": "lazy-invalidation-and-digest-caches",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply background-omp-workers's must-have items to this section",
+       "item": "apply lazy-invalidation-and-digest-caches's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no cache layer; the counter reads specimen files per run and receipts are rewritten, never invalidated"
       }
      ]
     },
     {
-     "skill": "fleet-round",
-     "source": "omp-plugins:user",
+     "skill": "cavecrew",
+     "source": "agents:user",
      "items": [
       {
-       "item": "apply fleet-round's must-have items to this section",
+       "item": "apply cavecrew's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "backend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a service contract box, or a written reason no service ships",
-       "covered_by": null,
-       "reason": null
+       "reason": "no cavecrew dispatch lanes open; build runs through TurquoisePuma builders with Fable and Astra review"
       }
      ]
     },
@@ -202,18 +150,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -221,1204 +158,10 @@
   },
   {
    "section_id": "s003",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / End state",
-   "text_sha256": "d8a13d2051ec2a731946db54d29d9dc6a9f060d0a36bd5d254968992ce89bdc4",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Who uses it",
+   "text_sha256": "4d03f305c4fc0ee132d118d587291081897f1ac726108fed674b08de5882f280",
    "traits": [
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "zeststream-rch",
-     "score": 3.894
-    },
-    {
-     "skill": "making-3d-characters",
-     "score": 2.504
-    },
-    {
-     "skill": "supabase-api",
-     "score": 2.23
-    },
-    {
-     "skill": "data-deidentification",
-     "score": 1.259
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "zeststream-rch",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply zeststream-rch's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "making-3d-characters",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply making-3d-characters's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "supabase-api",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply supabase-api's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s004",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Constraints",
-   "text_sha256": "4df40cdda07073b93e47920230c2130371ecee44edf3136103cd7b66d145fe35",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "typescript"
-   ],
-   "ranked": [
-    {
-     "skill": "making-3d-characters",
-     "score": 2.504
-    },
-    {
-     "skill": "touchdesigner-mcp",
-     "score": 1.218
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "making-3d-characters",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply making-3d-characters's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "touchdesigner-mcp",
-     "author": "kshitijk4poor",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply touchdesigner-mcp's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "typescript-best-practices",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s005",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Existing verbs, oracles and proposed surfaces",
-   "text_sha256": "05e454c5f329d1b6c10330f1a27884b57084e057ee0057ce787b6f335d186436",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [],
-   "chosen": [
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s006",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Dynamic inventory and first pilot",
-   "text_sha256": "e1124b42eaed60b048fd4b53e1af75df46d2c32c206c52e5326673971d55990d",
-   "traits": [
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [
-    {
-     "skill": "episode-story-architecture",
-     "score": 2.334
-    },
-    {
-     "skill": "proof-fleet-economy",
-     "score": 2.319
-    },
-    {
-     "skill": "fleet-round",
-     "score": 1.651
-    },
-    {
-     "skill": "ripwire-quality-bar",
-     "score": 1.302
-    },
-    {
-     "skill": "cua-driver",
-     "score": 1.236
-    },
-    {
-     "skill": "epoch-key-lifecycle",
-     "score": 1.236
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
-    },
-    {
-     "skill": "openscale",
-     "score": 1.194
-    },
-    {
-     "skill": "authoring-zest-feed-beat-boards",
-     "score": 1.174
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "episode-story-architecture",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply episode-story-architecture's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "proof-fleet-economy",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-fleet-economy's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "fleet-round",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "apply fleet-round's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s007",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Recorded candidate evidence — positive byte evidence, unresolved strict gates",
-   "text_sha256": "731483af3ccd0e4012a6b60a23e11c073ec92622695184c07d2d38b2f3e583db",
-   "traits": [
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [],
-   "chosen": [
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s008",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Source, licence, build and served-file manifests",
-   "text_sha256": "5977b04f50f7757a59208a4fc2fe918216ca5ddd64e07892ae38a99d1341a355",
-   "traits": [
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "fix-dependabot",
-     "score": 3.802
-    },
-    {
-     "skill": "episode-story-architecture",
-     "score": 2.334
-    },
-    {
-     "skill": "docker-troubleshooting",
-     "score": 1.956
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "score": 1.722
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "score": 1.719
-    },
-    {
-     "skill": "josh-review-discipline",
-     "score": 1.586
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
-    },
-    {
-     "skill": "fleet-restart",
-     "score": 1.201
-    },
-    {
-     "skill": "openscale",
-     "score": 1.194
-    },
-    {
-     "skill": "authoring-zest-feed-beat-boards",
-     "score": 1.174
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "fix-dependabot",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply fix-dependabot's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "episode-story-architecture",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply episode-story-architecture's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "docker-troubleshooting",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply docker-troubleshooting's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s009",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Capture, byte and pixel proof",
-   "text_sha256": "2209df0646ab360f302b2f099b19db49ddc76ed8f562d40d7cecb31494cddd3f",
-   "traits": [
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [
-    {
-     "skill": "making-3d-characters",
-     "score": 2.504
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "making-3d-characters",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply making-3d-characters's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s010",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Generator, sidecar, durable stamp and visual-library handoff",
-   "text_sha256": "20076e8e61e02ee28c5fcb35289ce6f216884392a3e92c5739cdc10a701af1c9",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [
-    {
-     "skill": "apple-asc-api-credentials",
-     "score": 3.712
-    },
-    {
-     "skill": "database-modeling",
-     "score": 2.333
-    },
-    {
-     "skill": "release-preparations",
-     "score": 2.054
-    },
-    {
-     "skill": "skill-library-stewardship",
-     "score": 1.244
-    },
-    {
-     "skill": "jsm-local-changes",
-     "score": 1.174
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "apple-asc-api-credentials",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply apple-asc-api-credentials's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "database-modeling",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply database-modeling's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "release-preparations",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply release-preparations's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s011",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication",
-   "text_sha256": "7a9420d6fc4a8416fc7303ed50501b577b62349444220cd9364f753bd8793254",
-   "traits": [
-    "backend",
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "josh-review-discipline",
-     "score": 2.744
-    },
-    {
-     "skill": "zeststream-peel-report",
-     "score": 1.698
-    },
-    {
-     "skill": "race-condition-hunting",
-     "score": 1.244
-    },
-    {
-     "skill": "caveman",
-     "score": 1.201
-    },
-    {
-     "skill": "loop-enforcement",
-     "score": 1.161
-    },
-    {
-     "skill": "cc-hooks",
-     "score": 1.154
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "josh-review-discipline",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply josh-review-discipline's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "zeststream-peel-report",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply zeststream-peel-report's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "race-condition-hunting",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply race-condition-hunting's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "backend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a service contract box, or a written reason no service ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s012",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Private preview, brand flags and publication / R15/B04 verified scope note (no scope change; private planning only, no remote exercise)",
-   "text_sha256": "8e4f771c93a51ee82b6973c5b385fcad840a4f34e0b73870eb3efe340ad01b99",
-   "traits": [
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [],
-   "chosen": [
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s013",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Blocking admission and decisions",
-   "text_sha256": "60d6eaa72637b954407d7417fdbdaa76b8c65982d494f1c638a37ef7e593d1f9",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "schema"
-   ],
-   "ranked": [],
-   "chosen": [
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s014",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / BTP and terminal installed receipts (outside native delivery cut)",
-   "text_sha256": "d1284e69bdf8adef88b1f5608a87670412ec3d5984c13eaae834a8ea989ec673",
-   "traits": [
-    "cli",
-    "frontend",
-    "installer",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "diagnosing-bugs",
-     "score": 2.468
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "diagnosing-bugs",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply diagnosing-bugs's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "installer-workmanship",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an install/uninstall box, or a written reason no installer ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s015",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Verbs",
-   "text_sha256": "d6b600a70ebacad403dffba5baa650acdbff92bf5f81412c70c575e3bd47357e",
-   "traits": [
-    "cli",
-    "frontend",
-    "installer",
-    "reproducible"
+    "frontend"
    ],
    "ranked": [
     {
@@ -1426,20 +169,40 @@
      "score": 3.065
     },
     {
-     "skill": "jev-computer-use",
-     "score": 1.341
+     "skill": "drone-flyover-video-to-home-model-in-blender",
+     "score": 2.68
     },
     {
-     "skill": "proof-fleet-economy",
-     "score": 1.302
+     "skill": "graph-kernel-specialization",
+     "score": 2.117
     },
     {
-     "skill": "skill-library-stewardship",
-     "score": 1.244
+     "skill": "charter",
+     "score": 2.1
     },
     {
-     "skill": "jsm-local-changes",
-     "score": 1.174
+     "skill": "background-omp-workers",
+     "score": 2.009
+    },
+    {
+     "skill": "ripwire-handoff",
+     "score": 1.794
+    },
+    {
+     "skill": "schema-complete-drift-guard",
+     "score": 1.315
+    },
+    {
+     "skill": "sell-my-stuff-on-ebay",
+     "score": 1.251
+    },
+    {
+     "skill": "triage-surviving-report",
+     "score": 1.229
+    },
+    {
+     "skill": "fh",
+     "score": 0.977
     }
    ],
    "chosen": [
@@ -1451,61 +214,125 @@
       {
        "item": "apply e-discovery's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no litigation and no document production; the only corpus is the visual-library cohort with licence dispositions in the Denominator section"
       }
      ]
     },
     {
-     "skill": "jev-computer-use",
+     "skill": "drone-flyover-video-to-home-model-in-blender",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply jev-computer-use's must-have items to this section",
+       "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no drone footage and no 3D reconstruction; visual inputs are the committed JSON fixtures"
       }
      ]
     },
     {
-     "skill": "proof-fleet-economy",
+     "skill": "graph-kernel-specialization",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply proof-fleet-economy's must-have items to this section",
+       "item": "apply graph-kernel-specialization's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no graph computation in the plan; the only graph is the Mermaid end-state diagram"
       }
      ]
     },
     {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s004",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / End state (present tense)",
+   "text_sha256": "4e9943db60fadb2ba1e7dc609d07d182d9a9d78e261ca8f355b058b0f4d17472",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "web-renderer-test",
+     "score": 4.756
+    },
+    {
+     "skill": "excalidraw",
+     "score": 3.791
+    },
+    {
+     "skill": "all-the-receipts",
+     "score": 3.546
+    },
+    {
+     "skill": "zcast-metal-twin",
+     "score": 2.683
+    },
+    {
+     "skill": "year-in-review",
+     "score": 2.267
+    },
+    {
+     "skill": "graph-kernel-specialization",
+     "score": 2.117
+    },
+    {
+     "skill": "charter",
+     "score": 2.1
+    },
+    {
+     "skill": "fsnow",
+     "score": 2.091
+    },
+    {
+     "skill": "claim-evidence-gates",
+     "score": 1.961
+    },
+    {
+     "skill": "grokbot-credential-ops",
+     "score": 1.894
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "web-renderer-test",
      "source": "agents:user",
      "items": [
       {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "item": "apply web-renderer-test's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no Remotion web-renderer surface in wave-1 (static render.mjs verb only); rendering is covered by the render-smoke acceptance"
       }
      ]
     },
     {
-     "skill": "canonical-cli-scoping",
+     "skill": "excalidraw",
+     "author": "Hermes Agent",
      "source": "agents:user",
      "items": [
       {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "item": "apply excalidraw's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "the end-state visual is a Mermaid flowchart, not an Excalidraw diagram; no hand-drawn diagram surface ships"
       }
      ]
     },
     {
-     "skill": "shippable-cli-bar",
+     "skill": "all-the-receipts",
      "source": "agents:user",
      "items": [
       {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
+       "item": "apply all-the-receipts's must-have items to this section",
+       "covered_by": "End-state receipts are the pinned smoke receipt and the story seal, replayed by the Converter work-item and Tests boxes",
        "reason": null
       }
      ]
@@ -1517,43 +344,19 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "installer-workmanship",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an install/uninstall box, or a written reason no installer ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
    ]
   },
   {
-   "section_id": "s016",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Review dispositions",
-   "text_sha256": "2a1277370e7c0dc924e9721345750adddb9a3acca06f82df868e5fd7cf6bdc39",
+   "section_id": "s005",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Constraints",
+   "text_sha256": "9f4e1b20e86850a6da485127f2dd7404dd43369e7d392ad528a1b0838902da1e",
    "traits": [
     "cli",
-    "frontend",
-    "reproducible",
-    "schema"
+    "frontend"
    ],
    "ranked": [],
    "chosen": [
@@ -1564,7 +367,7 @@
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1575,7 +378,7 @@
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1586,7 +389,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1597,65 +400,27 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
    ]
   },
   {
-   "section_id": "s017",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Station pre-mortem (B06)",
-   "text_sha256": "07e984ddf6a6247a30298edcd4ba314a1846e40e153d31c6d42a7c8b9a3d5d21",
+   "section_id": "s006",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Intent brief",
+   "text_sha256": "999c139b0d72887ddbba2c9a74b7b2f40777b4e6c48258b08703cf7d4bba5d96",
    "traits": [
-    "frontend",
-    "reproducible"
+    "frontend"
    ],
    "ranked": [
     {
      "skill": "escalation-management",
-     "score": 3.005
+     "score": 3.004
     },
     {
-     "skill": "scikit-learn",
-     "score": 1.382
-    },
-    {
-     "skill": "speculative-caching",
-     "score": 1.318
+     "skill": "epoch-key-lifecycle",
+     "score": 1.341
     }
    ],
    "chosen": [
@@ -1667,30 +432,18 @@
       {
        "item": "apply escalation-management's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "plan-space work with no paged service and no SLO escalation; blockers route through hold approvers and the Board thread (Board #202292)"
       }
      ]
     },
     {
-     "skill": "scikit-learn",
+     "skill": "epoch-key-lifecycle",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply scikit-learn's must-have items to this section",
+       "item": "apply epoch-key-lifecycle's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "speculative-caching",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply speculative-caching's must-have items to this section",
-       "covered_by": null,
-       "reason": null
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
       }
      ]
     },
@@ -1701,130 +454,22 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
    ]
   },
   {
-   "section_id": "s018",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items",
-   "text_sha256": "503f6e9fe3ce077dc3e598034075d5eac3c49503f2053bfc2db2304e57d0905d",
+   "section_id": "s007",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Requirements",
+   "text_sha256": "845c9e3e1d9eddd0859294266ff8c0d240701d9124b4cc224f49ac8388332636",
    "traits": [
-    "cli",
     "frontend",
-    "reproducible",
     "typescript"
    ],
-   "ranked": [
-    {
-     "skill": "ripwire-write-tests",
-     "score": 1.895
-    },
-    {
-     "skill": "persona-clone",
-     "score": 1.357
-    },
-    {
-     "skill": "state-management",
-     "score": 1.28
-    },
-    {
-     "skill": "plan",
-     "score": 1.259
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
-    },
-    {
-     "skill": "openscale",
-     "score": 1.194
-    },
-    {
-     "skill": "porting-to-bend2",
-     "score": 1.148
-    }
-   ],
+   "ranked": [],
    "chosen": [
-    {
-     "skill": "ripwire-write-tests",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply ripwire-write-tests's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "persona-clone",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply persona-clone's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "state-management",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply state-management's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
     {
      "skill": "frontend-foundations",
      "source": "omp-plugins:user",
@@ -1832,18 +477,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -1854,97 +488,77 @@
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
        "covered_by": null,
-       "reason": null
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
       }
      ]
     }
    ]
   },
   {
-   "section_id": "s019",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Native product cut and work items / Parent replay and oracle contract",
-   "text_sha256": "f48d06fb25948ca3ad48d425d0236248f048f868d98de03cec7a329a833c1ce1",
+   "section_id": "s008",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Decisions",
+   "text_sha256": "9699c9995b96cc247c546197c72ef5396ce22aa6c65c6ebd39bb56fbe7f81b8f",
    "traits": [
     "cli",
-    "frontend",
-    "reproducible",
-    "schema"
+    "frontend"
    ],
    "ranked": [
     {
-     "skill": "distributed-systems",
-     "score": 3.556
+     "skill": "splash",
+     "score": 3.2
     },
     {
-     "skill": "isomorphic-proof-engineering",
-     "score": 2.875
+     "skill": "wrangler",
+     "score": 3.175
     },
     {
-     "skill": "production-scheduling",
-     "score": 2.323
+     "skill": "grokbot-credential-ops",
+     "score": 2.243
     },
     {
-     "skill": "error-handling-patterns",
-     "score": 1.766
+     "skill": "cloudflare-edge-search",
+     "score": 2.192
     },
     {
-     "skill": "proof-fleet-economy",
-     "score": 1.302
+     "skill": "kev",
+     "score": 2.04
     },
     {
-     "skill": "dmca-strategies-for-ip-violations",
-     "score": 1.287
-    },
-    {
-     "skill": "upstream-doctrine-mining",
-     "score": 1.259
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
-    },
-    {
-     "skill": "openscale",
-     "score": 1.194
-    },
-    {
-     "skill": "cfs-bead-verification",
-     "score": 1.167
+     "skill": "cuda-to-mps-adapter-pattern",
+     "score": 1.317
     }
    ],
    "chosen": [
     {
-     "skill": "distributed-systems",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "skill": "splash",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply distributed-systems's must-have items to this section",
+       "item": "apply splash's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
     {
-     "skill": "isomorphic-proof-engineering",
+     "skill": "wrangler",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply isomorphic-proof-engineering's must-have items to this section",
+       "item": "apply wrangler's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
     {
-     "skill": "production-scheduling",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "skill": "grokbot-credential-ops",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply production-scheduling's must-have items to this section",
+       "item": "apply grokbot-credential-ops's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
@@ -1954,7 +568,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -1965,7 +579,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -1977,7 +591,7 @@
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
        "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -1988,18 +602,447 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s009",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Invariants",
+   "text_sha256": "5e37b3c4d25b333836c495af6cba5ea9e998c9e5dd94e8cb4d90bf7971fd549b",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "proof-fleet-economy",
+     "score": 1.302
+    },
+    {
+     "skill": "zeststream-pr",
+     "score": 1.287
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "proof-fleet-economy",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply proof-fleet-economy's must-have items to this section",
+       "covered_by": null,
+       "reason": "no shared build workers or proof-compute scheduling in wave-1; replay is two local commands per box"
+      }
+     ]
+    },
+    {
+     "skill": "zeststream-pr",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply zeststream-pr's must-have items to this section",
+       "covered_by": null,
+       "reason": "no upstream contribution in wave-1; no fork or PR surface"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s010",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Phases (in order)",
+   "text_sha256": "9e32281983881d2c333e45e6b2ecf8e9e66f401a695c4248960b0bd20dd3fded",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "epoch-key-lifecycle",
+     "score": 1.341
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "epoch-key-lifecycle",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply epoch-key-lifecycle's must-have items to this section",
+       "covered_by": null,
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s011",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Verbs",
+   "text_sha256": "60c7b2fc3425c4081359caa143ae8867f2a10399518b75a9aede6f71036fdf78",
+   "traits": [
+    "cli",
+    "frontend",
+    "typescript"
+   ],
+   "ranked": [
+    {
+     "skill": "proof-fleet-economy",
+     "score": 3.621
+    },
+    {
+     "skill": "making-3d-characters",
+     "score": 2.503
+    },
+    {
+     "skill": "rch",
+     "score": 2.319
+    },
+    {
+     "skill": "release-preparations",
+     "score": 2.054
+    },
+    {
+     "skill": "pr-merge-discipline-operator-playbook",
+     "score": 1.507
+    },
+    {
+     "skill": "agent-governance",
+     "score": 1.39
+    },
+    {
+     "skill": "cua-driver",
+     "score": 1.236
+    },
+    {
+     "skill": "cfs-bead-verification",
+     "score": 1.167
+    },
+    {
+     "skill": "cfs-replayable-acceptance",
+     "score": 1.154
+    },
+    {
+     "skill": "background-omp-workers",
+     "score": 1.141
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "proof-fleet-economy",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply proof-fleet-economy's must-have items to this section",
+       "covered_by": null,
+       "reason": "no shared build workers or proof-compute scheduling in wave-1; replay is two local commands per box"
+      }
+     ]
+    },
+    {
+     "skill": "making-3d-characters",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply making-3d-characters's must-have items to this section",
+       "covered_by": null,
+       "reason": "no 3D characters in the plan; rendered output is a static page"
+      }
+     ]
+    },
+    {
+     "skill": "rch",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply rch's must-have items to this section",
+       "covered_by": null,
+       "reason": "no remote compilation; all boxes replay locally with bun and node"
+      }
+     ]
+    },
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
     },
     {
-     "skill": "how-we-work",
+     "skill": "canonical-cli-scoping",
      "source": "agents:user",
      "items": [
       {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    },
+    {
+     "skill": "typescript-best-practices",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s012",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Denominator, baseline and rate",
+   "text_sha256": "8bb81bf1d4dec165fd8afc67f2a21b7e2d690b0586fb4dd643edfe4e54ffffd1",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [],
+   "chosen": [
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s013",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Successor plan (outside the converter)",
+   "text_sha256": "bd0a813105d2422bd5b16721c6f18aedfc6c41b2ae82c73054f6cdd325bb93bd",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "typescript-best-practices",
+     "score": 2.672
+    },
+    {
+     "skill": "cross-orch-handoff",
+     "score": 2.518
+    },
+    {
+     "skill": "n8n-migration-v1-to-v2",
+     "score": 1.538
+    },
+    {
+     "skill": "cuda-to-mps-adapter-pattern",
+     "score": 1.317
+    },
+    {
+     "skill": "proof-fleet-economy",
+     "score": 1.302
+    },
+    {
+     "skill": "compliance-automation",
+     "score": 1.282
+    },
+    {
+     "skill": "caveman-optimize",
+     "score": 1.236
+    },
+    {
+     "skill": "operationalizing-expertise",
+     "score": 1.229
+    },
+    {
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
+    },
+    {
+     "skill": "all-the-receipts",
+     "score": 1.215
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "typescript-best-practices",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
+      }
+     ]
+    },
+    {
+     "skill": "cross-orch-handoff",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply cross-orch-handoff's must-have items to this section",
+       "covered_by": null,
+       "reason": "no cross-orch handoff; successor waves open by entry condition, not by handoff packet"
+      }
+     ]
+    },
+    {
+     "skill": "n8n-migration-v1-to-v2",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply n8n-migration-v1-to-v2's must-have items to this section",
+       "covered_by": null,
+       "reason": "no n8n workflows; the pipeline is a scripted command, not an n8n migration"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s014",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Carry-over ledger",
+   "text_sha256": "3a2c8abd410d90a378bee27117bddc09b7fbcb05273383b322c3403c67e8e222",
+   "traits": [
+    "frontend",
+    "schema"
+   ],
+   "ranked": [
+    {
+     "skill": "epoch-key-lifecycle",
+     "score": 3.414
+    },
+    {
+     "skill": "admin-page-for-nextjs-sites",
+     "score": 3.008
+    },
+    {
+     "skill": "charter",
+     "score": 2.13
+    },
+    {
+     "skill": "protected-session-recovery",
+     "score": 1.287
+    },
+    {
+     "skill": "compliance-automation",
+     "score": 1.282
+    },
+    {
+     "skill": "caveman-optimize",
+     "score": 1.236
+    },
+    {
+     "skill": "project-startup",
+     "score": 1.236
+    },
+    {
+     "skill": "fleet-restart",
+     "score": 1.201
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "epoch-key-lifecycle",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply epoch-key-lifecycle's must-have items to this section",
+       "covered_by": null,
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
+      }
+     ]
+    },
+    {
+     "skill": "admin-page-for-nextjs-sites",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply admin-page-for-nextjs-sites's must-have items to this section",
+       "covered_by": null,
+       "reason": "no admin UI surface; the ledger maps predecessor dispositions"
+      }
+     ]
+    },
+    {
+     "skill": "charter",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply charter's must-have items to this section",
+       "covered_by": null,
+       "reason": "the ledger maps predecessor dispositions; it charters no new project and ships no charter artifact"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -2010,7 +1053,7 @@
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
        "covered_by": null,
-       "reason": null
+       "reason": "no schema ships in the carry-over ledger; schema pairs land with the eligibility audit manifest"
       }
      ]
     },
@@ -2021,6 +1064,531 @@
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
        "covered_by": null,
+       "reason": "no schema-bearing artifact in this section; fixture pinning lands with the eligibility manifest"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s015",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Score configuration",
+   "text_sha256": "077547f6af5c5b66b0ddf361900f750bd3b1b00dca94729c73e06bc96c372fb6",
+   "traits": [
+    "cli",
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "zesttube-e2e-smoke",
+     "score": 3.642
+    },
+    {
+     "skill": "bead-backlog-triage",
+     "score": 3.035
+    },
+    {
+     "skill": "milestone-gatebook",
+     "score": 2.673
+    },
+    {
+     "skill": "runtime-work-budgets",
+     "score": 2.646
+    },
+    {
+     "skill": "upstream-doctrine-mining",
+     "score": 2.632
+    },
+    {
+     "skill": "executing-plans",
+     "score": 2.565
+    },
+    {
+     "skill": "alps-redis",
+     "score": 2.418
+    },
+    {
+     "skill": "queueing-theory-rate-limit-control",
+     "score": 2.359
+    },
+    {
+     "skill": "voice-of-customer",
+     "score": 2.287
+    },
+    {
+     "skill": "background-omp-workers",
+     "score": 2.27
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "zesttube-e2e-smoke",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply zesttube-e2e-smoke's must-have items to this section",
+       "covered_by": null,
+       "reason": "no ZestTube episode surface in wave-1; smoke coverage is the render-smoke receipt, not the episode e2e"
+      }
+     ]
+    },
+    {
+     "skill": "bead-backlog-triage",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply bead-backlog-triage's must-have items to this section",
+       "covered_by": null,
+       "reason": "no backlog triage open; the 17 llvhy beads map 1:1 in the carry-over ledger"
+      }
+     ]
+    },
+    {
+     "skill": "milestone-gatebook",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply milestone-gatebook's must-have items to this section",
+       "covered_by": null,
+       "reason": "no milestone gates in the score-config section; the gate ladder lives in the Tests table (G1-G3) and the Station pre-mortem"
+      }
+     ]
+    },
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s016",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Station pre-mortem",
+   "text_sha256": "c3b9ac61d917cfe1a75766079b9c31869c241347fafd6b722d6187b97896f9eb",
+   "traits": [
+    "frontend"
+   ],
+   "ranked": [
+    {
+     "skill": "escalation-management",
+     "score": 3.004
+    },
+    {
+     "skill": "network-optimization",
+     "score": 2.681
+    },
+    {
+     "skill": "drone-flyover-video-to-home-model-in-blender",
+     "score": 2.68
+    },
+    {
+     "skill": "negative-evidence-ledger",
+     "score": 2.327
+    },
+    {
+     "skill": "proving-adversarial-robustness",
+     "score": 1.333
+    },
+    {
+     "skill": "sell-my-stuff-on-ebay",
+     "score": 1.251
+    },
+    {
+     "skill": "petdex",
+     "score": 1.229
+    },
+    {
+     "skill": "huggingface-datasets",
+     "score": 1.174
+    },
+    {
+     "skill": "milestone-gatebook",
+     "score": 1.114
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "escalation-management",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply escalation-management's must-have items to this section",
+       "covered_by": null,
+       "reason": "plan-space work with no paged service and no SLO escalation; blockers route through hold approvers and the Board thread (Board #202292)"
+      }
+     ]
+    },
+    {
+     "skill": "network-optimization",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply network-optimization's must-have items to this section",
+       "covered_by": null,
+       "reason": "no network path; every box replays locally"
+      }
+     ]
+    },
+    {
+     "skill": "drone-flyover-video-to-home-model-in-blender",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
+       "covered_by": null,
+       "reason": "pre-mortem section records conveyor station evidence, not aerial video or 3D home models"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s017",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Review verdicts",
+   "text_sha256": "34109b6c230bf7bc37cbdaebafbcf058bb69862aecbfc921b6394733be193fb7",
+   "traits": [
+    "cli",
+    "frontend"
+   ],
+   "ranked": [],
+   "chosen": [
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s018",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Converter work items",
+   "text_sha256": "9d2ca8fb16446350ab9a41ac075f060b820a1fd21a57a9aa24f1802863b42e73",
+   "traits": [
+    "cli",
+    "frontend",
+    "reproducible",
+    "typescript"
+   ],
+   "ranked": [],
+   "chosen": [
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    },
+    {
+     "skill": "how-we-work",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+       "covered_by": null,
+       "reason": "single-machine replay boxes in this item; cross-machine comparison lives in the G3 two-machine parity Tests row"
+      }
+     ]
+    },
+    {
+     "skill": "typescript-best-practices",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s019",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Tests",
+   "text_sha256": "80af0da1972830145e03b9ae16195e65a849b943c686c6fbeb1264f70f422f2b",
+   "traits": [
+    "cli",
+    "frontend",
+    "reproducible",
+    "tests_table"
+   ],
+   "ranked": [
+    {
+     "skill": "schema-markup",
+     "score": 4.674
+    },
+    {
+     "skill": "natural-sounding-narration-with-frankentts",
+     "score": 3.205
+    },
+    {
+     "skill": "brand-guidelines",
+     "score": 2.998
+    },
+    {
+     "skill": "alps-daily-review",
+     "score": 2.042
+    },
+    {
+     "skill": "shopper-buy-decision-grader",
+     "score": 1.698
+    },
+    {
+     "skill": "oracle-gates",
+     "score": 1.634
+    },
+    {
+     "skill": "epoch-key-lifecycle",
+     "score": 1.341
+    },
+    {
+     "skill": "document-to-latex",
+     "score": 1.215
+    },
+    {
+     "skill": "cfs-bead-verification",
+     "score": 1.167
+    },
+    {
+     "skill": "beads-workflow",
+     "score": 1.16
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "schema-markup",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply schema-markup's must-have items to this section",
+       "covered_by": null,
+       "reason": "no structured-data markup emitted; the checker asserts page markup rules (33 of 33)"
+      }
+     ]
+    },
+    {
+     "skill": "natural-sounding-narration-with-frankentts",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply natural-sounding-narration-with-frankentts's must-have items to this section",
+       "covered_by": null,
+       "reason": "no TTS or narration in wave-1; narration checks land with episode work outside this plan"
+      }
+     ]
+    },
+    {
+     "skill": "brand-guidelines",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply brand-guidelines's must-have items to this section",
+       "covered_by": null,
+       "reason": "no brand-token assertions in the Tests rows; brand-family confinement is asserted by the successor preset wave"
+      }
+     ]
+    },
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
+      }
+     ]
+    },
+    {
+     "skill": "frontend-foundations",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
+      }
+     ]
+    },
+    {
+     "skill": "how-we-work",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+       "covered_by": "G3 two-machine parity Tests row (identity-free pages plus digest compare)",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "oracle-gates",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+       "covered_by": "Every Tests row names its gate rung (G1-G3) with kill and planted-negative; converter items carry the planted negatives",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "fix-flaky-tests",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+       "covered_by": "Acceptance boxes pin exact bytes, counts and named codes (20033 bytes, 33 of 33, R22_SECTION_NO_ARTIFACT and R43 codes); no timing assertions anywhere",
        "reason": null
       }
      ]
@@ -2029,47 +1597,26 @@
   },
   {
    "section_id": "s020",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Wave 1 slice",
-   "text_sha256": "4161e96356c2854ba37aa2f34c5d5d15b5a044b2bc6b272c0722545e7a231ef0",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Hold and disposition ledger",
+   "text_sha256": "53e09f79d498209b59d62d07f629f955dfb41287bdc529256ad54b046725473f",
    "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "tests_table",
-    "typescript"
+    "frontend"
    ],
-   "ranked": [],
+   "ranked": [
+    {
+     "skill": "cuda-to-mps-adapter-pattern",
+     "score": 1.317
+    }
+   ],
    "chosen": [
     {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "skill": "cuda-to-mps-adapter-pattern",
      "source": "agents:user",
      "items": [
       {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "item": "apply cuda-to-mps-adapter-pattern's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
+       "reason": "no GPU code paths; the hold ledger records decisions, not kernels"
       }
      ]
     },
@@ -2080,51 +1627,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "oracle-gates",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "fix-flaky-tests",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "typescript-best-practices",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -2132,78 +1635,84 @@
   },
   {
    "section_id": "s021",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Later waves (prose only; not converter items)",
-   "text_sha256": "4a284bd5e6cdd7d73cf21a141192f1b1ac79f9ec4fec2fb9e3b9cb45a7a46a7b",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Open items (not run because of the fleet pause)",
+   "text_sha256": "e098e328b52e44addadd24e4aa4c00268de163b20c5ec02907e42779a3d25e00",
    "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "schema",
-    "typescript"
+    "frontend"
    ],
    "ranked": [
     {
-     "skill": "dcg-rules-nuancing",
-     "score": 1.365
+     "skill": "executing-plans",
+     "score": 5.562
     },
     {
-     "skill": "atlas-arc",
-     "score": 1.325
+     "skill": "zesttube-e2e-smoke",
+     "score": 3.642
+    },
+    {
+     "skill": "drone-flyover-video-to-home-model-in-blender",
+     "score": 2.68
+    },
+    {
+     "skill": "milestone-gatebook",
+     "score": 2.673
+    },
+    {
+     "skill": "runtime-work-budgets",
+     "score": 2.646
+    },
+    {
+     "skill": "alps-redis",
+     "score": 2.418
+    },
+    {
+     "skill": "queueing-theory-rate-limit-control",
+     "score": 2.359
+    },
+    {
+     "skill": "wizard",
+     "score": 2.358
+    },
+    {
+     "skill": "deterministic-runtime-architecture",
+     "score": 2.271
+    },
+    {
+     "skill": "background-omp-workers",
+     "score": 2.27
     }
    ],
    "chosen": [
     {
-     "skill": "dcg-rules-nuancing",
+     "skill": "executing-plans",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply dcg-rules-nuancing's must-have items to this section",
+       "item": "apply executing-plans's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "open items start no executions; conversion, admission and dispatch stay zero until B03 clears"
       }
      ]
     },
     {
-     "skill": "atlas-arc",
+     "skill": "zesttube-e2e-smoke",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply atlas-arc's must-have items to this section",
+       "item": "apply zesttube-e2e-smoke's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "no ZestTube episode surface in wave-1; smoke coverage is the render-smoke receipt, not the episode e2e"
       }
      ]
     },
     {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "skill": "drone-flyover-video-to-home-model-in-blender",
      "source": "agents:user",
      "items": [
       {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
+       "reason": "no drone footage and no 3D reconstruction; visual inputs are the committed JSON fixtures"
       }
      ]
     },
@@ -2214,658 +1723,7 @@
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "typescript-best-practices",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s022",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Requirement ↔ work coverage",
-   "text_sha256": "6359e978aef4f782c81d0003187a72fd4bfcb86b7f747cd9118928ac52a6eaa8",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [],
-   "chosen": [
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s023",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Gate and station pre-mortem",
-   "text_sha256": "9801228fd95f77ee42bbfd9155b9e971699d9286f04a8f832659579ecda438c4",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "escalation-management",
-     "score": 3.005
-    },
-    {
-     "skill": "profiling-software-performance",
-     "score": 2.907
-    },
-    {
-     "skill": "sales-forecasting",
-     "score": 2.296
-    },
-    {
-     "skill": "frontend-foundations",
-     "score": 1.374
-    },
-    {
-     "skill": "interior-home-3d-reconstruction-from-videos",
-     "score": 1.374
-    },
-    {
-     "skill": "cfs-mattermost",
-     "score": 1.333
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "escalation-management",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply escalation-management's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "profiling-software-performance",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply profiling-software-performance's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "sales-forecasting",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply sales-forecasting's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s024",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Tests",
-   "text_sha256": "200ec432db777b3faa14c4c469bcf25005c4cd3163e49fa91221e4699b328a76",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible",
-    "schema",
-    "tests_table"
-   ],
-   "ranked": [
-    {
-     "skill": "sales-forecasting",
-     "score": 2.296
-    },
-    {
-     "skill": "grokbot-weekly-tick",
-     "score": 2.085
-    },
-    {
-     "skill": "oracle-gates",
-     "score": 1.634
-    },
-    {
-     "skill": "ast-parsing-engineering",
-     "score": 1.325
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "sales-forecasting",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply sales-forecasting's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "grokbot-weekly-tick",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply grokbot-weekly-tick's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "oracle-gates",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "fix-flaky-tests",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s025",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Skill coverage to bind (B03)",
-   "text_sha256": "d23ec6b4184bf68f92986899b078b6a7d4a54b7f68a4d4057d09fd1dbed7ecc1",
-   "traits": [
-    "cli",
-    "frontend",
-    "installer",
-    "reproducible",
-    "schema",
-    "typescript"
-   ],
-   "ranked": [
-    {
-     "skill": "schema-validator-duo",
-     "score": 4.969
-    },
-    {
-     "skill": "grokbot-weekly-tick",
-     "score": 2.085
-    },
-    {
-     "skill": "oracle-gates",
-     "score": 1.634
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.222
-    },
-    {
-     "skill": "openscale",
-     "score": 1.194
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "schema-validator-duo",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "grokbot-weekly-tick",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply grokbot-weekly-tick's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "oracle-gates",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "installer-workmanship",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an install/uninstall box, or a written reason no installer ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "typescript-best-practices",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s026",
-   "heading_path": "REPRO1 — reproduce every eligible Jeffrey Emanuel public site byte-exact and pixel-equal, then build our own with the same command / Acceptance",
-   "text_sha256": "a684020dbf3aa3c7972929d424bdd8e707b3dbbf9e5c5c915e56396b11f6bf5f",
-   "traits": [
-    "cli",
-    "frontend",
-    "reproducible"
-   ],
-   "ranked": [
-    {
-     "skill": "system-health",
-     "score": 2.29
-    },
-    {
-     "skill": "proof-fleet-economy",
-     "score": 1.302
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "system-health",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply system-health's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "proof-fleet-economy",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply proof-fleet-economy's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "canonical-cli-scoping",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "shippable-cli-bar",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "frontend-foundations",
-     "source": "omp-plugins:user",
-     "items": [
-      {
-       "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
-       "reason": null
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }

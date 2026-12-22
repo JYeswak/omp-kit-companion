@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beyond the Prompt · 2026</title>
+<meta name="description" content="One operator, five companies, and the record of a year spent building with agents.">
+<meta name="spec-version" content="v1">
+<style>
+:root{--ink:#05050b;--panel:#0f0f1a;--raise:#0b0b14;--text:#eceefb;--soft:#c9cde4;--muted:#9ba1be;--faint:#8187a4;--line:rgb(206 214 255 / 0.09);--accent:#5cc8ff;--accent-soft:#a8e1ff;--accent-phrase:linear-gradient(92deg, #5cc8ff 0%, #6ee7b7 100%);--state-verified:#5fd38d;--state-measured:#ffd27a;--state-refused:#ff8f70;--sans:Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Noto Sans Math, sans-serif;--mono:JetBrains Mono, ui-monospace, SF Mono, Menlo, Consolas, Noto Sans Math, monospace;--ease:cubic-bezier(0.19, 1, 0.22, 1);--gutter:max(clamp(1rem, 4vw, 2rem), env(safe-area-inset-left), env(safe-area-inset-right));--inset:clamp(1.1rem, 2.6vw, 2.1rem);--radius:1.25rem;--wrap:1408px;--measure:736px}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--ink);color:var(--text);font-family:var(--sans);font-size:1rem;line-height:1.65;min-height:100vh;display:flex;flex-direction:column}
+h1,h2,h3{margin:0 0 .5em;font-weight:800;letter-spacing:-.02em;line-height:1.1;overflow-wrap:anywhere;hyphens:auto}
+h1{font-size:clamp(2.6rem,5.12vw,4.61rem);line-height:.94}
+h2{font-size:clamp(1.6rem,2.6vw,2.2rem)}
+h3{font-size:1.15rem}
+p{margin:0 0 1em;max-width:var(--measure);overflow-wrap:anywhere}
+a{color:var(--accent)}
+.kicker,.eyebrow{font-family:var(--mono);font-size:.69rem;letter-spacing:.158em;text-transform:uppercase;color:var(--faint)}
+.accent-phrase{font-style:normal;background:var(--accent-phrase);-webkit-background-clip:text;background-clip:text;color:transparent}
+main,header,footer{max-width:var(--wrap);margin-inline:auto;padding-inline:var(--gutter);min-width:0}
+main{flex:1 0 auto}
+section{padding-block:clamp(2.5rem,6vh,5rem);min-width:0}
+.hero{display:grid;gap:clamp(1.5rem,3vw,2.5rem);grid-template-columns:minmax(0,1fr);padding-block:clamp(2rem,5vh,4rem);min-width:0}
+.cta-row{display:flex;flex-wrap:wrap;gap:.75rem;margin:0}
+.cta{display:inline-block;padding:.7em 1.1em;border-radius:var(--radius);text-decoration:none;font-family:var(--mono);font-size:.8rem;letter-spacing:.04em;border:1px solid var(--line);max-width:100%;overflow-wrap:anywhere}
+.cta.is-primary{background:var(--accent);color:var(--ink);border-color:transparent}
+.cta.is-ghost{color:var(--text)}
+.exit{display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;margin:1rem 0 0;max-width:none}
+.exit a{font-family:var(--mono);font-size:.75rem;letter-spacing:.04em;text-decoration:none;border-bottom:1px solid var(--line);padding-bottom:.15em}
+.exit a:hover{border-bottom-color:var(--accent)}
+.ask{font-size:1.05rem;color:var(--soft)}
+.caption{font-size:1.05rem;color:var(--soft);max-width:var(--measure)}
+.claim,.instrument-section,.close{scroll-margin-top:2rem}
+.close{padding-block-end:clamp(3rem,8vh,6rem)}
+.opener{padding-block:clamp(2rem,5vh,3.5rem)}
+.lede{font-size:1.2rem;line-height:1.55;color:var(--soft);max-width:var(--measure)}
+.gaps{padding-block:clamp(2rem,5vh,3.5rem)}
+.gap-list{list-style:none;margin:0;padding:0;display:grid;gap:.9rem;max-width:var(--measure)}
+.gap{border-left:2px solid var(--line);padding-left:1rem}
+.gap-text{margin:0;color:var(--text)}
+.gap-status{margin:.15rem 0 0;font-family:var(--mono);font-size:.72rem;letter-spacing:.06em;color:var(--muted)}
+.gap[data-gap-status="shipped"] .gap-status{color:var(--state-verified)}
+.gap[data-gap-status="being-built"] .gap-status{color:var(--state-measured)}
+.compare,.ledger,.gallery{scroll-margin-top:2rem}
+.receipt{font-family:var(--mono);font-size:.72rem;letter-spacing:.06em}
+.table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th,td{text-align:left;padding:.5em .6em;border-bottom:1px solid var(--line);overflow-wrap:anywhere;vertical-align:top}
+th{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);font-weight:500}
+caption{font-family:var(--mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);text-align:left;padding-bottom:.5em}
+.mono{font-family:var(--mono);white-space:nowrap}
+.fig-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
+.credits{padding-block-end:clamp(2rem,5vh,4rem)}
+.credit-list{list-style:none;margin:0;padding:0;max-width:var(--measure)}
+.credit-line{padding-block:.45em;border-bottom:1px solid var(--line);color:var(--soft);overflow-wrap:anywhere}
+.credit-line code{font-family:var(--mono);font-size:.78rem;color:var(--text)}
+.credit-license{font-family:var(--mono);font-size:.72rem;letter-spacing:.04em;color:var(--muted)}
+.credit-source{text-decoration:none;border-bottom:1px solid var(--line)}
+.credit-paid{font-family:var(--mono);font-size:.72rem;color:var(--accent)}
+figure{margin:0;min-width:0}
+figcaption{font-family:var(--mono);font-size:.7rem;color:var(--faint)}
+footer{padding-block:2rem;color:var(--faint);font-family:var(--mono);font-size:.72rem}
+
+.inst{--c-surface:var(--surface,#0f0f1a);--c-raise:var(--raise,#0b0b14);--c-line:var(--line,rgba(206,214,255,.14));--c-text:var(--text,#eceefb);--c-soft:var(--soft,#c9cde4);--c-muted:var(--muted,#9ba1be);--c-faint:var(--faint,#8187a4);--c-accent:var(--accent,#5cc8ff);--c-verified:var(--state-verified,#5fd38d);--c-measured:var(--state-measured,#ffd27a);--c-refused:var(--state-refused,#ff8f70);--c-mono:var(--mono,"JetBrains Mono",ui-monospace,Menlo,monospace);--c-sans:var(--sans,"Inter",ui-sans-serif,system-ui,sans-serif);--c-ease:var(--ease,cubic-bezier(.19,1,.22,1));--c-radius:var(--radius,1.25rem);background:var(--c-surface);color:var(--c-text);border:1px solid var(--c-line);border-radius:var(--c-radius);padding:clamp(1rem,2.2vw,1.6rem);font-family:var(--c-sans);position:relative;min-height:var(--min-h,0)}
+.inst *{box-sizing:border-box}
+.inst-svg{display:block;width:100%;height:auto;overflow:hidden;min-height:var(--min-h,120px)}
+.inst text{font-family:var(--c-mono);font-size:11px;fill:var(--c-muted);letter-spacing:.06em}
+.inst .t-label{fill:var(--c-text);font-size:11.5px;letter-spacing:.02em}
+.inst .t-val{fill:var(--c-soft)}
+.inst .rail{stroke:var(--c-line);stroke-width:1.5}
+.inst .node{fill:var(--c-raise);stroke:var(--c-line);stroke-width:1.5}
+.inst .node.is-verified{stroke:var(--c-verified)}
+.inst .node.is-measured{stroke:var(--c-measured)}
+.inst .node.is-refused{stroke:var(--c-refused)}
+.inst .dot{fill:var(--c-accent)}
+.inst .bar{fill:var(--c-accent);transform-origin:left center;transform:scaleX(1)}
+.inst .bar.is-verified{fill:var(--c-verified)}
+.inst .bar.is-measured{fill:var(--c-measured)}
+.inst .bar.is-refused{fill:var(--c-refused)}
+.inst-chip{display:inline-block;font-family:var(--c-mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;padding:.22em .5em;border-radius:4px;border:1px solid currentColor;line-height:1.2}
+.inst-chip.is-verified{color:var(--c-verified)}.inst-chip.is-measured{color:var(--c-measured)}.inst-chip.is-refused{color:var(--c-refused)}.inst-chip.is-none{color:var(--c-faint)}
+.inst-ledger-wrap{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.inst-ledger{width:100%;border-collapse:collapse;font-size:.86rem;table-layout:fixed}
+.inst-ledger th,.inst-ledger td{text-align:left;padding:.5em .6em;border-bottom:1px solid var(--c-line);vertical-align:top;overflow-wrap:anywhere}
+.inst-ledger th{font-family:var(--c-mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--c-faint);font-weight:500}
+.inst-ledger td:first-child{font-family:var(--c-mono);color:var(--c-muted);white-space:nowrap}
+.inst-totals{font-family:var(--c-mono);font-size:11px;letter-spacing:.08em;color:var(--c-faint);margin:.8rem 0 0}
+.inst-console{font-family:var(--c-mono);font-size:.8rem;line-height:1.7;background:var(--c-raise);border:1px solid var(--c-line);border-radius:.6rem;padding:.9rem 1rem;overflow:auto;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.inst-console .in{color:var(--c-accent)}.inst-console .err{color:var(--c-refused)}.inst-console .note{color:var(--c-faint)}.inst-console .out{color:var(--c-soft)}
+.inst-diff{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.8rem}
+.inst-diff ol{margin:0;padding:0;list-style:none;font-family:var(--c-mono);font-size:.78rem;line-height:1.65;border:1px solid var(--c-line);border-radius:.5rem;overflow:hidden}
+.inst-diff li{padding:.1em .6em;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--c-soft)}
+.inst-diff li.add{background:color-mix(in srgb,var(--c-verified) 12%,transparent)}
+.inst-diff li.del{background:color-mix(in srgb,var(--c-refused) 12%,transparent);text-decoration:line-through;text-decoration-color:var(--c-refused)}
+.inst-rail{list-style:none;margin:0;padding:0;border-left:1px solid var(--c-line)}
+.inst-rail li{position:relative;padding:.35rem 0 .95rem 1.1rem}
+.inst-rail li::before{content:"";position:absolute;left:-4.5px;top:.75em;width:8px;height:8px;border-radius:50%;background:var(--c-raise);border:1.5px solid var(--c-line)}
+.inst-rail li.is-verified::before{border-color:var(--c-verified)}
+.inst-rail li.is-measured::before{border-color:var(--c-measured)}
+.inst-rail li.is-refused::before{border-color:var(--c-refused)}
+.inst-rail .when{font-family:var(--c-mono);font-size:10.5px;letter-spacing:.1em;color:var(--c-faint);text-transform:uppercase}
+.inst-rail .what{color:var(--c-soft);font-size:.88rem;overflow-wrap:anywhere}
+.inst-rail .when{overflow-wrap:anywhere}
+.inst-fallback{overflow-wrap:anywhere}
+.inst-fig{display:block}
+.inst-fallback{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.inst-fallback table{width:100%;border-collapse:collapse;table-layout:fixed}
+.inst-use{display:block;width:100%}
+.inst-fallback caption{font-family:var(--c-mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--c-faint);text-align:left;padding-bottom:.5em}
+.inst-fallback th,.inst-fallback td{text-align:left;padding:.4em .5em;border-bottom:1px solid var(--c-line);font-size:.78rem;overflow-wrap:anywhere}
+.inst-fallback th{font-family:var(--c-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--c-faint);font-weight:500}
+@media (max-width:40rem){
+  .inst-graphic{display:none}
+  .inst-fallback{position:static;width:100%;height:auto;overflow:visible;clip-path:none;white-space:normal}
+  .inst-svg{min-height:0}
+}
+@keyframes inst-sweep{from{transform:translateX(-6%)}to{transform:translateX(0)}}
+@keyframes inst-pulse{0%{opacity:.25}50%{opacity:1}100%{opacity:.25}}
+@keyframes inst-grow{from{transform:scaleX(.02)}to{transform:scaleX(1)}}
+@keyframes inst-settle{from{transform:rotate(-140deg)}to{transform:rotate(var(--needle,0deg))}}
+@keyframes inst-draw{from{stroke-dashoffset:var(--len,1200)}to{stroke-dashoffset:0}}
+.inst .anim-grow{animation:inst-grow .9s var(--c-ease) both}
+.inst .anim-settle{animation:inst-settle 1.1s var(--c-ease) both}
+.inst .anim-pulse{animation:inst-pulse 2.4s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.inst *{animation-name:none!important;animation-duration:0s!important;animation-delay:0s!important;animation-iteration-count:1!important;animation-play-state:paused!important;transition:none!important}}
+@media (max-width:40rem){.inst-diff{grid-template-columns:minmax(0,1fr)}}
+
+.fig-body{max-width:100%;overflow-x:auto;min-width:0}
+.fig-body svg,figure canvas{max-width:100%;height:auto;display:block}
+.exhibit-controls{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 .75rem}
+.exhibit-controls button{font-family:var(--mono);font-size:.72rem;padding:.35em .7em;border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:var(--radius);cursor:pointer}
+.exhibit-controls button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fig-body .node-label,.fig-body .edge-label,.fig-body .plate-label,.fig-body .item-label,.fig-body .item-value,.fig-body .exhibit-question,.fig-body .plate-subject-label,.fig-body .frame-trace,.fig-body .delta-label{fill:var(--text);font-family:var(--mono);font-size:.68rem}
+.fig-body .edge-label,.fig-body .item-value{fill:var(--muted)}
+.fig-body .frame-trace{fill:var(--faint);font-size:.6rem}
+.fig-body .exhibit-question{fill:var(--text);font-size:.8rem}
+.fig-body rect,.fig-body circle{fill:var(--panel);stroke:var(--line);stroke-width:1}
+.fig-body rect.state-verified{fill:var(--state-verified)}
+.fig-body rect.state-measured{fill:var(--state-measured)}
+.fig-body rect.state-pending{fill:var(--panel)}
+.fig-body rect.state-refused{fill:var(--state-refused)}
+.fig-body .exhibit-bar{fill:var(--accent-soft)}
+.fig-body .edge,.fig-body .row-rule,.fig-body .plate-leader,.fig-body .delta-axis{stroke:var(--line);stroke-width:1.2}
+.fig-body .plate-dot{fill:var(--accent)}
+.fig-body .plate-subject{fill:var(--panel)}
+.fig-body .delta-label{fill:var(--accent)}
+@media (max-width:40rem){.fig-diagram{display:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+</style>
+</head>
+<body>
+<header><p class="kicker">Beyond the Prompt · 2026</p></header>
+<main>
+<section id="top" class="hero" aria-labelledby="hero-h">
+  <p class="kicker">Personal account · December</p>
+  <h1 id="hero-h">AI changed how I worked. <em class="accent-phrase">I quit my job</em> to build with it.</h1>
+  <p class="caption">The record below is the change that made me stop trusting a green build and start trusting a verifier.</p>
+  <p class="cta-row"><a class="cta is-primary" href="#ledger">Step through the change</a><a class="cta is-ghost" href="#refusal">Read the refusal</a></p>
+  <figure class="inst" data-instrument="state_machine" style="--min-h:140px">
+    <svg class="inst-svg inst-graphic" viewBox="0 0 720 131" role="img" aria-label="The December change moving through six stations"><line class="rail" x1="79" y1="64" x2="161" y2="64" style="stroke:var(--c-line)"/>
+      <text x="120" y="56" text-anchor="middle" style="fill:var(--c-faint)"></text><line class="rail" x1="199" y1="64" x2="281" y2="64" style="stroke:var(--c-refused)"/>
+      <text x="240" y="56" text-anchor="middle" style="fill:var(--c-refused)">rework</text><line class="rail" x1="319" y1="64" x2="401" y2="64" style="stroke:var(--c-line)"/>
+      <text x="360" y="56" text-anchor="middle" style="fill:var(--c-faint)"></text><line class="rail" x1="439" y1="64" x2="521" y2="64" style="stroke:var(--c-line)"/>
+      <text x="480" y="56" text-anchor="middle" style="fill:var(--c-faint)"></text><line class="rail" x1="559" y1="64" x2="641" y2="64" style="stroke:var(--c-line)"/>
+      <text x="600" y="56" text-anchor="middle" style="fill:var(--c-faint)"></text><g>
+      <circle class="node is-verified " cx="60" cy="64" r="15"/>
+      <text x="60" y="68" text-anchor="middle" class="t-val">1</text>
+      <text x="60" y="99" text-anchor="middle" class="t-label">Admit</text>
+      <text x="60" y="115" text-anchor="middle">verified</text>
+    </g><g>
+      <circle class="node is-verified " cx="180" cy="64" r="15"/>
+      <text x="180" y="68" text-anchor="middle" class="t-val">2</text>
+      <text x="180" y="99" text-anchor="middle" class="t-label">Build</text>
+      <text x="180" y="115" text-anchor="middle">verified</text>
+    </g><g>
+      <circle class="node is-refused " cx="300" cy="64" r="15"/>
+      <text x="300" y="68" text-anchor="middle" class="t-val">3</text>
+      <text x="300" y="99" text-anchor="middle" class="t-label">Review</text>
+      <text x="300" y="115" text-anchor="middle">refused</text>
+    </g><g>
+      <circle class="node is-measured " cx="420" cy="64" r="15"/>
+      <text x="420" y="68" text-anchor="middle" class="t-val">4</text>
+      <text x="420" y="99" text-anchor="middle" class="t-label">Land</text>
+      <text x="420" y="115" text-anchor="middle">measured</text>
+    </g><g>
+      <circle class="node is-verified " cx="540" cy="64" r="15"/>
+      <text x="540" y="68" text-anchor="middle" class="t-val">5</text>
+      <text x="540" y="99" text-anchor="middle" class="t-label">Verify</text>
+      <text x="540" y="115" text-anchor="middle">verified</text>
+    </g><g>
+      <circle class="node is-verified anim-pulse" cx="660" cy="64" r="15"/>
+      <text x="660" y="68" text-anchor="middle" class="t-val">6</text>
+      <text x="660" y="99" text-anchor="middle" class="t-label">Close</text>
+      <text x="660" y="115" text-anchor="middle">verified</text>
+    </g></svg>
+    <div class="inst-fallback"><table aria-hidden="false"><caption>Events recorded for the December change</caption>
+      <thead><tr><th scope="col">Transition</th><th scope="col">Event</th><th scope="col">Verdict</th></tr></thead>
+      <tbody><tr><td>review → build</td><td>rework round 1</td><td><span class="inst-chip is-refused">refused</span></td></tr><tr><td>build → land</td><td>second approval</td><td><span class="inst-chip is-verified">verified</span></td></tr></tbody></table></div></figure>
+</section>
+<section id="opener" class="opener">
+  <p class="eyebrow">Section 01</p>
+  <h2>What actually took the year</h2>
+  <p class="lede">Not the writing, and not the styling. The year went into building gates that refuse.</p>
+</section>
+<section id="refusal" class="claim">
+  <p class="kicker">Claim</p>
+  <h2>A green build is not evidence</h2>
+  <p>The first version was approved and had not been exercised. The verifier that caught it was written before the page existed.</p><a class="receipt" href="#ledger">How we know</a>
+</section>
+<section id="gate" class="instrument-section">
+  <h2>The gate that refused</h2>
+  <p class="caption">A planted edition claiming twelve months, against a table that records eleven.</p>
+  <figure class="inst" data-instrument="console" style="--min-h:160px">
+    <pre class="inst-console" aria-label="Negative test refused the planted claim"><span class="in">$ python3 test_evidence.py --plant monthly-series-12</span>
+<span class="out">sealed table: 11 months with a verifier record</span>
+<span class="err">REFUSED: claim exceeds the record  [exit 1]</span></pre></figure><a class="receipt" href="#ledger">The record</a>
+</section>
+<section id="gates" class="compare">
+  <h2>What each gate costs and catches</h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="What each gate costs and catches">
+    <table><caption>Measured on this page</caption><thead><tr><th scope="col">Gate</th><th scope="col">Seconds</th><th scope="col">Caught</th></tr></thead><tbody><tr><th scope="row">Copy</th><td>4</td><td>1 false claim</td></tr><tr><th scope="row">Responsive</th><td>11</td><td>1 overflow at 200%</td></tr><tr><th scope="row">Evidence</th><td>2</td><td>4 planted editions</td></tr></tbody></table>
+  </div>
+</section>
+<section id="ledger" class="ledger">
+  <h2>The claims</h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="The claims">
+    <table><caption>Every claim with its verdict</caption>
+      <thead><tr><th scope="col">Id</th><th scope="col">What happened</th><th scope="col">Verdict</th></tr></thead>
+      <tbody><tr><td class="mono">C1</td><td>Copy gate passes on seven routes</td><td>verified</td></tr><tr><td class="mono">C2</td><td>The verifier series covers twelve months</td><td>refused</td></tr><tr><td class="mono">C3</td><td>The hero carries a live instrument</td><td>verified</td></tr></tbody></table>
+  </div><a class="receipt" href="#top">Source</a>
+</section>
+<section id="kit" class="close">
+  <h2>What now</h2>
+  <p class="ask">If you build with agents, the gate is the product.</p>
+  <p class="exit"><a href="#kit">The kit</a> <a href="#top">Back to the top</a></p>
+</section>
+
+
+</main>
+<footer>Built from spec v1; every value resolves to a token.</footer>
+</body>
+</html>

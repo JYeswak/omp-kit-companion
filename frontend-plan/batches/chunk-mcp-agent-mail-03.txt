@@ -1,0 +1,17 @@
+mcp-agent-mail/start-art
+mcp-agent-mail/hero-swarm
+mcp-agent-mail/sync-elements
+mcp-agent-mail/agent-mail-terminal
+mcp-agent-mail/scripts/share-cards
+mcp-agent-mail/scripts/capture-tui
+mcp-agent-mail/scripts/dashboard-poster
+mcp-agent-mail/app-[chapter]-opengraph-image
+mcp-agent-mail/app-getting-started-opengraph-image
+mcp-agent-mail/app-glossary-opengraph-image
+mcp-agent-mail/app-opengraph-image
+mcp-agent-mail/app-spec-explorer-opengraph-image
+mcp-agent-mail/app-[chapter]-twitter-image
+mcp-agent-mail/app-getting-started-twitter-image
+mcp-agent-mail/app-glossary-twitter-image
+mcp-agent-mail/app-spec-explorer-twitter-image
+mcp-agent-mail/app-twitter-image
