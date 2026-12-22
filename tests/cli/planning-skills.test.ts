@@ -357,6 +357,85 @@ test("PLANSKILLS1-control: the same plan with every item covered by a box or rea
 	expect(scorePlanningFleet([score], tuning).status).toBe("PASS");
 });
 
+test("PLANSKILLS1-preserve: rerunning preserves existing (section, skill, item) coverage", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("preserve");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const covered = readSkillsJson(planPath);
+	coverEveryItem(covered, (skill, _item, index) => index % 2 === 0
+		? { covered_by: `box-${index + 1}` }
+		: { reason: `not applicable in this preserve test (${skill})` });
+	writeSkillsJson(planPath, covered);
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const regenerated = readSkillsJson(planPath);
+	expect(regenerated.sections.length).toBe(covered.sections.length);
+	for (let index = 0; index < covered.sections.length; index++) {
+		const priorSection = covered.sections[index]!;
+		const nextSection = regenerated.sections[index]!;
+		expect(nextSection.section_id).toBe(priorSection.section_id);
+		expect(nextSection.chosen.length).toBe(priorSection.chosen.length);
+		for (let chosenIndex = 0; chosenIndex < priorSection.chosen.length; chosenIndex++) {
+			const priorChosen = priorSection.chosen[chosenIndex]!;
+			const nextChosen = nextSection.chosen[chosenIndex]!;
+			expect(nextChosen.skill).toBe(priorChosen.skill);
+			for (let itemIndex = 0; itemIndex < priorChosen.items.length; itemIndex++) {
+				expect(nextChosen.items[itemIndex]!.item).toBe(priorChosen.items[itemIndex]!.item);
+				expect(nextChosen.items[itemIndex]!.covered_by).toBe(priorChosen.items[itemIndex]!.covered_by);
+				expect(nextChosen.items[itemIndex]!.reason).toBe(priorChosen.items[itemIndex]!.reason);
+			}
+		}
+	}
+	const corpus = readSkillCorpus([skillsRoot]);
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings).toEqual([]);
+}, fixtureDeadlineS(60) * 1000);
+
+test("PLANSKILLS1-preserve-negatives: changed section or item coverage is not carried over", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("preserve-negatives");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const covered = readSkillsJson(planPath);
+	coverEveryItem(covered, (skill, _item, index) => index % 2 === 0
+		? { covered_by: `box-${index + 1}` }
+		: { reason: `not applicable in this negative test (${skill})` });
+	writeSkillsJson(planPath, covered);
+	const corpus = readSkillCorpus([skillsRoot]);
+
+	// A changed section is stale: its items lose coverage, while unchanged sections keep theirs.
+	const changedPlan = CLI_PLAN.replace(
+		"A small CLI that reads a plan file and prints a report.",
+		"A small CLI that reads a changed plan file and prints a report.",
+	);
+	expect(changedPlan).not.toBe(CLI_PLAN);
+	writeFileSync(planPath, changedPlan);
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const afterSectionChange = readSkillsJson(planPath);
+	const changedSection = afterSectionChange.sections.find((section) => section.heading_path.endsWith("/ What it is"))!;
+	const unchangedSection = afterSectionChange.sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	expect(changedSection.chosen.flatMap((chosen) => chosen.items)
+		.every((item) => item.covered_by === null && item.reason === null)).toBe(true);
+	expect(unchangedSection.chosen.flatMap((chosen) => chosen.items)
+		.every((item) => item.covered_by !== null || item.reason !== null)).toBe(true);
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings
+		.some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && finding.section_id === changedSection.section_id)).toBe(true);
+
+	// A changed item is stale: the old mapping never attaches to the regenerated item text.
+	writeFileSync(planPath, CLI_PLAN);
+	writeSkillsJson(planPath, covered);
+	const stale = structuredClone(covered);
+	const staleSection = stale.sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	const staleItem = staleSection.chosen[0]!.items[0]!;
+	const originalItem = staleItem.item;
+	staleItem.item = `${originalItem} (stale)`;
+	writeSkillsJson(planPath, stale);
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const afterItemChange = readSkillsJson(planPath);
+	const regeneratedSection = afterItemChange.sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	const regeneratedItem = regeneratedSection.chosen.find((chosen) => chosen.skill === staleSection.chosen[0]!.skill)!
+		.items.find((item) => item.item === originalItem)!;
+	expect(regeneratedItem.covered_by).toBeNull();
+	expect(regeneratedItem.reason).toBeNull();
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings
+		.some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && finding.section_id === regeneratedSection.section_id)).toBe(true);
+}, fixtureDeadlineS(60) * 1000);
+
 test("PLANSKILLS1-alternatives: positive boxes satisfy every family item, negative reasons satisfy alternatives, neither side fails", async () => {
 	const dir = scratchDir("alternatives");
 	const skillsRoot = join(dir, "skills");

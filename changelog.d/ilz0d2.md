@@ -1,0 +1,1 @@
+- Rerunning planning skills now preserves existing section, skill, and item coverage answers (`covered_by` and `reason`) in `skills.json` when the section heading, section text, and item text are unchanged; changed sections or items start uncovered.

@@ -363,6 +363,34 @@ export type RunPlanningSkillsOptions = {
 	top?: number;
 };
 
+function coverageKey(sectionId: string, headingPath: string, textSha256: string, skill: string, item: string): string {
+	return JSON.stringify([sectionId, headingPath, textSha256, skill, item]);
+}
+
+type PriorCoverage = Pick<PlanSkillItem, "covered_by" | "reason">;
+
+/**
+ * Valid coverage from the existing skills.json, keyed by the exact (section, skill, item) identity.
+ * A section whose heading or text changed, or an item whose text changed or disappeared, has no
+ * matching key, so its old coverage is never carried over onto a stale or changed section or item.
+ */
+function priorCoverageMap(doc: PlanSkillsDoc | null): Map<string, PriorCoverage> {
+	const prior = new Map<string, PriorCoverage>();
+	if (doc === null) return prior;
+	for (const section of doc.sections) {
+		for (const chosen of section.chosen) {
+			for (const item of chosen.items) {
+				if (!validItemCoverage(item)) continue;
+				prior.set(coverageKey(section.section_id, section.heading_path, section.text_sha256, chosen.skill, item.item), {
+					covered_by: item.covered_by,
+					reason: item.reason,
+				});
+			}
+		}
+	}
+	return prior;
+}
+
 /** Split, rank, choose and write `skills.json` beside the plan. Never modifies the plan. */
 export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: PlanSkillsDoc; outPath: string; findings: PlanSkillFinding[] } {
 	const planText = readFileSync(options.planPath, "utf8");
@@ -371,31 +399,39 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 	const rank = options.rank ?? tokenRanker(corpus);
 	const top = options.top ?? 3;
 	const meta = new Map(corpus.map((row) => [row.name, row]));
-	const chosenFor = (skill: string): PlanSkillChosen => {
+	const outPath = options.outPath ?? join(dirname(options.planPath), "skills.json");
+	const prior = priorCoverageMap(loadPlanSkills(outPath).doc);
+	const chosenFor = (sectionId: string, headingPath: string, textSha256: string, skill: string): PlanSkillChosen => {
 		const row = meta.get(skill);
 		const names = SKILL_MUST_ITEMS[skill] ?? [`apply ${skill}'s must-have items to this section`];
 		return {
 			skill,
 			...(row?.author ? { author: row.author } : {}),
 			...(row?.source ? { source: row.source } : {}),
-			items: names.map((item) => ({ item, covered_by: null, reason: null })),
+			items: names.map((item) => {
+				const kept = prior.get(coverageKey(sectionId, headingPath, textSha256, skill, item));
+				return { item, covered_by: kept?.covered_by ?? null, reason: kept?.reason ?? null };
+			}),
 		};
 	};
 	const rows: PlanSkillSection[] = sections.map((section, index) => {
 		const ranked = rank(section.text, section.heading_path).slice(0, 10);
 		const traits = planTraits([section]);
-		const chosen: PlanSkillChosen[] = ranked.slice(0, top).map((r) => chosenFor(r.skill));
+		const sectionId = `s${String(index + 1).padStart(3, "0")}`;
+		const textSha256 = hashText(section.text);
+		const chosenForSection = (skill: string): PlanSkillChosen => chosenFor(sectionId, section.heading_path, textSha256, skill);
+		const chosen: PlanSkillChosen[] = ranked.slice(0, top).map((r) => chosenForSection(r.skill));
 		// Always-on families are added by rule, not by score (J-2026-12-18-46): every family for a
 		// trait is required even when the ranker did not surface it.
 		for (const trait of traits) {
 			for (const required of TRAIT_FAMILIES[trait] ?? []) {
-				if (!chosen.some((c) => c.skill === required)) chosen.push(chosenFor(required));
+				if (!chosen.some((c) => c.skill === required)) chosen.push(chosenForSection(required));
 			}
 		}
 		return {
-			section_id: `s${String(index + 1).padStart(3, "0")}`,
+			section_id: sectionId,
 			heading_path: section.heading_path,
-			text_sha256: hashText(section.text),
+			text_sha256: textSha256,
 			traits,
 			ranked,
 			chosen,
@@ -408,7 +444,6 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 		corpus_fingerprint: corpusFingerprint(corpus),
 		sections: rows,
 	};
-	const outPath = options.outPath ?? join(dirname(options.planPath), "skills.json");
 	writeFileSync(outPath, `${JSON.stringify(doc, null, 1)}\n`);
 	return { doc, outPath, findings: checkPlanSkills(doc, { planText, corpus }) };
 }
