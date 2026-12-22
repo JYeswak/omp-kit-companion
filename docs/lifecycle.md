@@ -24,6 +24,20 @@ and comments when a gap closes. Quiet refusal codes are diagnostics, not retirem
 | revenue | Pricing and collection exist for the value delivered. | — | — | — | `UNKNOWN` |
 | learn | Every rung files lessons and the mine replays them. | `mine`, `lessons add` | `docs/phases.md` | `tests/cli/mine.test.ts` | `UNKNOWN` |
 
+## Links
+
+- discover -> validate: intake
+- validate -> plan: gap
+- plan -> build: planning convert
+- build -> verify: land
+- verify -> release: verify
+- release -> launch: scripts/release-local.sh
+- launch -> operate: milestone launch
+- operate -> measure-value: value
+- measure-value -> revenue: gap
+- revenue -> learn: gap
+- learn -> discover: mine, lessons add
+
 ## Row notes
 
 - `discover`: A user need becomes checkable text when `omp-kit intake` files it as a bead with what, why and acceptance, so creates_7d (beads created per week) counts the needs recorded as checkable text.
