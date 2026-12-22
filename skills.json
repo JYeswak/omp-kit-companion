@@ -1,12 +1,12 @@
 {
  "kind": "planning-skills",
  "plan": "/Users/josh/checkouts/plan-convert1/FRONTEND_PLAN.md",
- "plan_sha256": "b07facdab562df00d68f6f757782606f6770aff240700c3300a2f584367de8a3",
+ "plan_sha256": "47111b74eb443ec168122705932b1b05e2e291b8ee728abb29601b5f1b8e8fb3",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
    "section_id": "s001",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Where we are (tick rewrites these five lines from the tracker)",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Where we are (tick rewrites these five lines from the tracker)",
    "text_sha256": "fd1317c388caca41a3f12195057066f2b2d68c4a094291d89352a46c227778ed",
    "traits": [
     "cli",
@@ -20,8 +20,8 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -31,8 +31,8 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -42,8 +42,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -53,8 +53,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -62,7 +62,7 @@
   },
   {
    "section_id": "s002",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / What it is",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / What it is",
    "text_sha256": "03401f8af99133204ee2b168c82d123877bd1ca6862576484e892085c3245b24",
    "traits": [
     "frontend"
@@ -117,7 +117,7 @@
       {
        "item": "apply web-renderer-test's must-have items to this section",
        "covered_by": null,
-       "reason": "The plan only converts review and render smoke items; it does not modify the web renderer implementation."
+       "reason": "no Remotion web-renderer surface in wave-1 (static render.mjs verb only); rendering is covered by the render-smoke acceptance"
       }
      ]
     },
@@ -128,7 +128,7 @@
       {
        "item": "apply lazy-invalidation-and-digest-caches's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not implement a cache or invalidation layer."
+       "reason": "no cache layer; the counter reads specimen files per run and receipts are rewritten, never invalidated"
       }
      ]
     },
@@ -139,7 +139,7 @@
       {
        "item": "apply cavecrew's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not dispatch or coordinate subagents through cavecrew."
+       "reason": "no cavecrew dispatch lanes open; build runs through TurquoisePuma builders with Fable and Astra review"
       }
      ]
     },
@@ -149,8 +149,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -158,7 +158,7 @@
   },
   {
    "section_id": "s003",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Who uses it",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Who uses it",
    "text_sha256": "4d03f305c4fc0ee132d118d587291081897f1ac726108fed674b08de5882f280",
    "traits": [
     "frontend"
@@ -214,7 +214,7 @@
       {
        "item": "apply e-discovery's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not process legal discovery documents."
+       "reason": "no litigation and no document production; the only corpus is the visual-library cohort with licence dispositions in the Denominator section"
       }
      ]
     },
@@ -225,7 +225,7 @@
       {
        "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not model homes from drone footage."
+       "reason": "no drone footage and no 3D reconstruction; visual inputs are the committed JSON fixtures"
       }
      ]
     },
@@ -236,7 +236,7 @@
       {
        "item": "apply graph-kernel-specialization's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not implement graph kernels."
+       "reason": "no graph computation in the plan; the only graph is the Mermaid end-state diagram"
       }
      ]
     },
@@ -246,8 +246,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -255,7 +255,7 @@
   },
   {
    "section_id": "s004",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / End state (present tense)",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / End state (present tense)",
    "text_sha256": "4e9943db60fadb2ba1e7dc609d07d182d9a9d78e261ca8f355b058b0f4d17472",
    "traits": [
     "frontend"
@@ -310,7 +310,7 @@
       {
        "item": "apply web-renderer-test's must-have items to this section",
        "covered_by": null,
-       "reason": "The plan only converts review and render smoke items; it does not modify the web renderer implementation."
+       "reason": "no Remotion web-renderer surface in wave-1 (static render.mjs verb only); rendering is covered by the render-smoke acceptance"
       }
      ]
     },
@@ -322,7 +322,7 @@
       {
        "item": "apply excalidraw's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan writes no Excalidraw diagrams."
+       "reason": "the end-state visual is a Mermaid flowchart, not an Excalidraw diagram; no hand-drawn diagram surface ships"
       }
      ]
     },
@@ -332,8 +332,8 @@
      "items": [
       {
        "item": "apply all-the-receipts's must-have items to this section",
-       "covered_by": null,
-       "reason": "This plan defines its own receipt replay checks and does not invoke the all-the-receipts package."
+       "covered_by": "End-state receipts are the pinned smoke receipt and the story seal, replayed by the Converter work-item and Tests boxes",
+       "reason": null
       }
      ]
     },
@@ -343,8 +343,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -352,7 +352,7 @@
   },
   {
    "section_id": "s005",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Constraints",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Constraints",
    "text_sha256": "9f4e1b20e86850a6da485127f2dd7404dd43369e7d392ad528a1b0838902da1e",
    "traits": [
     "cli",
@@ -366,8 +366,8 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -377,8 +377,8 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -388,8 +388,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -399,8 +399,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -408,7 +408,7 @@
   },
   {
    "section_id": "s006",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Intent brief",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Intent brief",
    "text_sha256": "999c139b0d72887ddbba2c9a74b7b2f40777b4e6c48258b08703cf7d4bba5d96",
    "traits": [
     "frontend"
@@ -432,7 +432,7 @@
       {
        "item": "apply escalation-management's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not implement customer escalation management."
+       "reason": "plan-space work with no paged service and no SLO escalation; blockers route through hold approvers and the Board thread (Board #202292)"
       }
      ]
     },
@@ -443,7 +443,7 @@
       {
        "item": "apply epoch-key-lifecycle's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not define cryptographic key epochs."
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
       }
      ]
     },
@@ -453,8 +453,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -462,8 +462,8 @@
   },
   {
    "section_id": "s007",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Requirements",
-   "text_sha256": "845c9e3e1d9eddd0859294266ff8c0d240701d9124b4cc224f49ac8388332636",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Requirements",
+   "text_sha256": "9cc97a95f50ab14d31e41810c878303efc4d0bf3778f1a71d1d0decab3ac1c2c",
    "traits": [
     "frontend",
     "typescript"
@@ -476,8 +476,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -487,8 +487,8 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": "box: the planned site verbs include TypeScript typecheck and replay tests",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
       }
      ]
     }
@@ -496,7 +496,7 @@
   },
   {
    "section_id": "s008",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Decisions",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Decisions",
    "text_sha256": "9699c9995b96cc247c546197c72ef5396ce22aa6c65c6ebd39bb56fbe7f81b8f",
    "traits": [
     "cli",
@@ -536,7 +536,7 @@
       {
        "item": "apply splash's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not run local Splash inference."
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
@@ -547,7 +547,7 @@
       {
        "item": "apply wrangler's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not deploy to Cloudflare Workers."
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
@@ -558,7 +558,7 @@
       {
        "item": "apply grokbot-credential-ops's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not manage Grok Bot credentials."
+       "reason": "decisions section records plan choices, not deployments or credentials; no workers, secrets, or model calls in scope"
       }
      ]
     },
@@ -568,7 +568,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -579,7 +579,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -590,8 +590,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -601,8 +601,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -610,7 +610,7 @@
   },
   {
    "section_id": "s009",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Invariants",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Invariants",
    "text_sha256": "5e37b3c4d25b333836c495af6cba5ea9e998c9e5dd94e8cb4d90bf7971fd549b",
    "traits": [
     "frontend"
@@ -633,7 +633,7 @@
       {
        "item": "apply proof-fleet-economy's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not schedule remote proof workers or build shards."
+       "reason": "no shared build workers or proof-compute scheduling in wave-1; replay is two local commands per box"
       }
      ]
     },
@@ -644,7 +644,7 @@
       {
        "item": "apply zeststream-pr's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not submit upstream pull requests."
+       "reason": "no upstream contribution in wave-1; no fork or PR surface"
       }
      ]
     },
@@ -654,8 +654,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -663,7 +663,7 @@
   },
   {
    "section_id": "s010",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Phases (in order)",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Phases (in order)",
    "text_sha256": "9e32281983881d2c333e45e6b2ecf8e9e66f401a695c4248960b0bd20dd3fded",
    "traits": [
     "frontend"
@@ -682,7 +682,7 @@
       {
        "item": "apply epoch-key-lifecycle's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not define cryptographic key epochs."
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
       }
      ]
     },
@@ -692,8 +692,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -701,7 +701,7 @@
   },
   {
    "section_id": "s011",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Verbs",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Verbs",
    "text_sha256": "60c7b2fc3425c4081359caa143ae8867f2a10399518b75a9aede6f71036fdf78",
    "traits": [
     "cli",
@@ -758,7 +758,7 @@
       {
        "item": "apply proof-fleet-economy's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not schedule remote proof workers or build shards."
+       "reason": "no shared build workers or proof-compute scheduling in wave-1; replay is two local commands per box"
       }
      ]
     },
@@ -769,7 +769,7 @@
       {
        "item": "apply making-3d-characters's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not build 3D characters."
+       "reason": "no 3D characters in the plan; rendered output is a static page"
       }
      ]
     },
@@ -780,7 +780,7 @@
       {
        "item": "apply rch's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not build Rust artifacts through RCH."
+       "reason": "no remote compilation; all boxes replay locally with bun and node"
       }
      ]
     },
@@ -790,7 +790,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -801,7 +801,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -812,8 +812,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -823,8 +823,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -834,8 +834,8 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": "box: the planned site verbs include TypeScript typecheck and replay tests",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
       }
      ]
     }
@@ -843,7 +843,7 @@
   },
   {
    "section_id": "s012",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Denominator, baseline and rate",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Denominator, baseline and rate",
    "text_sha256": "8bb81bf1d4dec165fd8afc67f2a21b7e2d690b0586fb4dd643edfe4e54ffffd1",
    "traits": [
     "frontend"
@@ -856,8 +856,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -865,7 +865,7 @@
   },
   {
    "section_id": "s013",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Successor plan (outside the converter)",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Successor plan (outside the converter)",
    "text_sha256": "bd0a813105d2422bd5b16721c6f18aedfc6c41b2ae82c73054f6cdd325bb93bd",
    "traits": [
     "frontend"
@@ -882,10 +882,6 @@
     {
      "skill": "n8n-migration-v1-to-v2",
      "score": 1.538
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.325
     },
     {
      "skill": "cuda-to-mps-adapter-pattern",
@@ -908,6 +904,10 @@
      "score": 1.229
     },
     {
+     "skill": "proof-guided-subtraction",
+     "score": 1.222
+    },
+    {
      "skill": "all-the-receipts",
      "score": 1.215
     }
@@ -919,8 +919,8 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": "box: the planned site verbs include TypeScript typecheck and replay tests",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
       }
      ]
     },
@@ -931,7 +931,7 @@
       {
        "item": "apply cross-orch-handoff's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not write cross-orchestrator handoff artifacts."
+       "reason": "no cross-orch handoff; successor waves open by entry condition, not by handoff packet"
       }
      ]
     },
@@ -942,7 +942,7 @@
       {
        "item": "apply n8n-migration-v1-to-v2's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not migrate n8n workflows."
+       "reason": "no n8n workflows; the pipeline is a scripted command, not an n8n migration"
       }
      ]
     },
@@ -952,8 +952,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -961,7 +961,7 @@
   },
   {
    "section_id": "s014",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Carry-over ledger",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Carry-over ledger",
    "text_sha256": "3a2c8abd410d90a378bee27117bddc09b7fbcb05273383b322c3403c67e8e222",
    "traits": [
     "frontend",
@@ -1009,7 +1009,7 @@
       {
        "item": "apply epoch-key-lifecycle's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not define cryptographic key epochs."
+       "reason": "the plan mints no keys and crosses no epoch boundary; the only sealed material is the story seal, which re-issues on spine change"
       }
      ]
     },
@@ -1020,7 +1020,7 @@
       {
        "item": "apply admin-page-for-nextjs-sites's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not build an admin page."
+       "reason": "no admin UI surface; the ledger maps predecessor dispositions"
       }
      ]
     },
@@ -1031,7 +1031,7 @@
       {
        "item": "apply charter's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan has an existing plan-of-record and does not author a new charter."
+       "reason": "the ledger maps predecessor dispositions; it charters no new project and ships no charter artifact"
       }
      ]
     },
@@ -1041,8 +1041,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -1052,8 +1052,8 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": "box: smoke receipt validates the pinned JSON schema and refusal cases",
-       "reason": null
+       "covered_by": null,
+       "reason": "no schema ships in the carry-over ledger; schema pairs land with the eligibility audit manifest"
       }
      ]
     },
@@ -1063,8 +1063,8 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": "box: defective fixtures fail against the pinned schema",
-       "reason": null
+       "covered_by": null,
+       "reason": "no schema-bearing artifact in this section; fixture pinning lands with the eligibility manifest"
       }
      ]
     }
@@ -1072,7 +1072,7 @@
   },
   {
    "section_id": "s015",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Score configuration",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Score configuration",
    "text_sha256": "077547f6af5c5b66b0ddf361900f750bd3b1b00dca94729c73e06bc96c372fb6",
    "traits": [
     "cli",
@@ -1128,7 +1128,7 @@
       {
        "item": "apply zesttube-e2e-smoke's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not run the ZestTube end-to-end production smoke."
+       "reason": "no ZestTube episode surface in wave-1; smoke coverage is the render-smoke receipt, not the episode e2e"
       }
      ]
     },
@@ -1139,7 +1139,7 @@
       {
        "item": "apply bead-backlog-triage's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not triage the outer bead backlog."
+       "reason": "no backlog triage open; the 17 llvhy beads map 1:1 in the carry-over ledger"
       }
      ]
     },
@@ -1150,7 +1150,7 @@
       {
        "item": "apply milestone-gatebook's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not create a new milestone gatebook."
+       "reason": "no milestone gates in the score-config section; the gate ladder lives in the Tests table (G1-G3) and the Station pre-mortem"
       }
      ]
     },
@@ -1160,7 +1160,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -1171,7 +1171,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -1182,8 +1182,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -1193,8 +1193,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -1202,8 +1202,8 @@
   },
   {
    "section_id": "s016",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Station pre-mortem",
-   "text_sha256": "b661ba1e2456a2c87ff21d7ef16fc2ad037a0d2dad9a57d71b8ea2f8dd4abb14",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Station pre-mortem",
+   "text_sha256": "dd44569f53050f786e3b9736c65d9445ee32454275167ade6f78a7bc81511bff",
    "traits": [
     "frontend"
    ],
@@ -1254,7 +1254,7 @@
       {
        "item": "apply escalation-management's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not implement customer escalation management."
+       "reason": "plan-space work with no paged service and no SLO escalation; blockers route through hold approvers and the Board thread (Board #202292)"
       }
      ]
     },
@@ -1266,7 +1266,7 @@
       {
        "item": "apply network-optimization's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not optimize network infrastructure."
+       "reason": "no network path; every box replays locally"
       }
      ]
     },
@@ -1277,7 +1277,7 @@
       {
        "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not model homes from drone footage."
+       "reason": "pre-mortem section records conveyor station evidence, not aerial video or 3D home models"
       }
      ]
     },
@@ -1287,8 +1287,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -1296,8 +1296,8 @@
   },
   {
    "section_id": "s017",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Review verdicts",
-   "text_sha256": "a6bd2fc502095b4844d0803929e8b07dc4c04d938e35f21ddfac3c9c9f0b8efa",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Review verdicts",
+   "text_sha256": "39470dba46316402603ff51923b582ca6f87086b7ec668c70a9307f7df090b72",
    "traits": [
     "cli",
     "frontend"
@@ -1310,8 +1310,8 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1321,8 +1321,8 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1332,8 +1332,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "prose section states status, holds, decisions or verdicts, not a CLI surface; no argv, flags, outputs or exit codes are defined here - executable surface lives in the converter boxes and verbs table"
       }
      ]
     },
@@ -1343,8 +1343,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -1352,7 +1352,7 @@
   },
   {
    "section_id": "s018",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Converter work items",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Converter work items",
    "text_sha256": "9d2ca8fb16446350ab9a41ac075f060b820a1fd21a57a9aa24f1802863b42e73",
    "traits": [
     "cli",
@@ -1368,7 +1368,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -1379,7 +1379,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -1390,8 +1390,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -1401,8 +1401,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -1412,8 +1412,8 @@
      "items": [
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": "box: citations and replay path name exact bytes and commands",
-       "reason": null
+       "covered_by": null,
+       "reason": "single-machine replay boxes in this item; cross-machine comparison lives in the G3 two-machine parity Tests row"
       }
      ]
     },
@@ -1423,8 +1423,8 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": "box: the planned site verbs include TypeScript typecheck and replay tests",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 product files are .mjs verbs with bun replay boxes, not a TypeScript surface; typecheck and test gating land with the successor pipeline bead"
       }
      ]
     }
@@ -1432,7 +1432,7 @@
   },
   {
    "section_id": "s019",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Tests",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Tests",
    "text_sha256": "80af0da1972830145e03b9ae16195e65a849b943c686c6fbeb1264f70f422f2b",
    "traits": [
     "cli",
@@ -1490,7 +1490,7 @@
       {
        "item": "apply schema-markup's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not add structured data to a public website."
+       "reason": "no structured-data markup emitted; the checker asserts page markup rules (33 of 33)"
       }
      ]
     },
@@ -1501,7 +1501,7 @@
       {
        "item": "apply natural-sounding-narration-with-frankentts's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan produces no narration or audio."
+       "reason": "no TTS or narration in wave-1; narration checks land with episode work outside this plan"
       }
      ]
     },
@@ -1512,7 +1512,7 @@
       {
        "item": "apply brand-guidelines's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not apply a brand guideline deliverable."
+       "reason": "no brand-token assertions in the Tests rows; brand-family confinement is asserted by the successor preset wave"
       }
      ]
     },
@@ -1522,7 +1522,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "box: converter acceptance boxes replay commands and assert exit codes/output",
+       "covered_by": "Converter work-item acceptance replays every command with exact argv, exit code and stdout predicates (r43 digest and page quorum boxes, render-smoke render, checker, refusal and binding boxes)",
        "reason": null
       }
      ]
@@ -1533,7 +1533,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "box: plan names the two converter units and their exact argv paths",
+       "covered_by": "Verbs table scope rows pin exact argv, exit codes and the additive-flag contract per verb; the render-smoke binding replay pins exact argv per call",
        "reason": null
       }
      ]
@@ -1544,8 +1544,8 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "box: converter dry-run proves the planned CLI commands at the parent",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no installable CLI (receipts and committed verbs only); the shippable checklist lands with the successor pipeline-command bead"
       }
      ]
     },
@@ -1555,8 +1555,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     },
@@ -1566,7 +1566,7 @@
      "items": [
       {
        "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": "box: citations and replay path name exact bytes and commands",
+       "covered_by": "G3 two-machine parity Tests row (identity-free pages plus digest compare)",
        "reason": null
       }
      ]
@@ -1577,7 +1577,7 @@
      "items": [
       {
        "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": "box: the Tests table names gate rungs and planted negatives for each behavior",
+       "covered_by": "Every Tests row names its gate rung (G1-G3) with kill and planted-negative; converter items carry the planted negatives",
        "reason": null
       }
      ]
@@ -1588,7 +1588,7 @@
      "items": [
       {
        "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
-       "covered_by": "box: the Tests table defines deterministic replay for every gate row",
+       "covered_by": "Acceptance boxes pin exact bytes, counts and named codes (20033 bytes, 33 of 33, R22_SECTION_NO_ARTIFACT and R43 codes); no timing assertions anywhere",
        "reason": null
       }
      ]
@@ -1597,7 +1597,7 @@
   },
   {
    "section_id": "s020",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Hold and disposition ledger",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Hold and disposition ledger",
    "text_sha256": "53e09f79d498209b59d62d07f629f955dfb41287bdc529256ad54b046725473f",
    "traits": [
     "frontend"
@@ -1616,7 +1616,7 @@
       {
        "item": "apply cuda-to-mps-adapter-pattern's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not port CUDA kernels to MPS."
+       "reason": "no GPU code paths; the hold ledger records decisions, not kernels"
       }
      ]
     },
@@ -1626,8 +1626,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
@@ -1635,7 +1635,7 @@
   },
   {
    "section_id": "s021",
-   "heading_path": "FRONTEND_PLAN \u2014 first wave: render smoke, session receipts / Open items (not run because of the fleet pause)",
+   "heading_path": "FRONTEND_PLAN — first wave: render smoke, session receipts / Open items (not run because of the fleet pause)",
    "text_sha256": "e098e328b52e44addadd24e4aa4c00268de163b20c5ec02907e42779a3d25e00",
    "traits": [
     "frontend"
@@ -1690,7 +1690,7 @@
       {
        "item": "apply executing-plans's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan is the plan itself; execution runs later through the conveyor."
+       "reason": "open items start no executions; conversion, admission and dispatch stay zero until B03 clears"
       }
      ]
     },
@@ -1701,7 +1701,7 @@
       {
        "item": "apply zesttube-e2e-smoke's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not run the ZestTube end-to-end production smoke."
+       "reason": "no ZestTube episode surface in wave-1; smoke coverage is the render-smoke receipt, not the episode e2e"
       }
      ]
     },
@@ -1712,7 +1712,7 @@
       {
        "item": "apply drone-flyover-video-to-home-model-in-blender's must-have items to this section",
        "covered_by": null,
-       "reason": "This plan does not model homes from drone footage."
+       "reason": "no drone footage and no 3D reconstruction; visual inputs are the committed JSON fixtures"
       }
      ]
     },
@@ -1722,8 +1722,8 @@
      "items": [
       {
        "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
-       "covered_by": "box: each item cites the frontend story and rendering checks",
-       "reason": null
+       "covered_by": null,
+       "reason": "wave-1 ships no pages (receipts only); page-level story, foundations and direction checks land with the successor direction waves, and verb-level checks live in the G2 Tests rows"
       }
      ]
     }
