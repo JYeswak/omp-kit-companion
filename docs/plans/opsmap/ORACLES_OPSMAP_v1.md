@@ -1,4 +1,4 @@
-# OPSMAP1 (revision 3): independent expected observations
+# OPSMAP1 (revision 4): independent expected observations
 
 Expected observations, not execution receipts. An examiner compares the parent assertion and each named
 mutation on the candidate. Every planted run uses the identical named test selector as its control and
@@ -40,8 +40,11 @@ test reports `1 pass`.
   (`phase -> to: via entries` or `gap` when `via` is empty); `renderOperationsMapDoc(manifest, metrics)`
   equals an independent expected literal string written in the test (golden bytes, not a re-render), which
   contains the frontmatter, the generated marker, `flowchart LR` with one edge per link labelled by `via` or
-  `gap`, the Speeds table rows, a mapped break row (`BLOCKED:plan-gate` under phase `plan`, count 20), an
-  Unmapped row for a class absent from `breaks` (`BLOCKED:mystery`, count 2), and the Gaps list; the output
+  `gap`, the Speeds table rows, a mapped break row (`BLOCKED:plan-gate` under phase `plan`, count 20), a
+  mapped family member (`BLOCKED:ROLE_TIMEOUT` under phase `build`, count 1) and its sibling
+  (`BLOCKED:ROLE_NO_RESULT` under `build`, count 5), an Unmapped row for a class absent from `breaks`
+  (`BLOCKED:mystery`, count 2), the CLOSED count reported separately from breaks (17), the edge label
+  `value` on the operate to measure-value link, and the Gaps list; the output
   matches no ISO date or time token (`/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/` absent, `2026-` absent); a metric
   with `unknown: true` renders `UNKNOWN` and never `0`.
 - Determinism: the golden equality is the determinism assertion; a constant injected clock changes the
@@ -96,10 +99,16 @@ elapsed_ms}`.
 `process.env.OPSMAP_CI` overriding ci.yml for the planted run). Parent anchor: `.github/workflows/ci.yml` /
 `lifecycle` (word in the existing lifecycle-check step).
 
-- Control: parse the YAML `jobs.<job>.steps` list; find an active (non-comment) step whose `run` contains
-  `scripts/lifecycle-check.ts --operations-map-check` and whose `if` contains `matrix.suite == 'core'`, in
-  both `ci.yml` and `ci-long.yml`; a commented-out step line does not count. Then execute the registered
-  command (`bun scripts/lifecycle-check.ts --operations-map-check --root <fixture>`) against a matching
-  fixture (rc 0) and against a doc with one mutated value (rc 1 and `OPSMAP_DOC_DRIFT`).
-- Planted at parent (`OPSMAP_CI` = parent `ci.yml` copy): the step assertion fails because the parent has
-  the lifecycle-check step but no `--operations-map-check` token. Control: `1 pass`.
+- Control: parse each workflow's `jobs.<job>.steps`; find the active step whose `run` is
+  `bun scripts/lifecycle-check.ts --check` (the lifecycle manifest step) and record its job id and its exact
+  `if` value; assert that exact value is `matrix.suite == 'core' || matrix.suite == 'core-1'`; assert the
+  same job holds an active (non-comment, not `if: false`) step whose `run` contains
+  `scripts/lifecycle-check.ts --operations-map-check` and whose `if` equals the lifecycle step's condition
+  exactly. Run the registered command (`bun scripts/lifecycle-check.ts --operations-map-check --root
+  <fixture>`) against a matching fixture (rc 0) and a document with one mutated value (rc 1 and
+  `OPSMAP_DOC_DRIFT`).
+- Negative specimens rejected by the same assertions: an operations-map step whose `if` is only
+  `matrix.suite == 'core'` (drops `core-1`, so sharded push runs skip it); a commented-out step line; a step
+  with `if: false`; an operations-map step in a different job from the lifecycle check.
+- Planted at parent (`OPSMAP_CI` = parent `ci.yml` copy): the same-job step assertion fails because the
+  parent has the lifecycle-check step but no `--operations-map-check` token. Control: `1 pass`.
