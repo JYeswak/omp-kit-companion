@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import kitlib_tmp  # noqa: E402  (owned temp dirs, removed on exit)
 
-spec = importlib.util.spec_from_file_location("verdict_store", ROOT / "scripts" / "full-suite-verdict-store.py")
+# VERDICT_STORE_MODULE lets scripts/plant-parent.sh load the parent commit's store under these tests.
+spec = importlib.util.spec_from_file_location("verdict_store", os.environ.get("VERDICT_STORE_MODULE") or ROOT / "scripts" / "full-suite-verdict-store.py")
 store = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(store)
@@ -72,6 +73,30 @@ class RuntimeMismatch(unittest.TestCase):
     def test_version_field_difference_is_named(self) -> None:
         result = store.describe_runtime_mismatch(metrics, RUNTIME_A, PREFIX.replace("bun-1.3.0", "bun-1.3.1"), ENV_A)
         self.assertIn("bun bun-1.3.0 -> bun-1.3.1", result)
+
+
+class OmpIsEvidence(unittest.TestCase):
+    """MACQUALIFY2 (ompkit-x9msas.109): a PASS keyed before OMP left the runtime id is reused after an OMP update."""
+
+    def lookup(self, stored_runtime: str) -> dict | None:
+        tree, checks = "a" * 40, "c" * 64
+        original = store.validate_record
+        store.validate_record = lambda path, **kw: accept(path, kw["runtime"]) if path.exists() else (None, "missing")
+        try:
+            with kitlib_tmp.owned_tmp("verdict-runtime") as tmp:
+                name = store.record_key(tree, "main", checks, stored_runtime) + ".json"
+                (Path(tmp) / name).write_text(json.dumps({"runtime": stored_runtime, "verdict": "PASS"}), encoding="utf-8")
+                return store.lookup(ROOT, tree, "main", checks, RUNTIME_A, judge_root=ROOT, cache_dir=tmp,
+                                    suite_root=None, commit=None)[0]
+        finally:
+            store.validate_record = original
+
+    def test_planted_omp_19_8_8_pass_is_reused_under_19_8_9(self) -> None:
+        entry = self.lookup(RUNTIME_A.replace("/env-", "/omp-19.8.8/env-"))
+        self.assertEqual(entry and entry["verdict"], "PASS")
+
+    def test_control_a_bun_difference_is_not_reused(self) -> None:
+        self.assertIsNone(self.lookup(RUNTIME_A.replace("bun-1.3.0", "bun-1.3.1").replace("/env-", "/omp-19.8.8/env-")))
 
 
 if __name__ == "__main__":

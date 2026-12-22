@@ -58,7 +58,7 @@ STORAGE_COMMAND = (
     f' --authority {STORAGE_ROLE}/authority.json "$@"'
 )
 ROLE_KEYS = {
-    "node": "node", "npm": "npm", "bun": "bun", "omp": "omp", "typescript": "ts",
+    "node": "node", "npm": "npm", "bun": "bun", "typescript": "ts",
     "typescript-language-server": "tsls", "br": "br", "python311": "python311",
     "uv": "uv", "regexploit": "regexploit", "rch": "rch", "shellcheck": "shellcheck",
 }
@@ -176,13 +176,6 @@ def require_version(name, key, actual):
     print(f"{name}: expected {pins[key]}, observed {observed} ({status})", file=sys.stderr)
     sys.exit(25)
 
-def omp_version():
-    return version("omp", "omp/")
-
-if mode == "check-omp":
-    require_version("omp", "omp", omp_version())
-    sys.exit(0)
-
 
 def regexploit():
     scanner = shutil.which("regexploit")
@@ -214,7 +207,6 @@ tools = (
     ("node", "node", lambda: version("node", "v")),
     ("npm", "npm", lambda: version("npm")),
     ("bun", "bun", lambda: version("bun")),
-    ("omp", "omp", omp_version),
     ("typescript", "ts", lambda: version("tsc", "Version ")),
     ("typescript-language-server", "tsls", lambda: version("typescript-language-server")),
     ("br", "br", lambda: version("br", "br ")),
@@ -229,20 +221,18 @@ def qualification_probes():
     # before npm and TypeScript can spend its deadline. All lanes share one
     # deadline and the caller still reports failures in the original tool order.
     with ThreadPoolExecutor(max_workers=1 if check else 4) as executor:
-        omp = executor.submit(omp_version)
         if check:
-            results = {key: read() for _, key, read in tools if key != "omp"}
+            results = {key: read() for _, key, read in tools}
         else:
             regex = executor.submit(regexploit)
             slow = {"npm", "ts", "tsls"}
             image = executor.submit(shellcheck)
             languages = executor.submit(lambda: {key: read() for _, key, read in tools if key in slow})
-            other_lanes = slow | {"omp", "shellcheck", "regexploit"}
+            other_lanes = slow | {"shellcheck", "regexploit"}
             results = {key: read() for _, key, read in tools if key not in other_lanes}
             results.update(languages.result())
             results["shellcheck"] = image.result()
             results["regexploit"] = regex.result()
-        results["omp"] = omp.result()
     return results
 
 proofs = qualification_probes() if enforce else None
@@ -1445,7 +1435,6 @@ def main(argv: list[str] | None = None) -> int:
     runtime_cmd.add_argument("--root", default=str(SCRIPTS.parent))
     runtime_mode = runtime_cmd.add_mutually_exclusive_group(required=True)
     runtime_mode.add_argument("--json", action="store_true", help="report observed tool versions")
-    runtime_mode.add_argument("--check-omp", action="store_true", help="require the actual coordinator OMP version")
     runtime_mode.add_argument("--check-role", action="store_true", help="require all actual coordinator tool versions")
     workers_cmd = actions.add_parser("workers")
     workers_cmd.add_argument("--format", choices=("ssh", "json"), default="json")
@@ -1479,9 +1468,9 @@ def main(argv: list[str] | None = None) -> int:
             policy = read_text(root / "scripts" / "fixed-env.sh")
             observed = run(["env", "-i", f"HOME={Path.home()}", "/bin/sh", "-c", ROLE_SHELL, "ROLE_RUNTIME",
                             policy, ROLE_RUNTIME, json.dumps(ci_pins(root)), READY_PATH,
-                            "check-role" if args.check_role else "check-omp" if args.check_omp else "observe"],
+                            "check-role" if args.check_role else "observe"],
                            deadline_s=PROBE_DEADLINE_S, max_output_bytes=16384)
-            if (args.check_role or args.check_omp) and observed.rc == ROLE_REFUSED:
+            if args.check_role and observed.rc == ROLE_REFUSED:
                 sys.stderr.buffer.write(observed.stderr)
                 return ROLE_REFUSED
             if observed.rc != 0 or observed.truncated or observed.timed_out:

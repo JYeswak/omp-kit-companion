@@ -128,16 +128,15 @@ def suite_environment() -> dict[str, str]:
     return qualification_environment()
 
 
-def runtime_prefix(bun_version: str, python_version: str, omp_version: str) -> str:
-    """Pure identity prefix; two prefixes differing only in the OMP version differ."""
-    return (f"{platform.system()}/{platform.machine()}/bun-{bun_version}"
-            f"/python-{python_version}/omp-{omp_version}")
+def runtime_prefix(bun_version: str, python_version: str) -> str:
+    """Pure identity prefix. MACQUALIFY2 (ompkit-x9msas.109): OMP is never part of it; OMP moves daily, so a verdict
+    keyed on it died on every Tern update and blocked releases."""
+    return f"{platform.system()}/{platform.machine()}/bun-{bun_version}/python-{python_version}"
 
 
 def resolve_omp_version(environment: dict[str, str]) -> str:
-    """The OMP release the suite environment resolves, e.g. `omp/18.18.6` -> `18.18.6`. It only labels the
-    identity, so it never fails the run: `none` when the host has no `omp`, `unavailable` when `omp --version`
-    fails or prints no release (seen on remote Linux shards, 2026-11-10), each distinct from every release."""
+    """The OMP release the suite environment resolves, e.g. `omp/18.18.6` -> `18.18.6`, logged as evidence only and
+    never matched: `none` when the host has no `omp`, `unavailable` when `omp --version` fails or prints no release."""
     try:
         omp = run(["omp", "--version"], env=environment, deadline_s=10)
     except FileNotFoundError:
@@ -152,14 +151,6 @@ def resolve_omp_version(environment: dict[str, str]) -> str:
     if len(version.split(".")) != 3 or any(not part.isdigit() for part in version.split(".")):
         return "unavailable"
     return version
-
-
-def runtime_disposition(start_version: str, environment: dict[str, str]) -> str:
-    """OMPUPDATE1: probe OMP again once the suite is over. `RECORD` only when `environment` still resolves the
-    label the start identity carries; any other answer is `UNVERIFIED`, because the suite then ran under more
-    than one OMP release and its failures may belong to the update, not the tree. A release that became
-    `none` or `unavailable` is a change too. A host with no OMP at either end (`none` twice) is unchanged."""
-    return "RECORD" if resolve_omp_version(environment) == start_version else "UNVERIFIED"
 
 
 def runtime_parts() -> tuple[str, dict[str, str]]:
@@ -177,7 +168,7 @@ def runtime_parts() -> tuple[str, dict[str, str]]:
     python_version = python.stdout.decode("utf-8", errors="strict").strip().removeprefix("Python ")
     if not python_version:
         raise ValueError("python3 version is empty")
-    return runtime_prefix(bun_version, python_version, resolve_omp_version(environment)), environment
+    return runtime_prefix(bun_version, python_version), environment
 
 
 def environment_digest(environment: dict[str, str]) -> str:
@@ -193,27 +184,20 @@ def runtime_identity() -> str:
 
 
 def selftest() -> int:
-    """OMPSRCLAG1: the runtime identity binds the resolved OMP version. Two
-    identities differing only in it differ; identical inputs give identical
-    identities. Prints one SELFTEST line and returns 0 on success."""
+    """Identical inputs give identical runtime identities, and the identity never names OMP (MACQUALIFY2).
+    Prints one SELFTEST line and returns 0 on success."""
     try:
         first = runtime_identity()
         if runtime_identity() != first:
             print("SELFTEST1 FAIL: identical inputs gave different runtime identities")
             return 1
-        if f"/omp-{resolve_omp_version(suite_environment())}" not in first:
-            print("SELFTEST1 FAIL: runtime identity does not name the resolved OMP version")
-            return 1
-        if runtime_prefix("bun", "python", "18.18.5") == runtime_prefix("bun", "python", "18.18.6"):
-            print("SELFTEST1 FAIL: identities differing only in OMP version are equal")
-            return 1
-        if runtime_prefix("bun", "python", "18.18.6") != runtime_prefix("bun", "python", "18.18.6"):
-            print("SELFTEST1 FAIL: identical inputs gave different runtime prefixes")
+        if "/omp-" in first:
+            print("SELFTEST1 FAIL: runtime identity names an OMP version")
             return 1
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"SELFTEST1 FAIL: {error}")
         return 1
-    print(f"SELFTEST1 ok identity binds resolved OMP: {first.split('/omp-')[1].split('/')[0] if '/omp-' in first else '?'}")
+    print("SELFTEST1 ok identity excludes OMP")
     return 0
 
 
@@ -737,11 +721,7 @@ def main() -> int:
     identity.add_argument("--root", required=True)
     identity.add_argument("--scope", choices=("full", "focused"), required=True)
     subs.add_parser("runtime")
-    disposition = subs.add_parser(
-        "runtime-disposition",
-        help="Print RECORD (exit 0) when the pinned OMP still resolves --start-omp, else UNVERIFIED (exit 2)")
-    disposition.add_argument("--start-omp", required=True, metavar="VERSION",
-                             help="The OMP label of the run's start identity: X.Y.Z, none or unavailable")
+    subs.add_parser("omp", help="Print the OMP release the pinned runtime resolves (evidence only, never matched)")
     subs.add_parser("runtime-environment", help="Print the judged runtime and its admitted environment")
     subs.add_parser("judging-files", help="Print the canonical judged-file closure, one repository-relative path per line")
     subs.add_parser("shell-environment", help="Print a shell-quoted allowlisted env invocation")
@@ -801,11 +781,10 @@ def main() -> int:
             pin_runtime()
             print(runtime_identity())
             return 0
-        if args.action == "runtime-disposition":
+        if args.action == "omp":
             pin_runtime()
-            answer = runtime_disposition(args.start_omp, suite_environment())
-            print(answer)
-            return 0 if answer == "RECORD" else 2
+            print(resolve_omp_version(suite_environment()))
+            return 0
         if args.action == "runtime-environment":
             pin_runtime()
             prefix, environment = runtime_parts()

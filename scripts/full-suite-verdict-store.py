@@ -961,24 +961,24 @@ def lookup(repo: Path, tree: str, role: str, checks: str, runtime: str, *,
            commit: str | None) -> tuple[dict | None, str]:
     tree, role, checks, runtime = normalized_identity(tree, role, checks, runtime)
     directory = cache_directory(repo, cache_dir)
-    key = record_key(tree, role, checks, runtime)
-    return validate_record(directory / (key + ".json"), judge_root=judge_root,
-                           tree=tree, role=role, checks=checks, runtime=runtime,
-                           suite_root=suite_root, repo=repo if commit else None,
-                           commit=commit, exact_filename=True)
+    check = lambda path, stored: validate_record(path, judge_root=judge_root, tree=tree, role=role, checks=checks, runtime=stored,  # noqa: E731
+                                                 suite_root=suite_root, repo=repo if commit else None, commit=commit, exact_filename=True)
+    found = check(directory / (record_key(tree, role, checks, runtime) + ".json"), runtime)
+    legacy = [entry for entry in ([] if found[0] else other_runtime_records(directory.glob(f"{tree}.{role}.*.json"), runtime, check))
+              if LEGACY_OMP.sub("", entry["runtime"]) == runtime]
+    return (legacy[0], "") if legacy else found
 
 
-# RUNTIMEMISS1 (ompkit-fp72.120.16.242): the runtime id hashes PATH, so a PASS judged under another PATH (for example
-# with agent-bin first) reads back as MISS and release-local re-ran a 15 min suite for a tree that had passed. On an
-# exact-key miss, a valid record for the same tree and checks under another runtime is named RUNTIME_MISMATCH with
-# both env digests and the differing fields. It is never a PASS.
-RUNTIME_FIELDS = ("system", "machine", "bun", "python", "omp")
+# RUNTIMEMISS1 (ompkit-fp72.120.16.242): a PASS judged under another PATH read back as MISS and release-local re-ran a
+# 15 min suite; an exact-key miss with a valid record under another runtime is RUNTIME_MISMATCH, never a PASS.
+RUNTIME_FIELDS = ("system", "machine", "bun", "python")
+LEGACY_OMP = re.compile(r"/omp-[^/]*(?=/env-)")  # MACQUALIFY2 (ompkit-x9msas.109): a record keyed before OMP left the runtime
 
 
 def describe_runtime_mismatch(metrics, stored: str, prefix: str, environment: dict[str, str]) -> str:
     """Both runtime ids' env digests and every field that differs, PATH entries decoded where the digest allows."""
     current_env = metrics.environment_digest(environment)
-    stored_prefix, _sep, stored_env = stored.rpartition("/env-")
+    stored_prefix, _sep, stored_env = LEGACY_OMP.sub("", stored).rpartition("/env-")
     fields = [f"{name} {old} -> {new}" for name, old, new in
               zip(RUNTIME_FIELDS, stored_prefix.split("/"), prefix.split("/")) if old != new]
     if stored_env != current_env:

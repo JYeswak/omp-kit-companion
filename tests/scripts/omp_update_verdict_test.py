@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""OMPUPDATE1 (ompkit-8a3hp): an OMP update during a full-suite run is not a product failure.
+"""MACQUALIFY2 (ompkit-x9msas.109): OMP moves daily, so it is evidence, never identity.
 
-On 2026-12-07 Tern moved omp 19.4.7 -> 19.4.8 while a main-role suite ran. The runner had probed 19.4.7 at
-the start, 43 tests then could not locate the 19.4.8 source, and the run was cached as FAIL under the
-19.4.7 identity. The runner now asks `runtime_disposition` after the suite and caches nothing when the
-resolved release moved.
+OMPUPDATE1 (ompkit-8a3hp) keyed the runtime identity on the resolved OMP release and cached nothing when Tern
+updated OMP mid-run; every Tern update then killed every stored PASS and blocked releases (0.2.226, 2026-12-22,
+omp 19.8.8 -> 19.8.9). Joshua, 2026-12-22: release checks are never pinned to an OMP version. The identity now
+names no OMP, the runner records a complete run whatever OMP did meanwhile, and `suite-metrics omp` reports the
+release as evidence.
 
 The module under test is SUITE_METRICS_MODULE when set (scripts/plant-parent.sh points it at the parent
-commit's copy), else scripts/suite-metrics.py. The pinned suite PATH ignores the caller's PATH, so the
-function tests pass an environment in, and the CLI and runner tests give the pinned PATH's first entry
-(Tern's omp directory under HOME) a fake launcher. The runner test always runs this tree's own
-scripts/full-suite-verdict.sh against a one-file fixture repository.
+commit's copy), else scripts/suite-metrics.py. The pinned suite PATH ignores the caller's PATH, so the CLI and
+runner tests give the pinned PATH's first entry (Tern's omp directory under HOME) a fake launcher. The runner
+test always runs this tree's own scripts/full-suite-verdict.sh against a one-file fixture repository.
 """
 from __future__ import annotations
 
@@ -60,17 +60,6 @@ def fake_omp(directory: Path, answers: list[str]) -> dict[str, str]:
     return {"PATH": str(directory)}
 
 
-def finish_failed_run(start: str, environment: dict[str, str], record: Path) -> str:
-    """The runner's last step for a complete run with failing tests, as scripts/full-suite-verdict.sh takes it:
-    one end probe, and a FAIL record under the start identity only when the answer is RECORD. A metrics module
-    with no end probe is the parent runner, which recorded every complete run."""
-    probe = getattr(metrics, "runtime_disposition", None)
-    answer = "RECORD" if probe is None else probe(start, environment)
-    if answer == "RECORD":
-        record.write_text(json.dumps({"verdict": "FAIL", "runtime_omp": start}) + "\n", encoding="utf-8")
-    return answer
-
-
 def suite_repo(repo: Path, suite: str, home: Path) -> None:
     """A candidate repository whose whole suite is one python file with body `suite`."""
     (repo / "scripts").mkdir(parents=True)
@@ -87,79 +76,41 @@ def suite_repo(repo: Path, suite: str, home: Path) -> None:
             raise AssertionError("fixture git " + arguments[0] + ": " + result.stderr.decode("utf-8", errors="replace"))
 
 
-class OmpUpdateVerdictTests(unittest.TestCase):
-    def test_a_release_switch_during_the_run_is_unverified_and_nothing_is_cached(self) -> None:
-        with owned_tmp("omp-update-verdict-test") as directory:
-            environment = fake_omp(Path(directory) / "bin", ["omp/19.4.7", "omp/19.4.8"])
-            record = Path(directory) / "verdict.json"
-            start = metrics.resolve_omp_version(environment)
-            self.assertEqual(start, "19.4.7")
-            answer = finish_failed_run(start, environment, record)
-            self.assertFalse(record.exists(), "cached FAIL under omp-19.4.7 while the end probe is omp-19.4.8")
-            self.assertEqual(answer, "UNVERIFIED")
-            self.assertEqual(metrics.resolve_omp_version(environment), "19.4.8")
-
-    def test_a_failure_under_one_release_is_still_recorded(self) -> None:
-        with owned_tmp("omp-update-verdict-test") as directory:
-            environment = fake_omp(Path(directory) / "bin", ["omp/19.4.7"])
-            record = Path(directory) / "verdict.json"
-            start = metrics.resolve_omp_version(environment)
-            self.assertEqual(finish_failed_run(start, environment, record), "RECORD")
-            self.assertEqual(json.loads(record.read_text(encoding="utf-8")),
-                             {"verdict": "FAIL", "runtime_omp": "19.4.7"})
-
-    def test_a_release_that_stops_answering_or_disappears_is_unverified(self) -> None:
-        with owned_tmp("omp-update-verdict-test") as directory:
-            root = Path(directory)
-            (root / "empty").mkdir()
-            cases = {
-                "unavailable": fake_omp(root / "broken", ["omp/19.4.7", "exit:1"]),
-                "garbled": fake_omp(root / "garbled", ["omp/19.4.7", "omp/19.4"]),
-            }
-            for name, environment in cases.items():
-                with self.subTest(end=name):
-                    record = root / f"{name}.json"
-                    start = metrics.resolve_omp_version(environment)
-                    self.assertEqual(start, "19.4.7")
-                    self.assertEqual(finish_failed_run(start, environment, record), "UNVERIFIED")
-                    self.assertFalse(record.exists())
-            with self.subTest(end="none"):
-                record = root / "none.json"
-                self.assertEqual(metrics.resolve_omp_version({"PATH": str(root / "empty")}), "none")
-                self.assertEqual(finish_failed_run("19.4.7", {"PATH": str(root / "empty")}, record), "UNVERIFIED")
-                self.assertFalse(record.exists())
-
-    def test_a_host_without_omp_at_both_ends_still_records(self) -> None:
-        with owned_tmp("omp-update-verdict-test") as directory:
-            (Path(directory) / "empty").mkdir()
-            environment = {"PATH": str(Path(directory) / "empty")}
-            record = Path(directory) / "verdict.json"
-            start = metrics.resolve_omp_version(environment)
-            self.assertEqual(start, "none")
-            self.assertEqual(finish_failed_run(start, environment, record), "RECORD")
-            self.assertTrue(record.exists())
-
-    def test_the_command_answers_the_runner_through_the_pinned_environment(self) -> None:
-        # full-suite-verdict.sh matches `0:RECORD` and `2:UNVERIFIED`; anything else is "no answer".
-        with owned_tmp("omp-update-verdict-test") as directory:
+class OmpEvidenceVerdictTests(unittest.TestCase):
+    def test_the_identity_never_names_omp(self) -> None:
+        with owned_tmp("omp-evidence-verdict-test") as directory:
             home = Path(directory) / "home"
-            fake_omp(home / "Library/Application Support/Tern/omp/bin", ["omp/19.4.8"])
-            # The caller's PATH offers 19.4.7; the pinned PATH must not see it.
-            caller = fake_omp(Path(directory) / "caller", ["omp/19.4.7"])["PATH"]
-            for start, rc, answer in (("19.4.8", 0, "RECORD"), ("19.4.7", 2, "UNVERIFIED")):
-                with self.subTest(start=start):
-                    result = run([sys.executable, str(MODULE), "runtime-disposition", "--start-omp", start],
-                                 deadline_s=60, env={"HOME": str(home), "PATH": caller + ":/usr/bin:/bin"})
-                    self.assertEqual((result.rc, result.stdout.decode("utf-8")), (rc, answer + "\n"),
-                                     result.stderr.decode("utf-8", errors="replace"))
+            fake_omp(home / "Library/Application Support/Tern/omp/bin", ["omp/19.8.8", "omp/19.8.9"])
+            bun = shutil.which("bun")
+            if bun is not None:  # the pinned PATH finds a per-user Bun only under HOME
+                (home / ".bun/bin").mkdir(parents=True)
+                os.symlink(bun, home / ".bun/bin/bun")
+            identities = []
+            for _release in ("19.8.8", "19.8.9"):
+                result = run([sys.executable, str(MODULE), "runtime"], deadline_s=60,
+                             env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+                self.assertEqual(result.rc, 0, result.stderr.decode("utf-8", errors="replace"))
+                identities.append(result.stdout.decode("utf-8").strip())
+            self.assertNotIn("/omp-", identities[0])
+            self.assertEqual(identities[0], identities[1], "an OMP update changed the runtime identity")
 
-    def test_the_runner_caches_nothing_when_omp_moves_while_the_suite_runs(self) -> None:
+    def test_the_omp_command_reports_evidence_through_the_pinned_environment(self) -> None:
+        with owned_tmp("omp-evidence-verdict-test") as directory:
+            home = Path(directory) / "home"
+            fake_omp(home / "Library/Application Support/Tern/omp/bin", ["omp/19.8.9"])
+            # The caller's PATH offers 19.8.8; the pinned PATH must not see it.
+            caller = fake_omp(Path(directory) / "caller", ["omp/19.8.8"])["PATH"]
+            result = run([sys.executable, str(MODULE), "omp"], deadline_s=60,
+                         env={"HOME": str(home), "PATH": caller + ":/usr/bin:/bin"})
+            self.assertEqual((result.rc, result.stdout.decode("utf-8")), (0, "19.8.9\n"),
+                             result.stderr.decode("utf-8", errors="replace"))
+
+    def test_the_runner_records_a_run_whose_omp_moved_while_the_suite_ran(self) -> None:
         failing = "import sys\nprint('FIXTURE_SUITE_RAN')\nsys.exit(1)\n"
-        with owned_tmp("omp-update-verdict-test") as directory:
+        with owned_tmp("omp-evidence-verdict-test") as directory:
             root = Path(directory)
             home, flag = root / "home", root / "omp-updated"
-            # Tern's launcher: 19.4.7 until the flag exists. The second fixture suite writes the flag, as the
-            # update landed while the incident's suite was running.
+            # Tern's launcher: 19.4.7 until the flag exists; the "moved" suite writes the flag mid-run.
             tern = home / "Library/Application Support/Tern/omp/bin"
             tern.mkdir(parents=True)
             (tern / "omp").write_text(
@@ -181,25 +132,20 @@ class OmpUpdateVerdictTests(unittest.TestCase):
                 outcomes[name] = (result.rc, result.stdout.decode("utf-8", errors="replace"),
                                   result.stderr.decode("utf-8", errors="replace"),
                                   sorted(path.name for path in cache.glob("*.json")),
-                                  sorted(path.name for path in cache.glob("*.log")),
-                                  sorted(path.name for path in (repo / "var/agent-tmp").glob("*")))
-            # Control: the same failing suite under one release is recorded as FAIL, as before.
-            rc, out, err, records, logs, archives = outcomes["stable"]
-            self.assertEqual(rc, 1, out + err)
-            self.assertIn("FULL-SUITE: VERDICT FAIL", err)
-            self.assertEqual((len(records), len(logs), archives), (1, 1, []), out + err)
-            record = json.loads((root / "stable.cache" / records[0]).read_text(encoding="utf-8"))
-            self.assertEqual(record["verdict"], "FAIL")
-            self.assertIn("/omp-19.4.7/", record["runtime"])
-            # The release moved while the suite ran: no verdict of either kind, no record, no log, exit 2.
-            rc, out, err, records, logs, archives = outcomes["moved"]
-            self.assertTrue(flag.exists(), "the fixture suite did not run: " + out + err)
-            self.assertEqual(rc, 2, out + err)
-            self.assertIn("FULL-SUITE: UNVERIFIED runtime changed; nothing cached\n", err)
-            self.assertRegex(err, r"(?m)^FULL-SUITE: UNVERIFIED start runtime=\S*/omp-19\.4\.7/\S*$")
-            self.assertRegex(err, r"(?m)^FULL-SUITE: UNVERIFIED end runtime=\S*/omp-19\.4\.8/\S*$")
-            self.assertNotIn("VERDICT", out + err)
-            self.assertEqual((records, logs, archives), ([], [], []), out + err)
+                                  sorted(path.name for path in cache.glob("*.log")))
+            runtimes = []
+            for name, release in (("stable", "19.4.7"), ("moved", "19.4.8")):
+                rc, out, err, records, logs = outcomes[name]
+                self.assertTrue(name == "stable" or flag.exists(), "the fixture suite did not run: " + out + err)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("FULL-SUITE: VERDICT FAIL", err)
+                self.assertIn(f"FULL-SUITE: OMP {release} (evidence only; never part of the verdict)", err)
+                self.assertEqual((len(records), len(logs)), (1, 1), out + err)
+                record = json.loads((root / f"{name}.cache" / records[0]).read_text(encoding="utf-8"))
+                self.assertEqual(record["verdict"], "FAIL")
+                self.assertNotIn("/omp-", record["runtime"])
+                runtimes.append(record["runtime"])
+            self.assertEqual(runtimes[0], runtimes[1], "the OMP update changed the recorded runtime")
 
 
 if __name__ == "__main__":

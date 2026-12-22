@@ -44,7 +44,7 @@ function installQualificationRole(work: string, home: string, fakeBin: string): 
 	mkdirSync(bin, { recursive: true });
 	// The fixture tests publication, not the Studio's tool installation. Keep the real
 	// role verifier, and provide version-only fixture tools. Gate Bun commands still run real Bun.
-	const versions = { node: `v${pins.node}`, npm: pins.npm, omp: `omp/${pins.omp}`,
+	const versions = { node: `v${pins.node}`, npm: pins.npm, omp: "omp/19.8.9",
 		tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, "python3.11": `Python ${pins.python311}`,
 		uv: `uv ${pins.uv}`, rch: `rch ${pins.rch}` };
 	for (const [tool, version] of Object.entries(versions))

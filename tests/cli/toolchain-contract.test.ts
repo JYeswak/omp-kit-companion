@@ -121,15 +121,14 @@ test("TOOL1 pinned role parses both Node archives and reports bundled npm drift 
 	if (!npm) throw new Error("the canonical test role omitted npm");
 	installed.npm = npm === "12.2.1" ? "10.9.8" : "12.2.1";
 	expect(diffInfraPins(pins, installed)).toEqual([{ tool: "npm", pinned: npm, installed: installed.npm }]);
-	const omp = pins.tools.omp?.version;
-	if (!omp) throw new Error("the canonical test role omitted OMP");
+	// MACQUALIFY2 (ompkit-x9msas.109): the test role names no omp, so no installed omp release is ever drift.
+	expect(pins.tools.omp).toBeUndefined();
 	installed.npm = npm;
-	installed.omp = omp === "18.11.3" ? "19.5.0" : "18.11.3";
-	expect(diffInfraPins(pins, installed)).toEqual([{ tool: "omp", pinned: omp, installed: installed.omp }]);
+	expect(diffInfraPins(pins, { ...installed, omp: "18.11.3" })).toEqual([]);
 	const invalidHash = text.replace(artifacts["linux-x64"], "0000");
 	expect(parseInfraPins(invalidHash)).toBeNull();
 	expect(parseInfraPins(text.replace(/^\s*"npm": \{[^\n]+\n/m, ""))).toBeNull();
-	expect(parseInfraPins(text.replace(/^\s*"omp": \{[^\n]+\n/m, ""))).toBeNull();
+	expect(parseInfraPins(text.replace('"bun":', '"omp": {"version": "19.8.9", "receipt": "pin"},\n    "bun":'))).toBeNull();
 	expect(updatePinVersion(invalidHash, "npm", "12.2.1")).toBeNull();
 });
 

@@ -242,7 +242,7 @@ function installFixtureRole(home: string, pins: Record<string, string>, ready: s
 	writeFileSync(join(dirname(active), "READY.json"), JSON.stringify({ pins: ready }));
 	writeFileSync(join(home, "real-bun"), process.execPath);
 	const outputs = {
-		node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: `omp/${pins.omp}`,
+		node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: "omp/19.8.9",
 		tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, br: `br ${pins.br}`,
 		"python3.11": `Python ${pins.python311}`, uv: `uv ${pins.uv} (fixture)`, rch: `rch ${pins.rch} (fixture)`,
 		python: pins.regexploit, regexploit: "usage: regexploit", "regexploit-js": "usage: regexploit-js",
@@ -512,7 +512,7 @@ active = home / ready_path
 active.parent.parent.mkdir(parents=True)
 active.parent.symlink_to(role)
 for tool, answer in {
-    "node": f"v{pins['node']}", "npm": pins["npm"], "bun": pins["bun"], "omp": f"omp/{pins['omp']}",
+    "node": f"v{pins['node']}", "npm": pins["npm"], "bun": pins["bun"], "omp": "omp/19.8.9",
     "tsc": f"Version {pins['ts']}", "typescript-language-server": pins["tsls"], "br": f"br {pins['br']}",
     "python3.11": f"Python {pins['python311']}", "uv": f"uv {pins['uv']} (probe)",
     "rch": f"rch {pins['rch']} (probe)", "regexploit": "usage: regexploit", "regexploit-js": "usage",
@@ -1418,28 +1418,18 @@ exec sleep 30
 	}));
 }, CASE_MS);
 
-test("OMPROLE1: the same child OMP pin is checked before Studio and worker admission", async () => {
+// MACQUALIFY2 (ompkit-x9msas.109): release checks never pin omp; any omp release on the Studio or a worker is admitted.
+test("MACQUALIFY2: a Studio or worker on any omp release is admitted", async () => {
 	const f = await fixture("omp-admission");
 	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
-	const pin = JSON.parse(readFileSync(join(repoRoot, "scripts", "test-role.json"), "utf8")).tools.omp.version;
-	const compat = JSON.parse(readFileSync(join(repoRoot, "scripts", "omp-compat.json"), "utf8"));
-	expect(compat.certified).not.toBe(pin);
-	const coordinator = () => sh(["python3", remote, "runtime", "--check-role"], f.repo, { ...f.env, HOME: home });
-	const control = await coordinator();
-	expect(control.rc, text(control.stderr)).toBe(0);
-	const accepted = await planWorker(f, "omp-control");
-	expect(accepted.rc, accepted.out).toBe(0);
 	const ready = join(home, ".local/share/omp-kit/test-role/active/READY.json");
 	const marker = readFileSync(ready, "utf8");
-	writeFileSync(join(home, "versions", "omp"), `omp/${compat.certified}\n`);
-	const local = await coordinator();
-	expect(local.rc, text(local.stderr)).toBe(25);
-	expect(text(local.stderr)).toContain(`omp: expected ${pin}, observed ${compat.certified}`);
-	const refused = await planWorker(f, "omp-wrong-child");
-	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain(`expected ${pin}, observed ${compat.certified}`);
-	expect(existsSync(refused.plan)).toBe(false);
-	expect(readdirSync(join(home, "work"))).toEqual([]);
+	writeFileSync(join(home, "versions", "omp"), "omp/99.1.9\n");
+	const studio = await sh(["python3", remote, "runtime", "--check-role"], f.repo, { ...f.env, HOME: home });
+	expect(studio.rc, text(studio.stderr)).toBe(0);
+	const admitted = await planWorker(f, "omp-other-release");
+	expect(admitted.rc, admitted.out).toBe(0);
+	expect(existsSync(admitted.plan)).toBe(true);
 	expect(readFileSync(ready, "utf8")).toBe(marker);
 }, CASE_MS);
 
@@ -1450,7 +1440,7 @@ test("OMPROLE1: qualification does not start with a partially updated worker rol
 	expect(first.rc, first.out).toBe(0);
 	expect(existsSync(first.plan)).toBe(true);
 	const oldWorker = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-2");
-	writeFileSync(join(oldWorker, "versions", "omp"), "omp/18.11.3\n");
+	writeFileSync(join(oldWorker, "versions", "bun"), "1.0.0\n");
 	const mixed = await planWorker(f, "mixed-fleet", workers, true);
 	expect(mixed.rc, mixed.out).toBe(25);
 	expect(mixed.out).toContain("RELEASE_ROLE_DRIFT: only 1/2 workers verified; no tests started");
@@ -1458,20 +1448,14 @@ test("OMPROLE1: qualification does not start with a partially updated worker rol
 	expect(readdirSync(join(oldWorker, "work"))).toEqual([]);
 }, CASE_MS);
 
-test("OMPROLE1: an OMP replacement after admission cannot start the judge", async () => {
+test("MACQUALIFY2: an omp replacement after admission does not stop the judge", async () => {
 	const f = await fixture("omp-prejudge");
 	const target = "omp-suite@worker-1";
 	const run = await judge(f, { FULL_SUITE_REMOTE_WORKERS: target, FIXTURE_OMP_DRIFT_BEFORE_JUDGE: target });
-	expect(run.rc, run.out).not.toBe(0);
+	expect(run.rc, run.out).toBe(0);
 	expect(run.out).toContain("admitted");
-	expect(run.out).toContain("NO_JUDGEMENT");
-	expect(run.out).toContain("observed 99.1.9");
-	const work = join(f.env.FIXTURE_HOSTS, target, "work");
-	const attempt = readdirSync(work).find((name) => name.startsWith("run-"));
-	expect(attempt).toBeDefined();
-	expect(existsSync(join(work, attempt!, "state"))).toBe(false);
-	expect(existsSync(join(work, attempt!, "out", "result.json"))).toBe(false);
-	expect(existsSync(await recordPath(f))).toBe(false);
+	expect(run.out).not.toContain("NO_JUDGEMENT");
+	expect(existsSync(await recordPath(f))).toBe(true);
 }, CASE_MS);
 
 test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a failed active readback", async () => {
@@ -1522,8 +1506,9 @@ test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a fai
 		python: pins.regexploit, docker: `version: ${pins.shellcheck!.split(":v").at(-1)}`,
 	})) executable(join(candidate, "bin", tool), `#!/bin/sh\nprintf '%s\\n' '${output}'\n`);
 	executable(join(candidate, "bin", "timeout"), '#!/bin/sh\nshift 3; exec "$@"\n');
-	const omp = (body: string) => executable(join(candidate, "bin", "omp"), `#!/bin/sh\n${body}\n`);
-	const good = `printf '%s\\n' 'omp/${pins.omp}'`;
+	// MACQUALIFY2: omp is not part of the role, so a pinned tool (bun) stands in for a candidate that fails its probe.
+	const bun = (body: string) => executable(join(candidate, "bin", "bun"), `#!/bin/sh\n${body}\n`);
+	const good = `printf '%s\\n' '${pins.bun}'`;
 	const command = (mode: string, noReceipt = false) => sh(["/bin/sh", installer, "--host", "root@fixture", `--${mode}`],
 		base, { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}`, ROLE_FIXTURE_BASE: base, ROLE_FIXTURE_HOME: home,
 			ROLE_FIXTURE_OLD: old, ROLE_FIXTURE_NO_RECEIPT: noReceipt ? "1" : "0" }, 15);
@@ -1536,7 +1521,7 @@ test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a fai
 		const probe = await sh([join(active, "bin", "omp"), "--version"], base, cleanEnv());
 		expect(text(probe.stdout)).toBe("omp/18.11.3\n");
 	};
-	omp(good);
+	bun(good);
 	const hold = join(base, "lease-held");
 	writeFileSync(hold, "");
 	const busy = await command("activate");
@@ -1545,13 +1530,13 @@ test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a fai
 	expect(text(busy.stdout)).toContain(result("FAILED", "-", "worker_lease_unavailable"));
 	await previous();
 	unlinkSync(hold);
-	omp("printf 'omp/99.1.9\\n'");
+	bun("printf '9.9.9\\n'");
 	const bad = await command("activate");
 	expect(bad.rc).toBe(1);
 	expect(text(bad.stderr)).toContain("candidate failed before activation");
 	expect(text(bad.stdout)).toContain(result("FAILED", "-", "preactivation_refused"));
 	await previous();
-	omp(good);
+	bun(good);
 	const pinTool = (tool: string, value: string) =>
 		executable(join(candidate, "bin", tool), `#!/bin/sh\nprintf '%s\\n' '${value}'\n`);
 	for (const [tool, wrong, correct] of [
@@ -1565,7 +1550,7 @@ test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a fai
 		expect(readlinkSync(active)).toBe(old);
 		pinTool(tool!, correct!);
 	}
-	omp(`case "$0" in */active/bin/omp) exit 33;; esac\n${good}`);
+	bun(`case "$0" in */active/bin/bun) exit 33;; esac\n${good}`);
 	const readback = await command("activate");
 	expect(readback.rc).toBe(1);
 	expect(text(readback.stderr)).toContain("activation readback failed");
@@ -1586,7 +1571,7 @@ test("OMPROLE1: provisioner refuses an unverified candidate and rolls back a fai
 	expect(incomplete.rc).toBe(1);
 	expect(text(incomplete.stdout)).toContain(result("FAILED", "unknown", "missing_or_invalid_worker_receipt"));
 	await previous();
-	omp(good);
+	bun(good);
 	const applied = await command("activate");
 	expect(applied.rc, text(applied.stderr)).toBe(0);
 	expect(text(applied.stdout)).toContain(result("ACTIVE"));

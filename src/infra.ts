@@ -13,7 +13,7 @@ export interface InfraPin {
 
 const NODE_PLATFORMS = ["darwin-arm64", "linux-x64"] as const;
 const TEST_ROLE_TOOLS = [
-	"node", "npm", "bun", "omp", "typescript", "typescript-language-server", "br", "python311",
+	"node", "npm", "bun", "typescript", "typescript-language-server", "br", "python311",
 	"uv", "regexploit", "rch", "shellcheck",
 ] as const;
 type NodePlatform = (typeof NODE_PLATFORMS)[number];

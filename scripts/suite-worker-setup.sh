@@ -164,7 +164,6 @@ FIXED_ENV=$(printf '%s' "$4" | base64 -d); shift 4
 for pin in "$@"; do
 	case "$pin" in
 		bun=*) BUN_VERSION=${pin#bun=} ;;
-		omp=*) OMP_VERSION=${pin#omp=} ;;
 		tsls=*) TSLS_VERSION=${pin#tsls=} ;;
 		ts=*) TS_VERSION=${pin#ts=} ;;
 		br=*) BR_VERSION=${pin#br=} ;;
@@ -261,7 +260,7 @@ probe_role() {
 		printf "shellcheck=%s\n" "$version"
 		timeout -k 1 10 bwrap --ro-bind / / --proc /proc --dev /dev --share-net --die-with-parent -- /usr/bin/true
 	' sh "$1" "$REGEXPLOIT_VERSION" "$SHELLCHECK_IMAGE" \
-		"node=v$NODE_VERSION" "npm=$NPM_VERSION" "bun=$BUN_VERSION" "omp=omp/$OMP_VERSION" \
+		"node=v$NODE_VERSION" "npm=$NPM_VERSION" "bun=$BUN_VERSION" \
 		"typescript-language-server=$TSLS_VERSION" "tsc=Version $TS_VERSION" "br=br $BR_VERSION" \
 		"rch=rch $RCH_VERSION" "uv=uv $UV_VERSION" "python3.11=Python $PYTHON311_VERSION"
 }
@@ -430,8 +429,9 @@ rm -- "$stage/node.tar.xz"
 ln -s ../node/bin/node "$stage/bin/node"
 PATH="$node_dir:$PATH" timeout -k 2 120 "$node_bin" "$npm_cli" install --global --prefix "$stage" --cache "$stage/.npm-cache" \
 	--ignore-scripts --fetch-timeout=30000 --fetch-retries=0 --no-fund --no-audit --loglevel=error "npm@$NPM_VERSION" \
-	"@oh-my-pi/pi-coding-agent@$OMP_VERSION" "typescript-language-server@$TSLS_VERSION" "typescript@$TS_VERSION" >/dev/null
-note "role-npm:$NPM_VERSION+omp:$OMP_VERSION+typescript:$TS_VERSION+tsls:$TSLS_VERSION"
+	"@oh-my-pi/pi-coding-agent@latest" "typescript-language-server@$TSLS_VERSION" "typescript@$TS_VERSION" >/dev/null
+# MACQUALIFY2 (ompkit-x9msas.109): omp moves daily, so the role takes the current release and never pins or checks it.
+note "role-npm:$NPM_VERSION+omp:latest+typescript:$TS_VERSION+tsls:$TSLS_VERSION"
 rm -rf -- "$stage/.npm-cache"
 
 bun="/usr/local/bin/bun"

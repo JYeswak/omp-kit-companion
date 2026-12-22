@@ -24,9 +24,8 @@
 # Only complete suite runs are recorded. Missing, corrupt, timed-out or incomplete evidence is a
 # miss. A complete FAIL is reusable as FAIL but never as PASS. `--rerun-reason TEXT` reruns a
 # cached FAIL and retains the superseded record and log.
-# OMPUPDATE1 (ompkit-8a3hp): the runtime identity is probed before the suite. When OMP resolves another
-# release after it (an update mid-run), the run prints `FULL-SUITE: UNVERIFIED runtime changed; nothing
-# cached`, writes no record and no log, and exits 2. Match that line, not the status: usage errors exit 2 too.
+# MACQUALIFY2 (ompkit-x9msas.109): OMP is never part of the runtime identity; an OMP update mid-run is not a
+# failure. The release OMP resolves after the suite is logged as evidence only.
 # FULL_SUITE_VERDICT_CACHE_DIR overrides the configured store for isolated tests and operators.
 # Otherwise scripts/full-suite-verdict-store.py uses
 # $XDG_CONFIG_HOME/omp-kit/full-suite-verdict.json and $XDG_STATE_HOME/omp-kit/full-suite-verdicts.
@@ -1218,36 +1217,8 @@ if [ "$JUDGE_ROLE" = main ] && [ "$verdict" = FAIL ]; then
 	fi
 	python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); [print("FULL-SUITE: twice-failing file: " + p, file=sys.stderr) for p in r["twice_failing_files"]]' "$FLAKE_RESULT"
 fi
-# OMPUPDATE1 (ompkit-8a3hp): $runtime was probed once, before the suite. Probe OMP again after the last
-# measured child (the main-role rerun included). If the resolved release moved, the files ran under more than
-# one OMP and can fail for that reason alone (2026-12-07: 43 tests could not locate the 19.4.8 source in a
-# run keyed omp-19.4.7), so the run says nothing about the tree: no record, no log, exit 2, never VERDICT FAIL.
-start_omp=${runtime#*/omp-}
-start_omp=${start_omp%%/*}
-disposition_rc=0
-disposition=$(cd "$SCRIPT_DIR" && python3 -B -m suite-metrics runtime-disposition --start-omp "$start_omp") || disposition_rc=$?
-case "$disposition_rc:$disposition" in
-	0:RECORD) ;;
-	2:UNVERIFIED)
-		end_runtime=$(cd "$SCRIPT_DIR" && python3 -B -m suite-metrics runtime) || end_runtime=unreadable
-		finish_logs "$incomplete_log"
-		rm -f "$incomplete_log" "$METRICS_ROWS" "$METRICS_DECLARED"
-		[ -z "$REMOTE_EVIDENCE" ] || rm -f "$REMOTE_EVIDENCE"
-		[ -z "$FLAKE_RESULT" ] || rm -f "$FLAKE_RESULT"
-		cleanup_archive
-		echo "FULL-SUITE: UNVERIFIED runtime changed; nothing cached" >&2
-		echo "FULL-SUITE: UNVERIFIED start runtime=$runtime" >&2
-		echo "FULL-SUITE: UNVERIFIED end runtime=$end_runtime" >&2
-		exit 2 ;;
-	*)
-		finish_logs "$incomplete_log"
-		rm -f "$METRICS_ROWS" "$METRICS_DECLARED"
-		[ -z "$REMOTE_EVIDENCE" ] || rm -f "$REMOTE_EVIDENCE"
-		[ -z "$FLAKE_RESULT" ] || rm -f "$FLAKE_RESULT"
-		cleanup_archive
-		fail "the end-of-run OMP probe gave no answer (rc=$disposition_rc); nothing was cached; partial log: $incomplete_log"
-		exit 1 ;;
-esac
+end_omp=$(cd "$SCRIPT_DIR" && python3 -B -m suite-metrics omp) || end_omp=unreadable
+echo "FULL-SUITE: OMP $end_omp (evidence only; never part of the verdict)" >&2
 finish_logs "$log_entry"
 TIER_MANIFEST_SHA="$tier_manifest_sha"
 export TIER_MANIFEST_SHA
