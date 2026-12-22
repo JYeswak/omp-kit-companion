@@ -210,7 +210,7 @@ function contender(setup: ExactParentSetup, path: string): string {
 
 type QueuedLand = { result: Promise<{ status: number | null; body: Record<string, unknown>; stderr: string }>; settled: () => boolean };
 
-function startQueuedLand(setup: ExactParentSetup, sha: string, waitS?: number): QueuedLand {
+function startQueuedLand(setup: ExactParentSetup, sha: string, waitS?: number, noGh = false): QueuedLand {
 	const planted = process.env.OMP_KIT_LAND_QUEUE_MODULE;
 	// In the planted subprocess, substitute the whole parent module before the real CLI imports its handler.
 	// Both versions use the production parser, publication route and JSON envelope.
@@ -221,10 +221,12 @@ function startQueuedLand(setup: ExactParentSetup, sha: string, waitS?: number): 
 		const { runCli } = await import(${JSON.stringify(cliPath)});
 		process.exitCode = await runCli(process.argv.slice(1));
 	`, "--"];
-	const env = commandEnvironment(setup.work, setup.hold, {
-		amDir: setup.fakeBin, gitEnv: { ...setup.env, OMP_KIT_LAND_QUEUE_WAIT_S: waitS === undefined ? "" : String(waitS),
-			OMP_KIT_GH: ghStub(setup.fakeBin, sha, [{ name: "verify", bucket: "pass" }], `gh-${sha}`) },
-	});
+	const gitEnv: Record<string, string> = { ...setup.env, OMP_KIT_LAND_QUEUE_WAIT_S: waitS === undefined ? "" : String(waitS) };
+	// noGh: keep the local parent fresh-gate in play (the fixture's OMP_KIT_PR_CI_SCOPE
+	// then reads not-applicable), so a gate-side hold actually blocks the land.
+	if (!noGh) gitEnv.OMP_KIT_GH = ghStub(setup.fakeBin, sha, [{ name: "verify", bucket: "pass" }], `gh-${sha}`);
+	const env = commandEnvironment(setup.work, setup.hold, { amDir: setup.fakeBin, gitEnv });
+	if (noGh) delete env.OMP_KIT_GH;
 	let settled = false;
 	const result = runFixtureAsync(["bun", ...entry, "land", "--exact-parent", sha, "--queue", "--approved-diff",
 		diffDigest(setup.work, sha), "--apply", "--yes", "--json"], { cwd: setup.work, env: stringEnvironment(env), floor_s: 30 })
@@ -269,7 +271,7 @@ test("LANDFIFO two concurrent queued lands publish in ticket order", async () =>
 	const setup = exactParentSetup();
 	const later = contender(setup, "later.txt");
 	const gate = holdFirstGate(setup);
-	const first = startQueuedLand(setup, setup.reviewed);
+	const first = startQueuedLand(setup, setup.reviewed, undefined, true);
 	let second: QueuedLand | undefined;
 	try {
 		await waitForLand(first, () => existsSync(gate.marker), "first land reached the actual-parent gate");
@@ -299,7 +301,7 @@ test("LANDFIFO timed out ticket names position and holder and leaves the queue",
 	const expires = contender(setup, "expires.txt");
 	const advances = contender(setup, "advances.txt");
 	const gate = holdFirstGate(setup);
-	const first = startQueuedLand(setup, setup.reviewed);
+	const first = startQueuedLand(setup, setup.reviewed, undefined, true);
 	let later: QueuedLand | undefined;
 	try {
 		await waitForLand(first, () => existsSync(gate.marker), "first land reached the actual-parent gate");
