@@ -68,6 +68,7 @@ export interface ApprovalSuccess {
 	export: string;
 	tree: string;
 	patch_sha256: string;
+	patch_id: string;
 	acceptance_sha256: string;
 	approved_classes: ChangeClass[];
 	reviewer: string;
@@ -171,6 +172,7 @@ export async function recordApproval(request: ApprovalRequest, deps: ApprovalDep
 	}
 	const record: ApprovalRecord = {
 		schema: 1, bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+		patch_id: identity.patch_id,
 		acceptance_sha256: acceptanceDigest(parseBoxes(facts.acceptance)), approved_classes: [...requested],
 		reviewer: actor, time: new Date().toISOString(),
 	};
@@ -180,7 +182,7 @@ export async function recordApproval(request: ApprovalRequest, deps: ApprovalDep
 			remediation: "Check HOME (or XDG_STATE_HOME) names an absolute, writable directory, then retry." } };
 	}
 	return { ok: true, data: {
-		bead, export: record.export, tree: record.tree, patch_sha256: record.patch_sha256,
+		bead, export: record.export, tree: record.tree, patch_sha256: record.patch_sha256, patch_id: record.patch_id ?? identity.patch_id,
 		acceptance_sha256: record.acceptance_sha256, approved_classes: record.approved_classes,
 		reviewer: record.reviewer, path,
 	} };

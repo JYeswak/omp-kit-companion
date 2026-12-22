@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { runSync } from "./kitlib/run.ts";
+import { ownedTmp } from "./kitlib/tmp.ts";
 import type { RunSyncOptions } from "./kitlib/run.ts";
 import { acceptanceDigest } from "./self-replay-receipt.ts";
 import type { ParsedBox } from "./self-replay-receipt.ts";
@@ -34,6 +35,12 @@ export interface ChangeIdentity {
 	tree: string;
 	/** sha256 of `git diff-tree --root -p <commit>` — the same bytes `land --approved-diff` names. */
 	patch_sha256: string;
+	/**
+	 * `git patch-id --verbatim` of the same diff-tree bytes: the hunk text and context lines, with index
+	 * lines and hunk offsets ignored. A trivial rebase (D1, J-2026-12-21-05) that only moves lines above
+	 * the hunk keeps this equal while `patch_sha256` changes; any hunk or context edit changes it.
+	 */
+	patch_id: string;
 	paths: string[];
 	classes: ChangeClass[];
 }
@@ -45,6 +52,12 @@ export interface ApprovalRecord {
 	export: string;
 	tree: string;
 	patch_sha256: string;
+	/**
+	 * `git patch-id --verbatim` of the reviewed diff, recorded with every new approval. Older schema-1
+	 * records carry no `patch_id`; they stay readable and the check recomputes it from `record.export`
+	 * when that commit is still readable, falling back to the tree/raw checks when it is not.
+	 */
+	patch_id?: string;
 	acceptance_sha256: string;
 	approved_classes: ChangeClass[];
 	reviewer: string;
@@ -79,13 +92,19 @@ function isChangeClass(value: unknown): value is ChangeClass {
 	return typeof value === "string" && (CHANGE_CLASSES as readonly string[]).includes(value);
 }
 
-/** A schema-1 approval record for this bead, or false for anything else (an unknown field never survives). */
+/**
+ * A schema-1 approval record for this bead, or false for anything else. `patch_id` is optional:
+ * records written before APPROVALCARRY-PATCHID lack it and stay valid, and the identity check
+ * recomputes it from `record.export` when that commit is readable. A present `patch_id` must be
+ * a full 40-64 hex patch-id; a malformed one invalidates the whole record rather than being ignored.
+ */
 export function approvalRecordValid(value: unknown, bead: string): value is ApprovalRecord {
 	if (value === null || typeof value !== "object") return false;
 	const r = value as Record<string, unknown>;
 	return r.schema === APPROVAL_RECORD_SCHEMA && r.bead === bead && typeof r.export === "string" && /^[0-9a-f]{40,64}$/.test(r.export)
 		&& typeof r.tree === "string" && /^[0-9a-f]{40,64}$/.test(r.tree)
 		&& typeof r.patch_sha256 === "string" && HEX64.test(r.patch_sha256)
+		&& (r.patch_id === undefined || (typeof r.patch_id === "string" && /^[0-9a-f]{40,64}$/.test(r.patch_id)))
 		&& typeof r.acceptance_sha256 === "string" && HEX64.test(r.acceptance_sha256)
 		&& Array.isArray(r.approved_classes) && r.approved_classes.every(isChangeClass)
 		&& typeof r.reviewer === "string" && r.reviewer.trim() !== ""
@@ -129,9 +148,18 @@ export class ApprovalIdentityError extends Error {
 	}
 }
 
-function hashPatch(repo: string, commit: string, options: RunSyncOptions, limit: number): string {
+/**
+ * Hash one commit's diff and take its `git patch-id --verbatim` from the same bytes.
+ * The spool descriptor is fed straight to `git patch-id` as stdin (no whole-diff
+ * buffer is ever materialised), so the two identities can never drift apart.
+ * An empty patch has no patch-id and refuses; a computed value that is not a
+ * 40-64 hex patch-id also refuses, rather than being recorded as an identity
+ * that can never match.
+ */
+function hashPatch(repo: string, commit: string, options: RunSyncOptions, limit: number): { patch_sha256: string; patch_id: string } {
 	const command = ["git", "-C", repo, "diff-tree", "--no-commit-id", "--root", "-p", "-r", commit, "--"];
 	let digest: string | undefined;
+	let patchId: string | undefined;
 	const result = runSyncToFile(command, { ...options, max_stdout_bytes: limit }, (fd, bytes) => {
 		const hash = createHash("sha256");
 		const chunk = Buffer.allocUnsafe(Math.min(bytes, 64 * 1024));
@@ -142,6 +170,46 @@ function hashPatch(repo: string, commit: string, options: RunSyncOptions, limit:
 			offset += read;
 		}
 		digest = hash.digest("hex");
+		if (bytes > 0) {
+			// The spool descriptor is copied to an owned temp file (chunked, never
+			// buffered whole) and `git patch-id` reads it back through a constant-shell
+			// stdin redirect of the same shape runSyncToFile uses for its own child:
+			// the shell only redirects stdin from a path argv supplies, argv carries
+			// no shell text, and the diff is never held in memory.
+			const scratch = ownedTmp("approval-patch-id");
+			try {
+				const spoolPath = join(scratch.path, "patch.diff");
+				const out = openSync(spoolPath, "wx+", 0o600);
+				try {
+					const chunk = Buffer.allocUnsafe(Math.min(bytes, 64 * 1024));
+					let offset = 0;
+					while (offset < bytes) {
+						const read = readSync(fd, chunk, 0, Math.min(chunk.length, bytes - offset), offset);
+						if (read === 0) throw new Error("patch spool ended before its reported size");
+						let written = 0;
+						while (written < read) {
+							const n = writeSync(out, chunk, written, read - written, offset + written);
+							if (n === 0) throw new Error("patch spool copy stalled");
+							written += n;
+						}
+						offset += read;
+					}
+				} finally {
+					closeSync(out);
+				}
+				const shell = process.platform === "darwin" ? ["/bin/zsh", "-f"] : ["/bin/sh"];
+				const spawned = runSync([...shell, "-c", 'file=$1; shift; exec "$@" < "$file"',
+					"kitlib-patch-id", spoolPath, "git", "-C", repo, "patch-id", "--verbatim"],
+					{ ...options, max_output_bytes: 8 * 1024 });
+				const first = spawned.rc === 0 ? text(spawned.stdout).trim().split(/\s+/)[0] : undefined;
+				if (first === undefined || !/^[0-9a-f]{40,64}$/.test(first))
+					throw new ApprovalIdentityError(`git patch-id --verbatim did not answer for export ${commit}`,
+						"Resolve the reported Git error before retrying.");
+				patchId = first;
+			} finally {
+				scratch.cleanup();
+			}
+		}
 	});
 	// The file sink marks its kernel cap as truncated even when the pipe capture did not kill Git.
 	if (result.truncated && !result.killed)
@@ -152,7 +220,10 @@ function hashPatch(repo: string, commit: string, options: RunSyncOptions, limit:
 			: text(result.stderr).trim() || `Git exited with status ${result.rc} without a complete patch`;
 		throw new Error(reason);
 	}
-	return digest;
+	if (patchId === undefined)
+		throw new ApprovalIdentityError(`Patch for export ${commit} is empty; an empty change has no patch-id to bind`,
+			"Approve a commit that changes something, or do not approve an empty export.");
+	return { patch_sha256: digest, patch_id: patchId };
 }
 
 /** One commit's tree, patch digest and changed paths; null when git cannot read the commit tree. */
@@ -168,9 +239,9 @@ export function changeIdentity(repo: string, commit: string, env: Readonly<Recor
 		throw new ApprovalIdentityError(`Cannot list changed paths for export ${commit}: ${reason}`,
 			"Resolve the reported Git path-list error before retrying. If the path list exceeds 4 MiB, split the export.");
 	}
-	let patchDigest: string;
+	let patchFacts: { patch_sha256: string; patch_id: string };
 	try {
-		patchDigest = hashPatch(repo, commit, options, Math.min(patchSpoolLimit, PATCH_SPOOL_LIMIT));
+		patchFacts = hashPatch(repo, commit, options, Math.min(patchSpoolLimit, PATCH_SPOOL_LIMIT));
 	} catch (error) {
 		if (error instanceof ApprovalIdentityError) throw error;
 		throw new ApprovalIdentityError(`Cannot hash the patch for export ${commit}: ${error instanceof Error ? error.message : String(error)}`,
@@ -180,7 +251,8 @@ export function changeIdentity(repo: string, commit: string, env: Readonly<Recor
 	return {
 		commit,
 		tree: text(tree.stdout).trim(),
-		patch_sha256: patchDigest,
+		patch_sha256: patchFacts.patch_sha256,
+		patch_id: patchFacts.patch_id,
 		paths: changed,
 		classes: classifyChangePaths(changed),
 	};
@@ -200,6 +272,12 @@ export interface ApprovalInput {
 	record: ApprovalRecord | null;
 	/** The export commit under judgement, when the caller knows it (verify does; a standalone preflight may not). */
 	identity: ChangeIdentity | null;
+	/**
+	 * The patch-id of the record's `export`, recomputed by the caller for a record written before
+	 * `patch_id` was recorded. `approvalFindings` stays pure and never spawns git; `closeGate` fills
+	 * this only when the record lacks `patch_id` and the reviewed commit is still readable.
+	 */
+	recordPatchId?: string | null;
 }
 
 /**
@@ -242,10 +320,18 @@ export function approvalFindings(input: ApprovalInput): ApprovalFinding[] {
 	}
 	const identity = input.identity;
 	if (identity !== null) {
-		if (identity.tree !== record.tree && identity.patch_sha256 !== record.patch_sha256) {
+		// A trivial rebase (D1, J-2026-12-21-05) moves lines above the hunk, so the tree and the raw
+		// diff-tree bytes change while the hunk text and its context lines do not. Admit it when the
+		// verbatim patch-id matches; a record written before patch_id existed recomputes the reviewed
+		// commit's patch-id when it is still readable, and falls back to tree/raw alone when it is not.
+		const recordedPatchId = record.patch_id ?? input.recordPatchId;
+		const bindsSameChange = identity.tree === record.tree
+			|| identity.patch_sha256 === record.patch_sha256
+			|| (recordedPatchId !== undefined && identity.patch_id === recordedPatchId);
+		if (!bindsSameChange) {
 			out.push({
 				code: "APPROVAL_BINDS_OTHER_DIFF",
-				detail: `the approval for ${input.bead} binds ${record.export} (tree ${record.tree.slice(0, 12)}), not export ${identity.commit} (tree ${identity.tree.slice(0, 12)}); a tree-identical re-parent is admitted, a different change is not`,
+				detail: `the approval for ${input.bead} binds ${record.export} (tree ${record.tree.slice(0, 12)}), not export ${identity.commit} (tree ${identity.tree.slice(0, 12)}); a tree-identical re-parent or a trivial rebase with an unchanged patch-id is admitted, a different change is not`,
 				remedy: `the reviewer approves this exact diff again with \`${command}\``,
 				fix: [],
 			});
@@ -279,9 +365,21 @@ export function closeGate(input: { bead: string; assignee: string | null; boxes:
 		if (!(error instanceof ApprovalIdentityError)) throw error;
 		return { code: "APPROVAL_BINDS_OTHER_DIFF", detail: error.message, remedy: error.remediation, fix: [] };
 	}
+	const record = readApproval(input.env, input.bead);
+	let recordPatchId: string | null | undefined;
+	if (record !== null && record.patch_id === undefined) {
+		// Old schema-1 record: recompute the reviewed commit's patch-id only when it is still
+		// readable. Any failure leaves the fallback unset, so the tree/raw checks decide alone.
+		try {
+			const reviewed = changeIdentity(input.repo, record.export, input.env);
+			recordPatchId = reviewed === null ? null : reviewed.patch_id;
+		} catch {
+			recordPatchId = null;
+		}
+	}
 	const findings = approvalFindings({
 		bead: input.bead, assignee: input.assignee, actor: null, boxes: input.boxes,
-		record: readApproval(input.env, input.bead), identity,
+		record, identity, recordPatchId,
 	});
 	return findings[0] ?? null;
 }
