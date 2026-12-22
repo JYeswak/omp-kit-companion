@@ -187,32 +187,59 @@ print(json.dumps({
 		expect(doc.calls).toEqual([]);
 	}, DEADLINE_MS);
 
-	test("reclaim-admit: a locally refused preflight runs the export list through rch with no local pack", () => {
-		const bin = join(DECISION.path, "remote-bin");
-		const log = join(DECISION.path, "remote-rch.log");
+	test("reclaim-admit: a locally refused preflight runs the export list through rch with the accepted argv", () => {
+		const work = ownedTmp("admit-deadlock-remote");
+		const bin = join(work.path, "bin");
+		const log = join(work.path, "remote-rch.log");
 		mkdirSync(bin, { recursive: true });
 		writeFileSync(join(bin, "rch"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
 		chmodSync(join(bin, "rch"), 0o755);
 		const result = runSync(["python3", "-I", "-B", "-c", `
-import json, os, runpy, sys
+import os, runpy, sys
+from pathlib import Path
 sys.path.insert(0, "scripts")
+from kitlib_run import run as bounded_run
 mod = runpy.run_path("scripts/commit-preflight.py")
+work = Path(sys.argv[1])
+repo = work / "repo"
+(repo / "tests" / "cli").mkdir(parents=True)
+(repo / "tests" / "cli" / "admit-deadlock.test.ts").write_text("export {}\\n")
+for git_argv in (["git", "init", "-q", str(repo)],
+                 ["git", "-C", str(repo), "add", "tests/cli/admit-deadlock.test.ts"],
+                 ["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=Test",
+                  "commit", "-q", "-m", "fixture"]):
+    outcome = bounded_run(git_argv, deadline_s=60, stdin=b"")
+    if outcome.rc != 0:
+        raise RuntimeError("fixture git failed: " + outcome.stderr.decode(errors="replace"))
+os.chdir(repo)
+env = dict(os.environ)
+for key in list(env):
+    if key.startswith("GIT_"):
+        del env[key]
+env["TMPDIR"] = str(work / "tmp")
+Path(env["TMPDIR"]).mkdir(exist_ok=True)
+env["PATH"] = sys.argv[2] + os.pathsep + env.get("PATH", "/usr/bin:/bin")
 def refuse(*a, **k):
     raise mod["DiskAdmissionRefused"]("DISK_ADMISSION_REFUSED", "canonical refused")
-mod["export_tests"].__globals__["admit_expected_bytes"] = refuse
-mod["export_tests"].__globals__["reclaim_export_decision"] = lambda *a, **k: {"admitted": False, "line": "no alternate", "scope": {"storage": True, "paths": ["src/scratch.ts"], "outside": []}}
-rc = mod["export_tests"](["tests/cli/admit-deadlock.test.ts"], dict(os.environ),
-                         mod["Path"]("."), mod["Path"]("."), 1,
+g = mod["export_tests"].__globals__
+g["admit_expected_bytes"] = refuse
+g["tracked_tree_bytes"] = lambda *a, **k: 10
+g["reclaim_export_decision"] = lambda *a, **k: {"admitted": False, "line": "no alternate", "scope": {"storage": True, "paths": ["src/scratch.ts"], "outside": []}}
+rc = mod["export_tests"](["tests/cli/admit-deadlock.test.ts"], env,
+                         Path("."), Path("."), 1,
                          admission_labels=["storage"], admission_changed=["src/scratch.ts"])
 print("remote_rc", rc)
 sys.exit(rc)
-`,], { cwd: ROOT, deadline_s: fixtureDeadlineS(60),
+`, work.path, bin], { cwd: ROOT, deadline_s: fixtureDeadlineS(60),
 			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, PYTHONPATH: join(ROOT, "scripts") } });
 		expect(result.rc, new TextDecoder().decode(result.stdout) + "\n" + new TextDecoder().decode(result.stderr)).toBe(0);
 		const lines = readFileSync(log, "utf8");
 		expect(lines).toContain("exec --job --require-remote");
 		expect(lines).toContain("scripts/suite-metrics.py stage");
-		expect(lines).toContain("--overlay-path src/scratch.ts");
+		expect(lines).not.toContain("--clean-overlay");
+		expect(lines).not.toContain("--base ");
+		expect(lines).not.toContain("--overlay-path");
+		expect(lines).not.toContain("env PATH=");
 	}, DEADLINE_MS);
 	test("reclaim-admit: an alternate that refuses the export keeps the refusal and creates nothing", () => {
 		process.env["ALT_MODE"] = "under";

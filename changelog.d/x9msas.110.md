@@ -1,0 +1,1 @@
+- `commit-preflight --tests` now runs affected export tests on an rch worker first when `FULL_SUITE_REMOTE=1`, using the rch 2.1.36 accepted argv, refusing instead of falling back to a local run, and binding the synced tree to the judged export by content digest.

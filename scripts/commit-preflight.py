@@ -34,6 +34,8 @@ from typing import Callable, Optional
 from disk_admission import (admit_expected_bytes, admission_target, DiskAdmissionRefused, reclaim_export_decision,
                             tracked_tree_bytes)
 from kitlib_proc import safe_pid
+from preflight_remote import (build_export_archive, export_content_digest, judged_tree_digest,
+                              local_required_files, remote_export_tests, working_tree_matches_judged)
 from kitlib_run import exec_current, run
 import kitlib_tmp
 from kitlib_tmp import owned_tmp
@@ -490,11 +492,6 @@ def installed_checks(root: Path, env: dict, source: Optional[tuple[Path, str]] =
     return [('installed-gate:' + path.name, [str(path)]) for path in members], len(missing)
 
 
-# fresh-gate's export shape: a long owned dir holding archive/, TMPDIR at
-# archive/var/agent-tmp, so path-length limits fire here and not in the verdict.
-EXPORT_DIR = 'fresh-gate.export-test.' + '0' * 24 + '/archive'
-
-
 def bead_labels(message: Path, env: dict, root: Path) -> list:
     """The owning bead's labels from the message's `Bead: <id>` trailer; empty when it cannot be read.
 
@@ -524,46 +521,6 @@ def bead_labels(message: Path, env: dict, root: Path) -> list:
     if isinstance(labels, str):
         return [part for part in labels.split(',') if part]
     return [str(label) for label in labels] if isinstance(labels, list) else []
-
-
-def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
-                        changed: Optional[list] = None, tree: Optional[str] = None) -> int:
-    """Run the export test list on a worker through rch, with no local archive.
-
-    The worker receives a clean HEAD baseline plus the judged changed paths as an
-    overlay, then runs the same suite-metrics stage the local export would run.
-    A missing rch, an inadmissible worker or a remote failure is a refusal, never
-    a local fallback: the caller is already below the floor.
-    """
-    rch = shutil.which('rch', path=env.get('PATH'))
-    if rch is None:
-        print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH', flush=True)
-        return 1
-    groups = ([[path] for path in tests if path] if workers <= 1 else
-              [[path for path in tests if path.endswith(('.test.sh', '.py'))],
-               [path for path in tests if not path.endswith(('.test.sh', '.py'))]])
-    for index, group in enumerate(groups):
-        group = [path for path in group if path]
-        if not group:
-            continue
-        runner = 'scripts' if group[0].endswith(('.test.sh', '.py')) else 'bun'
-        records = f'.rch-export-records-{index}'
-        summary = f'.rch-export-summary-{index}.json'
-        stage = ['python3', 'scripts/suite-metrics.py', 'stage', '--runner', runner,
-                 '--records', records, '--cwd', '.', '--tree', tree or 'HEAD',
-                 '--summary', summary, '--workers', str(min(workers, len(group))), '--deadline', '3600']
-        argv = [rch, 'exec', '--job', '--require-remote', '--clean-overlay', '--base', 'HEAD']
-        for path in changed or []:
-            argv += ['--overlay-path', path]
-        argv += ['--', 'env', 'PATH=' + env.get('PATH', ''), *stage, *group]
-        print('== export-test-remote:' + ' '.join(group), flush=True)
-        result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
-                     env=env, cwd=str(root))
-        sys.stdout.write(result.stdout.decode(errors='replace'))
-        sys.stdout.write(result.stderr.decode(errors='replace'))
-        if result.rc != 0 or result.timed_out or result.truncated:
-            return result.rc or 1
-    return 0
 
 
 def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
@@ -610,160 +567,38 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
             if not (scope and scope['storage'] and scope['paths'] and not scope['outside']):
                 raise
             print(error.line, flush=True)
+            if not working_tree_matches_judged(root, env, tree):
+                print('REFUSED EXPORT_REMOTE_UNAVAILABLE: the working tree differs from the judged index; '
+                      'rch --job syncs the working tree', flush=True)
+                return 1
             return remote_export_tests(tests, env, root, workers, admission_changed, tree)
         parent = Path(decision['root'])
     parent.mkdir(parents=True, exist_ok=True)
-    return run_export_tests(tests, env, Path(_settle_owned(
-        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))), root, workers, tree=tree)
-
-
-def expand_tree_archive(archive: Path, git: list, env: dict, tree: str, head: str) -> None:
-    """Apply the original commit's native pretty formatting to a judged tree archive."""
-    # Git's boolean pathspec distinguishes export-subst from export-subst=set.
-    # This bare archive store owns its index; the source index stays untouched.
-    required([*git, 'read-tree', tree], env)
-    paths = required([*git, 'ls-files', '--cached', '-z', '--', ':(attr:export-subst)'],
-                     dict(env, GIT_ATTR_SOURCE=tree))
-    marker = re.compile(rb'\$Format:([^$]*)\$')
-    contextual = re.compile(rb'%%|%[ +\-]?\((describe|count(?=\))|total(?=\)))')
-    describe_available = True
-    formats: dict[bytes, bytes] = {}
-
-    def context(match: re.Match) -> bytes:
-        nonlocal describe_available
-        kind = match[1]
-        if kind in (b'count', b'total'):
-            raise RuntimeError('revision walking is not supported in archive export-subst')
-        if kind == b'describe':
-            if not describe_available:
-                return b'%' + match[0]
-            # Native git archive allows one describe invocation across the archive.
-            describe_available = False
-        return match[0]
-
-    def render(fmt: bytes) -> bytes:
-        if fmt not in formats:
-            formats[fmt] = required([*git, 'show', '-s', '--no-notes', '--no-decorate', '--no-color',
-                                     '--format=format:' + os.fsdecode(fmt), head], env)
-        return formats[fmt]
-
-    for path in paths.split(b'\0'):
-        if not path:
-            break
-        dest = archive / os.fsdecode(path)
-        # Git has already applied export-ignore and never formats a symlink.
-        try:
-            info = dest.lstat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        original = dest.read_bytes()
-        pos = 0
-        expanded = bytearray()
-        for match in marker.finditer(original):
-            expanded.extend(original[pos:match.start()])
-            fmt = contextual.sub(context, match[1].split(b'\0', 1)[0])
-            if expanded.endswith(b'\n') and b'%-' in fmt:
-                # Git's %- modifier can consume newlines from before the marker.
-                # One vs. two seeded newlines identify a trim even when the
-                # formatted output itself starts with a newline.
-                one = render(b'%n' + fmt)
-                two = render(b'%n%n' + fmt)
-                if one == two:
-                    while expanded.endswith(b'\n'):
-                        expanded.pop()
-                    expanded.extend(one)
-                else:
-                    expanded.extend(one[1:])
-            else:
-                expanded.extend(render(fmt))
-            pos = match.end()
-        if pos:
-            expanded.extend(original[pos:])
-            if expanded != original:
-                dest.write_bytes(expanded)
-                os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
+    if env.get('FULL_SUITE_REMOTE') == '1':
+        required_local = local_required_files()
+        local_tests = [path for path in tests if path in required_local]
+        remote_tests = [path for path in tests if path not in required_local]
+    else:
+        local_tests, remote_tests = list(tests), []
+    if remote_tests:
+        if shutil.which('rch', path=env.get('PATH')) is None:
+            print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH', flush=True)
+            return 1
+        remote_scratch = Path(_settle_owned(lambda: owned_tmp(
+            'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
+        archive, _test_env = build_export_archive(remote_scratch, root, env, tree, remote_tests)
+        remote_rc = remote_export_tests(remote_tests, env, archive, workers, None, tree)
+        if remote_rc:
+            return remote_rc
+    if not local_tests:
+        return 0
+    return run_export_tests(local_tests, env, Path(_settle_owned(
+        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))),
+        root, workers, tree=tree)
 
 
 def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1, *, tree: str) -> int:
-    head, head_tree, object_format = required(
-        ['git', '--no-replace-objects', 'rev-parse', 'HEAD^{commit}', 'HEAD^{tree}', '--show-object-format=storage'],
-        env).decode('ascii').splitlines()
-    clean_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
-    archive_git = ['git']
-    archive_env = env
-    archive_ref, archive_options = head, []
-    if tree != head_tree:
-        # Replace only the tree in an owned ref store. Git reads the judged
-        # .gitattributes and bytes, but formats export-subst with the original
-        # HEAD commit rather than a new synthetic commit or a raw tree name.
-        store = scratch / 'archive.git'
-        archive_git.append('--git-dir=' + str(store))
-        archive_env = dict(clean_env, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
-        required([*archive_git, 'init', '--bare', '--quiet', '--template=',
-                  '--object-format=' + object_format], archive_env)
-        archive_env.update(GIT_OBJECT_DIRECTORY=env['GIT_OBJECT_DIRECTORY'],
-                           GIT_ALTERNATE_OBJECT_DIRECTORIES=env['GIT_ALTERNATE_OBJECT_DIRECTORIES'])
-        required([*archive_git, 'replace', head_tree, tree], archive_env)
-        empty_tree = hashlib.new(object_format, b'tree 0\0').hexdigest()
-        if head_tree == empty_tree and required([*archive_git, 'cat-file', '-s', head_tree],
-                                                archive_env).strip() == b'0':
-            # Git 2.56.1 probes the original oid in its in-memory ODB even
-            # after resolving a replacement. Never replace the commit: native
-            # formatting of %T would then prove the wrong tree.
-            archive_ref = tree
-            archive_git.append('--no-replace-objects')
-            modified = required([*archive_git, 'show', '-s', '--format=format:%ct', head],
-                                archive_env).decode('ascii')
-            archive_options.append('--mtime=@' + modified)
-    archive = scratch / EXPORT_DIR
-    archive.mkdir(parents=True)
-    required(['/bin/bash', '-o', 'pipefail', '-c', 'dest=$1; shift; "$@" | tar -xf - -C "$dest"',
-              'commit-preflight export', str(archive), *archive_git, 'archive', '--format=tar',
-              *archive_options, archive_ref], archive_env)
-    if archive_ref != head:
-        expand_tree_archive(archive, archive_git, archive_env, tree, head)
-    changes = required(git_read_argv('diff', '--cached', '--name-status', '-z', '--no-renames', head), env).split(b'\0')
-    overlay, deleted = [], []
-    for status, raw in zip(changes[0::2], changes[1::2]):
-        (deleted if status == b'D' else overlay).append(os.fsdecode(raw))
-    clean_env['GIT_CEILING_DIRECTORIES'] = str(archive.parent)
-    if command(['git', '-C', str(archive), 'init', '-q'], clean_env).rc:
-        raise RuntimeError('export git init failed')
-    stamp = {'source_revision': head, 'overlay': overlay, 'deleted': deleted}
-    (archive / '.git' / 'omp-kit-export.json').write_text(json.dumps(stamp, indent=1) + '\n')
-    print('export: HEAD ' + head + ' + ' + str(len(overlay)) + ' overlaid, ' + str(len(deleted)) + ' deleted (.git/omp-kit-export.json)', flush=True)
-    # Match the full-suite export: derive the default pack from the judged bytes.
-    manifest = archive / 'MANIFEST.tsv'
-    generator = archive / 'scripts' / 'build-manifest.sh'
-    if not manifest.is_file() and generator.is_file():
-        # The runtime adapter needs an owned TMPDIR outside the source tree.
-        result = command(['sh', str(generator), '--stdout'], {**clean_env, 'TMPDIR': str(scratch)}, cwd=str(archive))
-        stderr = result.stderr.decode(errors='replace')
-        if result.rc:
-            raise RuntimeError('manifest generation failed (exit ' + str(result.rc) + '): ' + stderr.strip())
-        sys.stderr.write(stderr)
-        with manifest.open('xb') as output:
-            output.write(result.stdout)
-    if (root / 'node_modules').is_dir() and not (archive / 'node_modules').exists():
-        (archive / 'node_modules').symlink_to(root / 'node_modules')
-    # PREFLIGHTWS1 (ompkit-1ra0d.54): a workspace package's test resolves its own dependencies from the
-    # node_modules beside it first, as in the checkout; link every such ancestor the checkout has.
-    for path in tests:
-        parent = Path(path).parent
-        while parent != Path('.') and parent != Path(parent.anchor):
-            source_modules = root / parent / 'node_modules'
-            linked = archive / parent / 'node_modules'
-            if ('node_modules' not in parent.parts and source_modules.is_dir()
-                    and not linked.exists() and not linked.is_symlink()):
-                linked.parent.mkdir(parents=True, exist_ok=True)
-                linked.symlink_to(source_modules)
-            parent = parent.parent
-    tmp = archive / 'var' / 'agent-tmp'
-    tmp.mkdir(parents=True, exist_ok=True)
-    test_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
-    test_env.update(TMPDIR=str(tmp), BUN_CONFIG_FILE=str(archive / 'bunfig.toml'))
+    archive, test_env = build_export_archive(scratch, root, env, tree, tests)
     cli = HERE.parent / 'src' / 'cli.ts'
     bun_config = archive / 'bunfig.toml'
     failures = 0
