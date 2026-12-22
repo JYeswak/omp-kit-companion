@@ -165,7 +165,7 @@ export function candidatePrepushVerdict(output: string, candidate: string, rc: n
 	const terminals = output.split("\n").filter((line) => /^FRESH-GATE: (?:GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
 	if (!complete) return { kind: "unavailable", detail: "gate output was incomplete" };
 	if (output.includes("archive is missing the gate scripts")) return { kind: "missing-module" };
-	if (terminals.length > 1) return { kind: "malformed", detail: "gate produced multiple verdicts" };
+	if (terminals.length > 1) return terminals.every((line) => /^FRESH-GATE: RED\b/.test(line)) ? { kind: "red", detail: terminals.join(" | ") } : { kind: "malformed", detail: "gate produced multiple verdicts" };
 	if (terminals.length === 0) {
 		return rc === 0 ? { kind: "unjudged", detail: "gate exited successfully without a verdict" } : { kind: "unavailable", detail: "gate did not produce a verdict" };
 	}
