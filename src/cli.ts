@@ -133,7 +133,7 @@ import { compareVersions } from "./plugin-release.ts";
 import { applyActivationManifest, inspectActivation, liveActivationDeps, recordOptOut, updatePostApplyEnvelope } from "./activation.ts";
 import { inspectOwnership, liveOwnershipIo } from "./ownership-doctor.ts";
 import { inspectMissionRch, liveMissionRchIo } from "./mission-rch.ts";
-import { parsePsElapsed, reportStalePanes, respawnPanes, type RespawnDeps } from "./fleet-respawn.ts";
+import { liveRespawnIdentity, parsePsElapsed, reportStalePanes, respawnPanes, type RespawnDeps } from "./fleet-respawn.ts";
 import { readHotPaths } from "./fleet-guard/hot-cap.ts";
 import { acquireDaemonLock, acquireRunLock, claimIncarnation, DAEMON_HELD_EXIT, gateRunLoad, observeServiceLaunchers, OVERLAP_EXIT, readJobOff, readRunClaim, RUN_TIME_CAPS_MS, runWithCap, SKIPPED_LOAD_EXIT, type RunLock } from "./service-run.ts";
 import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, serviceLauncherPath } from "./service-launcher.ts";
@@ -5626,10 +5626,11 @@ registerCommandHandler("fleet tern-window", (request) => {
 	return { code: 0, data: { window_key: desktop.key, text: desktop.key }, verification: "PERFORMED" };
 });
 
-/** Live RespawnDeps for fleet respawn: ps start times, pane agent identity
- * and exclusive holds come from local read-only probes. */
+/** Live RespawnDeps for fleet respawn: identity from record + inspect; start
+ * time and exclusive holds from local read-only probes. */
 function liveRespawnDeps(): RespawnDeps {
 	return {
+		...liveRespawnIdentity(),
 		psStartMs: (pids: readonly number[]) => {
 			const out = new Map<number, number | null>();
 			if (pids.length === 0) return out;
@@ -5643,18 +5644,6 @@ function liveRespawnDeps(): RespawnDeps {
 				out.set(Number(match[1]), elapsed === null ? null : now - elapsed);
 			}
 			return out;
-		},
-		resolveAgent: (paneId: string) => {
-			try {
-				const run = Bun.spawnSync(["am", "agents", "resolve-pane", "--project", process.cwd(), "--pane", paneId, "--json"], { stdout: "pipe", stderr: "pipe" });
-				if (run.exitCode !== 0) return null;
-				const parsed: unknown = JSON.parse(run.stdout.toString());
-				if (typeof parsed !== "object" || parsed === null || !("agent_name" in parsed)) return null;
-				const name: unknown = parsed.agent_name;
-				return typeof name === "string" && name.length > 0 ? name : null;
-			} catch {
-				return null;
-			}
 		},
 		exclusiveHolds: (agent: string) => {
 			try {
