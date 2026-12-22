@@ -1,0 +1,8 @@
+aug/realethersim/threeBody/threeBodyFactory
+aug/realethersim/trigMap/trigMapFactory
+aug/realethersim/twoStream/twoStreamFactory
+aug/realethersim/vascularSom/vascularSomFactory
+aug/realethersim/vortexFunnel/vortexFunnelFactory
+aug/realethersim/warpFlume/warpFlumeFactory
+aug/realethersim/whiteHole/whiteHoleFactory
+aug/realethersim/render/raymarch

@@ -1,0 +1,4 @@
+# Scope the frontend gate to real front-end surfaces. Plan and test fixtures under
+# frontend-plan/fixtures are not served pages.
+globs = ["site/**", "web/**", "public/**", "app/**/page.*", "**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.astro", "**/*.css", "**/*.scss"]
+surface = "private"

@@ -1,0 +1,13 @@
+franken-chemistry/hero-beaker
+franken-chemistry/beaker-scene
+franken-chemistry/molview
+franken-chemistry/molecules-figure
+franken-chemistry/gpc-trace
+franken-chemistry/weigh-plane
+franken-chemistry/depict-skeleton
+franken-chemistry/chapter-arrhenius
+franken-chemistry/chapter-uncertainty-grid
+franken-chemistry/notebook-lines
+franken-chemistry/notebook-glance
+franken-chemistry/console-tally-bar
+franken-chemistry/mol-colour-key

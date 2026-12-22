@@ -1,0 +1,11 @@
+aug/transformer-debugger/token-heatmap
+aug/transformer-debugger/token-heatmap-2d
+aug/transformer-debugger/heatmap-grid
+aug/transformer-debugger/heatmap-grid-2d
+aug/transformer-debugger/by-sequence-token-display
+aug/transformer-debugger/next-token-candidates
+aug/transformer-debugger/node-table
+aug/transformer-debugger/top-tokens-display
+aug/transformer-debugger/token-table
+aug/transformer-debugger/logit-lens
+aug/transformer-debugger/dataset-examples-pane

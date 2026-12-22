@@ -1,0 +1,9 @@
+eidetic-engine/aml/prompt-layers
+eidetic-engine/aml/cognitive-engine
+eidetic-engine/aml/roadmap
+eidetic-engine/aml/brain-network
+eidetic-engine/schema-diagram
+eidetic-engine/agent-architecture-diagram
+eidetic-engine/memory-graph
+eidetic-engine/ums/memory-graph-visualization
+eidetic-engine/mermaid-diagram

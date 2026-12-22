@@ -1,0 +1,12 @@
+annus-mirabilis/equations/genealogy/layoutLayers#generateDeterministicSvg
+annus-mirabilis/equations/render/LatexRenderer
+annus-mirabilis/lab/inferenceView#svg88
+annus-mirabilis/lab/inferenceView#svg119
+annus-mirabilis/reader/ClockFirstEncounter
+annus-mirabilis/reader/LightQuantaFirstEncounter
+annus-mirabilis/reader/facsimile/PinnedPdfFacsimile#canvas
+annus-mirabilis/reader/facsimile/PinnedPdfFacsimile#plate
+annus-mirabilis/reader/faces/FacsimileViewer#canvas
+annus-mirabilis/reader/FacsimilePanel#plate
+annus-mirabilis/reader/FollowingPlate#plate
+annus-mirabilis/reader/PaperReader#plate
