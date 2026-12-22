@@ -1,0 +1,3 @@
+- `omp-kit converge` gives a recovery command for a dead lock from another device and preserves a live owner's lock. It reports packed-ref contention and leaves a competing lock intact on `CONVERGE_LOCK_LOST`.
+- `omp-kit converge --push` now requires confirmation, just like `--apply`. Use `--yes` for either operation in CI or another noninteractive session.
+- On a heavily loaded Mac, `omp-kit converge` and land no longer refuse a live same-boot lock as `CONVERGE_LOCK_UNVERIFIED` when the boot-id query is slow: the query's bound scales with host load and a lock wait retries an unanswered query until its deadline.

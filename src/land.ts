@@ -18,7 +18,7 @@ import { preflightCatchUp, stagePatchNewPaths } from "./converge.ts";
 import { VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest, readGateVerdict as readLandGateVerdict,
 	runtimeDigest, selectionDigest, writeGateVerdict, type GateVerdictKey } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { convergePublishedTip, convergeRepository, type ConvergeResult } from "./converge.ts";
+import { convergePublishedTip, convergeRepository, type ConvergeResult } from "./converge.ts"; import { exactParentCopyProof } from "./converge-copyproof.ts";
 import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
@@ -2114,7 +2114,7 @@ async function publishQualifiedCandidate(
 	try {
 		convergenceStarted = true;
 		const convergence = await convergeRepository({
-			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS,
+			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo),
 			beforePush: async (candidateSha, baseSha) => {
 				// The approved range cannot absorb a convergence merge.
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))

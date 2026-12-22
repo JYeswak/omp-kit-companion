@@ -1,5 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import { cpSync, chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { convergeCommand, convergeRepository, type ConvergeOptions, type ConvergeResult } from "../../src/converge.ts";
@@ -373,7 +374,7 @@ test("dead CAS authority is replaced using its exact token, not its pathname", a
 	git(w.a, "update-ref", "refs/omp-kit/converge-lock", token.stdout.trim()); put(w.a, ".git/git_converge.lock", String(pid)); remote(w, "f1", "remote\n");
 	expect((await apply(w)).applied).toBe(true); expect(read(w.a, "f1")).toBe("remote\n"); expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
 });
-async function convergeBootProbe(mode: "transient" | "timeout" | "foreign") {
+async function convergeBootProbe(mode: "transient" | "timeout" | "foreign" | "slow") {
 	// Switch only the module under test for parent replay; Git and its lock state are real.
 	const source = await import(process.env.CONVERGE_BOOT_MODULE ?? "../../src/converge.ts");
 	const w = world(), pid = exitedPid();
@@ -387,14 +388,15 @@ async function convergeBootProbe(mode: "transient" | "timeout" | "foreign") {
 	const token = git(w.a, "hash-object", "-w", "--no-filters", "--", marker);
 	git(w.a, "update-ref", ref, token);
 	put(w.a, ".git/git_converge.lock", String(pid));
-	if (mode === "transient") remote(w, "f1", "remote after boot retry\n");
+	if (mode === "transient" || mode === "slow") remote(w, "f1", "remote after boot retry\n");
 
 	let probes = 0;
 	const run = processRunner.run;
 	const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 	const seam = spyOn(processRunner, "run").mockImplementation(async (argv, options) => {
 		if (argv[0] !== "/usr/sbin/sysctl" || argv[1] !== "-n" || argv[2] !== "kern.bootsessionuuid") return run(argv, options);
-		const timedOut = (++probes === 1 && mode === "transient") || mode === "timeout";
+		// CONVERGEBOOT2: "slow" is a loaded host whose sysctl answers after 2 s: only a bound under 2 s times it out.
+		const timedOut = (++probes === 1 && mode === "transient") || mode === "timeout" || (mode === "slow" && (options?.deadline_s ?? 0) < 2);
 		const stdout = new TextEncoder().encode(timedOut ? "" : mode === "foreign" ? "21111111-2222-4333-8444-555555555555" : boot);
 		return { rc: timedOut ? null : 0, timed_out: timedOut, killed: timedOut, truncated: false, total_truncated: false,
 			stdout, stderr: new Uint8Array(), elapsed_s: timedOut ? (probes === 1 ? 1.1 : 1.2) : 0.01, captured_bytes: stdout.length,
@@ -403,8 +405,8 @@ async function convergeBootProbe(mode: "transient" | "timeout" | "foreign") {
 	try {
 		Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
 		const result = await source.convergeRepository({ repo: w.a, apply: true });
-		if (mode === "transient") {
-			expect({ reason: result.reason, applied: result.applied, probes }).toEqual({ reason: null, applied: true, probes: 2 });
+		if (mode === "transient" || mode === "slow") {
+			expect({ reason: result.reason, applied: result.applied, probes }).toEqual({ reason: null, applied: true, probes: mode === "slow" ? 1 : 2 });
 			expect(read(w.a, "f1")).toBe("remote after boot retry\n");
 			expect(git(w.a, "for-each-ref", "--format=%(refname)", ref)).toBe("");
 			expect(read(w.a, ".git/git_converge.lock")).toBeNull();
@@ -427,6 +429,7 @@ async function convergeBootProbe(mode: "transient" | "timeout" | "foreign") {
 test("CONVERGEBOOT1 retries a timed boot query before judging the same owner", () => convergeBootProbe("transient"), fixtureDeadlineS(20) * 1000);
 test("CONVERGEBOOT1 persistent timeout is named without changing custody", () => convergeBootProbe("timeout"), fixtureDeadlineS(20) * 1000);
 test("CONVERGEBOOT1 an actual foreign boot remains unverified", () => convergeBootProbe("foreign"), fixtureDeadlineS(20) * 1000);
+test("CONVERGEBOOT2 a 2 s boot query under load still matches the same-boot owner", () => convergeBootProbe("slow"), fixtureDeadlineS(20) * 1000);
 
 test("SAVEFAST3: only a proved copy bypasses the live canonical lease", async () => {
 	const canonical = world(), privateRepo = world(), ref = "refs/omp-kit/converge-lock";
@@ -580,6 +583,51 @@ test("a symlinked per-ref lock is not followed and fails closed without touching
 	expect(git(w.a, "for-each-ref", "--format=%(refname)", "refs/omp-kit/converge-lock")).toBe("");
 	expect(state(w.a)).toEqual(before);
 });
+test("CONVERGELOCK2-release: packed-refs contention preserves stale authority and the overlap refusal", async () => {
+	const w = world(), ref = "refs/omp-kit/converge-lock", input = join(w.dir, "lock-token");
+	remote(w, "f1", "upstream change\n");
+	git(w.a, "fetch", "-q", "origin");
+	put(w.a, "f1", "peer edit\n");
+	const before = state(w.a);
+	writeFileSync(input, `${exitedPid()}\nabandoned-unique-token\n`);
+	const previous = git(w.a, "hash-object", "-w", "--no-filters", "--", input);
+	git(w.a, "update-ref", ref, previous);
+
+	const packedLock = join(w.a, ".git/packed-refs.lock");
+	const request = { command, flags: new Map<string, string | true>([["--repo", w.a], ["--apply", true], ["--no-fetch", true]]), json: true, robot: false };
+	// The files backend must lock packed-refs even to delete an exclusively loose ref.
+	writeFileSync(packedLock, "", { flag: "wx" });
+	try {
+		const blocked = await convergeCommand(request);
+		expect(blocked.code, blocked.errors?.[0]?.message).toBe(1);
+		// CONVERGELOCK1_B2 (.98): an empty holderless packed-refs.lock older than custody is named stale, still untouched.
+		expect(blocked.data).toMatchObject({ state: "REFUSED", reason: "CONVERGE_STALE_REF_LOCK", applied: false });
+		expect(blocked.data).toHaveProperty("conflicts.0.detail", expect.stringContaining(packedLock));
+		expect(git(w.a, "rev-parse", ref)).toBe(previous);
+		expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
+		expect(readFileSync(packedLock, "utf8")).toBe("");
+		expect(state(w.a)).toEqual(before);
+	} finally {
+		unlinkSync(packedLock); // The fixture is this Git lock's owner.
+	}
+	const recovered = await convergeCommand(request);
+	expect(recovered.code).toBe(1);
+	expect(recovered.data).toMatchObject({ state: "REFUSED", reason: "OVERLAP", applied: false });
+	expect(git(w.a, "for-each-ref", "--format=%(refname)", ref)).toBe("");
+	expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
+	expect(state(w.a)).toEqual(before);
+}, fixtureDeadlineS(20) * 1000);
+test("CONVERGELOCK2-release: a replacement token is not removed and loss is explicit", () => {
+	const w = world(), ref = "refs/omp-kit/converge-lock";
+	remote(w, "f1", "upstream change\n");
+	const input = join(w.dir, "replacement-token");
+	writeFileSync(input, `${process.pid}\nreplacement-unique-token\n`);
+	const replacement = git(w.a, "hash-object", "-w", "--no-filters", "--", input);
+	const result = raced(w, "before_ref", `g(a, "update-ref", ${JSON.stringify(ref)}, ${JSON.stringify(replacement)});`);
+	expect(result).toMatchObject({ state: "REFUSED", reason: "CONVERGE_LOCK_LOST", applied: true, pushed: false });
+	expect(git(w.a, "rev-parse", ref)).toBe(replacement);
+	expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(true);
+}, fixtureDeadlineS(30) * 1000);
 test("report mode acquires no CAS authority or PID file and changes no refs or index", async () => {
 	const w = world(); remote(w, "f1", "remote\n"); git(w.a, "fetch", "-q", "origin");
 	const refs = git(w.a, "for-each-ref", "--format=%(refname) %(objectname)"), index = readFileSync(join(w.a, ".git/index"));
@@ -674,3 +722,51 @@ async function preflightRefStore(mode: "stale" | "active") {
 }
 test("CONVERGELOCK1_B2 preflight refuses a proven stale store lock before any write", () => preflightRefStore("stale"), fixtureDeadlineS(25) * 1000);
 test("CONVERGELOCK1_B2 preflight holds an active store lock without claiming stale", () => preflightRefStore("active"), fixtureDeadlineS(25) * 1000);
+
+async function lockCrossDevice(mode: "copied" | "foreign" | "forged" | "unbound" | "live") {
+	const source = await import(process.env.CONVERGE_MODULE ?? "../../src/converge.ts");
+	const canonical = world(), privateRepo = world();
+	const sourceDir = git(canonical.a, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const targetDir = git(privateRepo.a, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const found = runFixture(process.platform === "darwin" ? ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"] : ["cat", "/proc/sys/kernel/random/boot_id"], { floor_s: 5, label: "fixture native boot identity" });
+	expect(found.rc).toBe(0);
+	const boot = new TextDecoder().decode(found.stdout).trim().toLowerCase();
+	const parent = fs.statSync(sourceDir, { bigint: true });
+	const active = mode === "live" ? incarnationSync(process.pid) : null;
+	if (mode === "live") expect(active).not.toBeNull();
+	const pid = active?.pid ?? exitedPid();
+	const owner = { dir: sourceDir, boot: mode === "foreign" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : boot,
+		dev: String(parent.dev), ino: String(mode === "forged" ? parent.ino + 1n : parent.ino),
+		start: active?.start ?? "Sat Jan 1 00:00:00 2000", nonce: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+	const marker = join(canonical.dir, "scope-token");
+	writeFileSync(marker, `${pid}\nscope-v1:${JSON.stringify(owner)}\n`);
+	const token = git(canonical.a, "hash-object", "-w", "--no-filters", "--", marker);
+	git(canonical.a, "update-ref", convergeLockRef, token);
+	git(privateRepo.a, "fetch", "-q", "--no-tags", canonical.a, `${convergeLockRef}:${convergeLockRef}`);
+	expect(git(privateRepo.a, "rev-parse", convergeLockRef)).toBe(token);
+	remote(privateRepo, "f1", "private fixture upstream\n");
+	const stat = fs.statSync;
+	const wrapped = (path: Parameters<typeof stat>[0], options?: Parameters<typeof stat>[1]) => {
+		const observed = Reflect.apply(stat, fs, [path, options]);
+		return path === targetDir && typeof observed.dev === "bigint" ? Object.assign(observed, { dev: parent.dev + 1n }) : observed;
+	};
+	const device = spyOn(fs, "statSync").mockImplementation(wrapped as typeof stat);
+	try {
+		const verifiedCopy = { sourceRepo: canonical.a, sourceCommonDir: sourceDir, checkout: privateRepo.a, checkoutCommonDir: targetDir, copiedLockOid: token };
+		const result: ConvergeResult = await Reflect.apply(source.convergeRepository, undefined, [{
+			repo: privateRepo.a, apply: true, ...(mode === "unbound" ? {} : { verifiedCopy }),
+		}]);
+		if (mode === "copied") {
+			expect({ applied: result.applied, reason: result.reason }, `not ok CONVERGELOCK1_A: ${JSON.stringify(result)}`).toEqual({ applied: true, reason: null });
+			expect(read(privateRepo.a, "f1")).toBe("private fixture upstream\n");
+			expect(git(privateRepo.a, "for-each-ref", "--format=%(objectname)", convergeLockRef)).toBe("");
+		} else {
+			expect(result.applied, JSON.stringify(result)).toBe(false);
+			expect(result.reason, `not ok CONVERGELOCK1_A negative ${mode}: ${JSON.stringify(result)}`).toBe(mode === "live" ? "CONVERGE_BUSY" : "CONVERGE_LOCK_UNVERIFIED");
+			expect(git(privateRepo.a, "rev-parse", convergeLockRef)).toBe(token);
+		}
+		expect(git(canonical.a, "rev-parse", convergeLockRef)).toBe(token);
+	} finally { device.mockRestore(); }
+}
+test("CONVERGELOCK1_A reclaims a verified dead copied converge lock on another device", () => lockCrossDevice("copied"), fixtureDeadlineS(25) * 1000);
+test.each(["foreign", "forged", "unbound", "live"] as const)("CONVERGELOCK1_A holds unqualified copied scope: %s", (mode) => lockCrossDevice(mode), fixtureDeadlineS(25) * 1000);

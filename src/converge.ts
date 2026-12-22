@@ -6,6 +6,9 @@ import type { Stats } from "node:fs";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { run as kitlibRun, runSync } from "./kitlib/run.ts";
 import { incarnationSync, probeIncarnationSync } from "./kitlib/proc.ts";
+import { confirmMutation } from "./output.ts";
+import { copiedLockProofValid, type ConvergeCopyProof } from "./converge-copyproof.ts";
+import { BOOT_ID, judgeStaleRefLock, readBootId, refStoreShape } from "./converge-lockfacts.ts";
 
 /** Native implementation based on git_converge.py (a58ef61, blob 9ffa2446cb6016132897059f4348028f468a98bb); the .138 owner gate covers every independently both-changed path, temp indexes are real-index transactions, never publication candidates. */
 export type ConvergeOptions = {
@@ -19,7 +22,7 @@ export type ConvergeOptions = {
 	/** Bound in seconds for the publication push alone (pre-push hooks run under it); absent is unbounded; a timeout is unverified and the remote is verified before retrying (LANDPATCH1). */
 	pushDeadlineS?: number;
 	/** CONVERGEWAIT1: how long to poll a live peer's converge lock before CONVERGE_BUSY; absent or 0 refuses at once; land waits. */
-	lockWaitMs?: number;
+	lockWaitMs?: number; verifiedCopy?: ConvergeCopyProof; // only a caller that verified the dead canonical owner and its copy may take it over
 };
 export type ConvergeConflict = { path: string; kind: string; detail?: string; class?: "true_divergence"; hint?: "theirs_behind" | "ours_behind" };
 export type ConvergeResult = {
@@ -428,10 +431,9 @@ function applyConverge(repo: string, plan: Plan): { new_head: string; worktree_w
 	git(repo, ["update-index", "-q", "--refresh"]);
 	return { new_head: next, worktree_written: written, index_updated: updates.length, races };
 }
-type ConvergeLock = { path: string; ref: string; token: string };
+type ConvergeLock = { path: string; common: string; ref: string; token: string };
 type LockScope = { dir: string; boot: string; dev: string; ino: string };
 const SCOPED_LOCK = "scope-v1:";
-const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function directoryIdentity(dir: string): { dev: string; ino: string } | null {
 	try {
 		const stat = statSync(dir, { bigint: true });
@@ -442,24 +444,13 @@ function directoryIdentity(dir: string): { dev: string; ino: string } | null {
 		throw error;
 	}
 }
-async function lockScope(repo: string): Promise<LockScope | null> {
+async function lockScope(dir: string): Promise<LockScope | null> {
 	// Worktrees and aliases share the common Git directory; device/inode alone cannot distinguish boots.
-	const dir = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), identity = directoryIdentity(dir);
-	let boot = "";
-	if (process.platform === "darwin") {
-		const argv = ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], limits = { deadline_s: 1, max_output_bytes: 128 };
-		const first = await kitlibRun(argv, limits);
-		const result = first.timed_out ? await kitlibRun(argv, limits) : first;
-		if (result.timed_out) throw new Refused("TOOL_TIMEOUT", [{ path: "", kind: "TOOL_TIMEOUT", detail: `sysctl kern.bootsessionuuid timed out twice (${first.elapsed_s}s, ${result.elapsed_s}s; ${limits.deadline_s}s deadline per attempt)` }]);
-		if (result.rc === 0 && !result.killed && !result.truncated) boot = new TextDecoder().decode(result.stdout);
-	} else if (process.platform === "linux") {
-		try { boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8"); }
-		catch (error) { if (!errno(error, "ENOENT") && !errno(error, "EACCES") && !errno(error, "EPERM")) throw error; }
-	}
-	boot = boot.trim().toLowerCase();
+	const identity = directoryIdentity(dir), boot = await readBootId();
+	if (typeof boot !== "string") throw new Refused("TOOL_TIMEOUT", [{ path: "", kind: "TOOL_TIMEOUT", detail: boot.timedOut }]);
 	return identity && BOOT_ID.test(boot) ? { dir, boot, ...identity } : null;
 }
-function casOwner(text: string, local: LockScope | null): number | "copied" | null {
+function casOwner(repo: string, ref: string, token: string, text: string, local: LockScope | null, proof: ConvergeCopyProof | undefined): number | "copied" | null {
 	const [pidText, stamp, ...extra] = text.trim().split("\n");
 	if (!pidText || !stamp || extra.length) throw unverifiedLock("Lock authority token is not verifiable");
 	if (!stamp.startsWith(SCOPED_LOCK)) return liveOwner(pidText);
@@ -477,7 +468,18 @@ function casOwner(text: string, local: LockScope | null): number | "copied" | nu
 		typeof start !== "string" || !start || typeof nonce !== "string" || !BOOT_ID.test(nonce)) {
 		throw unverifiedLock("Lock authority scope is not verifiable");
 	}
-	if (!local || local.boot !== boot || local.dev !== dev) throw unverifiedLock("Lock authority boot or device cannot be matched");
+	// A lock from another boot may be a live peer on shared storage; it is never inferred stale (CONVERGEBOOT1).
+	if (!local || local.boot !== boot) throw unverifiedLock("Lock authority boot cannot be matched");
+	if (local.dir !== dir) {
+		const original = directoryIdentity(dir);
+		if (original?.dev !== dev || original.ino !== ino) throw unverifiedLock("Lock authority is on a different device. Run omp-kit converge --repo PATH --apply --yes --no-fetch on the original checkout before retrying land; do not delete the authority ref.");
+		// SAVEFAST3: a same-device copy is the private checkout's own ref, whatever the canonical holder does.
+		if (local.dev === dev) return "copied";
+		const holder = knownIncarnationOwner(pid, start);
+		if (holder !== null) return holder;
+		if (copiedLockProofValid(repo, ref, token, local, { dir, dev, ino }, proof)) return "copied";
+		throw unverifiedLock("Lock authority is on a different device. Run omp-kit converge --repo PATH --apply --yes --no-fetch on the original checkout before retrying land; do not delete the authority ref.");
+	}
 	if (local.ino === ino) return knownIncarnationOwner(pid, start);
 	const original = directoryIdentity(dir);
 	if (original?.dev !== dev || original.ino !== ino) throw unverifiedLock("Lock authority original Git directory cannot be matched");
@@ -486,48 +488,23 @@ function casOwner(text: string, local: LockScope | null): number | "copied" | nu
 function unverifiedLock(detail: string): Refused {
 	return new Refused("CONVERGE_LOCK_UNVERIFIED", [{ path: "", kind: "CONVERGE_LOCK_UNVERIFIED", detail }]);
 }
-type RefStoreShape = { kind: "regular" } | { kind: "absent" } | { kind: "unverified"; detail: string };
-function refStoreShape(path: string): RefStoreShape {
-	let stat: Stats;
-	try { stat = lstatSync(path); }
-	catch (error) {
-		if (errno(error, "ENOENT") || errno(error, "ENOTDIR")) return { kind: "absent" };
-		if (errno(error, "EACCES") || errno(error, "EPERM")) return { kind: "unverified", detail: `${path} cannot be inspected` };
-		throw error;
-	}
-	if (stat.isFile()) return { kind: "regular" };
-	return { kind: "unverified", detail: `${path} is not a regular file` };
-}
 /** Diagnose the observed ref store without following, mutating, or attributing the lock. */
-function refusedRefUpdate(repo: string, ref: string, failure: string): Refused {
-	const common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+function refLockRefusal(path: string, observed: string): Refused | undefined {
+	const lock = refStoreShape(path);
+	if (lock.kind === "unverified") return unverifiedLock(`Hostile ref lock: ${lock.detail} (${observed})`);
+	if (lock.kind === "regular") return new Refused("CONVERGE_REF_LOCKED", [{
+		path: "", kind: "CONVERGE_REF_LOCKED",
+		detail: `${path} exists (owner unverified; ${observed}). Leave it to the owning Git operation to resolve, then retry converge in the original checkout.`,
+	}]);
+}
+function refusedRefUpdate(common: string, ref: string, failure: string): Refused {
 	const lockPath = join(common, `${ref}.lock`);
 	const observed = failure.split("\n").slice(-4).join(" ").slice(-300) || "git update-ref exited nonzero without a message";
-	const lock = refStoreShape(lockPath);
-	if (lock.kind === "unverified") return unverifiedLock(`Hostile ref lock: ${lock.detail} (${observed})`);
-	if (lock.kind === "regular")
-		return new Refused("CONVERGE_REF_LOCKED", [{
-			path: "", kind: "CONVERGE_REF_LOCKED",
-			detail: `Git could not update the authority ref and ${lockPath} exists (owner unverified; ${observed}). Inspect the lock without deleting it; retry after the contention is resolved.`,
-		}]);
+	const blockage = refLockRefusal(lockPath, observed) ?? refLockRefusal(join(common, "packed-refs.lock"), observed);
+	if (blockage) return blockage;
 	const target = refStoreShape(join(common, ref));
 	if (target.kind === "unverified") return unverifiedLock(`Unverified ref store entry: ${target.detail} (${observed})`);
-	return unverifiedLock(`git update-ref failed with no competing ref lock at ${lockPath} (${observed})`);
-}
-export type StaleRefLockVerdict = "stale" | "held" | "unverified";
-/** Holder proof for a ref-store lock: stale only for an unchanged regular empty file older than custody with no holder; never unlinks. */
-export function judgeStaleRefLock(path: string, custodySinceMs: number): StaleRefLockVerdict {
-	const shape = refStoreShape(path);
-	if (shape.kind !== "regular") return "unverified";
-	let first: Stats, second: Stats; try { first = lstatSync(path); } catch { return "unverified"; }
-	if (!first.isFile() || first.size !== 0) return first.isFile() ? "held" : "unverified";
-	if (!(first.mtimeMs < custodySinceMs)) return "held";
-	let clear: boolean | null = null;
-	try { const run = runSync(["lsof", "-F", "pc", "--", path], { deadline_s: 5, max_output_bytes: 65536 }), stdout = new TextDecoder().decode(run.stdout), stderr = new TextDecoder().decode(run.stderr); clear = run.rc === null || run.timed_out || run.truncated || stderr.trim() !== "" ? null : run.rc === 1 && stdout.trim() === "" ? true : run.rc === 0 && /^p\d+/m.test(stdout) ? false : null; } catch { clear = null; }
-	if (clear === false) return "held";
-	if (clear !== true) return "unverified";
-	try { second = lstatSync(path); } catch { return "unverified"; }
-	return second.isFile() && second.size === 0 && second.dev === first.dev && second.ino === first.ino && second.mtimeMs === first.mtimeMs && second.ctimeMs === first.ctimeMs ? "stale" : "unverified";
+	return unverifiedLock(`git update-ref failed with no observed ref lock (${observed})`);
 }
 function preflightRefLocks(repo: string, refs: string[], custodySinceMs: number): Refused | null {
 	const common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -563,6 +540,16 @@ function knownIncarnationOwner(pid: number, start: string): number | null {
 	if (probe.state === "unknown") throw unverifiedLock(`Unable to verify the lock owner's process incarnation: ${probe.evidence.reason}`);
 	return probe.state === "live" ? pid : null;
 }
+function readAuthority(repo: string, ref: string): string | null {
+	const result = git(repo, ["rev-parse", "-q", "--verify", ref]);
+	if (result.code === 1) return null;
+	if (result.code !== 0) throw new Error(`git rev-parse lock authority: ${result.err}`);
+	return result.out.toString().trim();
+}
+function recordRefusal(result: ConvergeResult, error: Refused): void {
+	Object.assign(result, { state: "REFUSED", reason: error.reason });
+	result.conflicts.push(...error.conflicts);
+}
 type LockRelease = { reason: "CONVERGE_LOCK_LOST" | "CONVERGE_REF_RELEASE_FAILED"; detail: string } | null;
 function releaseLock(repo: string, lock: ConvergeLock): LockRelease {
 	const lost = (detail = "Converge lock authority changed before release"): LockRelease => ({ reason: "CONVERGE_LOCK_LOST", detail });
@@ -584,7 +571,11 @@ function releaseLock(repo: string, lock: ConvergeLock): LockRelease {
 	if (pidError) throw pidError;
 	return released;
 }
-function takeLock(repo: string, local: LockScope | null): ConvergeLock {
+function takeLock(repo: string, common: string, local: LockScope | null, proof: ConvergeCopyProof | undefined): ConvergeLock {
+	// Git's files backend locks packed-refs when deleting a ref, even if it is
+	// loose. Don't take over authority if we can already see that release is blocked.
+	const blockage = refLockRefusal(join(common, "packed-refs.lock"), "Git needs this lock to delete the converge authority on release");
+	if (blockage) throw blockage;
 	const path = join(out(repo, ["rev-parse", "--absolute-git-dir"]), "git_converge.lock"), ref = "refs/omp-kit/converge-lock";
 	// Git serializes ref updates and compares the exact prior token, so stale takeover cannot delete a replacement owner's lock.
 	const nonce = randomUUID(), owner = local && incarnationSync(process.pid);
@@ -592,30 +583,23 @@ function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 	const stamp = owner ? SCOPED_LOCK + JSON.stringify({ ...local, start: owner.start, nonce }) : nonce;
 	const token = out(repo, ["hash-object", "-w", "--stdin"], `${process.pid}\n${stamp}\n`);
 	for (let attempt = 0; attempt < 20; attempt++) {
-		const observed = git(repo, ["rev-parse", "-q", "--verify", ref]);
-		if (observed.code !== 0 && observed.code !== 1) throw new Error(`git rev-parse lock authority: ${observed.err}`);
-		const previous = observed.code === 0 ? observed.out.toString().trim() : null;
+		const previous = readAuthority(repo, ref);
 		let copied = false;
 		if (previous) {
 			const owner = git(repo, ["cat-file", "blob", previous]);
 			if (owner.code !== 0) throw unverifiedLock("Lock authority token is not verifiable");
-			const holder = casOwner(owner.out.toString(), local);
+			const holder = casOwner(repo, ref, previous, owner.out.toString(), local, proof);
 			copied = holder === "copied";
 			if (typeof holder === "number") throw new Refused("CONVERGE_BUSY", [{ path: "", kind: "CONVERGE_BUSY", detail: `pid ${holder}` }]);
 		}
 		const update = git(repo, ["update-ref", ref, token, previous ?? "0".repeat(token.length)]);
 		if (update.code !== 0) {
 			// A moved token is a lost CAS and can be retried; an unchanged token is never safe to touch.
-			const reread = git(repo, ["rev-parse", "-q", "--verify", ref]);
-			if (reread.code !== 0 && reread.code !== 1) throw new Error(`git rev-parse lock authority: ${reread.err}`);
-			if ((reread.code === 0 ? reread.out.toString().trim() : null) !== previous) { sleep(10); continue; }
-			throw refusedRefUpdate(repo, ref, update.err);
+			if (readAuthority(repo, ref) !== previous) { sleep(10); continue; }
+			throw refusedRefUpdate(common, ref, update.err);
 		}
 		// A native Git operation can replace a copied ref independently; do not touch the PID file if our claim was displaced.
-		if (copied) {
-			const claimed = git(repo, ["rev-parse", "-q", "--verify", ref]);
-			if (claimed.code !== 0 || claimed.out.toString().trim() !== token) throw new Refused("CONVERGE_BUSY");
-		}
+		if (copied && readAuthority(repo, ref) !== token) throw new Refused("CONVERGE_BUSY");
 		let heldFile = false;
 		try {
 			// Admission for the incumbent PID-file protocol is serialized by our CAS authority.
@@ -629,7 +613,7 @@ function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 			} catch (error) { if (!errno(error, "ENOENT")) throw error; }
 			const fd = openSync(path, "wx", 0o644);
 			try { writeFileSync(fd, String(process.pid)); heldFile = true; } finally { closeSync(fd); }
-			return { path, ref, token };
+			return { path, common, ref, token };
 		} catch (error) {
 			if (heldFile) unlinkSync(path);
 			const restore = copied && previous ? ["update-ref", ref, previous, token] : ["update-ref", "-d", ref, token];
@@ -640,14 +624,14 @@ function takeLock(repo: string, local: LockScope | null): ConvergeLock {
 	throw new Refused("CONVERGE_BUSY");
 }
 const LOCK_POLL_MS = 500;
-/** Retry only a busy lock, and only until the deadline; every other refusal propagates at once. */
-async function takeLockWaiting(repo: string, waitMs: number): Promise<ConvergeLock> {
-	const deadline = Date.now() + waitMs, local = await lockScope(repo);
+/** Retry a busy lock or an unanswered boot query (CONVERGEBOOT2), only until the deadline; every other refusal propagates at once. */
+async function takeLockWaiting(repo: string, waitMs: number, proof?: ConvergeCopyProof): Promise<ConvergeLock> {
+	const deadline = Date.now() + waitMs, common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	for (;;) {
 		try {
-			return takeLock(repo, local);
+			return takeLock(repo, common, await lockScope(common), proof);
 		} catch (error) {
-			if (!(error instanceof Refused) || error.reason !== "CONVERGE_BUSY" || Date.now() >= deadline) throw error;
+			if (!(error instanceof Refused) || !["CONVERGE_BUSY", "TOOL_TIMEOUT"].includes(error.reason) || Date.now() >= deadline) throw error;
 		}
 		await Bun.sleep(Math.min(LOCK_POLL_MS, Math.max(0, deadline - Date.now())));
 	}
@@ -659,21 +643,16 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 	const done = (): ConvergeResult => { result.elapsed_s = Math.round(performance.now() - start) / 1000; return result; };
 	const requested = options.sha.trim();
 	if (!/^[0-9a-f]{7,40}$/.test(requested)) { result.reason = "TIP_SHA_INVALID"; return done(); }
-	const object = git(repo, ["cat-file", "-e", `${requested}^{commit}`]);
-	if (object.code !== 0) { result.reason = "TIP_OBJECT_MISSING"; return done(); }
-	let lock: ConvergeLock | undefined;
+	if (git(repo, ["cat-file", "-e", `${requested}^{commit}`]).code !== 0) { result.reason = "TIP_OBJECT_MISSING"; return done(); }
+	let lock: ConvergeLock;
 	try {
 		const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
 		if (blocked) throw blocked;
 		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
 	} catch (error) {
-		if (error instanceof Refused) {
-			result.state = "REFUSED";
-			result.reason = error.reason;
-			result.conflicts = error.conflicts;
-			return done();
-		}
-		throw error;
+		if (!(error instanceof Refused)) throw error;
+		recordRefusal(result, error);
+		return done();
 	}
 	try {
 		const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
@@ -693,6 +672,7 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 	} finally {
 		const released = releaseLock(repo, lock);
 		if (released) {
+			result.state = "REFUSED";
 			result.reason ??= released.reason;
 			if (released.reason === "CONVERGE_REF_RELEASE_FAILED") result.conflicts.push({ path: "", kind: released.reason, detail: released.detail });
 		}
@@ -709,7 +689,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 		if (apply) {
 			const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
 			if (blocked) throw blocked;
-			lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
+			lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0, options.verifiedCopy);
 		}
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const plan = planConverge(repo, options.fetch !== false || attempt > 0, options.resolutions ?? {});
@@ -802,6 +782,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 		if (lock) {
 			const released = releaseLock(repo, lock);
 			if (released) {
+				result.state = "REFUSED";
 				result.reason = released.reason;
 				result.conflicts.push({ path: "", kind: released.reason, detail: released.detail });
 			}
@@ -809,9 +790,13 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 	}
 }
 export async function convergeCommand(request: ParsedCommand): Promise<CliResult> {
-	const usage = (message: string): CliResult => ({ code: 2, data: { overall: "NOT_RUN" }, errors: [{ code: "CONVERGE_USAGE", message, remediation: "Use converge --repo PATH [--apply] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]..." }], verification: "NOT_RUN" });
-	const repo = request.flags.get("--repo");
+	const usage = (message: string): CliResult => ({ code: 2, data: { overall: "NOT_RUN" }, errors: [{ code: "CONVERGE_USAGE", message, remediation: "Use converge --repo PATH [--apply|--push] [--yes] [--no-fetch] [--ours PATH]... [--theirs PATH]..." }], verification: "NOT_RUN" });
+	const { flags, json, robot } = request;
+	const repo = flags.get("--repo"), apply = flags.has("--apply"), push = flags.has("--push");
 	if (typeof repo !== "string" || !repo) return usage("--repo requires a repository path");
+	// The dispatcher confirms explicit --apply; push implies apply even without that flag.
+	if (push && !apply && !await confirmMutation({ action: "converge", explicit: true, yes: flags.has("--yes"), json, robot, noColor: flags.has("--no-color") }))
+		return { code: 2, data: { overall: "NOT_RUN" }, errors: [{ code: "CONSENT_REQUIRED", message: "converge was not confirmed; no mutation was attempted", remediation: "Review the plan, then pass --yes or type CONFIRM at an interactive terminal." }], verification: "NOT_RUN" };
 	const resolutions: Record<string, "ours" | "theirs"> = Object.create(null);
 	// The CLI preserves original converge arguments here, including cross-flag declaration order.
 	const args = request.commandArgs ?? [];
@@ -823,10 +808,10 @@ export async function convergeCommand(request: ParsedCommand): Promise<CliResult
 		if (!path || path.startsWith("--")) return usage(`${flag} needs a path`);
 		resolutions[path] = flag === "--ours" ? "ours" : "theirs";
 	}
-	if (!args.length && (request.flags.has("--ours") || request.flags.has("--theirs"))) return usage("Owner declarations require their original ordered arguments");
+	if (!args.length && (flags.has("--ours") || flags.has("--theirs"))) return usage("Owner declarations require their original ordered arguments");
 	try {
-		const result = await convergeRepository({ repo, apply: request.flags.has("--apply"), push: request.flags.has("--push"), fetch: !request.flags.has("--no-fetch"), resolutions });
-		return { code: result.state === "REFUSED" ? 1 : request.flags.has("--push") && !result.pushed ? 3 : 0, data: { ...result }, verification: "PERFORMED" };
+		const result = await convergeRepository({ repo, apply, push, fetch: !flags.has("--no-fetch"), resolutions });
+		return { code: result.state === "REFUSED" ? 1 : push && !result.pushed ? 3 : 0, data: { ...result }, verification: "PERFORMED" };
 	} catch (error) {
 		return { code: 3, data: { overall: "UNVERIFIED" }, errors: [{ code: "CONVERGE_FAILED", message: error instanceof Error ? error.message : String(error), remediation: "Inspect the reported Git/I/O failure and repository state before retrying; do not force-push." }], verification: "UNVERIFIED" };
 	}
