@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { privateLock, PrivateLockError, resolveLock } from "./kitlib/lock.ts";
 import { safePid } from "./kitlib/proc.ts";
+import { runSync } from "./kitlib/run.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
 export type FleetLandLock = { release: () => void };
@@ -38,6 +39,35 @@ export function landFleetLockWaitMs(env: NodeJS.ProcessEnv = process.env): numbe
 	if (raw === undefined || !/^\d+$/.test(raw.trim())) return LAND_FLEET_LOCK_WAIT_MS;
 	const value = Number(raw.trim());
 	return Number.isSafeInteger(value) ? value : LAND_FLEET_LOCK_WAIT_MS;
+}
+
+/** How long a stacked candidate waits for its parent when no land holds the fleet lock (the parent's land may
+ * still be in its gate); while a holder is publishing, the wait extends up to the fleet lock wait. */
+export const STACK_PARENT_GRACE_MS = 15_000;
+
+/** LANDSERIAL2: a stacked candidate whose parent is not yet on origin/main waits outside every lock for an
+ * in-flight land to publish that parent, so trusted admission never runs under the fleet lock. True only when
+ * the parent was absent and then appeared; the caller then prepares against the new tip. A parent nobody is
+ * landing is refused as before after the grace. */
+export async function waitForStackParent(repo: string, candidate: string, waitMs = landFleetLockWaitMs(), pollMs = 3_000): Promise<boolean> {
+	const git = (...args: string[]) => runSync(["git", "-C", repo, ...args], { deadline_s: 30 });
+	const read = git("rev-parse", "--verify", "--quiet", `${candidate}^{commit}^`);
+	const parent = read.rc === 0 ? new TextDecoder().decode(read.stdout).trim() : "";
+	if (parent === "") return false;
+	const landed = () => {
+		const tip = git("ls-remote", "--", "origin", "refs/heads/main");
+		const sha = tip.rc === 0 ? new TextDecoder().decode(tip.stdout).split(/\s/)[0] ?? "" : "";
+		return sha !== "" && (sha === parent || git("merge-base", "--is-ancestor", parent, sha).rc === 0);
+	};
+	if (landed()) return false;
+	const limit = Date.now() + waitMs;
+	let deadline = Math.min(limit, Date.now() + STACK_PARENT_GRACE_MS);
+	while (Date.now() < deadline) {
+		await Bun.sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+		if (landed()) return true;
+		if (readFleetLandHolder() !== null) deadline = Math.min(limit, Math.max(deadline, Date.now() + 2 * pollMs));
+	}
+	return false;
 }
 
 export type FleetLandHolder = { pid?: number; owner?: string; since?: string; token?: string };

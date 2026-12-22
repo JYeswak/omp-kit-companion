@@ -4,7 +4,7 @@ import { ArtifactError, readLocalArtifact, strictJson } from "./kitlib/artifact.
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
-import { landFleetLockWaitMs, underFleetLandLock, underFleetLandLockUnless } from "./land-fleet-lock.ts";
+import { landFleetLockWaitMs, underFleetLandLock, underFleetLandLockUnless, waitForStackParent } from "./land-fleet-lock.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor, withLoadScaledRetry } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
@@ -3432,7 +3432,7 @@ async function landExactParentCommand(repo: string, request: ParsedCommand, hold
 	}
 }
 
-async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> { return underFleetLandLock(process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async (release) => {
+async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
 	const originalFlag = request.flags.get("--exact-parent");
 	const service: ExactLandServiceContext = { native, originalCandidate: typeof originalFlag === "string" ? originalFlag : "", owner: null, witness: null };
 	const started = performance.now();
@@ -3442,10 +3442,10 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		timing.total = total;
 		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
 	};
-	// Gate before taking the tip lease; only a stale-parent refusal continues to the reparent decision.
-	const prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
+	let prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service); // gate outside every lock
+	if ("code" in prepared && prepared.errors?.[0]?.code === "LAND_EXACT_PARENT_NOT_TIP" && await waitForStackParent(repo, service.originalCandidate)) prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
 	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
-	const waitStarted = performance.now();
+	return underFleetLandLock(process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async (release) => { const waitStarted = performance.now(); // a stale parent continues to the reparent decision
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
 	const acquired = performance.now();
 	timing.tip_lock = acquired - waitStarted;
