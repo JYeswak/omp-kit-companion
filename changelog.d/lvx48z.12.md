@@ -1,0 +1,1 @@
+- `omp-kit planning convert` now refuses a plan item whose WHAT is only a scope label such as `(a)` or `[a]`, before any tracker rows are written; terse but substantive WHAT text still converts.
