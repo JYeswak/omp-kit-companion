@@ -8,8 +8,8 @@
 set -u
 
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-# CLOSE_GUARD_CHECK runs the suite against another guard copy (planted negative).
-CHECK="${CLOSE_GUARD_CHECK:-$REPO/scripts/close-guard.sh}"
+# CLOSE_GUARD_MODULE names the guard copy under test; plant-parent.sh points it at the parent's guard (planted negative).
+CHECK="${CLOSE_GUARD_MODULE:-$REPO/scripts/close-guard.sh}"
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$REPO/scripts/kitlib-tmp.sh"
 kitlib_tmp TMP close-guard-test || exit 1
@@ -26,6 +26,59 @@ export PATH="$TMP/bin:/usr/bin:/bin"
 export BR_GUARD_JSON_FILE="$TMP/bead.json"
 set_bead() {
 	printf '%s' "$1" > "$TMP/bead.json"
+}
+
+# CLOSEGUARDRECEIPT1: a close needs verify's pre-act permit under the kit state dir. The fixture state dir is private to this run.
+export HOME="$TMP/home"
+unset XDG_STATE_HOME BEADS_DB
+mkdir -p "$HOME"
+EXPORT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# issue_permit BEAD KIND EXPORT ATTEMPT VERIFIER TRACKER AGE_MS: write a permit as `omp-kit verify` does before its close act.
+issue_permit() {
+	P_BEAD=$1 P_KIND=$2 P_EXPORT=$3 P_ATTEMPT=$4 P_VERIFIER=$5 P_TRACKER=$6 P_AGE=$7 python3 - <<'PY'
+import json, os, time
+e = os.environ
+now = int(time.time() * 1000)
+issued = now - int(e["P_AGE"])
+directory = os.path.join(e["HOME"], ".local", "state", "omp-kit", "close-permit")
+os.makedirs(directory, mode=0o700, exist_ok=True)
+doc = {"schema": 1, "kind": e["P_KIND"], "export": e["P_EXPORT"], "attempt_id": e["P_ATTEMPT"] or None, "verifier": e["P_VERIFIER"],
+       "bead": e["P_BEAD"], "tracker": e["P_TRACKER"], "issued_at_ms": issued, "expires_at_ms": issued + 600000}
+fd = os.open(os.path.join(directory, e["P_BEAD"] + ".json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, json.dumps(doc).encode())
+os.close(fd)
+PY
+}
+# ledger_event PHASE ATTEMPT BEAD EXPORT VERIFIER TRACKER: append a verify-ledger event the way verify records its attempt.
+ledger_event() {
+	L_PHASE=$1 L_ATTEMPT=$2 L_BEAD=$3 L_EXPORT=$4 L_VERIFIER=$5 L_TRACKER=$6 python3 - <<'PY'
+import json, os
+e = os.environ
+directory = os.path.join(e["HOME"], ".local", "state", "omp-kit", "verify-evidence")
+os.makedirs(directory, mode=0o700, exist_ok=True)
+event = {"schema_version": 1, "phase": e["L_PHASE"], "id": e["L_ATTEMPT"]}
+if e["L_PHASE"] == "begin":
+    # A live-readback attempt names no export commit (JSON null); export-kind attempts name their SHA.
+    export_commit = e["L_EXPORT"] if e["L_EXPORT"] not in ("", "installed") else None
+    event["context"] = {"tracker": e["L_TRACKER"], "bead": e["L_BEAD"], "export_commit": export_commit, "verifier": {"actor": e["L_VERIFIER"]}}
+with open(os.path.join(directory, "2026-01-01.jsonl"), "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(event) + "\n")
+PY
+}
+seq_n=0
+# issue_ok: a begun, unfinalized attempt and its matching permit for $BEAD on the fixture tracker.
+issue_ok() {
+	seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+	ledger_event begin "$ATTEMPT" "$BEAD" "$EXPORT" Verifier "$TMP/db"
+	issue_permit "$BEAD" export "$EXPORT" "$ATTEMPT" Verifier "$TMP/db" 0
+}
+# check_close LABEL WANT_RC PATTERN: one close through the guard in the fixture repo must exit WANT_RC and print PATTERN.
+check_close() {
+	(cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+Lesson: ok") > "$TMP/out" 2>&1
+	rc=$?
+	if [ "$rc" = "$2" ] && grep -q -- "$3" "$TMP/out"; then pass=$((pass + 1));
+	else fail=$((fail + 1)); printf 'FAIL %s: rc=%s want %s out<<<%s>>>\n' "$1" "$rc" "$2" "$(cat "$TMP/out")"; fi
 }
 
 export AGENT_NAME="GuardTest"
@@ -85,6 +138,7 @@ else
  
  # 6. LESSONOPTIONAL1: close without a lesson warns and passes
  set_bead '{"id":"bead-1","status":"in_progress","assignee":"","labels":[]}'
+issue_ok
  if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green" > "$TMP/out" 2>&1); then
  	if grep -q "WARNING no Lesson:" "$TMP/out"; then
  		pass=$((pass + 1))
@@ -95,6 +149,7 @@ else
  	fail=$((fail + 1)); printf 'FAIL no-lesson: rc!=0\n'
  fi
  # 7. LESSON1: close with explicit none passes
+issue_ok
  if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
  none" > "$TMP/out" 2>&1); then
  	pass=$((pass + 1))
@@ -102,6 +157,7 @@ else
  	fail=$((fail + 1)); printf 'FAIL explicit-none: rc!=0\n'
  fi
  # 8. LESSON1: close with a real lesson passes
+issue_ok
  if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
  Lesson: plant the negative case first" > "$TMP/out" 2>&1); then
  	pass=$((pass + 1))
@@ -183,6 +239,70 @@ if (cd -- "$repo2" && PATH="$TMP/bin2:$PATH" BR_GUARD_COUNT="$TMP/br.count" BR_G
 else
 	fail=$((fail + 1)); printf 'FAIL claim-stable: out<<<%s>>>\n' "$(cat "$TMP/out")"
 fi
+# 16-26 (ompkit-8c3k6): a native close is admitted only with verify's own pre-act permit for the exact attempt.
+set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[]}'
+# 16. no permit: refused, even from a non-author with a clean history
+check_close receiptless-close 4 "NO_VERIFY_RECEIPT"
+# 17. a fresh permit with its begun attempt passes and is consumed
+issue_ok
+check_close fresh-permit 0 "close-guard: OK"
+if [ -e "$HOME/.local/state/omp-kit/close-permit/$BEAD.json" ]; then fail=$((fail + 1)); printf 'FAIL consumed: permit still on disk\n'; else pass=$((pass + 1)); fi
+# 18. the same permit cannot admit a second close
+check_close reused-permit 4 "NO_VERIFY_RECEIPT"
+# 19. a hand-written permit with no attempt in the ledger admits nothing
+issue_permit "$BEAD" export "$EXPORT" att-forged Verifier "$TMP/db" 0
+check_close forged-permit 4 "not in the verify ledger"
+# 20. an attempt that already finalized cannot admit a close
+issue_ok
+ledger_event finalize "$ATTEMPT" "$BEAD" "$EXPORT" Verifier "$TMP/db"
+check_close finalized-attempt 4 "already finalized"
+# 21. a permit written for another bead and moved onto this one
+issue_permit bead-2 export "$EXPORT" att-x Verifier "$TMP/db" 0
+cp "$HOME/.local/state/omp-kit/close-permit/bead-2.json" "$HOME/.local/state/omp-kit/close-permit/$BEAD.json"
+check_close other-bead 4 "names bead-2"
+# 22. a permit for another tracker
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" "$EXPORT" Verifier "$TMP/other-db"
+issue_permit "$BEAD" export "$EXPORT" "$ATTEMPT" Verifier "$TMP/other-db" 0
+check_close other-tracker 4 "names tracker"
+# 23. an expired permit
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" "$EXPORT" Verifier "$TMP/db"
+issue_permit "$BEAD" export "$EXPORT" "$ATTEMPT" Verifier "$TMP/db" 700000
+check_close expired-permit 4 "validity window"
+# 24. the permit's verifier or export differs from the ledger's attempt
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" "$EXPORT" Verifier "$TMP/db"
+issue_permit "$BEAD" export "$EXPORT" "$ATTEMPT" SomeoneElse "$TMP/db" 0
+check_close verifier-mismatch 4 "does not match"
+issue_permit "$BEAD" export bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$ATTEMPT" Verifier "$TMP/db" 0
+check_close export-mismatch 4 "does not match"
+# 25. a live-readback permit binds the attempt verify opened for the readback; a file alone admits nothing
+issue_permit "$BEAD" live-readback installed "" Verifier "$TMP/db" 0
+check_close live-readback-no-attempt 4 "live-readback permit"
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close live-readback-no-begin 4 "not in the verify ledger"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close live-readback 0 "close-guard: OK"
+# 26. the handoff to review needs no permit
+if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub update > "$TMP/out" 2>&1); then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL update-needs-no-permit\n'; fi
+# 27. a relative state dir is unusable, not a silent fallback
+if (cd -- "$repo" && XDG_STATE_HOME=relative/state sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+Lesson: ok" > "$TMP/out" 2>&1); then fail=$((fail + 1)); printf 'FAIL relative-state: rc=0\n';
+elif grep -q "no usable kit state dir" "$TMP/out"; then pass=$((pass + 1));
+else fail=$((fail + 1)); printf 'FAIL relative-state: wrong refusal\n'; fi
+# 28. no HOME and no XDG_STATE_HOME is unusable
+if (cd -- "$repo" && env -u HOME -u XDG_STATE_HOME sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+Lesson: ok" > "$TMP/out" 2>&1); then fail=$((fail + 1)); printf 'FAIL no-home: rc=0\n';
+elif grep -q "no usable kit state dir" "$TMP/out"; then pass=$((pass + 1));
+else fail=$((fail + 1)); printf 'FAIL no-home: wrong refusal\n'; fi
+# 29. a bead id that cannot name a permit file is refused before any ledger read
+if (cd -- "$repo" && sh "$CHECK" "a/b" --db "$TMP/db" --sub close --reason "done, all green
+Lesson: ok" > "$TMP/out" 2>&1); then fail=$((fail + 1)); printf 'FAIL bad-bead: rc=0\n';
+elif grep -q "not a valid permit name" "$TMP/out"; then pass=$((pass + 1));
+else fail=$((fail + 1)); printf 'FAIL bad-bead: wrong refusal\n'; fi
  
  printf 'close-guard: %s pass %s fail\n' "$pass" "$fail"
  [ "$fail" = "0" ]

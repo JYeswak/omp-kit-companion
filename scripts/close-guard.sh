@@ -173,6 +173,130 @@ if [ "$SUB" = "close" ] || [ "$SUB" = "update" ]; then
 		[ "$publication_rc" -eq 0 ] || exit "$publication_rc"
 	fi
 fi
+# CLOSEGUARDRECEIPT1 (ompkit-8c3k6): close admits only a verify run's own pre-act permit. `omp-kit verify` writes
+# <state>/close-permit/<bead>.json immediately before its close act (bead, tracker, exact export, open attempt id,
+# verifier); this guard consumes it once. An export permit must match a begun, not yet finalized attempt in the verify
+# ledger (same bead, export, tracker, verifier), so a hand-written file alone admits nothing. The proof cannot be a CLOSED
+# outcome: verify records that after the close. A live-readback permit carries the attempt verify opened for the readback
+# (export "installed", no export commit) and needs the same begun, unfinalized ledger match. Same-user boundary: the
+# permit file and the ledger live under the same state dir, so this stops mistaken and partial writes, not a determined
+# same-user forgery of both halves; the two coordinated writes are the bar, exactly as on the export path.
+close_permit_check() {
+	CLOSE_GUARD_BEAD="$BEAD" CLOSE_GUARD_DB="$DB" python3 - <<'PY'
+import json, os, re, stat, sys, time
+
+bead = os.environ["CLOSE_GUARD_BEAD"]
+hint = "; close through `omp-kit verify %s --export <sha>`" % bead
+
+def refuse(why):
+    print("NO_VERIFY_RECEIPT " + why + hint)
+    sys.exit(1)
+
+def state_root():
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    if xdg:
+        ok = os.path.isabs(xdg) and os.path.normpath(xdg) == xdg
+        return os.path.join(xdg, "omp-kit") if ok else None
+    home = os.environ.get("HOME", "")
+    if not home or not os.path.isabs(home) or os.path.normpath(home) != home:
+        return None
+    return os.path.join(home, ".local", "state", "omp-kit")
+
+root = state_root()
+if root is None:
+    refuse("no usable kit state dir to read the close permit from")
+if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", bead):
+    refuse("bead id is not a valid permit name")
+tracker = os.path.realpath(os.environ.get("CLOSE_GUARD_DB") or os.environ.get("BEADS_DB") or os.path.join(".beads", "beads.db"))
+
+path = os.path.join(root, "close-permit", bead + ".json")
+used = "%s.%d.used" % (path, os.getpid())
+try:
+    os.rename(path, used)
+except OSError:
+    refuse("no verify close permit for %s (none issued, or already consumed)" % bead)
+permit = None
+try:
+    info = os.lstat(used)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 65536:
+        refuse("the close permit is not a private regular file of this user")
+    with open(used, encoding="utf-8") as handle:
+        permit = json.load(handle)
+except (OSError, ValueError):
+    refuse("the close permit is unreadable")
+finally:
+    try:
+        os.unlink(used)
+    except OSError:
+        pass
+if not isinstance(permit, dict) or permit.get("schema") != 1:
+    refuse("the close permit is not a schema-1 permit")
+if permit.get("bead") != bead:
+    refuse("the close permit names %s, not %s" % (permit.get("bead"), bead))
+if not isinstance(permit.get("tracker"), str) or os.path.realpath(permit["tracker"]) != tracker:
+    refuse("the close permit names tracker %s, not %s" % (permit.get("tracker"), tracker))
+issued, expires, now = permit.get("issued_at_ms"), permit.get("expires_at_ms"), int(time.time() * 1000)
+if not all(isinstance(value, int) and not isinstance(value, bool) for value in (issued, expires)):
+    refuse("the close permit has no valid validity window")
+if issued > now + 60000 or now > expires:
+    refuse("the close permit is outside its validity window (stale or reused)")
+verifier = permit.get("verifier")
+if not isinstance(verifier, str) or not verifier:
+    refuse("the close permit names no verifier")
+kind, export, attempt = permit.get("kind"), permit.get("export"), permit.get("attempt_id")
+# CLOSEGUARDRECEIPT1 (ompkit-8c3k6): both permit kinds bind a begun, unfinalized verify-ledger attempt. A hand-written
+# file alone admits nothing: the live-readback kind names export "installed" (there is no export commit on the
+# installed kit) and still needs its attempt in the ledger. Same-user forgery would need a coordinated ledger write.
+if kind == "live-readback":
+    if not isinstance(attempt, str) or not attempt or export != "installed":
+        refuse("a live-readback permit names export installed and the open verify attempt that issued it")
+elif kind != "export" or not isinstance(attempt, str) or not attempt or not isinstance(export, str) or not re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", export):
+    refuse("the close permit names no exact export commit and open verify attempt")
+ledger = os.path.join(root, "verify-evidence")
+begun, finalized = None, False
+try:
+    pages = sorted(name for name in os.listdir(ledger) if name.endswith(".jsonl"))[:64]
+except OSError:
+    pages = []
+for name in pages:
+    page = os.path.join(ledger, name)
+    try:
+        info = os.lstat(page)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+            continue
+        with open(page, encoding="utf-8") as handle:
+            for line in handle:
+                if attempt not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or event.get("id") != attempt:
+                    continue
+                if event.get("phase") == "begin":
+                    begun = event
+                elif event.get("phase") == "finalize":
+                    finalized = True
+    except OSError:
+        continue
+context = begun.get("context") if isinstance(begun, dict) else None
+if not isinstance(context, dict):
+    refuse("verify attempt %s is not in the verify ledger" % attempt)
+if finalized:
+    refuse("verify attempt %s is already finalized; its permit cannot be reused" % attempt)
+actor = context.get("verifier", {}).get("actor") if isinstance(context.get("verifier"), dict) else None
+if kind == "live-readback":
+    if context.get("export_commit") is not None:
+        refuse("verify attempt %s names an export commit, but a live-readback attempt names none" % attempt)
+if context.get("bead") != bead or (kind != "live-readback" and context.get("export_commit") != export) or actor != verifier \
+        or not isinstance(context.get("tracker"), str) or os.path.realpath(context["tracker"]) != tracker:
+    refuse("verify attempt %s does not match this bead, export, tracker and verifier" % attempt)
+PY
+}
+if [ "$SUB" = "close" ]; then
+	receipt_why=$(close_permit_check) || refuse "${receipt_why:-NO_VERIFY_RECEIPT the close permit check could not run (python3 missing?)}"
+fi
  # LESSONOPTIONAL1: routine Lesson formatting is advisory, never close admission.
  if [ "$SUB" = "close" ] && [ -n "$REASON" ]; then
  	if printf '%s\n' "$REASON" | grep -qiE '^[[:space:]]*lesson[[:space:]]*:'; then

@@ -38,6 +38,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { run } from "./kitlib/run.ts";
+import { runClosePermit, finishReadbackClose, type ClosePermit } from "./verify-close-permit.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
 import type { AddLessonInput } from "./lessons.ts";
@@ -1998,7 +1999,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const child = deferred.length > 0 ? childRef : undefined;
 	if (dry) return await finishAttempt({ ok: true, code: selfReplay ? "SELF_REPLAY" : "DRY_RUN", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts: selfReplay ? [] : acts, child: selfReplay ? undefined : child });
 	const closeRefusal = closeGate({ bead: input.bead, assignee: row.assignee, boxes, repo: input.repo, export: input.exportSha, env }); if (closeRefusal !== null) return await finishAttempt({ ok: false, code: closeRefusal.code, bead: input.bead, export: input.exportSha, replays, log: log.concat(`refused: ${closeRefusal.detail}`).join("\n"), acts });
-	const done = await executeActs(acts, trackerCwd, env, { bead: row, actor: input.actor, ...(resume !== null && "revision" in resume ? { resumedChild: resume.child } : {}) });
+	const done = await executeActs(acts, trackerCwd, env, { bead: row, actor: input.actor, ...(resume !== null && "revision" in resume ? { resumedChild: resume.child } : {}) }, { kind: "export", export: exportCommit ?? input.exportSha, attempt_id: attempt?.id ?? null, verifier: prover });
 	if (done.failure !== null) return await finishAttempt({ ok: false, code: "ACT_FAILED", bead: input.bead, export: input.exportSha, replays, log: log.concat(done.failure).join("\n"), acts: done.acts, child: done.child ?? reuse, rollback: done.rollback });
 	if (done.skippedGate !== null) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${done.skippedGate}'; skipping gate report`);
 	if (preparedLesson !== null) recordCloseLesson(trackerCwd, input.bead, lesson!, input.exportSha, log, preparedLesson);
@@ -2150,7 +2151,7 @@ async function compensateAttempt(checkpoint: ActCheckpoint | undefined, expected
 	return { rollback, withdrawal };
 }
 
-async function executeActs(acts: string[][], cwd: string, env: Record<string, string>, checkpoint?: ActCheckpoint): Promise<{ acts: string[][]; child?: string; failure: string | null; skippedGate: string | null; rollback?: AcceptanceRollback }> {
+async function executeActs(acts: string[][], cwd: string, env: Record<string, string>, checkpoint?: ActCheckpoint, closePermit?: ClosePermit): Promise<{ acts: string[][]; child?: string; failure: string | null; skippedGate: string | null; rollback?: AcceptanceRollback }> {
 	let child: string | undefined;
 	let managedChild: ReadbackCheckpoint | undefined;
 	let creationUnproven = false;
@@ -2165,7 +2166,7 @@ async function executeActs(acts: string[][], cwd: string, env: Record<string, st
 		// A nonzero exit can follow a committed write (for example, export failure).
 		if (checkpoint !== undefined && argv[1] === "update" && argv[2] === checkpoint.bead.id)
 			expectedAcceptance = acceptanceAfterAct(expectedAcceptance, argv);
-		const r = await run(argv, { cwd, deadline_s: 60, env });
+		const r = await runClosePermit(argv, cwd, env, closePermit);
 		const creating = argv[1] === "create";
 		const resuming = argv[1] === "update" && argv[2] === checkpoint?.resumedChild;
 		if (creating || resuming) {
@@ -2408,11 +2409,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	}
 	const code: VerifyResult["code"] = input.dryRun ? "DRY_RUN" : failed.length > 0 ? "REWORK" : "CLOSED";
 	if (input.dryRun) return { ok: failed.length === 0, code, bead: input.bead, export: "installed", replays, log: log.join("\n"), acts };
-	const done = await executeActs(acts, trackerCwd, env, failed.length > 0 ? undefined : { bead: child, actor: input.actor });
-	if (done.failure !== null) return { ok: false, code: "ACT_FAILED", bead: input.bead, export: "installed", replays, log: log.concat(done.failure).join("\n"), acts: done.acts, rollback: done.rollback };
-	if (done.skippedGate !== null) log.push(`gate ${MIN_REVIEWERS_GATE} not required for transition '${done.skippedGate}'; skipping gate report`);
-	if (failed.length === 0 && preparedLesson !== null) recordCloseLesson(trackerCwd, child.id, lesson!, "installed", log, preparedLesson);
-	return { ok: failed.length === 0, code, bead: input.bead, export: "installed", replays, log: log.join("\n"), acts: done.acts };
+	return await finishReadbackClose({ env, trackerCwd, childId: child.id, childCreatedAt: child.createdAt ?? null, bead: input.bead, actor: input.actor, code, failed: failed.length > 0, replays, log, preparedLesson, lesson, acts, gate: MIN_REVIEWERS_GATE }, permit => executeActs(acts, trackerCwd, env, failed.length > 0 ? undefined : { bead: child, actor: input.actor }, permit), recordCloseLesson);
 }
 
 /** `omp-kit verify --live-readback --all` (CLOSEPASS1 [c]): liveReadback over every open LIVEREADBACK child, in id order. */

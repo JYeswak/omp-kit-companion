@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFi
 import { join, resolve } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { createHash } from "node:crypto";
+import { createHash } from "node:crypto"; import { issueClosePermit } from "./lib/close-permit.ts";
 import { nativeBr } from "./lib/native-br.ts";
 import { unlinkSync } from "node:fs";
 import { callerScratchRoot } from "../../src/runtime.ts";
@@ -344,14 +344,14 @@ esac
 			const result = await run(["sh", shim, ...args], {
 				deadline_s: fixtureDeadlineS(30), cwd: repo, env: {
 					...process.env, AGENT_NAME: "Verifier", BEADS_DB: db, BR_REAL: fakeBr,
-					PUBLISH_MUTATIONS: mutations,
+					PUBLISH_MUTATIONS: mutations, XDG_STATE_HOME: join(scratch.path, "state"),
 					PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
 				}, max_output_bytes: 1024 * 1024,
 			});
 			return { rc: result.rc, output: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
 		};
 		const update = (reason: string) => runShim(["update", "k-pub", "--status", "in_review", "--transition-comment", reason]);
-		const close = (reason: string) => runShim(["close", "k-pub", "--reason", reason]);
+		const close = async (reason: string) => { await issueClosePermit({ XDG_STATE_HOME: join(scratch.path, "state") }, "k-pub", db, "Verifier"); return runShim(["close", "k-pub", "--reason", reason]); };
 		// HANDOFFUNPUB1: in_review accepts a local SHA; only close demands origin/main ancestry.
 		const handoff = await update(`DONE k-pub ${sha} evidence`);
 		expect(handoff.rc, handoff.output).toBe(0);
