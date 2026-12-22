@@ -871,11 +871,11 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 			overall: { enum: ["OK", "UNVERIFIED"] }, report: { type: "object" },
 		},
 	} },
-	{ name: "mine", description: "Mine primary omp transcripts, tracker, git and hook history and the command-center producers for a UTC window into ranked, cited enforcement candidates (read-only)", usage: "mine --since DATE --until DATE [--project P|--all] [--json]", flags: [
+	{ name: "mine", description: "Mine primary omp transcripts, tracker, git and hook history and the command-center producers for a UTC window into ranked, cited enforcement candidates (read-only)", usage: "mine --since DATE --until DATE [--project P|--all|--patterns] [--json]", flags: [
 		{ name: "--since", value: "DATE", description: "Inclusive UTC day, YYYY-MM-DD" },
 		{ name: "--until", value: "DATE", description: "Exclusive UTC day, YYYY-MM-DD" },
 		{ name: "--project", value: "P", description: "Fleet name, repository basename or absolute checkout path (default: current directory)" },
-		{ name: "--all", description: "Every configured and observed project" },
+		{ name: "--all", description: "Every configured and observed project" }, { name: "--patterns", description: "Instead of ranked candidates, run the failure-pattern registry (policy/failure-patterns.jsonl) over this project's native sessions; exit 0 quiet, 1 findings, 5 receipt incomplete (never quiet)" },
 	], example: "omp-kit mine --since 2026-10-01 --until 2026-11-01 --all --json", runnable: false },
 	{ name: "skill-mine", description: "Mine agent history (cass sessions, the Agent Mail archive, Git history month cursors per repository, and owner-typed session messages) for recurring procedures worth packaging as skills; read-only unless --apply files SKILLCAND beads", usage: "skill-mine [--since 21d] [--source cass|mail|git|owner]... [--project PATH]... [--skills-dir DIR]... [--mail-archive DIR] [--sessions-root DIR] [--sink FILE] [--max-new N] [--wall-budget-s S] [--apply] [--json] | skill-mine status [--json] | skill-mine coverage --backlog PATH [--json]", flags: [
 		{ name: "--since", value: "21d", description: "Lookback window: Nd days or an ISO date (default 21d); Git mines the trailing twelve calendar months overlapping it" },

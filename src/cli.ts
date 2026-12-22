@@ -140,7 +140,7 @@ import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildP
 import { appendLesson, appendLessonAndCommit, collectCheckinActivity, inspectLessons, isLessonClass, latestCheckinAt, lessonIdentity, lessonRecordId, readLessonsLog, writeCheckin, writeCheckinAndCommit, type AddLessonInput, type CheckinInput } from "./lessons.ts";
 import { lessonsDoctorCommand } from "./lessons-doctor-cli.ts";
 import { buildFleetLessonsReport, FleetRepoSnapshot, readFleetRepoSnapshot, runFleetLessonsOnce } from "./fleet-lessons.ts";
-import { renderMine, runMine } from "./mine.ts";
+import { renderMine, runMine } from "./mine.ts"; import { minePatternsCommand } from "./mine-patterns.ts";
 import { readSkillMineStatus, renderSkillMineText, runSkillMine } from "./skill-mine.ts";
 import { CoverageInputError, renderCoverageText, runCoverage, COVERAGE_DEFAULT_GRACE_HOURS } from "./skill-mine-coverage.ts";
 import { runMilestone } from "./milestone.ts";
@@ -6433,12 +6433,10 @@ for (const verb of ["reserve", "release", "reservations"] as const) {
 }
 
 registerCommandHandler("mine", async request => {
-	const root = kitIdentity().release.root;
-	const project = request.flags.get("--project");
-	const report = await runMine({
-		since: String(request.flags.get("--since") ?? ""), until: String(request.flags.get("--until") ?? ""),
-		all: request.flags.has("--all"), ...(typeof project === "string" ? { project } : {}), ...(root ? { root } : {}),
-	});
+	const root = kitIdentity().release.root, project = request.flags.get("--project");
+	if (request.flags.has("--patterns")) return minePatternsCommand(request);
+	const report = await runMine({ since: String(request.flags.get("--since") ?? ""), until: String(request.flags.get("--until") ?? ""),
+		all: request.flags.has("--all"), ...(typeof project === "string" ? { project } : {}), ...(root ? { root } : {}) });
 	return { code: 0, data: { ...report, ...(!request.json && !request.robot ? { text: renderMine(report) } : {}) }, verification: "PERFORMED" };
 });
 
