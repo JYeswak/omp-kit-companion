@@ -283,6 +283,7 @@ jobs:
       - name: Install certified OMP and TypeScript LSP for CLI contracts
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        # decision: install the certified OMP release with the locked TypeScript LSP pair; reason: CLI contract tests run against the certified release and these exact tool versions; who: BuildOpsMapGate; when: 2026-12-22
         run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" typescript-language-server@5.1.3 typescript@5.9.3
       - name: Install pinned br for policy-gate tests
         run: |
@@ -435,6 +436,9 @@ jobs:
         if: matrix.suite == 'core' || matrix.suite == 'core-1'
         run: sh scripts/doc-status-check.sh .
       - { name: Check lifecycle manifest currency, if: matrix.suite == 'core' || matrix.suite == 'core-1', run: bun scripts/lifecycle-check.ts --check }
+      - name: Check operations map currency
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: bun scripts/lifecycle-check.ts --operations-map-check
       - name: Exercise the release train, release-bump and doc-drift contracts
         if: matrix.suite == 'core' || matrix.suite == 'core-1'
         run: |
@@ -795,6 +799,7 @@ jobs:
       - name: Install certified OMP and TypeScript LSP for the journey
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        # decision: install the certified OMP release with the locked TypeScript LSP pair for the journey job; reason: journey CLI contracts run against the certified release and these exact tool versions; who: BuildOpsMapGate; when: 2026-12-22
         run: npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" typescript-language-server@5.1.3 typescript@5.9.3
       - name: Download and authenticate the published release pair
         id: published-pair
