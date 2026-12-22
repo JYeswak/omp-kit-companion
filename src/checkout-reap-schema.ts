@@ -270,7 +270,7 @@ export function checkEntries(root: string, entries: readonly PreservedFile[], mi
 			continue;
 		}
 		let stat: Stats;
-		try { stat = lstatSync(abs); } catch { if (missingOk) return `entry-missing: ${entry.path}`; continue; }
+		try { stat = lstatSync(abs); } catch { if (!missingOk) return `entry-missing: ${entry.path}`; continue; }
 		if (entry.type === "dir") {
 			if (!stat.isDirectory()) return `entry-not-dir: ${entry.path}`;
 			if ((stat.mode & 0o7777) !== entry.mode) return `entry-mode: ${entry.path}`;
@@ -302,7 +302,7 @@ export function verifyPreservedArchive(archiveDir: string): { verified: boolean;
 	if (payloadProblem !== null) return { verified: false, reason: payloadProblem, manifest: null };
 	const baseProblem = checkEntries(join(archiveDir, "base"), parsed.base.entries, false);
 	if (baseProblem !== null) return { verified: false, reason: `base-${baseProblem}`, manifest: null };
-	const privateProblem = checkEntries(join(archiveDir, "private"), parsed.privateData.filter((entry) => entry.type !== "absent"), true);
+	const privateProblem = checkEntries(join(archiveDir, "private"), parsed.privateData.filter((entry) => entry.type !== "absent"), false);
 	if (privateProblem !== null) return { verified: false, reason: `private-${privateProblem}`, manifest: null };
 	if (parsed.patch !== null) {
 		const bytes = boundedRead(join(archiveDir, parsed.patch.file));
@@ -353,7 +353,7 @@ function copyFromArchive(src: string, dst: string, entry: PreservedFile): boolea
 	}
 	mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
 	if (entry.type === "symlink") {
-		try { symlinkSync(entry.target ?? "", dst); chmodSync(dst, entry.mode); } catch { return false; }
+		try { symlinkSync(entry.target ?? "", dst); } catch { return false; }
 		return true;
 	}
 	const bytes = boundedRead(src);

@@ -231,6 +231,8 @@ export interface PreserveCheckoutInput {
 	floorBytes?: number;
 	/** Alternate volume for a verified offsite copy when local capacity is exhausted or verification fails there. */
 	offsiteRoot?: string;
+	/** Test seam for two-stage offsite verification; production verifies with `verifyPreservedArchive`. */
+	verify?: (dir: string) => { verified: boolean; reason: string; manifest: PreservedManifest | null };
 }
 export interface PreserveCheckoutResult {
 	verified: boolean;
@@ -757,10 +759,14 @@ export function preserveCheckout(input: PreserveCheckoutInput): PreserveCheckout
 		for (const dir of [join(staging, "base"), join(staging, "private"), join(staging, "objects"), staging]) fsyncDir(dir);
 		renameSync(staging, writeDest);
 		fsyncDir(parent);
-		const verified = verifyArchive(writeDest);
+		const verified = (input.verify ?? verifyArchive)(writeDest);
 		if (!verified.verified || verified.manifest === null) {
 			try { rmSync(writeDest, { recursive: true, force: true }); } catch { /* incomplete archive is not custody */ }
-			if (capacity === "local" && input.offsiteRoot !== undefined) return fail(archiveDir, verified.reason);
+			if (capacity === "local" && input.offsiteRoot !== undefined) {
+				const offsite = preserveCheckout({ ...input, freeBytes: () => 0, floorBytes: 0, offsiteRoot: input.offsiteRoot, verify: input.verify ?? verifyArchive });
+				if (offsite.verified) return offsite;
+				return fail(archiveDir, `offsite-${offsite.reason}`);
+			}
 			return fail(writeDest, verified.reason);
 		}
 		const finalDir = writeDest;

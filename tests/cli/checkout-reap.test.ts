@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type * as CheckoutReap from "../../src/checkout-reap.ts";
 import { preserveCheckout, restorePreservedCheckout, supersessionVerdict, verifyPreservedArchive } from "../../src/checkout-preservation.ts";
@@ -363,6 +363,22 @@ test("preserve-then-reap control", () => {
 	expect(r7.archiveDir.startsWith(offsiteRoot)).toBe(true);
 	expect(verifyPreservedArchive(r7.archiveDir).verified).toBe(true);
 	expect(existsSync(join(root, "archive-offsite"))).toBe(false);
+	// A local archive that fails verification falls back to the verified offsite copy.
+	let verifyCalls = 0;
+	const rOffVerify = preserveCheckout({ name: "control-offsite-verify", checkoutPath: co1, sourceRepo: source,
+		archiveRoot: join(root, "archive-verify-fail"), offsiteRoot: join(root, "offsite-verify"), now: NOW + 5100,
+		baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS,
+		verify: (dir) => { verifyCalls++; return verifyCalls === 1 ? { verified: false, reason: "simulated-local-failure", manifest: null } : verifyPreservedArchive(dir); } });
+	expect(rOffVerify.verified).toBe(true);
+	expect(rOffVerify.offsite).toBe(true);
+	expect(rOffVerify.archiveDir.startsWith(join(root, "offsite-verify"))).toBe(true);
+	expect(verifyCalls).toBe(2);
+	const rRefuseVerify = preserveCheckout({ name: "control-verify-refuse", checkoutPath: co1, sourceRepo: source,
+		archiveRoot: join(root, "archive-verify-refuse"), now: NOW + 5200, baseCommit: baseOid, authoritativeTip: baseOid,
+		freeBytes: () => DAY_MS, verify: () => ({ verified: false, reason: "simulated-local-failure", manifest: null }) });
+	expect(rRefuseVerify.verified).toBe(false);
+	expect(rRefuseVerify.reason).toBe("simulated-local-failure");
+	expect(existsSync(rRefuseVerify.archiveDir)).toBe(false);
 
 	// Preserve before remove: a failed capacity/admission retains the checkout and names the refusal.
 	const removed: string[] = [];
@@ -462,6 +478,36 @@ test("preserve-then-reap plants", () => {
 	writeFileSync(baseFile, `${readFileSync(baseFile, "utf8")}tampered\n`);
 	expect(verifyPreservedArchive(r5.archiveDir).verified).toBe(false);
 	expect(restorePreservedCheckout(r5.archiveDir, join(root, "prestore-wrongbase"), { sourceRepo: source }).verified).toBe(false);
+
+	// Missing base entry with missingOk=false: a dropped payload entry plus missing base file is refused.
+	const rMissing = preserveCheckout({ name: "plant-missingbase", checkoutPath: co3, sourceRepo: source, archiveRoot, now: NOW + 5000, baseCommit: baseOid, authoritativeTip: baseOid, freeBytes: () => DAY_MS });
+	expect(rMissing.verified).toBe(true);
+	rmSync(join(rMissing.archiveDir, "base", "keep.txt"));
+	const missingManifestPath = join(rMissing.archiveDir, "manifest.json");
+	const missingManifest = JSON.parse(readFileSync(missingManifestPath, "utf8")) as { payload: { path: string }[] };
+	missingManifest.payload = missingManifest.payload.filter((entry) => entry.path !== "base/keep.txt");
+	writeFileSync(missingManifestPath, `${JSON.stringify(missingManifest, null, 2)}\n`);
+	expect(verifyPreservedArchive(rMissing.archiveDir)).toMatchObject({ verified: false, reason: "base-entry-missing: keep.txt" });
+	expect(restorePreservedCheckout(rMissing.archiveDir, join(root, "prestore-missingbase"), { sourceRepo: source }).verified).toBe(false);
+
+	// Symlink restore does not chmod its target and handles a dangling symlink.
+	const symlinkOutside = join(root, "symlink-outside.txt");
+	writeFileSync(symlinkOutside, "outside\n");
+	chmodSync(symlinkOutside, 0o600);
+	mkdirSync(join(co4, "ignored"), { recursive: true });
+	symlinkSync(symlinkOutside, join(co4, "ignored", "target-link"));
+	symlinkSync("../missing-dangling", join(co4, "ignored", "dangling-link"));
+	const rSymlink = preserveCheckout({ name: "plant-symlink", checkoutPath: co4, sourceRepo: source, archiveRoot, now: NOW + 5500, baseCommit: baseOid, freeBytes: () => DAY_MS });
+	expect(rSymlink.verified).toBe(true);
+	const restoreSymlink = join(root, "prestore-symlink");
+	const rrSymlink = restorePreservedCheckout(rSymlink.archiveDir, restoreSymlink, { sourceRepo: source });
+	expect(rrSymlink.verified).toBe(true);
+	expect(lstatSync(join(restoreSymlink, "ignored", "target-link")).isSymbolicLink()).toBe(true);
+	expect(readlinkSync(join(restoreSymlink, "ignored", "target-link"))).toBe(symlinkOutside);
+	expect(statSync(symlinkOutside).mode & 0o777).toBe(0o600);
+	expect(lstatSync(join(restoreSymlink, "ignored", "dangling-link")).isSymbolicLink()).toBe(true);
+	expect(readlinkSync(join(restoreSymlink, "ignored", "dangling-link"))).toBe("../missing-dangling");
+	expect(existsSync(join(restoreSymlink, "ignored", "missing-dangling"))).toBe(false);
 
 	// Ref clobber: a pre-existing preserved ref pointing elsewhere stays unchanged; the alternate bundle is verified.
 	const co6 = cloneCheckout(root, source, "pco-conflict");
