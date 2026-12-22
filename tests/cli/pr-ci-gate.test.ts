@@ -12,10 +12,10 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
 
 /** A gh stub whose pull-request answer for the exact candidate carries the given rollup. The number and
  * head are fixed so the SHA binding is the property under test, not the lookup. */
-function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>, api: Record<string, unknown> = {}): string {
+function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>, api: Record<string, unknown> = {}, baseRefOid?: string): string {
 	const script = join(fakeBin, "gh");
 	const list = JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
-	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", ...(baseRefOid === undefined ? {} : { baseRefOid }), url: "https://example.invalid/pr/7" });
 	const rows = JSON.stringify(checks.map(row => ({ workflow: "ci.yml", state: row.bucket === "pass" ? "SUCCESS" : "IN_PROGRESS", ...row })));
 	writeFileSync(script, [
 		"#!/bin/sh",
@@ -381,7 +381,9 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 		const gateLog = join(setup.copyRoot, "gate.log");
 		writeExactParentGate(work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`, gateLog);
 	}
-	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	// Fully bound: the PR base is the candidate's actual parent and the hosted main tip, with the join.
+	const checks = [{ name: "verify", bucket: "pass" }, { name: "cli-contracts (ubuntu-24.04)", bucket: "pass" }];
+	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, checks, {}, base) };
 	const result = exactParentRun({ ...setup, env }, reviewed);
 	const actualTip = remoteHead(work);
 	if (!moves) {
@@ -418,7 +420,7 @@ test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch
 	// Advance the remote tip before land runs (see LANDAUTHCOMPOSE1): the prepare-time
 	// fresh fetch then drives the re-parent, whose merge-tree conflicts on reviewed.txt.
 	git(bare, ["update-ref", "refs/heads/main", peer, base]);
-	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }], {}, base) };
 	const result = exactParentRun({ ...setup, env }, reviewed);
 	// The property under test is that nothing publishes, not which refusal fires first: a conflicting trunk edit to a
 	// reviewed path stops at the merge (MERGE_CONFLICT), and a clean-merge combination stops at the byte comparison

@@ -29,7 +29,7 @@ export interface PrCiVerdict {
 	pr: number | null;
 	url: string | null;
 	detail: string;
-	failed: readonly string[];
+	failed: readonly string[]; baseRefOid?: string | null; joined?: boolean;
 }
 
 interface GhRun { rc: number | null; stdout: Uint8Array; stderr: Uint8Array }
@@ -111,7 +111,7 @@ export function hostedBaseCommit(repo: string, base: string): string | null {
 	const oid = tip.out.trim();
 	return tip.rc === 0 && /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
 }
-
+export function commitParent(repo: string, sha: string): string | null { const out = gitOut(repo, ["rev-parse", "--verify", "--quiet", `${sha}^`]); return out.rc === 0 && /^[0-9a-f]{40,64}$/.test(out.out.trim()) ? out.out.trim() : null; }
 /** sha256 over the candidate's complete binary diff against its merge base, so the pull-request body
  * names the same bytes a reviewer signs. When baseCommit is given the merge base is computed against
  * that commit (the hosted base tip), never the checkout's local tracking ref. */
@@ -568,27 +568,27 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			failed: [],
 		};
 	}
-	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,url,headRefName"]);
+	const view = gh(repo, ["pr", "view", String(found.pr), "--json", "headRefOid,baseRefName,baseRefOid,url,headRefName"]);
 	if (view === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "the gh binary could not be started", failed: [] };
 	if (view.rc !== 0) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `gh pr view exited ${String(view.rc)}`, failed: [] };
 	const parsed = rowObject(parseJson(view.stdout));
-	if (parsed === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not return a JSON object", failed: [] };
+	if (parsed === null) return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not return a JSON object", failed: [] }; const baseRefOid = typeof parsed.baseRefOid === "string" && parsed.baseRefOid !== "" ? parsed.baseRefOid : null; const withBase = (verdict: PrCiVerdict): PrCiVerdict => ({ ...verdict, baseRefOid });
 	// The reading must name the exact commit and the trunk it would land on. A missing head is not "any
 	// head": without it the verdict cannot be tied to this candidate, so it is unavailable, not green.
 	const head = parsed.headRefOid;
 	if (typeof head !== "string" || head === "")
-		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not report the pull request head, so the CI reading cannot be tied to this commit", failed: [] };
+		return withBase({ state: "unavailable", sha, pr: found.pr, url: found.url, detail: "gh pr view did not report the pull request head, so the CI reading cannot be tied to this commit", failed: [] });
 	if (head !== sha)
-		return { state: "absent", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} now heads ${head.slice(0, 12)}, not ${sha.slice(0, 12)}`, failed: [] };
+		return withBase({ state: "absent", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} now heads ${head.slice(0, 12)}, not ${sha.slice(0, 12)}`, failed: [] });
 	if (parsed.baseRefName !== "main")
-		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] };
+		return withBase({ state: "unavailable", sha, pr: found.pr, url: found.url, detail: `pull request ${String(found.pr)} targets ${typeof parsed.baseRefName === "string" ? parsed.baseRefName : "(no base)"}, not main`, failed: [] });
 	// PRDISPATCH1: a gate workflow with no `pull_request` trigger never appears in this rollup - a private
 	// repository runs it on workflow_dispatch only to bound billed minutes (J-2026-11-13-17) - so its proof
 	// is read from the dispatched run itself. A declaration that mixes the two kinds must satisfy EVERY
 	// workflow by its own route: one PR check passing says nothing about a dispatch-only sibling.
 	const routes = dispatchGate(repo, gate);
 	if (routes.kind === "unavailable")
-		return { state: "unavailable", sha, pr: found.pr, url: found.url, detail: routes.why, failed: [] };
+		return withBase({ state: "unavailable", sha, pr: found.pr, url: found.url, detail: routes.why, failed: [] });
 	const headBranch = typeof parsed.headRefName === "string" ? parsed.headRefName : null;
 	// EVERY declared workflow is judged by its own route, whether the declaration is all-PR, all-dispatch or
 	// mixed: reading only the first name let a second declared workflow go unread.
@@ -610,9 +610,9 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
 				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow);
 		});
-		return combineVerdicts(perRoute);
+		return withBase(combineVerdicts(perRoute));
 	}
-	return rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? "");
+	return withBase(rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? ""));
 }
 
 /** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
@@ -654,7 +654,7 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 	if (passed === 0) return { state: "pending", sha, pr: pr, url: url, detail: "every CI check is skipped, so nothing has verified this commit", failed };
 	if (requireJoin && !joined)
 		return { state: "unavailable", sha, pr, url, detail: "candidate CI transition has no passing cli-contracts join", failed };
-	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed };
+	return { state: "green", sha, pr: pr, url: url, detail: `all ${String(ciRows)} ${workflow} check(s) settled (${String(passed)} passed)`, failed, joined };
 }
 
 /** Append the verdict to the local evidence ledger so a landed commit carries the reading it was

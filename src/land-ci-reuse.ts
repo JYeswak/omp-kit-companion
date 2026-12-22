@@ -1,16 +1,60 @@
-import { prCiForCommit, type PrCiVerdict } from "./pr.ts";
+import { commitParent, hostedBaseCommit, prCiForCommit, type PrCiVerdict } from "./pr.ts";
+
+/** The typed default CI-first reuse reading. Only `eligible` skips the local land fresh gate. */
+export type ExactCandidateCiReuse =
+	| { kind: "eligible"; verdict: PrCiVerdict }
+	| { kind: "unbound"; verdict: PrCiVerdict; reason: string }
+	| { kind: "not-applicable" }
+	| { kind: "none" };
+
+/** Why a green hosted verdict is not bound to the exact candidate's actual parent and hosted main tip. */
+function bindingRefusal(repo: string, candidate: string, verdict: PrCiVerdict, allowedBase?: string): string | null {
+	const parent = commitParent(repo, candidate);
+	if (parent === null) return `the actual parent of ${candidate.slice(0, 12)} could not be read`;
+	const baseRefOid = verdict.baseRefOid;
+	if (typeof baseRefOid !== "string" || baseRefOid === "")
+		return `the hosted pull request base commit (baseRefOid) for ${candidate.slice(0, 12)} is missing, so it cannot bind to actual parent ${parent.slice(0, 12)}`;
+	if (baseRefOid !== parent)
+		return `the hosted pull request base ${baseRefOid.slice(0, 12)} is not the candidate's actual parent ${parent.slice(0, 12)}`;
+	const hostedTip = allowedBase ?? hostedBaseCommit(repo, "main");
+	if (hostedTip === null) return `the hosted main tip could not be read to bind ${candidate.slice(0, 12)} to its exact parent`;
+	if (parent !== hostedTip)
+		return `the candidate's actual parent ${parent.slice(0, 12)} is not the hosted main tip ${hostedTip.slice(0, 12)}`;
+	return null;
+}
+
+function suppliedReuse(repo: string, candidate: string, supplied: PrCiVerdict, allowedBase?: string): ExactCandidateCiReuse {
+	if (supplied.joined === false)
+		return { kind: "unbound", verdict: supplied, reason: "the declared CI has no passing cli-contracts join" };
+	// An explicitly supplied fixture verdict from policy.ci/dispatch carries no base binding when that
+	// route did not read one; a read verdict always carries `baseRefOid` (null when missing).
+	if (supplied.baseRefOid === undefined) return { kind: "eligible", verdict: supplied };
+	const reason = bindingRefusal(repo, candidate, supplied, allowedBase);
+	return reason === null
+		? { kind: "eligible", verdict: supplied }
+		: { kind: "unbound", verdict: supplied, reason };
+}
 
 /**
- * TESTONCE1 (ompkit-x9msas.111): the hosted PR CI verdict that judged the exact candidate commit,
- * or null. A supplied dispatch verdict counts only when green for the candidate sha; otherwise the
- * candidate's verdict is read through the existing prCiForCommit seam. A stale or different-head
- * verdict never counts, so land falls through to the existing parent fresh-gate path.
+ * TESTONCE1 (ompkit-x9msas.111, ompkit-lnrgzf forward): the hosted PR CI reuse reading for the exact
+ * candidate, eligible by default. A supplied dispatch verdict counts only when green for the candidate sha;
+ * otherwise the candidate's hosted verdict is read through prCiForCommit. Reuse requires the exact
+ * candidate, the actual parent (the hosted PR base commit equals `candidate^` and the hosted main tip), the
+ * declared workflow closure and a passing cli-contracts join. Unknown, moved or unbound bases and green
+ * verdicts with an unproven closure are typed `unbound`, never a silent local-gate fallback.
  */
-export function exactCandidateGreenPrCi(repo: string, candidate: string, supplied?: PrCiVerdict): PrCiVerdict | null {
-	if (supplied !== undefined && supplied.state === "green" && supplied.sha === candidate) return supplied;
-	if (process.env.OMP_KIT_LAND_REUSE_PR_CI !== "1") return null;
+export function exactCandidateGreenPrCi(repo: string, candidate: string, supplied?: PrCiVerdict, allowedBase?: string): ExactCandidateCiReuse {
+	if (supplied !== undefined && supplied.state === "green" && supplied.sha === candidate)
+		return suppliedReuse(repo, candidate, supplied, allowedBase);
 	const read = prCiForCommit(repo, candidate);
-	return read.state === "green" && read.sha === candidate ? read : null;
+	if (read.state === "not-applicable") return { kind: "not-applicable" };
+	if (read.state !== "green" || read.sha !== candidate) return { kind: "none" };
+	if (read.joined === false)
+		return { kind: "unbound", verdict: read, reason: "the declared CI has no passing cli-contracts join" };
+	const reason = bindingRefusal(repo, candidate, read, allowedBase);
+	return reason === null
+		? { kind: "eligible", verdict: read }
+		: { kind: "unbound", verdict: read, reason };
 }
 
 /** One stderr line naming the reused PR CI reading; no new refusal code. */
