@@ -1,1 +1,0 @@
-- Fix `omp-kit repro check` failing to retrieve results from RCH when the build directory contains symlinks. Builds can still use symlinks, and the check compares the regular files.

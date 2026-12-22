@@ -1,1 +1,0 @@
-- `omp-kit lessons doctor` reports malformed or unreadable local learning rows without changing the learning store or legacy lesson history.

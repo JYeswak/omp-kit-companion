@@ -1,1 +1,0 @@
-- `omp-kit verify` now regenerates the gitignored MANIFEST.tsv inside its replay export (via the candidate's own scripts/build-manifest.sh, only when absent), so acceptance boxes that read MANIFEST.tsv no longer fail ENOENT on a gap the candidate never made.

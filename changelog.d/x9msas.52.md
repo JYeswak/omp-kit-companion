@@ -1,1 +1,0 @@
-- A CI-changing pull request can use its trusted prior-policy check when GitHub also lists an unused replay workflow. Land still refuses if that replay ran.

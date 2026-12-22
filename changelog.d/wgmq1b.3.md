@@ -1,4 +1,0 @@
-- `omp-kit pipeline serve --selfdrive` is an opt-in next-step pass (default off): it renders the shipped `loop/TEMPLATE.md` from `omp-kit next` for the one configured `--seat`/`--actor`, sends a fresh proven digest once, suppresses equal digests, refuses stale or `UNKNOWN` required facts while allowing optional `UNKNOWN` notes, and records results and outcome metrics in `selfdrive-sends.jsonl`.
-- Selfdrive dispatch probes the seat composer before any write, keeps a draft intact, re-arms after a draft clears or an unproven send, does not consume a digest for `WAITING:device`/`WAITING:owner` or `action_invalid`, and records `acted`/`advanced` or `no_action` from the tracker, ledger and files.
- - Register `pipeline serve --selfdrive` and `--selfdrive-pane` in the CLI command catalog.
- - Resolve the shipped selfdrive loop template and stages from the installed release root, falling back to the source-relative path only when no release asset is found.

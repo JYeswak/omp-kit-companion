@@ -1,1 +1,0 @@
-- `omp-kit verify` still closes an independently approved, passing export when the attempt ledger is unavailable. The result and tracker close record `NOT_RECORDED` with the recorder's reason; the close retains the box outcomes and acceptance digest without recording a ledger pass.

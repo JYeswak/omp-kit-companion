@@ -1,1 +1,0 @@
-- The release-notes check now honours a squash-merged pull request's own-line `[no-changelog] <reason>` waiver, the same rule it applies to direct commits, so a next-version advance PR landed through a squash no longer refuses the next release cut.

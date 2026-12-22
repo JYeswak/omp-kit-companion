@@ -1,1 +1,0 @@
-- Hosted release qualification tests for landing, export and shard transport no longer depend on incidental runner disk pressure. The installed disk-admission policy is unchanged.

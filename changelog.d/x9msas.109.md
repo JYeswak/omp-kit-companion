@@ -1,1 +1,0 @@
-- Release qualification no longer depends on the omp version. The test role pins no omp, the stored verdict key no longer includes omp (a PASS judged under an older omp is reused after a Tern update), the Studio and workers are admitted with any omp release, and an omp update during a suite run no longer discards the run. The omp release is logged with each run as evidence only.
