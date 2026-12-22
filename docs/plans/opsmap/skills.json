@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "8e54a945e99afda76c39eb1465ed75bd77bccb94e4b3a5be59824ef41c14d437",
+ "plan_sha256": "d2633622033e957acb990aef240ff42d35862cf82276396a6c09b210d3ea7d45",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
@@ -343,7 +343,7 @@
   {
    "section_id": "s004",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Constraints",
-   "text_sha256": "2f51ec43b5540a541da259ec7b404498945757ded8443cae20bb6a4c83abbc6f",
+   "text_sha256": "47aa5184b01d60d1847f268b1d3de5d3fcf6ad0829b6f9cee750c9384bfeb2f7",
    "traits": [
     "cli",
     "schema",
@@ -606,7 +606,7 @@
   {
    "section_id": "s006",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Tests",
-   "text_sha256": "378dd70c97c3a0ab8ca6d88fb476bd76b80ea6724478ed659f60e020555c219b",
+   "text_sha256": "914ea7ba6ca1ae3c369bb83ca7dc7fc6b0a807c870b9b44b2e474583feb1d09f",
    "traits": [
     "cli",
     "schema",
@@ -712,7 +712,7 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": "Test row 1 selector OPSMAP1 manifest v2 links asserts named validation codes",
+       "covered_by": "selector OPSMAP1 manifest v2 links asserts named validation codes",
        "reason": null
       }
      ]
@@ -1016,7 +1016,7 @@
   {
    "section_id": "s009",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Converter-ready items",
-   "text_sha256": "40a3ca7728a979b048dbe8b9884b0ec02efd4f554ecff8725dba3142b2a630c0",
+   "text_sha256": "f440ebf3acd06e9a2ae7dea7ff88af412fe5f80c3cfc29955fb59e8969593c12",
    "traits": [
     "cli",
     "schema",
@@ -1165,7 +1165,7 @@
   {
    "section_id": "s010",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
-   "text_sha256": "a95f5a017207afaf7dde71510329379bd6b2990fead1aa19398e76d943ce7dab",
+   "text_sha256": "09d22523cfd97aeaf1a10da6a1b1dfe6334a3786bdc630cc842162c0e63e2928",
    "traits": [],
    "ranked": [
     {
@@ -1173,20 +1173,8 @@
      "score": 2.805
     },
     {
-     "skill": "git-commit-craftsman",
-     "score": 2.223
-    },
-    {
      "skill": "billing-dispute-resolution",
      "score": 2.176
-    },
-    {
-     "skill": "commit",
-     "score": 2.114
-    },
-    {
-     "skill": "canonical-owner-runtime-state",
-     "score": 1.499
     },
     {
      "skill": "zesttube-engine-doctrine",
@@ -1199,14 +1187,6 @@
     {
      "skill": "isp-billing",
      "score": 1.229
-    },
-    {
-     "skill": "design",
-     "score": 1.18
-    },
-    {
-     "skill": "existing-plan-reality-check",
-     "score": 1.16
     }
    ],
    "chosen": [
@@ -1222,18 +1202,6 @@
      ]
     },
     {
-     "skill": "git-commit-craftsman",
-     "author": "jeffrey",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply git-commit-craftsman's must-have items to this section",
-       "covered_by": "Plan-miss ledger records the revision 1 live-apply miss and its commit-bound repair; implementation commits carry Bead trailers",
-       "reason": null
-      }
-     ]
-    },
-    {
      "skill": "billing-dispute-resolution",
      "author": "ZestStream.ai <josh@zeststream.ai>",
      "source": "agents:user",
@@ -1242,6 +1210,17 @@
        "item": "apply billing-dispute-resolution's must-have items to this section",
        "covered_by": null,
        "reason": "No billing dispute domain in this mission."
+      }
+     ]
+    },
+    {
+     "skill": "zesttube-engine-doctrine",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply zesttube-engine-doctrine's must-have items to this section",
+       "covered_by": null,
+       "reason": "No ZestTube episode, grader or publish pipeline is touched; the map is a companion docs/script change."
       }
      ]
     }

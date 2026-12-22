@@ -1,4 +1,4 @@
-# OPSMAP1 (revision 5): independent expected observations
+# OPSMAP1 (revision 6): independent expected observations
 
 Expected observations, not execution receipts. An examiner compares the parent assertion and each named
 mutation on the candidate. Every planted run uses the identical named test selector as its control and
@@ -102,16 +102,19 @@ elapsed_ms}`.
 - Control: parse each workflow's `jobs.<job>.steps`; find the active step whose `run` is
   `bun scripts/lifecycle-check.ts --check` (the lifecycle manifest step) and record its job id and its exact
   `if` value; assert that exact value is `matrix.suite == 'core' || matrix.suite == 'core-1'`; assert the
-  same job holds an active (non-comment, not `if: false`) step whose `run` contains
-  `scripts/lifecycle-check.ts --operations-map-check` and whose `if` equals the lifecycle step's condition
-  exactly. Run the registered command (`bun scripts/lifecycle-check.ts --operations-map-check --root
-  <fixture>`) against a matching fixture (rc 0) and a document with one mutated value (rc 1 and
-  `OPSMAP_DOC_DRIFT`).
-- Negative specimens rejected by the same assertions: an operations-map step whose `if` is only
+  same job holds an active (non-comment, not `if: false`) step whose trimmed `run` equals exactly
+  `bun scripts/lifecycle-check.ts --operations-map-check` (no prefix, suffix, shell chaining such as
+  `|| true`, or environment prefix), whose `if` equals the lifecycle step's condition exactly, and whose
+  `continue-on-error` is absent or false. Run the registered command (`bun scripts/lifecycle-check.ts
+  --operations-map-check --root <fixture>`) against a matching fixture (rc 0) and a document with one
+  mutated value (rc 1 and `OPSMAP_DOC_DRIFT`).
+- Negative specimens rejected by the same assertions: an operations-map step whose `if` is
   `matrix.suite == 'core'` (drops `core-1`, so sharded push runs skip it); a commented-out step line; a step
-  with `if: false`; an operations-map step in a different job from the lifecycle check.
+  with `if: false`; an operations-map step in a different job; a step whose `run` is
+  `echo bun scripts/lifecycle-check.ts --operations-map-check`; a step whose `run` is
+  `bun scripts/lifecycle-check.ts --operations-map-check || true`; a step with `continue-on-error: true`.
 - Planted at parent (`OPSMAP_CI` = parent `ci.yml` copy): the same-job step assertion fails because the
-  parent has the lifecycle-check step but no `--operations-map-check` token. Control: `1 pass`.
+  parent has the lifecycle-check step but no operations-map step. Control: `1 pass`.
 
 ## derive census split (tests/cli/operations-map.test.ts)
 
@@ -124,20 +127,27 @@ elapsed_ms}`.
   other-dir ignored. Source root is made read-only-checksummed: record the sorted list of relative paths,
   sizes and mtimes (or sha256) before and after the run; they are unchanged after (no file written under
   <source>).
-- Output root: an empty directory with no `ha` ledger, no `.git`, no untracked files; before the run the
-  output root has none of the two files; after the run it contains `docs/operations-map.metrics.json` (with
-  land_tip n 4 median 300 p95 900, conveyor sampled_attempts 2 end_states {CLOSED:1, "BLOCKED:needs-spec":1},
-  neither unknown) and `docs/operations-map.md` equal to the golden for those metrics; a second run
-  is byte-identical.
+- Output fixture root: seeded with a valid version 2 manifest at `docs/lifecycle.json` (rows with links,
+  speeds, breaks; each row's doc and test path is a fixture-local file created in the root, e.g. `doc.md` and
+  `test.ts`, as in tests/cli/lifecycle.test.ts fixtureManifest) so manifest validation passes on that root;
+  the two generated outputs `docs/operations-map.metrics.json` and `docs/operations-map.md` are absent before
+  the run. No `.git`, no ledger directory, no files beyond the manifest and its referenced paths. After the
+  run the root holds both outputs: land_tip n 4 median 300 p95 900; conveyor sampled_attempts 2, end_states
+  {CLOSED:1, "BLOCKED:needs-spec":1}, neither unknown; `docs/operations-map.md` equals the golden for those
+  inputs; a second run is byte-identical.
 - Planted at parent: the parent script rejects `--operations-map-derive` with exit 2; control `1 pass`.
 
 ## shipped breaks map (tests/cli/operations-map.test.ts)
 
 `OPSMAP1 shipped breaks map` runs the script named by `process.env.OPSMAP_SCRIPT` (planted parent) or
-`scripts/lifecycle-check.ts` with `--operations-map-derive --root <fixture>` where the fixture uses the
-shipped `docs/lifecycle.json` (copied from the repo) and a metrics snapshot containing all 21 non-CLOSED
-2026-12-22 classes plus CLOSED and an unknown class.
+`scripts/lifecycle-check.ts` with `--operations-map-derive --census-root <source> --root <output>`.
 
+- Census fixture: `<source>/var/pipeline` holds one terminal ledger per state class for the 23 states of the
+  2026-12-22 census (the 21 concrete non-CLOSED classes, CLOSED, and one unknown class `BLOCKED:mystery`),
+  each `v:1` ledger naming the census root as its `repo`, plus an events file with 2 PUBLISHED rows.
+- Output fixture root: a copy of the shipped `docs/lifecycle.json` and copies of every doc and test path that
+  manifest names (from the repo root, same relative paths) so validation passes; the two generated outputs
+  are absent before the run and produced by this derive run (the snapshot is derive OUTPUT, never its input).
 - Expected table asserted independently in the test: the complete 21-entry class to phase mapping —
   plan: BLOCKED:plan-gate, BLOCKED:needs-spec, BLOCKED:admit:preflight, BLOCKED:packet-over-budget;
   build: BLOCKED:pr-open, BLOCKED:ROLE_NO_RESULT, BLOCKED:ROLE_TIMEOUT, BLOCKED:SECOND_REVIEW_STALE,
@@ -148,6 +158,7 @@ shipped `docs/lifecycle.json` (copied from the repo) and a metrics snapshot cont
   The rendered `docs/operations-map.md` must assign each of the 21 classes to its phase in the Breaks table;
   CLOSED is not in Breaks and the unknown class `BLOCKED:mystery` appears in Unmapped; the manifest breaks
   count is 21.
-- Negative specimens required to fail the assertion: a manifest copy with one class deleted (20 entries);
-  a manifest copy with BLOCKED:boxes-open moved from verify to plan; a manifest copy with a wildcard string.
+- Negative specimens required to fail the assertion (manifest copy in the output fixture): one class deleted
+  (20 entries); BLOCKED:boxes-open moved from verify to plan; a wildcard string entry (`BLOCKED:ROLE_*`)
+  added in place of its concrete classes.
 - Planted at parent: the parent script rejects `--operations-map-derive` with exit 2; control `1 pass`.
