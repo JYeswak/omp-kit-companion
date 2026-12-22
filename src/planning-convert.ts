@@ -15,7 +15,7 @@ import { shellTokens } from "./fleet-guard/scratch.ts";
 type PlanItem = {
 	slug: string;
 	title: string;
-	line: number;
+	line: number; endLine: number;
 	type: string;
 	priority: string;
 	labels: string[];
@@ -85,8 +85,8 @@ export type PlanningAdmissionBinding = {
 	plan_sha256: string; acceptance_sha256: string; oracle_sha256: string; review_sha256: string; dag_sha256: string;
 	projection: LandedNode[]; delivery: DeliveryBinding; proof: typeof ADMISSION_PROOF; receipt_sha256: string;
 };
-type PlanningAdmission = { verdict: "PASS"; diagnostics: []; binding: PlanningAdmissionBinding }
-	| { verdict: "FAIL" | "UNKNOWN"; diagnostics: AdmissionDiagnostic[] };
+type PlanningAdmission = { verdict: "PASS"; diagnostics: []; binding: PlanningAdmissionBinding; other_mission_blocks_skipped: number }
+	| { verdict: "FAIL" | "UNKNOWN"; diagnostics: AdmissionDiagnostic[]; other_mission_blocks_skipped?: number };
 type PlanningAdmissionOptions = {
 	planPath: string; mission: string; trackerRoot: string; allowedRoot?: string;
 	env?: NodeJS.ProcessEnv; deadlineMs?: number;
@@ -102,7 +102,7 @@ type ConvertReport = {
 	admission?: PlanningAdmission;
 	plan_path: string;
 	db_dir: string;
-	candidate_blocks: number;
+	candidate_blocks: number; other_mission_blocks_skipped: number;
 	items_parsed: number;
 	beads_created: number;
 	total_beads_created: number;
@@ -167,11 +167,7 @@ export function isSlug(value: string): boolean {
 	return true;
 }
 
-function isValidLabel(value: string): boolean {
-	if (!value) return false;
-	for (const character of value) if (!ALLOWED_LABEL_CHARS.includes(character)) return false;
-	return true;
-}
+function isValidLabel(value: string): boolean { return Boolean(value) && [...value].every((character) => ALLOWED_LABEL_CHARS.includes(character)); }
 function headerFromLine(line: string): BlockHeader | null {
 	const trimmed = line.trim();
 	if (!trimmed.startsWith("### ")) return null;
@@ -216,9 +212,7 @@ function parseTypeAndPriority(value: string): { type: string; priority: string |
 	return { type: value.trim(), priority: null };
 }
 
-function fieldValue(fields: Map<string, string[]> , key: string): string {
-	return (fields.get(key) ?? []).join("\n").trim();
-}
+function fieldValue(fields: Map<string, string[]>, key: string): string { return (fields.get(key) ?? []).join("\n").trim(); }
 
 function parseDelimited(value: string): string[] {
 	const values: string[] = [];
@@ -236,10 +230,7 @@ function parseDelimited(value: string): string[] {
 	return values;
 }
 
-function requiredFieldError(fields: Map<string, string[]>, key: string): string | null {
-	if (!fields.has(key) || (key !== "depends-on" && !fieldValue(fields, key))) return "required field `" + key + ":` is missing or empty";
-	return null;
-}
+function requiredFieldError(fields: Map<string, string[]>, key: string): string | null { return !fields.has(key) || (key !== "depends-on" && !fieldValue(fields, key)) ? "required field `" + key + ":` is missing or empty" : null; }
 
 function parseBlock(lines: string[], header: BlockHeader, line: number): { item: PlanItem | null; reasons: string[] } {
 	const fields = new Map<string, string[]>();
@@ -295,7 +286,7 @@ function parseBlock(lines: string[], header: BlockHeader, line: number): { item:
 	const item: PlanItem = {
 		slug: header.slug,
 		title: header.title,
-		line,
+		line, endLine: line,
 		type: fieldValue(fields, "type"),
 		priority: fieldValue(fields, "priority"),
 		labels,
@@ -352,7 +343,7 @@ function parsePlan(source: string): ParsedPlan {
 			else {
 				const parsed = parseBlock(lines.slice(contentStart, closing), header, blockLine);
 				if (!parsed.item) unparseable.push({ line: blockLine, slug: header.slug || null, heading: lines[contentStart]!, reasons: parsed.reasons });
-				else items.push(parsed.item);
+				else { parsed.item.endLine = closing + 1; items.push(parsed.item); }
 			}
 		}
 		lineIndex = closing < lines.length ? closing + 1 : lines.length;
@@ -531,6 +522,13 @@ function coverageFindings(items: PlanItem[]): CoverageFinding[] {
 		}
 	}
 	return findings;
+}
+
+/** PLANADMITSCOPE1: blocks labelled for other missions are skipped and counted; unlabelled blocks stay judged. */
+function missionScope(items: PlanItem[], mission: string): { items: PlanItem[]; skipped: PlanItem[] } {
+	const own = "mission:" + mission;
+	const skipped = new Set(items.filter((item) => { const labels = item.labels.filter((label) => label.startsWith("mission:")); return labels.length > 0 && !labels.includes(own); }));
+	return { items: items.filter((item) => !skipped.has(item)), skipped: [...skipped] };
 }
 
 function itemFindings(items: PlanItem[], mission: string): ItemFinding[] {
@@ -846,6 +844,7 @@ function reportText(data: ConvertReport): string {
 		"Plan: " + data.plan_path,
 		data.apply ? "Tracker root: " + (data.tracker_root ?? data.db_dir) : "Isolated database directory: " + data.db_dir,
 		"Items parsed: " + data.items_parsed,
+		...(data.other_mission_blocks_skipped ? ["Other mission blocks skipped: " + data.other_mission_blocks_skipped] : []),
 		"Plan beads created: " + data.beads_created + "; total beads including parent epic: " + data.total_beads_created,
 		"Parent epic: " + (data.parent_epic_id ?? "not created"),
 	];
@@ -944,7 +943,7 @@ function finish(data: ConvertReport, code: BrExitCode): PresentationResult {
 
 function baseReport(planPath: string, mission: string, dbDir: string): ConvertReport {
 	return {
-		kind: "planning-convert", overall: "FINDINGS", mission, plan_path: planPath, db_dir: dbDir,
+		kind: "planning-convert", overall: "FINDINGS", mission, plan_path: planPath, db_dir: dbDir, other_mission_blocks_skipped: 0,
 		candidate_blocks: 0, items_parsed: 0, beads_created: 0, total_beads_created: 0, parent_epic_id: null,
 		created_items: [], create_failures: [], dependency_edges: [], dependency_failures: [], dependency_cycles: [],
 		uncovered_what_letters: [], unparseable_blocks: [], item_findings: [],
@@ -1560,11 +1559,12 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 		return finish({ ...initial, overall: "REFUSED", item_findings: unknownFindings }, 1);
 	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd }); const mustReport = checkPlanMustEnforcers(source);
 	const items = parsed.items;
-	const findings = itemFindings(items, mission);
-	const coverage = coverageFindings(items);
-	const graph = planCycles(items);
+	const scope = options.apply ? missionScope(items, mission) : { items, skipped: [] as PlanItem[] };
+	const findings = itemFindings(scope.items, mission);
+	const coverage = coverageFindings(scope.items);
+	const graph = planCycles(scope.items);
 	Object.assign(initial, {
-		candidate_blocks: parsed.candidateBlocks,
+		candidate_blocks: parsed.candidateBlocks, other_mission_blocks_skipped: scope.skipped.length,
 		items_parsed: items.length,
 		unparseable_blocks: parsed.unparseable,
 		item_findings: findings,
@@ -1574,7 +1574,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	});
 	if (!items.length && !parsed.unparseable.length)
 		return refuse("NO_PLAN_ITEMS", "no executable plan items found: executable items must sit inside a fenced ```text block");
-	if (options.apply) return runPlanningConvertApply(initial, items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
+	if (options.apply) return runPlanningConvertApply(initial, scope.items, parsed.candidateSlugs, cwd, options.trackerRoot, options.actor, options.amendAcceptance === true);
 	initial.planning_stations = checkPlanningStations(source, items, cwd, parsed.reviewLines.length > 0);
 	if (initial.planning_stations.status === "FAIL") return finish(initial, 1);
 	const database = safeDbDirectory(requestedDb, cwd);
@@ -1827,8 +1827,7 @@ function duplicateNegativeScopes(item: PlanItem): string[] {
 	return whatLetters(item.what).filter(letter => Boolean(duplicates & (1 << (letter.charCodeAt(0) - 97))));
 }
 
-function checkAdmissionPlan(parsed: ParsedPlan, mission: string, diagnostics: AdmissionDiagnostic[]) {
-	const items = parsed.items;
+function checkAdmissionPlan(parsed: ParsedPlan, mission: string, diagnostics: AdmissionDiagnostic[], items: PlanItem[]) {
 	const bySlug = new Map(items.map(item => [item.slug, item]));
 	const outputs = new Map(items.map(item => [item.slug, new Set(item.outputs)]));
 	const executable = items.filter(item => item.type !== "epic");
@@ -2111,10 +2110,11 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	} catch (error) {
 		return unknown("PLAN_READ_FAILED", String(error));
 	}
+	const scope = missionScope(parsed.items, mission);
 	try {
-		checkAdmissionPlan(parsed, mission, diagnostics);
-		for (const finding of checkPlanUnknowns(source)) diagnostics.push(finding);
-		for (const item of checkPlanCitations(source, { root: cwd }).findings) diagnostics.push({ code: item.code, line: item.line, message: item.message });
+		checkAdmissionPlan(parsed, mission, diagnostics, scope.items);
+		for (const finding of checkPlanUnknowns(source)) if (!scope.skipped.some((item) => finding.line >= item.line && finding.line <= item.endLine)) diagnostics.push(finding);
+		for (const item of checkPlanCitations(source, { root: cwd }).findings) if (!scope.skipped.some((entry) => item.line >= entry.line && item.line <= entry.endLine)) diagnostics.push({ code: item.code, line: item.line, message: item.message });
 	}
 	catch (error) { return unknown("PLAN_GRAPH_UNREADABLE", String(error)); }
 	const review = parseAdmissionReview(parsed.reviewLines);
@@ -2127,13 +2127,13 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_ADMIT", message: `the reviewer ${review.reviewer} is the admitting actor ${admittingActor} (base seat ${seatIdentityBase(review.reviewer)})` }] };
 	if (review.author !== null && sameSeatIdentity(review.reviewer, review.author))
 		return { verdict: "FAIL", diagnostics: [...diagnostics, { code: "REVIEW_SELF_REVIEW", message: `the reviewer ${review.reviewer} is the recorded plan author ${review.author} (base seat ${seatIdentityBase(review.reviewer)})` }] };
-	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
+	if (diagnostics.length) return { verdict: "FAIL", diagnostics, other_mission_blocks_skipped: scope.skipped.length };
 	let reviewDigest: string;
 	try { reviewDigest = readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256; }
 	catch (error) {
 		return { verdict: "FAIL", diagnostics: [{ code: "REVIEW_EVIDENCE_UNREADABLE", target: review.evidence, message: String(error) }] };
 	}
-	const oracles = readAdmissionOracles(parsed.items, planDir, diagnostics);
+	const oracles = readAdmissionOracles(scope.items, planDir, diagnostics);
 	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
 	const tracker = safeTrackerRoot(options.trackerRoot, cwd);
 	if ("error" in tracker) return unknown("TRACKER_UNREADABLE", tracker.error);
@@ -2152,14 +2152,14 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 		return new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
 	};
 	let observation: AdmissionProjection;
-	try { observation = observeAdmissionProjection(parsed.items, mission, readNative, diagnostics); }
+	try { observation = observeAdmissionProjection(scope.items, mission, readNative, diagnostics); }
 	catch (error) { return unknown("TRACKER_READ_FAILED", String(error)); }
 	if (diagnostics.length) return { verdict: "FAIL", diagnostics };
 	const delivery = nativeDelivery(review.delivery, observation.projection, diagnostics);
 	if (delivery === null) return { verdict: "FAIL", diagnostics };
 	const oracleJson = JSON.stringify(oracles);
 	try {
-		if (readPlan().sha256 !== plan.sha256 || JSON.stringify(readAdmissionOracles(parsed.items, planDir, diagnostics)) !== oracleJson
+		if (readPlan().sha256 !== plan.sha256 || JSON.stringify(readAdmissionOracles(scope.items, planDir, diagnostics)) !== oracleJson
 			|| readAdmissionFile(planDir, review.evidence, MAX_PLAN_BYTES).sha256 !== reviewDigest
 			|| diagnostics.length || performance.now() >= deadline)
 			return unknown("ADMISSION_INPUT_DRIFT", "Plan, oracle or review changed or the admission deadline elapsed during readback");
@@ -2169,7 +2169,7 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 		acceptance_sha256: sha256Hex(JSON.stringify(acceptance)), oracle_sha256: sha256Hex(oracleJson),
 		review_sha256: sha256Hex(JSON.stringify([parsed.reviewLines[0], reviewDigest])), dag_sha256: sha256Hex(JSON.stringify(projection)),
 		delivery, proof: ADMISSION_PROOF };
-	return { verdict: "PASS", diagnostics: [], binding: { ...inputs, projection, receipt_sha256: sha256Hex(JSON.stringify(inputs)) } };
+	return { verdict: "PASS", diagnostics: [], binding: { ...inputs, projection, receipt_sha256: sha256Hex(JSON.stringify(inputs)) }, other_mission_blocks_skipped: scope.skipped.length };
 }
 
 export function runPlanningAdmission(options: PlanningAdmissionOptions): PresentationResult {
@@ -2177,7 +2177,7 @@ export function runPlanningAdmission(options: PlanningAdmissionOptions): Present
 	report.tracker_root = resolve(options.trackerRoot);
 	if (options.actor !== undefined) report.actor = options.actor;
 	const admitted = readPlanningAdmission(options);
-	report.admission = admitted;
+	report.admission = admitted; report.other_mission_blocks_skipped = admitted.other_mission_blocks_skipped ?? 0;
 	if (admitted.verdict === "PASS") report.candidate_blocks = report.items_parsed = admitted.binding.projection.length;
 	report.overall = admitted.verdict === "PASS" ? "CLEAN" : admitted.verdict === "FAIL" ? "REFUSED" : "UNAVAILABLE";
 	return finish(report, admitted.verdict === "PASS" ? 0 : admitted.verdict === "FAIL" ? 1 : 3);
