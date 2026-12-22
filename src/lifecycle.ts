@@ -9,7 +9,7 @@
 // drift; the daily loop-close job (src/loop-close.ts) files or updates one
 // bead per gap. A human is never the scheduled consumer.
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, resolve, sep, isAbsolute } from "node:path";
 import { COMMANDS } from "./commands.ts";
 
 /** The eleven phases, in lifecycle order. */
@@ -28,6 +28,27 @@ export const LIFECYCLE_PHASES = [
 ] as const;
 export type LifecyclePhase = (typeof LIFECYCLE_PHASES)[number];
 
+/** Version 2 handoff from one phase to the next; `via: []` is a declared chain gap. */
+export interface LifecycleLink {
+	to: string;
+	/** Registry verb(s) (src/commands.ts) or existing repo-relative file path(s). */
+	via: string[];
+}
+
+/** Version 2 live source descriptor (speeds table). */
+export interface LifecycleSpeed {
+	name: string;
+	source: string;
+	field: string;
+	unit: string;
+}
+
+/** Version 2 conveyor end-state class to phase mapping (breaks table). */
+export interface LifecycleBreak {
+	class: string;
+	phase: string;
+}
+
 export interface LifecycleRow {
 	phase: string;
 	exit_criterion: string;
@@ -41,11 +62,17 @@ export interface LifecycleRow {
 	metric: string;
 	/** Honesty note about the row (e.g. automation with no registry verb); never a gap. */
 	note?: string | null;
+	/** Version 2 only: the handoff to the next phase; absent in version 1. */
+	links?: LifecycleLink[] | null;
 }
 
 export interface LifecycleManifest {
-	version: 1;
+	version: 1 | 2;
 	rows: LifecycleRow[];
+	/** Version 2 only: live source descriptors; absent in version 1. */
+	speeds?: LifecycleSpeed[] | null;
+	/** Version 2 only: conveyor end-state class to phase mapping; absent in version 1. */
+	breaks?: LifecycleBreak[] | null;
 }
 
 export type LifecycleFacet = "verbs" | "doc" | "test" | "metric";
@@ -108,8 +135,18 @@ function insideRoot(root: string, candidate: string): boolean {
 }
 
 /** Parsed-JSON boundary shapes: every field stays unknown until the checks below. */
-type RawManifest = { version?: unknown; rows?: unknown };
-type RawRow = { phase?: unknown; exit_criterion?: unknown; verbs?: unknown; doc?: unknown; test?: unknown; metric?: unknown; note?: unknown };
+type RawManifest = { version?: unknown; rows?: unknown; speeds?: unknown; breaks?: unknown };
+type RawRow = { phase?: unknown; exit_criterion?: unknown; verbs?: unknown; doc?: unknown; test?: unknown; metric?: unknown; note?: unknown; links?: unknown };
+
+function existingRepoFile(root: string, value: string): boolean {
+	const absolute = resolve(root, value);
+	if (!insideRoot(root, absolute)) return false;
+	try {
+		return statSync(absolute).isFile();
+	} catch {
+		return false;
+	}
+}
 
 /** Structural validation against the registry and the tree; UNKNOWN metrics are gaps, never findings. */
 export function validateLifecycleManifest(manifest: unknown, root: string): string[] {
@@ -118,8 +155,9 @@ export function validateLifecycleManifest(manifest: unknown, root: string): stri
 	}
 	const doc = manifest as RawManifest;
 	const findings: string[] = [];
-	if (doc.version !== 1) {
-		findings.push("LIFECYCLE_MANIFEST_VERSION: manifest version must be 1");
+	const version = doc.version;
+	if (version !== 1 && version !== 2) {
+		findings.push("LIFECYCLE_MANIFEST_VERSION: manifest version must be 1 or 2");
 	}
 	if (!Array.isArray(doc.rows)) {
 		return [...findings, "LIFECYCLE_MANIFEST_SHAPE: manifest rows is not an array"];
@@ -132,7 +170,7 @@ export function validateLifecycleManifest(manifest: unknown, root: string): stri
 			findings.push(`LIFECYCLE_MANIFEST_SHAPE: ${where} is not an object`);
 			return;
 		}
-		const { phase, exit_criterion, verbs: rowVerbs, doc: rowDoc, test: rowTest, metric, note } = entry as RawRow;
+		const { phase, exit_criterion, verbs: rowVerbs, doc: rowDoc, test: rowTest, metric, note, links: rowLinks } = entry as RawRow;
 		if (typeof phase !== "string" || !(LIFECYCLE_PHASES as readonly string[]).includes(phase)) {
 			findings.push(`LIFECYCLE_MANIFEST_UNKNOWN_PHASE: ${where} names no lifecycle phase`);
 			return;
@@ -184,7 +222,81 @@ export function validateLifecycleManifest(manifest: unknown, root: string): stri
 		if (note !== null && note !== undefined && (typeof note !== "string" || note.trim() === "")) {
 			findings.push(`LIFECYCLE_MANIFEST_NOTE: phase ${phase} note is not nonempty text`);
 		}
+		if (version === 2) {
+			if (!Array.isArray(rowLinks)) {
+				findings.push(`LIFECYCLE_LINK_MISSING: phase ${phase} has no links array`);
+			} else {
+				rowLinks.forEach((rawLink: unknown, linkIndex: number) => {
+					if (typeof rawLink !== "object" || rawLink === null || Array.isArray(rawLink)) {
+						findings.push(`LIFECYCLE_LINK_MISSING: phase ${phase} link ${linkIndex} is not an object`);
+						return;
+					}
+					const { to, via } = rawLink as { to?: unknown; via?: unknown };
+					if (typeof to !== "string" || !(LIFECYCLE_PHASES as readonly string[]).includes(to)) {
+						findings.push(`LIFECYCLE_LINK_UNKNOWN_PHASE: phase ${phase} link to ${JSON.stringify(to)} is not a lifecycle phase`);
+						return;
+					}
+					if (!Array.isArray(via) || via.some(linkVia => typeof linkVia !== "string" || linkVia === "")) {
+						findings.push(`LIFECYCLE_LINK_VIA_UNRESOLVED: phase ${phase} link to ${to} via is not an array of nonempty strings`);
+						return;
+					}
+					for (const rawVia of via) {
+						const viaEntry = rawVia as string;
+						if (verbs.includes(viaEntry)) continue;
+						if (!isAbsolute(viaEntry) && existingRepoFile(root, viaEntry)) continue;
+						findings.push(`LIFECYCLE_LINK_VIA_UNRESOLVED: phase ${phase} link to ${to} via ${JSON.stringify(viaEntry)} is neither a registry verb nor an existing repo path`);
+					}
+				});
+			}
+		}
 	});
+	if (version === 2) {
+		if (!Array.isArray(doc.speeds)) {
+			findings.push("LIFECYCLE_SPEEDS_MISSING: manifest has no speeds array");
+		} else {
+			const names: Record<string, true> = {};
+			doc.speeds.forEach((rawSpeed: unknown, index: number) => {
+				if (typeof rawSpeed !== "object" || rawSpeed === null || Array.isArray(rawSpeed)) {
+					findings.push(`LIFECYCLE_SPEEDS_INVALID: speed row ${index} is not an object`);
+					return;
+				}
+				const { name, source, field, unit } = rawSpeed as { name?: unknown; source?: unknown; field?: unknown; unit?: unknown };
+				if (
+					typeof name !== "string" || name === "" ||
+					typeof source !== "string" || source === "" ||
+					typeof field !== "string" || field === "" ||
+					typeof unit !== "string" || unit === ""
+				) {
+					findings.push(`LIFECYCLE_SPEEDS_INVALID: speed row ${index} names a missing or empty name, source, field or unit`);
+					return;
+				}
+				if (names[name] === true) {
+					findings.push(`LIFECYCLE_SPEEDS_INVALID: speed name ${JSON.stringify(name)} appears twice`);
+					return;
+				}
+				names[name] = true;
+			});
+		}
+		if (!Array.isArray(doc.breaks)) {
+			findings.push("LIFECYCLE_BREAKS_MISSING: manifest has no breaks array");
+		} else {
+			doc.breaks.forEach((rawBreak: unknown, index: number) => {
+				if (typeof rawBreak !== "object" || rawBreak === null || Array.isArray(rawBreak)) {
+					findings.push(`LIFECYCLE_BREAKS_INVALID: break row ${index} is not an object`);
+					return;
+				}
+				const { class: breakClass, phase: breakPhase } = rawBreak as { class?: unknown; phase?: unknown };
+				if (typeof breakClass !== "string" || breakClass.trim() === "" || breakClass.includes("*")) {
+					findings.push(`LIFECYCLE_BREAKS_INVALID: break row ${index} names no exact class string`);
+					return;
+				}
+				if (typeof breakPhase !== "string" || !(LIFECYCLE_PHASES as readonly string[]).includes(breakPhase)) {
+					findings.push(`LIFECYCLE_BREAKS_UNKNOWN_PHASE: break ${breakClass} names unknown phase ${JSON.stringify(breakPhase)}`);
+					return;
+				}
+			});
+		}
+	}
 	for (const phase of LIFECYCLE_PHASES) {
 		if (seen[phase] !== true) {
 			findings.push(`LIFECYCLE_MANIFEST_MISSING_PHASE: no row for phase ${phase}`);

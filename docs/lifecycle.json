@@ -1,8 +1,46 @@
 {
-	"version": 1,
+	"version": 2,
+	"speeds": [
+		{
+			"name": "land_tip_elapsed",
+			"source": "git-dir:omp-kit/land-tip-events.jsonl",
+			"field": "elapsed_ms",
+			"unit": "ms"
+		},
+		{
+			"name": "conveyor_end_states",
+			"source": "dir:var/pipeline",
+			"field": "state",
+			"unit": "count"
+		}
+	],
+	"breaks": [
+		{ "class": "BLOCKED:plan-gate", "phase": "plan" },
+		{ "class": "BLOCKED:needs-spec", "phase": "plan" },
+		{ "class": "BLOCKED:admit:preflight", "phase": "plan" },
+		{ "class": "BLOCKED:packet-over-budget", "phase": "plan" },
+		{ "class": "BLOCKED:pr-open", "phase": "build" },
+		{ "class": "BLOCKED:ROLE_NO_RESULT", "phase": "build" },
+		{ "class": "BLOCKED:ROLE_TIMEOUT", "phase": "build" },
+		{ "class": "BLOCKED:SECOND_REVIEW_STALE", "phase": "build" },
+		{ "class": "BLOCKED:replay-fail", "phase": "build" },
+		{ "class": "BLOCKED:replay-checkout", "phase": "build" },
+		{ "class": "PARKED:pr-ci-red", "phase": "build" },
+		{ "class": "BLOCKED:pr-ci-unavailable", "phase": "build" },
+		{ "class": "CANCELLED:operator", "phase": "build" },
+		{ "class": "BLOCKED:land--15", "phase": "build" },
+		{ "class": "BLOCKED:reviewer-gate", "phase": "build" },
+		{ "class": "BLOCKED:BUILDER_NOT_DONE", "phase": "build" },
+		{ "class": "BLOCKED:CANDIDATE_ESCAPES_PATHS", "phase": "build" },
+		{ "class": "BLOCKED:CANDIDATE_NOT_DESCENDANT", "phase": "build" },
+		{ "class": "BLOCKED:pr-land-unverified", "phase": "build" },
+		{ "class": "BLOCKED:verify-refused", "phase": "verify" },
+		{ "class": "BLOCKED:boxes-open", "phase": "verify" }
+	],
 	"rows": [
 		{
 			"phase": "discover",
+			"links": [{ "to": "validate", "via": ["intake"] }],
 			"exit_criterion": "A user need is recorded as checkable text.",
 			"verbs": ["intake"],
 			"doc": "docs/phases.md",
@@ -12,6 +50,7 @@
 		},
 		{
 			"phase": "validate",
+			"links": [{ "to": "plan", "via": [] }],
 			"exit_criterion": "The need survives a falsifiable proposition (problem, appetite, price).",
 			"verbs": [],
 			"doc": null,
@@ -20,6 +59,7 @@
 		},
 		{
 			"phase": "plan",
+			"links": [{ "to": "build", "via": ["planning convert"] }],
 			"exit_criterion": "Beads carry what, why and acceptance with no uncovered letters.",
 			"verbs": ["planning score", "planning convert", "mission validate", "mission anchor"],
 			"doc": "docs/mission-anchor-mapping.md",
@@ -28,6 +68,7 @@
 		},
 		{
 			"phase": "build",
+			"links": [{ "to": "verify", "via": ["land"] }],
 			"exit_criterion": "Checked work lands on main through a gate.",
 			"verbs": ["land", "scratch new"],
 			"doc": "docs/land.md",
@@ -36,6 +77,7 @@
 		},
 		{
 			"phase": "verify",
+			"links": [{ "to": "release", "via": ["verify"] }],
 			"exit_criterion": "Shipped behavior is proven live, not just green in CI.",
 			"verbs": ["verify", "preflight commit"],
 			"doc": "docs/phases.md",
@@ -45,6 +87,7 @@
 		},
 		{
 			"phase": "release",
+			"links": [{ "to": "launch", "via": ["scripts/release-local.sh"] }],
 			"exit_criterion": "A signed, reversible release reaches users.",
 			"verbs": [],
 			"doc": "docs/release-procedure.md",
@@ -54,6 +97,7 @@
 		},
 		{
 			"phase": "launch",
+			"links": [{ "to": "operate", "via": ["milestone launch"] }],
 			"exit_criterion": "Readiness (asset freeze, runbook, value metric, rollback) is pinned before users arrive.",
 			"verbs": ["milestone launch"],
 			"doc": "docs/phases.md",
@@ -62,6 +106,7 @@
 		},
 		{
 			"phase": "operate",
+			"links": [{ "to": "measure-value", "via": ["value"] }],
 			"exit_criterion": "Services stay green and support answers.",
 			"verbs": ["service status", "service run"],
 			"doc": "docs/service-contract.md",
@@ -70,6 +115,7 @@
 		},
 		{
 			"phase": "measure-value",
+			"links": [{ "to": "revenue", "via": [] }],
 			"exit_criterion": "Each managed project reports its user-value metric against target.",
 			"verbs": ["value"],
 			"doc": "docs/phases.md",
@@ -79,6 +125,7 @@
 		},
 		{
 			"phase": "revenue",
+			"links": [{ "to": "learn", "via": [] }],
 			"exit_criterion": "Pricing and collection exist for the value delivered.",
 			"verbs": [],
 			"doc": null,
@@ -87,6 +134,7 @@
 		},
 		{
 			"phase": "learn",
+			"links": [{ "to": "discover", "via": ["mine", "lessons add"] }],
 			"exit_criterion": "Every rung files lessons and the mine replays them.",
 			"verbs": ["mine", "lessons add"],
 			"doc": "docs/phases.md",
