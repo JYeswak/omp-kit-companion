@@ -1,6 +1,6 @@
 # OPSMAP1 — One derived operations map: chain links, speeds and breaks
 
-**Revision 4; 2026-12-22.** Mission `opsmap`. Revision 4 answers the ReviewOpsMapR3 objections: the CI step check pins the lifecycle step's complete condition `matrix.suite == 'core' || matrix.suite == 'core-1'` in the same job as the lifecycle check in both workflows and rejects a condition naming core without core-1 or a disabled step; the breaks map enumerates every concrete 2026-12-22 histogram class with exact-string matching and an Unmapped table for genuinely unknown classes; the operate to measure-value link uses one label (`value`); and the metadata names all seven test selectors, the golden determinism assertion and the canonical-root absolute admission invocation.
+**Revision 5; 2026-12-22.** Mission `opsmap`. Changes over revision 4 (ReviewOpsMapR4 findings): a separate `--census-root` input flag and `--root` output directory in the derive invocation, with a test comparing the census root before and after; a separate assertion of the shipped manifest's 21-class break mapping with negative specimens; selector names in place of test-row numbers in skills coverage.
 
 ## What it is
 
@@ -52,7 +52,7 @@ TARGET: A version 1 manifest will keep its current validation result and gap lis
 TARGET: The check mode will read committed files and work in an export with no `.git`, Enforcer: `scripts/lifecycle-check.ts --operations-map-check`, negative test: `OPSMAP1 doc drift`.
 TARGET: The CI step check will parse the active steps list in `.github/workflows/ci.yml` and `.github/workflows/ci-long.yml` and require an operations-map step in the same job as the lifecycle manifest step with the complete condition `matrix.suite == 'core' || matrix.suite == 'core-1'` and run `bun scripts/lifecycle-check.ts --operations-map-check`, rejecting a core-only condition that drops `core-1` or a disabled step, and run the registered command against a matching fixture and a drifted fixture, Enforcer: the registered step, negative test: `OPSMAP1 gate ci registration`.
 
-Rehearsal context (ledger_end_states reads `var/pipeline` under the process cwd and keeps ledgers whose `repo` resolves to that cwd, src/planning-stations.ts:95): run the convert dry-run and admission from the canonical companion root with the absolute plan path, for example `cd <companion root> && omp-kit planning convert --plan <checkout>/docs/plans/opsmap/PLANOPSMAP_v1.md --mission opsmap --dry-run --db <fresh dir> --json`. The observed baseline (17 CLOSED, 20 BLOCKED:plan-gate, 15 BLOCKED:needs-spec, 13 CANCELLED:operator out of 100 sampled terminal attempts) is a live measurement of `var/pipeline` on 2026-12-22 and is distinct from the export-mode `--operations-map-check` document check.
+Rehearsal context (ledger_end_states reads `var/pipeline` under the process cwd and keeps ledgers whose `repo` resolves to that cwd, src/planning-stations.ts:95): run the convert dry-run and admission from the canonical companion root with the absolute plan path, for example `cd <companion root> && omp-kit planning convert --plan <checkout>/docs/plans/opsmap/PLANOPSMAP_v1.md --mission opsmap --dry-run --db <fresh dir> --json`. Derivation input and output: `--operations-map-derive --census-root <canonical companion root> [--events <path>] --root <checkout root>` reads the event ledger (recordLandTipEvent output under the census git dir, src/land.ts:517-545) and the ledger directory `<census root>/var/pipeline` (keeping ledgers whose `repo` resolves to the census root), then writes the snapshot and the document under `--root` (paths listed in the derive item); the test byte-compares the census root before and after. `--operations-map-check --root <root>` reads those two committed files. The observed baseline (17 CLOSED, 20 BLOCKED:plan-gate, 15 BLOCKED:needs-spec, 13 CANCELLED:operator out of 100 sampled terminal attempts) is a live measurement of `var/pipeline` on 2026-12-22 and is distinct from the export-mode `--operations-map-check` document check.
 
 ## Gaps classified (measured 2026-12-22 from `docs/lifecycle.json:1`)
 
@@ -78,6 +78,8 @@ Chain handoff gaps represented as `via: []`: validate to plan, measure-value to 
 | Absent source is UNKNOWN and keeps the other source | A missing dir would print 0 or erase event medians | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` | Parent CLI rejects `--operations-map-derive` with exit 2 |
 | Clean-export check reports OPSMAP_DOC_DRIFT on a mutated document | The export has no .git, so a live derivation cannot run there | testing-metamorphic | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` | Parent CLI rejects `--operations-map-check` with exit 2 |
 | CI step is active in the same job and complete condition as the lifecycle check in both workflows and runs on fixtures | A core-only, commented or disabled step skips main pushes silently | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 gate ci registration$'` | Parent ci.yml has no active operations-map step; a mutation dropping core-1 fails |
+| Shipped manifest breaks map the complete 21-class census and the document renders every mapped class | A regenerated doc with a dropped or misrouted class otherwise passes fixture checks | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 shipped breaks map$'` | Parent CLI rejects `--operations-map-derive` with exit 2; mutation deleting one class or moving it to another phase fails the assertion |
+| Derivation reads a populated census root and writes into a clean output root without modifying the source | A derivation that reads the checkout's empty ledgers produces a useless snapshot | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive census root split$'` | Parent CLI rejects `--operations-map-derive` with exit 2 |
 
 ## Verbs
 
@@ -183,7 +185,7 @@ labels: mission:opsmap, opsmap
 depends-on: map-render
 existing: ompkit-0oxx27.3
 discovered-from: (none)
-WHAT: TARGET: (a) Add --operations-map-check and --operations-map-derive to scripts/lifecycle-check.ts: check renders docs/operations-map.md from docs/lifecycle.json plus docs/operations-map.metrics.json and exits 1 on OPSMAP_DOC_DRIFT, derive reads the git-dir event ledger (src/land.ts:517-545) and the result directory with the ledgerEndStates rules (export from src/planning-stations.ts), writes the snapshot and the document, cover with tests/cli/operations-map.test.ts.
+WHAT: TARGET: (a) Add --operations-map-check and --operations-map-derive to scripts/lifecycle-check.ts: check renders docs/operations-map.md from docs/lifecycle.json plus docs/operations-map.metrics.json and exits 1 on OPSMAP_DOC_DRIFT, derive reads the event ledger and the ledger directory under --census-root (src/land.ts:517-545, ledgerEndStates rules exported from src/planning-stations.ts) without writing there, writes the snapshot and the document under --root, cover census split, shipped breaks map and fixtures with tests/cli/operations-map.test.ts.
 paths: scripts/lifecycle-check.ts src/planning-stations.ts docs/operations-map.metrics.json docs/operations-map.md tests/cli/operations-map.test.ts changelog.d/
 plant-parent: scripts/lifecycle-check.ts main [a]
 WHY: The live event ledger is written by recordLandTipEvent under the git dir (src/land.ts:517-545) and the conveyor ledger sits at var/pipeline; an export has neither, so the doc check reads committed files.
@@ -197,6 +199,10 @@ ACCEPTANCE:
 - [ ] [a] [build] planted: Planted negative: OPSMAP1 derive absent source UNKNOWN at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` -> rc 1
 - [ ] [a] [build] control: OPSMAP1 doc drift: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` -> 1 pass
 - [ ] [a] [build] planted: Planted negative: OPSMAP1 doc drift at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` -> rc 1
+- [ ] [a] [build] control: OPSMAP1 derive census root split: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive census root split$'` -> 1 pass
+- [ ] [a] [build] planted: Planted negative: OPSMAP1 derive census root split at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive census root split$'` -> rc 1
+- [ ] [a] [build] control: OPSMAP1 shipped breaks map: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 shipped breaks map$'` -> 1 pass
+- [ ] [a] [build] planted: Planted negative: OPSMAP1 shipped breaks map at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 shipped breaks map$'` -> rc 1
 NO-CLAIM: Does not register a CI step.
 ```
 

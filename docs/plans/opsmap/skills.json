@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "1d06f99cae0052e5d285cc5716f995efaf53d7430a9bf32a0b08fc7a0a577406",
+ "plan_sha256": "8e54a945e99afda76c39eb1465ed75bd77bccb94e4b3a5be59824ef41c14d437",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
@@ -343,7 +343,7 @@
   {
    "section_id": "s004",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Constraints",
-   "text_sha256": "ae06b151d8632b3dbd46f6ac0c94cc5ade6c6d1a22340f10ecbebc3c4d7231f9",
+   "text_sha256": "2f51ec43b5540a541da259ec7b404498945757ded8443cae20bb6a4c83abbc6f",
    "traits": [
     "cli",
     "schema",
@@ -606,7 +606,7 @@
   {
    "section_id": "s006",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Tests",
-   "text_sha256": "d7f848aa90904af6e50072e71929b9fcd895d5c8c47748d064421543e963dcaf",
+   "text_sha256": "378dd70c97c3a0ab8ca6d88fb476bd76b80ea6724478ed659f60e020555c219b",
    "traits": [
     "cli",
     "schema",
@@ -679,7 +679,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": "Test rows 5 and 6 exact codes OPSMAP_DOC_DRIFT / OPSMAP_DOC_ABSENT; selector OPSMAP1 doc drift",
+       "covered_by": "Selector OPSMAP1 doc drift: exact codes OPSMAP_DOC_DRIFT / OPSMAP_DOC_ABSENT",
        "reason": null
       }
      ]
@@ -690,7 +690,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": "Test rows 3-5 run the script as a child with --operations-map-check/--operations-map-derive and assert exit codes",
+       "covered_by": "Selectors OPSMAP1 derive fixture counts / derive absent source UNKNOWN / doc drift / derive census root split / shipped breaks map run the script as a child and assert exit codes",
        "reason": null
       }
      ]
@@ -701,7 +701,7 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": "Test row 6 selector OPSMAP1 gate ci registration asserts the CI step",
+       "covered_by": "Selector OPSMAP1 gate ci registration asserts the same-job CI step and exact condition",
        "reason": null
       }
      ]
@@ -723,7 +723,7 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": "Test rows 1-2 and 4-5 pin v2 manifest links/facets, ledger and events fixtures with expected counts and lower median",
+       "covered_by": "Selectors OPSMAP1 manifest v2 links / manifest v2 facets / derive fixture counts / shipped breaks map pin v2 manifest, ledger and events fixtures with expected counts and lower median",
        "reason": null
       }
      ]
@@ -1016,7 +1016,7 @@
   {
    "section_id": "s009",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Converter-ready items",
-   "text_sha256": "e487b0ca84de01c2c506ccd90190c122ad1a8f9060765916a79c4f660f209968",
+   "text_sha256": "40a3ca7728a979b048dbe8b9884b0ec02efd4f554ecff8725dba3142b2a630c0",
    "traits": [
     "cli",
     "schema",

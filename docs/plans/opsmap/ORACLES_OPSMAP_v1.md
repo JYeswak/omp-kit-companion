@@ -1,4 +1,4 @@
-# OPSMAP1 (revision 4): independent expected observations
+# OPSMAP1 (revision 5): independent expected observations
 
 Expected observations, not execution receipts. An examiner compares the parent assertion and each named
 mutation on the candidate. Every planted run uses the identical named test selector as its control and
@@ -112,3 +112,42 @@ elapsed_ms}`.
   with `if: false`; an operations-map step in a different job from the lifecycle check.
 - Planted at parent (`OPSMAP_CI` = parent `ci.yml` copy): the same-job step assertion fails because the
   parent has the lifecycle-check step but no `--operations-map-check` token. Control: `1 pass`.
+
+## derive census split (tests/cli/operations-map.test.ts)
+
+`OPSMAP1 derive census root split` runs the script named by `process.env.OPSMAP_SCRIPT` (planted parent) or
+`scripts/lifecycle-check.ts` with `--operations-map-derive --census-root <source> --root <output>`.
+
+- Source fixture (census root): a git dir at `<source>/.git/omp-kit/land-tip-events.jsonl` with 4 PUBLISHED
+  rows [100,300,500,900] and one NOT_TIP row; `<source>/var/pipeline` with `a.json` CLOSED, `a.attempt1.json`
+  BLOCKED:plan-gate (older, deduped), `b.json` BLOCKED:needs-spec, `c.result.json` ignored, `d.json` repo
+  other-dir ignored. Source root is made read-only-checksummed: record the sorted list of relative paths,
+  sizes and mtimes (or sha256) before and after the run; they are unchanged after (no file written under
+  <source>).
+- Output root: an empty directory with no `ha` ledger, no `.git`, no untracked files; before the run the
+  output root has none of the two files; after the run it contains `docs/operations-map.metrics.json` (with
+  land_tip n 4 median 300 p95 900, conveyor sampled_attempts 2 end_states {CLOSED:1, "BLOCKED:needs-spec":1},
+  neither unknown) and `docs/operations-map.md` equal to the golden for those metrics; a second run
+  is byte-identical.
+- Planted at parent: the parent script rejects `--operations-map-derive` with exit 2; control `1 pass`.
+
+## shipped breaks map (tests/cli/operations-map.test.ts)
+
+`OPSMAP1 shipped breaks map` runs the script named by `process.env.OPSMAP_SCRIPT` (planted parent) or
+`scripts/lifecycle-check.ts` with `--operations-map-derive --root <fixture>` where the fixture uses the
+shipped `docs/lifecycle.json` (copied from the repo) and a metrics snapshot containing all 21 non-CLOSED
+2026-12-22 classes plus CLOSED and an unknown class.
+
+- Expected table asserted independently in the test: the complete 21-entry class to phase mapping —
+  plan: BLOCKED:plan-gate, BLOCKED:needs-spec, BLOCKED:admit:preflight, BLOCKED:packet-over-budget;
+  build: BLOCKED:pr-open, BLOCKED:ROLE_NO_RESULT, BLOCKED:ROLE_TIMEOUT, BLOCKED:SECOND_REVIEW_STALE,
+  BLOCKED:replay-fail, BLOCKED:replay-checkout, PARKED:pr-ci-red, BLOCKED:pr-ci-unavailable,
+  CANCELLED:operator, BLOCKED:land--15, BLOCKED:reviewer-gate, BLOCKED:BUILDER_NOT_DONE,
+  BLOCKED:CANDIDATE_ESCAPES_PATHS, BLOCKED:CANDIDATE_NOT_DESCENDANT, BLOCKED:pr-land-unverified;
+  verify: BLOCKED:verify-refused, BLOCKED:boxes-open.
+  The rendered `docs/operations-map.md` must assign each of the 21 classes to its phase in the Breaks table;
+  CLOSED is not in Breaks and the unknown class `BLOCKED:mystery` appears in Unmapped; the manifest breaks
+  count is 21.
+- Negative specimens required to fail the assertion: a manifest copy with one class deleted (20 entries);
+  a manifest copy with BLOCKED:boxes-open moved from verify to plan; a manifest copy with a wildcard string.
+- Planted at parent: the parent script rejects `--operations-map-derive` with exit 2; control `1 pass`.
