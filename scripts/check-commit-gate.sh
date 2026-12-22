@@ -21,6 +21,11 @@
 # against and the blob id of the gate file itself. pre-push-gate.sh reuses a record only when the
 # pushed tip matches every one of them, so committing and then publishing runs the gate once.
 #
+# OVNFSCOMMIT1: an ovnfs checkout is pinned detached at its base commit. Admit only a
+# checkout whose local ovnfs binding names a source and whose pinned base is its local
+# refs/remotes/origin/main; an unbound or stale-base checkout gets a typed refusal. A
+# plain side branch or linked worktree keeps the existing no-mirror exit.
+#
 # Usage: check-commit-gate.sh --prepare MSGFILE [--files PATH...]
 #        check-commit-gate.sh MSGFILE   (commit-msg: verify only)
 # --files builds commit --only's HEAD plus named working bytes in a private
@@ -141,9 +146,50 @@ fi
 hooks=$(git rev-parse --git-path hooks 2>/dev/null) || exit 0
 case "$hooks" in /*) ;; *) hooks="$(git rev-parse --show-toplevel)/$hooks" ;; esac
 gate="$hooks/hooks.d/pre-push/40-omp-kit-fresh-gate"
-[ "$(git symbolic-ref -q HEAD 2>/dev/null)" = refs/heads/main ] || exit 0
-head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || exit 0
-base=$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) || exit 0
+status_ref=$(git symbolic-ref -q HEAD 2>/dev/null) || status_ref=
+ovnfs_checkout=0
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+if [ -f "$top/.git" ] && [ ! -e "$gitdir/commondir" ] && [ -s "$gitdir/objects/info/alternates" ]; then
+	ovnfs_checkout=1
+	while IFS= read -r alternate || [ -n "$alternate" ]; do
+		[ -n "$alternate" ] || continue
+		case "$alternate" in
+			/*) ;;
+			*) ovnfs_checkout=0 ;;
+		esac
+		case "$alternate" in
+			"$gitdir"/*) ovnfs_checkout=0 ;;
+		esac
+	done < "$gitdir/objects/info/alternates"
+fi
+ovnfs_refuse_unbound() {
+	printf 'commit-gate: REFUSED OVNFS_UNBOUND: %s\n' "$1" >&2
+	exit 1
+}
+if [ "$ovnfs_checkout" -eq 1 ]; then
+	[ -z "$status_ref" ] || ovnfs_refuse_unbound "ovnfs checkout HEAD is attached to $status_ref, not detached at its pinned base; do not attach a private main"
+	checkout_name=$(git config --local --get ovnfs.checkout 2>/dev/null) || checkout_name=
+	[ -n "$checkout_name" ] || ovnfs_refuse_unbound "ovnfs checkout local config has no ovnfs.checkout binding"
+	source=$(git config --local --get ovnfs.source 2>/dev/null) || source=
+	case "$source" in
+		/*) ;;
+		*) ovnfs_refuse_unbound "ovnfs checkout local config has no absolute ovnfs.source binding" ;;
+	esac
+	[ -d "$source" ] || ovnfs_refuse_unbound "ovnfs source directory is missing: $source"
+	head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || ovnfs_refuse_unbound "ovnfs checkout has no pinned base HEAD"
+	pinned=$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) || pinned=
+	[ -n "$pinned" ] || ovnfs_refuse_unbound "ovnfs checkout has no refs/remotes/origin/main pin"
+	if ! git merge-base --is-ancestor "$pinned" "$head" 2>/dev/null; then
+		printf 'commit-gate: REFUSED OVNFS_STALE_BASE: ovnfs checkout pinned base %s is not an ancestor of HEAD %s; refresh or reopen the ovnfs checkout at its current pin and retry\n' "$pinned" "$head" >&2
+		exit 1
+	fi
+	base=$pinned
+else
+	[ "$status_ref" = refs/heads/main ] || exit 0
+	head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || exit 0
+	base=$(git rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) || exit 0
+fi
 
 here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 if [ "$prepare" -eq 1 ] && [ -x "$gate" ]; then
