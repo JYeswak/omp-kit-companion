@@ -1,91 +1,48 @@
 {
  "kind": "planning-skills",
- "plan": "/Users/josh/checkouts/w1-opsmap-plan/docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "0f4a6b14564a7c0bf53a83a6a82db5fd11260fea7b1e8d543ed8d360874bf2bd",
+ "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
+ "plan_sha256": "1e52eebc05587336ea5cb8884c812813e69b48a6c66c33c24828bee9c0f0e11f",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
    "section_id": "s001",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / What it is",
-   "text_sha256": "d1b5af6b8160a73a74a5c46f16eea884186dfe63555199b7952e11eb02795059",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / What it is",
+   "text_sha256": "d3b69d4175e08b4bd1663218159ee9cf7125b36b66dc515a15c49c75d15b7515",
    "traits": [
     "cli",
     "typescript"
    ],
    "ranked": [
     {
-     "skill": "excalidraw",
-     "score": 4.801
+     "skill": "opencode",
+     "score": 4.043
     },
     {
-     "skill": "web-renderer-test",
-     "score": 4.756
-    },
-    {
-     "skill": "add-sfx",
-     "score": 2.972
-    },
-    {
-     "skill": "pi-agent-rust",
-     "score": 2.805
-    },
-    {
-     "skill": "zcast-metal-twin",
-     "score": 2.683
-    },
-    {
-     "skill": "artifact-schema-envelope",
-     "score": 2.195
-    },
-    {
-     "skill": "porting-to-rust",
-     "score": 2.09
-    },
-    {
-     "skill": "poi-video-to-3d",
-     "score": 1.838
-    },
-    {
-     "skill": "ghostty",
-     "score": 1.83
-    },
-    {
-     "skill": "claim-registry-stamp",
-     "score": 1.814
+     "skill": "e-discovery",
+     "score": 1.39
     }
    ],
    "chosen": [
     {
-     "skill": "excalidraw",
-     "author": "Hermes Agent",
+     "skill": "opencode",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply excalidraw's must-have items to this section",
+       "item": "apply opencode's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No OpenCode runtime is used; the map is a markdown generator run by Bun scripts."
       }
      ]
     },
     {
-     "skill": "web-renderer-test",
+     "skill": "e-discovery",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply web-renderer-test's must-have items to this section",
+       "item": "apply e-discovery's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "add-sfx",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply add-sfx's must-have items to this section",
-       "covered_by": null,
-       "reason": null
+       "reason": "No legal-hold or document-review corpus is involved."
       }
      ]
     },
@@ -95,7 +52,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Constraint 2 exact refusal names LIFECYCLE_LINK_UNKNOWN_PHASE; negative test box OPSMAP1 manifest v2 links",
        "reason": null
       }
      ]
@@ -106,7 +63,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table: --operations-map-check and --operations-map-derive appended to existing scripts/lifecycle-check.ts argv with exit codes 0/1/2; step beside .github/workflows/ci.yml:437",
        "reason": null
       }
      ]
@@ -117,7 +74,7 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table + box OPSMAP1 gate ci registration (CI step beside ci.yml:437, ci-long.yml:458)",
        "reason": null
       }
      ]
@@ -128,7 +85,7 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
+       "covered_by": "Control box OPSMAP1 manifest v2 links: bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 links$' -> 1 pass",
        "reason": null
       }
      ]
@@ -137,14 +94,10 @@
   },
   {
    "section_id": "s002",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Who uses it",
-   "text_sha256": "0f43d229c94c1cc7e4eb67461a3734379d8421a4347de025bdb7e420c169b497",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Who uses it",
+   "text_sha256": "0845ad97fc18e1b1a2517b6c79c863e051263ae5e73a06bb643176c71b236a7b",
    "traits": [],
    "ranked": [
-    {
-     "skill": "workflow-factory-dogfood",
-     "score": 4.583
-    },
     {
      "skill": "upsell-identification",
      "score": 4.218
@@ -158,16 +111,16 @@
      "score": 2.805
     },
     {
-     "skill": "deal-desk",
-     "score": 2.673
-    },
-    {
      "skill": "remotion-video-pipeline",
      "score": 2.551
     },
     {
      "skill": "beads-bv",
      "score": 2.451
+    },
+    {
+     "skill": "epoch-key-lifecycle",
+     "score": 2.269
     },
     {
      "skill": "extreme-software-optimization",
@@ -180,20 +133,13 @@
     {
      "skill": "solo-trust-direct-push-discipline",
      "score": 2.073
+    },
+    {
+     "skill": "profiling-software-performance",
+     "score": 1.966
     }
    ],
    "chosen": [
-    {
-     "skill": "workflow-factory-dogfood",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply workflow-factory-dogfood's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
     {
      "skill": "upsell-identification",
      "source": "agents:user",
@@ -201,7 +147,7 @@
       {
        "item": "apply upsell-identification's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No pricing or expansion analysis; the section names map readers."
       }
      ]
     },
@@ -212,83 +158,7 @@
       {
        "item": "apply performance-review's must-have items to this section",
        "covered_by": null,
-       "reason": null
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "section_id": "s003",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / End state",
-   "text_sha256": "69d0c8c2fa2c5677bfe12b60ae7b3d47b216379366f43bd7c98b5d48688865ad",
-   "traits": [
-    "backend",
-    "schema"
-   ],
-   "ranked": [
-    {
-     "skill": "milestone-gatebook",
-     "score": 4.11
-    },
-    {
-     "skill": "excalidraw",
-     "score": 3.791
-    },
-    {
-     "skill": "pi-agent-rust",
-     "score": 2.805
-    },
-    {
-     "skill": "zeststream-peel-report",
-     "score": 2.761
-    },
-    {
-     "skill": "customer-onboarding",
-     "score": 2.637
-    },
-    {
-     "skill": "simplicial-higher-order-attention",
-     "score": 2.391
-    },
-    {
-     "skill": "revenue-recognition",
-     "score": 1.913
-    },
-    {
-     "skill": "poi-video-to-3d",
-     "score": 1.838
-    },
-    {
-     "skill": "ghostty",
-     "score": 1.83
-    },
-    {
-     "skill": "charter",
-     "score": 1.429
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "milestone-gatebook",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply milestone-gatebook's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "excalidraw",
-     "author": "Hermes Agent",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply excalidraw's must-have items to this section",
-       "covered_by": null,
-       "reason": null
+       "reason": "Speeds come from land-tip events and ledger counts; no application performance review applies."
       }
      ]
     },
@@ -299,7 +169,82 @@
       {
        "item": "apply pi-agent-rust's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No pi-agent-rust component is touched; this is a companion TypeScript/Bun change."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s003",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / End state",
+   "text_sha256": "e1879fd5e3692bd63696edcd748fa15ea5835c3b6b016ae1643fb9cda256f600",
+   "traits": [
+    "backend",
+    "schema"
+   ],
+   "ranked": [
+    {
+     "skill": "excalidraw",
+     "score": 3.791
+    },
+    {
+     "skill": "pi-agent-rust",
+     "score": 2.805
+    },
+    {
+     "skill": "ovnfs",
+     "score": 1.545
+    },
+    {
+     "skill": "frontend-foundations",
+     "score": 1.373
+    },
+    {
+     "skill": "technical-writing",
+     "score": 1.373
+    },
+    {
+     "skill": "isp-billing",
+     "score": 1.229
+    },
+    {
+     "skill": "caveman-compress",
+     "score": 1.201
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "excalidraw",
+     "author": "Hermes Agent",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply excalidraw's must-have items to this section",
+       "covered_by": null,
+       "reason": "The diagram is a committed Mermaid block generated from manifest links; no Excalidraw file is created."
+      }
+     ]
+    },
+    {
+     "skill": "pi-agent-rust",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply pi-agent-rust's must-have items to this section",
+       "covered_by": null,
+       "reason": "No pi-agent-rust component is touched."
+      }
+     ]
+    },
+    {
+     "skill": "ovnfs",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply ovnfs's must-have items to this section",
+       "covered_by": null,
+       "reason": "The map reads committed files only; no ovnfs checkout operations are part of the artifact."
       }
      ]
     },
@@ -309,7 +254,7 @@
      "items": [
       {
        "item": "a service contract box, or a written reason no service ships",
-       "covered_by": null,
+       "covered_by": "End state snapshot docs/operations-map.metrics.json with per-source unknown flags; box OPSMAP1 derive absent source UNKNOWN",
        "reason": null
       }
      ]
@@ -320,7 +265,7 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Manifest v2 validation in validateLifecycleManifest: LIFECYCLE_LINK_UNKNOWN_PHASE / LIFECYCLE_LINK_MISSING / LIFECYCLE_SPEEDS_INVALID; box OPSMAP1 manifest v2 links",
        "reason": null
       }
      ]
@@ -331,7 +276,7 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Fixture v2 manifest and fixture metrics JSON pinned in tests/cli/lifecycle.test.ts and tests/cli/operations-map.test.ts",
        "reason": null
       }
      ]
@@ -340,10 +285,11 @@
   },
   {
    "section_id": "s004",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Constraints",
-   "text_sha256": "918f4c3431a6b3b5606aa4fe8c87c095fb1bc2f537e1bc64572ff8ede31f9a35",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Constraints",
+   "text_sha256": "d597a9a755ea6d75d29309cfea27acbf851f1185d883876a47e439f839261324",
    "traits": [
     "cli",
+    "schema",
     "typescript"
    ],
    "ranked": [
@@ -356,36 +302,36 @@
      "score": 3.21
     },
     {
-     "skill": "transcribing-youtube-videos",
-     "score": 3.089
-    },
-    {
-     "skill": "jev-mailbox",
-     "score": 2.821
-    },
-    {
      "skill": "pi-agent-rust",
      "score": 2.805
-    },
-    {
-     "skill": "twenty-mcp-view-building",
-     "score": 2.633
-    },
-    {
-     "skill": "remember",
-     "score": 2.473
     },
     {
      "skill": "simplicial-higher-order-attention",
      "score": 2.391
     },
     {
-     "skill": "cloudflare-edge-search",
-     "score": 2.378
+     "skill": "rch",
+     "score": 2.319
     },
     {
-     "skill": "runtime-ifc-declassification",
-     "score": 2.136
+     "skill": "sha-chain-receipt-calculus",
+     "score": 2.311
+    },
+    {
+     "skill": "race-condition-hunting",
+     "score": 2.278
+    },
+    {
+     "skill": "grokbot-findings-discipline",
+     "score": 2.08
+    },
+    {
+     "skill": "proof-guided-subtraction",
+     "score": 1.583
+    },
+    {
+     "skill": "pr-merge-discipline-operator-playbook",
+     "score": 1.507
     }
    ],
    "chosen": [
@@ -396,7 +342,7 @@
       {
        "item": "apply negative-evidence-ledger's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No rejected optimisation hypothesis; constraints are executable checks."
       }
      ]
     },
@@ -407,18 +353,18 @@
       {
        "item": "apply manim-video's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No Manim video renderer; the diagram is Mermaid text."
       }
      ]
     },
     {
-     "skill": "transcribing-youtube-videos",
+     "skill": "pi-agent-rust",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply transcribing-youtube-videos's must-have items to this section",
+       "item": "apply pi-agent-rust's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No pi-agent-rust component is touched."
       }
      ]
     },
@@ -428,7 +374,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Constraint 2 exact refusal names LIFECYCLE_LINK_UNKNOWN_PHASE; negative test box OPSMAP1 manifest v2 links",
        "reason": null
       }
      ]
@@ -439,7 +385,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Constraint 4 clean-export check; Verbs table flags on scripts/lifecycle-check.ts; box OPSMAP1 check doc drift",
        "reason": null
       }
      ]
@@ -450,7 +396,29 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Constraint 4 CI registration; box OPSMAP1 gate ci registration",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "schema-validator-duo",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a schema-validator pair box, or a written reason no schema ships",
+       "covered_by": "Constraint 2 named schema findings from validateLifecycleManifest; box OPSMAP1 manifest v2 links",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "testing-schema-pinned-fixtures",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a schema-pinned fixture box, or a written reason no schema ships",
+       "covered_by": "Constraint 2 and 3 v1/v2 fixture pins; boxes OPSMAP1 manifest v2 links and existing lifecycle suite",
        "reason": null
       }
      ]
@@ -461,7 +429,7 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
+       "covered_by": "Constraint 3 TypeScript module edit keeps v1 behavior; existing tests/cli/lifecycle.test.ts suite",
        "reason": null
       }
      ]
@@ -470,8 +438,8 @@
   },
   {
    "section_id": "s005",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Gaps classified (measured 2026-12-22 from `docs/lifecycle.json:1`)",
-   "text_sha256": "2c94e0f91800573abb07acb4ebbe4553913a80462eb69cff5a2dcedb2eb1dc10",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Gaps classified (measured 2026-12-22 from `docs/lifecycle.json:1`)",
+   "text_sha256": "127706148be8603358de0905757ba65c358f3fba5d1b40249f4a6f92117c0bb4",
    "traits": [
     "schema"
    ],
@@ -493,16 +461,12 @@
      "score": 3.377
     },
     {
-     "skill": "jeff-issue-chain",
-     "score": 3.087
-    },
-    {
-     "skill": "supply-chain-control-tower",
-     "score": 3.083
-    },
-    {
      "skill": "omp-kit-native",
      "score": 3.077
+    },
+    {
+     "skill": "measure-a-skill-by-outcome",
+     "score": 3.046
     },
     {
      "skill": "isp-billing",
@@ -515,6 +479,10 @@
     {
      "skill": "pi-agent-rust",
      "score": 2.805
+    },
+    {
+     "skill": "ripwire-mcp",
+     "score": 2.711
     }
    ],
    "chosen": [
@@ -525,7 +493,7 @@
       {
        "item": "apply saas-business-marketing-and-retention-strategies's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No revenue campaign; the revenue row records a lifecycle gap only."
       }
      ]
     },
@@ -537,7 +505,7 @@
       {
        "item": "apply revenue-recognition's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No accounting treatment; revenue is an unfilled lifecycle phase row."
       }
      ]
     },
@@ -549,7 +517,7 @@
       {
        "item": "apply launch-strategy's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No launch plan; launch is an existing manifest phase row."
       }
      ]
     },
@@ -559,7 +527,7 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Gaps table from lifecycleGaps(manifest); validation codes named in Constraints",
        "reason": null
       }
      ]
@@ -570,7 +538,7 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Gaps table rendered from pinned docs/lifecycle.json fixture in tests/cli/lifecycle.test.ts",
        "reason": null
       }
      ]
@@ -579,88 +547,75 @@
   },
   {
    "section_id": "s006",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Tests",
-   "text_sha256": "5abfec9ef4700d98c72e390be16bb2d4f5d1dec072b823bd200b13214710fe52",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Tests",
+   "text_sha256": "9cadf4658abe70c484ad543d6e0214f27a0b1df18c2376dccc49067d89cd8a89",
    "traits": [
     "cli",
-    "reproducible",
     "schema",
     "tests_table",
     "typescript"
    ],
    "ranked": [
     {
-     "skill": "testing-metamorphic",
-     "score": 4.641
-    },
-    {
-     "skill": "metamorphic-property-testing",
-     "score": 4.435
-    },
-    {
-     "skill": "manim-video",
-     "score": 3.21
-    },
-    {
-     "skill": "knowledge-graph",
-     "score": 2.99
+     "skill": "web-renderer-test",
+     "score": 4.756
     },
     {
      "skill": "pi-agent-rust",
      "score": 2.805
     },
     {
-     "skill": "sha-chain-receipt-calculus",
-     "score": 2.311
-    },
-    {
-     "skill": "race-condition-hunting",
-     "score": 2.278
-    },
-    {
-     "skill": "running-the-gauntlet-on-your-rust-port",
-     "score": 2.033
+     "skill": "zcast-metal-twin",
+     "score": 2.683
     },
     {
      "skill": "oracle-gates",
      "score": 1.634
     },
     {
-     "skill": "attack-surface-audit",
-     "score": 1.603
+     "skill": "iphone-videos-to-music-video-with-audio-track",
+     "score": 1.31
+    },
+    {
+     "skill": "isp-billing",
+     "score": 1.229
+    },
+    {
+     "skill": "franken-markdown",
+     "score": 1.102
     }
    ],
    "chosen": [
     {
-     "skill": "testing-metamorphic",
+     "skill": "web-renderer-test",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply testing-metamorphic's must-have items to this section",
+       "item": "apply web-renderer-test's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No Remotion web renderer test; the changed output is a markdown document."
       }
      ]
     },
     {
-     "skill": "metamorphic-property-testing",
+     "skill": "pi-agent-rust",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply metamorphic-property-testing's must-have items to this section",
+       "item": "apply pi-agent-rust's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No pi-agent-rust crate touched."
       }
      ]
     },
     {
-     "skill": "manim-video",
+     "skill": "zcast-metal-twin",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply manim-video's must-have items to this section",
+       "item": "apply zcast-metal-twin's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No Metal capture/cockpit path; the map is terminal-generated text."
       }
      ]
     },
@@ -670,7 +625,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Test rows 5 and 6 exact codes OPSMAP_DOC_DRIFT / OPSMAP_DOC_ABSENT; selector OPSMAP1 check doc drift",
        "reason": null
       }
      ]
@@ -681,7 +636,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Test rows 3-5 run the script as a child with --operations-map-check/--operations-map-derive and assert exit codes",
        "reason": null
       }
      ]
@@ -692,18 +647,7 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "how-we-work",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
-       "covered_by": null,
+       "covered_by": "Test row 6 selector OPSMAP1 gate ci registration asserts the CI step",
        "reason": null
       }
      ]
@@ -714,7 +658,7 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Test row 1 selector OPSMAP1 manifest v2 links asserts named validation codes",
        "reason": null
       }
      ]
@@ -725,7 +669,7 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Test rows 1-3 pin v2 manifest / ledger / events fixtures with exact expected counts",
        "reason": null
       }
      ]
@@ -736,7 +680,7 @@
      "items": [
       {
        "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": null,
+       "covered_by": "Gate ladder G1 commands in Tests table (bun test selectors) and ORACLES_OPSMAP_v1.md",
        "reason": null
       }
      ]
@@ -747,7 +691,7 @@
      "items": [
       {
        "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
-       "covered_by": null,
+       "covered_by": "Determinism assertion: two consecutive render calls byte-identical; fixed fixture mtimes; no clock reads",
        "reason": null
       }
      ]
@@ -758,7 +702,7 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
+       "covered_by": "All six selectors run tests via bun test with fixtureDeadlineS bounded child process",
        "reason": null
       }
      ]
@@ -767,44 +711,20 @@
   },
   {
    "section_id": "s007",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Verbs",
-   "text_sha256": "c78219b9dfb7171bdd498599cc74bef11ef0cd5e9be94de7b6af9c904760087f",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Verbs",
+   "text_sha256": "6fc8b583a66d8c430e1c5a16fae5de8d4b228a77432c9bdd6d06f7a470d44df2",
    "traits": [
     "cli",
     "typescript"
    ],
    "ranked": [
     {
-     "skill": "sqlmodel-rust",
-     "score": 3.693
-    },
-    {
-     "skill": "skill-builder",
-     "score": 3.649
-    },
-    {
      "skill": "fix-dependabot",
      "score": 3.507
     },
     {
-     "skill": "threejs-builder",
-     "score": 3.426
-    },
-    {
-     "skill": "nano-banana-builder",
-     "score": 3.234
-    },
-    {
      "skill": "omp-kit-native",
      "score": 3.077
-    },
-    {
-     "skill": "porting-to-rust",
-     "score": 2.982
-    },
-    {
-     "skill": "add-sfx",
-     "score": 2.972
     },
     {
      "skill": "pi-agent-rust",
@@ -813,31 +733,33 @@
     {
      "skill": "ripwire-mcp",
      "score": 2.711
+    },
+    {
+     "skill": "oracle-gates",
+     "score": 2.696
+    },
+    {
+     "skill": "gh-actions",
+     "score": 2.559
+    },
+    {
+     "skill": "ripwire-graph-query",
+     "score": 2.391
+    },
+    {
+     "skill": "remote-compilation-helper-setup",
+     "score": 2.391
+    },
+    {
+     "skill": "skillgrowth",
+     "score": 2.29
+    },
+    {
+     "skill": "rch",
+     "score": 1.897
     }
    ],
    "chosen": [
-    {
-     "skill": "sqlmodel-rust",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply sqlmodel-rust's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "skill-builder",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply skill-builder's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
     {
      "skill": "fix-dependabot",
      "source": "agents:user",
@@ -845,7 +767,29 @@
       {
        "item": "apply fix-dependabot's must-have items to this section",
        "covered_by": null,
+       "reason": "No dependency bump in this plan."
+      }
+     ]
+    },
+    {
+     "skill": "omp-kit-native",
+     "source": "omp-plugins:user",
+     "items": [
+      {
+       "item": "apply omp-kit-native's must-have items to this section",
+       "covered_by": "Verbs table row: omp-kit planning convert --admit (native) and bun scripts/lifecycle-check.ts flags",
        "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "pi-agent-rust",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply pi-agent-rust's must-have items to this section",
+       "covered_by": null,
+       "reason": "No pi-agent-rust component touched."
       }
      ]
     },
@@ -855,7 +799,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table: --operations-map-check and --operations-map-derive follow existing lifecycle-check flags/exit codes",
        "reason": null
       }
      ]
@@ -866,7 +810,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table cites existing lifecycle-check --check at ci.yml:437; new flags are sub-modes of same script",
        "reason": null
       }
      ]
@@ -877,7 +821,7 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Verbs table + box OPSMAP1 gate ci registration (CI step)",
        "reason": null
       }
      ]
@@ -888,7 +832,7 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
+       "covered_by": "Verbs table status column records existing vs proposed; boxes OPSMAP1 manifest v2 links",
        "reason": null
       }
      ]
@@ -897,8 +841,139 @@
   },
   {
    "section_id": "s008",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Converter-ready items",
-   "text_sha256": "c0b5505812b02a110e4f831257377c830fccb26f32a4645b65829965d6123c4a",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Station pre-mortem",
+   "text_sha256": "256a43ab3c05a72ae49dfb2e6b11dc300f301d6ff18b52ffbdb529f848fcc169",
+   "traits": [
+    "cli",
+    "typescript"
+   ],
+   "ranked": [
+    {
+     "skill": "background-omp-workers",
+     "score": 3.151
+    },
+    {
+     "skill": "escalation-management",
+     "score": 3.004
+    },
+    {
+     "skill": "pi-agent-rust",
+     "score": 2.805
+    },
+    {
+     "skill": "network-optimization",
+     "score": 2.681
+    },
+    {
+     "skill": "kyc-aml",
+     "score": 2.681
+    },
+    {
+     "skill": "commit",
+     "score": 2.114
+    },
+    {
+     "skill": "git-commit-craftsman",
+     "score": 2.04
+    },
+    {
+     "skill": "git-stash-janitor",
+     "score": 1.91
+    },
+    {
+     "skill": "hipaa-compliance",
+     "score": 1.767
+    },
+    {
+     "skill": "caveman-commit",
+     "score": 1.626
+    }
+   ],
+   "chosen": [
+    {
+     "skill": "background-omp-workers",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply background-omp-workers's must-have items to this section",
+       "covered_by": "Station table proofs: review by other-lab reviewer; verify non-author; delivery route hosted",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "escalation-management",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply escalation-management's must-have items to this section",
+       "covered_by": null,
+       "reason": "No incident escalation path; failure classes map to phase owners in the failure table."
+      }
+     ]
+    },
+    {
+     "skill": "pi-agent-rust",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply pi-agent-rust's must-have items to this section",
+       "covered_by": null,
+       "reason": "No pi-agent-rust component touched."
+      }
+     ]
+    },
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Station table: review/push/PR/CI/land/verify/close proofs per item",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Station table: land proof omp-kit land --exact-parent with Bead trailer",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": "Station table: CI proof hosted fast-tests and lint on PR head",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "typescript-best-practices",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+       "covered_by": "Station pre-mortem Delivery route hosted; Expected close rate 17.00% -> 40.00% from 100 sampled attempts",
+       "reason": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "section_id": "s009",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Converter-ready items",
+   "text_sha256": "22218ae5f5053ca2e5d5e0ea3389fbd81c9c13d10c43d4d5d023c6088209f6d6",
    "traits": [
     "cli",
     "schema",
@@ -906,24 +981,20 @@
    ],
    "ranked": [
     {
-     "skill": "differential-conformance-oracles",
-     "score": 2.703
-    },
-    {
      "skill": "cloudflare-edge-search",
      "score": 2.378
     },
     {
-     "skill": "beads-north-star",
-     "score": 1.863
-    },
-    {
-     "skill": "frontend-foundations",
-     "score": 1.373
+     "skill": "project-startup",
+     "score": 1.236
     },
     {
      "skill": "document-to-latex",
      "score": 1.215
+    },
+    {
+     "skill": "fleet-restart",
+     "score": 1.201
     },
     {
      "skill": "cfs-bead-verification",
@@ -940,35 +1011,35 @@
    ],
    "chosen": [
     {
-     "skill": "differential-conformance-oracles",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply differential-conformance-oracles's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
      "skill": "cloudflare-edge-search",
      "source": "agents:user",
      "items": [
       {
        "item": "apply cloudflare-edge-search's must-have items to this section",
        "covered_by": null,
+       "reason": "No Cloudflare search index; the map is a local markdown file."
+      }
+     ]
+    },
+    {
+     "skill": "project-startup",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply project-startup's must-have items to this section",
+       "covered_by": "Converter items carry WHAT/paths/plant-parent/ORACLE/ACCEPTANCE implementing this mission plan",
        "reason": null
       }
      ]
     },
     {
-     "skill": "beads-north-star",
+     "skill": "document-to-latex",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply beads-north-star's must-have items to this section",
+       "item": "apply document-to-latex's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No PDF or LaTeX conversion; the deliverable is markdown."
       }
      ]
     },
@@ -978,7 +1049,7 @@
      "items": [
       {
        "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
-       "covered_by": null,
+       "covered_by": "Item manifest boxes OPSMAP1 manifest v2 links control and planted with identical selectors",
        "reason": null
       }
      ]
@@ -989,7 +1060,7 @@
      "items": [
       {
        "item": "an argv/flag/output scope box, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Item derive boxes OPSMAP1 derive fixture counts; plant-parent scripts/lifecycle-check.ts main",
        "reason": null
       }
      ]
@@ -1000,7 +1071,7 @@
      "items": [
       {
        "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
-       "covered_by": null,
+       "covered_by": "Item gate box OPSMAP1 gate ci registration; ci.yml:437 CI step",
        "reason": null
       }
      ]
@@ -1011,7 +1082,7 @@
      "items": [
       {
        "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Item manifest boxes OPSMAP1 manifest v2 links; validation codes in Constraints",
        "reason": null
       }
      ]
@@ -1022,7 +1093,7 @@
      "items": [
       {
        "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
+       "covered_by": "Items manifest/map-render/derive pin v2/ledger/event fixtures",
        "reason": null
       }
      ]
@@ -1033,7 +1104,7 @@
      "items": [
       {
        "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
-       "covered_by": null,
+       "covered_by": "Item manifest paths src/lifecycle.ts tests/cli/lifecycle.test.ts; box control -> 1 pass",
        "reason": null
       }
      ]
@@ -1041,66 +1112,53 @@
    ]
   },
   {
-   "section_id": "s009",
-   "heading_path": "OPSMAP1 — One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
-   "text_sha256": "8d2076d0b8701124c6eec7fab19f5999f6a0946b049c7cf89de002511f359334",
-   "traits": [
-    "schema"
-   ],
+   "section_id": "s010",
+   "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
+   "text_sha256": "57f132cd2987e5cbec60c0e443eb0f80d386fbac184ecd9b308952712da0b00e",
+   "traits": [],
    "ranked": [
-    {
-     "skill": "cloudflare-edge-search",
-     "score": 5.072
-    },
     {
      "skill": "pi-agent-rust",
      "score": 2.805
     },
     {
-     "skill": "cass",
-     "score": 2.585
+     "skill": "isp-billing",
+     "score": 2.263
     },
     {
-     "skill": "openscale",
-     "score": 2.343
+     "skill": "git-commit-craftsman",
+     "score": 2.223
     },
     {
-     "skill": "epoch-key-lifecycle",
-     "score": 2.269
+     "skill": "billing-dispute-resolution",
+     "score": 2.176
     },
     {
-     "skill": "wrangler",
-     "score": 2.251
+     "skill": "commit",
+     "score": 2.114
     },
     {
-     "skill": "beads-compliance-and-completion-verification",
-     "score": 2.234
+     "skill": "canonical-owner-runtime-state",
+     "score": 1.499
     },
     {
-     "skill": "charter",
-     "score": 2.229
+     "skill": "agent-ergonomics-cli",
+     "score": 1.429
     },
     {
-     "skill": "year-in-review",
-     "score": 2.221
+     "skill": "zesttube-engine-doctrine",
+     "score": 1.317
     },
     {
-     "skill": "research-software",
-     "score": 2.086
+     "skill": "modes-of-reasoning-project-analysis",
+     "score": 1.266
+    },
+    {
+     "skill": "design",
+     "score": 1.18
     }
    ],
    "chosen": [
-    {
-     "skill": "cloudflare-edge-search",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply cloudflare-edge-search's must-have items to this section",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
     {
      "skill": "pi-agent-rust",
      "source": "agents:user",
@@ -1108,39 +1166,30 @@
       {
        "item": "apply pi-agent-rust's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No pi-agent-rust component touched."
       }
      ]
     },
     {
-     "skill": "cass",
+     "skill": "isp-billing",
+     "author": "ZestStream.ai <josh@zeststream.ai>",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply cass's must-have items to this section",
+       "item": "apply isp-billing's must-have items to this section",
        "covered_by": null,
-       "reason": null
+       "reason": "No ISP billing or subscriber system in this mission."
       }
      ]
     },
     {
-     "skill": "schema-validator-duo",
+     "skill": "git-commit-craftsman",
+     "author": "jeffrey",
      "source": "agents:user",
      "items": [
       {
-       "item": "a schema-validator pair box, or a written reason no schema ships",
-       "covered_by": null,
-       "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "testing-schema-pinned-fixtures",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "a schema-pinned fixture box, or a written reason no schema ships",
-       "covered_by": null,
+       "item": "apply git-commit-craftsman's must-have items to this section",
+       "covered_by": "Plan-miss ledger records the revision 1 live-apply miss and its commit-bound repair; implementation commits carry Bead trailers",
        "reason": null
       }
      ]

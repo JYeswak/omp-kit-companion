@@ -1,50 +1,96 @@
-# OPSMAP1: independent expected observations
+# OPSMAP1 (revision 2): independent expected observations
 
-Expected observations, not execution receipts. An examiner compares the parent assertion and each candidate
-mutation; apply only the named branch change at the changed symbol. The test runs a positive control and all
-named candidate cases, binding markers to exact effects or their absence.
+Expected observations, not execution receipts. An examiner compares the parent assertion and each named
+mutation on the candidate. Every planted run uses the identical named test selector as its control and
+counts the pass/fail lines (`N pass`, `M fail`).
 
-## manifest
+## manifest (tests/cli/lifecycle.test.ts)
 
-Existing parent anchor: `src/lifecycle.ts` / `validateLifecycleManifest` and / `renderLifecycleDoc`.
-Control: a manifest whose every row names valid links/speeds/breaks validates with zero findings; the render
-still prints the eleven phases table and now the link chain.
+The test `OPSMAP1 manifest v2 links` loads the module from `process.env.LIFECYCLE_MODULE` when set (the
+planted parent copy), otherwise `../../src/lifecycle.ts`. Parent anchor: `src/lifecycle.ts` /
+`validateLifecycleManifest`.
 
-- `P-OPSMAP-LINKS` — a row whose `links` names an unknown phase is refused by name; a row that omits `links`
-  is refused `LINK_MISSING`; a link verb that is not a registry verb is refused by name. Parent: accepts
-  (no such field) and returns zero findings.
-- `P-OPSMAP-SPEEDS` — a `speeds` entry with an empty source or field is refused; valid entries pass.
-- `P-OPSMAP-BREAKS` — a `breaks` class mapped to an unknown phase is refused; a valid mapping passes.
+- Control: a fixture version 2 manifest with every row carrying `links:[{to,via}]`, top-level `speeds` and
+  `breaks` validates to `[]`; a link to an unknown phase returns exactly one finding starting
+  `LIFECYCLE_LINK_UNKNOWN_PHASE:`; a missing `links` row returns `LIFECYCLE_LINK_MISSING:`; a `via` entry
+  that is neither a registry verb nor an existing repo path returns `LIFECYCLE_LINK_VIA_UNRESOLVED:`; a
+  version 1 manifest still validates to `[]` and `lifecycleGaps` keeps its old list.
+- P-MAN-VERSION: parent copy of `src/lifecycle.ts` receives the same version 2 fixture and returns
+  `LIFECYCLE_MANIFEST_VERSION:` instead of `LIFECYCLE_LINK_UNKNOWN_PHASE:`; the assertion on the code
+  fails (rc 1). This isolates link validation from version rejection: the candidate accepts v2 first and
+  then reports the named link defect.
+- P-MAN-V1: a candidate-side mutation that requires `links` on version 1 rows breaks the existing v1
+  fixture test `LIFECYCLEMANIFEST1: the shipped manifest validates` or the loop-close v1 fixture; the
+  control asserts v1 stays `[]`.
 
-## map-render
+## map-render (tests/cli/operations-map.test.ts)
 
-Existing parent anchor: `src/operations-map.ts` / `renderOperationsMapDoc` (new module at candidate).
-Control: rendering twice produces byte-identical text; the document contains `flowchart LR`, all eleven
-phase ids, a Speeds table, a Breaks table and the Gaps list; no timestamp appears.
+The test `OPSMAP1 render link chain` loads `renderLifecycleDoc`, `renderOperationsMapDoc` and the types
+from `process.env.LIFECYCLE_MODULE` when set, otherwise `../../src/lifecycle.ts`. Parent anchor:
+`src/lifecycle.ts` / `renderLifecycleDoc`.
 
-- `P-OPSMAP-RENDER-LINKS` — dropping any phase's `links` from the manifest changes the rendered edge set
-  and the drifted document fails the re-render equality. Parent: renderer emits a fixed chain with no input.
-- `P-OPSMAP-RENDER-DETERMINISM` — inserting a clock read in the renderer makes two consecutive renders
-  differ; the determinism assertion fails.
-- `P-OPSMAP-RENDER-UNKNOWN` — a metrics row with state `UNKNOWN` renders `UNKNOWN`, never `0`.
+- Control: `renderLifecycleDoc(v2Fixture)` contains a `## Links` section listing every edge `from -> to`
+  plus its `via` label (or `gap` when `via` is empty); `renderOperationsMapDoc(manifest, metrics)`
+  contains the frontmatter, the generated marker, a `flowchart LR` block with every phase node and link
+  edge, a Speeds table, a Breaks table with an unmapped row, and a Gaps list; two consecutive calls return
+  identical bytes; a metric with `unknown: true` renders `UNKNOWN` and never `0`.
+- P-RENDER-PARENT: the planted parent copy of `src/lifecycle.ts` has `renderLifecycleDoc` but ignores the
+  `links` field, so the `## Links` assertion fails (rc 1) after the module loaded; no import error.
+- P-RENDER-CLOCK: candidate mutation that inserts a constant clock string in the renderer breaks the
+  golden equality assertion (deterministic mutation, not two clock reads that may agree).
 
-## derive
+## derive (tests/cli/operations-map.test.ts)
 
-Existing parent anchor: `scripts/operations-map.ts` / `deriveMetrics` (new script at candidate).
-Control: given a fixture directory with a ledger file containing three end states and a land-tip file with
-two durations, deriveMetrics writes a metrics JSON whose counts and medians are those numbers, sorted by key.
+The test `OPSMAP1 derive fixture counts` runs the script named by `process.env.OPSMAP_SCRIPT` (the planted
+parent copy) or `scripts/lifecycle-check.ts` as a child process against a fixture root. Parent anchor:
+`scripts/lifecycle-check.ts` / `main`.
 
-- `P-OPSMAP-DERIVE-ABSENT` — with the ledger directory absent, the metrics JSON carries `UNKNOWN` for the
-  counts and `UNKNOWN` for the medians; never `0`, never a cwd-relative fallback. Parent fixture derives 0.
-- `P-OPSMAP-DERIVE-DRIFT` — append one new end-state class to the ledger without re-deriving: `--check`
-  exits 1 naming the changed class; re-deriving then checking exits 0.
-- `P-OPSMAP-DERIVE-SORT` — reorder ledger rows in the fixture: the derived JSON is byte-identical.
+Fixture shape mirrors the native ledger (src/bead-pipeline.ts:176-202 and src/planning-stations.ts:76-107):
+files `bead.json` / `bead.attemptN.json` with `v:1, bead, repo, attempt, state`; one `state` per file;
+`*.result.json` excluded; a duplicate `bead/attempt` keeps the newest mtime; a ledger whose `repo` does
+not resolve to the fixture root is ignored; state classes are CLOSED, BLOCKED:*, PARKED:*, CANCELLED:*
+(terminal) and ADMITTED/BUILDING/REVIEWING/LANDING/VERIFYING/DEFERRED:* (ignored). Land-tip events follow
+src/land.ts:517-545 rows `{version:1, at, event, candidate, base, elapsed_ms}`.
 
-## gate
+- Control on fixture root R: ledger has 5 valid files — `a.json` CLOSED (mtime newer), `a.attempt1.json`
+  BLOCKED:plan-gate (older, deduped away), `b.json` BLOCKED:needs-spec, `c.result.json` ignored,
+  `d.json` repo other-dir ignored -> sampled_attempts 2, end_states {CLOSED:1, "BLOCKED:needs-spec":1};
+  land events have 3 rows PUBLISHED 100, 300, 500 ms -> by_event PUBLISHED 3, elapsed_ms n 3, median 300,
+  p95 500 (lower-median and nearest-rank rules stated in the plan); the written metrics match these
+  numbers. Second run byte-identical after shuffling file mtimes with equal order.
+- P-DERIVE-PARENT: parent copy of `scripts/lifecycle-check.ts` rejects the unknown `--operations-map-derive`
+  flag with exit 2 and a usage line; the test expecting exit 0 and the metrics file fails (rc 1).
+- P-DERIVE-ZERO: a candidate mutation that returns 0 for an absent ledger dir breaks the absent-source
+  case below.
 
-Existing parent anchor: `scripts/fresh-gate.sh` / `main`.
-Control: a staged tree with the operations-map step present and passing prints the step verdict; a mutated
-metrics file makes the step red naming `OPERATIONS-MAP` drift.
+## absent source (tests/cli/operations-map.test.ts)
 
-- `P-OPSMAP-GATE-MUTATION` — mutate a metrics field in the tree: the gate step exits 1 and names the field.
-  Parent: fresh-gate has no operations-map step, so the marker never prints.
+The test `OPSMAP1 derive absent source UNKNOWN` uses the same script path override.
+
+- Control: fixture root with a land-events file and no `var/pipeline`: metrics.land_tip is computed (n 3,
+  median 300) and metrics.conveyor.unknown is true, end_states {} never 0; then a root with ledger and no
+  events file: conveyor computed, land_tip unknown true. A root with neither source: both unknown true.
+- P-ABSENT-PARENT: planted parent copy rejects the flag with exit 2 (rc 1 against the exit 0 assertion).
+
+## check / drift (tests/cli/operations-map.test.ts)
+
+The test `OPSMAP1 check doc drift` runs the script with `--operations-map-check --root <fixture>` on a
+clean directory with no `.git` and no untracked state.
+
+- Control: a fixture with matching docs/lifecycle.json, docs/operations-map.metrics.json and
+  docs/operations-map.md exits 0; mutating one metric in the doc exits 1 and prints exactly
+  `OPSMAP_DOC_DRIFT: docs/operations-map.md does not match docs/lifecycle.json and
+  docs/operations-map.metrics.json`; deleting the doc exits 1 with `OPSMAP_DOC_ABSENT:`; a missing
+  snapshot exits 1 with `OPSMAP_METRICS_ABSENT:`.
+- P-CHECK-PARENT: planted parent copy rejects `--operations-map-check` with exit 2 (rc 1).
+
+## gate (tests/cli/operations-map.test.ts)
+
+The test `OPSMAP1 gate ci registration` reads the workflow named by `process.env.OPSMAP_CI` when set,
+otherwise `.github/workflows/ci.yml`. Parent anchor: `.github/workflows/ci.yml` / `lifecycle` (word in
+the existing lifecycle-check step).
+
+- Control: the workflow text contains the operations-map check step (`--operations-map-check`) beside the
+  lifecycle manifest step, and `ci-long.yml` also contains it.
+- P-GATE-PARENT: the planted parent copy of `ci.yml` has the lifecycle-check step but no
+  `--operations-map-check` token, so the assertion fails (rc 1).
