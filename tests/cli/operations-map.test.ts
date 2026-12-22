@@ -568,3 +568,118 @@ test("OPSMAP1 shipped breaks map", () => {
 	];
 	expect(() => assertBreaks(wildcard, renderOperationsMapDoc(wildcard, metrics))).toThrow();
 }, fixtureDeadlineS() * 1000);
+
+type OpsmapGateStep = { name?: string; if?: string | boolean; run?: string; "continue-on-error"?: boolean };
+type OpsmapGateWorkflow = { jobs: Record<string, { steps?: OpsmapGateStep[] }> };
+
+const OPSMAP_GATE_IF = "matrix.suite == 'core' || matrix.suite == 'core-1'";
+const OPSMAP_LIFECYCLE_RUN = "bun scripts/lifecycle-check.ts --check";
+const OPSMAP_GATE_RUN = "bun scripts/lifecycle-check.ts --operations-map-check";
+const OPSMAP_WORKFLOWS = [".github/workflows/ci.yml", ".github/workflows/ci-long.yml"] as const;
+
+function activeWorkflowSteps(workflow: OpsmapGateWorkflow): { job: string; step: OpsmapGateStep }[] {
+	const found: { job: string; step: OpsmapGateStep }[] = [];
+	for (const [job, definition] of Object.entries(workflow.jobs)) {
+		for (const step of definition.steps ?? []) {
+			if (step.if === false || step.if === "false") continue;
+			found.push({ job, step });
+		}
+	}
+	return found;
+}
+
+function opsmapGateProblems(workflow: OpsmapGateWorkflow): string[] {
+	const steps = activeWorkflowSteps(workflow);
+	const manifests = steps.filter(({ step }) => (step.run ?? "").trim() === OPSMAP_LIFECYCLE_RUN);
+	if (manifests.length !== 1) return [`expected one active lifecycle manifest step, found ${manifests.length}`];
+	const manifest = manifests[0]!;
+	const problems: string[] = [];
+	if (manifest.step.if !== OPSMAP_GATE_IF) problems.push(`lifecycle manifest condition is ${JSON.stringify(manifest.step.if)}`);
+	const registered = steps.filter(({ job, step }) => job === manifest.job && (step.run ?? "").trim() === OPSMAP_GATE_RUN);
+	if (registered.length !== 1) {
+		problems.push(`expected one active operations-map step in job ${manifest.job}, found ${registered.length}`);
+		return problems;
+	}
+	const gate = registered[0]!.step;
+	if (gate.if !== manifest.step.if) problems.push(`operations-map condition ${JSON.stringify(gate.if)} does not match lifecycle condition`);
+	if (gate.if !== OPSMAP_GATE_IF) problems.push(`operations-map condition is ${JSON.stringify(gate.if)}`);
+	if (gate["continue-on-error"] !== undefined && gate["continue-on-error"] !== false) problems.push("operations-map step allows continue-on-error");
+	return problems;
+}
+
+function opsmapGateFixture(prefix: string) {
+	const root = ownedTmp(prefix).path;
+	const manifest = seedRoot(root);
+	const metrics: Snapshot = {
+		version: 1,
+		land_tip: {
+			source: "git-dir:omp-kit/land-tip-events.jsonl", unknown: false, event_count: 4,
+			by_event: { PUBLISHED: 4 }, elapsed_ms: { n: 4, median: 300, p95: 900 },
+		},
+		conveyor: {
+			source: "dir:var/pipeline", unknown: false, sampled_attempts: 2,
+			end_states: { CLOSED: 1, "BLOCKED:needs-spec": 1 },
+		},
+	};
+	const docPath = join(root, "docs", "operations-map.md");
+	const originalDoc = renderOperationsMapDoc(manifest, metrics);
+	writeText(join(root, "docs", "operations-map.metrics.json"), `${JSON.stringify(metrics, null, "\t")}\n`);
+	writeText(docPath, originalDoc);
+	return { root, docPath, originalDoc };
+}
+
+test("OPSMAP1 gate ci registration", () => {
+	const workflows = OPSMAP_WORKFLOWS.map(relative => {
+		const path = relative === OPSMAP_WORKFLOWS[0] && process.env.OPSMAP_CI ? process.env.OPSMAP_CI : join(ROOT, relative);
+		const text = readFileSync(path, "utf8");
+		return { relative, text, workflow: Bun.YAML.parse(text) as OpsmapGateWorkflow };
+	});
+	for (const { relative, workflow } of workflows) {
+		expect({ relative, problems: opsmapGateProblems(workflow) }).toEqual({ relative, problems: [] });
+	}
+
+	const fixture = opsmapGateFixture("opsmap-gate-fixture");
+	let result = runOpsmap(["--operations-map-check", "--root", fixture.root], fixture.root);
+	expect(result.rc).toBe(0);
+	const mutatedDoc = fixture.originalDoc.replace("`CLOSED`: 1", "`CLOSED`: 999");
+	expect(mutatedDoc).not.toBe(fixture.originalDoc);
+	writeText(fixture.docPath, mutatedDoc);
+	result = runOpsmap(["--operations-map-check", "--root", fixture.root], fixture.root);
+	expect(result.rc).toBe(1);
+	expect(stderrText(result)).toContain("OPSMAP_DOC_DRIFT");
+
+	for (const { relative, text, workflow } of workflows) {
+		const gateStep = (planted: OpsmapGateWorkflow): OpsmapGateStep => {
+			const found = activeWorkflowSteps(planted).find(({ step }) => (step.run ?? "").trim() === OPSMAP_GATE_RUN);
+			if (!found) throw new Error(`no active operations-map step in ${relative}`);
+			return found.step;
+		};
+		const coreOnly = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		gateStep(coreOnly).if = "matrix.suite == 'core'";
+		const disabled = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		gateStep(disabled).if = false;
+		const moved = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		const movedStep = gateStep(moved);
+		const manifest = activeWorkflowSteps(moved).find(({ step }) => (step.run ?? "").trim() === OPSMAP_LIFECYCLE_RUN)!;
+		for (const definition of Object.values(moved.jobs)) definition.steps = (definition.steps ?? []).filter(step => step !== movedStep);
+		const otherJob = Object.keys(moved.jobs).find(name => name !== manifest.job);
+		if (!otherJob) throw new Error(`no second job in ${relative}`);
+		moved.jobs[otherJob]!.steps = [...(moved.jobs[otherJob]!.steps ?? []), movedStep];
+		const echoed = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		gateStep(echoed).run = `echo ${OPSMAP_GATE_RUN}`;
+		const chained = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		gateStep(chained).run = `${OPSMAP_GATE_RUN} || true`;
+		const soft = JSON.parse(JSON.stringify(workflow)) as OpsmapGateWorkflow;
+		gateStep(soft)["continue-on-error"] = true;
+		const commentedText = text.replace(`run: ${OPSMAP_GATE_RUN}`, `# run: ${OPSMAP_GATE_RUN}`);
+		expect(commentedText).not.toBe(text);
+		const commented = Bun.YAML.parse(commentedText) as OpsmapGateWorkflow;
+		for (const [label, planted] of [
+			["core-only condition", coreOnly], ["disabled step", disabled], ["different job", moved],
+			["echo-prefixed run", echoed], ["chained run", chained], ["continue-on-error", soft],
+			["commented-out step line", commented],
+		] as [string, OpsmapGateWorkflow][]) {
+			expect({ relative, label, rejected: opsmapGateProblems(planted).length > 0 }).toEqual({ relative, label, rejected: true });
+		}
+	}
+}, fixtureDeadlineS() * 1000);
