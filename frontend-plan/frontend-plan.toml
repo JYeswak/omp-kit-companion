@@ -1,0 +1,7 @@
+# Frontend plan-config override (Astra-7, 2026-12-21 revision).
+# Scores FRONTEND_PLAN.md as mission `frontend` without touching the companion
+# plan of record (.omp/plan.toml still selects ROADMAP.md).
+# Usage: OMP_KIT_PLAN_CONFIG=frontend-plan/frontend-plan.toml omp-kit planning score --repo . --json
+[plan]
+path = "FRONTEND_PLAN.md"
+name = "frontend"

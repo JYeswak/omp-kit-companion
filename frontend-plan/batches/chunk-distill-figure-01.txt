@@ -1,0 +1,12 @@
+aug/distill-figure/conventions
+aug/distill-figure/plot-view
+aug/distill-figure/graph-view
+aug/distill-figure/matrix-view
+aug/distill-figure/token-strip
+aug/distill-figure/connector-layer
+aug/distill-figure/annotate
+aug/distill-figure/chart-scatter
+aug/distill-figure/chart-line
+aug/distill-figure/chart-bar
+aug/distill-figure/chart-boxplot
+aug/distill-figure/chart-spec

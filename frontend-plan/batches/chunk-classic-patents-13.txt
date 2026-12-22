@@ -1,0 +1,2 @@
+classic-patents/raster/patents-[id]-twitter-image
+classic-patents/raster/patent-figure-crops
