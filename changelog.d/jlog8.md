@@ -1,0 +1,1 @@
+- A pipeline run interrupted by a termination signal during a station now records `DEFERRED:<station>-interrupted`, and `pipeline resume` re-runs that station instead of treating the ledger as terminal.

@@ -216,17 +216,22 @@ export async function runConveyorChild(argv: string[], { timeoutS, finishCheckou
 /** Standalone conveyor drivers release all their holds before process exit. Seat jobs use their own AbortSignal instead. */
 const armedReleases = new Set<() => Promise<void>>();
 let signalReleaseStarted = false;
+let terminationSignal: NodeJS.Signals | null = null;
+export function terminationSignalReceived(): NodeJS.Signals | null { return terminationSignal; }
 function onTerminationSignal(signal: NodeJS.Signals): void {
 	if (signalReleaseStarted) return;
 	signalReleaseStarted = true;
-	void Promise.allSettled([...armedReleases].map((release) => release())).then(() => process.exit(signal === "SIGINT" ? 130 : 143));
+	terminationSignal = signal;
+	void Promise.allSettled([...armedReleases].map((release) => release())).then(() => process.exit(signal === "SIGINT" ? 130 : signal === "SIGHUP" ? 129 : 143));
 }
 
 export function armSignalRelease(release: () => Promise<void>): () => void {
 	if (armedReleases.size === 0) {
 		signalReleaseStarted = false;
+		terminationSignal = null;
 		process.on("SIGTERM", onTerminationSignal);
 		process.on("SIGINT", onTerminationSignal);
+		process.on("SIGHUP", onTerminationSignal);
 	}
 	armedReleases.add(release);
 	return () => {
@@ -234,6 +239,7 @@ export function armSignalRelease(release: () => Promise<void>): () => void {
 		if (armedReleases.size === 0) {
 			process.off("SIGTERM", onTerminationSignal);
 			process.off("SIGINT", onTerminationSignal);
+			process.off("SIGHUP", onTerminationSignal);
 		}
 	};
 }

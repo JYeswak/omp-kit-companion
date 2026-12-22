@@ -9,7 +9,8 @@ import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitlib/run.ts";
-import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts";
+import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts";
+import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED, isDeferred, isTerminal, setActiveInterruptedStation, type ResumedDeferral } from "./pipeline-interrupted.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { isRecord } from "./type-guards.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
@@ -79,7 +80,7 @@ export type PipelineState =
  * The station a deferred ledger resumes at. `ADMITTED`: the admission (gates, claim, declared-path reserve);
  * `RESERVING`: the custody move after APPROVE and the green replay; `LANDING`: the land; `VERIFYING`: the close (a pending hosted CI).
  */
-export type DeferFrom = "ADMITTED" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
+export type DeferFrom = "ADMITTED" | "BUILDING" | "REVIEWING" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
 
 /** `omp-kit reserve` refused because another holder has a path (RESERVATION_CONFLICT); RESERVED_BY_OTHER is the staged-path check's code for the same hold. Either clears when the holder releases or the hold expires. */
 const RESERVATION_HELD = /RESERVATION_CONFLICT|RESERVED_BY_OTHER/;
@@ -978,9 +979,6 @@ export function builderClaimLabels(ledger: Pick<PipelineLedger, "labels"> & { pr
 	return out;
 }
 
-function isTerminal(state: PipelineState): boolean {
-	return state === "CLOSED" || state.startsWith("BLOCKED:") || state.startsWith("PARKED:") || state.startsWith("CANCELLED:");
-}
 
 /** The cancel request `pipeline cancel` writes beside a ledger; the run's signal handler reads it. Not a `.json` file, so no ledger scan sees it. */
 function cancelRequestPath(ledgerPath: string): string {
@@ -992,35 +990,13 @@ function readCancelRequest(ledgerPath: string, attempt: number): CancelRequest |
 	return readCancelRequestFile(cancelRequestPath(ledgerPath), attempt);
 }
 
-function isDeferred(state: PipelineState): state is `DEFERRED:${string}` {
-	return state.startsWith("DEFERRED:");
-}
 
-/** Two hours at the 60 s serve tick: longer than the 3,600 s reservation TTL, so a held path frees before a deferral gives up. */
-export const DEFAULT_DEFER_MAX_TICKS = 120;
 
 /** Allow three more land attempts after a gate that did not judge the candidate. */
 const UNJUDGED_MAX_TICKS = 3;
 
-function deferMaxTicks(env: Env): number {
-	const raw = env["PIPELINE_DEFER_MAX_TICKS"];
-	const parsed = raw === undefined ? Number.NaN : Number(raw);
-	return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_DEFER_MAX_TICKS;
-}
 
-const DEFER_RESUME_STATE: Record<DeferFrom, PipelineState> = { ADMITTED: "ADMITTED", RESERVING: "REVIEWING", LANDING: "LANDING", VERIFYING: "VERIFYING", REPLAYING: "REVIEWING" };
 
-/** A deferred ledger the tick found: what it carries into the next attempt. */
-interface ResumedDeferral {
-	from: DeferFrom;
-	code: string;
-	ticks: number;
-	/** Ticks refused in a row for `code`; a cause's own cap counts this, not `ticks`. */
-	codeTicks: number;
-	since: string;
-	/** Events held when the tick began: a tick that defers again for the same reason appends none past this. */
-	eventMark: number;
-}
 
 /** The concurrency cap counts every in-flight role agent, not just builders. */
 function countActiveAgents(resultDir: string, exceptBead: string): number {
@@ -2275,6 +2251,10 @@ async function spawnRole(
 		const { result: runResult, artifact } = observed;
 		const model = spawnModel ?? ledger.models[role];
 		const combined = `${runResult.stdout}\n${runResult.stderr}`;
+		if (runResult.rc !== null && runResult.rc < 0 && terminationSignalReceived() !== null) {
+			const station = role === "builder" ? INTERRUPTED.building : role === "reviewer" ? INTERRUPTED.reviewing : INTERRUPTED.verifying;
+			throw new PipelineDeferral({ code: `${station.code}-interrupted`, blocked: "BLOCKED:ROLE_FAILED", detail: `role ${role} (${label} on ${model}) exited by signal (rc ${String(runResult.rc)}) while the driver was interrupted; ${roleRetryHint(role, model, ledger.boardChannel)}`, from: station.from });
+		}
 		if (!runResult.timedOut && !hasVerdict() && providerRefused(childErrorText(runResult))) {
 			throw new PipelineRefusal("PROVIDER_REFUSAL", `role ${role} (${label} on ${model}) reported a provider refusal; ${roleRetryHint(role, model, ledger.boardChannel)}; parking with custody released and partials kept`);
 		}
@@ -4632,6 +4612,10 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			}
 			ledger.landHadRefusal = true;
 			const { text: refusal, code, refLocked } = landFailureOf(land);
+			if (land.rc !== null && land.rc < 0 && terminationSignalReceived() !== null) {
+				const station = INTERRUPTED.landing;
+				throw new PipelineDeferral({ code: `${station.code}-interrupted`, blocked: `BLOCKED:land-${land.rc}`, detail: `land interrupted by signal (rc ${String(land.rc)}): ${refusal}`, from: station.from });
+			}
 			if (code === "LAND_QUEUE_DIFF_CHANGED" || code === "LAND_QUEUE_INHERITED_TRUNK_CHANGE") {
 				throw new PipelineRefusal(code === "LAND_QUEUE_DIFF_CHANGED" ? "BLOCKED:land-queue-diff-changed" : "BLOCKED:land-queue-inherited-trunk-change", `land queue refused (rc ${String(land.rc)}): ${refusal}`);
 			}
@@ -5488,7 +5472,7 @@ async function deferOrBlock(
 		// A gate refused before this tick held anything, and any earlier hold was released at the tick's start: nothing is left to release next tick.
 		// An unconfirmed admit hold (kept, or pending from an earlier tick) is the exception: it stays recorded unreleased until a reserve or release settles it.
 		ledger.reservation.released = true;
-	} else if ((deferral.from === "RESERVING" || deferral.from === "LANDING") && deferral.code !== "board-unavailable") {
+	} else if ((deferral.from === "RESERVING" || deferral.from === "LANDING") && deferral.code !== "board-unavailable" && !deferral.code.endsWith("-interrupted")) {
 		// The wait holds no path: a land deferred behind a lost race (or a custody move refused by another holder) would otherwise block every same-path bead for the whole retry interval.
 		// The next tick re-takes the hold before it lands. A release the Board refuses stays recorded unreleased, so the retry releases first. An unreachable Board cannot take a release either: that wait keeps its record for the retry.
 		const releaseFailure = await releaseReservation(env, ledger, timeoutS);
@@ -6113,6 +6097,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 	const persist = (): void => writeLedgerAtomic(path, ledger);
 	roleLeases.set(ledger, leaseFd);
 	const deferHere = (deferral: Deferral): Promise<PipelineResult> => deferOrBlock({ env, ledger, path, timeoutS, resumed: resumedDeferral }, deferral);
+	if (scope === undefined) setActiveInterruptedStation(null);
 	if (scope === undefined) onArm(armSignalRelease(async () => {
 		const cancel = readCancelRequest(path, ledger.attempt);
 		if (cancel !== null) {
@@ -6123,6 +6108,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			return;
 		}
 		event(ledger, "termination signal: releasing the run's hold before exit");
+		if (interruptActiveStation(ledger, terminationSignalReceived() ?? "SIGTERM", resumedDeferral)) persist();
 		await releaseReservation(env, ledger, timeoutS);
 		persist();
 	}));
@@ -6149,6 +6135,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 				}
 				persist();
 			}
+			setActiveInterruptedStation(INTERRUPTED.admission);
 			const gates = await admissionGates(ledger, env, { timeoutS, resultDir: opts.resultDir });
 			if (!gates.ok) {
 				return gates.defer === true
@@ -6193,6 +6180,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			writeLedgerAtomic(path, ledger);
 		}
 		if (ledger.state === "BUILDING" && ledger.shas.candidate === null) {
+			setActiveInterruptedStation(INTERRUPTED.building);
 			try {
 				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(resumedReason === undefined ? {} : { reworkReason: resumedReason }) });
 			} catch (error) {
@@ -6232,6 +6220,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 				}
 			}
 			writeLedgerAtomic(path, ledger);
+			setActiveInterruptedStation(INTERRUPTED.building);
 			try {
 				await builderStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, ...(reason === undefined ? {} : { reworkReason: reason }) });
 			} catch (error) {
@@ -6259,6 +6248,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : "module size ceiling";
 					try {
 						if (problem === null) {
+							setActiveInterruptedStation(INTERRUPTED.reviewing);
 							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
 							vote = judged === "approve" ? "approve" : "rework";
 							if (judged !== "approve") reviewerReason = judged.rework;
@@ -6298,6 +6288,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 						const remaining = await removeReplayCheckouts(ledger, env, timeoutS);
 						serial = ledger.reparents.length + remaining;
 					}
+					setActiveInterruptedStation(INTERRUPTED.replaying);
 					await replayEvidence(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, parentCheck: true, ...(serial === undefined ? {} : { serial }) });
 					delete ledger.replayEnv;
 				} catch (error) {
@@ -6311,6 +6302,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			approvedResume = false;
 			replayResume = false;
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING") {
+				setActiveInterruptedStation(INTERRUPTED.reserving);
 				try {
 					await reserveDiffPaths(ledger, env, timeoutS, persist);
 				} catch (error) {
@@ -6334,10 +6326,12 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			if (ledger.state === "REVIEWING" || ledger.state === "BUILDING" || (ledger.state === "LANDING" && ledger.shas.landed === null)) {
 				// Every unlanded LANDING entry lands under the seat's hold on the candidate paths, whatever put it here (a deferral that released the hold, an expired hold, an interrupted tick): custody is the reservation actually held, never an in-memory marker.
 				if (ledger.state === "LANDING") {
+					setActiveInterruptedStation(INTERRUPTED.landing);
 					await reserveDiffPaths(ledger, env, timeoutS, persist, "LANDING");
 					writeLedgerAtomic(path, ledger);
 				}
 				ledger.state = "LANDING";
+				setActiveInterruptedStation(INTERRUPTED.landing);
 				let back: ReparentRework | null;
 				try {
 					back = await landStation(ledger, env, timeoutS, { acceptance, resultDir: opts.resultDir, persist });
@@ -6366,6 +6360,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			break;
 		}
 		if (ledger.state === "LANDING") {
+			setActiveInterruptedStation(INTERRUPTED.verifying);
 			try {
 				await verifierStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance });
 			} catch (error) {
@@ -6382,6 +6377,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		if (ledger.state === "VERIFYING") {
 			const liveBoxes = fields.liveBoxes ?? [];
 			if (liveBoxes.length > 0) return parkAwaitingInstall(env, ledger, path, liveBoxes, timeoutS);
+			setActiveInterruptedStation(INTERRUPTED.verifying);
 			try {
 				await closeStation(ledger, env, timeoutS);
 			} catch (error) {
