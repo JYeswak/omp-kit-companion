@@ -374,12 +374,12 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 		peer = git(work, ["rev-parse", "HEAD"]).trim();
 		git(work, ["switch", "-q", "main"]);
 		git(bare, ["fetch", "--no-tags", work, "refs/heads/peer"]);
+		// Advance the remote tip before land runs: a green hosted PR CI verdict now
+		// reuses the reviewed commit's gate (366bd2fff4), so a gate-side advance
+		// would never fire. The prepare-time fresh fetch sees the moved tip.
+		git(bare, ["update-ref", "refs/heads/main", peer, base]);
 		const gateLog = join(setup.copyRoot, "gate.log");
-		writeExactParentGate(work, [
-			`main=$(git -C ${JSON.stringify(bare)} rev-parse refs/heads/main) || exit 1`,
-			`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
-			`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-		].join("\n"), gateLog);
+		writeExactParentGate(work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`, gateLog);
 	}
 	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
 	const result = exactParentRun({ ...setup, env }, reviewed);
@@ -398,9 +398,9 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	const reviewedPatch = git(work, ["diff", `${reviewed}^`, reviewed, "--"]);
 	const publishedPatch = git(work, ["diff", `${actualTip}^`, actualTip, "--"]);
 	expect(publishedPatch).toBe(reviewedPatch);
-	// The re-parent ran no selected-test re-test in this fixture, so land correctly ran the full gate on the successor:
-	// one gate line for the reviewed commit and one for the successor.
-	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(2);
+	// The reviewed commit's gate is reused from its green hosted PR CI, so only the
+	// re-parented successor runs the local gate: exactly one gate line.
+	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
 });
 
 test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch touches", () => {
@@ -415,11 +415,9 @@ test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch
 	const peer = git(work, ["rev-parse", "HEAD"]).trim();
 	git(work, ["switch", "-q", "main"]);
 	git(bare, ["fetch", "--no-tags", work, "refs/heads/peer"]);
-	writeExactParentGate(work, [
-		`main=$(git -C ${JSON.stringify(bare)} rev-parse refs/heads/main) || exit 1`,
-		`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
-		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-	].join("\n"));
+	// Advance the remote tip before land runs (see LANDAUTHCOMPOSE1): the prepare-time
+	// fresh fetch then drives the re-parent, whose merge-tree conflicts on reviewed.txt.
+	git(bare, ["update-ref", "refs/heads/main", peer, base]);
 	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
 	const result = exactParentRun({ ...setup, env }, reviewed);
 	// The property under test is that nothing publishes, not which refusal fires first: a conflicting trunk edit to a
