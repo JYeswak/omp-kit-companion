@@ -1,0 +1,1 @@
+- Run `python3 scripts/ovnfs-leak-soak.py` to exercise five concurrent checkout lifecycles on a private ovnfs mount. Use `--minutes 240` for the four-hour workload or `--plant-no-reaper` to verify that the harness detects abandoned work and still tears down its fixture.
