@@ -1,0 +1,102 @@
+{
+  "as_of": "2026-12-21T23:45:00Z",
+  "source_pin": "a8a166a536065cf203157630ce75574505e9d053",
+  "ovnfs": {
+    "version": "0.13.2",
+    "ls_checkouts": 1925,
+    "status_checkouts": 1921,
+    "snapshots": 227,
+    "bases": 1846,
+    "layers": 285,
+    "dirty": 1631,
+    "clean": 294,
+    "session_uuid_present": 1904,
+    "session_none": 21,
+    "touched_missing": 946,
+    "by_source": {
+      "omp-kit-companion": 1232,
+      "clutterfreespaces.ios": 239,
+      ".claude": 128,
+      "skill-library-growth": 117,
+      "poi-library": 64,
+      "c2612a-closet": 35,
+      "omp-kit": 33,
+      "poi-teach": 21,
+      "beyond-the-prompt": 15,
+      ".agents": 12,
+      "josh-claude-config": 7,
+      "other": 22
+    },
+    "name_patterns": {
+      "other": 1788,
+      "contains-land": 82,
+      "exact-parent-star": 24,
+      "contains-cand": 14,
+      "contains-reanchor": 13,
+      "verify-star": 7
+    },
+    "age_touched": {
+      "under_1h": 30,
+      "1_6h": 74,
+      "6_24h": 94,
+      "1_3d": 274,
+      "3_7d": 459,
+      "7_30d": 48,
+      "unknown": 946
+    },
+    "queue_error": "2 checkouts parked: remove .../repropath-lane/var/agent-tmp/p21-release.15032.vspayq/archived-source/.githooks/hooks.d/commit-msg/40-omp-kit-commit-msg-bead: permission denied"
+  },
+  "chief_census_20261221": {
+    "path": "$HOME/.local/state/omp-kit/chief/research/2026-12-21-ovnfs-stranded-commits.md",
+    "checkouts_with_commits_not_on_origin": 948,
+    "distinct_stranded_commits": 1910,
+    "by_bead_status": {
+      "closed": 733,
+      "open_or_in_review_or_in_progress": 595,
+      "no_bead_named": 480,
+      "unknown_bead": 102
+    },
+    "open_beads_with_stranded_commits": 198,
+    "caveat": "git cherry misses commits re-landed with changes; closed-bead rows are mostly superseded copies"
+  },
+  "kit_leaks_measured": {
+    "verify_export_dirs_companion_var_agent_tmp": 173,
+    "companion_var_agent_tmp_entries": 9249,
+    "examples_oldest_recent": [
+      "var/agent-tmp/verify.3697.xu4eg0 (15:52)",
+      "var/agent-tmp/verify.83035.ty062c (13:26)",
+      "var/agent-tmp/verify.65231.3u0l6l (02:04)"
+    ],
+    "checkouts_plan_run": "omp-kit checkouts plan --json killed rc 143 after 126 s, 0 bytes output",
+    "reaper_service": "launchctl print gui/501/ai.zeststream.ovnfs-reaper: Could not find service; plist exists with StartInterval 3600 and ovnfs_reap.py --apply"
+  },
+  "keep_list_20261221": {
+    "source": "TernRestore (agent 18734) 2026-12-21 23:42Z: live checkouts holding unlanded approved candidates; do not reap",
+    "names": [
+      "convergelock1-*",
+      "dmgvgc-xdev",
+      "gatedeadlines1b*",
+      "reftxnfast1-build",
+      "rv-vpf3",
+      "stalewtfast1",
+      "rel226",
+      "pin1988"
+    ]
+  },
+  "session_transcript_crosscheck": {
+    "source": "2026-12-21 OVNFSLEAK1 investigator baseline: compare session UUIDs in ovnfs ls --json against the transcript index under ~/.omp/profiles",
+    "unmatched_session_ids": 929,
+    "transcript_index_files": 317590,
+    "interpretation": "No matching transcript does not establish dead ownership"
+  },
+  "related_beads": {
+    "ompkit-fvwfl": "OVNFSCAP1 blocked (checkouts removed at land, capped at creation)",
+    "ompkit-pef0a": "OVNFSOWNER1 blocked (owner stamp at creation, census)",
+    "ompkit-3wi2w": "DCGCHECKOUT1 blocked (refuse raw ovnfs new outside kit verb)",
+    "ompkit-se3q1": "OVNFSREAPSCOPE1 open (reaper defaults to snapshots, never scans checkouts)",
+    "ompkit-55qmn4": "REAPENXIO1 open (reaper refuses run on ENXIO mid-scan; nothing reaped since Dec 17)",
+    "ompkit-hswx2": "REAPBLIND1 open (checkouts plan bytes=null for 275 rows)",
+    "ompkit-a85ps": "OVNFSSBH1 open (no automated reclaimer for ovnfs store)",
+    "ompkit-i4126": "CHECKOUTCAP1 open (retire landed checkouts in code and cap per seat)"
+  }
+}

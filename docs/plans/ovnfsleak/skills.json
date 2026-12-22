@@ -1,0 +1,1746 @@
+{
+  "kind": "planning-skills",
+  "plan": "/Users/josh/checkouts/ovnfsleak-plan/docs/plans/ovnfsleak/PLAN_OVNFSLEAK_v1.md",
+  "plan_sha256": "429ff82a1cca37c50273e7387c441b7771cb00298dfb894cf89cd9e3014b0a05",
+  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
+  "sections": [
+    {
+      "section_id": "s001",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / What it is",
+      "text_sha256": "70a95d83c51b1f74a912bc3e62e3cd18aba38561569e0e241308ec1d4dbeabdd",
+      "traits": [
+        "backend",
+        "python"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s002",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / Who uses it",
+      "text_sha256": "0483ace75eadca4715c09a8a7e6226078ddb8e48478cb670ffdf2aa48e14a799",
+      "traits": [
+        "cli"
+      ],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "alps-supabase-ops",
+          "score": 2.68
+        },
+        {
+          "skill": "fleet-board",
+          "score": 2.68
+        },
+        {
+          "skill": "grilling",
+          "score": 2.666
+        },
+        {
+          "skill": "grokbot-credential-ops",
+          "score": 2.376
+        },
+        {
+          "skill": "substrate-lifecycle-doctrine",
+          "score": 1.52
+        },
+        {
+          "skill": "worker-orchestration",
+          "score": 1.211
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "alps-supabase-ops",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply alps-supabase-ops's must-have items to this section",
+              "covered_by": null,
+              "reason": "Not applicable: Who uses it covers local ovnfs seats/chief/release owner; this plan uses no Supabase project, schema, RLS or hosted DB ops."
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s003",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / End state",
+      "text_sha256": "eaf0ee8f37d1e8060a3704f205c4fba5b2379db8f26f4ad1cab6894b17e772f5",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "cfs-roomplan-walkthrough",
+          "score": 1.559
+        },
+        {
+          "skill": "substrate-lifecycle-doctrine",
+          "score": 1.52
+        },
+        {
+          "skill": "statsmodels",
+          "score": 1.298
+        },
+        {
+          "skill": "shap",
+          "score": 1.251
+        },
+        {
+          "skill": "skill-library-stewardship",
+          "score": 1.244
+        },
+        {
+          "skill": "pr-merge-discipline-operator-playbook",
+          "score": 1.218
+        },
+        {
+          "skill": "jsm-local-changes",
+          "score": 1.174
+        },
+        {
+          "skill": "pagerank-bead-triage",
+          "score": 1.14
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "cfs-roomplan-walkthrough",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply cfs-roomplan-walkthrough's must-have items to this section",
+              "covered_by": null,
+              "reason": "CFS is an installed checkout-proof repository at S6; no iPad room capture or RoomPlan UI changes."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s004",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / Constraints",
+      "text_sha256": "e18522b41a85989bacda714d55697ac780786317e84fa9d358dc0bd75a5cfd80",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "data-deidentification",
+          "score": 3.478
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "proof-fleet-economy",
+          "score": 1.302
+        },
+        {
+          "skill": "notion",
+          "score": 1.287
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "data-deidentification",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply data-deidentification's must-have items to this section",
+              "covered_by": null,
+              "reason": "The model consumes synthetic lifecycle event fields, not records requiring masking or de-identification."
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s005",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 3. Root causes (measured)",
+      "text_sha256": "3aa007b4f7edec1f2fed282f8fb1fd7cc3784d0ea9842a62634bc43e56db4fca",
+      "traits": [
+        "backend",
+        "cli",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s006",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 4. Design",
+      "text_sha256": "cd044997cb86e8c6a60115003242e726d4c6333390a1f345eab71a10fef427ce",
+      "traits": [],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 7.988
+        },
+        {
+          "skill": "grokbot-mcp-lifecycle",
+          "score": 3.707
+        },
+        {
+          "skill": "grokbot-bot-lifecycle",
+          "score": 3.6
+        },
+        {
+          "skill": "convergence-rate-detector",
+          "score": 3.483
+        },
+        {
+          "skill": "iterated-fractal-memory",
+          "score": 3.388
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "stripe-checkout",
+          "score": 3.072
+        },
+        {
+          "skill": "translation-validation-for-lowering",
+          "score": 2.978
+        },
+        {
+          "skill": "pagerank-bead-triage",
+          "score": 2.872
+        },
+        {
+          "skill": "secret-emission-discipline",
+          "score": 2.831
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "grokbot-mcp-lifecycle",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply grokbot-mcp-lifecycle's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a74 designs local checkout custody and does not scaffold, mount or deploy an MCP server; T4 concerns the local launchd executor."
+            }
+          ]
+        },
+        {
+          "skill": "grokbot-bot-lifecycle",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply grokbot-bot-lifecycle's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a74 models checkout instances, not Bot turns or reply matching. T2 terminal events refer to owning OMP sessions."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s007",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 4. Design / 4.1 Lifecycle states and invariants",
+      "text_sha256": "d9e1e93b35f008b48450339b843fd6df118e1d42aa79b79eb512d3a71fe09e8d",
+      "traits": [
+        "cli",
+        "frontend",
+        "reproducible",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        },
+        {
+          "skill": "how-we-work",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+              "covered_by": "\u00a74.1 I1\u2013I4 bind custody to byte comparison; T10 and leak-soak [d] bind the released implementation to Studio/Contabo byte parity and a host-metadata plant.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s008",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 4. Design / 4.2 Components",
+      "text_sha256": "a4425a3ad40c6855338b8d95e5ff9b767e2359ae85a33da4cd9ead6f3fe30537",
+      "traits": [
+        "backend",
+        "cli",
+        "python",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "agent-lifecycle",
+          "score": 1.349
+        },
+        {
+          "skill": "proof-fleet-economy",
+          "score": 1.302
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "agent-lifecycle",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply agent-lifecycle's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a74.2 changes checkout disposal in an existing shutdown event, not the deployment/versioning/retirement of an agent service; T2 covers that event."
+            }
+          ]
+        },
+        {
+          "skill": "proof-fleet-economy",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply proof-fleet-economy's must-have items to this section",
+              "covered_by": "the Tests section T6/G3 uses a bounded two-minute replay; G4 limits real proof to one five-session cohort per enrolled proof repo.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "\u00a711 checkout-owner-cap, preserve-then-reap and checkout-census path contracts plus the Tests section T11 controls pair typed schemas with validators.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "\u00a711 reaper-service T11 schema-pinned control and checkout-census T5/T11 unknown/zero rc, status and denominator fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s009",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 4. Design / 4.3 Legacy cleanup and preservation storage",
+      "text_sha256": "c3b1b414e13532f83b7a5721a979917e7d676ceb719dda124093416ef9023bc4",
+      "traits": [
+        "frontend"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s010",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 5. Verbs and delivery stations",
+      "text_sha256": "a0e98a27139f1eecb9ae2cbcd4251262a520e2ae378e1c27ca6dcba71c7c972c",
+      "traits": [
+        "backend",
+        "cli",
+        "installer",
+        "python",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "substrate-lifecycle-doctrine",
+          "score": 1.52
+        },
+        {
+          "skill": "binary-hardening-audit",
+          "score": 1.325
+        },
+        {
+          "skill": "pr-merge-discipline-operator-playbook",
+          "score": 1.218
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "substrate-lifecycle-doctrine",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply substrate-lifecycle-doctrine's must-have items to this section",
+              "covered_by": "S0 stage/enroll, restricted route readback and rollback preserve the prior ACL snapshot; reaper-service T4 plants failed bootstrap and duplicate writers.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "installer-workmanship",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an install/uninstall box, or a written reason no installer ships",
+              "covered_by": "S0 and \u00a711 reaper-service T4 validate the complete package, launcher paths, installed readback and credential/ACL rollback; leak-soak [d] audits the real installed artifact without source fallback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s011",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / Station pre-mortem",
+      "text_sha256": "14fabdd5e5b5cf3f50f24af54895a1473e47c02ee2a13709e658bc4bdf3d1f48",
+      "traits": [
+        "backend",
+        "cli",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "translation-validation-for-lowering",
+          "score": 3.153
+        },
+        {
+          "skill": "escalation-management",
+          "score": 3.004
+        },
+        {
+          "skill": "oracle-gates",
+          "score": 1.634
+        },
+        {
+          "skill": "documentation-standards",
+          "score": 1.341
+        },
+        {
+          "skill": "triage-surviving-report",
+          "score": 1.333
+        },
+        {
+          "skill": "skill-library-stewardship",
+          "score": 1.244
+        },
+        {
+          "skill": "jsm-local-changes",
+          "score": 1.174
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "translation-validation-for-lowering",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply translation-validation-for-lowering's must-have items to this section",
+              "covered_by": null,
+              "reason": "Not applicable: Station pre-mortem covers conveyor station proofs; this plan defines no compiler lowering or translation-validation artifact."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s012",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 6. Failure table",
+      "text_sha256": "9e4cb283001645e97a3a3476f58afe665987311b34b5ab0ce4a79a2de889fe45",
+      "traits": [
+        "backend",
+        "frontend"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s013",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / Tests",
+      "text_sha256": "ccff19f3a001152f6f96f10a9a7d4d6db1da383fea8f80ee18d848ad050cf872",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "schema",
+        "tests_table"
+      ],
+      "ranked": [
+        {
+          "skill": "touchdesigner-mcp",
+          "score": 1.218
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "touchdesigner-mcp",
+          "author": "kshitijk4poor",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply touchdesigner-mcp's must-have items to this section",
+              "covered_by": null,
+              "reason": "T4 uses touched-time fencing on filesystem checkouts; no TouchDesigner, media graph, or twozero MCP is involved."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "\u00a711 checkout-owner-cap, preserve-then-reap and checkout-census path contracts plus the Tests section T11 controls pair typed schemas with validators.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "\u00a711 reaper-service T11 schema-pinned control and checkout-census T5/T11 unknown/zero rc, status and denominator fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s014",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / Tests / Gate ladder",
+      "text_sha256": "a13b3b06fdaac2cec4f32d98d522208a388a282b75437e62cfcb170fbd505577",
+      "traits": [
+        "backend",
+        "cli",
+        "python",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "oracle-gates",
+          "score": 1.634
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s015",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 8. Formal invariants (Lean 4)",
+      "text_sha256": "96d659e582514224a0734319c7b5f8772db96cd5533c335d06d799bb04d8c483",
+      "traits": [
+        "frontend",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "data-deidentification",
+          "score": 3.478
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        },
+        {
+          "skill": "capability-authority-design",
+          "score": 3.235
+        },
+        {
+          "skill": "etl-pipeline",
+          "score": 2.246
+        },
+        {
+          "skill": "info-source-watchtower",
+          "score": 1.373
+        },
+        {
+          "skill": "dcg-rules-nuancing",
+          "score": 1.365
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "data-deidentification",
+          "author": "ZestStream.ai <josh@zeststream.ai>",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply data-deidentification's must-have items to this section",
+              "covered_by": null,
+              "reason": "The model consumes synthetic lifecycle event fields, not records requiring masking or de-identification."
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s016",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 9. Competing approaches",
+      "text_sha256": "db7f2cc86aac63afaf72703daf98f0d05cdfbb34b0fba1651cdcb4db9fecf8e0",
+      "traits": [
+        "backend"
+      ],
+      "ranked": [
+        {
+          "skill": "ovnfs",
+          "score": 5.531
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "score": 3.271
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "ovnfs",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply ovnfs's must-have items to this section",
+              "covered_by": "the Tests section T3/T4 plants distinguish real custody and one writer from daemon-only TTL and blind manual removal considered in \u00a79.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "codex-dispatch-orchestrator",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply codex-dispatch-orchestrator's must-have items to this section",
+              "covered_by": null,
+              "reason": "\u00a79 compares lifecycle mechanisms, not routing or reaping a dispatched Codex process; the T4 refusal targets checkout authority."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s017",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 10. As-of research, live receipt and successor",
+      "text_sha256": "c8302f2f13991a3f8345cc71ab0b23e17e3cbdb765f430bda4548deca90690a9",
+      "traits": [
+        "cli",
+        "python",
+        "rust",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [],
+      "chosen": [
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "rust-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a clippy/test box for the Rust surface, or a written reason no Rust surface ships",
+              "covered_by": null,
+              "reason": "The cited Rust typestate technique is adapted to Lean/TypeScript/Python; the section explicitly rejects a Rust implementation."
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "section_id": "s018",
+      "heading_path": "OVNFSLEAK1 \u2014 zero-leak ovnfs checkout lifecycle, preserve-then-reap, and immediate proof / 11. Converter items",
+      "text_sha256": "cfbc29fbca083b7f7a37c4d31f2a2c88b61098e7828113c95073e56bcb4dd292",
+      "traits": [
+        "backend",
+        "cli",
+        "frontend",
+        "python",
+        "schema",
+        "tests_table",
+        "typescript"
+      ],
+      "ranked": [
+        {
+          "skill": "isomorphic-proof-engineering",
+          "score": 1.895
+        },
+        {
+          "skill": "path-rationalization",
+          "score": 1.231
+        }
+      ],
+      "chosen": [
+        {
+          "skill": "isomorphic-proof-engineering",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply isomorphic-proof-engineering's must-have items to this section",
+              "covered_by": null,
+              "reason": "The umbrella adds behaviors, including a versioned auditor and fail-closed shell qualification; it does not claim an isomorphic rewrite. Exact record equality is the native acceptance/admission check."
+            }
+          ]
+        },
+        {
+          "skill": "path-rationalization",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "apply path-rationalization's must-have items to this section",
+              "covered_by": null,
+              "reason": "The fences reserve source files and reference a release asset root; they do not change shell startup state or edit global PATH."
+            }
+          ]
+        },
+        {
+          "skill": "backend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a service contract box, or a written reason no service ships",
+              "covered_by": "\u00a711 reaper-service T4 control/plant: duplicate writer, per-row error, deadline and install/rollback; \u00a711 checkout-census T5/T11 verifies the consumer.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+              "covered_by": "\u00a711 checkout-owner-cap and checkout-census controls, the Tests section T11: help, stable rc and JSON stdout versus diagnostic stderr on cap and census error fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "canonical-cli-scoping",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "an argv/flag/output scope box, or a written reason it does not apply",
+              "covered_by": "\u00a711 checkout-owner-cap control and the Tests section T1/T11: stamped argv, 8th admission, 9th typed refusal and emitted settle argv.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "shippable-cli-bar",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+              "covered_by": "\u00a711 reaper-service and checkout-census controls, the Tests section T4/T11: doctor readback, versioned JSON, error codes and rollback witness.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "frontend-foundations",
+          "source": "omp-plugins:user",
+          "items": [
+            {
+              "item": "a site/frontend check box (story, foundations, direction), or a written reason no frontend ships",
+              "covered_by": null,
+              "reason": "\u00a711 changes CLI commands, a managed broker, local service ops and tests. No frontend artifact is listed; T11 covers the terminal surface instead."
+            }
+          ]
+        },
+        {
+          "skill": "python-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a lint/test box for the Python surface, or a written reason no Python surface ships",
+              "covered_by": "\u00a711 leak-soak Python parser/receipt contract unit selftest, same-fixture T6 plant and legacy-cruft T8 shell integration for the two Python ops surfaces.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "schema-validator-duo",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-validator pair box, or a written reason no schema ships",
+              "covered_by": "\u00a711 checkout-owner-cap, preserve-then-reap and checkout-census path contracts plus the Tests section T11 controls pair typed schemas with validators.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "testing-schema-pinned-fixtures",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a schema-pinned fixture box, or a written reason no schema ships",
+              "covered_by": "\u00a711 reaper-service T11 schema-pinned control and checkout-census T5/T11 unknown/zero rc, status and denominator fixtures.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "oracle-gates",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+              "covered_by": "Every \u00a711 letter has paired control and planted boxes; lifecycle-model activates G1/G2 after dependencies and leak-soak exercises T6/G3 and installed G4 readback.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "fix-flaky-tests",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a determinism rule for every test row, or a written reason no flaky-prone tests ship",
+              "covered_by": "Lifecycle-model T7/T9 uses fixed-seed traces and named crash vectors; leak-soak T6 uses a process barrier, deterministic clock and scoped teardown.",
+              "reason": null
+            }
+          ]
+        },
+        {
+          "skill": "typescript-best-practices",
+          "source": "agents:user",
+          "items": [
+            {
+              "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+              "covered_by": "\u00a711 exit-cleanup and source-prevention Bun controls cover TypeScript terminal effects; \u00a711 lifecycle-model T7 differential exercises decisions and handoff.",
+              "reason": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
