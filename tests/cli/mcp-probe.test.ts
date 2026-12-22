@@ -78,16 +78,57 @@ async function waitFor<T>(description: string, check: () => T | undefined, timeo
 /** Real process-table polling budget: fake timers cannot advance OS children, and a loaded host can delay a reap. */
 const LEAK_WAIT_MS = 30_000;
 
+/** Reports whether the group has a member that is not an exited-unreaped zombie (`Z...` in `ps` STAT). */
+function groupHasLiveMember(pgid: number, psText: string): boolean {
+	return psText.split(/\r?\n/).some(line => {
+		const match = /^\s*(\S+)\s+(\d+)\s*$/.exec(line);
+		return match !== null && Number(match[2]) === pgid && !match[1]!.startsWith("Z");
+	});
+}
+
+/** Fails closed: a failed or truncated `ps` probe does not prove the group is gone. */
+function probeGroupHasLiveMember(pgid: number): boolean {
+	const result = runFixture(["ps", "-A", "-ww", "-o", "stat=,pgid="], {
+		cwd: process.cwd(), env: { ...process.env, LC_ALL: "C" }, floor_s: 2, label: "MCPPROBELEAK1 process-group snapshot" });
+	if (result.rc !== 0 || result.truncated)
+		throw new Error(`ps failed (rc=${result.rc}, truncated=${result.truncated}): ${Buffer.from(result.stderr).toString()}`);
+	return groupHasLiveMember(pgid, Buffer.from(result.stdout).toString());
+}
+
 /** ESRCH means the process or recorded group is already gone; any other errno still throws. */
 function killGroup(pgid: number, signal: NodeJS.Signals = "SIGKILL"): boolean {
 	try {
 		process.kill(-safePid(pgid), signal);
 		return true;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ESRCH") return false;
+		// macOS xnu (bsd/kern/kern_sig.c) excludes exited-unreaped zombies from group
+		// signalling and returns EPERM when no eligible member remains. A zombie-only
+		// group has nothing left to reap, so treat it like ESRCH; a live-member EPERM
+		// still throws (see github.com/openvax/mhctools/issues/620).
+		if (code === "EPERM") {
+			let hasLive = true;
+			try {
+				hasLive = probeGroupHasLiveMember(pgid);
+			} catch {
+				// ps failed or truncated: keep the original EPERM (fail closed).
+			}
+			if (!hasLive) return false;
+		}
 		throw error;
 	}
 }
+
+test("MCPPROBELEAK1: process-group liveness counts only non-zombie members", () => {
+	expect(groupHasLiveMember(1234, "S+  1234\n")).toBe(true);
+	expect(groupHasLiveMember(1234, "S   1234\n")).toBe(true);
+	expect(groupHasLiveMember(1234, "Z+  1234\n")).toBe(false);
+	expect(groupHasLiveMember(1234, "Z   1234\n")).toBe(false);
+	expect(groupHasLiveMember(1234, "S+  1234\nZ+  1234\n")).toBe(true);
+	expect(groupHasLiveMember(1234, "")).toBe(false);
+	expect(groupHasLiveMember(1234, "Z   1234\nS+  1235\n")).toBe(false);
+});
 
 function killPid(pid: number, signal: NodeJS.Signals = "SIGKILL"): boolean {
 	try {
