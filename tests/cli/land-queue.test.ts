@@ -10,10 +10,10 @@ import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 setDefaultTimeout(Math.max(240_000, Math.round(fixtureDeadlineS(120) * 1000)));
 
 /** A gh stand-in that reads a green pull request for one sha; the same seam pr-ci-gate.test.ts uses. */
-function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string }>, name = "gh"): string {
+function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string }>, name = "gh", baseRefOid?: string): string {
 	const script = join(fakeBin, name);
 	const list = JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: sha }]);
-	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", url: "https://example.invalid/pr/7" });
+	const view = JSON.stringify({ headRefOid: sha, baseRefName: "main", ...(baseRefOid === undefined ? {} : { baseRefOid }), url: "https://example.invalid/pr/7" });
 	const rows = JSON.stringify(checks.map((row) => ({ workflow: "ci.yml", state: row.bucket === "pass" ? "SUCCESS" : "IN_PROGRESS", ...row })));
 	writeFileSync(script, [
 		"#!/bin/sh",
@@ -182,7 +182,8 @@ test("queue-refuses-a-different-patch: an approved digest that is not this diff 
 
 test("exact-parent-preserved: a candidate whose sole parent is the tip still lands unchanged", () => {
 	const setup = exactParentSetup();
-	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
+	// Fully bound: the PR base is the candidate's actual parent and the hosted main tip, with the join.
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }, { name: "cli-contracts (ubuntu-24.04)", bucket: "pass" }], "gh", setup.base);
 	try {
 		const run = exactParentRun(setup, setup.reviewed);
 		expect(run.status, JSON.stringify(run.body)).toBe(0);
@@ -224,7 +225,9 @@ function startQueuedLand(setup: ExactParentSetup, sha: string, waitS?: number, n
 	const gitEnv: Record<string, string> = { ...setup.env, OMP_KIT_LAND_QUEUE_WAIT_S: waitS === undefined ? "" : String(waitS) };
 	// noGh: keep the local parent fresh-gate in play (the fixture's OMP_KIT_PR_CI_SCOPE
 	// then reads not-applicable), so a gate-side hold actually blocks the land.
-	if (!noGh) gitEnv.OMP_KIT_GH = ghStub(setup.fakeBin, sha, [{ name: "verify", bucket: "pass" }], `gh-${sha}`);
+	// Fully bound to the contender's actual parent (setup.base) and a passing join; a re-parented
+	// successor is read as a different head through the PR lookup and keeps its local gate.
+	if (!noGh) gitEnv.OMP_KIT_GH = ghStub(setup.fakeBin, sha, [{ name: "verify", bucket: "pass" }, { name: "cli-contracts (ubuntu-24.04)", bucket: "pass" }], `gh-${sha}`, setup.base);
 	const env = commandEnvironment(setup.work, setup.hold, { amDir: setup.fakeBin, gitEnv });
 	if (noGh) delete env.OMP_KIT_GH;
 	let settled = false;

@@ -3124,8 +3124,8 @@ export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
 	if (!policy.readable) return admissionDeadlineRefused(candidate, { step: "parent_policy" });
-	const deadlineAt = policy.deadlineAt; const reusedCi = exactCandidateGreenPrCi(repo, candidate, policy.ci); if (reusedCi !== null) { console.error(exactCandidateGreenPrCiNotice(reusedCi)); return null; }
-	// GATEVERDICT1: opt-in reuse requires the same judging closure, candidate and base.
+	const deadlineAt = policy.deadlineAt; const reusedCi = exactCandidateGreenPrCi(repo, candidate, policy.ci, base); if (reusedCi.kind === "eligible") { console.error(exactCandidateGreenPrCiNotice(reusedCi.verdict)); return null; } if (reusedCi.kind === "unbound") return refused("LAND_PR_CI_UNAVAILABLE", `Hosted PR CI for ${candidate.slice(0, 12)} is green but is not bound to its exact parent: ${reusedCi.reason}`, "Push a candidate rebased on the fresh origin/main tip with green exact-parent hosted CI and rerun land; the local fresh gate is not a substitute for unproven hosted CI binding, and nothing was created or published.");
+	// GATEVERDICT1: reuse requires the same judging closure, candidate and base.
 	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
 	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
 	if (cacheDir !== null && cacheKey !== null) {
@@ -3871,7 +3871,7 @@ async function prepareExactParentAttempt(
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
-	admission.timing = timing; if (process.env.OMP_KIT_LAND_REUSE_PR_CI === "1") admission.ci = ci; // default land runs the local fresh gate; PR CI reuse is opt-in
+	admission.timing = timing; admission.ci = ci; // CI-first: hosted PR CI is read by default; unbound or inapplicable verdicts are typed at the gate
 	let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
 	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
