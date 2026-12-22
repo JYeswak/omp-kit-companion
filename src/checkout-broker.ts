@@ -16,8 +16,8 @@ import {
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 /** Test-only seam for the T1 plants; production code never sets these. */
-export const __testing: { skipLock: boolean; allowUnstamped: boolean; skipStampWrite: boolean } = {
-	skipLock: false, allowUnstamped: false, skipStampWrite: false,
+export const __testing: { skipLock: boolean; allowUnstamped: boolean; skipStampWrite: boolean; lsFailureAsEmpty: boolean } = {
+	skipLock: false, allowUnstamped: false, skipStampWrite: false, lsFailureAsEmpty: false,
 };
 
 export type EnrolledSeat = { principal: string; seat: string; token_sha256: string };
@@ -113,7 +113,7 @@ function runOvnfs(context: BrokerContext, argv: readonly string[], cwd: string):
 type ListedRow = { name: string; source: string | null };
 function listedRows(context: BrokerContext, source: string): ListedRow[] | null {
 	const result = runOvnfs(context, [context.ovnfsBin, "ls", "--json"], source);
-	if (result.timed_out || result.killed || result.truncated || result.rc !== 0) return [];
+	if (result.timed_out || result.killed || result.truncated || result.rc !== 0) return __testing.lsFailureAsEmpty ? [] : null;
 	try {
 		const parsed: unknown = JSON.parse(new TextDecoder().decode(result.stdout));
 		const list = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && "checkouts" in parsed
@@ -129,7 +129,7 @@ function listedRows(context: BrokerContext, source: string): ListedRow[] | null 
 		}
 		return rows;
 	} catch {
-		return null;
+		return __testing.lsFailureAsEmpty ? [] : null;
 	}
 }
 
