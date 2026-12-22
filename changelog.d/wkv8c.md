@@ -1,0 +1,1 @@
+- `omp-kit land --checkout ... --review auto` now includes added, deleted, binary and committed-in-checkout files in the reviewer's diff (missing sides diff against `/dev/null`), ignores the stray `land-review-<bead>.md` refusal file when listing touched paths, and refuses an empty diff without spawning a reviewer.

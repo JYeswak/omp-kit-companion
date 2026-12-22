@@ -41,7 +41,8 @@ import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
 export type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean; subcommand?: string; deadlineMs?: number };
-type LandpipeTouched = { path: string; status: string };
+import { LANDPIPE_EMPTY_DIFF, landpipeDiff, landpipeTouched, unquoteGitPath } from "./land-review-diff.ts";
+export { LANDPIPE_EMPTY_DIFF, landpipeDiff, landpipeTouched };
 
 function gitEnvironment(reflogAction?: string): Record<string, string> {
 	const env: Record<string, string> = {};
@@ -1556,31 +1557,6 @@ const MAX_PATCH_BYTES = 4 * 1024 * 1024;
 
 type PatchSelection = { path: string; renamed: boolean; hunks: string[] };
 
-function isOctalDigit(ch: string): boolean {
-	return ch >= "0" && ch <= "7";
-}
-
-function unquoteGitPath(raw: string): string {
-	const text = raw.trim();
-	if (text.length < 2 || !text.startsWith('"') || !text.endsWith('"')) return text;
-	const bytes: number[] = [];
-	const body = text.slice(1, -1);
-	for (let i = 0; i < body.length; i++) {
-		const ch = body[i] ?? "";
-		if (ch !== "\\" || i + 1 >= body.length) {
-			for (const byte of Buffer.from(ch, "utf8")) bytes.push(byte);
-			continue;
-		}
-		const next = body[i + 1] ?? "";
-		if (next === "n") { bytes.push(0x0a); i++; }
-		else if (next === "t") { bytes.push(0x09); i++; }
-		else if (next === "\\" || next === '"') { for (const byte of Buffer.from(next, "utf8")) bytes.push(byte); i++; }
-		else if (next >= "0" && next <= "7" && i + 4 <= body.length && isOctalDigit(body[i + 1] ?? "") && isOctalDigit(body[i + 2] ?? "") && isOctalDigit(body[i + 3] ?? "")) { bytes.push(parseInt(body.slice(i + 1, i + 4), 8)); i += 3; }
-		else { for (const byte of Buffer.from(next, "utf8")) bytes.push(byte); i++; }
-	}
-	return Buffer.from(bytes).toString("utf8");
-}
-
 function splitGitDiffSides(rest: string): [string, string] | null {
 	const sides: string[] = [];
 	let cursor = rest.trimStart();
@@ -2515,61 +2491,6 @@ export const defaultLandReviewDeps: LandReviewDeps = {
 	runReviewer: defaultRunReviewer,
 };
 
-/** Touched paths in the checkout, with renames and out-of-tree paths reported loudly instead of skipped. */
-function landpipeTouched(repo: string, checkout: string, name: string): { touched: LandpipeTouched[]; renamed: string[]; outOfTree: string[] } | null {
-	const touched: LandpipeTouched[] = [];
-	const renamed: string[] = [];
-	const outOfTree: string[] = [];
-	const take = (path: string, status: string, raw: string): void => {
-		if (path.length === 0) return;
-		if (path.includes("..") || path.startsWith("/")) { outOfTree.push(raw); return; }
-		touched.push({ path, status });
-	};
-	try {
-		const status = git(checkout, ["status", "--porcelain", "--untracked-files=all", "--", "."]);
-		if (status.code === 0) {
-			for (const line of status.out.split("\n")) {
-				if (line.length < 4) continue;
-				const code = line.slice(0, 2);
-				const raw = line.slice(3).trim();
-				if (raw.length === 0) continue;
-				const arrow = raw.indexOf(" -> ");
-				if (arrow >= 0 || code[0] === "R") { renamed.push(raw); continue; }
-				take(raw, code.trim().length > 0 ? code.trim() : "M", raw);
-			}
-			return { touched, renamed, outOfTree };
-		}
-	} catch { /* fall through to ovnfs diff */ }
-	const parsed = diffOvnfsCheckout(repo, name);
-	if ("changes" in parsed) {
-		for (const change of parsed.changes) take(change.path, change.status, change.path);
-		return { touched, renamed, outOfTree };
-	}
-	return null;
-}
-
-/** Bounded unified diff of the checkout's touched paths against shared main bytes. */
-function landpipeDiff(repo: string, checkout: string, touched: LandpipeTouched[]): string {
-	const parts: string[] = [];
-	let bytes = 0;
-	for (const entry of touched.slice(0, 50)) {
-		if (bytes >= LANDPIPE_DIFF_BYTES) { parts.push("... (diff truncated: file cap reached)"); break; }
-		let run: RunResult;
-		try {
-			run = kitlibRunSync(["git", "diff", "--no-index", "--", join(repo, entry.path), join(checkout, entry.path)],
-				{ cwd: repo, env: gitEnvironment(), deadline_s: 30, max_output_bytes: LANDPIPE_DIFF_BYTES });
-		} catch { continue; }
-		if (run.rc !== 0 && run.rc !== 1) continue;
-		const text = new TextDecoder().decode(run.stdout);
-		if (text.length === 0) continue;
-		const slice = text.slice(0, LANDPIPE_DIFF_BYTES - bytes);
-		parts.push(slice);
-		bytes += slice.length;
-	}
-	const text = parts.join("\n");
-	return text.length > 0 ? text : "(empty diff: touched paths carry no byte change against shared main)";
-}
-
 /** Replay source-verifiable boxes before review. Live and after boxes stay pending for verify; they do not count as source proof. */
 function landpipeReplayAcceptance(checkout: string, acceptance: string): { ok: true; log: string } | { ok: false; findings: string[]; log: string } {
 	const boxes = parseBoxes(acceptance);
@@ -2713,6 +2634,8 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	const replay = landpipeReplayAcceptance(checkoutDir, beadRead.acceptance);
 	if (!replay.ok) return failRoute([...replay.findings, `replay log:\n${replay.log}`.slice(0, LANDPIPE_FINDINGS_BYTES)], author);
 	const diff = landpipeDiff(repo, checkoutDir, seen.touched);
+	if (diff === LANDPIPE_EMPTY_DIFF)
+		return failRoute(["acceptance: the checkout diff is empty against shared main; --review auto spawns no reviewer on an empty diff."], author);
 	const prompt = [
 		`You are an independent review session for bead ${bead}. The lead is out of the loop: your verdict lands or returns the change.`,
 		``,
