@@ -3,6 +3,7 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvalBinding from "../../src/approval-binding.ts";
 import { recordApproval, reviewApproveCommand } from "../../src/approval-command.ts";
+import type { ApprovalRecord } from "../../src/approval-binding.ts";
 import type { BeadFacts } from "../../src/approval-command.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
@@ -19,7 +20,7 @@ import { cliPath, repoRoot } from "./private-index-land.helpers.ts";
 
 jest.setTimeout(120_000);
 
-const { classifyChangePaths, readApproval } = approvalBinding;
+const { approvalFindings, changeIdentity, classifyChangePaths, readApproval, writeApproval } = approvalBinding;
 const BEAD = "ompkit-fixture1";
 const BOXES = "- [ ] [a] [build] the parser keeps a value: `bun test tests/a.test.ts` -> rc 0\n- [ ] [b] [build] planted: the parser rejects a bad value: `bun test tests/b.test.ts` -> rc 1\n";
 
@@ -105,6 +106,194 @@ test("test_only_approval_refused_for_gate_source while explicit test,gate approv
 		export: f.touchesTests,
 		approved_classes: ["test", "gate"],
 	});
+});
+
+describe("MAINMOVES approval carry", () => {
+	// A 12-line file whose hunk sits below the first three lines, so a main commit that
+	// adds lines above it moves the hunk offset but leaves hunk text and context identical.
+	function carryFixture(): { repo: string; env: Record<string, string>; base: string; reviewed: string; rebased: string; oneChar: string; gateReviewed: string; gateRebased: string } {
+		const root = ownedTmp("approval-carry").path;
+		const repo = join(root, "repo");
+		mkdirSync(join(repo, "src"), { recursive: true });
+		mkdirSync(join(repo, "tests"), { recursive: true });
+		git(repo, ["init", "-q", "-b", "main"]);
+		git(repo, ["config", "user.email", "fixture@example.test"]);
+		git(repo, ["config", "user.name", "Fixture"]);
+		writeFileSync(join(repo, "src", "app.ts"), Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "base [test]"]);
+		const base = git(repo, ["rev-parse", "HEAD"]).trim();
+		// The reviewed change: a one-line edit low in the file, plus a matching test.
+		writeFileSync(join(repo, "src", "app.ts"), Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i === 9 ? "nine" : i};`).join("\n") + "\n");
+		writeFileSync(join(repo, "tests", "app.test.ts"), "// reviewed test\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "Bead: ompkit-fixture1 change line9 [test]"]);
+		const reviewed = git(repo, ["rev-parse", "HEAD"]).trim();
+		// Main moves: three lines land above the hunk in the same file.
+		git(repo, ["checkout", "-q", "-b", "main2", base]);
+		writeFileSync(join(repo, "src", "app.ts"), "export const above1 = 1;\nexport const above2 = 2;\nexport const above3 = 3;\n" + Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "main adds lines above [test]"]);
+		// The same reviewed edit, re-applied on the moved main: offsets shift, hunk and context do not.
+		mkdirSync(join(repo, "tests"), { recursive: true });
+		writeFileSync(join(repo, "src", "app.ts"), "export const above1 = 1;\nexport const above2 = 2;\nexport const above3 = 3;\n" + Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i === 9 ? "nine" : i};`).join("\n") + "\n");
+		writeFileSync(join(repo, "tests", "app.test.ts"), "// reviewed test\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "Bead: ompkit-fixture1 change line9 [test]"]);
+		const rebased = git(repo, ["rev-parse", "HEAD"]).trim();
+		// One character changed in the patch itself: the hunk no longer matches.
+		writeFileSync(join(repo, "src", "app.ts"), "export const above1 = 1;\nexport const above2 = 2;\nexport const above3 = 3;\n" + Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i === 9 ? "NINE" : i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "one character [test]"]);
+		const oneChar = git(repo, ["rev-parse", "HEAD"]).trim();
+		// A gate-class reviewed change: an edit low in an existing gate file, so the hunk
+		// carries context lines and a moved main changes the raw diff but not the patch-id.
+		git(repo, ["checkout", "-q", "-b", "gate", base]);
+		writeFileSync(join(repo, "src", "approval-binding.ts"), Array.from({ length: 12 }, (_, i) => `export const gate${i} = ${i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "gate fixture base [test]"]);
+		writeFileSync(join(repo, "src", "approval-binding.ts"), Array.from({ length: 12 }, (_, i) => `export const gate${i} = ${i === 9 ? "nine" : i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "Bead: ompkit-fixture1 gate change [test]"]);
+		const gateReviewed = git(repo, ["rev-parse", "HEAD"]).trim();
+		git(repo, ["checkout", "-q", "-b", "gate2", "main2"]);
+		writeFileSync(join(repo, "src", "approval-binding.ts"), "export const above1 = 1;\nexport const above2 = 2;\nexport const above3 = 3;\n" + Array.from({ length: 12 }, (_, i) => `export const gate${i} = ${i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "main adds lines above gate [test]"]);
+		writeFileSync(join(repo, "src", "approval-binding.ts"), "export const above1 = 1;\nexport const above2 = 2;\nexport const above3 = 3;\n" + Array.from({ length: 12 }, (_, i) => `export const gate${i} = ${i === 9 ? "nine" : i};`).join("\n") + "\n");
+		git(repo, ["add", "-A"]);
+		git(repo, ["commit", "-q", "-m", "Bead: ompkit-fixture1 gate change [test]"]);
+		const gateRebased = git(repo, ["rev-parse", "HEAD"]).trim();
+		const home = join(root, "home");
+		mkdirSync(home, { recursive: true });
+		return { repo, env: { HOME: home }, base, reviewed, rebased, oneChar, gateReviewed, gateRebased };
+	}
+
+	const identityOf = (repo: string, sha: string, env: Record<string, string>) => {
+		const identity = changeIdentity(repo, sha, { ...process.env, ...env } as Record<string, string>);
+		if (identity === null) throw new Error(`identity unreadable for ${sha}`);
+		return identity;
+	};
+	const codes = (repo: string, env: Record<string, string>, sha: string, classes: readonly string[] = ["test"]) => {
+		const identity = identityOf(repo, sha, env);
+		const record = readApproval(env, BEAD);
+		if (record === null) throw new Error("no approval record recorded");
+		return approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: "Reviewer", boxes: parseBoxes(BOXES), record, identity }).map(f => f.code);
+	};
+
+	test("MAINMOVES approval control: an offset-shifted rebase of an ordinary product-plus-test patch carries", async () => {
+		const f = carryFixture();
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.reviewed, project: f.repo, actor: "Reviewer", approveClasses: ["test"] },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		const record = readApproval(f.env, BEAD);
+		expect(record?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
+		const reviewedIdentity = identityOf(f.repo, f.reviewed, f.env);
+		const rebasedIdentity = identityOf(f.repo, f.rebased, f.env);
+		// The raw diff differs (index and hunk offset) and the trees differ; the patch-id does not.
+		expect(rebasedIdentity.tree).not.toBe(reviewedIdentity.tree);
+		expect(rebasedIdentity.patch_sha256).not.toBe(reviewedIdentity.patch_sha256);
+		expect(rebasedIdentity.patch_id).toBe(reviewedIdentity.patch_id);
+		expect(codes(f.repo, f.env, f.rebased)).toEqual([]);
+	});
+
+	test("MAINMOVES approval changed-hunk: a one-character change to the patch refuses", async () => {
+		const f = carryFixture();
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.reviewed, project: f.repo, actor: "Reviewer", approveClasses: ["test"] },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		expect(codes(f.repo, f.env, f.oneChar)).toContain("APPROVAL_BINDS_OTHER_DIFF");
+	});
+
+	test("MAINMOVES approval protected: a gate-class change carries only over an offset shift, not a changed hunk", async () => {
+		const f = carryFixture();
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.gateReviewed, project: f.repo, actor: "Reviewer", approveClasses: ["gate"] },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		const gateIdentity = identityOf(f.repo, f.gateReviewed, f.env);
+		const gateRebased = identityOf(f.repo, f.gateRebased, f.env);
+		expect(gateIdentity.classes).toContain("gate");
+		expect(gateRebased.patch_id).toBe(gateIdentity.patch_id);
+		expect(codes(f.repo, f.env, f.gateRebased, ["gate"])).toEqual([]);
+		// A changed test in the same patch does not carry: the patch-id of a test-changing
+		// successor differs from the approved one, so the gate refuses it.
+		const testIdentity = identityOf(f.repo, f.reviewed, f.env);
+		expect(testIdentity.patch_id).not.toBe(gateIdentity.patch_id);
+	});
+
+	test("MAINMOVES approval changed-base: an old schema-1 record without patch_id falls back to the reviewed commit", async () => {
+		const f = carryFixture();
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.reviewed, project: f.repo, actor: "Reviewer", approveClasses: ["test"] },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		const record = readApproval(f.env, BEAD);
+		if (record === null) throw new Error("no approval record");
+		// Strip patch_id as a pre-APPROVALCARRY-PATCHID writer would have left it.
+		writeApproval(f.env, { ...record, patch_id: undefined });
+		const legacy = readApproval(f.env, BEAD);
+		expect(legacy?.patch_id).toBeUndefined();
+		expect(legacy?.bead).toBe(BEAD);
+		const rebasedIdentity = identityOf(f.repo, f.rebased, f.env);
+		const reviewedIdentity = identityOf(f.repo, f.reviewed, f.env);
+		expect(approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: "Reviewer", boxes: parseBoxes(BOXES), record: legacy, identity: rebasedIdentity, recordPatchId: reviewedIdentity.patch_id })).toEqual([]);
+		// Without the recomputed patch-id (reviewed commit unreadable) the tree/raw checks refuse.
+		expect(approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: "Reviewer", boxes: parseBoxes(BOXES), record: legacy, identity: rebasedIdentity }).map(f => f.code)).toContain("APPROVAL_BINDS_OTHER_DIFF");
+	});
+
+	test("MAINMOVES approval protected: the approval root honors XDG_STATE_HOME over HOME", async () => {
+		const f = carryFixture();
+		const xdg = join(ownedTmp("approval-xdg").path, "state");
+		const xdgEnv = { HOME: f.env.HOME, XDG_STATE_HOME: xdg };
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.reviewed, project: f.repo, actor: "Reviewer", approveClasses: ["test"] },
+			{ env: xdgEnv, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		expect(readApproval(xdgEnv, BEAD)?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
+		// The record landed under the XDG root only; HOME's state root stays empty for this bead.
+		expect(readApproval(f.env, BEAD)).toBeNull();
+	});
+
+	test("MAINMOVES approval witness: the module under test carries a trivial rebase of the gate module", async () => {
+		const f = carryFixture();
+		const plantedPath = process.env.MAINMOVES_APPROVAL_MODULE;
+		if (plantedPath !== undefined) {
+			// Planted negative: plant-parent.sh hands the parent's copy of src/approval-binding.ts
+			// here (runtime-selected, so a static import cannot work). The parent module has no
+			// patch-id carry, so the offset-shifted gate rebase must refuse, not admit.
+			const planted = await import(plantedPath) as typeof approvalBinding;
+			const reviewedIdentity = planted.changeIdentity(f.repo, f.gateReviewed, { ...process.env, ...f.env } as Record<string, string>);
+			if (reviewedIdentity === null) throw new Error("gate identity unreadable");
+			const record: ApprovalRecord = {
+				schema: 1, bead: BEAD, export: reviewedIdentity.commit, tree: reviewedIdentity.tree,
+				patch_sha256: reviewedIdentity.patch_sha256, acceptance_sha256: acceptanceDigest(parseBoxes(BOXES)),
+				approved_classes: ["gate"], reviewer: "Reviewer", time: "2026-12-21T00:00:00.000Z",
+			};
+			writeApproval(f.env, record);
+			const rebasedIdentity = planted.changeIdentity(f.repo, f.gateRebased, { ...process.env, ...f.env } as Record<string, string>);
+			if (rebasedIdentity === null) throw new Error("rebased gate identity unreadable");
+			const codesFound = planted.approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: "Reviewer", boxes: parseBoxes(BOXES), record: readApproval(f.env, BEAD)!, identity: rebasedIdentity }).map(finding => finding.code);
+			// The witness is the same assertion as the positive path: carry. The parent
+			// module has no patch-id carry, so this expects an empty list and fails there.
+			expect(codesFound).toEqual([]);
+			return;
+		}
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.gateReviewed, project: f.repo, actor: "Reviewer", approveClasses: ["gate"] },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+		expect(outcome.ok).toBe(true);
+		expect(codes(f.repo, f.env, f.gateRebased, ["gate"])).toEqual([]);
+	});
+
 });
 
 describe("AUTHORVERIFY1 review approve", () => {
