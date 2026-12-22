@@ -230,7 +230,7 @@ async function installerControl(): Promise<boolean> {
 	const calls = existsSync(launchLog) ? readFileSync(launchLog, "utf8").trim().split("\n") : [];
 	const bootouts = calls.filter((line) => line.includes("bootout")).length;
 	const bootstraps = calls.filter((line) => line.includes("bootstrap")).length;
-	return bootouts >= 1 && bootstraps >= 2 && existsSync(join(f.home, "Library", "LaunchAgents", "ai.zeststream.ovnfs-broker.plist"));
+	return bootouts >= 1 && bootstraps >= 3 && existsSync(join(f.home, "Library", "LaunchAgents", "ai.zeststream.ovnfs-broker.plist"));
 }
 
 async function stampControl(): Promise<boolean> {
