@@ -164,7 +164,6 @@ TRACKED_PUSH_VLEVEL=0
 if [ "$TRACKED_HOOKS" = 1 ] && [ -x "$HOOKS/$PUSH_VLEVEL" ] && is_tracked "$HOOKS/$PUSH_VLEVEL"; then
 	TRACKED_PUSH_VLEVEL=1
 fi
-
 # The import gate requires a trusted host Node/TypeScript parser at runtime.
 # Admit that dependency before installing anything; never install project
 # modules or activate a hook that cannot parse. --check instead inspects the
@@ -175,7 +174,6 @@ if [ "$MODE" = install ]; then
 		exit 2
 	fi
 fi
-
 # Both expected digests are explicit review inputs. No automatic PATH adoption
 # or environment override is copied into the installed authority boundary.
 if [ "$NATIVE_PRESERVATION" = 1 ]; then
@@ -192,7 +190,6 @@ if not os.access(native, os.X_OK):
     sys.exit("install-commit-msg-bead: REFUSED native executable unavailable")
 PY
 fi
-
 # One validator owns the declaration format and externally supplied digest.
 # Validate before any target mutation; validate the copied bytes again below.
 if [ -n "$TEMPLATE_IMPORT_MAP" ] || [ -n "$TEMPLATE_IMPORT_MAP_SHA" ]; then
@@ -202,7 +199,6 @@ if [ -n "$TEMPLATE_IMPORT_MAP" ] || [ -n "$TEMPLATE_IMPORT_MAP_SHA" ]; then
 	fi
 	sh "$KITROOT/scripts/check-commit-imports.sh" --validate-template-import-map "$TEMPLATE_IMPORT_MAP" --sha256 "$TEMPLATE_IMPORT_MAP_SHA" || exit 2
 fi
-
 # These two authority files must never alias outside state. Inspect with
 # lstat before any installer effect, including dangling destination links.
 # Scope ownership checks to the managed hook-directory ancestry.
@@ -244,7 +240,6 @@ PY
 	exit 2
 fi
 fi
-
 check_template_import_map() {
 	map_dir="$KIT_MAP_DIR"
 	if [ -n "$TEMPLATE_IMPORT_MAP" ] || [ -e "$map_dir/template-import-map.json" ] || [ -e "$map_dir/template-import-map.sha256" ]; then
@@ -256,7 +251,6 @@ check_template_import_map() {
 		sh "$KITROOT/scripts/check-commit-imports.sh" --validate-template-import-map "$map_dir/template-import-map.json" --sha256 "$installed_sha" || return 1
 	fi
 }
-
 native_member() {
 	native_arg=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$NATIVE_BR") || return 1
 	cat <<EOF
@@ -282,7 +276,6 @@ exec(compile(data, path, "exec"), {"__name__": "__main__", "__file__": path})
 PY
 EOF
 }
-
 # Canonical copied-file closure: group chain destination source chmod-mode.
 # Installation and --check consume these same rows; generated wrappers and reviewed
 # caller-supplied template data remain explicit at their existing publication sites.
@@ -378,10 +371,8 @@ commit_gate commit-msg scripts/limit-process-tree.sh scripts/limit-process-tree.
 native_preservation pre-commit native-br-preserve.py scripts/native-br-preserve.py -x
 INSTALLATION_MANIFEST
 }
-
 EXCLUDE_BEGIN='# BEGIN omp-kit installer-owned hook members (install-commit-msg-bead.sh rewrites this block; --check verifies it)'
 EXCLUDE_END='# END omp-kit installer-owned hook members'
-
 # exclude_hooks_rel: the hooks dir relative to the work tree, or nothing when git
 # never lists its files (outside the tree, or inside the git dir as .git/hooks is).
 exclude_hooks_rel() {
@@ -398,7 +389,6 @@ exclude_hooks_rel() {
 		"$top"/*) printf '%s\n' "${hooks_real#"$top"/}" ;;
 	esac
 }
-
 # exclude_block REL: the marked block, one anchored line per path this installer
 # writes under REL: in a tracked hooks dir only the ignored dispatchers (and an
 # entry runner the installer created itself); otherwise the manifest rows of
@@ -440,7 +430,6 @@ EOF
 	} | LC_ALL=C sort -u | while IFS= read -r owned; do printf '/%s/%s\n' "$rel_pattern" "$owned"; done
 	printf '%s\n' "$EXCLUDE_END"
 }
-
 # tracked_helper_rows: KITHOOKHELPER1 (ompkit-4k2ux). In a tracked hooks dir the manifest's kitlib helpers land in the
 # $GIT_DIR mirror, but a tracked member the owner left in a hooks.d chain sources "<own dir>/kitlib-tmp.sh" or
 # kitlib-findings.sh from beside itself, where the mirror is not. One row "chain helper member" for each tracked
@@ -742,10 +731,21 @@ runner_body() {
 #!/bin/sh
 # chain runner: run every executable numeric member in hooks.d/<type>.
 # Stdin-fed hooks (pre-push and reference-transaction) replay one buffered copy.
-# GATEEVENTS1 runner v10: reuse one driver and screened receipt writer per hook.
+# GATEEVENTS1 runner v11: reuse one driver and screened receipt writer per hook.
 set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
-exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "${0##*/}" "$@"
+kind=${0##*/} main=0
+if [ "$kind" = reference-transaction ]; then
+	input=$(cat) || { printf '%s: REFUSED at step input-capture of the %s chain runner: could not read stdin\n' "$kind" "$kind" >&2; exit 4; }
+	while read -r old new ref; do [ "$ref" = refs/heads/main ] && main=1; done <<REFTXN_INPUT
+$input
+REFTXN_INPUT
+	[ "$main" = 1 ] || exit 0
+	exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "$kind" "$@" <<REFTXN_INPUT
+$input
+REFTXN_INPUT
+fi
+exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "$kind" "$@"
 EOF
 }
 
