@@ -4248,52 +4248,52 @@ async function alignLandToTip(ledger: PipelineLedger, env: Env, timeoutS: number
 
 /** Publish only from a driver-owned, untouched checkout, never the builder's working tree. */
 async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void, candidate: string): Promise<PrCiVerdict> {
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const name = checkoutName(ledger.bead, "pr", ledger.attempt);
+	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs"), name = checkoutName(ledger.bead, "pr", ledger.attempt);
 	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:pr-open", `cannot open a pull request for ${candidate}: ${why}`);
 	let checkout = ledger.checkouts.find((entry) => entry.name === name);
 	if (checkout === undefined) {
-		const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "pr" } });
-		const path = created.stdout.trim().split("\n").pop() ?? "";
+		const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "pr" } }); const path = created.stdout.trim().split("\n").pop() ?? "";
 		if (created.rc !== 0 || !isAbsolute(path)) throw refuse(`publication checkout failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
-		checkout = { name, path, role: "pr" };
-		ledger.checkouts.push(checkout);
-		persist();
+		checkout = { name, path, role: "pr" }; ledger.checkouts.push(checkout); persist();
 	}
-	await awaitCheckoutVisible(ledger, env, checkout.path);
-	if (await wireCheckoutHooks(checkout.path, ledger.repo, env, timeoutS) === "failed") {
-		throw refuse(`publication checkout ${checkout.path} could not be wired to the source pre-push gate`);
-	}
+	await awaitCheckoutVisible(ledger, env, checkout.path); if (await wireCheckoutHooks(checkout.path, ledger.repo, env, timeoutS) === "failed") throw refuse(`publication checkout ${checkout.path} could not be wired to the source pre-push gate`);
 	try {
-		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS);
-		if (head.rc !== 0 || head.stdout.trim() !== candidate) throw refuse("the publication checkout does not have the exact reviewed HEAD");
+		const reviewed = ledger.shas.diff; let publish = candidate, parentMoved: { from: string; to: string } | null = null;
+		const parentRead = await runGit(env, checkout.path, ["rev-parse", "--verify", `${candidate}^`], timeoutS), candidateParent = parentRead.rc === 0 ? parentRead.stdout.trim() : "";
+		if (candidateParent !== "") {
+			const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS); const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null, tip = tipRead?.rc === 0 ? tipRead.stdout.trim() : "";
+			if (!/^[0-9a-f]{40,64}$/.test(tip)) throw refuse(`origin/main could not be read (rc ${String(fetched.rc)}): ${fetched.stderr.slice(0, 160)}`);
+			if (tip !== candidateParent) {
+				const tipRef = "refs/pipeline/pr-open-tip", pulled = await runGit(env, checkout.path, ["fetch", "--no-tags", "--quiet", ledger.repo, `+refs/remotes/origin/main:${tipRef}`], timeoutS), pulledTip = await runGit(env, checkout.path, ["rev-parse", "--verify", tipRef], timeoutS);
+				if (pulled.rc !== 0 || pulledTip.rc !== 0) throw refuse(`the new origin/main ${tip.slice(0, 12)} could not be brought into the publication checkout (rc ${String(pulled.rc)}): ${pulled.stderr.slice(0, 160)}`);
+				const freshTip = pulledTip.stdout.trim(), atTip = await runGit(env, checkout.path, ["checkout", "--quiet", "--detach", freshTip], timeoutS); if (atTip.rc !== 0) throw refuse(`the publication checkout could not move to the new origin/main (rc ${String(atTip.rc)}): ${atTip.stderr.slice(0, 160)}`);
+				const ident = await runGit(env, checkout.path, ["show", "-s", "--format=%cn%x1f%ce", candidate], timeoutS), [committerName, committerEmail] = ident.stdout.trim().split("\x1f"); if (ident.rc !== 0 || !committerName || !committerEmail) throw refuse("the candidate's committer identity could not be read");
+				const picked = await runGit(env, checkout.path, ["-c", `user.name=${committerName}`, "-c", `user.email=${committerEmail}`, "-c", "commit.gpgsign=false", "cherry-pick", candidate], timeoutS), conflictDiff = async (): Promise<string> => await bindDiffHash(env, checkout.path, freshTip, candidate, timeoutS).catch(() => "unreadable");
+				if (picked.rc !== 0) { await runGit(env, checkout.path, ["cherry-pick", "--abort"], timeoutS); throw new PipelineRefusal("BLOCKED:parent-moved", `cannot open a pull request for ${candidate}: origin/main moved ${candidateParent.slice(0, 12)} -> ${freshTip.slice(0, 12)} and the change conflicts with the new tip; reviewed diff ${reviewed ?? "none"} vs fresh diff ${await conflictDiff()}; nothing was pushed`); }
+				const next = (await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS)).stdout.trim(), replayed = await bindDiffHash(env, checkout.path, freshTip, next, timeoutS).catch(() => null); if (reviewed === null || replayed !== reviewed) throw new PipelineRefusal("BLOCKED:parent-moved", `cannot open a pull request for ${candidate}: origin/main moved ${candidateParent.slice(0, 12)} -> ${freshTip.slice(0, 12)} and re-parenting changes the reviewed diff (${reviewed ?? "none"} -> ${replayed ?? "unreadable"}); nothing was pushed`);
+				const brought = await runGit(env, ledger.repo, ["fetch", "--no-tags", "--quiet", checkout.path, next], timeoutS); if (brought.rc !== 0) throw refuse(`the re-parented commit could not be fetched into ${ledger.repo} (rc ${String(brought.rc)}): ${brought.stderr.slice(0, 160)}`);
+				publish = next; parentMoved = { from: candidateParent, to: freshTip };
+			}
+		}
+		const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], timeoutS); if (head.rc !== 0 || head.stdout.trim() !== publish) throw refuse("the publication checkout does not have the exact reviewed HEAD");
 		for (const flags of [[], ["--push"]]) {
-			const args = ["remote", "get-url", ...flags, "--all", "origin"];
-			const source = await runGit(env, ledger.repo, args, timeoutS);
-			const copy = await runGit(env, checkout.path, args, timeoutS);
+			const args = ["remote", "get-url", ...flags, "--all", "origin"], source = await runGit(env, ledger.repo, args, timeoutS), copy = await runGit(env, checkout.path, args, timeoutS);
 			if (source.rc !== 0 || copy.rc !== 0 || source.stdout !== copy.stdout) throw refuse("the publication checkout does not have the repository's origin");
 		}
 		// A different candidate gets its own branch, never a force-push or an update that replaces another candidate's CI.
 		const slug = `${ledger.bead.slice(0, 24)}-pipeline-${candidate.slice(0, 24)}`;
-		const opened = await sh([bin(env, "PIPELINE_KIT", "omp-kit"), "pr", "open", "--bead", ledger.bead, "--slug", slug, "--reviewer", ledger.labels.reviewer, "--json"], {
-			cwd: checkout.path, env: { ...noReplaceEnv(env), AGENT_NAME: ledger.seat },
-			timeoutS: Math.max(timeoutS, prPushDeadlineSeconds() + 360),
-		});
+		const opened = await sh([bin(env, "PIPELINE_KIT", "omp-kit"), "pr", "open", "--bead", ledger.bead, "--slug", slug, "--reviewer", ledger.labels.reviewer, "--json"], { cwd: checkout.path, env: { ...noReplaceEnv(env), AGENT_NAME: ledger.seat }, timeoutS: Math.max(timeoutS, prPushDeadlineSeconds() + 360) });
 		if (opened.rc !== 0) throw refuse(landFailureOf(opened).text);
-		let data: { sha?: string; digest?: string; pr?: { number?: number; url?: string } } | undefined;
-		try { data = JSON.parse(opened.stdout)?.data; } catch { /* Require a bound acknowledgement below. */ }
-		const pr = data?.pr?.number;
-		if (data?.sha !== candidate || data.digest !== ledger.shas.diff || typeof pr !== "number" || !Number.isSafeInteger(pr) || pr < 1) {
-			throw refuse("pr open did not confirm the reviewed commit and diff on a numbered pull request");
+		let data: { sha?: string; digest?: string; pr?: { number?: number; url?: string } } | undefined; try { data = JSON.parse(opened.stdout)?.data; } catch { /* Require a bound acknowledgement below. */ }
+		const pr = data?.pr?.number; if (data?.sha !== publish || data?.digest !== reviewed || typeof pr !== "number" || !Number.isSafeInteger(pr) || pr < 1) throw refuse("pr open did not confirm the reviewed commit and diff on a numbered pull request");
+		if (publish !== candidate && parentMoved !== null) {
+			ledger.parent = parentMoved.to; ledger.shas.candidate = publish; ledger.roles.builder.candidateSha = publish; ledger.roles.reviewer.candidateSha = publish;
+			if (ledger.landReviewReady !== undefined) ledger.landReviewReady = { ...ledger.landReviewReady, candidate: publish, base: parentMoved.to }; delete ledger.fragmentKept;
+			ledger.reparents.push({ fromParent: parentMoved.from, toParent: parentMoved.to, fromCandidate: candidate, toCandidate: publish, diffSha: reviewed ?? "", at: new Date().toISOString(), outcome: "reparented", reason: null });
+			event(ledger, `re-parented ${candidate.slice(0, 12)} onto origin/main ${parentMoved.to.slice(0, 12)} as ${publish.slice(0, 12)}; reviewed diff ${(reviewed ?? "").slice(0, 12)} byte-identical (parent was ${parentMoved.from.slice(0, 12)})`);
 		}
-		const result: PrCiVerdict = { state: "pending", sha: candidate, pr, url: data.pr?.url ?? null, detail: "waiting for hosted checks on the opened pull request", failed: [] };
-		ledger.prCi = result;
-		persist();
-		return result;
-	} finally {
-		const removed = await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS });
-		if (removed.rc === 0) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout);
-	}
+		const result: PrCiVerdict = { state: "pending", sha: publish, pr, url: data.pr?.url ?? null, detail: "waiting for hosted checks on the opened pull request", failed: [] }; ledger.prCi = result; persist(); return result;
+	} finally { const removed = await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS }); if (removed.rc === 0) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout); }
 }
 
 function prCiDetail(ci: PrCiVerdict): string {
@@ -4486,7 +4486,7 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 	}
 	if (ci.state === "absent" && ci.pr === null && known?.pr == null) {
 		known = await openCandidatePr(ledger, env, timeoutS, persist, candidate);
-		ci = readCandidatePrCi(ledger.repo, candidate, env);
+		ci = readCandidatePrCi(ledger.repo, known.sha, env);
 	}
 	checkPrMismatch(ci, known, candidate);
 	ci = withKnownPr(ci, known);
@@ -4502,7 +4502,7 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 				const tick = Promise.withResolvers<void>();
 				setTimeout(tick.resolve, Math.max(1, Math.min(pollMs, deadline - Date.now())));
 				await tick.promise;
-				const fresh = readCandidatePrCi(ledger.repo, candidate, env);
+				const fresh = readCandidatePrCi(ledger.repo, known?.sha ?? candidate, env);
 				checkPrMismatch(fresh, known, candidate);
 				ci = withKnownPr(fresh, known);
 			}
