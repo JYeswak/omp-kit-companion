@@ -60,16 +60,21 @@ export type Fixture = {
 export const assistantEntry = (id: string, parentId: string | null, text = "ready") =>
 	JSON.stringify({ type: "message", id, parentId, message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } }) + "\n";
 
-/** A live `sleep` decoy through kitlib run (owned process group); its pid is the child's first output line. */
-export async function decoy(cwd: string): Promise<{ pid: number; stop: () => void }> {
+// macOS does not expose the system sleep binary's environment through ps.
+const decoyArgv = [process.execPath, "-e", `console.log(process.pid);await Bun.sleep(${fixtureDeadlineS(300) * 1_000})`];
+/** An owned foreground process whose first output line reports its pid. */
+async function decoy(cwd: string, agent: string): Promise<{ pid: number; stop: () => void }> {
 	const abort = new AbortController();
 	const { promise, resolve } = Promise.withResolvers<number>();
 	let buffered = "";
-	void run(["sh", "-c", "echo $$; exec sleep 300"], { cwd, deadline_s: fixtureDeadlineS(300), signal: abort.signal, on_output: (_stream, chunk) => {
-		buffered += decoder.decode(chunk);
-		const newline = buffered.indexOf("\n");
-		if (newline > 0) resolve(Number(buffered.slice(0, newline)));
-	} }).catch(() => {});
+	void run(decoyArgv, {
+		cwd, env: { AGENT_NAME: agent }, deadline_s: fixtureDeadlineS(300),
+		signal: abort.signal, on_output: (_stream, chunk) => {
+			buffered += decoder.decode(chunk);
+			const newline = buffered.indexOf("\n");
+			if (newline > 0) resolve(Number(buffered.slice(0, newline)));
+		},
+	}).catch(() => {});
 	return { pid: await promise, stop: () => abort.abort() };
 }
 
@@ -89,8 +94,9 @@ export async function fixture(): Promise<Fixture> {
 	const sessionFile = (pane: string) => join(ternState, `session-${pane}.jsonl`);
 	const directorBlock = "9374092541034498";
 	const workerBlock = "9374092541034501";
-	// Decoys give `tern process` a real, ps-resolvable foreground per pane.
-	const decoys = [await decoy(repo), await decoy(repo)];
+	// Native goal delivery reads the real foreground's AGENT_NAME, not the shim or the roster.
+	const minted = ["TurquoisePuma", "FoggyValley"];
+	const decoys = await Promise.all(minted.map(agent => decoy(repo, agent)));
 	const killDecoys = () => { for (const each of decoys) each.stop(); };
 	// A real git repo so status reports a real last commit.
 	const git = (...args: string[]) => runFixture(["git", ...args], { cwd: repo, label: "project-add git", floor_s: 30 });
@@ -101,7 +107,6 @@ export async function fixture(): Promise<Fixture> {
 	git("add", "README.md");
 	git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture [test]");
 
-	const minted = ["TurquoisePuma", "FoggyValley"];
 	const calls: Fixture["mail"]["calls"] = [];
 	let created = 0;
 	const server = Bun.serve({
@@ -185,7 +190,7 @@ console.log('{"clients":[{"kind":"window","window":"2","identity":{"hops":[{"met
 }
 if (args[0] === "process") {
 	const pid = args[1] === process.env.DIR_BLOCK ? Number(process.env.FAKE_PID_5) : Number(process.env.FAKE_PID_6);
-	console.log(JSON.stringify({ pane: args[1], foreground: { name: "omp", pid, cwd: repo, argv: ["sleep", "300"] } }));
+	console.log(JSON.stringify({ pane: args[1], foreground: { name: "omp", pid, cwd: repo, argv: ${JSON.stringify(decoyArgv)} } }));
 	process.exit(0);
 }
 if (args[0] === "send") {
