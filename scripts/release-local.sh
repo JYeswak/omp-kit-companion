@@ -877,7 +877,7 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 	die "curl 7.75+ with parallel transfers and write-out exitcode is required"
 [ "$curl_capability" = 0 ] || die "curl 7.75+ with write-out exitcode is required"
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
-# Preserve signing-host capacity admission without queueing qualification.
+# Preserve signing-host capacity admission without queueing qualification (J-2026-12-19-70: load is diagnostic only).
 if command -v omp-kit >/dev/null; then
 	. "$ROOT/scripts/release-load-wait.sh"
 	release_lane_probe

@@ -43,7 +43,7 @@ ${helperScript}`;
 function hostPreflight(work: string): string {
 	const root = join(work, "release-root"), scripts = join(root, "scripts");
 	mkdirSync(scripts, { recursive: true });
-	for (const file of ["release-local.sh", "release-preflight.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "limit-process-tree.sh", "release-local-process.sh"])
+	for (const file of ["release-local.sh", "release-preflight.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "limit-process-tree.sh", "release-local-process.sh", "release-load-wait.sh", "next-version-advance.sh"])
 		cpSync(join(ROOT, "scripts", file), join(scripts, file));
 	writeFileSync(join(scripts, "fixed-env.sh"), 'PATH="$RELEASE_TEST_BIN:$PATH"\nLANG=C\nLC_ALL=C\nexport PATH LANG LC_ALL\n# Host preflight fixture owns its tool policy; environment isolation is tested in fixed-env.test.ts.\nfixed_env_exec() { shift; exec "$@"; }\n');
 	symlinkSync(join(ROOT, "skills"), join(root, "skills"), "dir");
