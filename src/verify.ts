@@ -44,6 +44,7 @@ import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts";
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
+import { ensureExportManifest } from "./verify-manifest.ts";
 import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.ts";
 import { jsonDocument } from "./output-json.ts";
 import { checkPublishedCommits, preflightBead } from "./preflight.ts";
@@ -1600,15 +1601,11 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// that a box could judge: any error line, or any tracked path that differs from the index, refuses the export.
 	const checkoutErrors = text(checkout.stderr).split("\n").filter(line => line.startsWith("error:") || line.startsWith("fatal:"));
 	const tree = await run(["git", "-C", exportDir, "diff-files", "--quiet"], { deadline_s: 120, env: gitEnv });
-	if (checkoutErrors.length > 0 || tree.rc !== 0) {
-		return await exportFailed(`export checkout is incomplete (the source lacks objects for ${input.exportSha}): ${checkoutErrors.join("; ").slice(0, 200) || `git diff-files rc ${tree.rc ?? "null"}`}`);
-	}
+	if (checkoutErrors.length > 0 || tree.rc !== 0) return await exportFailed(`export checkout is incomplete (the source lacks objects for ${input.exportSha}): ${checkoutErrors.join("; ").slice(0, 200) || `git diff-files rc ${tree.rc ?? "null"}`}`);
 	const head = await run(["git", "-C", exportDir, "rev-parse", "HEAD"], { deadline_s: 30, env: gitEnv });
 	let extracted: string[] = [];
 	try { extracted = readdirSync(exportDir).filter(name => name !== ".git"); } catch { extracted = []; }
-	if (head.rc !== 0 || extracted.length === 0) {
-		return await exportFailed(`export checked out nothing at ${input.exportSha}: the commit has no files`);
-	}
+	if (head.rc !== 0 || extracted.length === 0) return await exportFailed(`export checked out nothing at ${input.exportSha}: the commit has no files`);
 	mkdirSync(exportTmp, { recursive: true });
 	log.push(`exported ${input.exportSha} to ${exportDir} (history-bearing checkout over ${input.repo}'s objects, detached at ${text(head.stdout).trim()})`);
 	// EXPORTCFSENV1 (ompkit-m3nny): a declared run input never reaches a box (or an install) from the caller's environment;
@@ -1620,6 +1617,9 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		delete replayEnv[name];
 		log.push(`replay env: removed ambient ${name}; a declared run input reaches a box only when this run admits it`);
 	}
+	// VERIFYMANIFEST1: MANIFEST.tsv is gitignored, so the export regenerates it when absent as the gates do, after the strip above.
+	const manifestBlocker = await ensureExportManifest(exportDir, exportTmp, replayEnv, log);
+	if (manifestBlocker !== null) return await exportFailed(manifestBlocker);
 	const admitted = new Map<string, AdmittedInput>();
 	const refusedInputs = new Map<string, string>();
 	for (const request of input.inputs ?? []) {
