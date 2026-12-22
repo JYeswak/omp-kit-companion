@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` skips the local fresh-gate rerun when hosted pull-request CI is already green for the exact candidate commit, and keeps the existing parent gate and CI refusals for every other CI state.

@@ -32,7 +32,7 @@ import { releaseRoot } from "./paths.ts";
 import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
-import { prCiForCommit, recordPrCi } from "./pr.ts";
+import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
@@ -3044,7 +3044,7 @@ type ExactLandAttemptTiming = Partial<Record<
 type ExactLandTiming = { total: number; tip_lock: number; tip_lock_held: number; attempts: ExactLandAttemptTiming[] };
 
 export function parentAdmission(repo: string, base: string, startedAt: number): {
-	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming;
+	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming; ci?: PrCiVerdict;
 } {
 	const limit = startedAt + LAND_ADMISSION_LIMIT_MS;
 	const result = kitlibRunSync(["git", "show", `${base}:scripts/fresh-gate.sh`], {
@@ -3201,7 +3201,7 @@ export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
 	if (!policy.readable) return admissionDeadlineRefused(candidate, { step: "parent_policy" });
-	const deadlineAt = policy.deadlineAt;
+	const deadlineAt = policy.deadlineAt; const reusedCi = exactCandidateGreenPrCi(repo, candidate, policy.ci); if (reusedCi !== null) { console.error(exactCandidateGreenPrCiNotice(reusedCi)); return null; }
 	// GATEVERDICT1: opt-in reuse requires the same judging closure, candidate and base.
 	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
 	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
@@ -3418,21 +3418,21 @@ export async function acquireLandTipLock(
 	};
 }
 
-async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, candidate: string | null, native?: LandServicePlatform): Promise<CliResult> {
-	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped, native);
+async function landExactParentCommand(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, candidate: string | null, native?: LandServicePlatform, ci?: PrCiVerdict): Promise<CliResult> {
+	if (!request.flags.has("--queue")) return landExactParentRun(repo, request, holds, ciScoped, native, ci);
 	if (!candidate) return refused("LAND_EXACT_PARENT_UNKNOWN", "The queued commit could not be resolved", "Fetch the reviewed commit into this repository and retry; nothing was published.");
 	const admission = await admitLandQueue(repo, candidate)
 		.catch((error) => queueRefusal("LAND_QUEUE_STATE_UNAVAILABLE", previewText(String(error), 300)));
 	if ("refusal" in admission) return admission.refusal;
 	try {
-		const result = await landExactParentRun(repo, request, holds, ciScoped, native);
+		const result = await landExactParentRun(repo, request, holds, ciScoped, native, ci);
 		return { ...result, data: { ...result.data, land_queue: admission.joined } };
 	} finally {
 		admission.release();
 	}
 }
 
-async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform): Promise<CliResult> {
+async function landExactParentRun(repo: string, request: ParsedCommand, holds: LandHoldScope, ciScoped: boolean, native?: LandServicePlatform, ci?: PrCiVerdict): Promise<CliResult> {
 	const originalFlag = request.flags.get("--exact-parent");
 	const service: ExactLandServiceContext = { native, originalCandidate: typeof originalFlag === "string" ? originalFlag : "", owner: null, witness: null };
 	const started = performance.now();
@@ -3442,8 +3442,8 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 		timing.total = total;
 		return { ...result, data: { ...(result.data as object | null), timing_ms: timing } };
 	};
-	let prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service); // gate outside every lock
-	if ("code" in prepared && prepared.errors?.[0]?.code === "LAND_EXACT_PARENT_NOT_TIP" && await waitForStackParent(repo, service.originalCandidate)) prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service);
+	let prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service, undefined, ci); // gate outside every lock
+	if ("code" in prepared && prepared.errors?.[0]?.code === "LAND_EXACT_PARENT_NOT_TIP" && await waitForStackParent(repo, service.originalCandidate)) prepared = await prepareExactParentAttempt(repo, request, firstTiming, holds, service, undefined, ci);
 	if ("code" in prepared && prepared.errors?.[0]?.code !== "LAND_EXACT_PARENT_NOT_TIP") return finish(prepared);
 	return underFleetLandLock(process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async (release) => { const waitStarted = performance.now(); // a stale parent continues to the reparent decision
 	const lock = await acquireLandTipLock(repo, process.env.AGENT_NAME ?? "land");
@@ -3460,7 +3460,7 @@ async function landExactParentRun(repo: string, request: ParsedCommand, holds: L
 	};
 	let result: CliResult;
 	try {
-		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped, service);
+		result = await landExactParentBody(repo, request, prepared, timing.attempts, (event) => { published = event; }, releaseTipLock, holds, ciScoped, service, ci);
 	} finally {
 		releaseTipLock();
 		timing.total = performance.now() - started;
@@ -3490,7 +3490,7 @@ function landCandidateRefs(repo: string): string[] {
 async function landExactParentBody(
 	repo: string, request: ParsedCommand, first: PreparedExactParent | CliResult, attempts: ExactLandAttemptTiming[],
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void, holds: LandHoldScope, ciScoped: boolean,
-	service: ExactLandServiceContext,
+	service: ExactLandServiceContext, ci?: PrCiVerdict,
 ): Promise<CliResult> {
 	const pinsBefore = new Set(landCandidateRefs(repo));
 	const survivors: string[] = [];
@@ -3522,7 +3522,7 @@ async function landExactParentBody(
 			retries += 1;
 			const timing: ExactLandAttemptTiming = {};
 			attempts.push(timing);
-			const retry = await prepareExactParentAttempt(repo, request, timing, holds, service);
+			const retry = await prepareExactParentAttempt(repo, request, timing, holds, service, undefined, ci);
 			attempted = "code" in retry ? null : retry.candidate;
 			result = "code" in retry ? retry : await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
 			continue;
@@ -3622,7 +3622,7 @@ async function landExactParentBody(
 		}
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate);
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate, ci);
 		attempted = "code" in retry ? null : retry.candidate;
 		if (attempted !== null) gatedCandidate = attempted;
 		result = "code" in retry ? retry :
@@ -3853,7 +3853,7 @@ type PreparedExactParent = LandCommitBytes & {
 
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
-	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string },
+	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string }, ci?: PrCiVerdict,
 ): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3948,7 +3948,7 @@ async function prepareExactParentAttempt(
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
-	admission.timing = timing;
+	admission.timing = timing; admission.ci = ci;
 	let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
 	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
 		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
@@ -4323,9 +4323,9 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 		const resolved = !chainMode && typeof named === "string" ? git(repo, ["rev-parse", "--verify", `${named.trim()}^{commit}`]) : null;
 		const candidate = range?.tip ?? (resolved?.code === 0 && !resolved.interrupted ? resolved.out.trim() || null : null);
 		// Keep the CI scope for retries so none need a second remote call under the tip lock.
-		let ciScoped = false;
+		let ciScoped = false, ci: PrCiVerdict | undefined;
 		if (candidate !== null) {
-			const prCi = prCiForCommit(repo, candidate);
+			const prCi = (ci = prCiForCommit(repo, candidate));
 			ciScoped = prCi.state !== "not-applicable";
 			if (prCi.state === "not-applicable") {
 				const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent");
@@ -4350,7 +4350,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 			}
 		}
-		return landExactParentCommand(repo, request, holds, ciScoped, candidate, native);
+		return landExactParentCommand(repo, request, holds, ciScoped, candidate, native, ci);
 	}
 	if (request.flags.get("--patch") !== undefined) { console.error("omp-kit land: --patch is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landPatchCommand(repo, request, holds); }
 	if (request.flags.get("--review") !== undefined || request.flags.get("--bead") !== undefined) { console.error("omp-kit land: --review/--bead is a legacy recovery route and is exempt from J-2026-12-11-34; it mints its commit in this run, so no pull request can carry it. J-34 work goes through `omp-kit pr open` and land --exact-parent."); return landReviewOwned(repo, request, defaultLandReviewDeps, holds); }
