@@ -3,13 +3,16 @@ import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { publishKitLoad, readKitLoad } from "../../src/kit-load-receipt.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import type * as KitLoadReceiptModule from "../../src/kit-load-receipt.ts";
 import { isRecord } from "../../src/type-guards.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 
 const repoRoot = resolve(import.meta.dir, "../..");
+// Runtime-selected on purpose: scripts/plant-parent.sh swaps in the parent's copy to prove the planted negative.
+const { publishKitLoad, readKitLoad }: typeof KitLoadReceiptModule =
+	await import(process.env.KIT_LOAD_RECEIPT_UNDER_TEST ?? "../../src/kit-load-receipt.ts");
 const decoder = new TextDecoder();
 const VERSION = "0.2.50";
 const ENTRY = "extensions/kit-upgrade-notice.ts";
