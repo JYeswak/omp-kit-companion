@@ -96,9 +96,18 @@ for (const [status, withOpenDependency] of [["blocked", false], ["blocked", true
 	});
 }
 
-test("VERIFYBLOCKED1: a landed bead in a status other than open, blocked, in_progress or in_review is still refused", async () => {
+test("VERIFYBLOCKED1: a landed rework bead is still refused NOT_IN_REVIEW and nothing runs", async () => {
 	const { dir, sha } = await repo("landed-rework");
 	const br = fakeBr(withStatus("rework"));
+	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
+	expect(res.code, res.log).toBe("NOT_IN_REVIEW");
+	expect(res.replays).toEqual([]);
+	expect(br.acts()).toEqual([]);
+});
+
+test("VERIFYBLOCKED1: a landed bead in a non-rework disallowed status is still refused", async () => {
+	const { dir, sha } = await repo("landed-deferred");
+	const br = fakeBr(withStatus("deferred"));
 	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, trackerRepo: br.trackerRepo });
 	expect(res.code, res.log).toBe("NOT_IN_REVIEW");
 	expect(br.acts()).toEqual([]);

@@ -1,0 +1,1 @@
+- Rework beads can now enter `in_review` through a bound non-author approval plus a finalized non-author PASS replay when the assignee self-replay receipt is absent; assignee self-replay receipts and refusals are unchanged.

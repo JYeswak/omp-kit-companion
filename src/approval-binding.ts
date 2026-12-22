@@ -6,9 +6,10 @@ import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { runSync } from "./kitlib/run.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import type { RunSyncOptions } from "./kitlib/run.ts";
-import { acceptanceDigest } from "./self-replay-receipt.ts";
-import type { ParsedBox } from "./self-replay-receipt.ts";
-import { resolveVerifyStateRoot } from "./verify-ledger.ts";
+import { acceptanceDigest, readReceipt } from "./self-replay-receipt.ts";
+import type { DoneBinding, ParsedBox } from "./self-replay-receipt.ts";
+import { inspectVerifyLedger, resolveVerifyStateRoot } from "./verify-ledger.ts";
+import type { VerifyProjectedAttempt } from "./verify-ledger.ts";
 
 /**
  * AUTHORVERIFY1 (ompkit-az30ri, J-2026-12-18-49): a review approval binds the acceptance digest and the change
@@ -382,4 +383,135 @@ export function closeGate(input: { bead: string; assignee: string | null; boxes:
 		record, identity, recordPatchId,
 	});
 	return findings[0] ?? null;
+}
+
+export interface BoundReplayInput {
+	env: Readonly<Record<string, string | undefined>>;
+	repo: string;
+	tracker: string;
+	bead: string;
+	assignee: string | null;
+	boxes: readonly ParsedBox[];
+	record: ApprovalRecord | null;
+	done: DoneBinding;
+	now?: number;
+}
+
+export type BoundReplayResult =
+	| { ok: true; record: ApprovalRecord; attempt: VerifyProjectedAttempt }
+	| { ok: false; detail: string };
+
+/**
+ * BOUNDREPLAY1 (C43 + UNOWNEDCLOSE1): the non-author route that lets a rework bead reach in_review without
+ * the assignee's self-replay receipt. Both a non-author approval binding the hand-over export and current
+ * acceptance, and a finalized non-author PASS replay in the verify ledger bound to the same change, box set
+ * and acceptance, must hold. The approval's export is the hand-over change; a replay export binds it by the
+ * same tree/patch_sha256/patch_id rule approvalFindings uses. The DONE line binds to either export.
+ */
+export function boundReplayCheck(input: BoundReplayInput): BoundReplayResult {
+	const { env, bead, assignee, boxes, record } = input;
+	const assigneeLower = assignee?.trim().toLowerCase() ?? "";
+	const digest = acceptanceDigest(boxes);
+	if (record === null) return { ok: false, detail: `${bead} has no non-author approval record binding its acceptance and export` };
+	if (assigneeLower !== "" && record.reviewer.trim().toLowerCase() === assigneeLower) {
+		return { ok: false, detail: `the approval record for ${bead} names ${record.reviewer}, its assignee; an author never approves their own change` };
+	}
+	if (record.acceptance_sha256 !== digest) {
+		return { ok: false, detail: `the approval record for ${bead} binds acceptance ${record.acceptance_sha256.slice(0, 12)}, not the current boxes (${digest.slice(0, 12)})` };
+	}
+	let approvalIdentity: ChangeIdentity | null;
+	try {
+		approvalIdentity = changeIdentity(input.repo, record.export, env as Readonly<Record<string, string>>);
+	} catch (error) {
+		if (!(error instanceof ApprovalIdentityError)) throw error;
+		return { ok: false, detail: error.message };
+	}
+	if (approvalIdentity === null) return { ok: false, detail: `the approval export ${record.export} for ${bead} cannot be read in ${input.repo}` };
+	const findings = approvalFindings({
+		bead, assignee, actor: null, boxes, record, identity: approvalIdentity,
+		recordPatchId: approvalIdentity.patch_id,
+	});
+	if (findings.length > 0) return { ok: false, detail: findings[0]!.detail };
+	const recordedPatchId = record.patch_id ?? approvalIdentity.patch_id;
+	const required = boxes.filter(box => box.letter !== "v" && box.phase !== "live" && box.phase !== "after");
+	const stateRoot = resolveVerifyStateRoot(env);
+	if (stateRoot === null) return { ok: false, detail: `no usable kit state dir to read ${bead}'s verify ledger from; set HOME or an absolute XDG_STATE_HOME` };
+	let attempts: VerifyProjectedAttempt[];
+	try {
+		attempts = inspectVerifyLedger(stateRoot, input.now ?? Date.now(), input.tracker).attempts;
+	} catch (error) {
+		return { ok: false, detail: `the verify ledger could not be read: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	let replay: VerifyProjectedAttempt | null = null;
+	for (const attempt of attempts) {
+		if (attempt.context.bead !== bead || attempt.context.tracker !== input.tracker) continue;
+		if (!attempt.complete || attempt.integrity !== "KNOWN") continue;
+		if (attempt.outcome !== "PASS" || attempt.replayed !== true) continue;
+		if (assigneeLower !== "" && attempt.context.verifier.actor.trim().toLowerCase() === assigneeLower) continue;
+		if (attempt.acceptance_sha256 !== digest) continue;
+		if (attempt.export_commit === null) continue;
+		let identity: ChangeIdentity | null;
+		try {
+			identity = changeIdentity(input.repo, attempt.export_commit, env as Readonly<Record<string, string>>);
+		} catch (error) {
+			if (!(error instanceof ApprovalIdentityError)) throw error;
+			continue;
+		}
+		if (identity === null) continue;
+		const binds = identity.tree === record.tree
+			|| identity.patch_sha256 === record.patch_sha256
+			|| (recordedPatchId !== undefined && identity.patch_id === recordedPatchId);
+		if (!binds) continue;
+		const boxesPass = required.every(box => (attempt.boxes ?? []).some(evidence => evidence.index === box.index && evidence.pass === true
+			&& (evidence.letter === null || box.letter === null || evidence.letter === box.letter)));
+		if (!boxesPass) continue;
+		replay = attempt;
+		break;
+	}
+	if (replay === null) {
+		return { ok: false, detail: `no finalized non-author PASS replay in the verify ledger binds ${bead}'s non-author approval export ${record.export} and current acceptance (${digest.slice(0, 12)}) for tracker ${input.tracker}` };
+	}
+	const replayExport = replay.export_commit!;
+	if (input.done.refs.length > 0) {
+		return { ok: false, detail: `the transition comment's DONE line names ${input.done.refs.join(", ")}, which is not a commit sha: name a sha of the approval export ${record.export} or the bound replay export ${replayExport}` };
+	}
+	const approvalLower = record.export.toLowerCase();
+	const replayLower = replayExport.toLowerCase();
+	const stray = input.done.shas.filter(sha => !approvalLower.startsWith(sha) && !replayLower.startsWith(sha));
+	if (stray.length > 0) {
+		return { ok: false, detail: `the transition comment's DONE line names ${stray.join(", ")}, but neither the approval export ${record.export} nor the bound replay export ${replayExport} starts with it` };
+	}
+	return { ok: true, record, attempt: replay };
+}
+
+export interface NonAuthorReplayRouteInput {
+	env: Readonly<Record<string, string | undefined>>;
+	repo: string;
+	tracker: string;
+	bead: string;
+	assignee: string | null;
+	boxes: readonly ParsedBox[];
+	done: DoneBinding;
+	trackerFlag: string;
+	why: string;
+}
+
+export type NonAuthorReplayRouteResult =
+	| { ok: true; note: string }
+	| { ok: false; refusal: string };
+
+/** The guard's refusal names both exits: the assignee --self-replay command, and this non-author route. */
+export function nonAuthorReplayRoute(input: NonAuthorReplayRouteInput): NonAuthorReplayRouteResult {
+	const record = readApproval(input.env, input.bead);
+	const bound = boundReplayCheck({
+		env: input.env, repo: input.repo, tracker: input.tracker, bead: input.bead, assignee: input.assignee,
+		boxes: input.boxes, record, done: input.done,
+	});
+	if (bound.ok) {
+		return { ok: true, note: `kit-flywheel-guard SELFREPLAYGATE1: ${input.bead} admitted on the non-author approval of export ${bound.record.export} (reviewer ${bound.record.reviewer}) and bound replay export ${bound.attempt.export_commit} (${bound.attempt.finalized_at}).` };
+	}
+	const known = record?.export ?? readReceipt(input.env, input.bead)?.export ?? null;
+	const routeCommand = `omp-kit verify ${input.bead} --export ${known ?? "<sha>"}${input.trackerFlag} --actor <verifier>`;
+	const nonAuthor = `To use the non-author route instead: the reviewer runs \`${approvalCommand(input.bead, known)}\`, then a non-author records a passing replay with \`${routeCommand}\`, then retry. The non-author route refused: ${bound.detail}.`;
+	return { ok: false, refusal: `${input.why} ${nonAuthor}` };
 }

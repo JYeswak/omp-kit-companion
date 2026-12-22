@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, expect, jest, test } from "bun:test";
+import { YAML } from "bun";
 
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseBoxes, verifyBead } from "../../src/verify.ts";
+import { changeIdentity, writeApproval, type ApprovalRecord } from "../../src/approval-binding.ts";
 import { acceptanceDigest, readReceipt, receiptPath, writeReceipt, type SelfReplayReceipt } from "../../src/self-replay-receipt.ts";
-import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity } from "./verify-fixture.ts";
+import { beginVerifyAttempt, finalizeVerifyAttempt, resolveVerifyStateRoot, type VerifyReplayBoxEvidence } from "../../src/verify-ledger.ts";
+import { fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -49,7 +52,8 @@ async function selfReplay(name: string, acceptance: string, bead = "kit-1") {
 }
 
 async function review(dir: string, state: Record<string, string>, record: () => Record<string, unknown>, command = REVIEW) {
-	const h = await createFlywheelHost(base, { env: state, respond: trackerResponder(record) });
+	const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? join(base, "no-home"), ...state };
+	const h = await createFlywheelHost(base, { env, respond: trackerResponder(record) });
 	return toolCall(h, dir, command);
 }
 
@@ -375,4 +379,253 @@ test("SELFREPLAYGATE1: the refusal names --tracker <repo> (the flag verify takes
 	expect(local?.reason).not.toContain("--project");
 	expect(local?.reason).not.toContain("--tracker");
 	expect(remote?.reason).not.toContain("--project");
+});
+
+// --- BOUNDREPLAY1 (C43 + UNOWNEDCLOSE1): non-author approval + bound replay -------------------------------------------
+
+function approveFor(dir: string, state: Record<string, string>, bead: string, acceptance: string, sha: string, reviewer = "Reviewer", overrides: Partial<ApprovalRecord> = {}): string {
+	const identity = changeIdentity(dir, sha, process.env as Record<string, string>);
+	if (identity === null) throw new Error(`approveFor: cannot read ${sha} in ${dir}`);
+	const written = writeApproval(state, {
+		schema: 1, bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
+		patch_id: identity.patch_id, acceptance_sha256: acceptanceDigest(parseBoxes(acceptance)),
+		approved_classes: [...identity.classes], reviewer, time: new Date().toISOString(), ...overrides,
+	});
+	if (written === null) throw new Error("approveFor: unusable state dir");
+	return written;
+}
+
+function replayBoxes(acceptance: string, pass = true): VerifyReplayBoxEvidence[] {
+	return parseBoxes(acceptance)
+		.filter(box => box.letter !== "v" && box.phase !== "live" && box.phase !== "after")
+		.map(box => ({ index: box.index, letter: box.letter, rc: pass ? 0 : 1, pass, output_sha256: "a".repeat(64) }));
+}
+
+function ledgerContext(dir: string, bead: string, sha: string | null, actor: string) {
+	const model = { status: "UNKNOWN" as const, reason: "fixture" };
+	return {
+		tracker: join(dir, ".beads", "beads.db"), bead, export_requested: sha ?? "a".repeat(40), export_commit: sha,
+		bead_created_at: null,
+		author: { status: "UNKNOWN" as const, reason: "fixture", operation_id: null, actor: null, incarnation: null, captured_at: null, intent_sha256: null, attribution: model },
+		verifier: { actor, attribution: model },
+	};
+}
+
+interface LedgerAttemptOptions {
+	bead?: string; exportCommit?: string | null; acceptance?: string; acceptanceSha?: string;
+	boxes?: VerifyReplayBoxEvidence[] | null; verifier?: string;
+	outcome?: "PASS" | "FAIL" | "UNJUDGED" | "INCOMPLETE"; replayed?: boolean; finalize?: boolean;
+}
+
+async function ledgerAttempt(state: Record<string, string>, dir: string, opts: LedgerAttemptOptions = {}) {
+	const stateRoot = resolveVerifyStateRoot(state);
+	if (stateRoot === null) throw new Error("ledgerAttempt: no usable state root");
+	const acceptance = opts.acceptance ?? PASSING;
+	const exportCommit = opts.exportCommit === undefined ? "a".repeat(40) : opts.exportCommit;
+	const begun = await beginVerifyAttempt(stateRoot, ledgerContext(dir, opts.bead ?? "kit-1", exportCommit, opts.verifier ?? "Verifier"));
+	if (begun.status !== "RECORDED") throw new Error(`ledger begin: ${begun.reason}`);
+	if (opts.finalize === false) return begun.attempt;
+	const done = await finalizeVerifyAttempt(begun.attempt, {
+		result_code: "CLOSED", outcome: opts.outcome ?? "PASS", reason: "fixture", replayed: opts.replayed ?? true,
+		export_commit: exportCommit, acceptance_sha256: opts.acceptanceSha ?? acceptanceDigest(parseBoxes(acceptance)),
+		...(opts.boxes === null ? {} : { boxes: opts.boxes ?? replayBoxes(acceptance) }),
+	});
+	if (done.status !== "FINALIZED" && done.status !== "ALREADY_FINALIZED") throw new Error(`ledger finalize: ${"reason" in done ? done.reason : done.status}`);
+	return begun.attempt;
+}
+
+async function boundSetup(name: string, opts: { bead?: string; assignee?: string | null; acceptance?: string; reviewer?: string; actor?: string } = {}) {
+	const acceptance = opts.acceptance ?? PASSING;
+	const bead = opts.bead ?? "kit-1";
+	const { dir, sha } = await repo(name, {}, true);
+	const br = fakeBr({ ...inReview(acceptance), id: bead, status: "rework", assignee: opts.assignee ?? null });
+	const state = stateHome();
+	approveFor(dir, state, bead, acceptance, sha, opts.reviewer ?? "Reviewer");
+	await ledgerAttempt(state, dir, { bead, exportCommit: sha, acceptance, verifier: opts.actor ?? "Verifier" });
+	return { dir, sha, br, state, acceptance, bead };
+}
+
+async function otherCommit(dir: string): Promise<string> {
+	writeFileSync(join(dir, "scripts", "other.sh"), "#!/bin/sh\necho other\n");
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "add", "-A"], dir);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "other [test]"], dir);
+	return (await sh(["git", "rev-parse", "HEAD"], dir)).trim();
+}
+
+async function reparentCommit(dir: string, parent: string, approved: string): Promise<string> {
+	const parentTree = (await sh(["git", "rev-parse", `${parent}^{tree}`], dir)).trim();
+	const baseParent = (await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit-tree", parentTree, "-p", parent, "-m", "reparent base [test]"], dir)).trim();
+	const tree = (await sh(["git", "rev-parse", `${approved}^{tree}`], dir)).trim();
+	return (await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit-tree", tree, "-p", baseParent, "-m", "reparent [test]"], dir)).trim();
+}
+
+function expectBoundRefusal(result: { block?: boolean; reason?: string } | undefined): void {
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELFREPLAYGATE1");
+	expect(result?.reason).toContain("non-author route");
+	expect(result?.reason).toContain("review approve");
+}
+
+test("BOUNDREPLAY1-admit: planted: an unassigned rework bead is admitted on a non-author approval and finalized PASS bound replay", async () => {
+	const base = await boundSetup("bound-admit", { assignee: null });
+	const result = await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expect(result?.block).not.toBe(true);
+});
+
+test("BOUNDREPLAY1-assigned-quiet: planted: an assigned bead with a quiet assignee and no self-replay receipt is admitted on the non-author route (C43)", async () => {
+	const base = await boundSetup("bound-assigned", { assignee: "Quiet" });
+	expect(readReceipt(base.state, "kit-1")).toBeNull();
+	const result = await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "rework", assignee: "Quiet" }), "br update kit-1 --status in_review --actor RoseSquirrel");
+	expect(result?.block).not.toBe(true);
+});
+
+test("BOUNDREPLAY1-non-rework-in-progress-refused: an in_progress bead without a self-replay receipt refuses with no non-author route even when approval and bound replay exist", async () => {
+	const base = await boundSetup("bound-in-progress", { assignee: null });
+	const result = await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "in_progress", assignee: null }), REVIEW);
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELFREPLAYGATE1");
+	expect(result?.reason).not.toContain("non-author route");
+	expect(result?.reason).not.toContain("review approve");
+});
+
+test("BOUNDREPLAY1-control-approval-alone: approval alone with no bound replay is still refused", async () => {
+	const { dir, sha } = await repo("bound-approval-only", {}, true);
+	const state = stateHome();
+	approveFor(dir, state, "kit-1", PASSING, sha);
+	const result = await review(dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELFREPLAYGATE1");
+});
+
+test("BOUNDREPLAY1-control-replay-alone: a finalized non-author PASS bound replay with no approval record is still refused", async () => {
+	const { dir, sha } = await repo("bound-replay-only", {}, true);
+	const state = stateHome();
+	await ledgerAttempt(state, dir, { exportCommit: sha });
+	const result = await review(dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expect(result?.block).toBe(true);
+	expect(result?.reason).toContain("SELFREPLAYGATE1");
+});
+
+test("BOUNDREPLAY1-stale-or-mismatched-approval: planted: stale acceptance or approval identity refusing to bind the hand-over export refuses, while a tree-identical re-parent binds", async () => {
+	const base = await boundSetup("bound-stale", { assignee: null });
+	expect((await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW))?.block).not.toBe(true);
+	const other = await otherCommit(base.dir);
+	const otherIdentity = changeIdentity(base.dir, other, process.env as Record<string, string>);
+	expect(otherIdentity).not.toBeNull();
+	const reparent = await reparentCommit(base.dir, base.sha, other);
+
+	// changed acceptance after the approval: still refuses even when the replay export binds the old tree.
+	const changed = [PASSING, GOOD_B].join("\n");
+	let state = stateHome();
+	approveFor(base.dir, state, "kit-1", PASSING, base.sha);
+	await ledgerAttempt(state, base.dir, { exportCommit: base.sha });
+	expectBoundRefusal(await review(base.dir, state, () => ({ ...inReview(changed), status: "rework", assignee: null }), REVIEW));
+
+	// approval record fields no longer bind record.export (tree, patch_sha256 and patch_id from another change).
+	state = stateHome();
+	approveFor(base.dir, state, "kit-1", PASSING, base.sha, "Reviewer", {
+		tree: otherIdentity!.tree, patch_sha256: otherIdentity!.patch_sha256, patch_id: otherIdentity!.patch_id,
+	});
+	await ledgerAttempt(state, base.dir, { exportCommit: base.sha });
+	expectBoundRefusal(await review(base.dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW));
+
+	// approval record names another export while keeping the original tree/patch fields.
+	state = stateHome();
+	const original = changeIdentity(base.dir, base.sha, process.env as Record<string, string>);
+	expect(original).not.toBeNull();
+	approveFor(base.dir, state, "kit-1", PASSING, base.sha, "Reviewer", {
+		export: other, tree: original!.tree, patch_sha256: original!.patch_sha256, patch_id: original!.patch_id,
+	});
+	await ledgerAttempt(state, base.dir, { exportCommit: base.sha });
+	expectBoundRefusal(await review(base.dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW));
+
+	// a re-parented commit with the same tree binds the approval and is admitted.
+	state = stateHome();
+	approveFor(base.dir, state, "kit-1", PASSING, other);
+	await ledgerAttempt(state, base.dir, { exportCommit: reparent });
+	const reparented = await review(base.dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+	expect(reparented?.block).not.toBe(true);
+	// a tree-identical re-parent with a changed acceptance still refuses.
+	expectBoundRefusal(await review(base.dir, state, () => ({ ...inReview(changed), status: "rework", assignee: null }), REVIEW));
+});
+
+test("BOUNDREPLAY1-unbound-replay: planted: a replay naming another bead, another change, another acceptance, not finalized PASS/replayed, or lacking a PASS required box refuses", async () => {
+	const base = await boundSetup("bound-unbound", { assignee: null });
+	expect((await review(base.dir, base.state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW))?.block).not.toBe(true);
+	const other = await otherCommit(base.dir);
+	const cases: Array<{ name: string; opts: LedgerAttemptOptions }> = [
+		{ name: "another bead", opts: { bead: "kit-2", exportCommit: base.sha } },
+		{ name: "another export change identity", opts: { exportCommit: other } },
+		{ name: "another acceptance digest", opts: { exportCommit: base.sha, acceptanceSha: "f".repeat(64) } },
+		{ name: "begin without finalize", opts: { exportCommit: base.sha, finalize: false } },
+		{ name: "finalized FAIL", opts: { exportCommit: base.sha, outcome: "FAIL" } },
+		{ name: "PASS but not replayed", opts: { exportCommit: base.sha, replayed: false } },
+		{ name: "no PASS required box", opts: { exportCommit: base.sha, boxes: [{ ...replayBoxes(PASSING)[0]!, pass: false }] } },
+		{ name: "missing required box list", opts: { exportCommit: base.sha, boxes: null } },
+	];
+	for (const entry of cases) {
+		const state = stateHome();
+		approveFor(base.dir, state, "kit-1", PASSING, base.sha);
+		await ledgerAttempt(state, base.dir, entry.opts);
+		const result = await review(base.dir, state, () => ({ ...inReview(PASSING), status: "rework", assignee: null }), REVIEW);
+		expectBoundRefusal(result);
+	}
+});
+
+test("BOUNDREPLAY1-assignee-receipt-unchanged: an assignee self-replay receipt still admits alone and absent, failing, other-bead or non-assignee receipts still refuse", async () => {
+	const good = await selfReplay("bound-receipt-ok", PASSING);
+	expect((await review(good.dir, good.state, () => good.br.state()))?.block).not.toBe(true);
+	const absentRepo = await repo("bound-receipt-absent", {}, true);
+	const absent = fakeBr(inProgress(PASSING));
+	expect((await review(absentRepo.dir, stateHome(), () => absent.state()))?.block).toBe(true);
+	const failing = await selfReplay("bound-receipt-fail", FAILING);
+	const failingResult = await review(failing.dir, failing.state, () => failing.br.state());
+	expect(failingResult?.block).toBe(true);
+	expect(failingResult?.reason).toContain("no PASS for box index");
+	const otherBead = await selfReplay("bound-receipt-other", PASSING, "kit-1");
+	copyFileSync(receiptPath(otherBead.state, "kit-1")!, receiptPath(otherBead.state, "kit-2")!);
+	const two = fakeBr({ ...inProgress(PASSING), id: "kit-2" });
+	const otherResult = await review(otherBead.dir, otherBead.state, () => two.state(), "br update kit-2 --status in_review --actor Author");
+	expect(otherResult?.block).toBe(true);
+	expect(otherResult?.reason).toContain("names kit-1, not kit-2");
+	const path = receiptPath(good.state, "kit-1")!;
+	const receipt = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ ...receipt, actor: "Peer" }));
+	const nonAssignee = await review(good.dir, good.state, () => good.br.state());
+	expect(nonAssignee?.block).toBe(true);
+	expect(nonAssignee?.reason).toContain("receipt is by Peer, but Author is kit-1's assignee");
+});
+
+test("BOUNDREPLAY1-author-and-done-refused: planted: an assignee reviewer refuses, and a DONE ref or sha outside the approval and replay exports refuses", async () => {
+	const base = await boundSetup("bound-author", { assignee: "Author" });
+	const record = () => ({ ...inReview(PASSING), status: "rework", assignee: "Author" });
+	expect((await review(base.dir, base.state, record, REVIEW))?.block).not.toBe(true);
+
+	// author reviewer: approval record names the bead's assignee.
+	approveFor(base.dir, base.state, "kit-1", PASSING, base.sha, "Author");
+	expectBoundRefusal(await review(base.dir, base.state, record, REVIEW));
+
+	// restore the reviewer approval; DONE names a non-sha ref or a sha outside both exports.
+	approveFor(base.dir, base.state, "kit-1", PASSING, base.sha, "Reviewer");
+	const handOver = (comment: string) => review(base.dir, base.state, record, `br update kit-1 --status in_review --transition-comment '${comment}' --actor Verifier`);
+	expectBoundRefusal(await handOver("DONE omp-kit@HEAD landed"));
+	expectBoundRefusal(await handOver("DONE omp-kit@deadbeef landed"));
+
+	// a DONE line naming no sha passes; a prefix of the approval export or bound replay export passes.
+	expect((await handOver("DONE nothing named here, 20261124 only"))?.block).not.toBe(true);
+	expect((await handOver(`DONE omp-kit@${base.sha.slice(0, 7)} landed`))?.block).not.toBe(true);
+});
+
+test("BOUNDREPLAY1-policy-unchanged: rework still moves only to in_progress, in_review or open, with no per-bead policy edit", () => {
+	const root = join(import.meta.dir, "..", "..");
+	const local = join(root, ".beads", "policy.yaml");
+	if (existsSync(local)) {
+		const policy = YAML.parse(readFileSync(local, "utf8")) as { workflow?: { transitions?: Record<string, unknown> } };
+		expect(policy.workflow?.transitions?.rework).toEqual(["in_progress", "in_review", "open"]);
+		expect(policy.workflow?.transitions?.rework).not.toContain("closed");
+	}
+	for (const file of ["src/approval-binding.ts", "src/verify.ts", "src/self-replay-receipt.ts", "extensions/kit-flywheel-guard.ts"]) {
+		const source = readFileSync(join(root, file), "utf8");
+		expect(source, file).not.toContain("policy.yaml");
+	}
 });
