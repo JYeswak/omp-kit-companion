@@ -3198,10 +3198,10 @@ export function gateRefusalMember(lines: readonly string[]): { member: string; c
 	return member === null ? null : { member, code };
 }
 export async function exactParentCandidateGate(
-	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
+	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()), allowCiReuse = true,
 ): Promise<CliResult | null> {
 	if (!policy.readable) return admissionDeadlineRefused(candidate, { step: "parent_policy" });
-	const deadlineAt = policy.deadlineAt; const reusedCi = exactCandidateGreenPrCi(repo, candidate, policy.ci); if (reusedCi !== null) { console.error(exactCandidateGreenPrCiNotice(reusedCi)); return null; }
+	const deadlineAt = policy.deadlineAt; const reusedCi = allowCiReuse ? exactCandidateGreenPrCi(repo, candidate, policy.ci) : null; if (reusedCi !== null) { console.error(exactCandidateGreenPrCiNotice(reusedCi)); return null; }
 	// GATEVERDICT1: opt-in reuse requires the same judging closure, candidate and base.
 	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
 	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
@@ -3958,7 +3958,7 @@ async function prepareExactParentAttempt(
 	// Judge both trees with the trusted gate at fresh main, not a gate changed by the first reviewed commit.
 	for (const member of members) {
 		if (carriedGate?.candidate === member.candidate) continue;
-		const gateRefusal = await exactParentCandidateGate(repo, member.candidate, base, admission);
+		const gateRefusal = await exactParentCandidateGate(repo, member.candidate, base, admission, !request.flags.has("--queue"));
 		if (gateRefusal !== null) return gateRefusal;
 	}
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,

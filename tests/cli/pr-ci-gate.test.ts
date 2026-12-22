@@ -381,7 +381,7 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 			`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
 		].join("\n"), gateLog);
 	}
-	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	const env = { ...setup.env, OMP_KIT_PR_CI_SCOPE: "not-applicable" };
 	const result = exactParentRun({ ...setup, env }, reviewed);
 	const actualTip = remoteHead(work);
 	if (!moves) {
@@ -420,7 +420,7 @@ test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch
 		`if [ "$main" = ${base} ]; then git -C ${JSON.stringify(bare)} update-ref refs/heads/main ${peer} ${base} || exit 1; fi`,
 		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
 	].join("\n"));
-	const env = { ...setup.env, OMP_KIT_GH: ghStub(fakeBin, reviewed, [{ name: "verify", bucket: "pass" }]) };
+	const env = { ...setup.env, OMP_KIT_PR_CI_SCOPE: "not-applicable" };
 	const result = exactParentRun({ ...setup, env }, reviewed);
 	// The property under test is that nothing publishes, not which refusal fires first: a conflicting trunk edit to a
 	// reviewed path stops at the merge (MERGE_CONFLICT), and a clean-merge combination stops at the byte comparison
