@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "d2633622033e957acb990aef240ff42d35862cf82276396a6c09b210d3ea7d45",
+ "plan_sha256": "494b8fb06c750e16ef6d0c37a20d00f9644470e60ed7d04b1a3ce18366993ccc",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
@@ -606,7 +606,7 @@
   {
    "section_id": "s006",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Tests",
-   "text_sha256": "914ea7ba6ca1ae3c369bb83ca7dc7fc6b0a807c870b9b44b2e474583feb1d09f",
+   "text_sha256": "4a98bb3e9a117d631434a831298a9ed2c07edc2e214ba669313f52e812f39b75",
    "traits": [
     "cli",
     "schema",
@@ -1165,13 +1165,9 @@
   {
    "section_id": "s010",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
-   "text_sha256": "09d22523cfd97aeaf1a10da6a1b1dfe6334a3786bdc630cc842162c0e63e2928",
+   "text_sha256": "41beae5d9dd394a98ffc76b3fad570b2e96c10971bf79571aeea08fd8648fb54",
    "traits": [],
    "ranked": [
-    {
-     "skill": "pi-agent-rust",
-     "score": 2.805
-    },
     {
      "skill": "billing-dispute-resolution",
      "score": 2.176
@@ -1183,24 +1179,9 @@
     {
      "skill": "modes-of-reasoning-project-analysis",
      "score": 1.266
-    },
-    {
-     "skill": "isp-billing",
-     "score": 1.229
     }
    ],
    "chosen": [
-    {
-     "skill": "pi-agent-rust",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply pi-agent-rust's must-have items to this section",
-       "covered_by": null,
-       "reason": "No pi-agent-rust component touched."
-      }
-     ]
-    },
     {
      "skill": "billing-dispute-resolution",
      "author": "ZestStream.ai <josh@zeststream.ai>",
@@ -1221,6 +1202,17 @@
        "item": "apply zesttube-engine-doctrine's must-have items to this section",
        "covered_by": null,
        "reason": "No ZestTube episode, grader or publish pipeline is touched; the map is a companion docs/script change."
+      }
+     ]
+    },
+    {
+     "skill": "modes-of-reasoning-project-analysis",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply modes-of-reasoning-project-analysis's must-have items to this section",
+       "covered_by": null,
+       "reason": "No multi-perspective project analysis deliverable; this is a single derived map plan."
       }
      ]
     }

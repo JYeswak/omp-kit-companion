@@ -1,4 +1,4 @@
-# OPSMAP1 (revision 6): independent expected observations
+# OPSMAP1 (revision 7): independent expected observations
 
 Expected observations, not execution receipts. An examiner compares the parent assertion and each named
 mutation on the candidate. Every planted run uses the identical named test selector as its control and
@@ -145,9 +145,24 @@ elapsed_ms}`.
 - Census fixture: `<source>/var/pipeline` holds one terminal ledger per state class for the 23 states of the
   2026-12-22 census (the 21 concrete non-CLOSED classes, CLOSED, and one unknown class `BLOCKED:mystery`),
   each `v:1` ledger naming the census root as its `repo`, plus an events file with 2 PUBLISHED rows.
-- Output fixture root: a copy of the shipped `docs/lifecycle.json` and copies of every doc and test path that
-  manifest names (from the repo root, same relative paths) so validation passes; the two generated outputs
-  are absent before the run and produced by this derive run (the snapshot is derive OUTPUT, never its input).
+- Output fixture root: a copy of the shipped `docs/lifecycle.json`, copies of every doc path and test path it
+  names, and a copy of every file-backed `via` target it names (the repo-relative links such as
+  `scripts/release-local.sh`), at the same relative paths, so `validateLifecycleManifest` passes on that root
+  (scripts/lifecycle-check.ts:66-70 resolves file-backed `via` entries); the two generated outputs are absent
+  before the run and produced by this derive run (the snapshot is derive OUTPUT, never its input).
+- Shipped handoffs and speeds asserted independently in the same test: the shipped manifest carries exactly
+  these eleven links — discover -> validate via `intake`; validate -> plan via [] (gap); plan -> build via
+  `planning convert`; build -> verify via `land`; verify -> release via `verify`; release -> launch via
+  `scripts/release-local.sh`; launch -> operate via `milestone launch`; operate -> measure-value via
+  `value`; measure-value -> revenue via [] (gap); revenue -> learn via [] (gap); learn -> discover via
+  `mine`, `lessons add`; and exactly these two speed descriptors — `land_tip_elapsed` (source
+  `git-dir:omp-kit/land-tip-events.jsonl`, field `elapsed_ms`, unit `ms`) and `conveyor_end_states` (source
+  `dir:var/pipeline`, field `state`, unit `count`). The rendered `docs/operations-map.md` shows an edge per
+  non-gap link with its label and a `gap` edge for each empty `via`.
+- Negative specimens required to fail the assertion (manifest copy in the output fixture): a link redirected
+  (build -> verify changed to `planning convert` or verify -> release `to` changed to `launch`); a speed
+  source changed (land_tip_elapsed source set to `dir:var/pipeline` or conveyor_end_states field set to
+  `elapsed_ms`); one link list emptied.
 - Expected table asserted independently in the test: the complete 21-entry class to phase mapping —
   plan: BLOCKED:plan-gate, BLOCKED:needs-spec, BLOCKED:admit:preflight, BLOCKED:packet-over-budget;
   build: BLOCKED:pr-open, BLOCKED:ROLE_NO_RESULT, BLOCKED:ROLE_TIMEOUT, BLOCKED:SECOND_REVIEW_STALE,
@@ -158,7 +173,7 @@ elapsed_ms}`.
   The rendered `docs/operations-map.md` must assign each of the 21 classes to its phase in the Breaks table;
   CLOSED is not in Breaks and the unknown class `BLOCKED:mystery` appears in Unmapped; the manifest breaks
   count is 21.
-- Negative specimens required to fail the assertion (manifest copy in the output fixture): one class deleted
-  (20 entries); BLOCKED:boxes-open moved from verify to plan; a wildcard string entry (`BLOCKED:ROLE_*`)
-  added in place of its concrete classes.
+- Breaks negative specimens required to fail the assertion (manifest copy in the output fixture): one class
+  deleted (20 entries); BLOCKED:boxes-open moved from verify to plan; a wildcard string entry
+  (`BLOCKED:ROLE_*`) added in place of its concrete classes.
 - Planted at parent: the parent script rejects `--operations-map-derive` with exit 2; control `1 pass`.
