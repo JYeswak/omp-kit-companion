@@ -38,6 +38,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { run } from "./kitlib/run.ts";
+import { parseBeadRow, readFailed, runTrackerRead } from "./verify-showlock.ts";
+import type { BeadRow } from "./verify-showlock.ts";
 import { runClosePermit, finishReadbackClose, type ClosePermit } from "./verify-close-permit.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
@@ -1301,14 +1303,14 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		return { ok: false, code, bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
 	}
 	const row = await showBead(input.bead, trackerCwd, env);
-	const acceptance = row?.acceptance ?? "";
+	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable after bounded br show retries (read error, not an empty acceptance)").join("\n"), acts };
+	const acceptance = row.acceptance;
 	const title = row?.title || input.bead;
 	const description = row?.description ?? "";
 	const boxes = parseBoxes(acceptance);
 	const replayable = boxes.filter(b => b.letter !== "v");
 	const bad = replayable.filter(b => unreplayableReason(b) !== null);
 	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes"}`, acts => executeActs(acts, trackerCwd, env));
-	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable").join("\n"), acts };
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
 	if (bg !== undefined) {
@@ -2198,38 +2200,11 @@ async function executeActs(acts: string[][], cwd: string, env: Record<string, st
 	return { acts: ranActs, child, rollback, skippedGate, failure: `${failure}\nrollback: ${rollback.status}\nwithdrawal: ${withdrawal.status}` };
 }
 
-/** The fields verify reads from one bead. Deferred readback candidates require an exact native withdrawal receipt before reactivation. */
-interface BeadRow { id: string; title: string; description: string; acceptance: string; status: string; assignee: string | null; createdBy: string | null; createdAt: string | null; updatedAt: string | null; labels: string[]; parent: string | null; related: string[]; /** Ids of `blocks` dependencies that are not closed: the edge br close refuses without --force. */ openBlockers: string[]; readbacks: string[]; externalRef: string | null; sourceRepo: string | null }
-
-async function showBead(id: string, repo: string, env: Record<string, string>, readOnly = false): Promise<BeadRow | null> {
-	const args = ["br", "show", id, "--json"];
-	if (readOnly) args.push("--no-auto-import", "--no-auto-flush");
-	const show = await run(args, { cwd: repo, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
-	if (readOnly && (show.rc !== 0 || show.timed_out || show.killed || show.truncated || show.total_truncated)) return null;
-	let doc: unknown;
-	try { doc = JSON.parse(text(show.stdout)); } catch { return null; }
-	const row: unknown = Array.isArray(doc) ? doc[0] : doc;
-	if (row === null || typeof row !== "object") return null;
-	// A parsed JSON object; every field below is narrowed with typeof before use.
-	const record = row as Record<string, unknown>;
-	const field = (key: string): string | null => { const value = record[key]; return typeof value === "string" ? value : null; };
-	const labels = Array.isArray(record.labels) ? record.labels.filter((l): l is string => typeof l === "string") : [];
-	const related = (Array.isArray(record.dependencies) ? record.dependencies : [])
-		.map((dep: unknown) => dep !== null && typeof dep === "object" && "dependency_type" in dep && dep.dependency_type === "related" && "id" in dep && typeof dep.id === "string" ? dep.id : "")
-		.filter(dep => dep !== "");
-	const openBlockers = (Array.isArray(record.dependencies) ? record.dependencies : [])
-		.map((dep: unknown) => dep !== null && typeof dep === "object" && "dependency_type" in dep && dep.dependency_type === "blocks" && "id" in dep && typeof dep.id === "string"
-			&& (!("status" in dep) || (dep.status !== "closed" && dep.status !== "tombstone")) ? dep.id : "")
-		.filter(dep => dep !== "");
-	const title = field("title") ?? "";
-	// Related edges identify candidates, not authority to reuse one.
-	const readbacks = (Array.isArray(record.dependents) ? record.dependents : [])
-		.map((dep: unknown) => dep !== null && typeof dep === "object" && "dependency_type" in dep && dep.dependency_type === "related"
-			&& "title" in dep && typeof dep.title === "string" && dep.title.startsWith("LIVEREADBACK: ")
-			&& "status" in dep && (dep.status === "open" || dep.status === "in_progress" || dep.status === "deferred")
-			&& "id" in dep && typeof dep.id === "string" ? dep.id : "")
-		.filter(dep => dep !== "");
-	return { id: field("id") ?? id, title, description: field("description") ?? "", acceptance: field("acceptance_criteria") ?? "", status: field("status") ?? "", assignee: field("assignee"), createdBy: field("created_by"), createdAt: field("created_at"), updatedAt: field("updated_at"), labels, parent: field("parent"), related, openBlockers, readbacks, externalRef: field("external_ref"), sourceRepo: field("source_repo_path") || null };
+async function showBead(id: string, repo: string, env: Record<string, string>): Promise<BeadRow | null> {
+	const args = ["br", "show", id, "--json", "--no-auto-import", "--no-auto-flush"];
+	const show = await runTrackerRead(args, { cwd: repo, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
+	if (readFailed(show)) return null;
+	return parseBeadRow(id, show.stdout);
 }
 
 export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string; /** LESSONCLASS1: the typed failure class the close lesson records. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line the lesson changes, or `NONE: <reason>`. */ lessonTarget?: string }
@@ -2303,7 +2278,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	const refuse = (code: VerifyResult["code"], why: string): VerifyResult => ({ ok: false, code, bead: input.bead, export: "installed", replays: [], log: log.concat(why).join("\n"), acts });
 	if (typeof bound === "string") return refuse("TRACKER_UNBOUND", bound);
 	const { cwd: trackerCwd, env } = bound;
-	const child = await showBead(input.bead, trackerCwd, env, true);
+	const child = await showBead(input.bead, trackerCwd, env);
 	if (child === null) return refuse("NOT_LIVE_READBACK", `br shows no bead ${input.bead}`);
 	const boxes = parseBoxes(child.acceptance);
 	const toRun = boxes.filter(b => b.letter !== "v" && !b.checked);
@@ -2315,7 +2290,7 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	const inReviewLive = child.status === "in_review" && toRun.length > 0 && toRun.every(b => b.phase === "live");
 	if (child.status === "open" ? !(direct || child.labels.includes(LIVE_READBACK_LABEL)) : !inReviewLive) return refuse("NOT_LIVE_READBACK", `${input.bead} is ${child.status || "unknown"} with labels [${child.labels.join(", ")}]; only an open ${LIVE_READBACK_LABEL} child, an open bead whose every open box is [live]/[after], or an in_review bead whose every remaining box is [live], is read back`);
 	// The verified bead is the child's one `related` link (its parent-child edge points at the active home bead).
-	const parent = direct ? child : child.related.length === 1 ? await showBead(child.related[0]!, trackerCwd, env, true) : null;
+	const parent = direct ? child : child.related.length === 1 ? await showBead(child.related[0]!, trackerCwd, env) : null;
 	if (parent === null) return refuse("NOT_LIVE_READBACK", `${input.bead} needs exactly one readable related link to the bead it reads back; it has [${child.related.join(", ")}]`);
 	if (unboundReadbackSource(child, trackerCwd) || unboundReadbackSource(parent, trackerCwd))
 		return refuse("TRACKER_UNBOUND", "The child and related bead must both prove their original tracker matches the selected repository.");

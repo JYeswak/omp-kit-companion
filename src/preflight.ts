@@ -17,6 +17,7 @@ import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import { wipLimit } from "./kitlib/wip-limit.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
+import { runTrackerRead } from "./verify-showlock.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { releaseRoot, resolveReleaseFile } from "./paths.ts";
 import { validatePriorArtComment } from "./grader-next.ts";
@@ -310,7 +311,7 @@ function descopedBoxes(bead: BeadView): string[] {
 async function readTracker(repo: string, env: Record<string, string>, args: string[], claim: boolean): Promise<unknown> {
 	const db = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
 	const argv = claim ? [env.BR_REAL || "br", ...args, "--no-auto-import", "--no-auto-flush", ...db] : ["br", ...args];
-	const r = await run(argv, {
+	const r = await runTrackerRead(argv, {
 		deadline_s: claim ? 3 : 60, cwd: repo, env, max_output_bytes: 4 * 1024 * 1024,
 	});
 	if (r.rc !== 0 || r.killed || r.truncated) throw new Error(`${args.join(" ")} failed (${r.timed_out ? "timeout" : r.rc}): ${text(r.stderr).trim().split("\n")[0] ?? ""}`);
@@ -398,8 +399,7 @@ async function reviewerGateForClose(read: TrackerRead, id: string): Promise<"nee
 export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
 	const claim = act === "claim";
-	const read = options.read ?? ((args: string[]) => readTracker(repo, env,
-		act === "close" ? [...args, "--no-auto-import", "--no-auto-flush"] : args, claim));
+	const read = options.read ?? ((args: string[]) => readTracker(repo, env, act === "claim" ? args : [...args, "--no-auto-import", "--no-auto-flush"], claim));
 	const bead = await readBead(repo, id, env, read, claim);
 	if ("gate" in bead) return envelope(act, id, "unknown", [bead]);
 	const snapshot = `bead:${bead.updated_at || "no-updated-at"}`;
