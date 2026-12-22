@@ -413,10 +413,98 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 	return { doc, outPath, findings: checkPlanSkills(doc, { planText, corpus }) };
 }
 
-function validItemCoverage(item: PlanSkillItem): boolean {
-	const hasBox = typeof item.covered_by === "string" && item.covered_by.trim() !== "";
-	const hasReason = typeof item.reason === "string" && item.reason.trim() !== "";
-	return hasBox !== hasReason;
+/**
+ * A covering box must name a real acceptance box in the current plan: the typed prefix
+ * `§<section> row <row-id>` refers to a numbered `## <N>. ...` section and a markdown
+ * table data row inside that section. Trailing detail after whitespace is allowed, but
+ * generic prose with no typed prefix (or a prefix that does not resolve) is refused.
+ */
+const TYPED_BOX_REF = /^§(\d+)\s+row\s+([A-Za-z0-9][A-Za-z0-9._-]*)(?=$|\s)/;
+const NUMBERED_H2 = /^(\d+)\.\s/;
+const TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+/**
+ * Bare placeholders that say nothing about why a must-have item does not apply. This is
+ * intentionally conservative: only an exact placeholder (ignoring case, spacing and a
+ * trailing period) is refused, so a real reason that merely mentions "not applicable"
+ * with its own detail still passes.
+ */
+const GENERIC_NA_REASONS: Record<string, true> = {
+	"n/a": true,
+	"n.a": true,
+	na: true,
+	"not applicable": true,
+	none: true,
+	todo: true,
+};
+
+type PlanBoxIndex = ReadonlyMap<string, ReadonlySet<string>>;
+
+/** Numbered H2 sections with the markdown table data row IDs beneath each one. */
+function planBoxIndex(planText: string): PlanBoxIndex {
+	const index = new Map<string, Set<string>>();
+	let inFence = false;
+	let marker = "";
+	let current: Set<string> | null = null;
+	let table: string[] = [];
+	const flushTable = () => {
+		if (current !== null && table.length >= 2 && TABLE_SEPARATOR.test(table[1]!)) {
+			for (const row of table.slice(2)) {
+				const cells = row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
+				const id = cells[0]?.trim() ?? "";
+				if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) current.add(id);
+			}
+		}
+		table = [];
+	};
+	for (const line of planText.split("\n")) {
+		const fm = FENCE.exec(line);
+		if (fm) {
+			flushTable();
+			if (!inFence) {
+				inFence = true;
+				marker = fm[1]!;
+			} else if (fm[1] === marker) {
+				inFence = false;
+			}
+			continue;
+		}
+		if (inFence) continue;
+		const hm = HEADING.exec(line);
+		if (hm) {
+			flushTable();
+			const level = hm[1]!.length;
+			if (level === 1) current = null;
+			else if (level === 2) {
+				const numbered = NUMBERED_H2.exec(hm[2]!.trim());
+				if (numbered) {
+					const rows = index.get(numbered[1]!) ?? new Set<string>();
+					index.set(numbered[1]!, rows);
+					current = rows;
+				} else current = null;
+			}
+			continue;
+		}
+		if (/^\s*\|/.test(line)) {
+			if (current !== null) table.push(line);
+			continue;
+		}
+		flushTable();
+	}
+	flushTable();
+	return index;
+}
+
+function validItemCoverage(item: PlanSkillItem, planBoxes: PlanBoxIndex | null): boolean {
+	const box = typeof item.covered_by === "string" ? item.covered_by.trim() : "";
+	const reason = typeof item.reason === "string" ? item.reason.trim() : "";
+	const normalizedReason = reason.toLowerCase().replace(/[.!?]+$/g, "").replace(/\s+/g, " ").trim();
+	const hasBox = box !== "";
+	const hasReason = reason !== "" && GENERIC_NA_REASONS[normalizedReason] !== true;
+	if (hasBox === hasReason) return false;
+	if (hasReason) return true;
+	if (planBoxes === null) return false;
+	const match = TYPED_BOX_REF.exec(box);
+	return match !== null && (planBoxes.get(match[1]!)?.has(match[2]!) ?? false);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -537,13 +625,14 @@ export function checkPlanSkills(doc: PlanSkillsDoc, context: PlanSkillsContext =
 			}
 		}
 	}
+	const planBoxes = context.planText === undefined ? null : planBoxIndex(context.planText);
 	const traits = new Set<string>();
 	for (const section of doc.sections) if (Array.isArray(section.traits)) for (const trait of section.traits) traits.add(trait);
 	for (const trait of [...traits].sort()) {
 		for (const family of TRAIT_FAMILIES[trait] ?? []) {
 			const covered = doc.sections.some((section) =>
 				Array.isArray(section.chosen) && section.chosen.some((c) => c.skill === family && Array.isArray(c.items) &&
-					c.items.length > 0 && c.items.every(validItemCoverage)),
+					c.items.length > 0 && c.items.every((item) => validItemCoverage(item, planBoxes))),
 			);
 			if (!covered) {
 				findings.push(finding("SKILL_UNCOVERED", null,
@@ -574,6 +663,35 @@ export function checkPlanSkills(doc: PlanSkillsDoc, context: PlanSkillsContext =
 					findings.push(finding("SKILL_ITEM_UNCOVERED", section.section_id,
 						`${section.heading_path}: ${chosen.skill} item '${item.item}' ${detail}`,
 						"Name the acceptance box that covers the item, or write the not-applicable reason"));
+				} else if (box !== "") {
+					const where = `${section.heading_path}: ${chosen.skill} item '${item.item}'`;
+					const match = TYPED_BOX_REF.exec(box);
+					if (match === null) {
+						findings.push(finding("SKILL_UNCOVERED", section.section_id,
+							`${where} covered_by '${box}' is not a typed plan box reference (§<section> row <row-id>)`,
+							"Name a real plan table row as §<section> row <row-id>, or write why the item does not apply"));
+					} else if (planBoxes === null) {
+						findings.push(finding("SKILL_UNCOVERED", section.section_id,
+							`${where} covered_by '${box}' cannot resolve without the plan text`,
+							"Check skills.json beside a readable plan so typed box references resolve against the plan"));
+					} else {
+						const sectionNumber = match[1]!;
+						const rowId = match[2]!;
+						const rows = planBoxes.get(sectionNumber);
+						if (rows === undefined) {
+							findings.push(finding("SKILL_UNCOVERED", section.section_id,
+								`${where} covered_by '${box}' does not resolve: section §${sectionNumber} is not in the plan`,
+								"Reference a numbered section and table row that exist in the current plan"));
+						} else if (!rows.has(rowId)) {
+							findings.push(finding("SKILL_UNCOVERED", section.section_id,
+								`${where} covered_by '${box}' does not resolve: row ${rowId} is not a table row in section §${sectionNumber}`,
+								"Reference a real table row ID beneath the named section in the current plan"));
+						}
+					}
+				} else if (GENERIC_NA_REASONS[reason.toLowerCase().replace(/[.!?]+$/g, "").replace(/\s+/g, " ").trim()] === true) {
+					findings.push(finding("SKILL_UNCOVERED", section.section_id,
+						`${section.heading_path}: ${chosen.skill} item '${item.item}' reason '${reason}' is a generic placeholder`,
+						"Write a specific reason why this item does not apply, or name the plan table row that covers it"));
 				}
 			}
 		}

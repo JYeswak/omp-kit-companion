@@ -1,0 +1,1 @@
+- Planning-skills coverage now requires a resolvable typed plan box reference (`§<section> row <row-id>`) or a specific N/A reason; generic or unresolved references fail with `SKILL_UNCOVERED`.
