@@ -52,10 +52,10 @@ done
 [ -n "$VERB" ] || { printf 'install-ovnfs-broker: a verb is required\n' >&2; exit 2; }
 [ -z "$EXPECT" ] || { printf 'install-ovnfs-broker: %s needs a value\n' "--$EXPECT" >&2; exit 2; }
 need_abs() {
-	case "$1" in
-		/*) [ "$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P)" = "$1" ] && return 0 ;;
-	esac
-	return 1
+	case "$1" in /*) ;; *) return 1 ;; esac
+	na_dir=$(dirname -- "$1")
+	na_base=$(basename -- "$1")
+	[ "$(CDPATH='' cd -- "$na_dir" 2>/dev/null && pwd -P)/$na_base" = "$1" ]
 }
 if [ -z "${HOME:-}" ] || ! need_abs "$HOME"; then printf 'install-ovnfs-broker: HOME must be absolute\n' >&2; exit 2; fi
 if [ -z "$WORKSPACE" ] || ! need_abs "$WORKSPACE"; then printf 'install-ovnfs-broker: --workspace must be an absolute normalized directory\n' >&2; exit 2; fi
@@ -86,7 +86,11 @@ save_backup() {
 	if [ -f "$PLIST" ]; then cp "$PLIST" "$ROLLBACK/$LABEL.plist.bak" || exit 1; else printf 'absent\n' > "$ROLLBACK/$LABEL.plist.bak" || exit 1; fi
 	if [ -f "$BROKER_STATE/seats.json" ]; then cp "$BROKER_STATE/seats.json" "$ROLLBACK/seats.json.bak" || exit 1; fi
 	if [ -f "$BROKER_STATE/seat.json" ]; then cp "$BROKER_STATE/seat.json" "$ROLLBACK/seat.json.bak" || exit 1; fi
-	printf '%s\n' "$PROVISIONED" > "$ROLLBACK/provisioned" || exit 1
+	marker=0
+	if [ "$PROVISIONED" = 1 ]; then marker=1
+	elif [ -f "$ROLLBACK/provisioned" ] && [ "$(cat "$ROLLBACK/provisioned" 2>/dev/null)" = 1 ]; then marker=1
+	fi
+	printf '%s\n' "$marker" > "$ROLLBACK/provisioned" || exit 1
 }
 render_plist() {
 	sed -e "s|@KIT@|$KIT_BIN|g" -e "s|@WORKSPACE@|$WORKSPACE|g" -e "s|@STATE@|$STATE_HOME|g" \

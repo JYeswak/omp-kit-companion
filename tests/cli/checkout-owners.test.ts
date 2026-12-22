@@ -19,6 +19,7 @@ afterEach(() => {
 	__testing.skipLock = false;
 	__testing.allowUnstamped = false;
 	__testing.skipStampWrite = false;
+	__testing.lsFailureAsEmpty = false;
 	cleanupAllOwnedTmp();
 });
 
@@ -45,6 +46,7 @@ if (args[0] === "new") {
 	process.exit(0);
 }
 if (args[0] === "ls") {
+	if (existsSync(join(dir, "fail-ls"))) { console.error("ovnfs ls failed"); process.exit(1); }
 	console.log(JSON.stringify({ checkouts: rows }));
 	process.exit(0);
 }
@@ -186,6 +188,51 @@ async function unstampedControl(): Promise<boolean> {
 		&& fakeRows(f).length === 1;
 }
 
+async function lsFailureControl(): Promise<boolean> {
+	const f = makeFixture();
+	writeFileSync(join(f.root, "bin", "fail-ls"), "1", { mode: 0o600 });
+	const result = await create(f, "ompkit-lsfail.1");
+	return !result.ok && result.code === "CHECKOUT_STATE_UNREADABLE" && fakeRows(f).length === 0;
+}
+
+async function installerControl(): Promise<boolean> {
+	const f = makeFixture();
+	const workspace = join(f.root, "workspace");
+	const rollback = join(f.root, "rollback");
+	const fakeBin = join(f.root, "fake-launchctl-bin");
+	for (const dir of [workspace, rollback]) { mkdirSync(dir, { mode: 0o700 }); chmodSync(dir, 0o700); }
+	const launchLog = join(f.root, "launchctl.log");
+	mkdirSync(fakeBin, { recursive: true, mode: 0o700 });
+	chmodSync(fakeBin, 0o700);
+	const launchctl = join(fakeBin, "launchctl");
+	writeFileSync(launchctl, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$LAUNCHCTL_LOG\"\nexit 0\n", { mode: 0o700 });
+	chmodSync(launchctl, 0o700);
+	const seatMap = join(f.root, "seat-map.json");
+	writeFileSync(seatMap, `${JSON.stringify({ schema_version: 1, seats: [{ principal: "fixture-principal", seat: "seat-a", token: TOKEN }] })}\n`, { mode: 0o600 });
+	const preflight = join(f.root, "preflight.json");
+	writeFileSync(preflight, '{"ok":true}\n', { mode: 0o600 });
+	const installer = join(REPO, "scripts", "install-ovnfs-broker.sh");
+	const env = {
+		...f.env, HOME: f.home, XDG_STATE_HOME: f.xdg, BROKER_PRINCIPAL: "fixture-principal",
+		OMP_KIT_BIN: "/usr/bin/true", LAUNCHCTL_LOG: launchLog, PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+	};
+	const run = (argv: string[]) => runFixture(["sh", installer, ...argv], { cwd: f.root, env, floor_s: fixtureDeadlineS(20) });
+	const provision = await run(["provision", "--workspace", workspace, "--rollback", rollback]);
+	if (provision.rc !== 0) return false;
+	const marker = () => { try { return readFileSync(join(rollback, "provisioned"), "utf8").trim(); } catch { return ""; } };
+	if (marker() !== "1") return false;
+	const enroll = await run(["enroll", "--workspace", workspace, "--seat-map", seatMap, "--rollback", rollback]);
+	if (enroll.rc !== 0 || marker() !== "1") return false;
+	const cutover = await run(["cutover", "--workspace", workspace, "--preflight", preflight, "--rollback", rollback]);
+	if (cutover.rc !== 0 || marker() !== "1") return false;
+	const rollbackRun = await run(["rollback", "--workspace", workspace, "--rollback", rollback]);
+	if (rollbackRun.rc !== 0) return false;
+	const calls = existsSync(launchLog) ? readFileSync(launchLog, "utf8").trim().split("\n") : [];
+	const bootouts = calls.filter((line) => line.includes("bootout")).length;
+	const bootstraps = calls.filter((line) => line.includes("bootstrap")).length;
+	return bootouts >= 1 && bootstraps >= 2 && existsSync(join(f.home, "Library", "LaunchAgents", "ai.zeststream.ovnfs-broker.plist"));
+}
+
 async function stampControl(): Promise<boolean> {
 	const f = makeFixture();
 	for (let i = 1; i <= 7; i++) seedStamp(f, i);
@@ -206,6 +253,8 @@ test("owner-cap control", async () => {
 	expect(await concurrentControl()).toBe(true);
 	expect(await unstampedControl()).toBe(true);
 	expect(await stampControl()).toBe(true);
+	expect(await lsFailureControl()).toBe(true);
+	expect(await installerControl()).toBe(true);
 
 	const f = makeFixture();
 	for (let i = 1; i <= 7; i++) seedStamp(f, i);
@@ -273,6 +322,14 @@ test("owner-cap plants", async () => {
 	expect(await concurrentControl()).toBe(true);
 	expect(await unstampedControl()).toBe(true);
 	expect(await stampControl()).toBe(true);
+	expect(await lsFailureControl()).toBe(true);
+	expect(await installerControl()).toBe(true);
+
+	// Plant 0: ls failure read as an empty list admits creation instead of refusing CHECKOUT_STATE_UNREADABLE.
+	try {
+		__testing.lsFailureAsEmpty = true;
+		expect(await lsFailureControl()).toBe(false);
+	} finally { __testing.lsFailureAsEmpty = false; }
 
 	// Plant 1: omit the cap lock one at a time; both concurrent 7→8 requests are admitted and the cap assertion fails.
 	try {
@@ -296,4 +353,5 @@ test("owner-cap plants", async () => {
 	expect(await concurrentControl()).toBe(true);
 	expect(await unstampedControl()).toBe(true);
 	expect(await stampControl()).toBe(true);
+	expect(await lsFailureControl()).toBe(true);
 }, fixtureDeadlineS(90) * 1000);
