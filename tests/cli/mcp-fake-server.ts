@@ -7,6 +7,7 @@
 //   agent-mail      - one read-only "health_check" tool with a deterministic response
 //   agent-mail-fail - exposes "health_check" but returns a tool-call error
 //   slow       - like echo, but answers tools/call after SLOW_MS (default 3000)
+import { writeFileSync } from "node:fs";
 const mode = process.argv[2] ?? "echo";
 if (mode === "banner") process.stdout.write("fake-server banner: starting up\n");
 const isAgentMailMode = mode === "agent-mail" || mode === "agent-mail-fail";
@@ -42,6 +43,8 @@ process.stdin.on("data", (chunk: string) => {
 				: mode === "agent-mail" ? { content: [{ type: "text", text: "{\"ok\":true,\"version\":\"fake-agent-mail-1\"}" }] }
 				: { content: [{ type: "text", text: `echo:${text}` }] };
 			if (mode === "slow") {
+				const startedFile = process.env.MCP_FAKE_SERVER_CALL_STARTED_FILE;
+				if (startedFile) writeFileSync(startedFile, String(process.pid));
 				const wait = Number(process.env.SLOW_MS ?? "3000");
 				setTimeout(() => send({ jsonrpc: "2.0", id: request.id, result }), Number.isSafeInteger(wait) && wait > 0 ? wait : 3000);
 			} else send({ jsonrpc: "2.0", id: request.id, result });

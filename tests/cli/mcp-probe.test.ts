@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { ERROR_TEXT, judgeResult, ompMcpToolName, parseCallSpec, parseExpectSpec, probeMcpProfiles, RESULT_TEXT_CAP } from "../../src/mcp-probe.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { run } from "../../src/kitlib/run.ts";
+import { normalizeStart, probeIncarnationSync, safePid } from "../../src/kitlib/proc.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
 import { observeOmpLauncherVersion } from "../../src/paths.ts";
 
@@ -29,7 +31,8 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 function fixture(modes: Record<string, string | { mode: string; env: Record<string, string> }>, dotenv?: string) {
 	const base = join(import.meta.dir, "../../var/agent-tmp");
 	mkdirSync(base, { recursive: true });
-	const root = ownedTmp("mcp-probe", { root: base }).path;
+	const temp = ownedTmp("mcp-probe", { root: base });
+	const root = temp.path;
 	roots.push(root);
 	const home = join(root, "home"), agentDir = join(home, ".omp", "profiles", "alpha", "agent"), work = join(root, "work");
 	mkdirSync(agentDir, { recursive: true });
@@ -39,7 +42,110 @@ function fixture(modes: Record<string, string | { mode: string; env: Record<stri
 		? { command: process.execPath, args: [FAKE, spec] } : { command: process.execPath, args: [FAKE, spec.mode], env: spec.env }])) }));
 	if (dotenv !== undefined) writeFileSync(join(agentDir, ".env"), dotenv);
 	return { root, home, work, mcpPath, profile: { name: "alpha", agentDir, mcpPath },
+		cleanup: () => {
+			temp.cleanup();
+			const index = roots.indexOf(root);
+			if (index >= 0) roots.splice(index, 1);
+		},
 		env: { ...baseEnvironment, HOME: home, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), TMPDIR: root } };
+}
+
+type ProcessRow = { pid: number; ppid: number; pgid: number; start: string; command: string };
+type TrackedProcess = { start: string; pgid: number };
+
+function processRows(): ProcessRow[] {
+	const result = runFixture(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,lstart=,command="], {
+		cwd: process.cwd(), env: { ...process.env, LC_ALL: "C" }, floor_s: 2, label: "MCPPROBELEAK1 process snapshot" });
+	if (result.rc !== 0 || result.truncated)
+		throw new Error(`ps failed (rc=${result.rc}, truncated=${result.truncated}): ${Buffer.from(result.stderr).toString()}`);
+	return Buffer.from(result.stdout).toString().split(/\r?\n/).flatMap(line => {
+		const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+(.*)$/.exec(line);
+		return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), start: normalizeStart(match[4]!), command: match[5]! }] : [];
+	});
+}
+
+async function waitFor<T>(description: string, check: () => T | undefined, timeoutMs: number): Promise<T> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const value = check();
+		if (value !== undefined) return value;
+		// Real process-table polling; fake timers cannot advance OS children.
+		await Bun.sleep(100);
+	}
+	throw new Error(`MCPPROBELEAK1: timed out waiting for ${description} within ${timeoutMs}ms`);
+}
+
+/** Real process-table polling budget: fake timers cannot advance OS children, and a loaded host can delay a reap. */
+const LEAK_WAIT_MS = 30_000;
+
+/** ESRCH means the process or recorded group is already gone; any other errno still throws. */
+function killGroup(pgid: number, signal: NodeJS.Signals = "SIGKILL"): boolean {
+	try {
+		process.kill(-safePid(pgid), signal);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+		throw error;
+	}
+}
+
+function killPid(pid: number, signal: NodeJS.Signals = "SIGKILL"): boolean {
+	try {
+		process.kill(safePid(pid), signal);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+		throw error;
+	}
+}
+
+/** Signals only records whose live start identity still matches; a recorded group leader is signalled
+ * by its group (a detached MCP server keeps one), so no reused pid or group is ever signalled. */
+function reapRecorded(recorded: ReadonlyMap<number, TrackedProcess>, signal: NodeJS.Signals = "SIGKILL"): number[] {
+	const signalled: number[] = [];
+	for (const [pid, row] of recorded) {
+		if (probeIncarnationSync({ pid, start: row.start }).state !== "live") continue;
+		if (row.pgid === pid ? killGroup(pid, signal) : killPid(pid, signal)) signalled.push(pid);
+	}
+	return signalled;
+}
+
+/** The leak regression: runner-group rows, plus tracked processes whose recorded start identity still matches. */
+function ownedProcessRows(runnerPid: number, tracked: ReadonlyMap<number, TrackedProcess>): ProcessRow[] {
+	return processRows().filter(row => {
+		const recorded = tracked.get(row.pid);
+		if (recorded !== undefined) return recorded.start === row.start;
+		return row.pgid === runnerPid;
+	});
+}
+
+async function drainedOwnedProcesses(runnerPid: number, tracked: ReadonlyMap<number, TrackedProcess>, timeoutMs = LEAK_WAIT_MS): Promise<ProcessRow[]> {
+	const deadline = Date.now() + timeoutMs;
+	let remaining = ownedProcessRows(runnerPid, tracked);
+	while (remaining.length > 0 && Date.now() < deadline) {
+		await Bun.sleep(100);
+		remaining = ownedProcessRows(runnerPid, tracked);
+	}
+	// Always sample after the deadline; a delayed first observation can skip the drain loop.
+	return ownedProcessRows(runnerPid, tracked);
+}
+
+function slowLeakFixture() {
+	const f = fixture({ slow: { mode: "slow", env: { SLOW_MS: "60000" } } });
+	const callStartedFile = join(f.root, "MCPPROBELEAK1-call-started.pid");
+	const config = JSON.parse(readFileSync(f.mcpPath, "utf8"));
+	config.mcpServers.slow.env.MCP_FAKE_SERVER_CALL_STARTED_FILE = callStartedFile;
+	writeFileSync(f.mcpPath, JSON.stringify(config));
+	const pidFile = join(f.root, "MCPPROBELEAK1-child.pid");
+	const env: Record<string, string> = Object.fromEntries(Object.entries({
+		...f.env,
+		PATH: `${dirname(OMP!)}:${dirname(process.execPath)}:/usr/bin:/bin`,
+		MCPPROBELEAK1_CHILD: "1",
+		MCPPROBELEAK1_CHILD_PID_FILE: pidFile,
+		MCPPROBELEAK1_PROFILE: JSON.stringify(f.profile),
+		MCPPROBELEAK1_WORK_DIR: f.work,
+	}).filter((entry): entry is [string, string] => entry[1] !== undefined));
+	return { f, callStartedFile, pidFile, env };
 }
 
 test("a server that lists 0 tools is ZERO_TOOLS, never a pass, and the CLI exits non-zero with a receipt", async () => {
@@ -183,5 +289,209 @@ test("a slow answer is CALL_TIMEOUT at a small bound and CALLABLE when raised, w
 	const fallbackServer = JSON.parse(fallback.stdout.toString()).data.mcp.profiles[0].servers[0];
 	expect(fallbackServer).toMatchObject({ server: "slow", status: "CALLABLE", call: { bound_ms: 120000 } });
 }, 120_000);
+
+if (process.env.MCPPROBELEAK1_CHILD === "1") {
+	test("MCPPROBELEAK1_CHILD keeps a real OMP RPC probe active", async () => {
+		const pidFile = process.env.MCPPROBELEAK1_CHILD_PID_FILE;
+		const profileJson = process.env.MCPPROBELEAK1_PROFILE;
+		const workDir = process.env.MCPPROBELEAK1_WORK_DIR;
+		if (!pidFile || !profileJson || !workDir) throw new Error("MCPPROBELEAK1 child is missing its fixture paths");
+		writeFileSync(pidFile, String(process.pid));
+		const profile = JSON.parse(profileJson) as { name: string; agentDir: string; mcpPath: string };
+		await probeMcpProfiles({
+			ompPath: OMP!,
+			profiles: [profile],
+			calls: [{ server: "slow", tool: "echo", args: { text: "hold" }, expect: "^echo:hold$" }],
+			startupTimeoutMs: 30_000,
+			callTimeoutMs: 90_000,
+			workDir,
+			env: process.env,
+		});
+		// OMP caps its own MCP request at 30 s, so the probe can return before the outer fixture
+		// deadline. Stay alive so the outer deadline kills this runner mid-life; deterministic timers
+		// cannot advance the outer runner's OS deadline.
+		await Bun.sleep(60_000);
+	}, fixtureDeadlineS(30) * 1_000);
+}
+
+test("MCPPROBELEAK1: a fixture deadline reaps the nested runner and OMP group", async () => {
+	const { f, callStartedFile, pidFile, env } = slowLeakFixture();
+	let outcome: { result: unknown } | { error: unknown } | undefined;
+	const outcomePromise = runFixtureAsync(
+		[process.execPath, "test", join(import.meta.dir, "mcp-probe.test.ts"), "-t", "MCPPROBELEAK1_CHILD"],
+		{ cwd: process.cwd(), env, stdin: "ignore", floor_s: 10, label: "MCPPROBELEAK1 nested test runner" },
+	).then(
+		result => { outcome = { result }; },
+		error => { outcome = { error }; },
+	);
+	const tracked = new Map<number, TrackedProcess>();
+	let runnerPid = 0;
+	const remember = (row: ProcessRow): void => {
+		tracked.set(row.pid, { start: row.start, pgid: row.pgid });
+	};
+	// Exact fixture PIDs, including the fake server if it has a separate process group.
+	try {
+		const runner = await waitFor("nested test runner pid", () => {
+			if (!existsSync(pidFile)) return undefined;
+			const pid = Number(readFileSync(pidFile, "utf8"));
+			const row = processRows().find(row => row.pid === pid);
+			return row ? { pid, row } : undefined;
+		}, 30_000);
+		runnerPid = runner.pid;
+		remember(runner.row);
+		expect(runner.row.pgid).toBe(runnerPid);
+		const rpc = await waitFor("OMP RPC process in the nested runner group", () =>
+			processRows().find(row => row.pgid === runnerPid && row.command.includes("--mode rpc") && row.command.includes("omp-kit-mcp-probe/mock")), 30_000);
+		remember(rpc);
+		expect(rpc.pgid).toBe(runnerPid);
+		const serverPid = await waitFor("slow fake server to receive the tool call", () =>
+			existsSync(callStartedFile) ? Number(readFileSync(callStartedFile, "utf8")) : undefined, 30_000);
+		remember(await waitFor("slow fake server process", () => processRows().find(row => row.pid === serverPid), LEAK_WAIT_MS));
+		for (const row of processRows()) if (row.pgid === runnerPid || row.ppid === runnerPid) remember(row);
+		const completed = await waitFor("fixture deadline to settle", () => outcome, Math.max(45_000, fixtureDeadlineS(20) * 1_000));
+		if ("error" in completed) {
+			const cause = (completed.error as Error & { cause?: { timed_out?: boolean; killed?: boolean } }).cause;
+			expect(cause).toMatchObject({ timed_out: true, killed: true });
+		} else {
+			throw new Error("MCPPROBELEAK1 nested runner completed before its slow call deadline");
+		}
+		// The fixture deadline reaps the runner group; test teardown reaps recorded detached groups
+		// (the fake server keeps its own group) only while their incarnation still matches.
+		reapRecorded(tracked);
+		expect(await drainedOwnedProcesses(runnerPid, tracked)).toEqual([]);
+	} finally {
+		reapRecorded(tracked);
+		await outcomePromise;
+		if (runnerPid > 0) {
+			await waitFor("owned fixture process cleanup", () => {
+				const rows = processRows();
+				return [...tracked].every(([pid, row]) => rows.every(live => live.pid !== pid || live.start !== row.start)) ? [] : undefined;
+			}, LEAK_WAIT_MS);
+		}
+		// Keep recursive fixture cleanup inside this test's bounded lifecycle.
+		f.cleanup();
+	}
+}, Math.max(120_000, fixtureDeadlineS(60) * 1_000));
+
+test("MCPPROBELEAK1 planted: without the teardown group kill the leak regression finds the orphan", async () => {
+	const { f, callStartedFile, pidFile, env } = slowLeakFixture();
+	const handoff = join(f.root, "MCPPROBELEAK1-orphan.json");
+	const driver = `import { run } from ${JSON.stringify(join(import.meta.dir, "../../src/kitlib/run.ts"))};
+import { incarnationSync } from ${JSON.stringify(join(import.meta.dir, "../../src/kitlib/proc.ts"))};
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const pidFile = ${JSON.stringify(pidFile)}, callStartedFile = ${JSON.stringify(callStartedFile)}, handoff = ${JSON.stringify(handoff)};
+const controller = new AbortController();
+const running = run([process.execPath, "test", ${JSON.stringify(join(import.meta.dir, "mcp-probe.test.ts"))}, "-t", "MCPPROBELEAK1_CHILD"], {
+  deadline_s: 60, grace_s: 0.2, cwd: ${JSON.stringify(process.cwd())},
+  env: Object.fromEntries(Object.entries(process.env).filter((entry) => entry[1] !== undefined)),
+  stdin: "ignore", max_output_bytes: 4096, outlive_parent: true, signal: controller.signal,
+});
+try {
+  // Reparenting and readiness are OS events; fake clocks cannot drive them.
+  const deadline = Date.now() + 20000;
+  while (!existsSync(pidFile) || !existsSync(callStartedFile)) {
+    if (Date.now() >= deadline) throw new Error("MCPPROBELEAK1 driver timed out waiting for the slow call");
+    await Bun.sleep(50);
+  }
+  const child = incarnationSync(Number(readFileSync(pidFile, "utf8")));
+  if (child === null) throw new Error("MCPPROBELEAK1 driver could not read the nested runner incarnation");
+  writeFileSync(handoff, JSON.stringify(child), { mode: 0o600 });
+  // The planted mutant removes the teardown group kill: the driver dies and leaves the runner orphaned.
+  process.kill(process.pid, "SIGKILL");
+} catch (error) {
+  controller.abort(error);
+  await running.catch(() => undefined);
+  throw error;
+}
+void running;
+`;
+	const tracked = new Map<number, TrackedProcess>();
+	let runnerPid = 0;
+	const remember = (row: ProcessRow): void => {
+		tracked.set(row.pid, { start: row.start, pgid: row.pgid });
+	};
+	try {
+		const driverResult = await run([process.execPath, "-e", driver], {
+			deadline_s: Math.max(60, fixtureDeadlineS(20)), grace_s: 0.2, cwd: process.cwd(), env, stdin: "ignore", max_output_bytes: 16_384 });
+		if (existsSync(handoff)) {
+			const saved = JSON.parse(readFileSync(handoff, "utf8")) as { pid: number; start: string };
+			runnerPid = saved.pid;
+			tracked.set(runnerPid, { start: saved.start, pgid: runnerPid });
+		}
+		expect(driverResult.rc, Buffer.from(driverResult.stderr).toString()).toBe(-9);
+		const orphan = JSON.parse(readFileSync(handoff, "utf8")) as { pid: number; start: string };
+		const runner = await waitFor("fixture process adopted by launchd", () =>
+			processRows().find(row => row.pid === runnerPid && row.ppid === 1 && row.start === orphan.start), LEAK_WAIT_MS);
+		remember(runner);
+		expect(runner.pgid).toBe(runnerPid);
+		const rpc = await waitFor("OMP RPC process in the nested runner group", () =>
+			processRows().find(row => row.pgid === runnerPid && row.command.includes("--mode rpc") && row.command.includes("omp-kit-mcp-probe/mock")), 30_000);
+		remember(rpc);
+		const serverPid = await waitFor("slow fake server to receive the tool call", () =>
+			existsSync(callStartedFile) ? Number(readFileSync(callStartedFile, "utf8")) : undefined, 30_000);
+		remember(await waitFor("slow fake server process", () => processRows().find(row => row.pid === serverPid), LEAK_WAIT_MS));
+		for (const row of processRows()) if (row.pgid === runnerPid || row.ppid === runnerPid) remember(row);
+		// The same leak regression that passes with the group kill now sees the orphan runner.
+		expect(ownedProcessRows(runnerPid, tracked).some(row => row.pid === runnerPid && row.ppid === 1)).toBe(true);
+		expect(ownedProcessRows(runnerPid, tracked).length).toBeGreaterThan(0);
+		// Reap the recorded groups only (the runner group and any detached fixture group); never by name.
+		// A group that is already gone is nothing left to reap, not a failure.
+		expect(probeIncarnationSync(orphan).state).toBe("live");
+		killGroup(runnerPid);
+		reapRecorded(tracked);
+		expect(await drainedOwnedProcesses(runnerPid, tracked)).toEqual([]);
+	} finally {
+		reapRecorded(tracked);
+		if (runnerPid > 0) {
+			await waitFor("owned fixture process cleanup", () => {
+				const rows = processRows();
+				return [...tracked].every(([pid, row]) => rows.every(live => live.pid !== pid || live.start !== row.start)) ? [] : undefined;
+			}, LEAK_WAIT_MS);
+		}
+		// Keep recursive fixture cleanup inside this test's bounded lifecycle.
+		f.cleanup();
+	}
+}, Math.max(120_000, fixtureDeadlineS(60) * 1_000));
+
+test("MCPPROBELEAK1 planted: a replaced incarnation is never signalled by the cleanup", async () => {
+	const base = join(import.meta.dir, "../../var/agent-tmp");
+	mkdirSync(base, { recursive: true });
+	const temp = ownedTmp("mcp-probe-incarnation", { root: base });
+	roots.push(temp.path);
+	const pidFile = join(temp.path, "MCPPROBELEAK1-child.pid");
+	const controller = new AbortController();
+	const childProgram = `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+await Bun.sleep(120000);
+`;
+	const running = run([process.execPath, "-e", childProgram], {
+		deadline_s: Math.max(30, fixtureDeadlineS(5)), grace_s: 0.2, cwd: process.cwd(), stdin: "ignore", max_output_bytes: 1024, signal: controller.signal });
+	let pid = 0;
+	let actual: { pid: number; start: string } | undefined;
+	try {
+		pid = await waitFor("incarnation child pid", () => existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined, LEAK_WAIT_MS);
+		const row = await waitFor("incarnation child process", () => processRows().find(row => row.pid === pid), LEAK_WAIT_MS);
+		actual = { pid, start: row.start };
+		const replacedStart = row.start === "Thu Jan 1 00:00:00 1970" ? "Thu Jan 1 00:00:01 1970" : "Thu Jan 1 00:00:00 1970";
+		expect(probeIncarnationSync(actual).state).toBe("live");
+		// Same pid, different start identity: the cleanup refuses to signal the live child.
+		expect(reapRecorded(new Map([[pid, { start: replacedStart, pgid: pid }]]))).toEqual([]);
+		expect(probeIncarnationSync(actual).state).toBe("live");
+		// The same cleanup does signal the child when the recorded start identity still matches.
+		expect(reapRecorded(new Map([[pid, { start: actual.start, pgid: pid }]]))).toEqual([pid]);
+		const result = await running;
+		expect(result.rc).toBe(-9);
+		expect(probeIncarnationSync(actual).state).not.toBe("live");
+	} finally {
+		if (actual) reapRecorded(new Map([[pid, { start: actual.start, pgid: pid }]]));
+		const stillLive = pid > 0 && processRows().some(row => row.pid === pid && (actual === undefined || row.start === actual.start));
+		if (stillLive) killGroup(pid);
+		controller.abort(new Error("MCPPROBELEAK1 incarnation fixture ended"));
+		await running.catch(() => undefined);
+		temp.cleanup();
+		const index = roots.indexOf(temp.path);
+		if (index >= 0) roots.splice(index, 1);
+	}
+}, Math.max(60_000, fixtureDeadlineS(30) * 1_000));
 
 afterAll(() => cleanupAllOwnedTmp());
