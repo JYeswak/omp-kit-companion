@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { issueClosePermit } from "./lib/close-permit.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -114,6 +115,7 @@ test("DESIGNGATE1 shell close requires exact frontend and screenshot evidence", 
 	expect(wrong.rc, output(wrong)).toBe(4);
 	expect(output(wrong)).toContain("must name");
 	setRecord(digest);
+	await issueClosePermit(f.env, "handoff-1", join(f.dir, "db"), "VerifierVera");
 	const control = await f.guard("close", reason);
 	expect(control.rc, output(control)).toBe(0);
 }, fixtureDeadlineS(25) * 1000);
