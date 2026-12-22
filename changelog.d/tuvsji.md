@@ -1,0 +1,1 @@
+- `commit-gate` and the message-aware preflight now admit a clean pinned-base `ovnfs` checkout with exact staged paths on detached HEAD, and refuse an unbound or stale-base checkout with a typed `OVNFS_UNBOUND` or `OVNFS_STALE_BASE` finding before a commit is created.
