@@ -1,0 +1,1 @@
+- Fleet sessions admit one explicitly named `ovnfs new` per Bash call against the managed store, up to eight active checkouts per session. Shutdown removes only the ending session's checkouts and keeps any whose changes or private commits cannot be verified in an archive.

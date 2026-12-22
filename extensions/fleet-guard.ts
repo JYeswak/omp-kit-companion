@@ -7,6 +7,9 @@ import { runSync } from "../src/kitlib/run.ts";
 import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
 import { createSeatScratch, endSeat, liveSeatEndDeps } from "../src/fleet-guard/seat-end.ts";
+import { listExistingOvnfsCheckouts, listOvnfsCheckouts } from "../src/ovnfs-checkouts.ts";
+import { cleanupSessionCheckouts, checkoutCapDecision, checkoutCreationCommand, type CheckoutList, type CheckoutPreserver } from "../src/fleet-guard/checkout-lifecycle.ts";
+import { defaultPreserveCheckout, needsCheckoutCommitPreservation, recordCreatedCheckout, type ToolResultLike } from "../src/fleet-guard/checkout-hooks.ts";
 import type { SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
 import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
@@ -42,8 +45,8 @@ function localRootOf(context: ToolCallContext | undefined): string | undefined {
 
 interface ExtensionApi {
 	setLabel(label: string): void;
-	on(event: "tool_call", handler: (event: FleetGuardEvent, context?: ToolCallContext) => Promise<FleetGuardBlock | GuardRewrite | undefined>): void;
-	on(event: "tool_result", handler: typeof redactBashTraceResult): void;
+	on(event: "tool_call", handler: (event: FleetGuardEvent & { toolCallId?: unknown }, context?: ToolCallContext) => Promise<FleetGuardBlock | GuardRewrite | undefined>): void;
+	on(event: "tool_result", handler: (event: ToolResultLike, context?: ToolCallContext) => unknown): void;
 	on(event: "session_start" | "session_shutdown", handler: (event: unknown, context?: ToolCallContext) => void | Promise<void>): void;
 }
 /** A completed literal: revised input and/or the AUTO_COMPLETED notice the result carries. */
@@ -57,6 +60,14 @@ export interface GuardDeps {
 	seatEnd?: SeatEndDeps;
 	/** Test seam for the seat-dir creation; defaults to the live budget ledger and clock. */
 	seatScratch?: SeatScratchOpts;
+	/** Test seam for verified preservation before checkout removal. */
+	preserveCheckout?: CheckoutPreserver;
+	/** OVNFSLEAK1 checkout creation cap for this session (default 8). */
+	checkoutCap?: number;
+	/** OVNFSLEAK1 test seam for listing checkout rows. */
+	listCheckouts?: () => CheckoutList;
+	/** OVNFSLEAK1 test seam for removing a checkout. */
+	rmCheckout?: (name: string) => boolean;
 }
 
 /**
@@ -429,7 +440,8 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 	const cwd = deps?.cwd ?? process.cwd();
 	const pid = deps?.pid ?? process.pid;
 	// Traces can persist secrets even outside fleet-opted-in repositories.
-	pi.on("tool_result", redactBashTraceResult);
+	pi.on("tool_result", (event) => event.toolName === "bash"
+		? redactBashTraceResult({ toolName: event.toolName, details: event.details }) : undefined);
 	const initial = await fleetPolicyState(cwd);
 	// PLUTILINPLACE1 (ompkit-ffb85): the plists it protects live outside every repository, so no opt-in scopes it.
 	// TMPWRITE1 (ompkit-fp72.120.16.158): system-temp writes are refused in every session, seat or subagent alike.
@@ -439,7 +451,22 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		return;
 	}
 	let seat: (SeatEndSeat & { repo: string }) | null = null;
+	const creating = new Map<string, { id: string; command: string }>();
 	if (initial.kind === "on") {
+		pi.on("tool_result", (event, context) => {
+			if (event.toolName !== "bash") return;
+			const command = commandFromEvent(event);
+			const session = context?.sessionManager?.getSessionId?.();
+			const agent = hostAgentName(deps?.env);
+			if (!session) return;
+			const admitted = creating.get(session);
+			if (!admitted || admitted.id !== event.toolCallId) return;
+			try {
+				if (command === admitted.command && agent) recordCreatedCheckout({ command, result: event, session, seat: agent,
+					cwd: context?.cwd ?? cwd, pid, list: deps?.listCheckouts });
+			} catch { /* native checkout metadata still identifies the session when a sidecar cannot be written */ }
+			finally { creating.delete(session); }
+		});
 		// The session manager is available here, before a tool or subagent can
 		// create a competing ownership record. Charge the seat at allocation.
 		pi.on("session_start", (_event, context) => {
@@ -467,6 +494,25 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		if (inPlace) return inPlace;
 		const callingCwd = context?.cwd ?? cwd;
 		const seatAgent = seat?.agent ?? hostAgentName(deps?.env);
+		const callingSession = context?.sessionManager?.getSessionId?.();
+		const command = initial.kind === "on" && event.toolName === "bash" ? commandFromEvent(event) : undefined;
+		const creation = command === undefined ? undefined : checkoutCreationCommand(command);
+		const checkoutRefusal = (why: string): FleetGuardBlock => ({ block: true, reason: `fleet-guard OVNFSLEAK1 cap: ${why}; no checkout was created.` });
+		if (creation && "refusal" in creation) return checkoutRefusal(creation.refusal);
+		const admitCheckout = (): FleetGuardBlock | undefined => {
+			if (!creation || command === undefined) return undefined;
+			if (!callingSession || !seatAgent || typeof event.toolCallId !== "string") return checkoutRefusal("cannot identify the checkout's calling session and tool call");
+			if (creating.has(callingSession)) return checkoutRefusal("another checkout creation is still in progress in this session");
+			const listed = deps?.listCheckouts ? deps.listCheckouts() : listOvnfsCheckouts(callingCwd);
+			if ("unavailable" in listed) return checkoutRefusal(`cannot list checkouts (${listed.unavailable})`);
+			const decision = checkoutCapDecision({ seat: seatAgent, session: callingSession, rows: listed.rows, cap: deps?.checkoutCap });
+			if (!decision.allowed) return checkoutRefusal(`${decision.reason}; land or settle the oldest checkout, or reuse an existing checkout`);
+			if (creation.alternateStore) return checkoutRefusal("use the managed ovnfs store without --state or --mount overrides");
+			if (!creation.name) return checkoutRefusal("supply a literal checkout name with --name");
+			if (listed.rows.some((row) => row.name === creation.name)) return checkoutRefusal(`checkout ${creation.name} already exists; reuse it or choose another name`);
+			creating.set(callingSession, { id: event.toolCallId, command });
+			return undefined;
+		};
 		const seatSession = seat?.session ?? context?.sessionManager?.getSessionId?.();
 		// L1: the session-scratch hint only names the seat's repo; a call from another repo
 		// gets today's refusal byte-identical.
@@ -474,7 +520,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		const policy = await fleetPolicyState(callingCwd);
 		if (policy.kind === "off") {
 			const refusal = checkSystemTemp(event, { cwd: callingCwd, localRoot: localRootOf(context) });
-			return withSessionHint(refusal, hintDir);
+			return withSessionHint(refusal, hintDir) ?? admitCheckout();
 		}
 		if (policy.kind === "unavailable") {
 			// FLEETAPPLIC1 (ompkit-1ra0d.223): the blanket applicability refusal locked the repo —
@@ -514,6 +560,10 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			const command = tool === "bash" ? (commandFromEvent(event) ?? (typeof event.input === "string" ? event.input : undefined)) : undefined;
 			for (const top of createdScratchTops(tool, command, toolTargetPaths(event.input), callingCwd)) state.createdDirs.add(top);
 		};
+		if (creation) {
+			const refusal = await handleToolCall(event, guardContext);
+			return withSessionHint(refusal ?? admitCheckout(), hintDir) ?? withRepoWriterWarnings(undefined);
+		}
 		if (seat !== null) {
 			const adopted = maybeAdoptOwnerless(event, { callingCwd, agent: seatAgent, session: seatSession, createdDirs: state.createdDirs, adoptedDirs: state.adopted });
 			if (adopted !== undefined) {
@@ -550,8 +600,20 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 	// The session that recorded the seat ends it, plus every dir it adopted (same identity and
 	// mechanism as the seat dir); a respawn (marker from respawn_seat) hands them on instead.
 	pi.on("session_shutdown", async (_event, context) => {
-		if (seat === null) return;
 		const ending = context?.sessionManager?.getSessionId?.();
+		const agent = hostAgentName(deps?.env);
+		if (initial.kind === "on" && ending && agent) {
+			creating.delete(ending);
+			try {
+				const listed = deps?.listCheckouts ? deps.listCheckouts() : await listExistingOvnfsCheckouts(context?.cwd ?? cwd);
+				cleanupSessionCheckouts({
+					seat: agent, session: ending, list: () => listed, rm: deps?.rmCheckout,
+					preserve: deps?.preserveCheckout ?? defaultPreserveCheckout,
+					needsPreserve: needsCheckoutCommitPreservation,
+				});
+			} catch { /* leave unreadable or unproved checkouts intact */ }
+		}
+		if (seat === null) return;
 		const finish = deps?.seatEnd ?? liveSeatEndDeps();
 		try {
 			endSeat({ dir: seat.dir, agent: seat.agent, session: seat.session }, pid, ending, finish);
