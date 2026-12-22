@@ -63,6 +63,15 @@ record has `outcome: "no wake recorded"` and `at: null`. A wake receipt is not
 proof that a seat completed work; live seat identity, goal and activity remain
 separate status fields.
 
+`seats[].goal` reports the seat's live kit-seat record
+(`<seat state dir>/records/<sha256(realpath(session file))[:16]>.json`; the seat
+state dir is `KIT_SEAT_STATE_DIR` or `~/.local/state/omp-kit/seat`): `status` is
+`active`, `paused` or `none`, `updated_at` is the record's timestamp (null when
+none), and `path` names the record file read or searched. A seat with no record
+reports `status: "none"` with the searched path, never silence and never active.
+Each session `goal` summarizes its seats and the `--all` output carries the `goal`
+counts and `everySeatActive`.
+
 ## Retained, unscheduled maintenance code
 
 The internal `runFleetWatchOnce` entrypoint remains for the git index-lock

@@ -25,7 +25,7 @@ import { expectedStartupSeats, validatePlanStartup } from "./plan-start.ts";
 import { releaseRoot } from "./paths.ts";
 import { AgentChromeError, localAgentChrome } from "./agent-chrome.ts";
 import { gateFleetWake, livesetProject, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
-import { deliverFirstSeats, reportUnproven, type FirstSeatDelivery } from "./project-add-liveness.ts";
+import { deliverFirstSeats, reportUnproven, type FirstSeatDelivery } from "./project-add-liveness.ts"; import { goalCounts, readSeatGoal, sessionGoal, type ProjectGoalStatus, type SeatGoal } from "./project-status-goal.ts";
 
 export interface ProjectAddExec {
 	run: (argv: readonly string[], opts?: { cwd?: string; env?: Record<string, string>; deadlineMs?: number }) => Promise<{ code: number; out: string; err: string }>;
@@ -1704,7 +1704,7 @@ export interface ProjectSeatStatus {
 	activeGoal: string | null;
 	goalPaused: boolean | null;
 	/** Timestamp of the pause record when goalPaused, else null. */
-	goalPausedAt: string | null;
+	goalPausedAt: string | null; goal: SeatGoal;
 	wake: { outcome: string; at: string | null };
 	kit: SeatKitRelease; // UPDATECLOSE1: linked vs loaded vs active; absent or prior-incarnation proof is never CURRENT.
 }
@@ -1718,7 +1718,7 @@ export interface ProjectStatusResult {
 	beads: { ready: number | null; inProgress: number | null; error: string | null };
 	coverage: { state: "OBSERVED" | "UNKNOWN"; expectedPanes: string[]; observedPanes: string[]; reasons: string[] };
 	sources: ProjectStatusSource[];
-	lastCommit: { sha: string; at: number; subject: string } | null;
+	lastCommit: { sha: string; at: number; subject: string } | null; goal: ProjectGoalStatus;
 }
 
 /** A cursor bounds the bytes read from this snapshot; it is not a native event sequence. */
@@ -1855,7 +1855,7 @@ export async function projectStatusAll(input: StatusInput) {
 	for (const entry of frame.entries) sessions.push({ session: entry.session, ...await statusForEntry(entry, frame) });
 	return { ok: true as const, expected: frame.entries.map(entry => entry.session),
 		observed: frame.entries.filter(entry => frame.scopes.has(entry.coordinatorSession)).map(entry => entry.session),
-		sources: frame.sources, sessions, complete: sessions.length > 0 && frame.sources.every(source => source.reason === null) && sessions.every(row => row.status.coverage.state === "OBSERVED") };
+		sources: frame.sources, sessions, goal: goalCounts(sessions.flatMap(row => row.status.seats.map(seat => seat.goal))), complete: sessions.length > 0 && frame.sources.every(source => source.reason === null) && sessions.every(row => row.status.coverage.state === "OBSERVED") };
 }
 
 function tryParseJson(text: string): unknown {
@@ -1965,8 +1965,8 @@ async function statusSeat(frame: StatusFrame, slot: StatusSlot, name: string | n
 	const file = row !== undefined && row.exited == null && typeof row.omp_session_file === "string" && isAbsolute(row.omp_session_file) ? row.omp_session_file : null;
 	// NOAM2: Agent Mail is retired; the name comes from the local roster (or stays unknown), never a remote store.
 	return { role: slot.role, pane: `tern:${slot.id}`, name, named: name !== null, nameError: null,
-		alive, ...statusJournal(file, sources, frame.io), wake: { outcome: "no wake recorded", at: null },
-		kit: seatKitRelease(frame.env.HOME ?? "", file) };
+		alive, ...statusJournal(file, sources, frame.io), goal: readSeatGoal(frame.env.HOME ?? "", frame.env, file),
+		wake: { outcome: "no wake recorded", at: null }, kit: seatKitRelease(frame.env.HOME ?? "", file) };
 }
 
 function statusCountValue(parsed: unknown): number | null {
@@ -2038,7 +2038,7 @@ async function statusForEntry(entry: StatusEntry, frame: StatusFrame): Promise<{
 	const lastCommit = await statusLastCommit(entry, frame, sources);
 	if (errors.length > 0) reasons.push("TRACKER_UNAVAILABLE");
 	if (lastCommit === null) reasons.push("LAST_COMMIT_UNAVAILABLE");
-	return { ok: true, status: { session: entry.session, repo: entry.repo, panesRecorded, seats, sources,
+	return { ok: true, status: { session: entry.session, repo: entry.repo, panesRecorded, seats, sources, goal: sessionGoal(seats),
 		coverage: { state: reasons.length === 0 ? "OBSERVED" : "UNKNOWN", expectedPanes: slots.map(slot => `tern:${slot.id}`),
 			observedPanes: seats.filter(seat => seat.alive !== null).map(seat => seat.pane), reasons },
 		beads: { ready: "value" in ready ? ready.value : null, inProgress: "value" in inProgress ? inProgress.value : null,

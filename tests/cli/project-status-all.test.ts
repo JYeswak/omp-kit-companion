@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSy
 import { dirname, join } from "node:path";
 import { incarnationSync } from "../../src/kitlib/proc.ts";
 import { projectStatus, type ProjectStatusResult } from "../../src/project-add.ts";
+import { seatRecordPath, seatStateDir } from "../../extensions/kit-seat.ts";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
 import { cli, fixture, type Fixture } from "./project-add.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -181,6 +182,56 @@ test("AUDITCFS1 an incomplete tracker envelope is unknown, not a measured empty 
 		expect(payload.data.coverage.state).toBe("UNKNOWN");
 	} finally { dispose(f); }
 }, fixtureDeadlineS(90) * 1000);
+
+test("STATUSGOAL1 reads active, paused and absent goal records per seat and session, naming the record file", async () => {
+	const f = await fixture();
+	try {
+		const rows = [
+			{ session: "goal-active", pane: f.directorBlock },
+			{ session: "goal-paused", pane: f.workerBlock },
+			{ session: "goal-absent", pane: "9501489860968453" },
+		];
+		statusInputs(f, rows, rows);
+		const stateDir = seatStateDir(f.home, f.env);
+		const plant = (pane: string, active: boolean, updated_at: number) => {
+			const status = active ? "active" : "paused";
+			const goal = { id: `goal-${pane}`, objective: `objective ${pane}`, status };
+			const path = seatRecordPath(stateDir, realpathSync(f.sessionFile(pane)), pane);
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, JSON.stringify({
+				schema: 1, pane_id: pane, session_file: f.sessionFile(pane), session_id: `owned-${pane}`, repo: f.repo,
+				mode: "tui", tui: true, idle: true, has_pending_messages: false, updated_at,
+				goal: { goal, state: { enabled: active, mode: status, goal } },
+				session_modes: { goal: { status, objective: goal.objective } },
+			}));
+			return path;
+		};
+		const activePath = plant(f.directorBlock, true, 111);
+		const pausedPath = plant(f.workerBlock, false, 222);
+
+		const read = await cli(f, ["project", "status", "--all", "--json"]);
+		expect(read.code, read.err + read.out).toBe(0);
+		const payload = JSON.parse(read.out);
+		const expected = [
+			{ status: "active", updated_at: 111, path: activePath },
+			{ status: "paused", updated_at: 222, path: pausedPath },
+			{ status: "none", updated_at: null, path: seatRecordPath(stateDir, realpathSync(f.sessionFile("9501489860968453")), "9501489860968453") },
+		];
+		for (const [index, row] of rows.entries()) {
+			const found = payload.data.sessions.find((entry: StatusRow) => entry.session === row.session);
+			expect(found.status.seats[0].goal).toEqual(expected[index]);
+			expect(found.status.goal).toMatchObject(expected[index]);
+		}
+		expect(payload.data.goal).toEqual({ active: 1, paused: 1, none: 1, total: 3, everySeatActive: false });
+
+		for (const row of rows) plant(row.pane, true, 333);
+		const control = JSON.parse((await cli(f, ["project", "status", "--all", "--json"])).out);
+		const controls = control.data.sessions.flatMap((entry: StatusRow) => entry.status.seats.map((seat: { goal: { status: string } }) => seat.goal.status));
+		expect(controls).toEqual(["active", "active", "active"]);
+		expect(controls.filter((status: string) => status === "none")).toEqual([]);
+		expect(control.data.goal.everySeatActive).toBe(true);
+	} finally { dispose(f); }
+}, fixtureDeadlineS(120) * 1000);
 
 // UPDATECLOSE1 (ompkit-2pkp1): a seat row reads its profile's plugin link, the release its own process proved it
 // loaded, and the release the stable kit binary activates. Absent, superseded or prior-incarnation proof is never

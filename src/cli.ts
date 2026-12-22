@@ -2052,7 +2052,7 @@ async function projectStatusOneCommand(session: string): Promise<CliResult> {
 	const complete = status.coverage.state === "OBSERVED";
 	return { code: complete ? 0 : 1, data: { overall: complete ? "OBSERVED" : "UNKNOWN", scope: "project", action: "STATUS",
 		session: status.session, repo: status.repo, panesRecorded: status.panesRecorded, seats: status.seats, beads: status.beads, sources: status.sources,
-		coverage: status.coverage, last_commit: status.lastCommit, census: { named: `${named}/${status.seats.length}` }, observation_only: true }, verification: "UNVERIFIED" };
+		coverage: status.coverage, last_commit: status.lastCommit, goal: status.goal, census: { named: `${named}/${status.seats.length}` }, observation_only: true }, verification: "UNVERIFIED" };
 }
 
 async function projectStatusAllCommand(): Promise<CliResult> {
@@ -2060,7 +2060,7 @@ async function projectStatusAllCommand(): Promise<CliResult> {
 	if (!result.ok) return { code: 2, data: { overall: "UNKNOWN", scope: "project", action: "STATUS" },
 		errors: [{ code: result.code, message: result.detail, remediation: result.remediation }], verification: "UNVERIFIED" };
 	return { code: result.complete ? 0 : 1, data: { overall: result.complete ? "OBSERVED" : "UNKNOWN", scope: "project", action: "STATUS",
-		expected: result.expected, observed: result.observed, sessions: result.sessions, sources: result.sources, observation_only: true }, verification: "UNVERIFIED" };
+		expected: result.expected, observed: result.observed, sessions: result.sessions, sources: result.sources, goal: result.goal, observation_only: true }, verification: "UNVERIFIED" };
 }
 
 async function projectStatusCommand(request: ParsedCommand): Promise<CliResult> {
