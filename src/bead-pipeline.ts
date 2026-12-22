@@ -19,7 +19,8 @@ import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAccept
 import { machineBounds } from "./kitlib/machine.ts";
 import { incarnation, isDead, probeIncarnation, safePid } from "./kitlib/proc.ts";
 import { localScratchRoot, ownedTmp, ownedTmpRoot } from "./kitlib/tmp.ts";
-import { judge } from "./verify.ts";
+import { judge, notRequiredTransition } from "./verify.ts";
+import { closeGateUndeclared } from "./tracker-gate.ts";
 import { admissionCorrection, checkPipelineSpec, packetBlock, packetPreview, previewLocationIssues, previewRefusal, specIssues, type PreviewContext, type PreviewDecision, type SpecIssue } from "./pipeline-preview.ts";
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
@@ -3313,14 +3314,11 @@ async function reviewerStation(
 }
 
 /**
- * Workflow gates (br 0.7.6 gate engine, res-R2). The tracker's policy makes
- * `in_review -> closed` reachable only with `min_reviewers: 1`, recorded with
- * the agent label as provider (`reviewer:<label>`) and the seat as --actor.
- * The driver records the reviewer verdict right after the bead reaches in_review
- * and the verifier replay before closed (the bead is still in_review), and reads `br gate list --json` as the close
- * precondition. There is no bypass flag in the tracker config: strict workflow
- * is restored to the old behavior only by deleting policy.yaml, which the
- * driver never does. No ntm workflows, no caut.
+ * Workflow gates (br 0.7.6 gate engine, res-R2). A tracker whose policy gates `in_review -> closed` with
+ * `min_reviewers: 1` gets that verdict recorded under `reviewer:<label>` with the seat as --actor, and
+ * `br gate list --json` read as the close precondition. A tracker that declares no such gate refuses the
+ * report with its own exact text; that is a gateless tracker, not a failed review (VERIFYGATE1,
+ * ompkit-os297j), so the refusal is recorded and the close precondition asks the workflow instead.
  */
 async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "verifier", note: string, timeoutS: number, provider?: string): Promise<void> {
 	const br = bin(env, "PIPELINE_BR", "br");
@@ -3328,16 +3326,17 @@ async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "
 	const reported = await sh([br, "gate", "report", ledger.bead, "--gate", "min_reviewers",
 		"--provider", name, "--status", "pass", "--to", "closed",
 		"--note", note, "--actor", ledger.seat], { env, timeoutS });
-	if (reported.rc !== 0) {
+	if (reported.rc !== 0 && notRequiredTransition(reported.stderr) === null) {
 		throw new PipelineRefusal(`BLOCKED:${role}-gate`, `gate report for ${name} refused (rc ${String(reported.rc)}): ${reported.stderr.slice(0, 200)}`);
 	}
-	event(ledger, `gate min_reviewers pass by ${name} (${note.slice(0, 80)})`);
+	event(ledger, reported.rc === 0 ? `gate min_reviewers pass by ${name} (${note.slice(0, 80)})` : `gate min_reviewers not required by this tracker's workflow; skipping the report (${reported.stderr.trim().slice(0, 160)})`);
 }
 
 /** Close precondition: `br gate list` must show a passed min_reviewers verdict for closed. */
 async function gateCloseSatisfied(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<{ ok: boolean; detail: string }> {
 	const br = bin(env, "PIPELINE_BR", "br");
 	const listed = await sh([br, "gate", "list", ledger.bead, "--json"], { env, timeoutS });
+	if (listed.rc === 0 && closeGateUndeclared(listed.stdout)) return { ok: true, detail: "this tracker's workflow declares no min_reviewers gate for its close, so there is no row to require; the run's own review verdict is the review record" };
 	if (listed.rc !== 0) {
 		return { ok: false, detail: `gate list refused (rc ${String(listed.rc)}): ${listed.stderr.slice(0, 160)}` };
 	}
