@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "1e52eebc05587336ea5cb8884c812813e69b48a6c66c33c24828bee9c0f0e11f",
+ "plan_sha256": "0f37cb1106e57ec995a97e84aee182557f892434bc33727536bddbc188155489",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
@@ -178,51 +178,65 @@
   {
    "section_id": "s003",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / End state",
-   "text_sha256": "e1879fd5e3692bd63696edcd748fa15ea5835c3b6b016ae1643fb9cda256f600",
+   "text_sha256": "5a4e17463f721cc066530924f9e351fa68f8ee9eff9238db19f11615bec4f311",
    "traits": [
     "backend",
-    "schema"
+    "cli",
+    "reproducible",
+    "schema",
+    "typescript"
    ],
    "ranked": [
     {
-     "skill": "excalidraw",
-     "score": 3.791
+     "skill": "js-runtime-semantics",
+     "score": 3.015
     },
     {
      "skill": "pi-agent-rust",
      "score": 2.805
     },
     {
-     "skill": "ovnfs",
-     "score": 1.545
+     "skill": "fixing-beads-problems",
+     "score": 2.461
+    },
+    {
+     "skill": "investigate-first",
+     "score": 2.447
+    },
+    {
+     "skill": "pretooluse-bash-zsh-reserved-name-collision",
+     "score": 2.226
+    },
+    {
+     "skill": "sqlite-page-corruption-recovery",
+     "score": 1.939
+    },
+    {
+     "skill": "add-sfx",
+     "score": 1.801
+    },
+    {
+     "skill": "request-validation",
+     "score": 1.762
+    },
+    {
+     "skill": "caveman-optimize",
+     "score": 1.728
     },
     {
      "skill": "frontend-foundations",
      "score": 1.373
-    },
-    {
-     "skill": "technical-writing",
-     "score": 1.373
-    },
-    {
-     "skill": "isp-billing",
-     "score": 1.229
-    },
-    {
-     "skill": "caveman-compress",
-     "score": 1.201
     }
    ],
    "chosen": [
     {
-     "skill": "excalidraw",
-     "author": "Hermes Agent",
+     "skill": "js-runtime-semantics",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply excalidraw's must-have items to this section",
+       "item": "apply js-runtime-semantics's must-have items to this section",
        "covered_by": null,
-       "reason": "The diagram is a committed Mermaid block generated from manifest links; no Excalidraw file is created."
+       "reason": "No JavaScript runtime surface is changed; the renderer is deterministic text over a JSON manifest."
       }
      ]
     },
@@ -238,13 +252,13 @@
      ]
     },
     {
-     "skill": "ovnfs",
+     "skill": "fixing-beads-problems",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply ovnfs's must-have items to this section",
+       "item": "apply fixing-beads-problems's must-have items to this section",
        "covered_by": null,
-       "reason": "The map reads committed files only; no ovnfs checkout operations are part of the artifact."
+       "reason": "No beads DB corruption or JSONL drift; the map reads committed docs only."
       }
      ]
     },
@@ -255,6 +269,50 @@
       {
        "item": "a service contract box, or a written reason no service ships",
        "covered_by": "End state snapshot docs/operations-map.metrics.json with per-source unknown flags; box OPSMAP1 derive absent source UNKNOWN",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "agent-ergonomics-and-intuitiveness-maximization-for-cli-tools",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an acceptance box that replays the command with exit-code and stdout/stderr checks, or a written reason the CLI rules do not apply",
+       "covered_by": "Verbs + named exit codes OPSMAP_DOC_DRIFT / OPSMAP_DOC_ABSENT / OPSMAP_METRICS_ABSENT in End state and Tests",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "canonical-cli-scoping",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "an argv/flag/output scope box, or a written reason it does not apply",
+       "covered_by": "Verbs table: --operations-map-check and --operations-map-derive sub-modes on scripts/lifecycle-check.ts with existing argv style",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "shippable-cli-bar",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the shippable CLI checklist boxes, or a written reason it does not apply",
+       "covered_by": "Verbs table + End state CI step beside ci.yml:437; box OPSMAP1 gate ci registration",
+       "reason": null
+      }
+     ]
+    },
+    {
+     "skill": "how-we-work",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the two-machine byte-compare box (how-we-work section 2), or a written reason single-machine work needs no cross-machine compare",
+       "covered_by": "End state matches rules 11/12: verified codes, names the source line src/land.ts:517-545 and src/planning-stations.ts:76-107",
        "reason": null
       }
      ]
@@ -280,23 +338,30 @@
        "reason": null
       }
      ]
+    },
+    {
+     "skill": "typescript-best-practices",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "a typecheck/test box for the TypeScript surface, or a written reason no TypeScript surface ships",
+       "covered_by": "Manifest/renderer types in src/lifecycle.ts; boxes OPSMAP1 manifest v2 links and OPSMAP1 render link chain",
+       "reason": null
+      }
+     ]
     }
    ]
   },
   {
    "section_id": "s004",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Constraints",
-   "text_sha256": "d597a9a755ea6d75d29309cfea27acbf851f1185d883876a47e439f839261324",
+   "text_sha256": "ac4f4bff0e42ce7186df133323b52fdeaa52e03b4fe809c3d5f2df2e87384a8f",
    "traits": [
     "cli",
     "schema",
     "typescript"
    ],
    "ranked": [
-    {
-     "skill": "negative-evidence-ledger",
-     "score": 3.594
-    },
     {
      "skill": "manim-video",
      "score": 3.21
@@ -306,28 +371,32 @@
      "score": 2.805
     },
     {
+     "skill": "oracle-gates",
+     "score": 2.696
+    },
+    {
+     "skill": "gh-actions",
+     "score": 2.559
+    },
+    {
      "skill": "simplicial-higher-order-attention",
      "score": 2.391
+    },
+    {
+     "skill": "cloudflare-edge-search",
+     "score": 2.378
     },
     {
      "skill": "rch",
      "score": 2.319
     },
     {
-     "skill": "sha-chain-receipt-calculus",
-     "score": 2.311
+     "skill": "quality-assurance-manufacturing",
+     "score": 1.799
     },
     {
-     "skill": "race-condition-hunting",
-     "score": 2.278
-    },
-    {
-     "skill": "grokbot-findings-discipline",
-     "score": 2.08
-    },
-    {
-     "skill": "proof-guided-subtraction",
-     "score": 1.583
+     "skill": "release-preparations",
+     "score": 1.709
     },
     {
      "skill": "pr-merge-discipline-operator-playbook",
@@ -335,17 +404,6 @@
     }
    ],
    "chosen": [
-    {
-     "skill": "negative-evidence-ledger",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply negative-evidence-ledger's must-have items to this section",
-       "covered_by": null,
-       "reason": "No rejected optimisation hypothesis; constraints are executable checks."
-      }
-     ]
-    },
     {
      "skill": "manim-video",
      "source": "agents:user",
@@ -365,6 +423,17 @@
        "item": "apply pi-agent-rust's must-have items to this section",
        "covered_by": null,
        "reason": "No pi-agent-rust component is touched."
+      }
+     ]
+    },
+    {
+     "skill": "oracle-gates",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+       "covered_by": "Tests table G1 commands + ORACLES_OPSMAP_v1.md casebook with planted parent witnesses",
+       "reason": null
       }
      ]
     },
@@ -548,7 +617,7 @@
   {
    "section_id": "s006",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Tests",
-   "text_sha256": "9cadf4658abe70c484ad543d6e0214f27a0b1df18c2376dccc49067d89cd8a89",
+   "text_sha256": "e683d9ab5d3dbe3c80c9a3668c053c05d509a255fe12ced611a10ef4745071f0",
    "traits": [
     "cli",
     "schema",
@@ -557,20 +626,20 @@
    ],
    "ranked": [
     {
-     "skill": "web-renderer-test",
-     "score": 4.756
-    },
-    {
      "skill": "pi-agent-rust",
      "score": 2.805
     },
     {
-     "skill": "zcast-metal-twin",
-     "score": 2.683
+     "skill": "cloudflare-edge-search",
+     "score": 2.378
     },
     {
      "skill": "oracle-gates",
      "score": 1.634
+    },
+    {
+     "skill": "atlas-arc",
+     "score": 1.325
     },
     {
      "skill": "iphone-videos-to-music-video-with-audio-track",
@@ -579,24 +648,9 @@
     {
      "skill": "isp-billing",
      "score": 1.229
-    },
-    {
-     "skill": "franken-markdown",
-     "score": 1.102
     }
    ],
    "chosen": [
-    {
-     "skill": "web-renderer-test",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply web-renderer-test's must-have items to this section",
-       "covered_by": null,
-       "reason": "No Remotion web renderer test; the changed output is a markdown document."
-      }
-     ]
-    },
     {
      "skill": "pi-agent-rust",
      "source": "agents:user",
@@ -609,13 +663,24 @@
      ]
     },
     {
-     "skill": "zcast-metal-twin",
+     "skill": "cloudflare-edge-search",
      "source": "agents:user",
      "items": [
       {
-       "item": "apply zcast-metal-twin's must-have items to this section",
+       "item": "apply cloudflare-edge-search's must-have items to this section",
        "covered_by": null,
-       "reason": "No Metal capture/cockpit path; the map is terminal-generated text."
+       "reason": "No Cloudflare search index; tests run locally in bun test fixtures."
+      }
+     ]
+    },
+    {
+     "skill": "oracle-gates",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
+       "covered_by": "Gate ladder G1 commands in Tests table (bun test selectors) and ORACLES_OPSMAP_v1.md",
+       "reason": null
       }
      ]
     },
@@ -675,17 +740,6 @@
      ]
     },
     {
-     "skill": "oracle-gates",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "the `## Tests` table rows naming the gate rung and planted-negative/mutant for each behaviour, or a written reason no gate table ships",
-       "covered_by": "Gate ladder G1 commands in Tests table (bun test selectors) and ORACLES_OPSMAP_v1.md",
-       "reason": null
-      }
-     ]
-    },
-    {
      "skill": "fix-flaky-tests",
      "source": "agents:user",
      "items": [
@@ -712,7 +766,7 @@
   {
    "section_id": "s007",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Verbs",
-   "text_sha256": "6fc8b583a66d8c430e1c5a16fae5de8d4b228a77432c9bdd6d06f7a470d44df2",
+   "text_sha256": "4eb1ff97e91c18c179f5545af7d0785e7b8b53660b6938fab48a526f3ca227e0",
    "traits": [
     "cli",
     "typescript"
@@ -973,7 +1027,7 @@
   {
    "section_id": "s009",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Converter-ready items",
-   "text_sha256": "22218ae5f5053ca2e5d5e0ea3389fbd81c9c13d10c43d4d5d023c6088209f6d6",
+   "text_sha256": "709b808ea592a29860912fa1fe30fdcf44662f51c53e7cf03bc086192d6b517d",
    "traits": [
     "cli",
     "schema",
@@ -981,12 +1035,20 @@
    ],
    "ranked": [
     {
+     "skill": "pi-agent-rust",
+     "score": 2.805
+    },
+    {
      "skill": "cloudflare-edge-search",
      "score": 2.378
     },
     {
      "skill": "project-startup",
      "score": 1.236
+    },
+    {
+     "skill": "isp-billing",
+     "score": 1.229
     },
     {
      "skill": "document-to-latex",
@@ -1011,6 +1073,17 @@
    ],
    "chosen": [
     {
+     "skill": "pi-agent-rust",
+     "source": "agents:user",
+     "items": [
+      {
+       "item": "apply pi-agent-rust's must-have items to this section",
+       "covered_by": null,
+       "reason": "No pi-agent-rust component touched."
+      }
+     ]
+    },
+    {
      "skill": "cloudflare-edge-search",
      "source": "agents:user",
      "items": [
@@ -1029,17 +1102,6 @@
        "item": "apply project-startup's must-have items to this section",
        "covered_by": "Converter items carry WHAT/paths/plant-parent/ORACLE/ACCEPTANCE implementing this mission plan",
        "reason": null
-      }
-     ]
-    },
-    {
-     "skill": "document-to-latex",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply document-to-latex's must-have items to this section",
-       "covered_by": null,
-       "reason": "No PDF or LaTeX conversion; the deliverable is markdown."
       }
      ]
     },
@@ -1114,7 +1176,7 @@
   {
    "section_id": "s010",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
-   "text_sha256": "57f132cd2987e5cbec60c0e443eb0f80d386fbac184ecd9b308952712da0b00e",
+   "text_sha256": "28ee321d59a21b7abf8fec3d561d7bdd885a3614c46b29ed59c5a3c63e84d855",
    "traits": [],
    "ranked": [
     {

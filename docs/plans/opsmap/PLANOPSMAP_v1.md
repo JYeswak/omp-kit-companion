@@ -1,6 +1,6 @@
 # OPSMAP1 — One derived operations map: chain links, speeds and breaks
 
-**Revision 2; 2026-12-22.** Mission `opsmap`. Revision 2 answers the ReviewOpsMapPlan objections: parent-bound witnesses on existing seams, the real land-tip-events and conveyor ledger sources, an export-mode doc check separated from live derivation, the station pre-mortem, CI registration at the real step, the manifest v2 contract with fixtures, ledger-shape fixtures, paired selectors and skills coverage.
+**Revision 3; 2026-12-22.** Mission `opsmap`. Revision 3 answers the ReviewOpsMapR2 objections: the link-chain renderer moves to map-render so its parent carries no render change, all six test selectors carry paired control and planted boxes, the station rehearsal names the canonical working directory and the 100-attempt sample rule, the manifest and metrics contracts define their shapes and percentile rules with discriminating fixtures, and the determinism and CI assertions use expected literal bytes held in the test and active-step checks.
 
 ## What it is
 
@@ -15,9 +15,24 @@ TARGET: An operator sees which link is slow or broken and which conveyor end sta
 
 ## End state
 
-TARGET: `docs/lifecycle.json` will carry version 2: per-row `links` (`to` a manifest phase, `via` an array of registry verbs or repo paths, `[]` marking an open gap) and top-level `speeds` and `breaks`; version 1 manifests stay accepted unchanged.
-TARGET: `docs/operations-map.md` will be generated from `docs/lifecycle.json` and `docs/operations-map.metrics.json`; the snapshot holds `land_tip` and `conveyor`, each with its own `unknown` flag so an absent source does not erase the other source.
-TARGET: `docs/operations-map.md` will be checked in CI beside the lifecycle manifest step at `.github/workflows/ci.yml:437` and `.github/workflows/ci-long.yml:458`.
+Manifest version 2 shapes (validated by `validateLifecycleManifest` in `src/lifecycle.ts`):
+
+- `version`: 1 or 2; any other value returns `LIFECYCLE_MANIFEST_VERSION:`.
+- per-row `links`: array of `{"to":"<phase>","via":["<registry verb or repo path>"]}`; a missing array returns `LIFECYCLE_LINK_MISSING:`, an unknown `to` returns `LIFECYCLE_LINK_UNKNOWN_PHASE:`, a `via` entry that is neither a registry verb nor an existing repo path returns `LIFECYCLE_LINK_VIA_UNRESOLVED:`; `via: []` is a declared gap.
+- top-level `speeds`: array of `{"name","source","field","unit"}` with non-empty strings and unique names; missing returns `LIFECYCLE_SPEEDS_MISSING:`, a malformed or duplicate row returns `LIFECYCLE_SPEEDS_INVALID:`.
+- top-level `breaks`: array of `{"class":"<conveyor end-state>","phase":"<phase>"}`; missing returns `LIFECYCLE_BREAKS_MISSING:`, an unknown phase returns `LIFECYCLE_BREAKS_UNKNOWN_PHASE:`, a malformed row returns `LIFECYCLE_BREAKS_INVALID:`.
+- Version 1 manifests stay accepted with no new requirements, so `tests/cli/loop-close.test.ts:23` and `tests/cli/lifecycle.test.ts:46` fixtures keep passing.
+
+TARGET: `docs/lifecycle.json` will carry the 11 phases with these links: discover->validate via intake; validate->plan via []; plan->build via planning convert; build->verify via land; verify->release via verify; release->launch via scripts/release-local.sh; launch->operate via milestone launch; operate->measure-value via value; measure-value->revenue via []; revenue->learn via []; learn->discover via mine and lessons add. Its `speeds` name `land_tip_elapsed` (source `git-dir:omp-kit/land-tip-events.jsonl`, field `elapsed_ms`, unit `ms`) and `conveyor_end_states` (source `dir:var/pipeline`, field `state`, unit `count`). Its `breaks` map the 2026-12-22 histogram classes: BLOCKED:plan-gate and BLOCKED:needs-spec and BLOCKED:admit:preflight and BLOCKED:packet-over-budget to plan; BLOCKED:pr-open and BLOCKED:ROLE_* and BLOCKED:SECOND_REVIEW_STALE and BLOCKED:replay-* and PARKED:pr-ci-red and BLOCKED:pr-ci-unavailable and CANCELLED:operator and BLOCKED:land--15 and BLOCKED:reviewer-gate and BLOCKED:BUILDER_NOT_DONE and BLOCKED:CANDIDATE_* and BLOCKED:pr-land-unverified to build; BLOCKED:verify-refused and BLOCKED:boxes-open to verify.
+
+TARGET: `renderLifecycleDoc` will add a `## Links` section for version 2 (one line per row: `phase -> to: via entries or gap`) and regenerate `docs/lifecycle.md`; `renderOperationsMapDoc(manifest, metrics)` will emit frontmatter, the generated marker, a `flowchart LR` mermaid block with one node per phase and one edge per link labelled by `via` or `gap`, a Speeds table, a Breaks table with a mapped row per manifest break class and an Unmapped table listing any `end_states` class absent from `breaks`, and a Gaps list. Rendering is byte-identical to an expected literal held in the test (golden string, not a re-render) and contains no ISO date or time token.
+
+Snapshot shape (`docs/operations-map.metrics.json`):
+
+- `version`: 1; `land_tip`: `{source, unknown, event_count, by_event, elapsed_ms:{n, median, p95}}`; `conveyor`: `{source, unknown, sampled_attempts, end_states}`.
+- `land_tip` aggregation: `by_event` counts every row of `<git-dir>/omp-kit/land-tip-events.jsonl` (`version:1, at, event, candidate, base, elapsed_ms`); `elapsed_ms` summarizes rows whose `event` is `PUBLISHED`, unit ms, with `median` the lower median `sorted[floor((n-1)/2)]` and `p95` the nearest-rank `sorted[ceil(0.95*n)-1]`, sorted ascending. An even-sized fixture of four durations `[100,300,500,900]` gives lower median 300, not the conventional 400.
+- `conveyor` aggregation: the newest 100 terminal attempts (`SAMPLE_LIMIT` 100, src/planning-stations.ts:73-107) over `*.json` files excluding `*.result.json`, version 1 ledger shape, file name matching `<bead>.json` or `<bead>.attempt<N>.json`, `repo` resolving to the census root, duplicates of `(bead, attempt)` reduced to the newest mtime, terminal states CLOSED, BLOCKED:*, PARKED:*, CANCELLED:* counted.
+- Each source has its own `unknown` flag: an absent land-tip file sets `land_tip.unknown` true and leaves `conveyor` computed, an absent result directory sets `conveyor.unknown` true and leaves `land_tip` computed, and an absent source prints `UNKNOWN` instead of 0.
 
 ```mermaid
 flowchart LR
@@ -32,9 +47,12 @@ flowchart LR
 ## Constraints
 
 TARGET: The derivation will stay deterministic (sorted output, no timestamps, no network) and an absent source prints `UNKNOWN` rather than 0, Enforcer: `scripts/lifecycle-check.ts --operations-map-derive`, negative test: `OPSMAP1 derive absent source UNKNOWN`.
-TARGET: A version 2 manifest with a link or break naming an unknown phase will be refused by name, Enforcer: `validateLifecycleManifest` in `src/lifecycle.ts`, negative test: `OPSMAP1 manifest v2 links`.
+TARGET: A version 2 manifest with a link, speed or break defect will be refused by its named code, Enforcer: `validateLifecycleManifest` in `src/lifecycle.ts`, negative test: `OPSMAP1 manifest v2 links` and `OPSMAP1 manifest v2 facets`.
 TARGET: A version 1 manifest will keep its current validation result and gap list, Enforcer: existing `tests/cli/lifecycle.test.ts` suite, negative test: the version 1 fixture at `tests/cli/loop-close.test.ts:23`.
-TARGET: The check mode will read only committed files so a clean export passes and a mutated document fails with `OPSMAP_DOC_DRIFT`, Enforcer: `scripts/lifecycle-check.ts --operations-map-check`, negative test: `OPSMAP1 check doc drift`.
+TARGET: The check mode will read committed files and work in an export with no `.git`, Enforcer: `scripts/lifecycle-check.ts --operations-map-check`, negative test: `OPSMAP1 doc drift`.
+TARGET: The CI step check will inspect the active steps list and their `if:` condition in both `.github/workflows/ci.yml` and `.github/workflows/ci-long.yml`, and run the registered command against a matching fixture and a drifted fixture, Enforcer: the registered `bun scripts/lifecycle-check.ts --operations-map-check` step, negative test: `OPSMAP1 gate ci registration`.
+
+Rehearsal context (ledger_end_states reads `var/pipeline` under the process cwd and keeps ledgers whose `repo` resolves to that cwd, src/planning-stations.ts:95): run the convert dry-run and admission from the canonical companion root with the absolute plan path, for example `cd <companion root> && omp-kit planning convert --plan <checkout>/docs/plans/opsmap/PLANOPSMAP_v1.md --mission opsmap --dry-run --db <fresh dir> --json`. The observed baseline (17 CLOSED, 20 BLOCKED:plan-gate, 15 BLOCKED:needs-spec, 13 CANCELLED:operator out of 100 sampled terminal attempts) is a live measurement of `var/pipeline` on 2026-12-22 and is distinct from the export-mode `--operations-map-check` document check.
 
 ## Gaps classified (measured 2026-12-22 from `docs/lifecycle.json:1`)
 
@@ -53,12 +71,13 @@ Chain handoff gaps represented as `via: []`: validate to plan, measure-value to 
 
 | What | Why | How | Gate | Kill evidence |
 |---|---|---|---|---|
-| Manifest v2 accepts links/speeds/breaks and names an unknown phase | The parent validator rejects v2 outright and cannot see link defects | tdd (unit) | G1 `bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 links$'` | Parent copy returns LIFECYCLE_MANIFEST_VERSION, the assertion names LIFECYCLE_LINK_UNKNOWN_PHASE |
-| Renderer chain and map sections are deterministic | A timestamp or unsorted emit drifts every run | testing-golden-artifacts | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 render link chain$'` | Parent `renderLifecycleDoc` ignores links |
-| Derive classifies ledger and event fixtures with fixed counts and medians | One state per ledger, dedupe and result-file exclusion change counts | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive fixture counts$'` | Parent CLI rejects `--operations-map-derive` with exit 2 |
-| Absent source is UNKNOWN and keeps the other source | Missing dir would print 0 or erase event medians | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` | Parent CLI rejects the flag with exit 2 |
-| Clean-export check reports OPSMAP_DOC_DRIFT on a mutated document | The export has no .git, so a live derivation cannot run there | testing-metamorphic | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 check doc drift$'` | Parent CLI rejects `--operations-map-check` with exit 2 |
-| CI step is registered beside the lifecycle check | A check outside CI drifts silently | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 gate ci registration$'` | Parent ci.yml lacks the step |
+| Manifest v2 link validation names unknown phase, missing links and unresolved via | The parent validator rejects v2 outright and cannot see link defects | tdd (unit) | G1 `bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 links$'` | Parent returns LIFECYCLE_MANIFEST_VERSION instead of LIFECYCLE_LINK_UNKNOWN_PHASE |
+| Manifest v2 speed and break validation names invalid rows and unknown phases | Facet defects otherwise pass silently | tdd (unit) | G1 `bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 facets$'` | Parent returns LIFECYCLE_MANIFEST_VERSION instead of LIFECYCLE_SPEEDS_INVALID / LIFECYCLE_BREAKS_UNKNOWN_PHASE |
+| Link chain and map render match independent expected bytes | A clock or unsorted emit would change the golden | testing-golden-artifacts | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 render link chain$'` | Parent renderLifecycleDoc has no `## Links` section |
+| Derive classifies ledger and event fixtures with fixed counts and lower median | One state per ledger, dedupe, result-file exclusion and lower median change counts | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive fixture counts$'` | Parent CLI rejects `--operations-map-derive` with exit 2 |
+| Absent source is UNKNOWN and keeps the other source | A missing dir would print 0 or erase event medians | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` | Parent CLI rejects `--operations-map-derive` with exit 2 |
+| Clean-export check reports OPSMAP_DOC_DRIFT on a mutated document | The export has no .git, so a live derivation cannot run there | testing-metamorphic | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` | Parent CLI rejects `--operations-map-check` with exit 2 |
+| CI step is active beside the lifecycle check in both workflows and runs on fixtures | A commented or disabled step drifts silently | tdd (unit) | G1 `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 gate ci registration$'` | Parent ci.yml has no active operations-map step |
 
 ## Verbs
 
@@ -67,7 +86,7 @@ Chain handoff gaps represented as `via: []`: validate to plan, measure-value to 
 | `bun scripts/lifecycle-check.ts --check` | gate | exists at `.github/workflows/ci.yml:437` |
 | `bun scripts/lifecycle-check.ts --operations-map-check` | gate | proposed |
 | `bun scripts/lifecycle-check.ts --operations-map-derive` | builder/operator | proposed |
-| `omp-kit planning convert --plan docs/plans/opsmap/PLANOPSMAP_v1.md --mission opsmap --admit --tracker-root /Users/josh/Developer/omp-kit` | lead | exists |
+| `omp-kit planning convert --plan docs/plans/opsmap/PLANOPSMAP_v1.md --mission opsmap --admit --tracker-root <tracker root>` | lead | exists |
 
 ## Station pre-mortem
 
@@ -121,8 +140,8 @@ labels: mission:opsmap, opsmap
 depends-on: (none)
 existing: ompkit-0oxx27.1
 discovered-from: (none)
-WHAT: TARGET: (a) Extend docs/lifecycle.json to version 2 with per-row `links` (to, via) and top-level `speeds` and `breaks`, accept version 1 and 2 in src/lifecycle.ts validateLifecycleManifest, validate link targets, via verbs or repo paths, speeds and breaks by name, render the link chain in renderLifecycleDoc and regenerate docs/lifecycle.md, cover with tests/cli/lifecycle.test.ts.
-paths: src/lifecycle.ts docs/lifecycle.json docs/lifecycle.md tests/cli/lifecycle.test.ts changelog.d/
+WHAT: TARGET: (a) Extend docs/lifecycle.json to version 2 with per-row links (to, via) and top-level speeds and breaks, accept version 1 and 2 in src/lifecycle.ts validateLifecycleManifest, validate link targets, via verbs or repo paths, speeds rows and breaks rows by name, cover with tests/cli/lifecycle.test.ts.
+paths: src/lifecycle.ts docs/lifecycle.json tests/cli/lifecycle.test.ts changelog.d/
 plant-parent: src/lifecycle.ts validateLifecycleManifest [a]
 WHY: docs/lifecycle.json:1 holds version 1 phases and verbs but no edges, speeds or breaks; src/lifecycle.ts:121 rejects any version other than 1 today.
 OUTPUT: lifecycle-manifest-v2
@@ -130,7 +149,9 @@ ORACLE: ORACLES_OPSMAP_v1.md
 ACCEPTANCE:
 - [ ] [a] [build] control: OPSMAP1 manifest v2 links: `bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 links$'` -> 1 pass
 - [ ] [a] [build] planted: Planted negative: OPSMAP1 manifest v2 links at parent: `sh scripts/plant-parent.sh src/lifecycle.ts LIFECYCLE_MODULE -- bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 links$'` -> rc 1
-NO-CLAIM: Does not generate the operations map document.
+- [ ] [a] [build] control: OPSMAP1 manifest v2 facets: `bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 facets$'` -> 1 pass
+- [ ] [a] [build] planted: Planted negative: OPSMAP1 manifest v2 facets at parent: `sh scripts/plant-parent.sh src/lifecycle.ts LIFECYCLE_MODULE -- bun test tests/cli/lifecycle.test.ts -t '^OPSMAP1 manifest v2 facets$'` -> rc 1
+NO-CLAIM: Does not render the operations map document or the lifecycle link chain.
 ```
 
 ```text
@@ -141,8 +162,8 @@ labels: mission:opsmap, opsmap
 depends-on: manifest
 existing: ompkit-0oxx27.2
 discovered-from: (none)
-WHAT: TARGET: (a) Add OperationMetrics and renderOperationsMapDoc(manifest, metrics) to src/lifecycle.ts: frontmatter, generated marker, mermaid flowchart from manifest links, Speeds table, Breaks table with unmapped classes, gaps, keep renderLifecycleDoc link-chain output, cover determinism and sections with tests/cli/operations-map.test.ts.
-paths: src/lifecycle.ts tests/cli/operations-map.test.ts changelog.d/
+WHAT: TARGET: (a) Add OperationMetrics and renderOperationsMapDoc(manifest, metrics) to src/lifecycle.ts, extend renderLifecycleDoc with the version 2 link chain, regenerate docs/lifecycle.md, cover independent expected bytes, no-time-token assertion, mapped and unmapped break rows with tests/cli/operations-map.test.ts.
+paths: src/lifecycle.ts docs/lifecycle.md tests/cli/operations-map.test.ts changelog.d/
 plant-parent: src/lifecycle.ts renderLifecycleDoc [a]
 WHY: The chain sits in five stale prose files (docs/factory-floor-map.md:1 and private-repo plans) with no generated diagram; the renderer interface must exist before derive can call it.
 OUTPUT: operations-map-renderer
@@ -172,6 +193,10 @@ ORACLE: ORACLES_OPSMAP_v1.md
 ACCEPTANCE:
 - [ ] [a] [build] control: OPSMAP1 derive fixture counts: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive fixture counts$'` -> 1 pass
 - [ ] [a] [build] planted: Planted negative: OPSMAP1 derive fixture counts at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive fixture counts$'` -> rc 1
+- [ ] [a] [build] control: OPSMAP1 derive absent source UNKNOWN: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` -> 1 pass
+- [ ] [a] [build] planted: Planted negative: OPSMAP1 derive absent source UNKNOWN at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 derive absent source UNKNOWN$'` -> rc 1
+- [ ] [a] [build] control: OPSMAP1 doc drift: `bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` -> 1 pass
+- [ ] [a] [build] planted: Planted negative: OPSMAP1 doc drift at parent: `sh scripts/plant-parent.sh scripts/lifecycle-check.ts OPSMAP_SCRIPT -- bun test tests/cli/operations-map.test.ts -t '^OPSMAP1 doc drift$'` -> rc 1
 NO-CLAIM: Does not register a CI step.
 ```
 
@@ -183,7 +208,7 @@ labels: mission:opsmap, opsmap
 depends-on: derive
 existing: ompkit-0oxx27.4
 discovered-from: (none)
-WHAT: TARGET: (a) Add a CI step beside the lifecycle manifest step in .github/workflows/ci.yml and .github/workflows/ci-long.yml running bun scripts/lifecycle-check.ts --operations-map-check, add a test in tests/cli/operations-map.test.ts that the step is registered and that the check exits 1 with OPSMAP_DOC_DRIFT on a mutated document in a clean fixture.
+WHAT: TARGET: (a) Add an active CI step beside the lifecycle manifest step in .github/workflows/ci.yml and .github/workflows/ci-long.yml running bun scripts/lifecycle-check.ts --operations-map-check with the core suite condition, add a test in tests/cli/operations-map.test.ts that the active step command and condition appear in both workflows and that the command exits 1 with OPSMAP_DOC_DRIFT on a mutated document in a clean fixture.
 paths: .github/workflows/ci.yml .github/workflows/ci-long.yml tests/cli/operations-map.test.ts changelog.d/
 plant-parent: .github/workflows/ci.yml lifecycle [a]
 WHY: The lifecycle manifest check is registered at .github/workflows/ci.yml:437 and .github/workflows/ci-long.yml:458; a generator outside CI drifts silently.
@@ -199,4 +224,4 @@ NO-CLAIM: Does not touch release qualification.
 ## Plan-miss ledger
 
 - 2026-12-22: the map did not exist; `docs/lifecycle.json:1` had no edges; this plan is the repair for that miss.
-- 2026-12-22: revision 1 was applied live before review by a non-author; revision 2 repairs the eleven ReviewOpsMapPlan objections and amends the four existing beads in place with no duplicate epic.
+- 2026-12-22: revision 1 was applied live before review by a non-author; revision 2 repaired the eleven ReviewOpsMapPlan objections; revision 3 repairs the five ReviewOpsMapR2 objections and amends the four existing beads in place with no duplicate epic.
