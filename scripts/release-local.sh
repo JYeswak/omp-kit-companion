@@ -879,9 +879,8 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
 # Preserve signing-host capacity admission without queueing qualification.
 if command -v omp-kit >/dev/null; then
-	admit_rc=0
-	admit_out="$(OMP_KIT_DISK_OBSERVER=statfs bounded 60 omp-kit heavy --no-wait --label release-preflight -- true 2>&1)" || admit_rc=$?
-	[ "$admit_rc" -ne 75 ] || die "heavy work cannot be admitted now; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
+	. "$ROOT/scripts/release-load-wait.sh"
+	release_lane_probe
 	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"
 else
 	echo "release-local: no omp-kit on PATH; heavy admission probe skipped" >&2

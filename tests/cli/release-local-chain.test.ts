@@ -72,7 +72,8 @@ ${admission === 75 ? "echo 'heavy: waiting: disk low: statfs 4 GiB free, floor 1
 		expect(held.err).toContain("heavy work cannot be admitted now");
 		expect(held.err).toContain("disk low");
 		expect(held.gitCalled).toBe(false);
-		expect(readFileSync(join(work, "kit-args"), "utf8")).toContain("heavy --no-wait --label release-preflight -- true");
+		// RELEASELANE1: the probe names the release lane, whose bound is the one a due cut admits on.
+		expect(readFileSync(join(work, "kit-args"), "utf8")).toContain("heavy --lane release --no-wait --label release-preflight -- true");
 		// "In seconds": preflight's probe is `bounded 60 omp-kit heavy --no-wait`, so a probe that waited for admission
 		// ends only at that 60 s deadline. The limit is the 10 s floor scaled for load (at most 40 s), always under it.
 		expect(held.ms).toBeLessThan(fixtureDeadlineS(10) * 1_000);

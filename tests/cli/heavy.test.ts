@@ -8,11 +8,11 @@ import { run } from "../../src/kitlib/run";
 import { inheritedSlot, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs, countingSbh, observerRefusals } from "./heavy-fixtures.ts";
+import "./release-lane-releaselane1.ts";
 
-// HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and
-// only then writing its owner.json, so a writer killed in that window stranded a directory with no
-// owner.json that no admission could ever reclaim. A pid above both macOS's 99999 ceiling and Linux's
-// pid_max is absent and ESRCH by construction: the proof the reclaim requires.
+// HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and only then writing
+// its owner.json, so a writer killed in that window stranded a directory with no owner.json that no admission could ever
+// reclaim. A pid above both macOS's 99999 ceiling and Linux's pid_max is absent and ESRCH by construction: the proof the reclaim requires.
 const DEAD_PID = 2_000_000_000;
 const DEAD_START = "Thu Jan  1 00:00:00 2026";
 
@@ -31,7 +31,6 @@ test.concurrent("heavy --no-wait starts with a free slot at high load", async ()
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toBe("admitted");
 }, fixtureDeadlineS(30) * 1000);
-
 test.concurrent("HEAVYLOCK1: a mutex stranded by a dead writer is reclaimed and admission proceeds", async () => {
 	const root = fixture();
 	configure(root, { slots: 1, max_wait_s: 5 });
