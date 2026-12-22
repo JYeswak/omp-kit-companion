@@ -176,6 +176,14 @@ test("conveyor candidate_prepush P_U13", async () => {
 	});
 }, fixtureDeadlineS(90) * 1000);
 
+test("conveyor candidate_prepush PRGATEMULTI two RED terminal lines are red", () => {
+	const sha = "a".repeat(40);
+	const load = "FRESH-GATE: RED: LOADGATE1 file=tests/cli/land-queue.test.ts concurrency=6 load1=13.71 ceiling=80.0 env=allowlisted; native failing case output above";
+	const summary = "FRESH-GATE: RED: affected tests did not pass (exit 1); the push is refused; step=load-tests file=tests/cli/land-queue.test.ts";
+	expect(classify(`${load}\n${summary}\n`, sha, 1, true)).toMatchObject({ kind: "red", detail: expect.stringContaining("LOADGATE1") });
+	expect(classify(`${load}\nFRESH-GATE: GREEN commit=${sha}\n`, sha, 1, true).kind).toBe("malformed");
+});
+
 test("conveyor candidate_prepush P_U25", async () => {
 	const sha = "a".repeat(40);
 	expect(classify("FRESH-GATE: GREEN\n", sha, 0, true).kind).toBe("malformed");
