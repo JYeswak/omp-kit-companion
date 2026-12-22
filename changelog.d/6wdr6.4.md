@@ -1,0 +1,2 @@
+- `omp-kit project add` accepts `.` and relative repository paths, resolving them to the canonical directory from the current project.
+- A standalone repository with no fleet `respawnSeat` or `OMP_KIT_RESPAWN_SEAT` turn-on script can be planned and applied: it writes only `.omp/fleet.json` and its receipt, with no seats, deliveries, roster or fleet-watch entry.

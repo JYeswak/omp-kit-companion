@@ -243,12 +243,13 @@ test("PLANSTART1 control", async () => {
 	expect(pass.admission).toBe("build");
 	expect(pass.failing).toEqual([]);
 	expect(planStartGate(pass).ok).toBe(true);
-	// The project-add entry consumes it: green passes the gate and stops only
-	// at turn-on configuration, proving admission instead of refusal.
+	// The project-add entry consumes it: green passes the gate and plans a
+	// standalone project without requiring fleet turn-on configuration.
 	const planned = planProjectAdd({ repo: g.root, session: "startgate", workers: 1, profile: "codex", env, deps: { planningScore: passScoring }, planStart: { verdict: pass } });
-	expect(planned.ok).toBe(false);
-	if (planned.ok) throw new Error("green admission unexpectedly planned past turn-on config");
-	expect(planned.code).toBe("PROJECT_TURN_ON_UNCONFIGURED");
+	if (!planned.ok) throw new Error(`${planned.code}: ${planned.detail}`);
+	expect(planned.plan.turnOn).toBeNull();
+	expect(planned.plan.seats).toEqual([]);
+	expect(planned.plan.deliveries).toEqual([]);
 	// The goal-delivery boundary consumes the same verdict: the next unit proceeds.
 	const next = planNextUnit({ verdict: pass, amendmentImpact: "none" });
 	expect(next.proceed).toBe(true);

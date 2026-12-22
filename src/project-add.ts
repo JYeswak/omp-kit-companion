@@ -2,7 +2,7 @@
  * named seats and proves their initial goal delivery. Status reads live seats
  * and their latest recorded mail wake; registration is not a monitoring service.
  */
-import { closeSync, existsSync, fdatasyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildNativeInterruptTurn, buildNativeSendTurn, deliverFirstSeatGoal, deliverTernGoalSet, ternCtlBin, type TernSendGate } from "./send.ts";
@@ -16,6 +16,8 @@ import { parseTernJson } from "../extensions/tern-json.ts";
 import { seatKitRelease, type SeatKitRelease } from "../extensions/kit-upgrade-notice.ts";
 import { inspectTernWindowAsync } from "./tern-native.ts";
 import { writePrivate } from "./mutations.ts";
+import { applyStandaloneProjectAdd, canonicalProjectRepo, readBytes, resolveOptionalTurnOnPath, resolveRosterPath, resolveTurnOnPath, standaloneRosterPath, writeBytes, type StoredFile } from "./project-add-standalone.ts";
+export { resolveRosterPath, resolveTurnOnPath };
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readPlanningAdmission, type PlanningAdmissionBinding } from "./planning-convert.ts";
@@ -82,6 +84,8 @@ function defaultObserve(seat: TernSeatBinding, io: TernObserverIo): Promise<{ se
 
 export interface ProjectAddInput {
 	repo: string;
+	/** Directory relative repo paths resolve from; defaults to process.cwd(). */
+	cwd?: string;
 	session: string;
 	workers: number;
 	profile: string;
@@ -102,8 +106,8 @@ export interface ProjectAddPlan {
 	repo: string;
 	projectKey: string;
 	seats: { role: "director" | "worker"; index: number; name: string | null }[];
-	stores: { optIn: { path: string; action: "create" | "keep" }; roster: { path: string; action: "insert" | "keep" }; fleetWatch: { path: string; action: "insert" | "patch" | "keep" } };
-	turnOn: { argv: string[] };
+	stores: { optIn: { path: string; action: "create" | "keep" }; roster: { path: string; action: "insert" | "keep" | "skip" }; fleetWatch: { path: string; action: "insert" | "patch" | "keep" | "skip" } };
+	turnOn: { argv: string[] } | null;
 	deliveries: { seat: string; kind: "goal-set" | "message" }[];
 	mission: string | null;
 }
@@ -140,17 +144,8 @@ function planGateRoot(): string {
 }
 
 function checkInput(input: ProjectAddInput, home: string): { ok: true; repo: string } | { ok: false; code: string; detail: string; remediation: string } {
-	if (!isAbsolute(input.repo) || resolve(input.repo) !== input.repo) {
-		return fail("PROJECT_REPO_INVALID", "repo must be an absolute canonical path", "Pass an absolute --repo path with no symlinks or .. segments.");
-	}
-	let stat: { isDirectory: boolean };
-	try {
-		const st = statSync(input.repo);
-		stat = { isDirectory: st.isDirectory() };
-	} catch {
-		return fail("PROJECT_REPO_MISSING", `repo ${input.repo} does not exist`, "Point --repo at the repository working copy to manage.");
-	}
-	if (!stat.isDirectory) return fail("PROJECT_REPO_INVALID", `repo ${input.repo} is not a directory`, "Point --repo at the repository working copy to manage.");
+	const canonical = canonicalProjectRepo(input.repo, input.cwd ?? process.cwd());
+	if (!canonical.ok) return canonical;
 	if (!SESSION_NAME.test(input.session)) {
 		return fail("PROJECT_SESSION_INVALID", `session ${JSON.stringify(input.session)} must match [a-z0-9][a-z0-9-]*`, "Pick a lowercase session name like skillgrowth.");
 	}
@@ -173,7 +168,7 @@ function checkInput(input: ProjectAddInput, home: string): { ok: true; repo: str
 	if (!home || !isAbsolute(home) || resolve(home) !== home) {
 		return fail("PROJECT_HOME_UNAVAILABLE", "a canonical absolute HOME is required", "Set HOME to an absolute path with no symlinks.");
 	}
-	return { ok: true, repo: input.repo };
+	return { ok: true, repo: canonical.repo };
 }
 
 function directorGoal(input: ProjectAddInput, session: string, repo: string): string {
@@ -249,29 +244,6 @@ export function insertFleetWatchSession(text: string, entry: string): string | n
 	return text.slice(0, end) + `,\n${entryIndent}${entry}\n${baseIndent}` + text.slice(end);
 }
 
-interface StoredFile {
-	path: string;
-	before: string | null;
-	after: string | null;
-}
-
-function readBytes(path: string): string | null {
-	try {
-		return readFileSync(path).toString("base64");
-	} catch {
-		return null;
-	}
-}
-
-function writeBytes(path: string, base64: string): void {
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, Buffer.from(base64, "base64"));
-	try {
-		const fd = openSync(dirname(path), "r");
-		try { fdatasyncSync(fd); } finally { closeSync(fd); }
-	} catch { /* best effort directory durability */ }
-}
-
 export interface ProjectAddReceipt {
 	schema_version: 1;
 	kind: "project-add";
@@ -332,12 +304,13 @@ export function planProjectAdd(input: ProjectAddInput): { ok: true; plan: Projec
 		if (!start.ok) return start;
 	}
 	const fleetWatchPath = fleetWatchConfigPath(home);
-	const turnOn = resolveTurnOnPath(input.env, fleetWatchPath);
+	const turnOn = resolveOptionalTurnOnPath(input.env, fleetWatchPath);
 	if (!turnOn.ok) return turnOn;
+	const turnOnBin = turnOn.bin;
 	const paths = resolveProjectAddPaths(input.env, home);
-	const rosterPath = resolveRosterPath(input.env, turnOn.bin);
-	const repo = realpathSync(input.repo);
-	const names: (string | null)[] = Array.from({ length: 1 + input.workers }, () => null);
+	const rosterPath = turnOnBin === null ? standaloneRosterPath(input.env, fleetWatchPath) : resolveRosterPath(input.env, turnOnBin);
+	const repo = checked.repo;
+	const names: (string | null)[] = turnOnBin === null ? [] : Array.from({ length: 1 + input.workers }, () => null);
 	const seats = names.map((name, index) => ({ role: (index === 0 ? "director" : "worker") as "director" | "worker", index, name }));
 	return {
 		ok: true,
@@ -345,42 +318,17 @@ export function planProjectAdd(input: ProjectAddInput): { ok: true; plan: Projec
 			session: input.session, repo, projectKey: repo, seats,
 			stores: {
 				optIn: { path: join(repo, ".omp", "fleet.json"), action: existsSync(join(repo, ".omp", "fleet.json")) ? "keep" : "create" },
-				roster: { path: rosterPath, action: "insert" },
-				fleetWatch: { path: paths.fleetWatchPath, action: "insert" },
+				roster: { path: rosterPath, action: turnOnBin === null ? "skip" : "insert" },
+				fleetWatch: { path: paths.fleetWatchPath, action: turnOnBin === null ? "skip" : "insert" },
 			},
-			turnOn: { argv: [turnOn.bin, "--turn-on", "--session", input.session, "--profile", input.profile.trim(), "--apply", "--json"] },
-			deliveries: [
+			turnOn: turnOnBin === null ? null : { argv: [turnOnBin, "--turn-on", "--session", input.session, "--profile", input.profile.trim(), "--apply", "--json"] },
+			deliveries: turnOnBin === null ? [] : [
 				{ seat: "coordinator", kind: "goal-set" as const },
 				...Array.from({ length: input.workers }, (_, index) => ({ seat: `worker-${index}`, kind: "message" as const })),
 			],
 			mission: input.mission ?? null,
 		},
 	};
-}
-
-/** Turn-on script path: explicit env override, else the fleet-watch `respawnSeat` key. */
-export function resolveTurnOnPath(env: NodeJS.ProcessEnv, fleetWatchPath: string): { ok: true; bin: string } | { ok: false; code: string; detail: string; remediation: string } {
-	const fromEnv = env.OMP_KIT_RESPAWN_SEAT?.trim() ?? "";
-	if (fromEnv !== "") {
-		if (!isAbsolute(fromEnv) || resolve(fromEnv) !== fromEnv) {
-			return { ok: false, code: "PROJECT_TURN_ON_INVALID", detail: "OMP_KIT_RESPAWN_SEAT must be an absolute canonical path", remediation: "Set OMP_KIT_RESPAWN_SEAT to the turn-on script path." };
-		}
-		return { ok: true, bin: fromEnv };
-	}
-	try {
-		const config = JSON.parse(readFileSync(fleetWatchPath, "utf8")) as { respawnSeat?: unknown };
-		if (typeof config?.respawnSeat === "string" && config.respawnSeat.trim() !== "" && isAbsolute(config.respawnSeat.trim()) && resolve(config.respawnSeat.trim()) === config.respawnSeat.trim()) {
-			return { ok: true, bin: config.respawnSeat.trim() };
-		}
-	} catch { /* absent or unreadable config: fall through to the refusal below */ }
-	return { ok: false, code: "PROJECT_TURN_ON_UNCONFIGURED", detail: "no turn-on script configured", remediation: "Set OMP_KIT_RESPAWN_SEAT to the turn-on script path, or set a fleet-watch.json respawnSeat key." };
-}
-
-/** Roster path: explicit OMP_KIT_FLEET_ROSTER override, else the turn-on script's own ROSTER file. */
-export function resolveRosterPath(env: NodeJS.ProcessEnv, turnOnBin: string): string {
-	const override = env.OMP_KIT_FLEET_ROSTER?.trim() ?? "";
-	if (override !== "") return override;
-	return join(dirname(dirname(turnOnBin)), "fleet-roster.json");
 }
 
 /**
@@ -609,17 +557,23 @@ export async function applyProjectAdd(input: ProjectAddInput): Promise<{ ok: tru
 	const checked = checkInput(input, home);
 	if (!checked.ok) return checked;
 	const fleetWatchPath = fleetWatchConfigPath(home);
-	const turnOn = resolveTurnOnPath(input.env, fleetWatchPath);
+	const turnOn = resolveOptionalTurnOnPath(input.env, fleetWatchPath);
 	if (!turnOn.ok) return turnOn;
+	const turnOnBin = turnOn.bin;
 	const basePaths = resolveProjectAddPaths(input.env, home);
-	const rosterPath = resolveRosterPath(input.env, turnOn.bin);
+	const rosterPath = turnOnBin === null ? standaloneRosterPath(input.env, fleetWatchPath) : resolveRosterPath(input.env, turnOnBin);
 	const paths = { ...basePaths, rosterPath };
 	const exec = input.deps?.exec ?? { run: defaultExec };
-	const repo = realpathSync(input.repo);
+	const repo = checked.repo;
 	const session = input.session;
 	const planned = planProjectAdd({ ...input, repo });
 	if (!planned.ok) return planned;
 	const failed = (code: string, detail: string, remediation: string, receiptId?: string) => ({ ok: false as const, code, detail, remediation, ...(receiptId === undefined ? {} : { receiptId }) });
+	if (turnOnBin === null) {
+		const managed = refuseManagedRepo(paths.fleetWatchPath, session, repo);
+		if (managed !== null) return failed(managed.code, managed.detail, managed.remediation);
+		return applyStandaloneProjectAdd({ stateRoot: paths.stateRoot, repo, session, profile: input.profile, model: input.model?.trim() ?? null, mission: input.mission ?? null });
+	}
 
 	// Existing session: resume a pane-less entry left by an interrupted run, refuse a managed one.
 	let fleetText: string | null = null;
@@ -790,7 +744,7 @@ if (rosterNames !== null) {
 	// 5. Turn-on, then record the created pane ids back into fleet-watch (textual placeholder swap).
 	let turnOnRun: { code: number; out: string; err: string };
 	try {
-		turnOnRun = await exec.run([turnOn.bin, "--turn-on", "--session", session, "--profile", input.profile.trim(), "--apply", "--json"], { cwd: repo, deadlineMs: 300_000 });
+		turnOnRun = await exec.run([turnOnBin, "--turn-on", "--session", session, "--profile", input.profile.trim(), "--apply", "--json"], { cwd: repo, deadlineMs: 300_000 });
 	} catch (error) {
 		return failed("PROJECT_TURN_ON_FAILED", `turn-on threw: ${error instanceof Error ? error.message : String(error)}`, "Inspect the seat host, then retry; the pane-less session entry resumes.", receiptId);
 	}

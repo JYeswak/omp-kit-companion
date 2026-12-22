@@ -28,8 +28,11 @@ operator data. Do not remove it: bead-creation admission resolves each repo's
 }
 ```
 
-`project add` keeps writing this entry and the created pane ids, alongside the
-roster and repo opt-in, and proves initial goal delivery. It does not install a
+For a configured fleet project, `project add` keeps writing this entry and the
+created pane ids, alongside the roster and repo opt-in, and proves initial goal
+delivery. With no turn-on configuration it onboards a standalone project: it
+writes only the repo opt-in (`.omp/fleet.json`) and its receipt, leaving this
+file and the roster untouched. It does not install a
 watcher. Other consumers use this file's `skillMine`, `ccCompress`, `ccRetain`,
 `gateRationalize` and `respawnSeat` settings. Existing
 milestone, pause, mission and registered-tracker metadata remains readable.

@@ -2021,7 +2021,7 @@ async function projectAddCommand(request: ParsedCommand): Promise<CliResult> {
 		const goal = request.flags.get("--goal");
 		const orientation = request.flags.get("--orientation");
 		const input = {
-			repo, session: session.trim(), workers, profile: typeof profile === "string" ? profile : "default",
+			repo, cwd: process.cwd(), session: session.trim(), workers, profile: typeof profile === "string" ? profile : "default",
 			...(model === undefined ? {} : { model }), ...(mission === undefined ? {} : { mission }),
 			...(goal === undefined ? {} : { goal }), ...(orientation === undefined ? {} : { orientation }), env: process.env,
 		};
