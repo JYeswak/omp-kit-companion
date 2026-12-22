@@ -190,6 +190,65 @@ function latestMarker(fd: number, lower: number, size: number): Marker | null {
 	return null;
 }
 
+function sameAnchor(activation: Marker | null, receipt: KitLoadReceipt): boolean {
+	return activation?.activationId === receipt.activationId && activation.activatedAtMs === receipt.activatedAtMs &&
+		activation.journalOffset === receipt.journalOffset && activation.journalBytes === receipt.journalBytes &&
+		activation.journalSha256 === receipt.journalSha256;
+}
+
+/** A rewritten journal (new inode) re-anchors only its one moved, byte-identical activation record. */
+function reanchorMarker(fd: number, size: number, receipt: KitLoadReceipt): Marker | null {
+	if (!Number.isSafeInteger(size) || size <= 0) return null;
+	const chunk = Buffer.allocUnsafe(Math.min(JOURNAL_CHUNK, size));
+	let carry: Buffer | null = null;
+	let lineStart = 0;
+	let latestMatch: Marker | null = null;
+	let matches = 0;
+	for (let position = 0; position < size;) {
+		const length = Math.min(chunk.length, size - position);
+		if (readInto(fd, chunk, 0, length, position) !== length) return null;
+		let start = 0;
+		for (let i = 0; i < length; i++) {
+			if (chunk[i] !== 10) continue;
+			const rowLength = (carry?.length ?? 0) + (i - start);
+			if (rowLength > MAX_JOURNAL_ROW) return null;
+			let line = chunk.subarray(start, i);
+			if (carry !== null) {
+				if (rowLength === carry.length) line = carry;
+				else {
+					line = Buffer.allocUnsafe(rowLength);
+					carry.copy(line, 0);
+					chunk.copy(line, carry.length, start, i);
+				}
+				carry = null;
+			}
+			if (rowLength > 0 && (line.includes('"session_activation"') || line.includes('"session_exit"'))) {
+				const row: unknown = JSON.parse(line.toString("utf8"));
+				if (isRecord(row) && row.type === "custom" &&
+					(row.customType === "session_activation" || row.customType === "session_exit")) {
+					const activation = kitActivation([row]);
+					const marker = activation && { ...activation, journalOffset: lineStart, journalBytes: rowLength, journalSha256: sha256(line) };
+					latestMatch = marker && marker.activationId === receipt.activationId &&
+						marker.activatedAtMs === receipt.activatedAtMs && marker.journalBytes === receipt.journalBytes &&
+						marker.journalSha256 === receipt.journalSha256 ? marker : null;
+					if (latestMatch !== null) matches++;
+				}
+			}
+			lineStart += rowLength + 1;
+			start = i + 1;
+		}
+		if (start < length) {
+			const remaining = chunk.subarray(start, length);
+			if ((carry?.length ?? 0) + remaining.length > MAX_JOURNAL_ROW) return null;
+			carry = carry === null ? Buffer.from(remaining) : Buffer.concat([carry, remaining]);
+		}
+		position += length;
+	}
+	if (carry !== null && carry.length > 0) return null;
+	if (matches !== 1 || latestMatch === null || latestMatch.journalOffset === receipt.journalOffset) return null;
+	return latestMatch;
+}
+
 /** Missing, unbound, unsafe, or superseded evidence is not a version claim. */
 export function readKitLoad(home: string, pid: number, expectedJournal?: string): KitLoadReceipt | null {
 	if (!Number.isSafeInteger(pid) || pid < 1) return null;
@@ -214,12 +273,15 @@ export function readKitLoad(home: string, pid: number, expectedJournal?: string)
 		if (installed?.bundleSha256 !== receipt.bundleSha256 || installed.manifestSha256 !== receipt.manifestSha256) return null;
 		const activation = withRegularFile(receipt.sessionFile, fd => {
 			const stat = fstatSync(fd, { bigint: true });
-			if (String(stat.dev) !== receipt.sessionDevice || String(stat.ino) !== receipt.sessionInode) return null;
-			return latestMarker(fd, receipt.journalOffset, Number(stat.size));
+			const device = String(stat.dev);
+			const inode = String(stat.ino);
+			if (device === receipt.sessionDevice && inode === receipt.sessionInode)
+				return sameAnchor(latestMarker(fd, receipt.journalOffset, Number(stat.size)), receipt) ? receipt : null;
+			const marker = reanchorMarker(fd, Number(stat.size), receipt);
+			return marker === null ? null : { ...receipt, sessionDevice: device, sessionInode: inode,
+				journalOffset: marker.journalOffset, journalBytes: marker.journalBytes, journalSha256: marker.journalSha256 };
 		});
-		if (activation?.activationId !== receipt.activationId || activation.activatedAtMs !== receipt.activatedAtMs ||
-			activation.journalOffset !== receipt.journalOffset || activation.journalBytes !== receipt.journalBytes ||
-			activation.journalSha256 !== receipt.journalSha256) return null;
-		return incarnationSync(pid)?.start === receipt.processStart ? receipt : null;
+		if (activation === null) return null;
+		return incarnationSync(pid)?.start === receipt.processStart ? activation : null;
 	} catch { return null; }
 }

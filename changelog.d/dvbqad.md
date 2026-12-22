@@ -1,0 +1,1 @@
+- `omp-kit fleet kit-load` now re-anchors a seat's recorded Kit activation after its session journal is rewritten to a new inode when the current file contains exactly one moved `session_activation` record with the receipt's bytes digest, activation ID and live process birth; duplicated, altered or foreign-session records still read UNKNOWN, and sidecars are never modified.
