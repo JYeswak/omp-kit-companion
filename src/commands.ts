@@ -787,6 +787,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 				{ name: "--require-gap-free", description: "Also reject reported gaps" },
 			], example: "omp-kit writewatch coverage --require-bounded --json", runnable: false },
 	], example: "omp-kit writewatch census", runnable: false },
+	{ name: "graph", description: "Inspect and repair bead graph hygiene per goal label", usage: "graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]", flags: [], subcommands: [{ name: "hygiene", description: "Report loose beads, stale assignments and unclaimable bv picks per goal; --repair --yes releases only stale assignments", usage: "graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]", flags: [{ name: "--repo", value: "PATH", description: "Repository to inspect (default: current directory)" }, { name: "--repair", description: "Release only the stale assignments in the report" }, { name: "--yes", description: "Confirm --repair in noninteractive mode" }, { name: "--actor", value: "NAME", description: "Actor for repair comments (default: AGENT_NAME)" }], example: "omp-kit graph hygiene --repo . --json", runnable: false, mutation: true }], example: "omp-kit graph hygiene --repo . --json", runnable: false },
 	{ name: "state", description: "Answer a state question by running the probe and printing it: hold PATH, landed SHA, tip", usage: "state hold PATH | state landed SHA | state tip [--repo PATH]", argument: "QUERY", maxArguments: 2, flags: [
 		{ name: "--repo", value: "PATH", description: "Repository to probe; defaults to OMP_KIT_REPO or the current directory" },
 	], example: "omp-kit state landed 811ada2f --json", runnable: false, mutation: false },
@@ -1310,8 +1311,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 	{ name: "undo", description: "Guardedly restore one verified receipt", usage: "undo RUN_ID [--yes]", argument: "RUN_ID", flags: [
 		{ name: "--yes", description: "Confirm restore after state verification" },
 	], example: "omp-kit undo RUN_ID --yes", runnable: false, mutation: true },
-	{ name: "audit", description: "Inspect receipt chronology", usage: "audit", flags: [], example: "omp-kit audit --json", runnable: false },
-	{ name: "why", description: "Explain one recorded run", usage: "why RUN_ID", argument: "RUN_ID", flags: [], example: "omp-kit why RUN_ID --json", runnable: false },
+	{ name: "audit", description: "Inspect receipt chronology", usage: "audit", flags: [], example: "omp-kit audit --json", runnable: false }, { name: "why", description: "Explain one recorded run", usage: "why RUN_ID", argument: "RUN_ID", flags: [], example: "omp-kit why RUN_ID --json", runnable: false },
 	{ name: "explain", description: "Explain recent seat refusals and commit first-try results; report source gaps rather than guessing", usage: "explain [--seat S] [--last N]", flags: [
 		{ name: "--seat", value: "S", description: "Seat name; defaults to AGENT_NAME" },
 		{ name: "--last", value: "N", description: "Recent seat attempts to include; 1–500, default 50" },

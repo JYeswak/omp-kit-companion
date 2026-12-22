@@ -1,0 +1,1 @@
+- `omp-kit graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]` now reports loose beads, stale assignments and unclaimable bv picks per goal label, and with `--repair --yes` releases only the stale assignments.

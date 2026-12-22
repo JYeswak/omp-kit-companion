@@ -78,8 +78,8 @@ import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal, pro
 import { PROFILE_RECIPE_KINDS, renderRecipe } from "./profile-recipes.ts";
 import { confirmMutation, renderOutput, type PresentationResult } from "./output.ts";
 import { readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
-import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts";
-import { inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
+import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts"; import { inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
+import { graphHygieneCommand } from "./graph-hygiene.ts";
 import { runFastTest, type FastTestReport } from "./test-runner.ts";
 import { bundledTestVerdict } from "./test-verdict.ts";
 import { parseRepeatReceipt, repeatScenarioResult, repeatVerdict, type RepeatReceipt } from "./repeat-stats.ts";
@@ -228,8 +228,8 @@ registerCommandHandler("disk-admit", (request) => {
 		freeBytes: result.freeBytes, neededBytes: result.neededBytes, floorBytes: result.floorBytes, text: line };
 	return { code: result.allowed ? 0 : 10, data, verification: "PERFORMED" };
 });
-registerCommandHandler("writewatch census", writewatchCommand);
-registerCommandHandler("writewatch coverage", writewatchCommand); registerCommandHandler("tick run", tickCommand); registerCommandHandler("tick report", tickCommand); registerCommandHandler("tick prove", tickCommand); registerCommandHandler("tick selftest", tickCommand); registerCommandHandler("loop", loopCommand);
+registerCommandHandler("writewatch census", writewatchCommand); registerCommandHandler("writewatch coverage", writewatchCommand); registerCommandHandler("tick run", tickCommand); registerCommandHandler("tick report", tickCommand); registerCommandHandler("tick prove", tickCommand); registerCommandHandler("tick selftest", tickCommand); registerCommandHandler("loop", loopCommand);
+registerCommandHandler("graph hygiene", graphHygieneCommand);
 registerCommandHandler("tools verify", toolsVerifyCommand);
 registerCommandHandler("tools catalog", toolsCatalogCommand);
 registerCommandHandler("tools update", toolsUpdateCommand);

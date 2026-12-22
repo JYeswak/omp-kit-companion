@@ -186,10 +186,6 @@ omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id 
 omp-kit goal-swap SESSION PANE "objective" --json # drop, confirm, set; prove new id
 omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
-omp-kit scratch plan --json                  # reap report over scratch roots
-omp-kit ci status --json                     # cached CI, never calls GitHub
-omp-kit ci wait --repo OWNER/REPO --sha abc1234 --json # cache events; CI, since now, 3600 s
-omp-kit heavy --label cli-tests -- bun test tests/cli   # load-admitted, nice 10
 ```
 
 `fleet liveset` compares local running seats with the operator-owned
@@ -515,6 +511,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit heavy` | `heavy [--label LABEL] [--lane NAME] [--no-wait] [--max-runtime S] -- COMMAND [ARG ...]` | Load/disk-admitted command at nice 10 (75 deferred, 124 over budget, 69 unobserved) | `omp-kit heavy --label cli-tests -- bun test tests/cli` |
 | `omp-kit disk-admit` | `disk-admit --bytes N` | Large-byte admission: exit 10 under floor+burst, 1 unjudged | `omp-kit disk-admit --bytes 3221225472` |
 | `omp-kit writewatch` | `writewatch census\|coverage` | Native census/coverage; incomplete coverage is typed, never green | `omp-kit writewatch coverage --json` |
+| `omp-kit graph hygiene` | `graph hygiene [--repo PATH] [--repair --yes] [--actor NAME]` | Report loose beads, stale assignments and unclaimable bv picks per goal; `--repair --yes` releases only stale assignments | `omp-kit graph hygiene --repo . --json` |
 | `omp-kit next` | `next --role worker\|director [--repo PATH] [--agent NAME] [--full-facts]` | Read-only stage, scoped action, or why it is blocked | `omp-kit next --role worker --agent Seat --json` |
 | `omp-kit grader next` | `grader next [--repo PATH] [--agent NAME]` | Select one prioritized grader action; unavailable sources read UNKNOWN, never empty | `OMP_KIT_GRADE_WAVE=/path/to/grade_wave.py omp-kit grader next --repo . --json` |
 | `omp-kit rch`, `omp-kit repro` | `rch lease --slots N --plan -- CMD`; `repro check --artifact CMD --hosts H1,H2` | `rch` plan (`status --json`); `repro` = two-host byte-identical build | `omp-kit repro check --artifact 'bun build' --hosts A,B --json` |
