@@ -3,7 +3,7 @@ import { cpus, loadavg } from "node:os";
 import process from "node:process";
 import { join } from "node:path";
 import { RUN_TIME_CAPS_MS } from "./service-run.ts";
-import { runSync } from "./kitlib/run.ts";
+import { run, runSync } from "./kitlib/run.ts";
 import { normalizeStart } from "./kitlib/proc.ts";
 import { readTernForegroundSync } from "./plane-tern.ts";
 import { listPaneSessionRows } from "./seat-from-session.ts";
@@ -23,13 +23,40 @@ export interface LoadCensus { schema_version: 1; sampled_at: string; verdict: Lo
 export interface LoadDoctorInput { processes?: readonly LoadProcess[]; panes?: readonly LoadPane[]; jobs?: readonly LoadJob[]; stateRoot?: string; machine?: Partial<LoadMachine>; now?: Date; ternProbe?: TernLoadProbe; ternEnv?: Readonly<Record<string, string | undefined>> }
 type TernLoadProbe = (argv: readonly string[], deadlineS: number) => string;
 
-function runText(args: readonly string[], deadlineS = 10): string {
+const PROBE_DEADLINE_S = 10;
+const PROBE_MAX_BYTES = 8 * 1024 * 1024;
+const PS = ["ps", "-axo", "pid=,ppid=,%cpu=,rss=,lstart=,stat=,command="] as const;
+const PANE_CWD = ["tmux", "list-panes", "-a", "-F", "#{session_name}|#{window_index}.#{pane_index}|#{pane_pid}|#{pane_current_path}"] as const;
+const TOP = ["top", "-l", "1", "-n", "0"] as const;
+const MEMORY = ["memory_pressure", "-Q"] as const;
+const DISK = ["iostat", "-d"] as const;
+
+type ProbeSample = { text: string; missing: "timeout" | "unavailable" | null };
+
+function probeEnvironment(): Record<string, string> {
+	const env: Record<string, string> = { LC_ALL: "C" };
+	for (const [key, value] of Object.entries(process.env)) if (key !== "LC_ALL" && typeof value === "string") env[key] = value;
+	return env;
+}
+
+function runText(args: readonly string[], deadlineS = PROBE_DEADLINE_S): string {
 	try {
-		const child = runSync(args, { deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } });
+		// Never inherit a checkout cwd: a sync probe must not wait on a hung mount either.
+		const child = runSync(args, { deadline_s: deadlineS, max_output_bytes: PROBE_MAX_BYTES, cwd: "/", env: probeEnvironment() });
 		return child.rc === 0 && !child.truncated ? new TextDecoder().decode(child.stdout) : "";
 	} catch {
 		return "";
 	}
+}
+
+async function watchProbe(args: readonly string[], deadlineS: number, env: Record<string, string>): Promise<ProbeSample> {
+	try {
+		// The writer must not inherit a checkout cwd or synchronously wait on mount I/O.
+		const result = await run(args, { cwd: "/", env, deadline_s: deadlineS, grace_s: 0.2, max_output_bytes: PROBE_MAX_BYTES });
+		if (result.timed_out) return { text: "", missing: "timeout" };
+		if (result.rc === 0 && !result.truncated) return { text: new TextDecoder().decode(result.stdout), missing: null };
+	} catch { /* one unreadable probe must not erase the observations that answered */ }
+	return { text: "", missing: "unavailable" };
 }
 
 function cpuTimeMs(started: NodeJS.CpuUsage): number {
@@ -180,42 +207,56 @@ function paneAgent(pane: LoadPane, processes: readonly LoadProcess[], parent: Re
 	return job?.agent ?? "shell";
 }
 
-function collectMachine(): LoadMachine {
+function machineFromProbes(top: string, memory: string, disk: string): LoadMachine {
 	const loads = loadavg();
-	const top = runText(["top", "-l", "1", "-n", "0"]);
 	const cpu = top.match(/CPU usage:\s*([\d.]+)% user,\s*([\d.]+)% sys,\s*([\d.]+)% idle/i);
-	const pressure = parseMemoryPressure(runText(["memory_pressure", "-Q"]));
-	const disk_iops = parseDiskIops(runText(["iostat", "-d"]));
+	const pressure = parseMemoryPressure(memory);
+	const disk_iops = parseDiskIops(disk);
 	return { load1: loads[0] ?? 0, load5: loads[1] ?? 0, load15: loads[2] ?? 0, ncpu: cpus().length, cpu_user_pct: cpu ? Number(cpu[1]) : null, cpu_sys_pct: cpu ? Number(cpu[2]) : null, cpu_idle_pct: cpu ? Number(cpu[3]) : null, memory_pressure: pressure, disk_iops };
+}
+
+function collectMachine(): LoadMachine {
+	return machineFromProbes(runText(TOP), runText(MEMORY), runText(DISK));
 }
 
 function defaultStateRoot(): string {
 	return join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), "omp-kit", "load");
 }
 
-function readJobs(stateRoot: string, processes: readonly LoadProcess[]): { jobs: LoadJob[]; stale: string[] } {
+function readJobs(stateRoot: string, processes: readonly LoadProcess[] | null): { jobs: LoadJob[]; stale: string[] } {
 	const dir = join(stateRoot, "jobs");
-	const processByPid = new Map(processes.map(item => [item.pid, item]));
+	const processByPid = processes === null ? null : new Map(processes.map(item => [item.pid, item]));
 	const jobs: LoadJob[] = [];
 	const stale: string[] = [];
 	try {
 		for (const file of readdirSync(dir).filter(name => name.endsWith(".json")).sort()) {
 			const path = join(dir, file);
+			let job: LoadJob;
 			try {
-				const job = JSON.parse(readFileSync(path, "utf8")) as LoadJob;
-				const current = processByPid.get(job.pid);
-				if (!alive(job.pid) || (job.process_start && current?.start_time
-					&& normalizeStart(job.process_start) !== normalizeStart(current.start_time))) {
-					stale.push(job.id);
-					try { unlinkSync(path); } catch {}
-				} else if (current) {
-					jobs.push(job);
-				}
-				// A live owner absent from this sample may have started after `ps`; do not remove its lease.
+				const parsed = JSON.parse(readFileSync(path, "utf8")) as LoadJob | null;
+				if (typeof parsed !== "object" || parsed === null || typeof parsed.id !== "string" || !Number.isSafeInteger(parsed.pid)) throw new TypeError("invalid job record");
+				job = parsed;
 			} catch {
+				// Reaping an unreadable record also requires an observed process inventory.
+				if (processByPid === null) continue;
 				stale.push(file);
 				try { unlinkSync(path); } catch {}
+				continue;
 			}
+			if (processByPid === null) {
+				// A missing process snapshot cannot authorize reaping a registered job.
+				jobs.push(job);
+				continue;
+			}
+			const current = processByPid.get(job.pid);
+			if (!alive(job.pid) || (job.process_start && current?.start_time
+				&& normalizeStart(job.process_start) !== normalizeStart(current.start_time))) {
+				stale.push(job.id);
+				try { unlinkSync(path); } catch {}
+			} else if (current) {
+				jobs.push(job);
+			}
+			// A live owner absent from this sample may have started after `ps`; do not remove its lease.
 		}
 	} catch {}
 	return { jobs, stale };
@@ -278,9 +319,9 @@ function processFindings(processes: readonly LoadProcess[], panes: readonly Load
 
 export function censusLoad(input: LoadDoctorInput = {}): LoadCensus {
 	const startedCpu = process.cpuUsage();
-	const processes = [...(input.processes ?? parsePsSnapshot(runText(["ps", "-axo", "pid=,ppid=,%cpu=,rss=,lstart=,stat=,command="]), true))];
+	const processes = [...(input.processes ?? parsePsSnapshot(runText(PS), true))];
 	const panes = input.panes ?? [
-		...parseTmuxSnapshot(runText(["tmux", "list-panes", "-a", "-F", "#{session_name}|#{window_index}.#{pane_index}|#{pane_pid}|#{pane_current_path}"])),
+		...parseTmuxSnapshot(runText(PANE_CWD)),
 		...collectTernPanes(processes, input.ternProbe ?? runText, input.ternEnv),
 	];
 	const ledger = input.jobs ? { jobs: [...input.jobs], stale: [] as string[] } : readJobs(input.stateRoot ?? defaultStateRoot(), processes);
@@ -344,6 +385,40 @@ export function censusLoad(input: LoadDoctorInput = {}): LoadCensus {
 	const causes = findings.slice(0, 5).map(item => `pid=${item.pid} ${item.owner} ${item.cpu_pct.toFixed(1)}% age=${item.elapsed_s ?? "unknown"}s ${item.cause_class} ${item.command}`).join(", ");
 	const sampleCostMs = cpuTimeMs(startedCpu);
 	return { schema_version: 1, sampled_at: (input.now ?? new Date()).toISOString(), verdict, reason, machine, consumers: ordered, system_groups: systemGroups, processes: findings, cause_classes: causeClasses, lsp_counts: { total: Object.values(lsp).reduce((a, b) => a + b, 0), by_session: lsp }, heavy_jobs: heavyJobs, stale_jobs_reaped: ledger.stale, contention_streak: verdict === "CONTENDED" ? 1 : 0, sample_cost_ms: sampleCostMs, text: `${verdict}: ${reason}; ${heavyText}; top=${causes}` };
+}
+
+/** WATCHBLIND1: give the watcher one window and keep the observations that answered. */
+export async function sampleLoadWatch(stateRoot: string, deadlineS = PROBE_DEADLINE_S) {
+	const env = probeEnvironment();
+	const windowEnd = performance.now() + Math.max(1, deadlineS) * 1000;
+	const [ps, paneCwd, top, memory, disk] = await Promise.all([
+		watchProbe(PS, deadlineS, env), watchProbe(PANE_CWD, deadlineS, env), watchProbe(TOP, deadlineS, env),
+		watchProbe(MEMORY, deadlineS, env), watchProbe(DISK, deadlineS, env),
+	]);
+	const processes = parsePsSnapshot(ps.text, true);
+	const remainingS = (windowEnd - performance.now()) / 1_000;
+	// Tern attribution spends only what is left of the same window and never inherits the checkout cwd.
+	const ternPanes = remainingS > 0
+		? collectTernPanes(processes, (argv, probeDeadlineS) => runText(argv, Math.min(remainingS, probeDeadlineS)), env)
+		: [];
+	const panes = [...parseTmuxSnapshot(paneCwd.text), ...ternPanes];
+	const unavailable: string[] = [];
+	if (processes.length === 0) unavailable.push("ps");
+	if (paneCwd.missing) unavailable.push("tmux");
+	if (top.missing) unavailable.push("top");
+	if (memory.missing) unavailable.push("memory_pressure");
+	if (disk.missing) unavailable.push("iostat");
+	const census = censusLoad({
+		stateRoot, processes, panes,
+		machine: machineFromProbes(top.text, memory.text, disk.text),
+		...(processes.length === 0 ? { jobs: readJobs(stateRoot, null).jobs } : {}),
+	});
+	// OBSERVED refers to pane attribution, not proof that the mount is healthy.
+	const mount_probe = paneCwd.missing
+		? { status: "UNKNOWN" as const, reason: paneCwd.missing }
+		: { status: "OBSERVED" as const, reason: null };
+	if (unavailable.length) census.text += `; probes unavailable: ${unavailable.join(", ")}`;
+	return Object.assign(census, { mount_probe, unavailable_probes: unavailable });
 }
 
 export function writeCensus(stateRoot: string, census: LoadCensus): void {

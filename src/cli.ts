@@ -863,9 +863,9 @@ function secretsDoctor(request: ParsedCommand): CliResult {
 	const report = inspectSecrets(secretsScanInputFromEnv(process.env, { ...(typeof root === "string" ? { root } : {}), staged: request.flags.has("--staged"), cwd: process.cwd() }));
 	return { code: report.overall === "PASS" ? 0 : report.overall === "FAIL" ? 1 : 3, data: report, commands: ["omp-kit doctor --scope secrets --json"], verification: report.overall === "UNVERIFIED" ? "UNVERIFIED" : "PERFORMED" };
 }
-function loadWatchCommand(): CliResult {
+async function loadWatchCommand(): Promise<CliResult> {
 	const stateRoot = join(process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local", "state"), "omp-kit", "load");
-	const report = runLoadWatch(stateRoot);
+	const report = await runLoadWatch(stateRoot);
 	return { code: 0, data: { scope: "load", overall: report.verdict, ...report }, commands: ["omp-kit load watch --json"], verification: "PERFORMED" };
 }
 function readJsonFile(path: string, label: string): unknown {
@@ -3967,8 +3967,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") childEnv[key] = value;
 		if (job.name === "load-watch") {
 			const stateRoot = join(process.env.XDG_STATE_HOME ?? join(home, ".local", "state"), "omp-kit", "load");
-			const report = runLoadWatch(stateRoot);
-			lock.release();
+			const report = await runLoadWatch(stateRoot).finally(() => lock.release());
 			const alert = loadAlert(report);
 			const alerted = alert === null ? null : notifyJobFailure({ title: "omp-kit: machine overloaded", message: alert,
 				platform: process.platform, run: defaultRunner, notifySendPresent: Bun.which("notify-send") !== null });

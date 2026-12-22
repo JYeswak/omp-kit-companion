@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdi
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "./paths.ts";
 import { inspectStateRoot, repairStateRootMode } from "./state-root.ts";
-import { censusLoad, writeCensus } from "./load-doctor.ts";
+import { sampleLoadWatch, writeCensus } from "./load-doctor.ts";
 import { checkPlistContract, checkSystemdContract, KIT_UPDATE_REPO_PATTERN, plistEnvironment, systemdEnvironment, unquoteUnit } from "./service-contract.ts";
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
@@ -337,8 +337,8 @@ function servicePath(home: string): string {
 }
 
 const LOG_THRESHOLD_BYTES = 50 * 1024 * 1024;
-export function runLoadWatch(stateRoot: string) {
-	const census = censusLoad({ stateRoot });
+export async function runLoadWatch(stateRoot: string, probeDeadlineS?: number) {
+	const census = await sampleLoadWatch(stateRoot, probeDeadlineS);
 	writeCensus(stateRoot, census);
 	return census;
 }
