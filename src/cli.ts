@@ -100,7 +100,7 @@ import { ledgerRetentionMountRefusal, retainStateLedgers, type LedgerRetentionRe
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
-import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts";
+import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
@@ -5494,7 +5494,7 @@ async function checkoutsCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 	return refusal("UNKNOWN_CHECKOUTS_COMMAND", `Unknown checkouts subcommand: ${sub}`, "Run omp-kit help checkouts for exact grammar.");
 }
-for (const subcommand of ["plan", "reap"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand);
+for (const subcommand of ["plan", "reap"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
 
 async function scratchIndexLockCommand(request: ParsedCommand): Promise<CliResult> {
 	const repoFlag = request.flags.get("--repo");

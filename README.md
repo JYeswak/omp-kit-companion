@@ -269,10 +269,6 @@ not `PASS`. Exit codes: 0 success, 1 finding, 2 usage or blocked, 3 unavailable,
 See [native-OMP guide](docs/native-omp.md). The kit does not install OMP, models,
 providers or profiles, or implicitly enable policy or extensions.
 
-## Comparison
-
-Moved to [docs/comparison.md](docs/comparison.md).
-
 ## Installation
 
 - **To install:** `curl`, Python 3.9+, Git and GitHub CLI (`gh` 2.69+; the
@@ -404,14 +400,12 @@ KIT="${KIT:-$HOME/.local/opt/omp-kit/bin/omp-kit}"
 3. Prove the shipped rules match as intended on your OMP:
 
 ```sh verified rc=0 contains='"status":"PASS"'
-KIT="${KIT:-$HOME/.local/opt/omp-kit/bin/omp-kit}"
 "$KIT" test --json
 ```
 
 4. Preview the rule install:
 
 ```sh verified rc=0 contains='"action":"PLAN"'
-KIT="${KIT:-$HOME/.local/opt/omp-kit/bin/omp-kit}"
 "$KIT" apply rules --plan --json
 ```
 
@@ -537,6 +531,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
+| `omp-kit checkout` | `checkout new --bead ID --purpose P [--lease 8h]` | Stamped per-seat checkout under the cap; a ninth refuses `CHECKOUT_CAP` | `omp-kit checkout new --bead ID --purpose build --json` |
 | `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; report and keep unique edits unless HEAD's receipt marks them `keep-origin`. | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
@@ -673,10 +668,6 @@ plugin (step 2): `omp plugin uninstall omp-kit-companion`. Then `rm -rf
 present. Receipts stay under the state root (`$XDG_STATE_HOME/omp-kit`, else
 `~/.local/state/omp-kit`) unless removed too.
 
-## Troubleshooting
-
-Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
-
 ## Limitations
 
 - **Source checkouts:** `bun src/cli.ts` reports `kit` and `manifest` as `FAIL`
@@ -704,10 +695,6 @@ Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
   `flywheel` needs a tracker database.
 
 Tried and failed: [NEGATIVE_EVIDENCE.md](NEGATIVE_EVIDENCE.md); planned: [ROADMAP.md](ROADMAP.md).
-
-## FAQ
-
-Moved to [docs/faq.md](docs/faq.md).
 
 ## About Contributions
 

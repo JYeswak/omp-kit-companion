@@ -132,5 +132,18 @@ run OVNFS_REAL="$TMP/realbin/ovnfs" XDG_STATE_HOME="$TMP/xdg" -- --mount "$TMP/p
 [ "$RC" -eq 0 ] && reached
 check "OVNFS_REAL selects the backend" $?
 
+# 8. OVNFS-OWNER1: raw creation on the managed state gets early feedback; an isolated mount passes.
+mkdir -p "$HOME/.local/state/omp-kit/ovnfs-broker"
+printf '{"schema_version":1,"seats":[]}\n' > "$HOME/.local/state/omp-kit/ovnfs-broker/seats.json"
+run -- new --name raw
+[ "$RC" -eq 2 ] && not_reached && said "omp-kit checkout new" && said "CHECKOUT_CAP"
+check "managed state raw new: rc 2, real ovnfs never runs, message names the stamped command" $?
+run -- --mount "$TMP/private-mount" new --name private
+[ "$RC" -eq 0 ] && reached && printf '%s' "$CALL" | grep -Fqx "argv=--mount $TMP/private-mount new --name private"
+check "managed state with an isolated private mount passes through" $?
+run -- status
+[ "$RC" -eq 0 ] && reached && printf '%s' "$CALL" | grep -Fqx 'argv=status'
+check "managed state status still passes through" $?
+
 printf '%s: %s cases, %s failed\n' "ovnfs-shim.test.sh" "$CASES" "$FAILS"
 [ "$FAILS" -eq 0 ]
