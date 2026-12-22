@@ -99,6 +99,19 @@ if [ "$exempt" = 0 ]; then
 	fi
 	want_state=$(canon "$want_state")
 	want_mount=$(canon "$want_mount")
+	# OVNFS-OWNER1: early feedback only. Raw creation on the managed state would bypass the per-seat cap
+	# and its schema-1 stamp; the broker and its OS ACL enforce beyond this shell message.
+	if [ "$command_word" = new ] && [ "$want_mount" = "$live_mount" ]; then
+		managed_base=$(canon "${XDG_STATE_HOME:-$HOME/.local/state}")
+		if [ -f "$managed_base/omp-kit/ovnfs-broker/seats.json" ]; then
+			{
+				printf 'ovnfs-shim: refused. Raw ovnfs new on the managed state would create an unstamped checkout outside the owner cap.\n'
+				printf 'Run omp-kit checkout new --bead ID --purpose build; slot 9 refuses CHECKOUT_CAP with the oldest instance and its settle command.\n'
+				printf 'For an isolated private mount, pass --mount <a different private directory>; no checkout was created.\n'
+			} >&2
+			exit 2
+		fi
+	fi
 	if [ "$want_state" != "$live_state" ] && [ "$want_mount" = "$live_mount" ]; then
 		{
 			printf 'ovnfs-shim: refused. This command would run an ovnfs daemon on state %s, not the live daemon state %s,\n' "$want_state" "$live_state"

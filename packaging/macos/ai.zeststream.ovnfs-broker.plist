@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ai.zeststream.ovnfs-broker — OVNFS-OWNER1 (ompkit-4ssfue.1).
+  Rendered by scripts/install-ovnfs-broker.sh provision/enroll/cutover into
+  ~/Library/LaunchAgents/ai.zeststream.ovnfs-broker.plist. The broker runs under
+  the enrolled owner principal and is the one writer of the managed owner state.
+  @KIT@ is the installed absolute omp-kit executable, @WORKSPACE@ the absolute
+  managed workspace, @STATE@ the private broker state directory and @LOG@ the
+  broker log path. The broker never reads a shell's AGENT_NAME as authority.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.zeststream.ovnfs-broker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@KIT@</string>
+    <string>checkout</string>
+    <string>broker</string>
+    <string>--workspace</string>
+    <string>@WORKSPACE@</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@WORKSPACE@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>XDG_STATE_HOME</key>
+    <string>@STATE@</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+</dict>
+</plist>
