@@ -20,6 +20,14 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { YAML } from "bun";
 import { defaultCachePath, INDEX_SCHEMA, launchProfile } from "./skill-find.ts";
+import {
+	coverageKey,
+	isGenericPlaceholderReason,
+	planBoxIndex,
+	priorCoverageMap,
+	TYPED_BOX_REF,
+	validItemCoverage,
+} from "./planning-coverage.ts";
 
 export type PlanSkillItem = { item: string; covered_by: string | null; reason: string | null };
 export type PlanSkillChosen = { skill: string; author?: string; source?: string; items: PlanSkillItem[] };
@@ -371,31 +379,39 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 	const rank = options.rank ?? tokenRanker(corpus);
 	const top = options.top ?? 3;
 	const meta = new Map(corpus.map((row) => [row.name, row]));
-	const chosenFor = (skill: string): PlanSkillChosen => {
+	const outPath = options.outPath ?? join(dirname(options.planPath), "skills.json");
+	const prior = priorCoverageMap(loadPlanSkills(outPath).doc);
+	const chosenFor = (sectionId: string, headingPath: string, textSha256: string, skill: string): PlanSkillChosen => {
 		const row = meta.get(skill);
 		const names = SKILL_MUST_ITEMS[skill] ?? [`apply ${skill}'s must-have items to this section`];
 		return {
 			skill,
 			...(row?.author ? { author: row.author } : {}),
 			...(row?.source ? { source: row.source } : {}),
-			items: names.map((item) => ({ item, covered_by: null, reason: null })),
+			items: names.map((item) => {
+				const kept = prior.get(coverageKey(sectionId, headingPath, textSha256, skill, item));
+				return { item, covered_by: kept?.covered_by ?? null, reason: kept?.reason ?? null };
+			}),
 		};
 	};
 	const rows: PlanSkillSection[] = sections.map((section, index) => {
 		const ranked = rank(section.text, section.heading_path).slice(0, 10);
 		const traits = planTraits([section]);
-		const chosen: PlanSkillChosen[] = ranked.slice(0, top).map((r) => chosenFor(r.skill));
+		const sectionId = `s${String(index + 1).padStart(3, "0")}`;
+		const textSha256 = hashText(section.text);
+		const chosenForSection = (skill: string): PlanSkillChosen => chosenFor(sectionId, section.heading_path, textSha256, skill);
+		const chosen: PlanSkillChosen[] = ranked.slice(0, top).map((r) => chosenForSection(r.skill));
 		// Always-on families are added by rule, not by score (J-2026-12-18-46): every family for a
 		// trait is required even when the ranker did not surface it.
 		for (const trait of traits) {
 			for (const required of TRAIT_FAMILIES[trait] ?? []) {
-				if (!chosen.some((c) => c.skill === required)) chosen.push(chosenFor(required));
+				if (!chosen.some((c) => c.skill === required)) chosen.push(chosenForSection(required));
 			}
 		}
 		return {
-			section_id: `s${String(index + 1).padStart(3, "0")}`,
+			section_id: sectionId,
 			heading_path: section.heading_path,
-			text_sha256: hashText(section.text),
+			text_sha256: textSha256,
 			traits,
 			ranked,
 			chosen,
@@ -408,15 +424,8 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 		corpus_fingerprint: corpusFingerprint(corpus),
 		sections: rows,
 	};
-	const outPath = options.outPath ?? join(dirname(options.planPath), "skills.json");
 	writeFileSync(outPath, `${JSON.stringify(doc, null, 1)}\n`);
 	return { doc, outPath, findings: checkPlanSkills(doc, { planText, corpus }) };
-}
-
-function validItemCoverage(item: PlanSkillItem): boolean {
-	const hasBox = typeof item.covered_by === "string" && item.covered_by.trim() !== "";
-	const hasReason = typeof item.reason === "string" && item.reason.trim() !== "";
-	return hasBox !== hasReason;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -537,13 +546,14 @@ export function checkPlanSkills(doc: PlanSkillsDoc, context: PlanSkillsContext =
 			}
 		}
 	}
+	const planBoxes = context.planText === undefined ? null : planBoxIndex(context.planText);
 	const traits = new Set<string>();
 	for (const section of doc.sections) if (Array.isArray(section.traits)) for (const trait of section.traits) traits.add(trait);
 	for (const trait of [...traits].sort()) {
 		for (const family of TRAIT_FAMILIES[trait] ?? []) {
 			const covered = doc.sections.some((section) =>
 				Array.isArray(section.chosen) && section.chosen.some((c) => c.skill === family && Array.isArray(c.items) &&
-					c.items.length > 0 && c.items.every(validItemCoverage)),
+					c.items.length > 0 && c.items.every((item) => validItemCoverage(item, planBoxes))),
 			);
 			if (!covered) {
 				findings.push(finding("SKILL_UNCOVERED", null,
@@ -574,6 +584,35 @@ export function checkPlanSkills(doc: PlanSkillsDoc, context: PlanSkillsContext =
 					findings.push(finding("SKILL_ITEM_UNCOVERED", section.section_id,
 						`${section.heading_path}: ${chosen.skill} item '${item.item}' ${detail}`,
 						"Name the acceptance box that covers the item, or write the not-applicable reason"));
+				} else if (box !== "") {
+					const where = `${section.heading_path}: ${chosen.skill} item '${item.item}'`;
+					const match = TYPED_BOX_REF.exec(box);
+					if (match === null) {
+						findings.push(finding("SKILL_UNCOVERED", section.section_id,
+							`${where} covered_by '${box}' is not a typed plan box reference (§<section> row <row-id>)`,
+							"Name a real plan table row as §<section> row <row-id>, or write why the item does not apply"));
+					} else if (planBoxes === null) {
+						findings.push(finding("SKILL_UNCOVERED", section.section_id,
+							`${where} covered_by '${box}' cannot resolve without the plan text`,
+							"Check skills.json beside a readable plan so typed box references resolve against the plan"));
+					} else {
+						const sectionNumber = match[1]!;
+						const rowId = match[2]!;
+						const rows = planBoxes.get(sectionNumber);
+						if (rows === undefined) {
+							findings.push(finding("SKILL_UNCOVERED", section.section_id,
+								`${where} covered_by '${box}' does not resolve: section §${sectionNumber} is not in the plan`,
+								"Reference a numbered section and table row that exist in the current plan"));
+						} else if (!rows.has(rowId)) {
+							findings.push(finding("SKILL_UNCOVERED", section.section_id,
+								`${where} covered_by '${box}' does not resolve: row ${rowId} is not a table row in section §${sectionNumber}`,
+								"Reference a real table row ID beneath the named section in the current plan"));
+						}
+					}
+				} else if (isGenericPlaceholderReason(reason)) {
+					findings.push(finding("SKILL_UNCOVERED", section.section_id,
+						`${section.heading_path}: ${chosen.skill} item '${item.item}' reason '${reason}' is a generic placeholder`,
+						"Write a specific reason why this item does not apply, or name the plan table row that covers it"));
 				}
 			}
 		}

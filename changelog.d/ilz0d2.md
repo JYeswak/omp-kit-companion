@@ -1,0 +1,2 @@
+- Planning-skills coverage now requires a resolvable typed plan box reference (`§<section> row <row-id>`) or a specific N/A reason; generic or unresolved references fail with `SKILL_UNCOVERED`.
+- Rerunning planning skills now preserves existing section, skill, and item coverage answers (`covered_by` and `reason`) when the section heading, section text, and item text are unchanged; changed sections or items start uncovered.

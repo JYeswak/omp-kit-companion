@@ -96,6 +96,20 @@ A small CLI that reads a plan file and prints a report. The verbs table below is
 
 - \`REQ-1\`: Record the declared work item during conversion.
 
+## 30. Acceptance boxes
+
+| box | proof |
+| --- | --- |
+| 30a | Run the work item's acceptance command in an isolated checkout |
+| 30b | Record a non-author review of the candidate diff |
+| 30c | Match the landed diff to the reviewed diff |
+
+## 31. Cross-section rows
+
+| box | proof |
+| --- | --- |
+| 31a | A row in section 31 that must not resolve from section 30 |
+
 ## End state
 
 The command prints its report and exits 0. The finished tool lists findings in the report.
@@ -169,23 +183,29 @@ The installer ships install.sh (curl -fsSL). Python tooling lives in tool.py; Ty
 | what | why | how | gate | mutant |
 | --- | --- | --- | --- | --- |
 | all | all | tdd | G1 | drop row |
+
+## 30. Acceptance boxes
+
+| box | proof |
+| --- | --- |
+| 30a | One resolvable acceptance table row for every family skill |
 `;
 
 const POSITIVE_BOXES: Record<string, string> = {
-	"agent-ergonomics-and-intuitiveness-maximization-for-cli-tools": "box: CLI replay and exit codes",
-	"canonical-cli-scoping": "box: CLI argv scope",
-	"shippable-cli-bar": "box: shippable CLI bar",
-	"installer-workmanship": "box: install/uninstall",
-	"python-best-practices": "box: pytest and lint",
-	"typescript-best-practices": "box: tsc and tests",
-	"rust-best-practices": "box: cargo clippy and test",
-	"schema-validator-duo": "box: schema/validator pair",
-	"testing-schema-pinned-fixtures": "box: pinned schema fixtures",
-	"frontend-foundations": "box: frontend story and check",
-	"backend-foundations": "box: service contract",
-	"oracle-gates": "box: tests table gate rungs",
-	"fix-flaky-tests": "box: determinism rule per test row",
-	"how-we-work": "box: two-machine byte compare",
+	"agent-ergonomics-and-intuitiveness-maximization-for-cli-tools": "§30 row 30a",
+	"canonical-cli-scoping": "§30 row 30a",
+	"shippable-cli-bar": "§30 row 30a",
+	"installer-workmanship": "§30 row 30a",
+	"python-best-practices": "§30 row 30a",
+	"typescript-best-practices": "§30 row 30a",
+	"rust-best-practices": "§30 row 30a",
+	"schema-validator-duo": "§30 row 30a",
+	"testing-schema-pinned-fixtures": "§30 row 30a",
+	"frontend-foundations": "§30 row 30a",
+	"backend-foundations": "§30 row 30a",
+	"oracle-gates": "§30 row 30a",
+	"fix-flaky-tests": "§30 row 30a",
+	"how-we-work": "§30 row 30a",
 };
 
 function withNoCacheEnv<T>(cacheDir: string, fn: () => T): T {
@@ -344,7 +364,7 @@ test("PLANSKILLS1-control: the same plan with every item covered by a box or rea
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const doc = readSkillsJson(planPath);
 	coverEveryItem(doc, (skill, _item, index) => index % 2 === 0
-		? { covered_by: `box-${index + 1}` }
+		? { covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }
 		: { reason: `not applicable in this control plan (${skill})` });
 	writeSkillsJson(planPath, doc);
 	const corpus = readSkillCorpus([skillsRoot]);
@@ -356,6 +376,110 @@ test("PLANSKILLS1-control: the same plan with every item covered by a box or rea
 	expect(score.status).toBe("PASS");
 	expect(scorePlanningFleet([score], tuning).status).toBe("PASS");
 });
+
+test("PLANSKILLS1-planted-typedbox: a generic covered_by label gets SKILL_UNCOVERED naming the section, skill, item and reference", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("typedbox-planted");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const doc = readSkillsJson(planPath);
+	coverEveryItem(doc, () => ({ covered_by: "box: generic label" }));
+	writeSkillsJson(planPath, doc);
+	const generic = readSkillsBesidePlan(planPath, { corpus: readSkillCorpus([skillsRoot]) }).findings
+		.find((finding) => finding.code === "SKILL_UNCOVERED" && finding.detail.includes("box: generic label"));
+	expect(generic).toBeDefined();
+	const section = doc.sections[0]!;
+	expect(generic?.section_id).toBe(section.section_id);
+	for (const part of [section.heading_path, section.chosen[0]!.skill, section.chosen[0]!.items[0]!.item, "box: generic label"])
+		expect(generic?.detail).toContain(part);
+});
+
+test("PLANSKILLS1-control-typedbox: a typed ref resolves against plan sections/rows and passes, while missing section, missing row and other-section rows are refused", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("typedbox-control");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const doc = readSkillsJson(planPath);
+	coverEveryItem(doc, (_skill, _item, index) => ({ covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }));
+	writeSkillsJson(planPath, doc);
+	const corpus = readSkillCorpus([skillsRoot]);
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings).toEqual([]);
+	expect(checkPlanSkills(doc, { planText: CLI_PLAN, corpus })).toEqual([]);
+
+	const withDetail = structuredClone(doc);
+	withDetail.sections[0]!.chosen[0]!.items[0]!.covered_by = "§30 row 30a — run in an isolated checkout";
+	expect(checkPlanSkills(withDetail, { planText: CLI_PLAN, corpus })).toEqual([]);
+
+	for (const [label, ref, expected] of [
+		["missing section", "§99 row 30a", "section §99"],
+		["missing row", "§30 row 99z", "row 99z is not a table row in section §30"],
+		["other section", "§31 row 30a", "row 30a is not a table row in section §31"],
+	] as const) {
+		const changed = structuredClone(doc);
+		changed.sections[0]!.chosen[0]!.items[0]!.covered_by = ref;
+		expect(checkPlanSkills(changed, { planText: CLI_PLAN, corpus }).some((finding) =>
+			finding.code === "SKILL_UNCOVERED" && finding.detail.includes(ref) && finding.detail.includes(expected)), label).toBe(true);
+	}
+});
+
+test("PLANSKILLS1-reason-placeholders: a specific N/A reason passes while bare placeholders are refused", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("typedbox-reasons");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const [doc, corpus] = [readSkillsJson(planPath), readSkillCorpus([skillsRoot])];
+	coverEveryItem(doc, () => ({ reason: "No installer ships in this plan." }));
+	expect(checkPlanSkills(doc, { planText: CLI_PLAN, corpus })).toEqual([]);
+	for (const placeholder of ["not applicable", "N/A", "n/a", "n.a.", "N.A.", "none", "TODO"]) {
+		const generic = structuredClone(doc);
+		coverEveryItem(generic, () => ({ reason: placeholder }));
+		expect(checkPlanSkills(generic, { planText: CLI_PLAN, corpus })
+			.some((finding) => finding.code === "SKILL_UNCOVERED" && finding.detail.includes(`reason '${placeholder}'`) && /generic placeholder/.test(finding.detail)), placeholder).toBe(true);
+	}
+});
+
+test("PLANSKILLS1-preserve: rerunning preserves existing (section, skill, item) coverage", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("preserve");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const covered = readSkillsJson(planPath);
+	coverEveryItem(covered, (skill, _item, index) => index % 2 === 0
+		? { covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }
+		: { reason: `not applicable in this preserve test (${skill})` });
+	writeSkillsJson(planPath, covered);
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const answers = (doc: PlanSkillsDoc) => doc.sections.flatMap((section) => section.chosen.flatMap((chosen) =>
+		chosen.items.map((item) => [section.section_id, chosen.skill, item.item, item.covered_by, item.reason].join("|"))));
+	expect(answers(readSkillsJson(planPath))).toEqual(answers(covered));
+	expect(readSkillsBesidePlan(planPath, { corpus: readSkillCorpus([skillsRoot]) }).findings).toEqual([]);
+}, fixtureDeadlineS(60) * 1000);
+
+test("PLANSKILLS1-preserve-negatives: changed section or item coverage is not carried over", async () => {
+	const { skillsRoot, planPath, cacheDir } = setupCliFixture("preserve-negatives");
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const covered = readSkillsJson(planPath);
+	coverEveryItem(covered, (skill, _item, index) => index % 2 === 0
+		? { covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }
+		: { reason: `not applicable in this negative test (${skill})` });
+	writeSkillsJson(planPath, covered);
+	const corpus = readSkillCorpus([skillsRoot]);
+	writeFileSync(planPath, CLI_PLAN.replace("A small CLI that reads a plan file and prints a report.", "A small CLI that reads a changed plan file and prints a report."));
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const afterSectionChange = readSkillsJson(planPath);
+	const changedSection = afterSectionChange.sections.find((section) => section.heading_path.endsWith("/ What it is"))!;
+	const unchangedSection = afterSectionChange.sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	for (const [section, expected] of [[changedSection, false], [unchangedSection, true]] as const)
+		expect(section.chosen.flatMap((chosen) => chosen.items)
+			.every((item) => (item.covered_by !== null || item.reason !== null) === expected)).toBe(true);
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings
+		.some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && finding.section_id === changedSection.section_id)).toBe(true);
+	writeFileSync(planPath, CLI_PLAN);
+	writeSkillsJson(planPath, covered);
+	const stale = structuredClone(covered);
+	const staleSection = stale.sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	const { item: originalItem } = staleSection.chosen[0]!.items[0]!;
+	staleSection.chosen[0]!.items[0]!.item = `${originalItem} (stale)`;
+	writeSkillsJson(planPath, stale);
+	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
+	const regeneratedSection = readSkillsJson(planPath).sections.find((section) => section.heading_path.endsWith("/ Verbs"))!;
+	const regeneratedItem = regeneratedSection.chosen.find((chosen) => chosen.skill === staleSection.chosen[0]!.skill)!
+		.items.find((item) => item.item === originalItem)!;
+	expect([regeneratedItem.covered_by, regeneratedItem.reason]).toEqual([null, null]);
+	expect(readSkillsBesidePlan(planPath, { corpus }).findings.some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && finding.section_id === regeneratedSection.section_id)).toBe(true);
+}, fixtureDeadlineS(60) * 1000);
 
 test("PLANSKILLS1-alternatives: positive boxes satisfy every family item, negative reasons satisfy alternatives, neither side fails", async () => {
 	const dir = scratchDir("alternatives");
@@ -429,6 +553,8 @@ test("traits and the splitter are deterministic and ordered", () => {
 		"PLAN — a new command / Verbs",
 		"PLAN — a new command / Tests",
 		"PLAN — a new command / Requirements",
+		"PLAN — a new command / 30. Acceptance boxes",
+		"PLAN — a new command / 31. Cross-section rows",
 		"PLAN — a new command / End state",
 		"PLAN — a new command / Work items",
 		"PLAN — a new command / Hypothesis: The new report finds more plan gaps",
@@ -447,7 +573,7 @@ test("PLANSKILLS1-validation: stale, extra/missing section, unknown skill, both-
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const corpus = readSkillCorpus([skillsRoot]);
 	const base = readSkillsJson(planPath);
-	coverEveryItem(base, () => ({ covered_by: "box-1" }));
+	coverEveryItem(base, () => ({ covered_by: "§30 row 30a" }));
 	expect(checkPlanSkills(base, { planText: CLI_PLAN, corpus })).toEqual([]);
 
 	const stale = checkPlanSkills(base, { planText: CLI_PLAN + "\n## Later\n\nExtra section.\n", corpus });
@@ -462,11 +588,11 @@ test("PLANSKILLS1-validation: stale, extra/missing section, unknown skill, both-
 	expect(checkPlanSkills(missing, { planText: CLI_PLAN, corpus }).some((finding) => finding.code === "SKILL_UNCOVERED" && /section/i.test(finding.detail))).toBe(true);
 
 	const unknown = structuredClone(base);
-	unknown.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "box-x", reason: null }] });
+	unknown.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "§30 row 30a", reason: null }] });
 	expect(checkPlanSkills(unknown, { planText: CLI_PLAN, corpus }).some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && /not in the installed skill corpus/i.test(finding.detail))).toBe(true);
 
 	const both = structuredClone(base);
-	both.sections[0]!.chosen[0]!.items[0] = { ...both.sections[0]!.chosen[0]!.items[0]!, covered_by: "box-1", reason: "also a reason" };
+	both.sections[0]!.chosen[0]!.items[0] = { ...both.sections[0]!.chosen[0]!.items[0]!, covered_by: "§30 row 30a", reason: "also a reason" };
 	expect(checkPlanSkills(both, { planText: CLI_PLAN, corpus }).some((finding) => finding.code === "SKILL_ITEM_UNCOVERED" && /both/i.test(finding.detail))).toBe(true);
 
 	const emptyId = structuredClone(base);
@@ -523,13 +649,13 @@ test("PLANSKILLS1-corpus-paths: unknown chosen skill and stale corpus fingerprin
 	const planText = CLI_PLAN;
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const covered = readSkillsJson(planPath);
-	coverEveryItem(covered, (_skill, _item, index) => ({ covered_by: `box-${index + 1}` }));
+	coverEveryItem(covered, (_skill, _item, index) => ({ covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }));
 	writeSkillsJson(planPath, covered);
 	const baseline = withCacheEnv(cacheDir, () => scorePlanningSnapshot(passingSnapshotFor(dir, "PLAN_cli.md", planText), tuning));
 	expect(baseline.metrics.plan_skills?.status).toBe("PASS");
 
 	const unknown = structuredClone(covered);
-	unknown.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "box-x", reason: null }] });
+	unknown.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "§30 row 30a", reason: null }] });
 	writeSkillsJson(planPath, unknown);
 	const unknownScore = withCacheEnv(cacheDir, () => scorePlanningSnapshot(passingSnapshotFor(dir, "PLAN_cli.md", planText), tuning));
 	expect(unknownScore.metrics.plan_skills?.status).toBe("FAIL");
@@ -584,7 +710,7 @@ test("PLANSKILLS1-real-corpus: normalized cache entries, differing dir names and
 	expect(chosenNames).toContain("agents/jeff-planning-enhanced");
 	expect(chosenNames).not.toContain("dir-diff");
 	expect(chosenNames).not.toContain("hidden-only");
-	coverEveryItem(doc, (_skill, _item, index) => ({ covered_by: `box-${index + 1}` }));
+	coverEveryItem(doc, (_skill, _item, index) => ({ covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }));
 	writeSkillsJson(planPath, doc);
 	withCacheEnv(cacheDir, () => {
 		expect(readSkillsBesidePlan(planPath).findings).toEqual([]);
@@ -600,7 +726,7 @@ test("PLANSKILLS1-no-cache: absent skill cache fails closed on score, fleet and 
 	writeFileSync(planPath, planText);
 	expect((await runPlanningSkillsCli(planPath, [skillsRoot], cacheDir)).code).toBe(0);
 	const doc = readSkillsJson(planPath);
-	coverEveryItem(doc, (_skill, _item, index) => ({ covered_by: `box-${index + 1}` }));
+	coverEveryItem(doc, (_skill, _item, index) => ({ covered_by: `§30 row ${["30a", "30b", "30c"][index % 3]!}` }));
 	const nocacheDir = scratchDir("no-cache-target");
 	const ncPlan = join(nocacheDir, "PLAN_nc.md");
 	writeFileSync(ncPlan, planText);
@@ -613,7 +739,7 @@ test("PLANSKILLS1-no-cache: absent skill cache fails closed on score, fleet and 
 	expect((validEvidence?.findings ?? []).some((finding) => finding.code === "SKILL_UNCOVERED" && /cannot verify the installed corpus|skill cache unavailable/i.test(finding.detail))).toBe(true);
 
 	const ghost = structuredClone(doc);
-	ghost.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "box-x", reason: null }] });
+	ghost.sections[0]!.chosen.push({ skill: "ghost-skill", items: [{ item: "x", covered_by: "§30 row 30a", reason: null }] });
 	writeSkillsJson(ncPlan, ghost);
 	const ghostScore = withNoCacheEnv(emptyCache, () => scorePlanningSnapshot(passingSnapshotFor(nocacheDir, "PLAN_nc.md", planText), tuning));
 	expect(ghostScore.metrics.plan_skills?.status).toBe("FAIL");
