@@ -963,8 +963,8 @@ mkdir -p "$SRC" "$WORK/tmp" "$WORK/build"
 substep source.archive
 git -C "$ROOT" archive --format=tar "$SOURCE" | tar -xf - -C "$SRC"
 substep ''
-bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
-	die "source export preflight failed"
+MERGE_HISTORY="$WORK/merge-history.json"; history_args=(); if [ -f "$ROOT/scripts/emit-merge-history.py" ] && grep -q -- '--history-file' "$SRC/scripts/release-notes.ts" 2>/dev/null; then bounded 120 python3 "$ROOT/scripts/emit-merge-history.py" "$ROOT" "$SOURCE" "$MERGE_HISTORY" || die "could not carry merge history into the export"; [ -s "$MERGE_HISTORY" ] || die "could not carry merge history into the export"; history_args=(--history-file "$MERGE_HISTORY"); fi
+bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" || die "source export preflight failed"
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
 if [ "$PREPARE_ONLY" = 1 ]; then
 	# A preparation never locks the keychain or signs, so it may start while the main-role suite is still running.
@@ -1074,7 +1074,7 @@ done
 
 if [ "$PREPARE_ONLY" = 1 ]; then
 	stage prepare-handoff
-	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" ${history_args[@]+"${history_args[@]}"} \
 		--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --gate-json --rules "$SRC/rules" \
 		--cases "$SRC/cases/cases.tsv" >"$WORK/rule-gate.json" 2>"$WORK/rule-gate.stderr" ||
@@ -1150,7 +1150,7 @@ done
 (cd "$DIST" && shasum -a 256 release-index.json omp-kit-v"$VERSION"-*.tar.gz >SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null) || die "SHA256SUMS failed"
 cat "$DIST/SHA256SUMS"
 if [ "${USED_HANDOFF:-0}" != 1 ]; then
-(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" \
+(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" ${history_args[@]+"${history_args[@]}"} \
 	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 fi
 
@@ -1452,8 +1452,7 @@ advance_next_version() {
 		prepared_base="$(git -C "$ROOT" rev-parse HEAD)" || die "v$VERSION is published; cannot bind the caller-owned next-version changes"
 	fi
 	rm -rf "$export" "$WORK/next-head" "$WORK/next-residual"; mkdir -p "$export" "$WORK/next-head" "$WORK/next-residual"
-	git -C "$ROOT" archive HEAD -- scripts/release-notes.sh scripts/release-notes.ts scripts/stamp-release-line.sh \
-		scripts/kitlib-tmp.sh | tar -xf - -C "$export" || die "v$VERSION is published; cannot export the next-version scripts"
+	git -C "$ROOT" archive HEAD -- scripts/release-notes.sh scripts/release-notes.ts scripts/stamp-release-line.sh scripts/kitlib-tmp.sh | tar -xf - -C "$export" || die "v$VERSION is published; cannot export the next-version scripts"
 	next_version_blobs HEAD "$export" package.json README.md CHANGELOG.md ||
 		die "v$VERSION is published; cannot export the next-version inputs"
 	# Shipped bytes, not HEAD's: every fragment here is present at $SOURCE.

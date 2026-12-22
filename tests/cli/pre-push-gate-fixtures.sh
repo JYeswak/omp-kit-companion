@@ -451,7 +451,7 @@ stalerepo="$TMP/stale"
 rm -rf "$stalerepo"
 copy_fixture "$REPO_SEED" "$stalerepo" || exit 1
 mkdir -p "$stalerepo/src"
-cp "$KITREPO/src/land-guard.ts" "$stalerepo/src/land-guard.ts"
+cp "$KITREPO/src/land-guard.ts" "$stalerepo/src/land-guard.ts" && cp -R "$KITREPO/src/kitlib" "$stalerepo/src/kitlib" || exit 1
 printf '#!/bin/sh\nexit 0\n' > "$stalerepo/scripts/fresh-gate.sh"
 chmod +x "$stalerepo/scripts/fresh-gate.sh"
 printf 'one\n' > "$stalerepo/f.ts"

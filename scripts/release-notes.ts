@@ -12,7 +12,7 @@ type Options =
 	| { mode: "product-beads"; baseRef: string; head: string; baseCommit?: string }
 	| { mode: "fold"; write: boolean }
 	| { mode: "promote"; version: string; date: string; write: boolean }
-	| { mode: "source"; baseTag: string; head: string; version: string; output: string }
+	| { mode: "source"; baseTag: string; head: string; version: string; output: string; historyFile?: string }
 	| { mode: "notes"; version: string; floor?: string; ref?: string; output?: string }
 	| { mode: "fragment-for"; bead?: string; message?: string; base?: string }
 	| { mode: "catch-up"; baseTag: string; throughTag: string; head: string; output?: string; nextVersion?: string }
@@ -66,15 +66,13 @@ const SCISSORS = "# ------------------------ >8 ------------------------";
 /** The commit-msg member prints this refusal; bound it (git error text can be long). */
 const FRAGMENT_FOR_MESSAGE_BYTES = 4096;
 const POINTER = "<!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->";
-
 /** A refusal is a verdict, not a crash: exit 4, the release train's fail-closed convention. */
-class Refusal extends Error {}
-function fail(reason: string): never { throw new Error(reason); }
-function refuse(reason: string): never { throw new Refusal(reason); }
-
-if (import.meta.main) try {
-	await run();
-} catch (error) {
+class Refusal extends Error {} function fail(reason: string): never { throw new Error(reason); } function refuse(reason: string): never { throw new Refusal(reason); }
+export type MergeHistoryEntry = { merge: string; parents: string[]; changelogPaths: string[] }; export function loadMergeHistory(path: string): Map<string, MergeHistoryEntry> {
+	let merges: unknown; try { merges = (JSON.parse(readFileSync(path, "utf8")) as { merges?: unknown } | null)?.merges; } catch { fail(`RELEASE_NOTES_HISTORY_UNAVAILABLE: cannot read merge history file ${path}`); } if (!Array.isArray(merges)) fail(`RELEASE_NOTES_HISTORY_UNAVAILABLE: ${path} has no merges array`);
+	const result = new Map<string, MergeHistoryEntry>(); for (const entry of merges) { const e = entry as { merge?: unknown; parents?: unknown; changelog_paths?: unknown } | null; if (!e || typeof e.merge !== "string" || !Array.isArray(e.parents) || !e.parents.every(p => typeof p === "string") || !Array.isArray(e.changelog_paths) || !e.changelog_paths.every(p => typeof p === "string")) fail(`RELEASE_NOTES_HISTORY_UNAVAILABLE: ${path} has a malformed merge entry`); result.set(e.merge, { merge: e.merge, parents: e.parents, changelogPaths: e.changelog_paths }); } return result;
+}
+if (import.meta.main) try { await run(); } catch (error) {
 	const message = error instanceof Error ? error.message : String(error);
 	const bounded = process.argv[2] === "fragment-for" && message.length > FRAGMENT_FOR_MESSAGE_BYTES
 		? `${message.slice(0, FRAGMENT_FOR_MESSAGE_BYTES)} [truncated]` : message;
@@ -122,7 +120,7 @@ async function run(): Promise<void> {
 	if (options.mode === "fold") return runFold(root, options.write);
 	if (options.mode === "promote") return runPromote(root, options);
 	if (options.mode === "notes") return runNotes(root, options, gitRaw);
-	if (options.mode === "source") return runSourceNotes(root, options, git, gitRaw, gitOk);
+	if (options.mode === "source") return runSourceNotes(root, options, git, gitRaw, gitOk, options.historyFile ? loadMergeHistory(options.historyFile) : undefined);
 	if (options.mode === "fragment-for") return runFragmentFor(options, git, gitRaw, gitOk);
 	if (options.mode === "catch-up") return runCatchUp(options, git, gitRaw, gitOk);
 	if (options.mode === "residual") return runResidual(options);
@@ -184,14 +182,15 @@ function parseArguments(args: string[]): Options {
 		return { mode, baseRef, head: requiredValue(values, "--head", usage), ...(baseCommit === undefined ? {} : { baseCommit }) };
 	}
 	if (mode === "source") {
-		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value", "--version": "value", "--output": "value" }, usage);
+		const values = parseFlags(args.slice(1), { "--base-tag": "value", "--head": "value", "--version": "value", "--output": "value", "--history-file": "value" }, usage);
 		const baseTag = requiredValue(values, "--base-tag", usage);
 		const head = requiredValue(values, "--head", usage);
 		const version = requiredValue(values, "--version", usage);
 		const output = requiredValue(values, "--output", usage);
 		validateBaseTag(baseTag, usage);
 		if (!isStableVersion(version)) fail(usage);
-		return { mode, baseTag, head, version, output };
+		const historyFile = values.get("--history-file");
+		return { mode, baseTag, head, version, output, ...(historyFile === undefined ? {} : { historyFile: String(historyFile) }) };
 	}
 	if (mode === "fold") {
 		const values = parseFlags(args.slice(1), { "--write": "boolean" }, usage);
@@ -377,7 +376,7 @@ function githubMergedPulls(git: Git, gitOk: (args: string[]) => boolean): Merged
 }
 
 export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean,
-	base: string, head: string, baseTag: string, headRef: string, lookup?: MergedPull): Promise<ReleaseHistory> {
+	base: string, head: string, baseTag: string, headRef: string, lookup?: MergedPull, mergeHistory?: Map<string, MergeHistoryEntry>): Promise<ReleaseHistory> {
 	const log = git(["log", "--reverse", "--format=%H%x09%s", `${base}..${head}`]);
 	const seenPrs = new Map<string, string>();
 	for (const row of log.split(/\r?\n/).filter(Boolean)) {
@@ -459,7 +458,8 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		// Only a tagged release check reads hosted metadata. Incremental land keeps its offline contract.
 		// A later or similarly named fragment cannot vouch for this merge: the squash/merge itself must touch it.
 		if (lookup) {
-			const paths = new Set(git(["diff-tree", "--no-commit-id", "--name-only", "-r",
+			const metadata = mergeHistory?.get(merge); // parent-less export: metadata names changed changelog.d paths
+			const paths = metadata ? new Set(metadata.changelogPaths) : new Set(git(["diff-tree", "--no-commit-id", "--name-only", "-r",
 				`${merge}^1`, merge, "--", "changelog.d"]).split("\n"));
 			const eligible = fragments.filter(candidate => !candidate.pr && paths.has(candidate.path));
 			if (eligible.length) {
@@ -1270,11 +1270,11 @@ function runNotes(root: string, options: Extract<Options, { mode: "notes" }>, gi
 }
 
 /** Render an immutable source range without promoting or rewriting the source tree. */
-async function runSourceNotes(root: string, options: Extract<Options, { mode: "source" }>, git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean): Promise<void> {
+async function runSourceNotes(root: string, options: Extract<Options, { mode: "source" }>, git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean, mergeHistory?: Map<string, MergeHistoryEntry>): Promise<void> {
 	const base = git(["rev-parse", "--verify", "--end-of-options", `${options.baseTag}^{commit}`]);
 	const head = git(["rev-parse", "--verify", "--end-of-options", `${options.head}^{commit}`]);
 	if (git(["merge-base", base, head]) !== base) fail("release source must descend from the published notes floor");
-	await collectHistory(git, gitRaw, gitOk, base, head, options.baseTag, options.head, githubMergedPulls(git, gitOk));
+	await collectHistory(git, gitRaw, gitOk, base, head, options.baseTag, options.head, githubMergedPulls(git, gitOk), mergeHistory);
 	const bodies = (ref: string): SectionBody[] => {
 		const text = gitRaw(["show", `${ref}:CHANGELOG.md`]);
 		const section = locateUnreleased(text);
