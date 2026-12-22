@@ -360,19 +360,17 @@ test("GATEDEMOTE1: a failed brief lookup proceeds with LOOKUP_NOTICE instead of 
 	expect(h.notices.some(message => message.includes("LOOKUP_NOTICE"))).toBe(true);
 });
 
-test("GATEDEMOTE1: deleted refusal codes are gone from the guard; typed /goal lines still refuse", async () => {
+test("GATEDEMOTE1: deleted refusal codes are gone from the guard; typed /goal lines pass", async () => {
 	const guardSource = readFileSync(join(REPO_ROOT, "extensions", "kit-flywheel-guard.ts"), "utf8");
-	for (const code of ["NO_WAIT_REFUSED", "ASKBLOCK1", "ASKDEFAULT1", "PRIOR_ART_GRANDFATHERED"]) {
+	for (const code of ["NO_WAIT_REFUSED", "ASKBLOCK1", "ASKDEFAULT1", "PRIOR_ART_GRANDFATHERED", "GOAL_SEND_REFUSED"]) {
 		expect(guardSource, code).not.toContain(code);
 	}
-	expect(guardSource).toContain("GOAL_SEND_REFUSED");
 	const root = fixtureRoot();
 	const project = gatedemoteProject(root, "gatedemote-goal");
 	const h = await createFlywheelHost(root, { env: { AGENT_NAME: "RusticPine" } });
 	for (const command of ["tern send 5 paste '/goal set x'", "ntm send fleet --pane 2 '/goal x'"]) {
-		const refused = await guardCall(h, project, command);
-		expect(refused?.block).toBe(true);
-		expect(refused?.reason).toContain("GOAL_SEND_REFUSED");
+		const result = await guardCall(h, project, command);
+		expect(result?.block).not.toBe(true);
 	}
 });
 

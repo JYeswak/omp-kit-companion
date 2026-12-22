@@ -120,6 +120,7 @@ import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./hold
 import { checkInfraCandidate, diffInfraPins, loadGate, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
 import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPins, installedDependents, planUpgrade, verifyDependents } from "./infra-upgrade.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
+import { goalSwapCommand } from "./goal-swap-cli.ts";
 import { acknowledgeTernPending, dispatchCliSend, routeSendTarget, ternSendSeat } from "./send.ts";
 import { findSeatRecordForPane, gateSeatChannelSend, NO_SEAT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunner } from "./sha.ts";
@@ -164,7 +165,6 @@ import { skillsCanaryCommand, skillsFindCommand, skillsIndexCommand, skillsManua
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
 import { selftestFrontend } from "../skills/frontend-foundations/scripts/check-selftest.mjs";
 import { checkFrontendLooks, designOnlyClosePreflight } from "./frontend-looks.ts";
-
 const SCHEMA_VERSION = "1";
 const PROOF_CLASSES = ["G1 registration", "G2 payload", "G3 prefixes", "G4 isolated live", "installed files", "project shadow", "effective profile"] as const;
 const EXIT_CODES = { success: 0, finding: 1, usage_or_blocked: 2, unavailable: 3, retryable: 4, not_run: 77 } as const;
@@ -4823,7 +4823,7 @@ registerCommandHandler("heavy check-lease", async ({ argument, flags }): Promise
 		errors: [{ code: "HEAVY_LEASE_UNPROVED", message: `No live inherited heavy-work lease for ${requested}`,
 			remediation: "Run this check under the admitted heavy-work command. No slot was acquired." }] };
 });
-registerCommandHandler("send", sendCommand);
+registerCommandHandler("goal-swap", goalSwapCommand); registerCommandHandler("send", sendCommand);
 
 /** IMSGCHIEF1: shared resolve for the imessage verbs: absolute HOME, state root, config, imsg. */
 function imessageBase(request: ParsedCommand): { home: string; config: BridgeConfig; imsgBin: string } | CliResult {
