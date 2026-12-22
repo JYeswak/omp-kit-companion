@@ -230,4 +230,6 @@ NO-CLAIM: Does not touch release qualification.
 ## Plan-miss ledger
 
 - 2026-12-22: the map did not exist; `docs/lifecycle.json:1` had no edges; this plan is the repair for that miss.
+
+Planning-Review: {"author":"RoseSquirrel-w1","reviewer":"ReviewOpsMapR7","evidence":"REVIEW_r7_muse.md","elapsed_minutes":12,"budget_minutes":30,"open_objections":[],"marginal_value":"Turns a stale multi-file chain description into one checked v2 manifest plus a derived operations map with oracled speeds and breaks, closing the map-cannot-go-stale gap that motivated the mission; definition: independent is the fleet Planning-Review delivery kind token for a non-release review.","delivery":{"kind":"independent"}}
 - 2026-12-22: revision 1 was applied live before review by a non-author; revision 2 repaired the eleven ReviewOpsMapPlan objections; revision 3 repaired the five ReviewOpsMapR2 objections; revision 4 repaired the four ReviewOpsMapR3 objections; revision 5 repaired the three ReviewOpsMapR4 findings; revision 6 repaired the four ReviewOpsMapR5 findings; revision 7 repairs the two ReviewOpsMapR6 findings and amends the four existing beads in place with no duplicate epic.

@@ -1,7 +1,7 @@
 {
  "kind": "planning-skills",
  "plan": "docs/plans/opsmap/PLANOPSMAP_v1.md",
- "plan_sha256": "494b8fb06c750e16ef6d0c37a20d00f9644470e60ed7d04b1a3ce18366993ccc",
+ "plan_sha256": "0be9052936b419153bad1d74d1637dc426c93c6633b12e3155cbe9e8397ec98a",
  "corpus_fingerprint": "49f698488577b745fe2a61054e222e07b4136966541dd5af72617b2ed9035e0c",
  "sections": [
   {
@@ -1165,58 +1165,10 @@
   {
    "section_id": "s010",
    "heading_path": "OPSMAP1 \u2014 One derived operations map: chain links, speeds and breaks / Plan-miss ledger",
-   "text_sha256": "41beae5d9dd394a98ffc76b3fad570b2e96c10971bf79571aeea08fd8648fb54",
+   "text_sha256": "b3bcd86db1f7064bb60fb7113f139786bacb964214c340e8b2ce349f813d1147",
    "traits": [],
-   "ranked": [
-    {
-     "skill": "billing-dispute-resolution",
-     "score": 2.176
-    },
-    {
-     "skill": "zesttube-engine-doctrine",
-     "score": 1.317
-    },
-    {
-     "skill": "modes-of-reasoning-project-analysis",
-     "score": 1.266
-    }
-   ],
-   "chosen": [
-    {
-     "skill": "billing-dispute-resolution",
-     "author": "ZestStream.ai <josh@zeststream.ai>",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply billing-dispute-resolution's must-have items to this section",
-       "covered_by": null,
-       "reason": "No billing dispute domain in this mission."
-      }
-     ]
-    },
-    {
-     "skill": "zesttube-engine-doctrine",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply zesttube-engine-doctrine's must-have items to this section",
-       "covered_by": null,
-       "reason": "No ZestTube episode, grader or publish pipeline is touched; the map is a companion docs/script change."
-      }
-     ]
-    },
-    {
-     "skill": "modes-of-reasoning-project-analysis",
-     "source": "agents:user",
-     "items": [
-      {
-       "item": "apply modes-of-reasoning-project-analysis's must-have items to this section",
-       "covered_by": null,
-       "reason": "No multi-perspective project analysis deliverable; this is a single derived map plan."
-      }
-     ]
-    }
-   ]
+   "ranked": [],
+   "chosen": []
   }
  ]
 }
