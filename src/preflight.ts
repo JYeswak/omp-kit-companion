@@ -27,6 +27,9 @@ export { extractCitedCommitReferences } from "../extensions/kit-published-commit
 export type { CitedCommitReference, PublishedCommitCheck, PublishedCommitStatus } from "../extensions/kit-published-commit.ts";
 type TrackerRead = (args: string[]) => Promise<unknown>;
 
+/** CLOSECHILD1: the blocking finding code verify consumes when a parent has active direct children. */
+export const CLOSE_CHILDREN_CODE = "PARENT_CHILDREN";
+
 const MEMBER_DEADLINE_S = 120;
 const SELFTEST_DEADLINE_S = 180;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -169,7 +172,11 @@ export async function preflightCommit(repo: string, options: { message?: string;
 
 interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
-	acceptanceText: string; description: string; commentTexts: string[] }
+	acceptanceText: string; description: string; commentTexts: string[];
+	/** CLOSECHILD1: ids of direct parent-child dependents whose status is not terminal (closed/tombstone). */
+	activeChildren: string[];
+	/** CLOSECHILD1: why br show's dependent list could not be judged, or null when it was complete. */
+	childEvidence: string | null }
 
 /** PREFLIGHTGAP1: the deadline for the in_review admission child. */
 const AC_PHASE_DEADLINE_S = 20;
@@ -344,9 +351,24 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 		if (time >= feedbackTime) { reworkFeedback = body; feedbackTime = time; }
 	}
 	const commentTexts = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => c && typeof c === "object" ? [typeof c.text === "string" ? c.text : typeof c.body === "string" ? c.body : ""] : []);
+	// CLOSECHILD1: only direct parent-child dependents count; related, outgoing blocking and other ids are not children.
+	// A terminal child (closed or tombstone) is inactive, mirroring native br's close guard. Anything unreadable is UNKNOWN.
+	const activeChildren: string[] = [];
+	let childEvidence: string | null = null;
+	if (b.dependents !== undefined && b.dependents !== null) {
+		if (!Array.isArray(b.dependents)) childEvidence = "br show returned dependents that are not a list";
+		else for (const dep of b.dependents) {
+			if (!isRecord(dep)) { childEvidence = "br show returned a dependent that is not an object"; break; }
+			if (typeof dep.dependency_type !== "string") { childEvidence = "a dependent has no dependency_type"; break; }
+			if (dep.dependency_type !== "parent-child") continue;
+			if (typeof dep.id !== "string" || dep.id === "") { childEvidence = "a parent-child dependent has no id"; break; }
+			if (typeof dep.status !== "string" || dep.status === "") { childEvidence = `parent-child dependent ${dep.id} has no status`; break; }
+			if (dep.status !== "closed" && dep.status !== "tombstone") activeChildren.push(dep.id);
+		}
+	}
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
 		updated_at: String(b.updated_at ?? ""), createdAt: String(b.created_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
-		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts };
+		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts, activeChildren, childEvidence };
 }
 
 /** A preview distinguishes a missing, already-satisfied, or unreadable native gate. */
@@ -453,6 +475,9 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 		push("TRANSITION_COMMENT", "in_review requires --transition-comment", "pass --transition-comment naming export sha and the exact commands", ["br", "update", id, "--status", "in_review", "--transition-comment", "<DONE line>"]);
 	}
 	if (act === "close") {
+		if (bead.childEvidence !== null) f.push(unjudged("br", null, `the direct parent-child children of ${id} could not be judged: ${bead.childEvidence}`));
+		else if (bead.activeChildren.length > 0) push(CLOSE_CHILDREN_CODE, `${id} has ${bead.activeChildren.length} active direct parent-child child(ren): ${bead.activeChildren.join(", ")}`,
+			"close or resolve every direct child first; native br refuses the parent close while a child is not closed or tombstone");
 		if (bead.status !== "in_review") push("NOT_IN_REVIEW", `${id} is ${bead.status}`, "a bead closes from in_review only");
 		if (actor && bead.assignee && bead.assignee === actor) push("SELF_CLOSE", `${id} is assigned to ${actor}`, "a non-author closes; spawn a background verifier and hand the verdict to a peer");
 		const unticked = bead.acceptance.filter(a => !a.checked);

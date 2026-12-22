@@ -48,7 +48,7 @@ import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput,
 import { ensureExportManifest } from "./verify-manifest.ts";
 import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.ts";
 import { jsonDocument } from "./output-json.ts";
-import { checkPublishedCommits, preflightBead } from "./preflight.ts";
+import { CLOSE_CHILDREN_CODE, checkPublishedCommits, preflightBead } from "./preflight.ts";
 import { checkTrackerDesignClose, isUiLabelList } from "./frontend-looks.ts";
 import { closeGate } from "./approval-binding.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
@@ -1283,16 +1283,16 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// sha keeps the in_review requirement.
 	// Unticked boxes are judged and ticked below, not refused before replay.
 	const unlanded = blocking.filter(f => f.code === "NOT_IN_REVIEW" && !f.detail.endsWith(" is open"));
-	const unjudged = blocking.some(f => f.code === "UNJUDGED");
+	const unjudged = blocking.some(f => f.code === "UNJUDGED"); const activeChildren = !dry && blocking.some(f => f.code === CLOSE_CHILDREN_CODE);
 	let publication: PublishedCommitCheck | undefined;
 	let landedAdmission = false;
 	if (unlanded.length > 0 && !unjudged && unlanded.every(f => f.detail.endsWith(" is blocked") || f.detail.endsWith(" is in_progress"))) {
 		publication = (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
 		landedAdmission = publication.status === "PUBLISHED";
 	}
-	if ((unlanded.length > 0 && !landedAdmission) || unjudged) {
+	if ((unlanded.length > 0 && !landedAdmission) || unjudged || activeChildren) {
 		const findings = blocking.map(f => `${f.code}: ${f.detail}${f.code === "NOT_IN_REVIEW" ? "; complete the author's supported in_review handoff before verify" : ""}`);
-		return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(findings).join("\n"), acts };
+		return { ok: false, code: activeChildren ? "PENDING" : "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(findings).join("\n"), acts };
 	}
 	publication ??= (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
 	if (publication.status !== "PUBLISHED") {
