@@ -1031,7 +1031,7 @@ test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused befor
 	const code = await repo("handoff-state", {
 		"entered.sh": "#!/bin/sh\nprintf entered > \"$VERIFYHANDOFFSTATE1_MARKER\"\nprintf '16 pass\\n0 fail\\n'\n",
 	}, true);
-	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "unpublished [test]"], code.dir);
+	writeFileSync(join(code.dir, "unpublished.txt"), "unpublished work [test]\n"); await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "add", "unpublished.txt"], code.dir); await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "-m", "unpublished [test]"], code.dir); // non-empty so hashPatch (cd272a28) has a patch-id to bind; root file matches no change class
 	const unpublished = (await sh(["git", "rev-parse", "HEAD"], code.dir)).trim();
 	expect(unpublished).not.toBe(code.sha);
 	const t = await policyTracker("handoff-state-t");

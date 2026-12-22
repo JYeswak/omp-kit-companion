@@ -1,0 +1,1 @@
+- The VERIFYHANDOFFSTATE1 fixture now commits a real file (`unpublished.txt`) for its unpublished export, so approval carry by patch-id has a non-empty patch to bind.
