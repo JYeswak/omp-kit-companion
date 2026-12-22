@@ -6,7 +6,7 @@ import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts";
 import { TOOLS_COMMAND } from "./tools-manifest.ts";
-import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts"; import { REPRO_COMMANDS } from "./repro-check.ts"; import { planningAdoptData } from "./planning-adopt.ts";
+import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts"; import { REPRO_COMMANDS } from "./repro-check.ts"; import { planningAdoptData } from "./planning-adopt.ts"; import { GOAL_SWAP_COMMAND } from "./goal-swap-command.ts";
 export type Flag = {
 	readonly aliases?: readonly string[];
 	readonly dataSchema?: DataSchema;
@@ -668,7 +668,7 @@ const lessonsDoctorData: DataSchema = { type: "object",
 		text: { type: "string" },
 	} };
 
-export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMMAND, TOOLS_COMMAND, SKILLS_COMMAND,
+export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMMAND, TOOLS_COMMAND, SKILLS_COMMAND, GOAL_SWAP_COMMAND,
 	{ name: "frontend", description: "Verify the 30 frontend foundations against the project build", usage: "frontend check [FLAGS]", flags: [],
 		example: "omp-kit frontend check", runnable: false, subcommands: [
 			{ name: "check", description: "Run this project's trusted verifier commands and bind their results to the build and decisions", usage: "frontend check [FLAGS]", flags: [

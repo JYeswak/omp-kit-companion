@@ -971,39 +971,19 @@ test("NATIVESESSION1: fleet identity does not override native goal lifecycle", a
 	}
 });
 
-test("GOAL_SEND_REFUSED: a fleet seat cannot type a /goal line into any pane, bare or wrapped (J-2026-10-18-45)", async () => {
+test("goal lines pass the guard: GOAL_SEND_REFUSED retired (ompkit-u9dmoa)", async () => {
 	const cwd = freshDir(base, "goal-");
 	const h = await createFlywheelHost(base, { env: { AGENT_NAME: "RusticPine" } });
 	for (const command of [
 		"tern send 5 paste '/goal set Do whatever I like'",
 		"tern send 5 text \"/goal drop\"",
-		"AGENT_NAME=X env tern send 1756641624117 paste '  /GOAL set x' && tern send 1756641624117 keys Enter",
 		"bash -lc \"tern send 5 paste '/goal set x'\"",
 		"omp-kit send omp-test 2 '/goal set x'",
 		"ntm send fleet --pane 2 '/goal x'",
 	]) {
-		const [result] = await callAs(h, cwd, "s", "bash", { command });
-		expect((result as FlywheelToolCallResult)?.block).toBe(true);
-		expect((result as FlywheelToolCallResult)?.reason).toContain("GOAL_SEND_REFUSED");
+		expect(await callAs(h, cwd, "s", "bash", { command })).toEqual([undefined]);
 	}
 });
-
-test("GOAL_SEND_REFUSED negatives: arm_seat, ordinary sends, mentions and identity-less sessions pass", async () => {
-	const cwd = freshDir(base, "goal-");
-	const seat = await createFlywheelHost(base, { env: { AGENT_NAME: "RusticPine" } });
-	for (const command of [
-		"python3 ~/.claude/skills/omp-kit-orchestration/scripts/arm_seat.py --session omp-test --block 4117 --version 18 --set --apply",
-		"tern send 5 paste 'please review ompkit-1 /goal is fine'",
-		"tern send 5 keys Enter",
-		"echo tern send 5 paste '/goal set x'",
-		"grep -n '/goal set' scripts/arm_seat.py",
-	]) {
-		expect(await callAs(seat, cwd, "s", "bash", { command })).toEqual([undefined]);
-	}
-	const person = await createFlywheelHost(base, { env: {} });
-	expect(await callAs(person, cwd, "s", "bash", { command: "tern send 5 paste '/goal set x'" })).toEqual([undefined]);
-});
-
 test("shell -c flag pattern: matches -c and -lc, rejects --c and -cx, and stays linear on a long near-miss", () => {
 	const flag = /^-[A-Za-z]*c$/;
 	expect(["-c", "-lc", "-ec"].every(word => flag.test(word))).toBe(true);

@@ -213,7 +213,6 @@ export const SELF_CLOSE_REFUSED = "SELF_CLOSE_REFUSED";
 export const CLOSE_UNRESOLVED_ID = "CLOSE_UNRESOLVED_ID";
 export const SCRATCH_DISPOSAL_NOTICE = "SCRATCH_DISPOSAL_NOTICE";
 export const EXPORT_INDEX_REFUSED = "EXPORT_INDEX_REFUSED";
-export const GOAL_SEND_REFUSED = "GOAL_SEND_REFUSED";
 export const RELEASE_NOTICE = "RELEASE_NOTICE";
 
 const IDENTITY_ENV = ["BR_ACTOR", "BR_AGENT_NAME", "AGENT_NAME"] as const;
@@ -1409,42 +1408,6 @@ function orchestrationSeat(name: string, sessions: Record<string, unknown>, chie
 	});
 }
 
-const SENDERS: Record<string, true> = { tern: true, "omp-kit": true, ntm: true };
-
-/** True when a command types a `/goal` line into any pane: `tern send`, `omp-kit send` or `ntm send` with an argument
-that starts with `/goal` (after whitespace), through env assignments, wrappers and nested `sh -c` (depth 3). */
-export function sendsGoalLine(command: string, depth = 0): boolean {
-	for (const raw of shellCommands(command)) {
-		let at = 0;
-		while (at < raw.length && (isAssignment(raw[at]!) || WRAPPERS[raw[at]!] === true)) at += 1;
-		const argv = raw.slice(at);
-		if (argv.length === 0) continue;
-		const name = basename(argv[0]!);
-		if (SHELL_WRAPPERS[name] === true && depth < MAX_SHELL_DEPTH) {
-			const script = shellScript(argv);
-			if (script !== undefined && sendsGoalLine(script, depth + 1)) return true;
-			continue;
-		}
-		if (SENDERS[name] !== true || argv[1] !== "send") continue;
-		if (argv.slice(2).some(word => word.trimStart().toLowerCase().startsWith("/goal"))) return true;
-	}
-	return false;
-}
-
-/** GOAL_SEND_REFUSED (J-2026-10-18-45): in a fleet seat, a raw `/goal` line typed into any pane is refused, so the
-only goal path is arm_seat.py (--set), which sets only a stamped, approved store prompt proven by an exact round trip,
-and logs it. Its own `tern send` runs in a child process the hook never sees. Sessions without a fleet identity pass. */
-export function checkGoalSend(event: FlywheelToolCallEvent, owner: string | null): FlywheelToolCallResult | undefined {
-	if (owner === null || event.toolName !== "bash") return undefined;
-	const command = field(event.input, "command");
-	if (typeof command !== "string" || !sendsGoalLine(command)) return undefined;
-	return {
-		block: true,
-		reason: `kit-flywheel-guard ${GOAL_SEND_REFUSED}: ${owner} may not type a /goal line into a pane (J-2026-10-18-45). `
-			+ "Goals change only through python3 ~/.claude/skills/omp-kit-orchestration/scripts/arm_seat.py --set "
-			+ "(stamped prompts only). Nothing was sent.",
-	};
-}
 
 /** CHIEFNOASK1 (ompkit-dtbokv, J-2026-12-18-18): the chief seat cannot block its
  * own pane on Joshua with the blocking `ask` tool (it froze the chief ~9 h on
@@ -3135,8 +3098,6 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 			notices.length === 0 ? verdict
 				: { ...verdict, additionalContext: [...notices, verdict.additionalContext].filter((part): part is string => typeof part === "string").join(" ") }
 		);
-		const goalSend = checkGoalSend(event, admissionOwner(env));
-		if (goalSend !== undefined) return refuseWithNotices(goalSend);
 		// CHIEFNOASK1 (ompkit-dtbokv) refuses the chief's blocking ask; GRILLREADY1
 		// shapes ask visibility at session start and on every turn, and a recorded
 		// per-session marker lets the ask through. Sub kind always passes.

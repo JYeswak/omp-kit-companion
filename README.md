@@ -39,8 +39,8 @@ Fleet guards, services and the update channel are opt-in.
 | Need | What omp-kit does |
 |---|---|
 | Know a rule fires | `omp-kit test` runs every authored case through the installed OMP matcher (G1 registration, G2 payload, G3 prefixes); `--full` adds the isolated live stage (G4) |
-| Change profiles safely | `apply rules\|policy\|extensions\|plugin\|mcp` print a plan; `--apply --yes` writes, records a receipt, and reads each changed key back |
-| Reverse a change | `omp-kit undo RUN_ID --yes` restores one receipt and refuses if a file changed since |
+| Change profiles safely | `apply rules\|policy\|extensions\|plugin\|mcp` print a plan; `--apply --yes` writes and reads each changed key back |
+| Reverse a change | `omp-kit undo RUN_ID --yes` restores one receipt; refuses if a file changed since |
 | See what is broken | `omp-kit doctor --scope NAME` covers installed components and measured push latency |
 | Keep agents in bounds | `fleet-guard`, `kit-save-guard`, `kit-flywheel-guard`, `kit-agent-mail-guard`, `kit-guard-optin`, `kit-callback` extensions |
 | Stay current | `kit-update` and `tool-update` track published releases |
@@ -131,12 +131,12 @@ The repo is an OMP plugin. `package.json` declares 17 extensions; guards include
 | `kit-guard-optin.ts` | `tool_call` | Loads the guard from `KIT_GUARD_SRC` for repos with `.omp/kit-guard.json`; a missing guard blocks every tool call |
 | `fleet-guard.ts` | `tool_call` | Always refuses in-place `plutil` and system-temp writes. Opt-in: home writes, source copies, branches/worktrees, writes without exclusive reservations, mail-guard bypasses and overlong reservations |
 | `kit-save-guard.ts` | session and tool hooks | Opt-in only: tracks session writes, reprompts at most twice for unsaved work, then warns. Never commits, stashes or pushes |
-| `kit-flywheel-guard.ts` | session and native tool hooks | Re-reads held work; refuses self-closes and stranded work; records causal model/provider and bounded native attempts |
+| `kit-flywheel-guard.ts` | session and native tool hooks | Re-reads held work; refuses self-closes and stranded work |
 | `kit-agent-mail-guard.ts` | `tool_call`, `tool_result` | Opt-in: refuses mail not sent as the seat, off-list subjects, untyped `ack_required`, long or secret bodies, bulk reads |
-| `kit-composer-state.ts` | session and turn hooks | TUI only: emptiness, SHA-256 and code-point count, never text. Uses `CC_SEATS` (default `~/.local/state/omp-kit/cc/seats.v1.json`), not repo opt-in. `OMP_KIT_COMPOSER_STATE=off` disables; `=on` enables without a registry. |
-| `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail by default; `FLEET_MAIL_BACKEND=am` opts out |
-| `kit-callback.ts` | `agent_end` | Sends terminal callbacks via `kit-seat`; reports undelivered outcomes |
-| `secret-output-guard.ts` | `tool_call`, `tool_execution_end` | Redacts secret-shaped output; preserves safe metadata byte-identical |
+| `kit-composer-state.ts` | session and turn hooks | TUI only: emptiness, SHA-256 and code-point count, never text. `OMP_KIT_COMPOSER_STATE=off` disables; `=on` enables without a registry. |
+| `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail by default |
+| `kit-callback.ts` | `agent_end` | Sends terminal callbacks via `kit-seat` |
+| `secret-output-guard.ts` | `tool_call`, `tool_execution_end` | Redacts secret-shaped output; preserves safe metadata |
 
 `omp-kit apply extensions` installs the defaults from `policy/extensions.json`
 into the profiles you select:
@@ -183,6 +183,7 @@ to bind an approved receipt to goal dispatch.
 
 ```sh
 omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id or --no-bead-reason
+omp-kit goal-swap SESSION PANE "objective" --json # drop, confirm, set; prove new id
 omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 omp-kit scratch plan --json                  # reap report over scratch roots
@@ -527,6 +528,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit save` | `save -m MSG -- PATH...` | Lead-only recovery adapter for present, authorized integration paths; not a worker save or handoff | `omp-kit help save` |
 | `omp-kit service` | `service list\|install\|uninstall\|status\|doctor\|logs\|run` | Manage kit launchd/systemd jobs; reads foreign jobs, never rewrites them | `omp-kit service list --json` |
 | `omp-kit send` | `send SESSION PANE MESSAGE [--no-bead-reason TEXT] [--drop-dir PATH]` | Sends agent text through the addressed seat's kit-seat request/receipt channel; refuses shell and no-record panes NO_SEAT, slash controls, and forgeries | `omp-kit send s %1 "status" --json` |
+| `omp-kit goal-swap` | `goal-swap SESSION PANE OBJECTIVE [--cwd PATH] [--tern-session NAME] [--window-key EP]` | Swaps a Tern seat's goal: drop, confirm in the bound pane, set, prove fresh id + exact objective from the journal | `omp-kit goal-swap omp-test tern:4117 "queue" --json` |
 | `omp-kit state` | `state hold PATH\|landed SHA\|tip [--repo PATH]` | Answer a state question by running its probe and printing the command and raw result: commit ancestry, path holders and remaining seconds, a fetched remote tip; unknown is never free or unchanged | `omp-kit help state` |
 | `omp-kit brief` | `brief --repo PATH [--paths PATH...]` \| `brief frontier` \| `brief build` | Gate contract, frontier or ops brief | `omp-kit brief frontier` |
 | `omp-kit sha` | `sha SHA [--repo PATH]...` | Which fleet repos hold a commit; exit 0 found, 1 absent | `omp-kit sha dd82fb4e --json` |
@@ -712,7 +714,7 @@ Moved to [docs/faq.md](docs/faq.md).
 
 ## About Contributions
 
-Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment; the maintainer may implement a change independently after review. Never post session logs, local paths, credentials or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
+Bug reports and focused proposals go through GitHub issues. A pull request is a proposal, not a merge commitment. Never post session logs, local paths, credentials or private transcripts. Workflow: `CONTRIBUTING.md`; sensitive reports: `SECURITY.md`.
 
 Maintained by [JYeswak](https://github.com/JYeswak).
 
