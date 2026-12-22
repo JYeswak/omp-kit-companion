@@ -1,0 +1,4 @@
+[{"author_id":"sess-renderer-r43","cues":["caption states the drawn change"],"date":"2026-12-21T00:00:00Z","page_sha256":"d3718b594cecfbef85602c7caec29dc60114fd13d9479d47b9e36e77c21cf3ea","reviewer_id":"fable-1","reviewer_session":"sess-fable-1","verdict":"pass","viewports":["390","1440"]}
+,{"author_id":"sess-renderer-r43","cues":["axes labelled"],"date":"2026-12-21T00:00:00Z","page_sha256":"d3718b594cecfbef85602c7caec29dc60114fd13d9479d47b9e36e77c21cf3ea","reviewer_id":"astra-1","reviewer_session":"sess-astra-1","verdict":"pass","viewports":["390","1440"]}
+,{"author_id":"sess-renderer-r43","cues":["disclosure present"],"date":"2026-12-21T00:00:00Z","page_sha256":"d3718b594cecfbef85602c7caec29dc60114fd13d9479d47b9e36e77c21cf3ea","reviewer_id":"joshua-1","reviewer_session":"sess-joshua-1","verdict":"pass","viewports":["390","1440"]}
+]

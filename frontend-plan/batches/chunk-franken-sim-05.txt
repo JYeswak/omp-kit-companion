@@ -1,0 +1,13 @@
+franken-sim/chapter/soundboardDrawing-218
+franken-sim/card/domainTiles
+franken-sim/card/brakeFan
+franken-sim/card/couplingMatrix
+franken-sim/card/finsChart
+franken-sim/card/bitRows
+franken-sim/card/constellation
+franken-sim/card/atlas
+franken-sim/components/robot-mascot
+franken-sim/components/franken-eye
+franken-sim/components/spectral-background
+franken-sim/app/beads-graph-share-image
+franken-sim/chapter/wheelSvg-149

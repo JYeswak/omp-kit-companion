@@ -1,0 +1,1021 @@
+{
+ "schema": "btp.story.v1",
+ "year": 2026,
+ "meta": {
+  "journey": "What a year of building with AI agents taught me.",
+  "tech": "The lessons of 2026 with their records, methods and limits: how a change is checked, approved and released."
+ },
+ "hero": {
+  "journey": {
+   "headline": "AI does the work. Proof makes it ready.",
+   "turn": "Are you building with AI, or thinking about it? Here are ten problems this year taught me, and the open-source kit that checks each one.",
+   "entry": "Naming a checker became part of closing a task.",
+   "thirty_seconds": "I built with AI agents every day this year. I hit ten problems. Each became a check and a graphic.",
+   "portal": "What a year of AI agents taught me, in plain words."
+  },
+  "tech": {
+   "headline": "Ten failure classes, ten checks: what held, and how each is measured.",
+   "turn": "Ten walls met in a year of agent-built software, with the record and limit of each fix.",
+   "thirty_seconds": "I started 2026 with acceptance in the operator’s head. I end it with each kit release checked at its exact commit. Ten problems from the year between, with records and limits.",
+   "portal": "Each problem with its record, method and limit."
+  },
+  "routes": {
+   "lessons": "Ten problems",
+   "map": "Follow one change",
+   "proof": "Inspect the evidence",
+   "future": "How I work now"
+  }
+ },
+ "acts": {
+  "lessons": {
+   "nav": {
+    "journey": "The ten problems",
+    "tech": "The ten problems"
+   },
+   "journey": {
+    "title": "Ten problems, ten checks.",
+    "deck": "Each one cost me time. The fix is what I run now."
+   },
+   "tech": {
+    "title": "Ten problems, each with its record and its limit.",
+    "deck": "My own record first, then the rule, then the limit.",
+    "key": {
+     "label": "Reading a lesson",
+     "heading": "My record, the rule, then the limit.",
+     "body": "Each lesson opens with the year’s own record. Its limit says what that record cannot prove."
+    }
+   }
+  },
+  "struggle": {
+   "nav": {
+    "journey": "What breaks",
+    "tech": "The failure case"
+   },
+   "journey": {
+    "title": "A passing check can miss the broken thing.",
+    "deck": "Work is ready only when the person receiving it can use it.",
+    "copy": [
+     "On an iPad, my page switch said it worked. The page did not move. Every test had passed.",
+     "Some work looks finished and isn’t. Only a check that runs where the work lands will catch it."
+    ]
+   },
+   "tech": {
+    "title": "A passing test can miss the broken thing.",
+    "deck": "My mode switch passed every unit test and did nothing on a real tablet.",
+    "copy": [
+     "The switch between the two reading paths is the smallest case on this page: one click, checked on the device that receives it."
+    ],
+    "key": {
+     "label": "Acceptance test",
+     "heading": "Check the result a reader can see.",
+     "body": "Open The Journey, switch on the receiving device, and confirm that the URL, heading and chapter all change. Reload the destination. A click event on its own proves none of that."
+    }
+   }
+  },
+  "machine": {
+   "nav": {
+    "journey": "How I ship",
+    "tech": "The release path"
+   },
+   "journey": {
+    "title": "How one change moves through my system.",
+    "deck": "Nine stops. Each one checks the record the last one left."
+   },
+   "tech": {
+    "title": "The release path, stop by stop.",
+    "deck": "Who can move the work at each stop, and what can send it back.",
+    "key": {
+     "label": "Release contract",
+     "heading": "Approval belongs to one candidate.",
+     "body": "Record the revision and acceptance check before review. A material change goes back through the check. After an authorized release, compare what the recipient opened with what was approved. If they differ, stop."
+    }
+   }
+  },
+  "proof": {
+   "nav": {
+    "journey": "What holds up",
+    "tech": "The evidence"
+   },
+   "journey": {
+    "title": "I only claim what I can count.",
+    "deck": "Here are waits I cut short and first numbers I had to correct.",
+    "throughline": "Each first number here needed a second look. Three cases are below, and the rest are listed after them."
+   },
+   "tech": {
+    "title": "What each number can prove.",
+    "deck": "Read the baseline and the limitation before comparing the result.",
+    "key": {
+     "label": "Reading the measurements",
+     "heading": "Compare the same work, in the same units.",
+     "body": "A timer is meaningful only when its start, end and coverage match. The retrieval experiment counted characters, not tokens; the year portrait counts a defined subset of commits, not releases."
+    }
+   }
+  },
+  "future": {
+   "nav": {
+    "journey": "What I carry forward",
+    "tech": "The standard"
+   },
+   "journey": {
+    "title": "How I work from here.",
+    "deck": "Each rule answers something this year exposed."
+   },
+   "tech": {
+    "title": "The standard every project now runs on.",
+    "deck": "Each rule answers a weakness the year’s records exposed and names its measurement before it applies.",
+    "key": {
+     "label": "Pilot design",
+     "heading": "Prove value before expanding access.",
+     "body": "Name the acceptance test and the spend limit before a pilot starts. Track corrections, operator minutes and cost per accepted result. Stop if nothing independent can check the outcome."
+    }
+   }
+  },
+  "share": {
+   "nav": {
+    "journey": "The credits",
+    "tech": "Exports"
+   },
+   "journey": {
+    "title": "Four moments from the {year} edition.",
+    "deck": "Each card carries its limit in its images and video, so the limit travels with it."
+   },
+   "tech": {
+    "title": "Take the evidence with you.",
+    "deck": "Four cards from the {year} edition, each with its limit inside every image and clip.",
+    "key": {
+     "label": "Export contract",
+     "heading": "A downloaded graphic leaves its caption behind.",
+     "body": "Graphics and clips use the same edition claims as the page."
+    }
+   }
+  }
+ },
+ "lessons": {
+  "journey": {},
+  "tech": {},
+  "items": [
+   {
+    "id": "forgets-the-brief",
+    "see": {
+     "href": "#ecosystem-map",
+     "label": "The brief"
+    },
+    "journey": {
+     "title": "The session forgets what I told it.",
+     "body": "A long chat loses the brief.",
+     "proof": "I write the brief to a file on disk. A fresh session reads that file and reruns the same check.",
+     "practice": "The chat is not the memory."
+    },
+    "tech": {
+     "title": "A new session starts without the brief.",
+     "body": "Context drifts and the agent guesses at instructions it can no longer see.",
+     "proof": "Every work item carries its acceptance command, written before the build starts. A fresh session reads the work item and replays the check.",
+     "practice": "Write the brief, the acceptance command and the handoff notes into the project. Anything only in the chat is lost.",
+     "limit": "A written work item helps only when the next session reads it before acting."
+    },
+    "graphic": {
+     "item": "sequence_rail",
+     "data": {
+      "title": "What the chat forgets, the brief file keeps",
+      "kind": "sequence_rail",
+      "nodes": [
+       {
+        "id": "n1",
+        "label": "Long chat",
+        "state": "measured"
+       },
+       {
+        "id": "n2",
+        "label": "Context full",
+        "state": "measured"
+       },
+       {
+        "id": "n3",
+        "label": "It guesses",
+        "state": "refused"
+       },
+       {
+        "id": "n4",
+        "label": "Brief on disk",
+        "state": "verified"
+       },
+       {
+        "id": "n5",
+        "label": "Fresh session",
+        "state": "verified"
+       },
+       {
+        "id": "n6",
+        "label": "Same check",
+        "state": "verified"
+       }
+      ],
+      "edges": [
+       {
+        "from": "n1",
+        "to": "n2",
+        "label": "context"
+       },
+       {
+        "from": "n2",
+        "to": "n3",
+        "label": "guesses"
+       },
+       {
+        "from": "n3",
+        "to": "n4",
+        "label": "the plan"
+       },
+       {
+        "from": "n4",
+        "to": "n5",
+        "label": "reads it"
+       },
+       {
+        "from": "n5",
+        "to": "n6",
+        "label": "replays"
+       }
+      ],
+      "flow": [
+       "n1",
+       "n2",
+       "n3",
+       "n4",
+       "n5",
+       "n6"
+      ]
+     }
+    }
+   },
+   {
+    "id": "faster-than-reading",
+    "see": {
+     "href": "#proof",
+     "label": "Trace the lines"
+    },
+    "journey": {
+     "title": "It writes faster than I can read.",
+     "body": "Agents made more code than I could review.",
+     "proof": "I traced {cq_covered} commits. {cq_strict} did not last. Before June {cq_h1_strict}, after {cq_h2_strict}.",
+     "practice": "A task is done when someone else reruns its check."
+    },
+    "tech": {
+     "title": "The author’s claim of done is not evidence.",
+     "body": "Commit counts show motion, not what held.",
+     "proof": "Of {commits} own-work commits, a line census of {cq_covered} found {cq_strict} never merged, reverted or lost most added lines within 30 days. Before June {cq_h1_strict}, after {cq_h2_strict}.",
+     "practice": "Only an independent verifier closes a work item, with green evidence at an exact revision.",
+     "limit": "A named verifier records that a check was written down, not that it passed. Commits with no landing record are the {cq_gap} outside the census."
+    },
+    "graphic": {
+     "item": "compare_bars",
+     "data": {
+      "title": "Commits that did not last",
+      "aria": "Share of commits that did not last, before and after June",
+      "series": [
+       {
+        "label": "Before June",
+        "value": 38,
+        "state": "measured"
+       },
+       {
+        "label": "After June",
+        "value": 18,
+        "state": "measured"
+       }
+      ],
+      "unit": "%",
+      "max": 50,
+      "what_it_shows": "delta"
+     }
+    }
+   },
+   {
+    "id": "grades-its-own-homework",
+    "see": {
+     "href": "#ecosystem-verify",
+     "label": "Who checks the check"
+    },
+    "journey": {
+     "title": "It grades its own homework.",
+     "body": "A builder that approves its own work finds a pass.",
+     "proof": "Named checkers rose from {share_jul} in July to {share_dec} in December. {independent_share} of those named were not the owner.",
+     "practice": "Whoever builds a change cannot approve it."
+    },
+    "tech": {
+     "title": "Maker and verifier are different agents.",
+     "body": "An agent proposes, a different agent verifies at the exact revision, a person or a policy decides.",
+     "proof": "Of {verified} closes that named a verifier, {independent_share} named someone other than the owner. Verifier naming rose from {share_jul} in July to {share_dec} in December.",
+     "practice": "The author never signs off its own change. Approval covers one exact version.",
+     "limit": "Naming a checker records that a role was assigned. It does not prove the check reproduced."
+    },
+    "graphic": {
+     "item": "meter",
+     "data": {
+      "title": "Independent named checkers",
+      "value": "{independent_share_num}",
+      "target": 100,
+      "unit": "%",
+      "label": "Named closers who were not the owner"
+     }
+    }
+   },
+   {
+    "id": "check-where-it-lands",
+    "see": {
+     "href": "#struggle",
+     "label": "The failure"
+    },
+    "journey": {
+     "title": "The test passes and nothing works.",
+     "body": "A unit test proves the code, not the page.",
+     "proof": "A switch passed every test. On a tablet it did nothing. A browser now clicks every page before publish.",
+     "practice": "Check the page the reader opens."
+    },
+    "tech": {
+     "title": "Acceptance runs on the built page, in a real browser.",
+     "body": "A unit test exercises the author’s model. Acceptance exercises the artifact the reader opens.",
+     "proof": "The switch between the two reading paths passed its tests and failed on a real tablet. Every publish now runs click-through, interaction, layout and accessibility checks in Chromium on the built pages.",
+     "practice": "A check counts only where the result lands.",
+     "limit": "A browser check still misses anything only a real device and a person can see."
+    },
+    "graphic": {
+     "item": "state_machine",
+     "data": {
+      "title": "One change, four stages",
+      "aria": "Four stages of one change: draft, unit test, tablet, browser check",
+      "states": [
+       {
+        "label": "Draft",
+        "state": "none",
+        "verdict": "pass"
+       },
+       {
+        "label": "Unit test",
+        "state": "verified",
+        "verdict": "pass"
+       },
+       {
+        "label": "Tablet",
+        "state": "refused",
+        "verdict": "rework"
+       },
+       {
+        "label": "Browser check",
+        "state": "verified",
+        "verdict": "pass"
+       }
+      ],
+      "events": [
+       {
+        "from": "Draft",
+        "to": "Unit test",
+        "label": "tests pass",
+        "verdict": "pass"
+       },
+       {
+        "from": "Unit test",
+        "to": "Tablet",
+        "label": "nothing moves",
+        "verdict": "rework"
+       },
+       {
+        "from": "Tablet",
+        "to": "Browser check",
+        "label": "clicks through",
+        "verdict": "pass"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "numbers-lie",
+    "see": {
+     "href": "#claim-rework",
+     "label": "The correction"
+    },
+    "journey": {
+     "title": "My own numbers lied to me.",
+     "body": "Change the population and the rate moves with no work changed.",
+     "proof": "I reported 11.5% rework over 5,177 items. Only 927 carried a commit. 593 of those were reworked, about 64%.",
+     "practice": "Same work, same units, or no comparison."
+    },
+    "tech": {
+     "title": "A number means nothing until it names its population and unit.",
+     "body": "A new denominator, unit or coverage moves a number without moving the work.",
+     "proof": "The rework rate moved from 11.5% to about 64% because the population changed from all 5,177 work items to the 927 that carried a commit. The failures stayed the same.",
+     "practice": "Every number names the population it counts. A correction stays beside the old figure.",
+     "limit": "Neither rate measures the complete year."
+    },
+    "graphic": {
+     "item": "state_ladder",
+     "data": {
+      "title": "The corrected rate",
+      "kind": "state_ladder",
+      "nodes": [
+       {
+        "id": "n1",
+        "label": "Headline 11.5%",
+        "state": "measured"
+       },
+       {
+        "id": "n2",
+        "label": "5,177 items",
+        "state": "measured"
+       },
+       {
+        "id": "n3",
+        "label": "927 with commits",
+        "state": "verified"
+       },
+       {
+        "id": "n4",
+        "label": "593 reworked",
+        "state": "measured"
+       },
+       {
+        "id": "n5",
+        "label": "64% of eligible",
+        "state": "verified"
+       },
+       {
+        "id": "n6",
+        "label": "Name the population",
+        "state": "verified"
+       }
+      ],
+      "edges": [
+       {
+        "from": "n1",
+        "to": "n2",
+        "label": "all"
+       },
+       {
+        "from": "n2",
+        "to": "n3",
+        "label": "commits"
+       },
+       {
+        "from": "n3",
+        "to": "n4",
+        "label": "rework"
+       },
+       {
+        "from": "n4",
+        "to": "n5",
+        "label": "rate"
+       },
+       {
+        "from": "n5",
+        "to": "n6",
+        "label": "rule"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "rules-on-paper",
+    "see": {
+     "href": "#ecosystem-skillgrowth",
+     "label": "Lesson to skill"
+    },
+    "journey": {
+     "title": "The rule on paper did not stop it.",
+     "body": "I wrote the fix down. The failure came back.",
+     "proof": "I traced {failure_classes} failure classes. After a written fix, {failure_rose} of {failure_measured} measured classes came back more often. {failure_fell} fell.",
+     "practice": "Fix it in code first. Prose is the last resort."
+    },
+    "tech": {
+     "title": "A written remedy is not a fix.",
+     "body": "Fix in this order: a refusal in code, an automatic check, then a written rule. A fix counts only when the failure rate falls.",
+     "proof": "{failure_recurred} of {failure_classes} classes recurred after their remedy. Of {failure_measured} measurable, {failure_rose} rose and {failure_fell} fell.",
+     "practice": "A new gate ships with a planted negative and a passing control. A lesson only in chat counts as missed.",
+     "limit": "Measured recurrence is only over classes with enough events to compare."
+    },
+    "graphic": {
+     "item": "compare_bars",
+     "data": {
+      "title": "Written fixes that did not hold",
+      "aria": "Of 8 failure classes measured after a written fix, 5 came back more often and 3 fell",
+      "series": [
+       {
+        "label": "Came back more often",
+        "value": 5,
+        "state": "refused"
+       },
+       {
+        "label": "Fell",
+        "value": 3,
+        "state": "verified"
+       }
+      ],
+      "unit": " classes",
+      "max": 8,
+      "what_it_shows": "delta"
+     }
+    }
+   },
+   {
+    "id": "small-and-often",
+    "see": {
+     "href": "#claim-release",
+     "label": "Release, timed"
+    },
+    "journey": {
+     "title": "Everything waited for one big release.",
+     "body": "A release with a week of changes is hard to check.",
+     "proof": "From {kit_first}, OMP Kit shipped {kit_releases} versions in {kit_days} days. The last four days added {week_releases} more and merged {week_prs} pull requests.",
+     "practice": "Ship from the newest commit that passed."
+    },
+    "tech": {
+     "title": "Release from the newest commit that passed.",
+     "body": "Each cut takes the newest commit whose exact tree passed its checks. Work that is not ready rides a later cut.",
+     "proof": "{kit_releases} kit releases in {kit_days} days from {kit_first}. From 14 to 17 December: {week_releases} releases and {week_prs} merged pull requests, {week_day_prs} on 17 December.",
+     "practice": "Small releases: each cut is one step and easy to undo.",
+     "limit": "The pair gives the size of the difference, not its cause."
+    },
+    "graphic": {
+     "item": "compare_bars",
+     "data": {
+      "title": "Releases by month",
+      "aria": "Releases published per month in 2026: zero through April, 6 in May, 0 in June and July, 1 in August, 6 in September, 56 in October, 84 in November, 27 in December",
+      "series": [
+       {
+        "label": "January",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "February",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "March",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "April",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "May",
+        "value": 6,
+        "state": "measured"
+       },
+       {
+        "label": "June",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "July",
+        "value": 0,
+        "state": "measured"
+       },
+       {
+        "label": "August",
+        "value": 1,
+        "state": "measured"
+       },
+       {
+        "label": "September",
+        "value": 6,
+        "state": "measured"
+       },
+       {
+        "label": "October",
+        "value": 56,
+        "state": "measured"
+       },
+       {
+        "label": "November",
+        "value": 84,
+        "state": "measured"
+       },
+       {
+        "label": "December",
+        "value": 27,
+        "state": "measured"
+       }
+      ],
+      "unit": "",
+      "max": 90,
+      "what_it_shows": "delta"
+     }
+    }
+   },
+   {
+    "id": "system-chaos",
+    "see": {
+     "href": "#machine",
+     "label": "The checks"
+    },
+    "journey": {
+     "title": "Every fix adds a rule. Enough rules become a maze.",
+     "body": "Each rule made the right path clearer. The pile of checks got heavier.",
+     "proof": "A check now names the failure it prevents, who may waive it, and when it retires.",
+     "practice": "Add a rule only for a failure you have seen."
+    },
+    "tech": {
+     "title": "Every gate names the hazard it prevents and the day it retires.",
+     "body": "Unbounded checks accumulate faster than the failures they answer. A gate that nothing reads is noise.",
+     "proof": "Each refusal names the irreversible hazard, the approver and a planted negative. Checks are reviewed monthly with observed cost and coverage.",
+     "practice": "Keep a gate while its hazard exists and its replacement is unproven. Retire the rest.",
+     "limit": "No count of retired checks is published yet."
+    },
+    "graphic": {
+     "item": "state_ladder",
+     "data": {
+      "title": "How a rule enters and leaves",
+      "kind": "state_ladder",
+      "nodes": [
+       {
+        "id": "n1",
+        "label": "Failure seen",
+        "state": "measured"
+       },
+       {
+        "id": "n2",
+        "label": "Hazard named",
+        "state": "verified"
+       },
+       {
+        "id": "n3",
+        "label": "Planted negative",
+        "state": "verified"
+       },
+       {
+        "id": "n4",
+        "label": "Fires in the field",
+        "state": "measured"
+       },
+       {
+        "id": "n5",
+        "label": "Monthly review",
+        "state": "verified"
+       },
+       {
+        "id": "n6",
+        "label": "Retired if silent",
+        "state": "verified"
+       }
+      ],
+      "edges": [
+       {
+        "from": "n1",
+        "to": "n2",
+        "label": "named"
+       },
+       {
+        "from": "n2",
+        "to": "n3",
+        "label": "test"
+       },
+       {
+        "from": "n3",
+        "to": "n4",
+        "label": "ships"
+       },
+       {
+        "from": "n4",
+        "to": "n5",
+        "label": "count"
+       },
+       {
+        "from": "n5",
+        "to": "n6",
+        "label": "retire"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "first-attempt",
+    "see": {
+     "href": "#future",
+     "label": "The standard"
+    },
+    "journey": {
+     "title": "The first attempt broke. I started again.",
+     "body": "In May I had a system that ran itself. By June it had come apart.",
+     "proof": "May was my peak month, {commits_peak} commits. The September rebuild shipped {kit_releases} releases in {kit_days} days.",
+     "practice": "Keep the lessons. Rebuild smaller."
+    },
+    "tech": {
+     "title": "The May system was unwound. The September rebuild is carried by its checks.",
+     "body": "The first attempt in May was unwound. A second started in September after hardening skills and processes.",
+     "proof": "{commits_peak} commits in {commits_peak_month}, the year’s peak. By {commits_late_month} the count was {commits_late}. From {kit_first} the rebuild shipped {kit_releases} releases in {kit_days} days.",
+     "practice": "Keep the lessons from a failed attempt. Restart smaller and test the new path the same way.",
+     "limit": "The May attempt has no sealed record on this page. Its unwind is the operator’s account."
+    },
+    "graphic": {
+     "item": "state_machine",
+     "data": {
+      "title": "First system, unwind, rebuild",
+      "aria": "Five states: first system, unwound in June as rework, rules hardened, September rebuild, 166 releases",
+      "states": [
+       {
+        "label": "First system",
+        "state": "none",
+        "verdict": "pass"
+       },
+       {
+        "label": "Unwound",
+        "state": "refused",
+        "verdict": "rework"
+       },
+       {
+        "label": "Rules hardened",
+        "state": "verified",
+        "verdict": "pass"
+       },
+       {
+        "label": "Sept 29 restart",
+        "state": "verified",
+        "verdict": "pass"
+       },
+       {
+        "label": "166 releases",
+        "state": "verified"
+       }
+      ],
+      "events": [
+       {
+        "from": "First system",
+        "to": "Unwound",
+        "label": "came apart",
+        "verdict": "rework"
+       },
+       {
+        "from": "Unwound",
+        "to": "Rules hardened",
+        "label": "kept the lessons",
+        "verdict": "pass"
+       },
+       {
+        "from": "Rules hardened",
+        "to": "Sept 29 restart",
+        "label": "first kit release",
+        "verdict": "pass"
+       },
+       {
+        "from": "Sept 29 restart",
+        "to": "166 releases",
+        "label": "75 days",
+        "verdict": "pass"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": "the-record",
+    "see": {
+     "href": "#portrait",
+     "label": "By month"
+    },
+    "journey": {
+     "title": "I could not tell what I actually did.",
+     "body": "Work moved between machines and logs. No single record held it.",
+     "proof": "Every number comes from one sealed record. A second program recomputes it and stops any difference.",
+     "practice": "Every update leaves a record of what it read."
+    },
+    "tech": {
+     "title": "The page is a view of the sealed record.",
+     "body": "A figure typed into prose goes stale unnoticed. Mine are derived from the sealed record at build time, then again by independent code.",
+     "proof": "Two programs derive the research block and must agree. A differing month, denominator or scope stops the publish.",
+     "practice": "Keep the record sealed. Recompute every number from it on each publish.",
+     "limit": "The record holds what the sources recorded. A month a source did not cover shows no data."
+    },
+    "graphic": {
+     "item": "arch_map",
+     "data": {
+      "title": "One record, two programs, one agree",
+      "kind": "arch_map",
+      "nodes": [
+       {
+        "id": "n1",
+        "label": "Logs and chats",
+        "state": "measured"
+       },
+       {
+        "id": "n2",
+        "label": "Sealed record",
+        "state": "verified"
+       },
+       {
+        "id": "n3",
+        "label": "Build derives",
+        "state": "measured"
+       },
+       {
+        "id": "n4",
+        "label": "Second program",
+        "state": "verified"
+       },
+       {
+        "id": "n5",
+        "label": "Compare",
+        "state": "measured"
+       },
+       {
+        "id": "n6",
+        "label": "Publish",
+        "state": "verified"
+       }
+      ],
+      "edges": [
+       {
+        "from": "n1",
+        "to": "n2",
+        "label": "collect"
+       },
+       {
+        "from": "n2",
+        "to": "n3",
+        "label": "reads"
+       },
+       {
+        "from": "n3",
+        "to": "n4",
+        "label": "checks"
+       },
+       {
+        "from": "n4",
+        "to": "n5",
+        "label": "compare"
+       },
+       {
+        "from": "n5",
+        "to": "n6",
+        "label": "match"
+       }
+      ],
+      "flow": [
+       "n1",
+       "n2",
+       "n3",
+       "n4",
+       "n5",
+       "n6"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ "closing": {
+  "spine": {
+   "journey": {
+    "title": "Where I started, where I am, where it goes.",
+    "jan": "January: the rules lived in one person’s head.",
+    "dec": "December: every OMP Kit release carries the record of its own checks.",
+    "verified_label": "Finished tasks naming who checked them",
+    "next": "The aim: the kit runs the checks on every project. I set the goals and make the calls.",
+    "next_note": "Three tests decide whether that holds:",
+    "bets": [
+     [
+      "Checked, not reported",
+      "A task counts when someone else can rerun its check."
+     ],
+     [
+      "Skills that earn their place",
+      "A skill change stays only if it cuts rework on matched tasks."
+     ],
+     [
+      "Installable by a stranger",
+      "Can OMP Kit read a project it has never seen? Try it:",
+      {
+       "href": "https://github.com/JYeswak/omp-kit-companion",
+       "label": "OMP Kit Companion"
+      }
+     ]
+    ]
+   },
+   "tech": {
+    "title": "The year, and the tests that carry it forward.",
+    "jan": "January: acceptance lived in the operator’s head.",
+    "dec": "December: a kit release is checked at its exact commit before it ships.",
+    "verified_label": "Closes naming a verifier",
+    "next": "The aim: the kit runs the checks on every project, and the operator sets the goals.",
+    "next_note": "Three measured tests decide when the loop runs without the operator:",
+    "bets": [
+     [
+      "Verified, not reported",
+      "A close counts only when someone other than the author can replay its check at the exact revision. Measured by replaying a random sample of named closes, by someone other than the author. Overturned if a sampled check does not reproduce."
+     ],
+     [
+      "Skills with an outcome",
+      "A skill change stays only when it reduced rework on matched tasks, run on alternating days or seats. Overturned if the two arms cannot be told apart."
+     ],
+     [
+      "Installable by a stranger",
+      "The kit has to analyse an existing repository and start the loop with nobody in the room, from a fresh checkout on a clean machine. Overturned by any step that needs the operator. Run the test yourself:",
+      {
+       "href": "https://github.com/JYeswak/omp-kit-companion",
+       "label": "OMP Kit Companion"
+      }
+     ]
+    ],
+    "bets_note": "Each test names its measurement before it runs; none of them is projected {next_year} data."
+   }
+  },
+  "standard": {
+   "journey": {
+    "title": "The rules I work by now.",
+    "intro": "On 14 December, the lessons became six rules. They decide what counts as progress.",
+    "rules": [
+     [
+      "Test before crediting",
+      "A change earns credit only against the same work done without it."
+     ],
+     [
+      "Count a fix when the problem fades",
+      "A fix counts when the problem comes back less often."
+     ],
+     [
+      "Measure what each hour buys",
+      "Count checked results per agent-hour and per dollar."
+     ],
+     [
+      "Freeze what the numbers mean",
+      "Each number’s meaning locks on 1 January."
+     ],
+     [
+      "Re-run the best results",
+      "Half of this year’s best results get measured again from scratch."
+     ],
+     [
+      "Give unfinished work an expiry date",
+      "Branches and set-aside work get a maximum age."
+     ]
+    ],
+    "outro": "I set each target in advance. The {next_year} edition will print each one beside what happened."
+   },
+   "tech": {
+    "title": "The operating standard from 1 January {next_year}.",
+    "intro": "On 14 December the retrospective’s findings became the operating standard.",
+    "rules": [
+     [
+      "Test before crediting",
+      "A change earns credit only when it was registered before the test and tried on alternating days or seats. The CI break on this page lacked that control."
+     ],
+     [
+      "Count a fix when the problem fades",
+      "A remedy counts when its failure recurs less often per run, close or release, not when the fix merges."
+     ],
+     [
+      "Measure what each hour buys",
+      "Verified outcomes divided by agent-hours, by spend and by typed instructions, instead of commits and closes."
+     ],
+     [
+      "Freeze what the numbers mean",
+      "Metric definitions are versioned and frozen for the year. Each has a planted known-bad sample that must flip its verdict, and a Lean or Z3 proof where the definition is logic."
+     ],
+     [
+      "Re-run the best results",
+      "Half of the year’s top results are measured again like for like, as fresh attempts, instead of quoted from the record."
+     ],
+     [
+      "Give unfinished work an expiry date",
+      "Branches, stashes and copied upstream code carry a maximum age, and each is counted on its own line."
+     ]
+    ],
+    "outro": "Each rule is an open item in the kit’s tracker, with its threshold set before it applies. The {next_year} edition will print each threshold beside its result."
+   }
+  },
+  "horizon": {
+   "items": [
+    [
+     "Software",
+     "Make it easier to verify what shipped."
+    ],
+    [
+     "Entrepreneurship",
+     "Use that capability to build viable things."
+    ],
+    [
+     "Community",
+     "Local infrastructure and services neighbours can run."
+    ],
+    [
+     "Robotics",
+     "Further out, with its own physical safety checks."
+    ]
+   ]
+  },
+  "door": {
+   "title": "Want the same record for your team?",
+   "offer": "Already running AI agents? I measure your team’s work, set up one loop where every result gets checked, and wire in the kit’s checks. You keep everything I set up.",
+   "before_link": "To start, open",
+   "link_label": "the kit’s issue tracker",
+   "after_link": "and describe the work you want measured, leaving out anything private."
+  }
+ }
+}

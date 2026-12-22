@@ -1,0 +1,10 @@
+aug/matterviz/composition/BarChart
+aug/matterviz/composition/BubbleChart
+aug/matterviz/xrd/XrdPlot
+aug/matterviz/xrd/SaedPattern
+aug/matterviz/eos/EosPlot
+aug/matterviz/neb/NebPlot
+aug/matterviz/neb/NebViewer
+aug/matterviz/synthesis-planning/ReactionSlicePlot
+aug/matterviz/scene/Gizmo
+aug/matterviz/scene/HoverHighlight

@@ -45,6 +45,11 @@ export function showReceipts(receipts, html, level = 1) {
 /** Digest lookup without a page: seats that reviewed the bytes named by the digest prefix. */
 export function showByDigest(receipts, prefix, level = 1) {
 	const mine = receipts.filter((r) => typeof r.page_sha256 === 'string' && r.page_sha256.startsWith(prefix));
+	// A prefix naming two or more full digests carries no quorum: neither full digest holds
+	// the seats, and counting them together would certify reviews of different pages. Refuse
+	// before counting sessions. (Zero matches keep the legacy uncoded refusal below.)
+	const full = [...new Set(mine.map((r) => r.page_sha256))];
+	if (full.length > 1) return { digest_prefix: prefix, receipts: mine.length, valid: 0, passing: 0, failing: 0, distinct_seats: [], need: level >= 1 ? 3 : 1, ok: false, code: 'R43_AMBIGUOUS_DIGEST' };
 	// Without the page there is no rendered-by to compare, so the strongest check available is that
 	// the receipt carries a harness session and a cue; a forged receipt still needs both.
 	const valid = mine.filter((r) => r.reviewer_id && r.reviewer_session && Array.isArray(r.cues) && r.cues.length > 0 && (r.verdict === 'pass' || r.verdict === 'fail'));

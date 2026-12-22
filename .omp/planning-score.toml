@@ -1,3 +1,5 @@
 # Mission plans scored beside the plan of record (ROADMAP.md).
 [missions.visuals]
 plan = "PLAN_VISUALS.md"
+[missions.frontend]
+plan = "FRONTEND_PLAN.md"
