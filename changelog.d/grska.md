@@ -1,1 +1,2 @@
 - Fixed a temp leak where a crashed run left its runtime sandbox in the system temp root forever: the next sandbox creation now sweeps only this kit's own aged sandboxes whose creating pid is gone.
+- Registered the runtime sandbox's ownership entry (pid owner key, cancel/crash cleanup and next-run reaper) so the ownership lint stays green.

@@ -372,6 +372,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		terminal: { outcome: "released", producer: "src/release-lease.ts release() on the controller exit path in src/release-controller.ts" },
 		census: null, noCensus: "one lease per release prefix, not a population to count; a leftover is a dead holder's file and the next acquire reclaims it", ownerBead: null,
 	},
+	{
+		id: "runtime-sandbox", title: "Isolated runtime sandboxes omp-kit-runtime.<pid>.<6> with a .owner marker under the runtime temp root",
+		rows: [], class: "REAP", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/runtime.ts"],
+		cancel: "runIsolated removes the private root in its finally once the child exit is observed; an interrupt with an unconfirmed exit retains the dir and its .owner",
+		crash: "a crashed run leaves the sandbox dir and its .owner; the next runIsolated's reapRuntimeSandboxes removes entries past the ten-minute grace whose creating pid is gone (ESRCH; EPERM counts as alive), and the scratch reaper can reap the leftover .owner dir",
+		respawn: "the pid names the creating run process, never a seat; a finished run is reapable",
+		terminal: { outcome: "reaped", producer: "reapRuntimeSandboxes on the next runIsolated, else the scratch reaper" },
+		census: null, noCensus: "one dir per live run, removed by its creator; only crash leftovers persist until the next run or the reaper", ownerBead: "ompkit-grska",
+	},
 ];
 
 /** Entries that account for an inventory row, for the coverage test and the doctor's row lookup. */
