@@ -8,7 +8,8 @@
  * against the tracker's beads.db. Proxies are named as proxies in `detail`.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { ensureStateRootDir } from "./state-root.ts";
 import { join } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 
@@ -276,7 +277,8 @@ function readCache(file: string, key: string, now: number, ttlMs: number): Flywh
 
 function writeCache(dir: string, file: string, entry: CacheEntry): void {
 	try {
-		mkdirSync(dir, { recursive: true });
+		// STATEUMASK1: the shared creator births the cache dir 0700 under any umask.
+		ensureStateRootDir(dir);
 		const tmp = `${file}.${randomUUID()}.tmp`;
 		writeFileSync(tmp, JSON.stringify(entry));
 		renameSync(tmp, file);

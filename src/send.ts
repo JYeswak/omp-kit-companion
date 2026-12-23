@@ -1,9 +1,10 @@
-import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { admitActuator } from "./actuator-admission.ts";
 import type { AdmissionInput } from "./actuator-admission.ts";
+import { ensureStateRootDir } from "./state-root.ts";
 import { refuseShellPayload } from "./tern-native.ts";
 import { findSeatRecordForPane, NO_SEAT, SEAT_ACCEPTED_UNOBSERVED, SEAT_RECEIPT_TIMEOUT, seatChannelStateDir, sendSeatChannelMessage } from "./seat-channel.ts";
 import { defaultTernIo, discoverTernSeatFromInspection, identifyTernSeat, observeTernSeat, resolveDaemonSocket, resolveTernWindow, ternPaneId } from "./plane-tern.ts";
@@ -127,7 +128,7 @@ const waitFor = async (ms: number) => {
 };
 
 function dropMessage(dropDir: string, session: string, pane: string, marker: string, message: string): string {
-	mkdirSync(dropDir, { recursive: true });
+	ensureStateRootDir(dropDir, { repair: false });
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 	const path = join(dropDir, `${session}-${pane.replace(/[^A-Za-z0-9]+/g, "_")}-${stamp}-${marker}.md`);
 	writeFileSync(path, `# Undelivered fleet message\n\n- session: ${session}\n- pane: ${pane}\n- marker: ${marker}\n- at: ${new Date().toISOString()}\n\n${message}\n`);
@@ -210,7 +211,7 @@ function lockHolderDead(lockPath: string): boolean {
 }
 
 async function acquirePaneLock(lockPath: string, attempts: number, pollMs: number, wait: (ms: number) => Promise<void>): Promise<(() => void) | null> {
-	mkdirSync(dirname(lockPath), { recursive: true });
+	ensureStateRootDir(dirname(lockPath), { repair: false });
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
 			writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
@@ -469,7 +470,6 @@ export async function proveTernCliSend(input: {
 		pollMs: input.pollMs, deadlineMs: input.deadlineMs, wait: input.wait, now: input.now, composer: input.composer, env });
 	return { ...result, bead_ids: beads.bead_ids, no_bead_reason: beads.no_bead_reason };
 }
-
 
 /**
  * Tern verified delivery (ompkit-kdbz.2.4 TERNSEND). Observation and identity
@@ -1051,7 +1051,7 @@ function readTernPending(path: string): TernPendingRecord | null {
 function persistTernAttempt(path: string, record: TernPendingRecord): boolean {
 	let fd: number | null = null;
 	try {
-		mkdirSync(dirname(path), { recursive: true });
+		ensureStateRootDir(dirname(path), { repair: false });
 		fd = openSync(path, "wx");
 	} catch {
 		return false;

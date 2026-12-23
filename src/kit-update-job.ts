@@ -12,6 +12,7 @@ import { acquireKitUpdateLock, inspectPendingKitUpdate, type PendingKitUpdate, t
 import { readUpgradeHold } from "./upgrade-hold.ts";
 import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
 import { makeDirsWritable } from "./kitlib/tmp.ts";
+import { ensureStateRootDir } from "./state-root.ts";
 import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
 import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
 export { KIT_UPDATE_REPO_PATTERN };
@@ -319,7 +320,6 @@ export async function pollPublishedRelease(prefix: string, stateRoot: string, pl
 		return { indexPath, archivePath, version, sourceTag: `v${version}` };
 	} finally { lock.release(); }
 }
-
 
 function retentionVersion(value: string): boolean {
 	return value.length <= 64 && !value.includes("\n") && SEMVER.test(value) &&
@@ -956,7 +956,7 @@ function record(config: { stateRoot: string; prefix: string }, runId: string, re
 	// Measured here so every receipt carries it, whatever the status: a caller may inject a value in tests, but a receipt
 	// written by the job never claims currency it did not measure.
 	const measured = result.launcher ?? observeServiceLauncher(config.prefix);
-	mkdirSync(config.stateRoot, { recursive: true, mode: 0o700 });
+	ensureStateRootDir(config.stateRoot);
 	writeFileSync(join(config.stateRoot, `kit-update-job-${runId}.json`), JSON.stringify({ schema_version: 1, run_id: runId, ...result, launcher: measured }) + "\n", { mode: 0o600 });
 	pruneKitUpdateRunRecords(config.stateRoot);
 	return { ...result, launcher: measured };

@@ -13,6 +13,7 @@ import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
+import { stateRefusalPatch, stateRefusalSuffix } from "./state-root.ts";
 import { coldStorageRefusal, coldStorageVolumes, coldTextHit, coldWalkHit, fleetWatchConfigPath, newColdWalkCache, onColdStorageVolume, parseProbeMounts } from "./scratch-cold-storage.ts";
 export { parseProbeMounts };
 import { PLAN_TREE_MS, previewStartupAllowanceMs, retryTimedPreview } from "./scratch-plan-budget.ts";
@@ -283,7 +284,6 @@ export function diagnoseOwnerFailure(ownerText: string | null): string | null {
 function hasProcessIdentity(owner: ScratchOwner): owner is ScratchOwner & { processStart: string; argv0: string } {
 	return owner.processStart !== null && owner.argv0 !== null;
 }
-
 
 export type OwnerState = "live" | "reused" | "dead" | "live-unreachable" | "unknown";
 
@@ -1304,7 +1304,7 @@ function readText(path: string): string | null {
 
 export type ScratchAction = "REAP" | "QUARANTINE" | "DELETE" | "LIVE" | "SKIP";
 
-export interface ScratchVerdict { dir: string; action: ScratchAction; reason: string; owner: ScratchOwner | null; sizeBytes: number; cause?: "permission" | "immutable-flag" | "open-fd" | "lsof-unavailable" | "unknown" | "delete-leftover";
+export interface ScratchVerdict { dir: string; action: ScratchAction; reason: string; owner: ScratchOwner | null; sizeBytes: number; cause?: "permission" | "immutable-flag" | "open-fd" | "lsof-unavailable" | "unknown" | "delete-leftover" | "state-root-refused";
 
 	/** The OS error that failed this action (e.g. "EACCES: permission denied, mkdir '/...'"). Present only on failed mutations; a refusal never carries one. */
 	error?: string;
@@ -4192,7 +4192,7 @@ function releaseScratchEntry(dir: string, root: string, home: string, deps: Insp
 							? "now-held-users-lock-busy"
 							: reason, reason === undefined || reason === "users-lock-busy"
 							? "the users lock is held; the release marker was not changed"
-							: `the users lock could not be taken: ${reason}`), () => {
+							: `the users lock could not be taken: ${reason}${stateRefusalSuffix(reason)}`), () => {
 							const user = blockingScratchUser(dir, deps.liveness);
 							if (user !== null) return held("now-held-user-live", describeUserBlock(user));
 							if (rebind) {
@@ -5104,7 +5104,7 @@ export function exportCommitToScratch(repo: string, commit: string, dir: string,
 
 /** Move an owner-released session to quarantine without requiring its process to exit (under the dir's users lock). */
 function applyReleased(dir: string, root: string, verdict: ScratchVerdict, deps: ApplyDeps): ScratchVerdict {
-	return withScratchUsersLock(dir, (reason) => ({ ...verdict, action: "SKIP" as const, reason: reason ?? "users-lock-busy" }),
+	return withScratchUsersLock(dir, (reason) => ({ ...verdict, action: "SKIP" as const, reason: reason ?? "users-lock-busy", ...stateRefusalPatch(reason) }),
 		() => applyReleasedLocked(dir, root, verdict, deps));
 }
 
@@ -5167,7 +5167,7 @@ function ownerSnapshot(owner: ScratchOwner): string {
 
 /** Atomic quarantine + full recheck, then delete, under the dir's users lock. Returns the terminal action. */
 export function applyReap(dir: string, root: string, verdict: ScratchVerdict, deps: ApplyDeps): ScratchVerdict {
-	return withScratchUsersLock(dir, (reason) => ({ ...verdict, action: "SKIP" as const, reason: reason ?? "users-lock-busy" }),
+	return withScratchUsersLock(dir, (reason) => ({ ...verdict, action: "SKIP" as const, reason: reason ?? "users-lock-busy", ...stateRefusalPatch(reason) }),
 		() => applyReapLocked(dir, root, verdict, deps));
 }
 
@@ -5307,7 +5307,7 @@ function quarantineTerminalReason(plannedReason: string | undefined, ownerBefore
 /** Unowned entry lifecycle: idle past unownedIdleMs (72h, or 12h at RECLAIM pressure) -> quarantine, configured TTL -> delete (with rechecks). */
 export function applyUnowned(dir: string, root: string, deps: ApplyDeps, planned?: ScratchVerdict): ScratchVerdict {
 	return withScratchUsersLock(dir,
-		(reason) => ({ dir, action: "SKIP" as const, reason: reason ?? "users-lock-busy", owner: planned?.owner ?? null, sizeBytes: 0 }),
+		(reason) => ({ dir, action: "SKIP" as const, reason: reason ?? "users-lock-busy", owner: planned?.owner ?? null, sizeBytes: 0, ...stateRefusalPatch(reason) }),
 		() => applyUnownedLocked(dir, root, deps, planned));
 }
 
@@ -5383,7 +5383,7 @@ function applyUnownedLocked(dir: string, root: string, deps: ApplyDeps, planned?
 function expireEntryUnlessUsed(path: string, entry: string, owner: ScratchOwner | null, released: ReleaseRecord | null,
 	home: string, deps: ApplyDeps, at: string): ScratchVerdict {
 	const verdictOwner = released?.owner ?? owner;
-	return withScratchUsersLock<ScratchVerdict>(path, (reason) => ({ dir: path, action: "SKIP", reason: reason ?? "users-lock-busy", owner: verdictOwner, sizeBytes: dirSize(path) }), () => {
+	return withScratchUsersLock<ScratchVerdict>(path, (reason) => ({ dir: path, action: "SKIP", reason: reason ?? "users-lock-busy", owner: verdictOwner, sizeBytes: dirSize(path), ...stateRefusalPatch(reason) }), () => {
 		const user = blockingScratchUser(path, deps.liveness);
 		if (user === null) return removeExpiredEntry(path, entry, owner, released, home, deps, at);
 		appendLog(home, { event: "skip", dir: path, at, action: "LIVE", reason: "user-live", detail: describeUserBlock(user) });

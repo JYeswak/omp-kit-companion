@@ -1,5 +1,6 @@
-import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { ensureStateRootDir } from "./state-root.ts";
 import { parseEtime, type ScratchRunner } from "./scratch.ts";
 export type { ScratchRunner } from "./scratch.ts";
 
@@ -529,10 +530,12 @@ export function defaultGitLockLedgerPath(home: string): string {
 	return join(home, ".local", "state", "omp-kit", "index-lock-ledger.jsonl");
 }
 
-/** Append one reap receipt line; creates the ledger directory. False only when unwritable. */
+/** Append one reap receipt line; creates the ledger directory 0700. False only when unwritable. */
 export function appendReapReceipt(ledgerPath: string, receipt: ReapReceipt): boolean {
 	try {
-		mkdirSync(dirname(ledgerPath), { recursive: true });
+		// STATEUMASK1: the shared creator births the root 0700 under any umask and tightens an
+		// existing owned permissive leaf once; foreign/symlink stays a refusal (false).
+		ensureStateRootDir(dirname(ledgerPath));
 		appendFileSync(ledgerPath, JSON.stringify({ kind: "GITLOCK_REAPED", ...receipt }) + "\n");
 		return true;
 	} catch {

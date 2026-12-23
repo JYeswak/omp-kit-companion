@@ -78,7 +78,7 @@ import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal, pro
 import { PROFILE_RECIPE_KINDS, renderRecipe } from "./profile-recipes.ts";
 import { confirmMutation, renderOutput, type PresentationResult } from "./output.ts";
 import { readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
-import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts"; import { inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
+import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts"; import { cleanupOffNotice, ensureStateRootDir, inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
 import { graphHygieneCommand } from "./graph-hygiene.ts";
 import { runFastTest, type FastTestReport } from "./test-runner.ts";
 import { bundledTestVerdict } from "./test-verdict.ts";
@@ -3232,8 +3232,8 @@ async function runScratchReaperBody(home: string): Promise<CliResult> {
 			reapableBytes: result.reapableBytes, quarantinableBytes: result.quarantinableBytes },
 		sessions: result.applied, orphans: result.orphans, killed: result.killed, expired: result.expired, ledgerRetention,
 		checkouts: { eligible: checkoutEligible, reaped: checkoutReaped, kept: checkoutKept, archives: checkoutArchives, freedBytes: checkoutFreedBytes, freedBytesDf: checkoutFreedBytesDf }, blockedMounts: result.blockedMounts ?? [] },
-		errors: failed > 0 ? [{ code: "SCRATCH_APPLY_FAILED", message: `scratch-reaper had ${failed} failed action(s)${firstFailure(result)}`,
-			remediation: "Inspect the applied verdicts and scratch reap JSONL receipt; refused paths were left in place." }] : [],
+		errors: [...(failed > 0 ? [{ code: "SCRATCH_APPLY_FAILED", message: `scratch-reaper had ${failed} failed action(s)${firstFailure(result)}`, remediation: "Inspect the applied verdicts and scratch reap JSONL receipt; refused paths were left in place." }] : []),
+			...[...result.applied, ...result.expired].filter((verdict) => verdict.cause === "state-root-refused").slice(0, 1).flatMap((verdict) => verdict.detail === undefined ? [] : [{ code: "SCRATCH_CLEANUP_OFF", message: verdict.detail, remediation: verdict.detail }])],
 		verification: "UNVERIFIED" };
 }
 
@@ -4048,8 +4048,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
  				response.headers.forEach((value, key) => { out[key] = value; });
  				return { status: response.status, headers: out, json: () => response.json() as Promise<unknown> };
  			} }, cache, defaultTrackedRepos());
- 			try {
- 				mkdirSync(join(stateDir, "omp-kit"), { recursive: true, mode: 0o700 });
+			try {
+				ensureStateRootDir(join(stateDir, "omp-kit"));
  				writeFileSync(cachePath, `${JSON.stringify(cache)}\n`, { mode: 0o600 });
  			} catch {
  				lock.release();
