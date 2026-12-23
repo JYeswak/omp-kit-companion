@@ -1,1 +1,0 @@
-- Release qualification no longer fails the regex budget check on a busy macOS runner: near-miss growth is now measured on thread CPU time, while the growth limit, the floor, the wall-clock ceiling and the stream budgets stay unchanged.

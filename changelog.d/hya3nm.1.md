@@ -1,1 +1,0 @@
-- Checkout reaping and scratch state retention refuse unmounted macOS volumes, paths that resolve outside the expected volume, and symlinked archive files. `scratch apply` checks the volume before it creates state or acquires a lock. For mounts elsewhere, set `OMP_KIT_ARCHIVE_MOUNT` to the absolute mountpoint and put the archive state underneath it.

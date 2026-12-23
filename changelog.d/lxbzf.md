@@ -1,2 +1,0 @@
-- A git hook member that exceeds its execution deadline is now reported as `TIMED OUT` with a `MEMBER_TIMEOUT` finding and recorded in the gate-events ledger as `kind: "timeout"`, not as a refusal; genuine member refusals still report `MEMBER_REFUSED` and block.
-- Set `OMP_KIT_GATE_MEMBER_DEADLINE_S` (whole seconds, 30..1800) to raise the git hook chain's per-member deadline for slow members; it also raises `KITLIB_GATE_TIMEOUT` for members that do not have it set explicitly. Invalid values fail the act closed.

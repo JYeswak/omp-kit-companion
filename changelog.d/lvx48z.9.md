@@ -1,1 +1,0 @@
-- `omp-kit pr open` now classifies its native pull-request acknowledgement before retrying: red or unavailable affected hooks, reparent, remote denial, missing binding or numbered identity, wrong head, stale review and exhausted hosted budget are distinguished; only a stale base admits a bound retest, and a hosted budget hold creates no duplicate pull request or alternate route.

@@ -1,1 +1,0 @@
-- Show fleet-watch repo aliases alongside their canonical scratch root in `scratch plan`, without letting an alias authorize cleanup or lead a scan into a blocked mount.

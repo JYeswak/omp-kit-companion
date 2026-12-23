@@ -1,1 +1,0 @@
-- Fix a process cleanup race that could leave the first child group running after an `omp-kit` process was forcibly killed, including standalone compiled builds.

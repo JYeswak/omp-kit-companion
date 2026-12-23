@@ -1,1 +1,0 @@
-- Kit updates now explain why a candidate postcheck reply was refused. A passing isolated postcheck can finish before rule relinking when the only finding is that no rules have been applied yet; the installed-state report stays unverified.
