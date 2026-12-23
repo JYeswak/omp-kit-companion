@@ -31,6 +31,7 @@ import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStal
 import { releaseRoot } from "./paths.ts";
 import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
+import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
 import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
 import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
@@ -515,40 +516,14 @@ export function recordLandPushCheck(repo: string, result: PushCheckResult): void
 	} catch { /* ledger writes never fail a landing */ }
 }
 
-type LandTipEvent = {
-	event: "PUBLISHED" | "NOT_TIP" | "TIP_MOVED_DURING_GATE";
-	candidate: string;
-	base: string;
-	parent?: string;
-	mode?: "exact-parent" | "patch";
-	elapsed_ms: number;
-	timing_ms?: ExactLandTiming;
-	transport_ms?: ConvergeResult["transport_ms"];
-};
 type PublishedLandTip = LandTipEvent & { event: "PUBLISHED" };
 
 /**
  * LANDTIPEVENTS1 (ompkit-r8opa): one row per exact-parent land outcome, appended to
- * `<git-dir>/omp-kit/land-tip-events.jsonl`. The ledger makes the two numbers this lever is judged by
- * computable from the repository itself: tip moves per hour = PUBLISHED rows per hour, and seconds
- * discarded = the sum of elapsed_ms over NOT_TIP and TIP_MOVED_DURING_GATE rows (the gate that ran on a
- * candidate whose parent had already moved). Best-effort: a ledger write never fails a landing.
+ * `<git-dir>/omp-kit/land-tip-events.jsonl`. Same-lifecycle storage lives in
+ * `./land-published-receipt.ts` (imported at the top); this seam stays stable.
  */
-export function recordLandTipEvent(
-	repo: string,
-	event: LandTipEvent,
-): boolean {
-	try {
-		const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
-		if (gitDir.code !== 0) return false;
-		const dir = join(resolve(repo, gitDir.out.trim()), "omp-kit");
-		mkdirSync(dir, { recursive: true });
-		appendFileSync(join(dir, "land-tip-events.jsonl"), `${JSON.stringify({ version: 1, at: new Date().toISOString(), ...event })}\n`);
-		return true;
-	} catch {
-		return false;
-	}
-}
+
 export function pushCheckResult(status: PushCheckStatus, reason?: string, sha256: string | null = null, candidateSha256?: string | null): PushCheckResult {
 	return {
 		status, path: PUSH_CHECK_PATH, sha256,
@@ -2033,11 +2008,16 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 	}
 }
 
+/** LOCKAFTERPUSH1: runs only after verified readback AND a durable exact receipt. Any readback or
+ * receipt-write failure never reaches it, so those paths keep both locks until terminal outcome. */
+export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: string; base: string }) => void;
+
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
 	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[] },
 	deferTipEvent?: (event: PublishedLandTip) => void,
+	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
 	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input;
 	for (const member of input.chainMembers ?? [input]) {
@@ -2089,6 +2069,14 @@ async function publishQualifiedCandidate(
 	const serviceBoundary: { error?: CliResult["errors"] } = {};
 	try {
 		convergenceStarted = true;
+		// LOCKAFTERPUSH1: pre-transport intent gate (fleet/tip serialization); refusals carry typed errors, zero transport.
+		const gate = runPreTransportGate(repo, { candidate, base, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent" });
+		if (gate.outcome === "already-published") {
+			return { code: 1, data: { overall: "REFUSED", commit: candidate, candidate_sha: candidate, pushed_sha: gate.pushedSha, owner, paths, base, check: checkResult, phases: landPhaseEvidence(repo, candidate, convergenceStarted) }, errors: [{ code: "LAND_ALREADY_PUBLISHED", message: `The exact candidate was already published as ${gate.pushedSha} with a durable receipt; nothing was pushed by this run.`, remediation: `Resume the registered close path from the exact receipt: the remote already holds ${gate.pushedSha}.` }], verification: "PERFORMED" };
+		}
+		if (gate.outcome !== "clear") {
+			return { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: checkResult, phases: landPhaseEvidence(repo, candidate, convergenceStarted) }, errors: [{ code: gate.outcome === "intent-failed" ? "PRE_TRANSPORT_INTENT_PERSIST_FAILED" : "LAND_UNRESOLVED_POST_TRANSPORT", message: gate.outcome === "intent-failed" ? "The transport-intent row could not be durably recorded before any push, so no transport was attempted." : gate.message, remediation: gate.outcome === "intent-failed" ? "Restore the land-tip-events journal and retry; nothing was pushed." : gate.remediation }], verification: "UNVERIFIED" };
+		}
 		const convergence = await convergeRepository({
 			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo),
 			beforePush: async (candidateSha, baseSha) => {
@@ -2096,6 +2084,8 @@ async function publishQualifiedCandidate(
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
 					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
+				// Bind the exact bytes about to transport; a failed binding refuses before any transport.
+				if (!recordBoundTransportIntent(repo, { attempt: candidate, candidate: candidateSha, base: baseSha, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent" })) return { allow: false, reason: "PRE_TRANSPORT_INTENT_PERSIST_FAILED" };
 				// Reuse the immutable parent's proof of absence only after matching both endpoints.
 				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
 					? { ...checkPreflight.result, candidate_sha: candidateSha }
@@ -2135,10 +2125,16 @@ async function publishQualifiedCandidate(
 		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
 		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed &&
 			(fullSuiteVerdict === "PASS" || fullSuiteVerdict === "DEFERRED");
+		// LOCKAFTERPUSH1: exact receipt after verified readback; write failure preserves PUSHED truth and both locks.
+		let receiptStatus: { status: "DURABLE" | "PUBLISHED_WITH_MISSING_RECEIPT"; verify: string } | null = null;
 		if (published && pushedSha !== null) {
 			const event: PublishedLandTip = { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) };
 			if (deferTipEvent === undefined) recordLandTipEvent(repo, event);
 			else deferTipEvent({ ...event, transport_ms: convergence.transport_ms });
+			const boundIdentity = readBoundIdentity(repo, candidate, LAND_PUBLICATION_REF);
+			const receiptDurable = recordPublishedReceipt(repo, { candidate: boundIdentity?.candidate ?? candidateSha, pushed_sha: pushedSha, base: boundIdentity?.base ?? base, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent", beads: landedBeads(repo, pushedSha) });
+			receiptStatus = { status: receiptDurable ? "DURABLE" : "PUBLISHED_WITH_MISSING_RECEIPT", verify: `git fetch -q origin ${LAND_PUBLICATION_REF} && git merge-base --is-ancestor ${pushedSha} FETCH_HEAD` };
+			if (receiptDurable) afterPushReadback?.({ candidateSha: boundIdentity?.candidate ?? candidateSha, base: boundIdentity?.base ?? base, pushedSha });
 		}
 		const overall = published ? "PUSHED" : checkUnavailable || fullSuiteUnavailable || pushUnverified ? "UNRUN" : "REFUSED";
 		// Exact-parent success reports the post-reconcile observation instead.
@@ -2187,7 +2183,7 @@ async function publishQualifiedCandidate(
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
@@ -3941,7 +3937,10 @@ async function publishExactParentAttempt(
 			try {
 				result = await publishQualifiedCandidate(repo, { ...prepared, pushDeadlineS: landPushDeadlineSeconds(), keepCheckout: true,
 					namedCheckout: null, patchFile: null, pushRepo: checkout, chainMembers: chain?.members,
-					...(service.witness ? { service } : {}) }, deferTipEvent);
+					...(service.witness ? { service } : {}) }, deferTipEvent, () => {
+					// LOCKAFTERPUSH1: durable receipt is proven, so the tail runs unlocked (idempotent).
+					releaseTipLock();
+				});
 			} catch (error) {
 				early = {
 					head: `The exact-parent publication could not be verified: ${error instanceof Error ? error.message : String(error)}. Inspect origin/main before retrying; no force-push or fallback was attempted.`,

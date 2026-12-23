@@ -3,6 +3,8 @@ import { run, runSync } from "./kitlib/run.ts";
 import { trailerBeads, verifyBead } from "./verify.ts";
 import type { VerifyResult } from "./verify.ts";
 import { landCommand, PIPELINE_LAND_ENV } from "./land.ts";
+import { findBoundAttempts, resumePublishedLand } from "./land-published-receipt.ts";
+import { findCandidateReceipt, findPublishedReceipt, findTransportIntent, LAND_PUBLICATION_REF, readJournal, remoteTipHolds } from "./land-published-receipt.ts";
 import type { LandServicePlatform } from "./land.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
@@ -140,8 +142,106 @@ export interface LandCommandCloseDeps {
 	close?: typeof closeAfterLand;
 	cwd?: () => string;
 }
+/** The `--exact-parent` flag carries a bare sha or `base..sha`; the candidate is the part after `..`. */
+function handlerCandidate(invoked: ParsedCommand): string | null {
+	const raw = invoked.flags.get("--exact-parent");
+	if (typeof raw !== "string" || raw === "") return null;
+	const parts = raw.split("..");
+	const candidate = (parts.length > 1 ? parts[parts.length - 1] : parts[0])?.trim() ?? "";
+	return candidate === "" ? null : candidate;
+}
+
+/** Pre-dispatch repo resolution for the resume check. It intentionally duplicates the post-land
+ * resolution below instead of sharing it: that block is landed lines from another bead and stays
+ * byte-identical, while the resume needs the repo before land runs. */
+function resolveHandlerRepo(cwd: string): string | null {
+	const top = runSync(["git", "-C", cwd, "rev-parse", "--show-toplevel"], { deadline_s: 30, max_output_bytes: 1 << 16 });
+	if (top.rc !== 0) return null;
+	let repoRoot = new TextDecoder().decode(top.stdout).trim();
+	// An ovnfs checkout names its canonical source; land commits and publishes there, so the close must read that repo
+	// rather than the checkout's own (review finding 4: the published sha is not in the checkout's object store).
+	const source = runSync(["git", "-C", repoRoot, "config", "--local", "--get", "ovnfs.source"], { deadline_s: 30, max_output_bytes: 1 << 16 });
+	if (source.rc === 0) {
+		const named = new TextDecoder().decode(source.stdout).trim();
+		if (named !== "" && isAbsolute(named)) repoRoot = named;
+	}
+	return repoRoot;
+}
+
+function unresolvedPriorPublication(candidate: string, message: string): CliResult {
+	return {
+		code: 77,
+		data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null },
+		errors: [{ code: "UNRESOLVED_PRIOR_PUBLICATION", message, remediation: "Resolve the prior attempt from its exact receipt (or prove the remote lacks it) before another transport; nothing was pushed." }],
+		verification: "UNVERIFIED",
+	};
+}
+
+/** LOCKAFTERPUSH1 pre-dispatch check for the registered handler. A durable exact receipt for this
+ * candidate plus independently proven remote ancestry resumes the real close path without calling
+ * the publisher (no second push). A prior unresolved or ambiguous post-transport state refuses
+ * typed with zero publisher calls. Anything else — ordinary first land, never-pushed approved
+ * successor, proven pre-push refusal retry, or a missing/corrupt/unreadable journal — falls through
+ * to land: absence of proof is never permission to skip, and land's own pre-transport gate guards. */
+async function preDispatchResume(repo: string, candidate: string, actor: string, env: Record<string, string | undefined>, json: boolean, deps: LandCommandCloseDeps): Promise<CliResult | null> {
+	const read = readJournal(repo);
+	if (!read.ok) return null;
+	// Bound materialized attempts come before the originating identity: a retry names the gated
+	// candidate, but the boundary may have transported different bytes. A bound row with an exact
+	// receipt plus proven ancestry resumes that receipt's close; a bound row without terminal
+	// proof refuses typed, and only when the remote demonstrably lacks every bound byte does the
+	// run fall through to the originating-identity checks below. Absence of the original on the
+	// remote never authorizes a second transport.
+	const bound = findBoundAttempts(read.lines, candidate, LAND_PUBLICATION_REF);
+	if (bound.length > 0) {
+		for (const attempt of bound) {
+			const boundReceipt = findPublishedReceipt(read.lines, attempt.candidate, attempt.base, attempt.publication_ref);
+			if (boundReceipt === null) continue;
+			const resumed = await resumeCrashCutLand({ repo, candidate: attempt.candidate, base: attempt.base, publicationRef: attempt.publication_ref, actor, env, close: deps.close, json });
+			if (resumed.code === "UNRESOLVED_PRIOR_PUBLICATION" && !resumed.attempted) {
+				return unresolvedPriorPublication(candidate, resumed.detail);
+			}
+			return { code: 0, data: { overall: "RESUMED", commit: candidate, candidate_sha: candidate, pushed_sha: boundReceipt.pushed_sha, base: boundReceipt.base, close: resumed }, verification: "PERFORMED" };
+		}
+		let lackedEveryBoundByte = true;
+		for (const attempt of bound) {
+			if (remoteTipHolds(repo, "origin", LAND_PUBLICATION_REF, attempt.candidate) !== false) {
+				lackedEveryBoundByte = false;
+				break;
+			}
+		}
+		if (!lackedEveryBoundByte) {
+			return unresolvedPriorPublication(candidate, "A prior bound transport attempt has no terminal proof and the remote holds (or may hold) the attempted bytes, so this run pushes nothing.");
+		}
+	}
+	const receipt = findCandidateReceipt(read.lines, candidate, LAND_PUBLICATION_REF);
+	if (receipt !== null) {
+		const resumed = await resumeCrashCutLand({ repo, candidate, base: receipt.base, publicationRef: receipt.publication_ref, actor, env, close: deps.close, json });
+		if (resumed.code === "UNRESOLVED_PRIOR_PUBLICATION" && !resumed.attempted) {
+			return unresolvedPriorPublication(candidate, resumed.detail);
+		}
+		return { code: 0, data: { overall: "RESUMED", commit: candidate, candidate_sha: candidate, pushed_sha: receipt.pushed_sha, base: receipt.base, close: resumed }, verification: "PERFORMED" };
+	}
+	if (findTransportIntent(read.lines, candidate, LAND_PUBLICATION_REF) !== null) {
+		const proof = remoteTipHolds(repo, "origin", LAND_PUBLICATION_REF, candidate);
+		if (proof !== false) {
+			return unresolvedPriorPublication(candidate, proof === null
+				? "A prior transport intent has no terminal proof and the remote proof is unreadable, so this run pushes nothing."
+				: "A prior transport intent has no terminal proof and the remote holds the candidate, so this run pushes nothing.");
+		}
+	}
+	return null;
+}
 
 export async function landCommandWithClose(invoked: ParsedCommand, native?: LandServicePlatform, deps: LandCommandCloseDeps = {}): Promise<CliResult> {
+	if (process.env[PIPELINE_LAND_ENV] !== "1") {
+		const preRepo = resolveHandlerRepo((deps.cwd ?? process.cwd)());
+		const preCandidate = handlerCandidate(invoked);
+		if (preRepo !== null && preCandidate !== null) {
+			const resumed = await preDispatchResume(preRepo, preCandidate, process.env.AGENT_NAME ?? "unknown", process.env, invoked.json, deps);
+			if (resumed !== null) return resumed;
+		}
+	}
 	const result = await (deps.land ?? landCommand)(invoked, native);
 	const data = result.data as Record<string, unknown> | null;
 	if (result.code !== 0 || data === null || typeof data !== "object" || data.overall !== "PUSHED") return result;
@@ -161,4 +261,28 @@ export async function landCommandWithClose(invoked: ParsedCommand, native?: Land
 	const close = await (deps.close ?? closeAfterLand)({ repo: repoRoot, publishedSha: published, actor: process.env.AGENT_NAME ?? "unknown", env: process.env, json: invoked.json });
 	const text = typeof data.text === "string" && close.attempted ? `${data.text} ${close.detail}` : undefined;
 	return { ...result, data: { ...data, close, ...(text === undefined ? {} : { text }) } };
+}
+
+/**
+ * LOCKAFTERPUSH1 (ompkit-x9msas.117): resume a land that crashed between durable receipt and close.
+ * Only an exact published receipt plus independently proven remote ancestry (isolated fetch of the
+ * canonical ref, no local-main move) authorizes the real close path: `closeAfterLand` runs against
+ * the already-pushed sha, so the tracker closes with exactly one remote push. Any other proof
+ * state returns typed unresolved-prior-publication without pushing or closing.
+ */
+export async function resumeCrashCutLand(input: {
+	repo: string;
+	candidate: string;
+	base: string;
+	publicationRef: string;
+	actor: string;
+	env: Record<string, string | undefined>;
+	close?: typeof closeAfterLand;
+	json?: boolean;
+}): Promise<CloseAfterLandResult | { attempted: false; closed: false; code: "UNRESOLVED_PRIOR_PUBLICATION"; bead: null; detail: string }> {
+	const resumed = resumePublishedLand(input.repo, input.candidate, input.base, input.publicationRef);
+	if (resumed.outcome === "unknown") {
+		return { attempted: false, closed: false, code: "UNRESOLVED_PRIOR_PUBLICATION", bead: null, detail: `no exact published receipt with proven remote ancestry for ${input.candidate.slice(0, 12)} (${resumed.reason}); nothing was pushed or closed` };
+	}
+	return (input.close ?? closeAfterLand)({ repo: input.repo, publishedSha: resumed.receipt.pushed_sha, actor: input.actor, env: input.env, json: input.json });
 }
