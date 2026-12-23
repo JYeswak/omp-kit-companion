@@ -1,0 +1,1 @@
+- A complete release core suite can qualify with only the failures in its reviewed baseline. A new failure, incomplete run, or unapproved baseline growth blocks qualification.

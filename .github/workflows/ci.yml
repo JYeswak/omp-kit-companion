@@ -164,6 +164,7 @@ jobs:
   fast-tests:
     if: github.event.repository.private == false
     needs: resolve-omp-versions
+    permissions: { contents: read, actions: read }
     strategy:
       fail-fast: false
       matrix:
@@ -172,12 +173,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ inputs.source_sha }}
-          persist-credentials: false
+        with: { ref: '${{ inputs.source_sha }}', fetch-depth: "${{ matrix.shard == 1 && (github.event_name == 'push' || github.event_name == 'pull_request') && '0' || '1' }}", persist-credentials: false }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: .bun-version
+      - name: Refuse release core baseline growth
+        if: matrix.shard == 1 && (github.event_name == 'push' || github.event_name == 'pull_request')
+        env: { BASE_SHA: '${{ github.event.pull_request.base.sha || github.event.before }}', GH_TOKEN: '${{ github.token }}', TMPDIR: '${{ runner.temp }}' }
+        run: bun scripts/test-quarantine.ts check-release-baseline --base "$BASE_SHA"
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Probe the worker pins this workflow installs (single version source)
@@ -330,23 +333,21 @@ jobs:
           OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
           SUITE: ${{ matrix.suite }}
           CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
+          RELEASE_CORE: ${{ inputs.version != '' }}
         # Keep the roots and ignores aligned with the coverage check.
         run: |
-          set -eu
-          if [ "$SUITE" = core ]; then
-            mkdir -p "$RUNNER_TEMP/test-reports"
-            bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-core.xml" \
-              --report "$RUNNER_TEMP/test-reports/quarantine-core.json" -- \
-              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts'
+          set -eu; set --
+          ratchet=(); if [[ "$RELEASE_CORE" == true ]]; then ratchet+=(--release-core); fi
+          if [[ "$SUITE" == core ]]; then
+            report="$RUNNER_TEMP/test-reports"; junit=junit-core.xml
           else
             shard="${SUITE#core-}"
-            mkdir -p "$RUNNER_TEMP/core-shard"
-            bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/core-shard/junit-$shard.attempt-$GITHUB_RUN_ATTEMPT.xml" \
-              --report "$RUNNER_TEMP/core-shard/quarantine-$SUITE.json" -- \
-              bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' \
-              --path-ignore-patterns="$PACKAGE_LIVE_TEST" \
-              --shard="$shard/$CORE_SHARDS" --timings=.github/core-test-timings.json
+            report="$RUNNER_TEMP/core-shard"; junit="junit-$shard.attempt-$GITHUB_RUN_ATTEMPT.xml"
+            set -- --path-ignore-patterns="$PACKAGE_LIVE_TEST" --shard="$shard/$CORE_SHARDS" --timings=.github/core-test-timings.json
           fi
+          mkdir -p "$report"
+          bun scripts/test-quarantine.ts run "${ratchet[@]}" --junit "$report/$junit" --report "$report/quarantine-$SUITE.json" -- \
+            bun test tests/cli tests/fleet-guard --path-ignore-patterns='**/package-release.test.ts' --path-ignore-patterns='**/kit-update.test.ts' "$@"
       - name: Retain this core shard's JUnit (file list for the coverage check) and quarantine reports
         if: always() && startsWith(matrix.suite, 'core-')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -511,8 +512,7 @@ jobs:
           path: ${{ runner.temp }}/core-shard
       - name: Require the core shards together to run every core test file exactly once
         if: ${{ !cancelled() && matrix.os == needs.resolve-omp-versions.outputs.sharded_os && github.event_name != 'push' && github.event_name != 'pull_request' }}
-        env:
-          CORE_SHARDS: ${{ needs.resolve-omp-versions.outputs.core_shards }}
+        env: { CORE_SHARDS: '${{ needs.resolve-omp-versions.outputs.core_shards }}' }
         run: |
           python3 scripts/ci-shard-coverage.py --shards "$CORE_SHARDS" --junit-dir "$RUNNER_TEMP/core-shard" \
             --root tests/cli --root tests/fleet-guard \

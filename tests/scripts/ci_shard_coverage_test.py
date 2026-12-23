@@ -24,8 +24,10 @@ _spec.loader.exec_module(coverage)
 
 SHARDS = 3
 PACKAGE_LIVE = "tests/cli/package-release-live.test.ts"
+SHELL_CARRIER = "tests/cli/autocut-preflight-bound.test.ts"
+UNDECLARED_CARRIER = "tests/cli/other-shell-carrier.test.ts"
 FILES = ["tests/cli/a.test.ts", "tests/cli/b.test.ts", "tests/cli/nested/c.test.ts", "tests/cli/d_test.ts",
-         "tests/guard/e.test.ts", "tests/cli/release.test.ts", PACKAGE_LIVE]
+         "tests/guard/e.test.ts", "tests/cli/release.test.ts", PACKAGE_LIVE, SHELL_CARRIER]
 ROOTS = ["tests/cli", "tests/guard"]
 IGNORES = ["**/release.test.ts", PACKAGE_LIVE]
 
@@ -40,7 +42,10 @@ class ShardCoverageTest(unittest.TestCase):
         for name in FILES:
             path = cls.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'import {{ expect, test }} from "bun:test";\ntest("{name}", () => expect(1).toBe(1));\n')
+            if name == SHELL_CARRIER:
+                shutil.copy(ROOT / name, path)
+            else:
+                path.write_text(f'import {{ expect, test }} from "bun:test";\ntest("{name}", () => expect(1).toBe(1));\n')
         (cls.repo / "bunfig.toml").write_text("")
         env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         subprocess.run(["git", "init", "-q", str(cls.repo)], check=True, env=env,  # pysafe: leaf git fixture in a temp repo; timeout bounds the wait, DEVNULL stdin
@@ -82,6 +87,25 @@ class ShardCoverageTest(unittest.TestCase):
         code, output = self.run_check(self.reports)
         self.assertEqual(code, 0, output)
         self.assertIn("CORE_SHARD_COVERAGE=ok shards=3 files=5", output)
+
+    def test_declared_shell_carrier_does_not_hide_an_undeclared_missing_file(self) -> None:
+        for shard in self.reports.glob("junit-*.xml"):
+            self.assertNotIn(SHELL_CARRIER, coverage.report_files(shard))
+        code, output = self.run_check(self.reports)
+        self.assertEqual(code, 0, output)
+        unexpected = self.repo / UNDECLARED_CARRIER
+        shutil.copy(self.repo / SHELL_CARRIER, unexpected)
+        listed = run_bounded(["git", "add", "--intent-to-add", "--", UNDECLARED_CARRIER], cwd=self.repo, timeout=30)
+        self.assertEqual(listed.returncode, 0, listed.text("stderr"))
+        try:
+            code, output = self.run_check(self.reports)
+            self.assertEqual(code, 1, output)
+            self.assertIn(f"NOT_RUN {UNDECLARED_CARRIER}", output)
+            self.assertNotIn(f"NOT_RUN {SHELL_CARRIER}", output)
+        finally:
+            unlisted = run_bounded(["git", "rm", "--cached", "--", UNDECLARED_CARRIER], cwd=self.repo, timeout=30)
+            unexpected.unlink()
+            self.assertEqual(unlisted.returncode, 0, unlisted.text("stderr"))
 
     def test_live_package_file_runs_in_the_separate_lane_only(self) -> None:
         report = Path(self.tmp.path) / "junit-package-release-live.xml"

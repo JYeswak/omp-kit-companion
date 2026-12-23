@@ -74,6 +74,7 @@ const CLASS_RULES: readonly (readonly [ChangeClass, RegExp])[] = [
 	// authority as a gate script, so a `test` approval alone never admits it (gate-challenger finding, 23:57Z).
 	["gate", /^(src\/(preflight|verify|land|land-reparent|land-close|approval-binding|approval-command|self-replay-receipt|cli|commands)\.ts|scripts\/.*(gate|selftest|check-|pre-commit|pre-push|hooks?|lint))/],
 	["gate", /^src\/(?:heavy|kitlib\/load|service-run|bead-pipeline)\.ts$/],
+	["gate", /^(?:\.github\/workflows\/ci\.yml|scripts\/test-quarantine\.ts|tests\/release-core-baseline\.json)$/],
 	["authority", /^(extensions|rules|\.omp|\.github\/workflows|\.beads)\//],
 ];
 

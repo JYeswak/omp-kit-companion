@@ -241,16 +241,18 @@ def cmd_timings(tiers_path: Path, junit_dir: Path, out: Path) -> int:
     return 0
 
 
-def excluded(tiers: dict) -> dict[str, str]:
-    """Tracked test files deliberately outside every hosted lane: glob -> reason.
+def excluded() -> dict[str, str]:
+    """Tracked test files deliberately outside hosted JUnit coverage: glob -> reason.
 
     This is a decision, not a derived fact, so it lives here rather than in the generated tier manifest: that file is a
     timing projection with a checked digest, and a hand edit to it fails RELEASE_TIER_INVALID.
     # decision: tests/live/** has no hosted lane; reason: it is a live concatenation harness that targets a running
     # service, so CI cannot run it; who: GapGrill; when: 2026-12-14
     """
-    del tiers  # the manifest is generated; the exclusion is not derived from it
-    return {"tests/live/**": "live concatenation harness: it targets a running service, so no lane runs it"}
+    return {
+        "tests/live/**": "live concatenation harness: it targets a running service, so no lane runs it",
+        "tests/cli/autocut-preflight-bound.test.ts": "shell acceptance carrier (ompkit-z6l1s6); Bun discovers it but it has no testcases",
+    }
 
 
 def is_excluded(path: str, globs: dict[str, str]) -> bool:
@@ -263,9 +265,8 @@ def in_scope(path: str) -> bool:
             and (REPO / path).is_file())
 
 
-def cmd_check(tiers_path: Path, junit_dir: Path) -> int:
-    tiers = load_tiers(tiers_path)
-    globs = excluded(tiers)
+def cmd_check(junit_dir: Path) -> int:
+    globs = excluded()
     seen = set(parse_junit_files(junit_dir))
     # The evidence requirement is what the lane runs, not a hand-kept list: every declared test file the fast gate does
     # not run must appear in a JUnit report the long lane produced, and a file the lane runs but never reports fails here.
@@ -297,7 +298,7 @@ def coverage_problems(tiers: dict, fast_roots: list[str] | tuple[str, ...]) -> t
     The lanes are root sets, not file lists: `git ls-files` is the probe, so a new test file is accounted for the day it
     is tracked and no list can go stale. Coverage is claimed only for roots the lane actually passes to its runner.
     """
-    globs = excluded(tiers)
+    globs = excluded()
     long = set(tiers["long"])
     fast = set(discover(REPO, list(fast_roots)))
     pipeline_prefix = f"{PIPELINE_ROOT}/"
@@ -369,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fast_cover(args.tiers, args.shards, args.roots, args.strict_coverage, args.pipeline_junit_dir)
     if args.mode == "timings":
         return cmd_timings(args.tiers, args.junit_dir, args.out)
-    return cmd_check(args.tiers, args.junit_dir)
+    return cmd_check(args.junit_dir)
 
 
 if __name__ == "__main__":

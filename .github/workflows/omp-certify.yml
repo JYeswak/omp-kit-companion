@@ -317,9 +317,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       source_sha: ${{ needs.prepare.outputs.sha }}
-    permissions:
-      contents: read
-      attestations: read
+    permissions: { contents: read, attestations: read, actions: read }
 
   publish:
     needs: [detect, prepare, suites]

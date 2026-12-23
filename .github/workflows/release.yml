@@ -308,9 +308,7 @@ jobs:
       source_sha: ${{ needs.validate-tag.outputs.source_sha }}
       reuse_fast_ci: ${{ needs.validate-tag.outputs.reuse_fast_ci == 'true' }}
       defer_signed_consumers: true
-    permissions:
-      contents: read
-      attestations: read
+    permissions: { contents: read, attestations: read, actions: read }
 
   developer-id:
     # DEVID-SIGN-V1: nothing is attested until the locally signed darwin archive is proved to be the qualified
