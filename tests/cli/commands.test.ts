@@ -4,13 +4,13 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { dirname, join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { MEMORY_FIXTURE_VERSION, writeReviewedMemorySources } from "./memory-source-fixture.ts";
 import { COMMANDS } from "../../src/commands.ts";
 setDefaultTimeout(fixtureDeadlineS(30) * 1000);
 
 const repo = resolve(import.meta.dir, "../..");
-const entry = join(repo, "src", "cli.ts");
+let entry = join(repo, "src", "cli.ts");
 const fixtures: string[] = [];
 afterEach(() => {
 	for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
@@ -62,10 +62,14 @@ function installedOmp(root: string): string {
 	return bin;
 }
 
+// CORE1SKEWROOT: fixture git setup and the spawned CLI never inherit the caller's GIT_* selectors.
+function withoutGitSelectors(env: Record<string, string | undefined>): Record<string, string | undefined> { const c: Record<string, string | undefined> = {}; for (const [k, v] of Object.entries(env)) if (!k.startsWith("GIT_")) c[k] = v; return c; }
+function withEntry<T>(e: string, fn: () => T): T { const p = entry; entry = e; try { return fn(); } finally { entry = p; } }
+
 function run(args: string[], root: string, path = "/usr/bin:/bin") {
 	const result = Bun.spawnSync([process.execPath, entry, ...args], {
 		cwd: root,
-		env: { ...process.env, ...hostIsolation, HOME: root, XDG_CONFIG_HOME: join(root, "xdg-config"), XDG_STATE_HOME: join(root, "xdg-state"), XDG_DATA_HOME: join(root, "xdg-data"), XDG_CACHE_HOME: join(root, "xdg-cache"), PATH: `${path}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", NO_COLOR: "" },
+		env: { ...withoutGitSelectors(process.env), ...hostIsolation, HOME: root, XDG_CONFIG_HOME: join(root, "xdg-config"), XDG_STATE_HOME: join(root, "xdg-state"), XDG_DATA_HOME: join(root, "xdg-data"), XDG_CACHE_HOME: join(root, "xdg-cache"), PATH: `${path}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", NO_COLOR: "" },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -157,7 +161,7 @@ function compiledDiagnosticFixture() {
 		const beforeOtherProject = snapshot(otherProject);
 		const result = Bun.spawnSync([binary, ...args, "--json"], {
 			cwd: project, stdin: "ignore", stdout: "pipe", stderr: "pipe",
-			env: { ...process.env, ...hostIsolation, HOME: home, XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_DATA_HOME: join(home, "xdg-data"), XDG_CACHE_HOME: join(home, "xdg-cache"), PATH: `${ompBin}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...envOverride },
+			env: { ...withoutGitSelectors(process.env), ...hostIsolation, HOME: home, XDG_CONFIG_HOME: join(home, "xdg-config"), XDG_STATE_HOME: join(home, "xdg-state"), XDG_DATA_HOME: join(home, "xdg-data"), XDG_CACHE_HOME: join(home, "xdg-cache"), PATH: `${ompBin}:/usr/bin:/bin`, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "", ...envOverride },
 		});
 		if (assertReadOnly) {
 			expect(snapshot(home)).toEqual(beforeHome);
@@ -247,16 +251,72 @@ describe("omp-kit CLI grammar and refusal", () => {
 	});
 
 	test("bare status identifies an installed OMP without certifying operator profile or matcher", () => {
-		const root = workspace();
-		const result = robot(["--robot", "--json"], root, installedOmp(root));
+		const { base: root, oldest, cliEntry } = skewedKit("bare-status", 23);
+		const result = withEntry(cliEntry, () => robot(["--robot", "--json"], root, installedOmp(root)));
+		expect(result.code).toBe(0); expect(result.data.ok).toBe(true); expect(result.data.meta.schema_version).toBeDefined();
+		expectCore(result, "OK", "23 h", oldest, "UNVERIFIED");
+	});
+
+	// CORE1SKEWROOT: fixture-owned kit roots with real first-parent origin/main (23 h fresh, 25 h stale).
+	function skewGit(repo: string, args: string[], extraEnv: Record<string, string | undefined> = {}): string {
+		const r = runFixture(["git", "-c", "init.templateDir=", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env: { ...withoutGitSelectors(process.env), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_COUNT: "0", GIT_CEILING_DIRECTORIES: dirname(repo), GIT_TERMINAL_PROMPT: "0", ...extraEnv }, floor_s: 30, label: `git ${args[0]}` });
+		if (r.rc !== 0) throw new Error(`fixture git ${args.join(" ")} failed (rc ${r.rc}): ${new TextDecoder().decode(r.stderr)}`);
+		return new TextDecoder().decode(r.stdout).trim();
+	}
+
+	function skewedKit(label: string, ageHours: number): { base: string; oldest: string; cliEntry: string } {
+		const base = realpathSync(workspace()), kitRoot = join(base, "kit"), rule = "# Rule A\n";
+		for (const d of ["rules", "src"]) mkdirSync(join(kitRoot, d), { recursive: true });
+		writeFileSync(join(kitRoot, "rules", "rule-a.md"), rule);
+		writeFileSync(join(kitRoot, "MANIFEST.tsv"), `name\tsha256\tclass\tpack\nrule-a\t${createHash("sha256").update(rule).digest("hex")}\ttripwire\tabc1234\n`);
+		writeFileSync(join(kitRoot, "package.json"), JSON.stringify({ name: "omp-kit-companion", version: "0.2.226" }));
+		const cliEntry = join(kitRoot, "src", "cli.ts");
+		writeFileSync(cliEntry, `import { runCli } from ${JSON.stringify(join(repo, "src", "cli.ts"))};\nprocess.exitCode = await runCli();\n`);
+		const now = Date.now(), at = (h: number) => new Date(now - h * 3_600_000).toISOString();
+		const g = (a: string[], e: Record<string, string | undefined> = {}) => skewGit(kitRoot, a, e);
+		const dates = (h: number) => ({ GIT_AUTHOR_DATE: at(h), GIT_COMMITTER_DATE: at(h) });
+		g(["init", "--quiet", "-b", "main"]); g(["config", "user.email", "fixture@example.invalid"]); g(["config", "user.name", "fixture"]); g(["add", "-A"]);
+		g(["commit", "--quiet", "-m", "base [test]"], dates(ageHours + 1)); g(["tag", "v0.2.226"]);
+		writeFileSync(join(kitRoot, "notes.txt"), `${label}\n`); g(["add", "notes.txt"]);
+		g(["commit", "--quiet", "-m", "unreleased [test]"], dates(ageHours));
+		const oldest = skewGit(kitRoot, ["rev-parse", "HEAD"]); g(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+		return { base, oldest, cliEntry };
+	}
+
+	type CoreResult = { data: { data: { omp: { version: unknown; location: unknown }; overall: unknown; evidence: { effective_profile: unknown; matcher: unknown }; findings: { component: string }[] } } };
+	function expectCore(r: CoreResult, status: unknown, age: string, oldest: string, overall: string): void {
+		expect(r.data.data.omp.version).toBe("1.2.3"); expect(r.data.data.omp.location).toContain("/omp/releases/v1/dist/cli.js");
+		expect(r.data.data.evidence.effective_profile).toBe("UNVERIFIED"); expect(r.data.data.evidence.matcher).toBe("NOT_RUN");
+		expect(r.data.data.overall).toBe(overall);
+		const s = r.data.data.findings.find((x) => x.component === "release_skew") as unknown as { status: unknown; reason: string; evidence: Record<string, unknown> };
+		expect(s).toBeDefined(); expect(s.status).toBe(status);
+		expect(s.reason).toContain("0.2.226"); expect(s.reason).toContain(age); expect(s.reason).toContain(oldest.slice(0, 12));
+		expect(s.evidence).toMatchObject({ installed_version: "0.2.226", release_tag: "v0.2.226", oldest_unreleased: oldest, proof: "FIRST_PARENT_RANGE" });
+	}
+
+	test("CORE1STALE1", () => {
+		const { base, oldest, cliEntry } = skewedKit("core1stale1", 25);
+		const result = withEntry(cliEntry, () => robot(["--robot", "--json"], base, installedOmp(base)));
+		expect(result.code).toBe(0); expect(result.data.meta.schema_version).toBeDefined();
+		expectCore(result, "FAIL", "25 h", oldest, "FAIL");
+	});
+
+	test("CORE1HUMAN1", () => {
+		const { base, oldest, cliEntry } = skewedKit("core1human1", 23);
+		const result = withEntry(cliEntry, () => run(["status"], base, installedOmp(base)));
 		expect(result.code).toBe(0);
-		expect(result.data.ok).toBe(true);
-		expect(result.data.meta.schema_version).toBeDefined();
-		expect(result.data.data.omp.version).toBe("1.2.3");
-		expect(result.data.data.omp.location).toContain("/omp/releases/v1/dist/cli.js");
-		expect(result.data.data.overall).toBe("UNVERIFIED");
-		expect(result.data.data.evidence.effective_profile).toBe("UNVERIFIED");
-		expect(result.data.data.evidence.matcher).toBe("NOT_RUN");
+		for (const s of ["overall: UNVERIFIED", "release_skew", "OK", oldest.slice(0, 12), "23 h"]) expect(result.stdout).toContain(s);
+	});
+
+	test("CORE1WRONGROOT1", () => {
+		const fresh = skewedKit("core1wrongroot1-fresh", 23), stale = skewedKit("core1wrongroot1-stale", 25);
+		expect(stale.oldest).not.toBe(fresh.oldest);
+		const bin = installedOmp(fresh.base);
+		// Same fresh HOME and OMP PATH in both runs; the omitted entry resolves to the seeded stale root.
+		const explicit = withEntry(fresh.cliEntry, () => robot(["--robot", "--json"], fresh.base, bin));
+		expect(explicit.code).toBe(0); expectCore(explicit, "OK", "23 h", fresh.oldest, "UNVERIFIED");
+		const omitted = withEntry(stale.cliEntry, () => robot(["--robot", "--json"], fresh.base, bin));
+		expect(omitted.code).toBe(0); expectCore(omitted, "FAIL", "25 h", stale.oldest, "FAIL");
 	});
 
 	test("missing OMP is a dependency error, not green empty inventory", () => {
