@@ -12,7 +12,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../..");
 // The planted box points this at the parent's copy (or an absent path when the
 // checker is new), so a test that only passes with the shipped script fails there.
 const CHECKER = resolve(process.env.GUIDE_CHECK ?? join(REPO_ROOT, "scripts/check-guides.sh"));
-const GUIDE_NAMES = ["install", "plan", "land", "release"] as const;
+const GUIDE_NAMES = ["install", "find-work", "plan", "land", "release"] as const;
 const decoder = new TextDecoder();
 
 function runChecker(args: string[], cwd = REPO_ROOT) {
@@ -41,7 +41,7 @@ test("every shipped walkthrough guide passes the step checker", () => {
 	const result = runChecker([]);
 	expect(result.rc, result.stderr).toBe(0);
 	expect(result.stderr).toBe("");
-	expect(result.stdout.trim()).toMatch(/^guides: 4 files, [1-9]\d* steps, [1-9]\d* fenced blocks, 0 findings$/);
+	expect(result.stdout.trim()).toMatch(/^guides: 5 files, [1-9]\d* steps, [1-9]\d* fenced blocks, 0 findings$/);
 });
 
 test("a kit step with a verb absent from --help is a finding", () => {
