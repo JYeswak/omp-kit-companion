@@ -197,6 +197,38 @@ test("LANDPIPE1 handoff unpublished: a locally GREEN source is refused with veri
 	expect(await f.state("pw-owned")).toBe("in_review");
 }, 120_000);
 
+test("LANDPIPE1 handoff stale tracking ref: a pushed source reads NOT_PUBLISHED until origin/main is fetched", async () => {
+	const f = await fixture();
+	await f.git(["commit", "--allow-empty", "-q", "-m", "stale-ref fixture source", "-m", "Bead: pw-owned", "-m", `Agent: ${AUTHOR}`]);
+	const first = await f.git(["rev-parse", "HEAD"]);
+	greenRow(f.repo, first);
+	const handoffOwned = () => f.shim(["update", "pw-owned", "--status", "in_review", "--transition-comment", `DONE ${f.repo}@${first}: stale-ref source`]);
+	const firstRefused = await handoffOwned();
+	expect(firstRefused.rc, output(firstRefused)).toBe(4);
+	expect(output(firstRefused)).toContain("HANDOFF_UNGATED NOT_PUBLISHED");
+	await f.git(["push", "-q", "origin", "main"]);
+	expect((await handoffOwned()).rc).toBe(0);
+	expect(await f.state("pw-owned")).toBe("in_review");
+	// A second source pushed to origin reads unpublished while the local
+	// tracking ref is stale (no network in the handoff read); the refusal
+	// names the fetch remedy, and the fetch admits the same source.
+	await f.git(["commit", "--allow-empty", "-q", "-m", "second stale-ref fixture source", "-m", "Bead: pw-nolesson", "-m", `Agent: ${AUTHOR}`]);
+	const second = await f.git(["rev-parse", "HEAD"]);
+	greenRow(f.repo, second);
+	await f.git(["push", "-q", "origin", "main"]);
+	await f.git(["update-ref", "refs/remotes/origin/main", first]);
+	const handoffSecond = () => f.shim(["update", "pw-nolesson", "--status", "in_review", "--transition-comment", `DONE ${f.repo}@${second}: stale-ref second source`]);
+	const stale = await handoffSecond();
+	expect(stale.rc, output(stale)).toBe(4);
+	expect(output(stale)).toContain("HANDOFF_UNGATED NOT_PUBLISHED");
+	expect(output(stale)).toContain("git fetch origin main");
+	expect(await f.state("pw-nolesson")).toBe("in_progress");
+	await f.git(["fetch", "-q", "origin"]);
+	const admitted = await handoffSecond();
+	expect(admitted.rc, output(admitted)).toBe(0);
+	expect(await f.state("pw-nolesson")).toBe("in_review");
+}, TEST_TIMEOUT_MS);
+
 test("LESSONOPTIONAL1 real shim handoff needs no Lesson line and retains a supplied one", async () => {
 	const f = await fixture();
 	const absent = await f.shim(["update", "pw-nolesson", "--status", "in_review", "--transition-comment", f.reason]);
