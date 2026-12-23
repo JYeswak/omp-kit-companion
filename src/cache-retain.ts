@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, opendirSync, realpathSync, rmSync, type BigIntStats } from "node:fs";
+import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, rmSync, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { appendJsonl } from "./kitlib/jsonl.ts";
 import { defaultRunner, snapshotClear, takeLsofSnapshot, type ScratchRunner } from "./scratch.ts";
 import { redactFullTestCause } from "./full-test-runner.ts";
@@ -8,6 +9,34 @@ import { LEDGER_PRUNE_GRACE_MS, pruneDeadRepoLedgerFiles } from "./kit-write-led
 
 const DAY = 86_400_000;
 const JOURNAL_ADMISSION_BYTES = 8 << 20;
+const CACHE_RETAIN_CURSOR_VERSION = 1;
+const CURSOR_CHECKPOINT_ENTRIES = 256;
+interface CacheRetainCursor {
+	version: 1;
+	targetIndex: number;
+	targetId: string;
+	targetRoot: string;
+	anchorDev: string;
+	anchorIno: string;
+	lastEntry: string | null;
+}
+function readCacheRetainCursor(path: string): CacheRetainCursor | null {
+	try {
+		const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<CacheRetainCursor>;
+		if (raw.version !== CACHE_RETAIN_CURSOR_VERSION || !Number.isInteger(raw.targetIndex) || (raw.targetIndex as number) < 0 ||
+			typeof raw.targetId !== "string" || typeof raw.targetRoot !== "string" ||
+			typeof raw.anchorDev !== "string" || typeof raw.anchorIno !== "string" ||
+			(raw.lastEntry !== null && typeof raw.lastEntry !== "string")) return null;
+		return { version: 1, targetIndex: raw.targetIndex as number, targetId: raw.targetId, targetRoot: raw.targetRoot,
+			anchorDev: raw.anchorDev, anchorIno: raw.anchorIno, lastEntry: raw.lastEntry ?? null };
+	} catch { return null; }
+}
+function writeCacheRetainCursor(path: string, cursor: CacheRetainCursor | null): void {
+	try {
+		if (cursor === null) { rmSync(path, { force: true }); return; }
+		atomicReplaceBytes(path, Buffer.from(`${JSON.stringify(cursor)}\n`), { mode: 0o600, durability: "file" });
+	} catch { /* best effort; the next run rescans what this one could not save */ }
+}
 export type CacheRetentionKind = "cache" | "log" | "receipt" | "browser-cache";
 /** Conservative shipped expiry decisions; paths and liveness are discovered, never copied from a census. */
 export const CACHE_RETENTION_AGE_MS: Readonly<Record<CacheRetentionKind, number>> = {
@@ -25,16 +54,23 @@ export interface CacheRetentionTarget {
 	selection: "all" | "logs" | "operational-receipts";
 }
 export interface CacheRetentionDirectory {
-	id: string; max_age_ms: number; status: "COMPLETE" | "ABSENT" | "HELD" | "UNSAFE" | "FAILED";
+	id: string; max_age_ms: number; status: "COMPLETE" | "PARTIAL" | "ABSENT" | "HELD" | "UNSAFE" | "FAILED";
 	removed: number; kept: number; held: number;
 }
 export interface CacheRetentionReport {
-	overall: "OK" | "FINDINGS" | "UNVERIFIED";
+	overall: "OK" | "PARTIAL" | "FINDINGS" | "UNVERIFIED";
 	removed: number; kept: number; held: number; bytesRemoved: number;
 	directories: CacheRetentionDirectory[]; errors: string[];
 }
 export interface CacheRetentionOptions {
 	nowMs?: number;
+	/** SCHEDULEDBOUND1: wall-clock scan budget below the service cap. A run stops at the deadline,
+	 *  persists the cursor and returns PARTIAL; the next run continues from the saved place. */
+	budgetMs?: number;
+	/** Test seam for the scan clock; production uses Date.now. */
+	clockMs?: () => number;
+	/** Cursor home; defaults beside the per-run journal. */
+	cursorPath?: string;
 	/** WLEDGERPRUNE1: injectable liveness for the write-ledger prune; production asks the filesystem. */
 	ledgerPrune?: { nowMs?: number; graceMs?: number; exists?: (repoRoot: string) => boolean };
 	/** Bind the job's existing XDG/private-state selection rather than cleaning an unrelated default. */
@@ -238,7 +274,34 @@ function safeText(text: string, home: string): string {
 export async function retainFleetCaches(home: string, recordPath: string, options: CacheRetentionOptions = {}): Promise<CacheRetentionReport> {
 	const now = options.nowMs ?? Date.now();
 	if (!Number.isSafeInteger(now) || now < 0 || !isAbsolute(recordPath) || resolve(recordPath) !== recordPath) throw new Error("CACHE_RETAIN_ARGUMENT_INVALID");
+	if (options.budgetMs !== undefined && (!Number.isFinite(options.budgetMs) || options.budgetMs < 0)) throw new Error("CACHE_RETAIN_ARGUMENT_INVALID");
+	const clockMs = options.clockMs ?? Date.now;
+	const deadline = options.budgetMs === undefined ? Infinity : clockMs() + options.budgetMs;
+	const budgetExhausted = (): boolean => clockMs() >= deadline;
+	const cursorPath = options.cursorPath ?? join(dirname(recordPath), "cache-retain.cursor.json");
 	const targets = cacheRetentionTargets(home, options.stateRoot);
+	let cursor = readCacheRetainCursor(cursorPath);
+	if (cursor !== null) {
+		const target = targets[cursor.targetIndex];
+		if (target === undefined || target.id !== cursor.targetId || target.root !== cursor.targetRoot) cursor = null;
+		else {
+			try {
+				const rootInfo = safeRoot(target.anchorRoot, target.root);
+				if (rootInfo === null || rootInfo.dev.toString() !== cursor.anchorDev || rootInfo.ino.toString() !== cursor.anchorIno) cursor = null;
+			} catch { cursor = null; }
+		}
+	}
+	const cursorFor = (targetIndex: number, lastEntry: string | null): CacheRetainCursor | null => {
+		const target = targets[targetIndex];
+		if (target === undefined) return null;
+		try {
+			const rootInfo = safeRoot(target.anchorRoot, target.root);
+			if (rootInfo === null) return null;
+			return { version: CACHE_RETAIN_CURSOR_VERSION, targetIndex, targetId: target.id, targetRoot: target.root,
+				anchorDev: rootInfo.dev.toString(), anchorIno: rootInfo.ino.toString(), lastEntry };
+		} catch { return null; }
+	};
+	let partial = false;
 	// Persistent coordination, not a temp directory: fixtures and alternate state roots stay isolated.
 	const journalState = join(dirname(recordPath), "cache-retain.locks");
 	const journalOptions = { deadline_s: 5, durable: true, mode: 0o600, state_dir: journalState };
@@ -259,7 +322,10 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 			report.errors.push(`CACHE_RETAIN_LIVENESS_REASON_${lsofFailureClass.toUpperCase().replace(/-/g, "_")}`);
 		return report;
 	}
-	for (const target of targets) {
+	let processedSinceCheckpoint = 0;
+	for (let targetIndex = 0; targetIndex < targets.length; targetIndex++) {
+		if (cursor !== null && targetIndex < cursor.targetIndex) continue;
+		const target = targets[targetIndex]!;
 		const row: CacheRetentionDirectory = { id: safeText(target.id, home), max_age_ms: target.maxAgeMs, status: "COMPLETE", removed: 0, kept: 0, held: 0 };
 		report.directories.push(row);
 		try {
@@ -268,39 +334,69 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 			if (snapshot.has(target.root) || (target.guardRoot !== null && snapshotClear(snapshot, target.guardRoot) !== true)) {
 				row.status = "HELD"; row.held++; report.held++; continue;
 			}
+			if (budgetExhausted()) {
+				row.status = "PARTIAL"; partial = true;
+				writeCacheRetainCursor(cursorPath, cursorFor(targetIndex, cursor !== null && cursor.targetIndex === targetIndex ? cursor.lastEntry : null));
+				break;
+			}
 			const held = target.guardRoot === null ? heldEntries(snapshot, target.root) : null;
 			const cutoff = BigInt(now - target.maxAgeMs) * 1_000_000n;
+			const names: string[] = [];
 			const directory = opendirSync(target.root);
 			try {
-				for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) {
-					const path = join(target.root, entry.name);
-					if (path === recordPath || recordPath.startsWith(`${path}/`) || path === journalState ||
-						journalState.startsWith(`${path}/`) || !selected(target, entry.name)) continue;
-					const before = info(path);
-					if (before === null) continue;
-					if (held?.has(entry.name) || protectedEntry(target, path, entry.name)) { row.held++; report.held++; continue; }
-					const bytes = expiredBytes(path, cutoff);
-					if (bytes === null) { row.kept++; report.kept++; continue; }
-					const total = BigInt(report.bytesRemoved) + bytes;
-					if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CACHE_RETAIN_BYTES_UNREPRESENTABLE");
-					const event = { at: new Date(now).toISOString(), target: safeText(target.id, home), entry: safeText(entry.name, home),
-						path_sha256: createHash("sha256").update(path).digest("hex"), bytes: Number(bytes) };
-					await appendJsonl(recordPath, state => {
-						if (state.size >= JOURNAL_ADMISSION_BYTES) throw new Error("CACHE_RETAIN_JOURNAL_FULL");
-						return { ...event, event: "planned" };
-					}, journalOptions);
-					const currentRoot = safeRoot(target.anchorRoot, target.root), current = info(path);
-					if (currentRoot === null || currentRoot.dev !== rootInfo.dev || currentRoot.ino !== rootInfo.ino ||
-						current === null || current.dev !== before.dev || current.ino !== before.ino || current.mtimeNs !== before.mtimeNs || current.size !== before.size) {
-						row.held++; report.held++; continue;
-					}
-					// The durable journal can wait on another writer; a directory inode alone misses refreshed descendants.
-					if (expiredBytes(path, cutoff) !== bytes) { row.held++; report.held++; continue; }
-					rmSync(path, { recursive: before.isDirectory() });
-					row.removed++; report.removed++; report.bytesRemoved = Number(total);
-					await appendJsonl(recordPath, () => ({ ...event, event: "removed" }), journalOptions);
-				}
+				for (let entry = directory.readSync(); entry !== null; entry = directory.readSync()) names.push(entry.name);
 			} finally { directory.closeSync(); }
+			names.sort();
+			const resumeAfter = cursor !== null && cursor.targetIndex === targetIndex ? cursor.lastEntry : null;
+			let lastProcessed = resumeAfter;
+			let stopped = false;
+			for (const name of names) {
+				if (resumeAfter !== null && name <= resumeAfter) continue;
+				const path = join(target.root, name);
+				if (path === recordPath || recordPath.startsWith(`${path}/`) || path === journalState ||
+					journalState.startsWith(`${path}/`) || !selected(target, name)) continue;
+				if (budgetExhausted()) {
+					row.status = "PARTIAL"; partial = true; stopped = true;
+					writeCacheRetainCursor(cursorPath, cursorFor(targetIndex, lastProcessed));
+					break;
+				}
+				const before = info(path);
+				if (before === null) continue;
+				if (held?.has(name) || protectedEntry(target, path, name)) { row.held++; report.held++; }
+				else {
+					const bytes = expiredBytes(path, cutoff);
+					if (bytes === null) { row.kept++; report.kept++; }
+					else {
+						const total = BigInt(report.bytesRemoved) + bytes;
+						if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CACHE_RETAIN_BYTES_UNREPRESENTABLE");
+						const event = { at: new Date(now).toISOString(), target: safeText(target.id, home), entry: safeText(name, home),
+							path_sha256: createHash("sha256").update(path).digest("hex"), bytes: Number(bytes) };
+						await appendJsonl(recordPath, state => {
+							if (state.size >= JOURNAL_ADMISSION_BYTES) throw new Error("CACHE_RETAIN_JOURNAL_FULL");
+							return { ...event, event: "planned" };
+						}, journalOptions);
+						const currentRoot = safeRoot(target.anchorRoot, target.root), current = info(path);
+						if (currentRoot === null || currentRoot.dev !== rootInfo.dev || currentRoot.ino !== rootInfo.ino ||
+							current === null || current.dev !== before.dev || current.ino !== before.ino || current.mtimeNs !== before.mtimeNs || current.size !== before.size) {
+							row.held++; report.held++;
+						} else if (expiredBytes(path, cutoff) !== bytes) {
+							// The durable journal can wait on another writer; a directory inode alone misses refreshed descendants.
+							row.held++; report.held++;
+						} else {
+							rmSync(path, { recursive: before.isDirectory() });
+							row.removed++; report.removed++; report.bytesRemoved = Number(total);
+							await appendJsonl(recordPath, () => ({ ...event, event: "removed" }), journalOptions);
+						}
+					}
+				}
+				lastProcessed = name;
+				processedSinceCheckpoint++;
+				if (processedSinceCheckpoint >= CURSOR_CHECKPOINT_ENTRIES) {
+					writeCacheRetainCursor(cursorPath, cursorFor(targetIndex, lastProcessed));
+					processedSinceCheckpoint = 0;
+				}
+			}
+			if (stopped) break;
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : "CACHE_RETAIN_IO_FAILED";
 			row.status = reason.includes("UNSAFE") || reason.includes("OUTSIDE_HOME") ? "UNSAFE" : "FAILED";
@@ -308,25 +404,30 @@ export async function retainFleetCaches(home: string, recordPath: string, option
 			report.errors.push(`${safeText(target.id, home)}: ${safeText(reason, home)}`);
 		}
 	}
-	try {
-		const kit = options.stateRoot ?? join(home, ".local", "state", "omp-kit");
-		const grace = options.ledgerPrune?.graceMs ?? LEDGER_PRUNE_GRACE_MS;
-		const pruned = pruneDeadRepoLedgerFiles(kit, {
-			nowMs: options.ledgerPrune?.nowMs ?? now,
-			graceMs: grace,
-			exists: options.ledgerPrune?.exists,
-		});
-		report.directories.push({ id: "kit-write-ledger", max_age_ms: grace, status: "COMPLETE",
-			removed: pruned.removed, kept: pruned.kept, held: 0 });
-		report.removed += pruned.removed;
-		report.kept += pruned.kept;
-		if (pruned.errors.length > 0) {
+	if (partial) {
+		if (report.overall === "OK") report.overall = "PARTIAL";
+	} else {
+		try {
+			const kit = options.stateRoot ?? join(home, ".local", "state", "omp-kit");
+			const grace = options.ledgerPrune?.graceMs ?? LEDGER_PRUNE_GRACE_MS;
+			const pruned = pruneDeadRepoLedgerFiles(kit, {
+				nowMs: options.ledgerPrune?.nowMs ?? now,
+				graceMs: grace,
+				exists: options.ledgerPrune?.exists,
+			});
+			report.directories.push({ id: "kit-write-ledger", max_age_ms: grace, status: "COMPLETE",
+				removed: pruned.removed, kept: pruned.kept, held: 0 });
+			report.removed += pruned.removed;
+			report.kept += pruned.kept;
+			if (pruned.errors.length > 0) {
+				report.overall = "FINDINGS";
+				for (const error of pruned.errors.slice(0, 5)) report.errors.push(`kit-write-ledger: ${safeText(error, home)}`);
+			}
+		} catch (error) {
 			report.overall = "FINDINGS";
-			for (const error of pruned.errors.slice(0, 5)) report.errors.push(`kit-write-ledger: ${safeText(error, home)}`);
+			report.errors.push(`kit-write-ledger: ${safeText(error instanceof Error ? error.message : "LEDGER_PRUNE_FAILED", home)}`);
 		}
-	} catch (error) {
-		report.overall = "FINDINGS";
-		report.errors.push(`kit-write-ledger: ${safeText(error instanceof Error ? error.message : "LEDGER_PRUNE_FAILED", home)}`);
+		writeCacheRetainCursor(cursorPath, null);
 	}
 	return report;
 }

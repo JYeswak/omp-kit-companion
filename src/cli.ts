@@ -3267,8 +3267,8 @@ async function runCacheRetainWorker(job: string, home: string, jobsDir: string, 
 	// Fixed daily slots bound both retained journals and the SDK's stable coordination inodes.
 	const slot = (BigInt(Date.now()) / 86_400_000n) % 32n;
 	const recordPath = join(jobsDir, `cache-retain.${slot}.log.jsonl`);
-	const report = await retainFleetCaches(home, recordPath, { stateRoot: dirname(jobsDir) });
-	return { code: report.overall === "OK" ? 0 : report.overall === "UNVERIFIED" ? 3 : 1,
+	const report = await retainFleetCaches(home, recordPath, { stateRoot: dirname(jobsDir), budgetMs: Math.max(1, RUN_TIME_CAPS_MS[job] - 30_000) });
+	return { code: report.overall === "OK" || report.overall === "PARTIAL" ? 0 : report.overall === "UNVERIFIED" ? 3 : 1,
 		data: { ...report, job, record_path: recordPath },
 		errors: report.errors.map(message => ({ code: "CACHE_RETAIN_FAILED", message,
 			remediation: "Inspect retention findings and the per-run journal; held or unverified entries are retained." })),
@@ -3296,7 +3296,7 @@ async function runCacheRetainJob(home: string, jobsDir: string, claim: string, c
 		} else {
 			const decoder = new TextDecoder("utf-8", { fatal: true });
 			result = parseServiceWorkerResult(decoder.decode(run.stdout), run.rc, job);
-			status = result.code === 0 ? "OK" : "FAILED";
+			status = result.code === 0 ? (result.data.overall === "PARTIAL" ? "PARTIAL" : "OK") : "FAILED";
 		}
 	} catch (error) {
 		result = { code: 1, data: { overall: "UNVERIFIED", job, status },

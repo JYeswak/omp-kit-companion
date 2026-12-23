@@ -362,6 +362,28 @@ test("CACHERETAIN1 the real service deadline stops its worker before an expired 
 	expect(readFileSync(old, "utf8")).toBe("not removed after timeout");
 }, 30_000);
 
+test("SCHEDULEDBOUND1 cache-retain stops at its budget, saves a cursor and resumes to completion", async () => {
+	const f = fixture();
+	const first = f.file(".omp/cache/a.bin", 120, "a");
+	const second = f.file(".omp/cache/b.bin", 120, "b");
+	let tick = 0;
+	const clockMs = () => ++tick;
+	const partial = await retainFleetCaches(f.home, f.journal, { nowMs: f.now, openFiles: new Set(), budgetMs: 3, clockMs });
+	expect(partial.overall).toBe("PARTIAL");
+	expect(partial.removed).toBe(1);
+	expect(existsSync(first)).toBe(false);
+	expect(existsSync(second)).toBe(true);
+	const cursorPath = join(f.root, "cache-retain.cursor.json");
+	expect(existsSync(cursorPath)).toBe(true);
+	const cursor = JSON.parse(readFileSync(cursorPath, "utf8"));
+	expect(cursor).toMatchObject({ version: 1, targetIndex: 0, lastEntry: "a.bin" });
+	const resumed = await retainFleetCaches(f.home, f.journal, { nowMs: f.now, openFiles: new Set() });
+	expect(resumed.overall).toBe("OK");
+	expect(resumed.removed).toBe(1);
+	expect(existsSync(second)).toBe(false);
+	expect(existsSync(cursorPath)).toBe(false);
+});
+
 test("WLEDGERPRUNE1 the hourly body prunes a dead repo's ledger file and reports it", async () => {
 	const f = fixture();
 	const stateRoot = join(f.home, ".local", "state", "omp-kit");
