@@ -470,6 +470,10 @@ jobs:
         os: ${{ inputs.reuse_fast_ci && fromJSON('["macos-15"]') || ((github.event_name == 'push' || github.event_name == 'pull_request') && fromJSON('["ubuntu-24.04"]') || fromJSON('["ubuntu-24.04", "macos-15"]')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
+    # decision: actions: read lets cli-contracts read the prior main flake-ledger artifact; reason: count each test's flakes in the trailing week; who: AmberHeron; when: 2026-12-23
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Require the fast lane (push/PR) or the full matrix to pass
         env:
@@ -525,6 +529,50 @@ jobs:
       - name: Prove the fast shards cover every short file exactly once
         if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
         run: python3 -B .github/long-tier-tools.py fast-cover --shards 5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: ${{ !cancelled() && ((github.event_name == 'push' || github.event_name == 'pull_request') || matrix.os == needs.resolve-omp-versions.outputs.sharded_os) }}
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        with:
+          pattern: test-reports-fast-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/flake-reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        with:
+          pattern: test-reports-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/flake-reports
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        with:
+          pattern: core-shard-junit-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/flake-reports
+      # decision: fetch the newest main-branch flake-ledger artifact before aggregating; reason: carry the trailing week's flake counts across runs; who: AmberHeron; when: 2026-12-23
+      - name: Fetch the prior flake ledger
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: sh scripts/fetch-flake-ledger.sh "$RUNNER_TEMP/flake-ledger"
+      - name: Aggregate the seven-day flake list
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        run: |
+          set -euo pipefail
+          bun scripts/test-quarantine.ts flakes --report-dir "$RUNNER_TEMP/flake-reports" \
+            --ledger "$RUNNER_TEMP/flake-ledger/flake-ledger.json" --out "$RUNNER_TEMP/flake-ledger/flake-list.json" \
+            --run "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --workflow ci.yml \
+            --window-days 7 --fail-owner-required
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+        with:
+          name: flake-ledger
+          path: ${{ runner.temp }}/flake-ledger/
+          if-no-files-found: warn
+          retention-days: 14
   ladder:
     if: github.event.repository.private == false && github.event_name != 'push' && github.event_name != 'pull_request'
     needs: resolve-omp-versions
