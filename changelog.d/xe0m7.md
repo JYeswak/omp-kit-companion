@@ -1,0 +1,1 @@
+- Scratch roots on a configured cold-storage volume are refused and skipped without touching the drive: `fleet-watch.json` `coldStorageVolumes` or `OMP_KIT_COLD_STORAGE_VOLUMES` names the mounts, and `scratch new` refuses cold roots with `scratch-root-cold-storage` instead of freezing on the slow volume.

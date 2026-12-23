@@ -13,6 +13,8 @@ import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
+import { coldStorageRefusal, coldStorageVolumes, coldTextHit, coldWalkHit, fleetWatchConfigPath, newColdWalkCache, onColdStorageVolume, parseProbeMounts } from "./scratch-cold-storage.ts";
+export { parseProbeMounts };
 import { PLAN_TREE_MS, previewStartupAllowanceMs, retryTimedPreview } from "./scratch-plan-budget.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
 
@@ -2310,10 +2312,6 @@ export interface ScratchRootEntry {
 	sources: string[];
 }
 
-function fleetWatchConfigPath(home: string): string {
-	return process.env.OMP_KIT_FLEET_WATCH_CONFIG ?? join(home, ".config", "omp-kit", "fleet-watch.json");
-}
-
 /**
  * The fleet's repos named by fleet-watch.json (every `sessions[].repo`, `herdr[].repo` and `chief.repo` that is an
  * absolute path). Read leniently: a stock user without the file, or a file that does not parse, names none.
@@ -2368,8 +2366,8 @@ function repoScratchRoot(repo: string): string | null {
 	return root;
 }
 
-/** Registered roots that still pass repoScratchRoot; a record whose name is not its path's sha256 (a stage file) is ignored. */
-function registeredScratchRoots(): string[] {
+/** Registered roots that still pass repoScratchRoot; a record whose name is not its path's sha256 (a stage file) is ignored. Records hold fully-resolved paths, so a lexical cold check (no link walk) suffices. */
+function registeredScratchRoots(coldVolumes: readonly string[]): string[] {
 	const registry = scratchRootRegistryDir();
 	let names: string[];
 	try {
@@ -2382,12 +2380,13 @@ function registeredScratchRoots(): string[] {
 		if (name.length !== 64) continue;
 		const root = readText(join(registry, name));
 		if (root === null || !isAbsolute(root) || resolve(root) !== root || createHash("sha256").update(root, "utf8").digest("hex") !== name) continue;
-		if (basename(root) === "agent-tmp" && repoScratchRoot(dirname(dirname(root))) === root) roots.push(root);
+		if (coldTextHit(root, coldVolumes) === null && basename(root) === "agent-tmp" && repoScratchRoot(dirname(dirname(root))) === root) roots.push(root); // COLDROOT1: skip cold records before any stat
 	}
 	return roots;
 }
 
 function registerScratchRoot(root: string): boolean {
+	if (onColdStorageVolume(root)) return false; // COLDROOT1: a cold root is never recorded
 	const registry = scratchRootRegistryDir();
 	try {
 		mkdirSync(registry, { recursive: true, mode: 0o700 });
@@ -2405,13 +2404,14 @@ function registerScratchRoot(root: string): boolean {
  * temp dirs. A fleet alias supplies discovery provenance, never retirement scope.
  */
 export function resolveScratchRootEntries(home: string, purpose: "discovery" | "retirement" = "discovery"): ScratchRootEntry[] {
-	const override = process.env.OMP_KIT_SCRATCH_ROOTS;
+	const coldVolumes = coldStorageVolumes(home), coldCache = newColdWalkCache(), override = process.env.OMP_KIT_SCRATCH_ROOTS;
+	const coldHit = (p: string): string | null => coldVolumes.length === 0 ? null : (coldTextHit(p, coldVolumes) ?? coldWalkHit(p, coldVolumes, coldCache));
 	if (override !== undefined && override !== "") {
-		return override.split(delimiter).map(part => part.trim()).filter(part => part !== "" && !underBlockedMount(part)).map(root => ({ root, sources: ["override"] }));
+		return override.split(delimiter).map(part => part.trim()).filter(part => part !== "" && !underBlockedMount(part) && coldHit(part) === null).map(root => ({ root, sources: ["override"] }));
 	}
 	const byReal = new Map<string, ScratchRootEntry>();
 	const add = (root: string, source: string, physical = false): void => {
-		if (underBlockedMount(root)) return; // NFSPROBE1: never realpath a blocked mount
+		if (underBlockedMount(root) || coldHit(root) !== null) return; // NFSPROBE1/COLDROOT1: never realpath a blocked or cold root
 		let key = root;
 		if (!physical) try { key = realpathSync(root); } catch { /* keep the spelling */ }
 		const known = byReal.get(key);
@@ -2428,8 +2428,8 @@ export function resolveScratchRootEntries(home: string, purpose: "discovery" | "
 	for (const project of projects) {
 		const candidate = join(dev, project, "var", "agent-tmp");
 		try {
-			if (!isSymlink(join(dev, project)) && !isSymlink(join(dev, project, "var")) && !isSymlink(candidate) && statSync(candidate).isDirectory()) {
-				add(candidate, "developer");
+			if (coldHit(candidate) === null && !isSymlink(join(dev, project)) && !isSymlink(join(dev, project, "var")) && !isSymlink(candidate) && statSync(candidate).isDirectory()) {
+				add(candidate, "developer"); // COLDROOT1: a linked project may reach a cold volume; check before any stat
 			}
 		} catch {
 			continue;
@@ -2437,13 +2437,13 @@ export function resolveScratchRootEntries(home: string, purpose: "discovery" | "
 	}
 	for (const { repo, source } of fleetWatchRepos(home)) {
 		try {
-			const real = readableDirectoryPath(repo, purpose === "discovery");
+			const real = coldHit(repo) !== null ? null : readableDirectoryPath(repo, purpose === "discovery"); // COLDROOT1: the lstat walk below would touch the cold target
 			if (real === null) continue;
 			const parent = join(real, "var"), candidate = join(parent, "agent-tmp");
 			if (!underBlockedMount(candidate) && isRealDirectoryNoFollow(parent) && isRealDirectoryNoFollow(candidate)) add(candidate, source, true);
 		} catch { /* missing or inaccessible fleet repo */ }
 	}
-	for (const root of registeredScratchRoots()) add(root, "registered");
+	for (const root of registeredScratchRoots(coldVolumes)) add(root, "registered");
 	try {
 		if (!isSymlink(fleetTestTmpBase()) && statSync(fleetTestTmpBase()).isDirectory()) add(fleetTestTmpBase(), "fleet-test-tmp");
 	} catch {
@@ -4909,6 +4909,8 @@ export function createScratch(label: string, repoDir: string, deps: ScratchCreat
 	} catch {
 		return { ok: false, dir: "", exportLine: "", reason: "repo-invalid" };
 	}
+	const coldDetail = coldStorageRefusal(join(repo, "var", "agent-tmp"), "Root") ?? coldStorageRefusal(repo, "Repository"); // COLDROOT1: before the .git probe below stats a cold volume
+	if (coldDetail !== null) return { ok: false, dir: "", exportLine: "", reason: "scratch-root-cold-storage", detail: coldDetail };
 	// The CLI passes its working directory here.  Refuse that directory unless it
 	// is actually a repository, rather than creating a root that the reaper cannot
 	// discover from any repository.  Programmatic callers may still provide a
@@ -6515,24 +6517,8 @@ export function fileGapReports(home: string, report: ScratchGapReport, opts: Fil
 
 /** NFSPROBE1 (ompkit-bdu5b, ompkit-1ra0d.255): deadline of one network-mount probe. */
 export const NETWORK_PROBE_TIMEOUT_MS = 8000;
-const NETWORK_FSTYPES: Record<string, true> = { nfs: true, smbfs: true, afpfs: true, webdav: true };
 
 export interface BlockedMount { mount: string; probe: string; ms: number; reason: string }
-
-/** Mount points a launchd-launched process can be unable to open: network volumes (nfs, smbfs, afpfs, webdav) and anything mounted under /Volumes (external or removable disks). */
-export function parseProbeMounts(text: string): string[] {
-	const mounts: string[] = [];
-	for (const line of text.split("\n")) {
-		if (line.length > 4096) continue;
-		const open = line.lastIndexOf(" (");
-		const on = open < 0 ? -1 : line.lastIndexOf(" on ", open);
-		if (on < 0) continue;
-		const fstype = line.slice(open + 2).split(/[,)]/, 1)[0]?.trim() ?? "";
-		const mount = line.slice(on + 4, open);
-		if (mount.startsWith("/") && (Object.hasOwn(NETWORK_FSTYPES, fstype) || mount.startsWith("/Volumes/"))) mounts.push(mount);
-	}
-	return mounts;
-}
 
 let blockedMountPrefixes: readonly string[] = [];
 /** NFSPROBE1: true for a path on a mount this run found blocked; root discovery must not realpath, open or list it. */

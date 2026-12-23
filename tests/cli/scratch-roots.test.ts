@@ -3,15 +3,17 @@
 // are one root, and a stock user without fleet-watch.json gets exactly the earlier roots.
 import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
-import { lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import * as Candidate from "../../src/scratch.ts";
+import * as ColdStorage from "../../src/scratch-cold-storage.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 // The planted replay loads the exact parent's resolver; the CLI fixture still exercises the candidate.
 const scratch: typeof Candidate = process.env.KIT_SCRATCH_ROOTS_MODULE
 	? await import(process.env.KIT_SCRATCH_ROOTS_MODULE) : Candidate;
-const { applyScratch, defaultLiveness, fleetTestTmpBase, planScratch, resolveScratchRootEntries, resolveScratchRoots } = scratch;
+const { applyScratch, createScratch, defaultLiveness, fleetTestTmpBase, planScratch, resolveScratchRootEntries, resolveScratchRoots } = scratch;
+const { coldConfigReads, coldStorageVolumes, onColdStorageVolume, resetColdConfigReads } = ColdStorage;
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const scratchParent = join(repoRoot, "var", "agent-tmp");
@@ -269,6 +271,149 @@ test("roots are de-duplicated by real path even when the home directory is named
 	const entries = resolveScratchRootEntries(aliasHome).filter((entry) => { try { return realpathSync(entry.root) === join(real, "var", "agent-tmp"); } catch { return false; } });
 	// One root, spelled through the alias the ~/Developer scan used, carrying both sources.
 	expect(entries).toEqual([{ root: join(aliasHome, "Developer", "project", "var", "agent-tmp"), sources: ["developer", "fleet-watch:s"] }]);
+});
+
+test("cold-storage roots are skipped and scratch new refuses them without touching the drive", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-cold");
+	cleanup.push(parent);
+	// The mount is never created: detection must work when the cold target does not exist.
+	const mount = join(parent, "ZestData");
+	const coldRepo = join(mount, "archive", "repo");
+	const coldRoot = join(coldRepo, "var", "agent-tmp");
+	const savedCold = process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+	try {
+		process.env.OMP_KIT_COLD_STORAGE_VOLUMES = mount;
+		expect(coldStorageVolumes(home)).toEqual([mount]);
+		expect(onColdStorageVolume(coldRoot, home)).toBe(true);
+		expect(onColdStorageVolume(coldRepo, home)).toBe(true);
+		// A franken-harvest style symlink into the missing cold target is still detected.
+		const link = join(parent, "franken-harvest");
+		symlinkSync(coldRepo, link);
+		expect(onColdStorageVolume(join(link, "var", "agent-tmp"), home)).toBe(true);
+		// Neither the lexical cold path nor the alias enters discovery; a planted registry record is skipped too.
+		writeWatch(home, { sessions: [{ session: "s", repo: coldRepo }, { session: "t", repo: link }] });
+		const registry = join(process.env.XDG_STATE_HOME!, "omp-kit", "scratch-roots");
+		mkdirSync(registry, { recursive: true });
+		writeFileSync(join(registry, createHash("sha256").update(coldRoot, "utf8").digest("hex")), coldRoot);
+		expect(resolveScratchRoots(home)).not.toContain(coldRoot);
+		expect(resolveScratchRootEntries(home).some(entry => entry.sources.some(s => s === "fleet-watch:s" || s === "fleet-watch:t"))).toBe(false);
+		// scratch new refuses with the plain sentence and the distinct reason.
+		const refused = createScratch("coldlabel", link, { liveness: defaultLiveness(), run: () => ({ code: 1, stdout: "", stderr: "" }) }, {}, false, join(parent, "budgets.json"));
+		expect(refused.ok).toBe(false);
+		expect(refused.reason).toBe("scratch-root-cold-storage");
+		expect(refused.detail ?? "").toContain("cold-storage volume");
+		expect(refused.detail ?? "").toContain(mount);
+	} finally {
+		if (savedCold === undefined) delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		else process.env.OMP_KIT_COLD_STORAGE_VOLUMES = savedCold;
+	}
+});
+
+test("cold config leaves other volumes alone and the refusal writes nothing", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-cold-controls");
+	cleanup.push(parent);
+	const coldMount = join(parent, "ZestData"); // never created
+	const coldRepo = join(coldMount, "archive", "repo");
+	const coldRoot = join(coldRepo, "var", "agent-tmp");
+	// Controls: a sibling volume that is NOT cold, and an ordinary local repo.
+	const warmRepo = repoWithScratch(join(parent, "ZestWork"), "warmrepo");
+	const localRepo = repoWithScratch(parent, "localrepo");
+	const savedCold = process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+	try {
+		process.env.OMP_KIT_COLD_STORAGE_VOLUMES = coldMount;
+		const warmRoot = join(warmRepo, "var", "agent-tmp");
+		const localRoot = join(localRepo, "var", "agent-tmp");
+		expect(onColdStorageVolume(warmRoot, home)).toBe(false);
+		expect(onColdStorageVolume(localRoot, home)).toBe(false);
+		writeWatch(home, { sessions: [
+			{ session: "cold", repo: coldRepo },
+			{ session: "warm", repo: warmRepo },
+			{ session: "local", repo: localRepo },
+		] });
+		const roots = resolveScratchRoots(home);
+		expect(roots).not.toContain(coldRoot);
+		expect(roots).toContain(warmRoot);
+		expect(roots).toContain(localRoot);
+		// The refusal writes nothing: no registry record, no root dir, no budget ledger.
+		const registry = join(process.env.XDG_STATE_HOME!, "omp-kit", "scratch-roots");
+		const ledger = join(parent, "control-budgets.json");
+		const refused = createScratch("controlcold", coldRepo, { liveness: defaultLiveness(), run: () => ({ code: 1, stdout: "", stderr: "" }) }, {}, false, ledger);
+		expect(refused.ok).toBe(false);
+		expect(refused.reason).toBe("scratch-root-cold-storage");
+		expect(existsSync(ledger)).toBe(false);
+		expect(existsSync(coldRoot)).toBe(false);
+		const recorded = (() => {
+			try {
+				return readdirSync(registry);
+			} catch {
+				return [];
+			}
+		})();
+		expect(recorded).toEqual([]);
+	} finally {
+		if (savedCold === undefined) delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		else process.env.OMP_KIT_COLD_STORAGE_VOLUMES = savedCold;
+	}
+});
+
+test("cold config is read exactly once per resolveScratchRootEntries run", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-cold-once");
+	cleanup.push(parent);
+	const repo = repoWithScratch(parent, "onerepo");
+	writeWatch(home, { coldStorageVolumes: [join(parent, "ColdVol")], sessions: [{ session: "s", repo }] });
+	const savedCold = process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+	try {
+		delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		resetColdConfigReads();
+		resolveScratchRootEntries(home);
+		expect(coldConfigReads()).toBe(1);
+	} finally {
+		if (savedCold === undefined) delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		else process.env.OMP_KIT_COLD_STORAGE_VOLUMES = savedCold;
+	}
+});
+
+test("fleet-watch.json coldStorageVolumes configures cold roots without the env override", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-cold-config");
+	cleanup.push(parent);
+	const mount = join(parent, "ColdVol");
+	const coldRepo = join(mount, "repo");
+	const savedCold = process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+	try {
+		delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		writeWatch(home, { coldStorageVolumes: [mount], sessions: [{ session: "s", repo: coldRepo }] });
+		expect(coldStorageVolumes(home)).toEqual([mount]);
+		expect(onColdStorageVolume(join(coldRepo, "var", "agent-tmp"), home)).toBe(true);
+		expect(resolveScratchRoots(home)).not.toContain(join(coldRepo, "var", "agent-tmp"));
+	} finally {
+		if (savedCold === undefined) delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		else process.env.OMP_KIT_COLD_STORAGE_VOLUMES = savedCold;
+	}
+});
+
+test("without cold config the resolver behaves as before", () => {
+	const home = fixtureHome();
+	const parent = fixtureDir("roots-cold-quiet");
+	cleanup.push(parent);
+	const repo = repoWithScratch(parent, "quietrepo");
+	const root = join(repo, "var", "agent-tmp");
+	const savedCold = process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+	try {
+		delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		expect(coldStorageVolumes(home)).toEqual([]);
+		expect(onColdStorageVolume(root, home)).toBe(false);
+		writeWatch(home, { sessions: [{ session: "s", repo }] });
+		expect(resolveScratchRoots(home)).toContain(root);
+		const made = createScratch("quietlabel", repo, { liveness: defaultLiveness(), run: () => ({ code: 1, stdout: "", stderr: "" }) }, {}, false, join(parent, "budgets.json"));
+		expect(made.reason).not.toBe("scratch-root-cold-storage");
+	} finally {
+		if (savedCold === undefined) delete process.env.OMP_KIT_COLD_STORAGE_VOLUMES;
+		else process.env.OMP_KIT_COLD_STORAGE_VOLUMES = savedCold;
+	}
 });
 
 test("OMP_KIT_FLEET_WATCH_CONFIG selects the config file", () => {
