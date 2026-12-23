@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # SKILLPICK1 — what is measured, and what is only claimed
 
 One record. Supersedes `docs/skillpick-g4.md` and `docs/skillpick-latency.md`, whose conclusions

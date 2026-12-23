@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Conveyor role diagnostics and token budgets
 
 `omp-kit pipeline run` accepts one explicit token cap per role:

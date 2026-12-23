@@ -1,3 +1,8 @@
+---
+status: superseded
+superseded-by: docs/skillpick-final.md
+---
+
 # SKILLPICK1 — G4 decided, with the fourth baseline
 
 > **SUPERSEDED 2026-12-10.** This note predates the independent review. Its G4 verdict and its
