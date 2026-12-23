@@ -349,7 +349,7 @@ test("fleet land accepts the default private state after a fresh shell install",
 	writeFileSync(join(rules, "fixture.md"), rule);
 	writeFileSync(join(kit, "MANIFEST.fleet.tsv"), `name\tsha256\tmode\tpack\nfixture\t${createHash("sha256").update(rule).digest("hex")}\treminder\tfleet\n`);
 	const install = await run(["/bin/sh", "-c", 'umask 022; exec /bin/sh "$@"', "fixture", script, "--fleet"],
-		{ cwd: kit, env: { ...process.env, HOME: home }, deadline_s: 10 });
+		{ cwd: kit, env: { HOME: home, PATH: "/usr/bin:/bin" }, deadline_s: 10 });
 	expect(install.rc, new TextDecoder().decode(install.stderr)).toBe(0);
 	expect(readFileSync(join(home, ".agents/rules/fixture.md"), "utf8")).toBe(rule);
 	await expectFleetLandAvailable(ledgerStateRoot(home, undefined)!);
