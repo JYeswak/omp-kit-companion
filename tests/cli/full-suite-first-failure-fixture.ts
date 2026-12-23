@@ -229,7 +229,7 @@ async function workerFixture(mode: "control" | "delay" | "unbound" | "healthy", 
 			}
 			const source = readFileSync(remote, "utf8");
 			const changed = mode === "delay"
-				? source.replace("if args.live_failures else None", "if False else None")
+				? source.replace("on_output = shard_failure_reader(shard, plan_doc, run_id, metrics, seen) if live_failures else None", "on_output = None")
 				: source.replace(" and all(row.get(key) == value for key, value in identity.items())", "");
 			expect(changed).not.toBe(source);
 			writeFileSync(join(judgeRoot, "scripts", "full-suite-remote.py"), changed);
