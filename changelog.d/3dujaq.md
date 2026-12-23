@@ -1,1 +1,0 @@
-- `omp-kit planning convert --admit` now judges only the blocks labelled `mission:<m>` for the selected mission and reports how many blocks belong to other missions, so a single multi-mission plan of record can be admitted one mission at a time. `--apply` scopes its preflight the same way.

@@ -1,1 +1,0 @@
-- `close-guard` frontend verification test fixture now issues a single-use close permit for its admitted frontend close; no product behavior change.

@@ -1,1 +1,0 @@
-- Release notes carry minimal merge metadata (parents plus changed changelog.d paths) into the parent-less export, so a merged PR with a touched fragment is covered without weakening coverage.

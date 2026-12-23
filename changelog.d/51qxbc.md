@@ -1,1 +1,0 @@
-- `omp-kit pr open` now reports `PR_CANDIDATE_GATE_RED` when the pre-push gate prints several `FRESH-GATE: RED` lines (for example a load-test failure plus its summary), instead of refusing the run as `PR_CANDIDATE_GATE_MALFORMED`; multiple `GREEN` lines still count as malformed.

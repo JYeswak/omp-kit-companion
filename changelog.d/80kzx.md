@@ -1,1 +1,0 @@
-- The pre-push fresh gate installer now copies `pysafe.py` beside the gate as a non-executable helper, refuses to write when a required source module is missing, and `scripts/regexploit-gate.py` ships in the release; a base archive without the scanner skips that block by name instead of refusing every push.
