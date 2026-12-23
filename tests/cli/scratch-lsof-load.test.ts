@@ -1,10 +1,24 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyQuarantineExpiry, applyReap, applyScratch, defaultRunner, inspectOne, LSOF_TIMEOUT_MS, planScratch, quarantineDir, quarantineEntryFor, snapshotClear, takeLsofSnapshot,
 	type ApplyDeps, type ScratchRunner } from "../../src/scratch.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+// HELDSCANSTATE1 class (run 51401084890, fast-tests (1) ubuntu-24.04): the users lock refuses a
+// permissive ambient state root with users-lock-refused:PERMISSIVE_MODE, which turns every
+// lock-taking assertion in this file SKIP. Bind the fixture to its own 0700 XDG state and restore
+// the caller's environment, so the verdicts never depend on ambient lock directory mode.
+const savedXdgState = process.env.XDG_STATE_HOME;
+const fileState = ownedTmp("scratch-lsof-load-xdg");
+mkdirSync(join(fileState.path, "omp-kit"), { recursive: true, mode: 0o700 });
+process.env.XDG_STATE_HOME = fileState.path;
+afterAll(() => {
+	if (savedXdgState === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = savedXdgState;
+	fileState.cleanup();
+});
 
 test("LSOFLOAD1: a loaded host can complete a snapshot past the quiet-host deadline", () => {
 	const saved = process.env.OMP_KIT_LOAD_OVERRIDE;
