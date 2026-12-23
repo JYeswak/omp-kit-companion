@@ -291,10 +291,12 @@ test("LANDHOLDS1 a replaced epoch is never admitted or ended by the stale claima
 });
 
 test("LANDHOLDS1 an unresolved prior create does not become a new land-owned claim", async () => {
-	const { board, make } = setup();
-	const previous = idemBoard(board, "before");
-	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
-		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	const { board, make, dir } = setup();
+	// A create that never reached the Board leaves a fresh journaled key and no hold.
+	mkdirSync(join(dir, "a"), { recursive: true });
+	writeFileSync(join(dir, "a", `${boardProfile("SeatA")}.pending.json`), JSON.stringify({
+		[channel + "\npending.ts"]: { key: "resv-deadbeefdeadbeefdeadbeefdeadbeef", token: "dead-token", text: "reserve pending.ts", lease: 3600, at: Date.now() },
+	}));
 	const trace = traceFetch();
 	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "LANDHOLDS1"))
 		.rejects.toThrow("prior create is still unresolved");
@@ -303,35 +305,24 @@ test("LANDHOLDS1 an unresolved prior create does not become a new land-owned cla
 });
 
 test("RESERVEJOURNAL1 an expired journal key does not block the path it names", async () => {
-	const { board, make, dir } = setup();
-	const previous = idemBoard(board, "before");
-	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
-		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
-	// Age every journalled key past PENDING_MAX_AGE_MS (2 x LEASE_MAX_S = 7200 s): the create it names never
-	// landed, and before this fix nothing pruned it, because the only prune lived after the refusal.
-	const file = join(dir, "a", `${boardProfile("SeatA")}.pending.json`);
-	const aged = JSON.parse(readFileSync(file, "utf8")) as Record<string, { at: number }>;
-	const keys = Object.keys(aged);
-	expect(keys.length).toBeGreaterThan(0);
-	for (const key of keys) aged[key].at = Date.now() - 8_000_000;
-	writeFileSync(file, JSON.stringify(aged));
+	const { make, dir } = setup();
+	// A dead key aged past PENDING_MAX_AGE_MS (2 x LEASE_MAX_S = 7200 s): the create it names never landed.
+	mkdirSync(join(dir, "a"), { recursive: true });
+	writeFileSync(join(dir, "a", `${boardProfile("SeatA")}.pending.json`), JSON.stringify({
+		[channel + "\npending.ts"]: { key: "resv-deadbeefdeadbeefdeadbeefdeadbeef", token: "dead-token", text: "reserve pending.ts", lease: 3600, at: Date.now() - 8_000_000 },
+	}));
 	const trace = traceFetch();
 	const grant = await make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "RESERVEJOURNAL1");
 	expect(grant.granted.map((hold) => hold.path).sort()).toEqual(["new.ts", "pending.ts"]);
-	// The prune is a view, not a write: only journalCreate may rewrite this file. The behavioural assertion
-	// above is the oracle.
 });
 
 test("RESERVEJOURNAL1 planted: a live journal key still blocks the path it names", async () => {
-	const { board, make, dir } = setup();
-	const previous = idemBoard(board, "before");
-	await expect(make("a", previous.doFetch).reserve("omp-kit", "SeatA", ["pending.ts"]))
-		.rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
-	// Same shape, unexpired: the prune must not admit it.
-	const file = join(dir, "a", `${boardProfile("SeatA")}.pending.json`);
-	const live = JSON.parse(readFileSync(file, "utf8")) as Record<string, { at: number }>;
-	for (const key of Object.keys(live)) live[key].at = Date.now();
-	writeFileSync(file, JSON.stringify(live));
+	const { make, dir } = setup();
+	// Same shape, unexpired: the readback finds nothing live, and the fresh key still refuses.
+	mkdirSync(join(dir, "a"), { recursive: true });
+	writeFileSync(join(dir, "a", `${boardProfile("SeatA")}.pending.json`), JSON.stringify({
+		[channel + "\npending.ts"]: { key: "resv-deadbeefdeadbeefdeadbeefdeadbeef", token: "dead-token", text: "reserve pending.ts", lease: 3600, at: Date.now() },
+	}));
 	const trace = traceFetch();
 	await expect(make("a", trace.doFetch).reserveForLand("omp-kit", "SeatA", ["new.ts", "pending.ts"], "RESERVEJOURNAL1"))
 		.rejects.toThrow("prior create is still unresolved");
@@ -893,19 +884,18 @@ function idemBoard(board: ReturnType<typeof fakeBoard>, lose?: "before" | "after
 
 function claimedTasks(board: ReturnType<typeof fakeBoard>) { return board.tasks.filter((t) => t.state === "claimed"); }
 
-test("RESIDEM1 a lost create response is recovered by its idempotency key: one hold, never a second", async () => {
+test("RESIDEM1 a lost create response is recovered inline by its idempotency key: one hold, never a second", async () => {
 	const { board, make, dir } = setup();
 	const lossy = idemBoard(board, "after");
 	const a = make("a", lossy.doFetch);
-	await expect(a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	const first = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
+	expect(first.granted).toHaveLength(1);
 	expect(board.tasks.map((t) => [t.state, t.labels.holder])).toEqual([["claimed", "SeatA"]]);
 	const landed = board.tasks[0]!;
-	const retry = await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1");
-	expect(retry.granted.map((h) => h.id)).toEqual([String(landed.id)]);
-	expect(retry.conflicts).toEqual([]);
-	expect(board.tasks).toHaveLength(1);
-	// Both creates carried one key and one token; the recovered hold's token is the one the Board holds.
-	expect(lossy.state.posts.map((p) => [p.id, p.token])).toEqual([[lossy.state.posts[0]!.id, lossy.state.posts[0]!.token], [lossy.state.posts[0]!.id, lossy.state.posts[0]!.token]]);
+	expect(first.granted.map((h) => h.id)).toEqual([String(landed.id)]);
+	expect(first.conflicts).toEqual([]);
+	// The one create carried one key and one token; the adopted hold's token is the one the Board holds.
+	expect(lossy.state.posts).toHaveLength(1);
 	expect(lossy.state.posts[0]!.id).toMatch(/^resv-[0-9a-f]{32}$/);
 	expect(JSON.parse(readFileSync(join(dir, "a", `${boardProfile("SeatA")}.tokens.json`), "utf8"))[String(landed.id)]).toEqual({ epoch: landed.epoch, token: landed.token });
 	expect(JSON.parse(readFileSync(join(dir, "a", `${boardProfile("SeatA")}.pending.json`), "utf8"))).toEqual({});
@@ -917,11 +907,9 @@ test("RESIDEM1 a create that never reached the Board is retried under the same k
 	const { board, make } = setup();
 	const lossy = idemBoard(board, "before");
 	const a = make("a", lossy.doFetch);
-	await expect(a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
-	expect(board.tasks).toHaveLength(0);
 	expect((await a.reserve("omp-kit", "SeatA", [target], 600, "RESIDEM1")).granted).toHaveLength(1);
 	expect(board.tasks).toHaveLength(1);
-	expect(typeof lossy.state.posts[0]!.id).toBe("string");
+	expect(lossy.state.posts).toHaveLength(2);
 	expect(lossy.state.posts[1]!.id).toBe(lossy.state.posts[0]!.id);
 });
 
@@ -970,13 +958,14 @@ test("RESIDEM1 a journaled key whose hold lapsed is replaced by one fresh create
 	const { board, make } = setup();
 	const lossy = idemBoard(board, "after");
 	const a = make("a", lossy.doFetch);
-	await expect(a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1")).rejects.toThrow("BOARD_RESERVATION_UNRESOLVED");
+	// The lost confirmation is adopted inline; the journal clears and the token persists.
+	expect((await a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1")).granted).toHaveLength(1);
 	board.tasks[0]!.until = 0;
 	const retry = await a.reserve("omp-kit", "SeatA", [target], 60, "RESIDEM1");
 	expect(retry.granted).toHaveLength(1);
 	expect(board.tasks.map((t) => t.state)).toEqual(["canceled", "claimed"]);
-	// The first retry replays the journaled key and finds it dead; the one fresh create follows under a new key.
-	expect(lossy.state.posts.map((p) => p.id === lossy.state.posts[0]!.id)).toEqual([true, true, false]);
+	// The retry retires the lapsed hold and creates exactly one fresh hold under a new key.
+	expect(lossy.state.posts.map((p) => p.id === lossy.state.posts[0]!.id)).toEqual([true, false]);
 	expect(claimedTasks(board).map((t) => String(t.id))).toEqual([retry.granted[0]!.id]);
 });
 

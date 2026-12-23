@@ -5,7 +5,7 @@
 // Board idempotency key plus a client-chosen claim token, so a lost create response is replayed
 // and recovered instead of leaving a second, tokenless hold (RESIDEM1, bead ompkit-a7ejd).
 // conflicts = open claimed tasks whose glob overlaps (matched here, not on the Board).
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
@@ -14,6 +14,8 @@ import { runSync } from "../kitlib/run.ts";
 import { listExistingOvnfsCheckouts } from "../ovnfs-checkouts.ts";
 import { reservationPatternCovers } from "./reservations.ts"; import { holdFacts, liveHolds, ownerLabels, reservingOwner, type EndedHold } from "./reservation-owner.ts"; import type { Incarnation } from "../kitlib/proc.ts";
 import { beadConflictsFor, beadOfReason, holdBead } from "./bead-holds.ts";
+import { adoptJournaledClaim, journalCreate, journalDrop, journalView } from "./board-reservation-journal.ts";
+import type { JournaledEntry, RecoveryBoard } from "./board-reservation-journal.ts";
 
 const LEASE_MIN_S = 30;
 const LEASE_MAX_S = 3600;
@@ -194,9 +196,7 @@ export interface LandGrant extends Grant {
 	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */
 	release(): Promise<void>;
 }
-interface Token { epoch: number; token: string }
-/** A create whose outcome is not yet known: the Board idempotency key and claim token it was sent with. */
-interface Pending { key: string; token: string; text: string; lease: number; at: number }
+export interface Token { epoch: number; token: string }
 type TaskState = "claimed" | "ready";
 type TaskRow = Omit<Hold, "until">;
 interface CompleteSnapshot { schema: typeof COMPLETE_SNAPSHOT_SCHEMA; at: number; holds: Hold[] }
@@ -455,53 +455,29 @@ export class BoardReservations {
 
 	private pendingPath(profile: string): string { return join(this.stateDir, profile + ".pending.json"); }
 
-	/**
-	 * The journaled create for this holder's path, or a fresh one written to the state dir before any POST
-	 * names it. The Board key (`id`) and the claim `token` are replayed by a retry after a lost response, so
-	 * the same hold comes back instead of a second one. Read-modify-write is synchronous: no await between.
-	 */
-	private journalCreate(profile: string, channel: string, labelPath: string, text: string, lease: number): Pending {
-		const file = this.pendingPath(profile);
-		const key = channel + "\n" + labelPath;
-		const now = this.now();
-		const kept: Record<string, Pending> = {};
-		for (const [k, v] of Object.entries(this.readJson<Record<string, Pending>>(file, {}))) {
-			if (object(v) && typeof v.key === "string" && typeof v.token === "string" && typeof v.text === "string" &&
-				typeof v.lease === "number" && typeof v.at === "number" && now - v.at < PENDING_MAX_AGE_MS) kept[k] = v;
-		}
-		const found = kept[key];
-		if (found) return found;
-		const fresh: Pending = { key: "resv-" + randomBytes(16).toString("hex"), token: randomBytes(32).toString("base64url"), text, lease, at: now };
-		kept[key] = fresh;
-		try { this.writeJson(file, kept); } catch { throw new InventoryIncomplete("cannot journal the reservation key"); }
-		return fresh;
+	private journalStore(profile: string): JournalStore {
+		return {
+			read: () => this.readJson<Record<string, JournaledEntry>>(this.pendingPath(profile), {}),
+			write: (all) => { try { this.writeJson(this.pendingPath(profile), all); } catch { throw new InventoryIncomplete("cannot journal the reservation key"); } },
+		};
 	}
 
-	/**
-	 * The journal as `reserveClaims` must see it: every expired or malformed entry removed. Read-only on
-	 * purpose - `journalCreate` owns every write to this file, and a second writer on the read path could drop
-	 * a key another process of the same seat added between this read and its rename. A pruned view is all this
-	 * caller needs, and the next create writes the pruned file anyway.
-	 */
-	private pendingView(profile: string): Record<string, Pending> {
-		const raw = this.readJson<Record<string, Pending>>(this.pendingPath(profile), {});
-		const now = this.now();
-		const kept: Record<string, Pending> = {};
-		for (const [k, v] of Object.entries(raw)) {
-			if (object(v) && typeof v.key === "string" && typeof v.token === "string" && typeof v.text === "string" &&
-				typeof v.lease === "number" && typeof v.at === "number" && now - v.at < PENDING_MAX_AGE_MS) kept[k] = v;
-		}
-		return kept;
-	}
-
-	private journalDrop(profile: string, channel: string, labelPath: string): void {
-		const file = this.pendingPath(profile);
-		const all = this.readJson<Record<string, Pending>>(file, {});
-		const key = channel + "\n" + labelPath;
-		if (!(key in all)) return;
-		delete all[key];
-		// A stale entry that cannot be cleared is harmless: a replay of a dead key is detected and replaced.
-		try { this.writeJson(file, all); } catch { /* see above */ }
+	private recoveryBoard(channel: string, profile: string): RecoveryBoard {
+		return {
+			scan: async () => {
+				const epochs = new Map<string, unknown>();
+				const snapshot = await this.scanClaimed(channel, inventoryBudget(), epochs);
+				return { rows: snapshot.holds, epochs };
+			},
+			renew: async (id, epoch, token, lease) => {
+				let response;
+				try { response = await this.api("POST", "/tasks/" + id + "/renew", profile, { epoch, token, lease }); }
+				catch { return undefined; }
+				if (response.status !== 200) return null;
+				const until = claimExpiry(object(response.body)?.until);
+				return { until: Number.isFinite(until) ? until : this.now() + lease * 1000 };
+			},
+		};
 	}
 
 	/**
@@ -509,18 +485,11 @@ export class BoardReservations {
 	 * journaled token renews it at its current epoch, the hold is ours: it is the lost create, recovered.
 	 * Anything else (lapsed, completed, canceled, claimed under a different token) is a dead key: undefined.
 	 */
-	private async proveJournaled(channel: string, profile: string, labels: { path: string; holder: string }, id: string, pend: Pending): Promise<{ id: string; tok: Token; until: number } | undefined> {
-		const epochs = new Map<string, unknown>();
-		const snapshot = await this.scanClaimed(channel, inventoryBudget(), epochs);
-		const row = snapshot.holds.find((h) => h.id === id && h.holder === labels.holder && h.path === labels.path && h.exclusive);
-		const epoch = epochs.get(id);
-		if (!row || typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch <= 0) return undefined;
-		let response;
-		try { response = await this.api("POST", "/tasks/" + id + "/renew", profile, { epoch, token: pend.token, lease: pend.lease }); }
-		catch { throw new ReservationUnresolved(channel, id, epoch); }
-		if (response.status !== 200) return undefined;
-		const until = claimExpiry(object(response.body)?.until);
-		return { id, tok: { epoch, token: pend.token }, until: Number.isFinite(until) ? until : this.now() + pend.lease * 1000 };
+	private async proveJournaled(channel: string, profile: string, labels: { path: string; holder: string }, id: string, pend: JournaledEntry): Promise<{ id: string; tok: Token; until: number } | undefined> {
+		const adopted = await adoptJournaledClaim(this.recoveryBoard(channel, profile), labels, id, pend);
+		if (adopted === undefined) throw new ReservationUnresolved(channel, id);
+		if (adopted === null) return undefined;
+		return adopted;
 	}
 
 	/**
@@ -545,6 +514,7 @@ export class BoardReservations {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
 		const profile = boardProfile(holder); const owner = reservingOwner();
+		const journal = this.journalStore(profile);
 		const lease = Math.min(LEASE_MAX_S, Math.max(LEASE_MIN_S, Math.ceil(ttlS)));
 		const empty = (conflicts: Hold[] = []): LandGrant => ({ granted: [], conflicts, async release() {} });
 		if (!paths.length) return empty();
@@ -596,9 +566,32 @@ export class BoardReservations {
 			// 2026-12-12: key journalled 22:14:47Z still refused a land at 22:40:09Z when it was 7245 s old,
 			// against a 7200 s window. An expired key is ignored here, so a live unresolved create for the same
 			// path still refuses exactly as LANDHOLDS1 asserts.
-			const pending = this.pendingView(profile);
-			if (work.some((slot) => pending[channel + "\n" + slot.labelPath]))
-				throw new ReservationUnresolved(channel, "a prior create is still unresolved");
+			// RESERVEREADBACK1 (ompkit-ipe0q1): reconcile a live key before refusing. A create whose
+			// confirmation never arrived is borrowed like an own hold when the journaled token renews it;
+			// a dead key older than one create deadline is dropped and the path proceeds to a fresh
+			// create; a fresh key (a same-seat create may still be in flight) or an unreadable Board
+			// still refuses. The prove-renew extends the borrowed lease: it is the ownership check.
+			const pending = journalView(journal, this.now(), PENDING_MAX_AGE_MS);
+			const remaining: Slot[] = [];
+			for (const slot of work) {
+				const entry = pending[channel + "\n" + slot.labelPath];
+				if (!entry) { remaining.push(slot); continue; }
+				const recovered = await adoptJournaledClaim(this.recoveryBoard(channel, profile), { path: slot.labelPath, holder: holderLabel }, undefined, entry);
+				if (recovered) {
+					try { this.saveToken(profile, recovered.id, recovered.tok); }
+					catch { throw new InventoryIncomplete("could not persist reservation token"); }
+					slot.granted = { id: recovered.id, path: slot.qpath, holder, exclusive: true, until: recovered.until, bead: "" };
+					initial.holds.push({ id: recovered.id, path: slot.labelPath, holder: holderLabel, exclusive: true, until: recovered.until, bead: "" });
+					journalDrop(journal, channel, slot.labelPath);
+					continue;
+				}
+				if (recovered === null && this.now() - entry.at >= BOARD_REQUEST_MS) {
+					journalDrop(journal, channel, slot.labelPath);
+					remaining.push(slot);
+				} else throw new ReservationUnresolved(channel, "a prior create is still unresolved");
+			}
+			work.length = 0;
+			work.push(...remaining);
 		}
 		// One lapse listing, read before any write. It must see every holder's lapse on the paths about to be
 		// created, so it is filtered by path when one path needs a create and unfiltered when several do.
@@ -630,7 +623,7 @@ export class BoardReservations {
 						} else usable = false; // the claim is no longer ours (lost or lapsed): fall through to a fresh hold
 					}
 					if (usable) {
-						this.journalDrop(profile, channel, labels.path);
+						journalDrop(journal, channel, labels.path);
 						renewedUntil.set(own.id, until);
 						slot.granted = { ...own, until, path: slot.qpath, holder, renewed: true };
 						continue;
@@ -649,22 +642,26 @@ export class BoardReservations {
 				const text = ("reserve " + slot.path + (reason ? "\n\n" + reason : "")).slice(0, 10000);
 				let won: { id: string; tok: Token; until: number } | undefined;
 				for (let attempt = 0; !won; attempt++) {
-					const pend = this.journalCreate(profile, channel, labels.path, text, lease);
+					const pend = journalCreate(journal, this.now(), PENDING_MAX_AGE_MS, channel, labels.path, text, lease);
 					let response;
 					try {
 						response = await this.api("POST", "/tasks", profile, {
 							channel, text: pend.text, labels, claim: true, lease: pend.lease, id: pend.key, token: pend.token,
 						});
 					} catch {
-						// The create may have landed: the journal keeps its key and token for the retry to replay.
-						throw new ReservationUnresolved(channel, "unknown");
+						// RESERVEREADBACK1: the create may have landed, so read back by (holder, path):
+						// adopt when it is ours, retry once with the same key when nothing landed.
+						const recovered = await adoptJournaledClaim(this.recoveryBoard(channel, profile), labels, undefined, pend);
+						if (recovered) { won = recovered; break; }
+						if (recovered === undefined || attempt > 0) throw new ReservationUnresolved(channel, "unknown");
+						continue;
 					}
 					if (response.status === 409 && attempt === 0 && object(object(response.body)?.error)?.code === "duplicate_id") {
-						this.journalDrop(profile, channel, labels.path);
+						journalDrop(journal, channel, labels.path);
 						continue;
 					}
 					if (response.status !== 201) {
-						if (response.status < 500) this.journalDrop(profile, channel, labels.path);
+						if (response.status < 500) journalDrop(journal, channel, labels.path);
 						throw new Error("Board reserve HTTP " + response.status);
 					}
 					const id = responseTaskId(response.body);
@@ -673,7 +670,7 @@ export class BoardReservations {
 						// A replayed key answers the task, never its claim: prove it is the hold this holder's lost create made.
 						const proved = await this.proveJournaled(channel, profile, labels, id, pend);
 						if (proved) { won = proved; break; }
-						this.journalDrop(profile, channel, labels.path); // a dead key (lapsed, finished, foreign): one fresh create
+						journalDrop(journal, channel, labels.path); // a dead key (lapsed, finished, foreign): one fresh create
 						if (attempt > 0) throw new ReservationUnresolved(channel, id);
 						continue;
 					}
@@ -687,7 +684,7 @@ export class BoardReservations {
 					throw new InventoryIncomplete("could not persist reservation token");
 				}
 				created.push({ slot, ...won });
-				this.journalDrop(profile, channel, labels.path);
+				journalDrop(journal, channel, labels.path);
 			}
 		} catch (error) {
 			// Claims already created are not left unarbitrated: they go through the rescan below, then this is rethrown.
