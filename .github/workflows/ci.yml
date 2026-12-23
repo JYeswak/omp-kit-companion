@@ -5,7 +5,8 @@ name: CI
 # Both workflows read .github/release-test-tiers.json and pinned OMP tracks.
 on:
   push:
-    branches: [main]
+    # TEMPORARY probe trigger for the short-shell-python r3 run (removed before land).
+    branches: [main, wip/foggytower/short-shell-python-r3]
   pull_request:
     branches: [main]
   workflow_call:
