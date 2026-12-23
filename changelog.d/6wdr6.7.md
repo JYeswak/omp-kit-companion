@@ -1,0 +1,3 @@
+- Public install guide now installs OMP before omp-kit, checks the installer prerequisites (Bun, Python 3, GitHub CLI 2.69+), and documents public `br`/`ovnfs` checks.
+- New public find-work guide documents the read-only `omp-kit next --role worker` flow.
+- Public land guide documents the tested GitHub PR route, the plain-git second-agent approval/verify route, recovery, and optional `ovnfs` use.
