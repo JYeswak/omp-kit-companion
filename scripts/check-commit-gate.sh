@@ -290,7 +290,9 @@ started=$(date +%s)
 rc=0
 # OMP_KIT_RELEASE_VERDICT=0: a green push gate starts the release's full suite for the pushed sha;
 # the candidate here is an unreferenced object that may never ship, so no suite starts for it.
-printf 'refs/heads/main %s refs/heads/main %s\n' "$candidate" "$base" | OMP_KIT_RELEASE_VERDICT=0 "$gate" origin "$url" || rc=$?
+# Fast-only commit path: test selection belongs to GitHub Actions; older
+# installed gates ignore the env form and keep running the full gate.
+printf 'refs/heads/main %s refs/heads/main %s\n' "$candidate" "$base" | OMP_KIT_RELEASE_VERDICT=0 FRESH_GATE_FAST_ONLY=1 "$gate" origin "$url" || rc=$?
 took=$(( $(date +%s) - started ))
 if [ "$rc" -ne 0 ] || [ "$agg_failed" -ne 0 ]; then
 	if [ "$agg_failed" -ne 0 ]; then rc=1; fi
