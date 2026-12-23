@@ -1,7 +1,9 @@
 /**
  * `omp-kit planning skills --plan PLAN.md --json` (PLANSKILLS1, ompkit-ilz0d2): split a plan into
  * sections, rank installed skills per section with the same index `skills find` uses, add the
- * always-on families by rule, and write `skills.json` beside the plan.
+ * always-on families by rule, and write `skills.json` beside the plan. File output and document
+ * output are mutually exclusive: the default writes the file and prints only a short report, while
+ * `--stdout` prints the document and never touches the file.
  */
 import { isAbsolute, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -19,11 +21,12 @@ const planningSkillsData: DataSchema = {
 
 export const PLANNING_SKILLS_SUBCOMMAND: Command = {
 	name: "skills",
-	description: "Match every plan section to the installed skills that solve it, add always-on families by rule, and write skills.json beside the plan for planning score and convert",
-	usage: "planning skills --plan PATH [--root DIR]... [--refresh] [--json]", flags: [
+	description: "Match every plan section to the installed skills that solve it, add always-on families by rule, and write skills.json beside the plan for planning score and convert. The default writes the file and prints only a short report; --stdout prints the document instead and never writes the file, so never redirect --json stdout over skills.json — capture with --stdout.",
+	usage: "planning skills --plan PATH [--root DIR]... [--refresh] [--stdout] [--json]", flags: [
 		{ name: "--plan", value: "PATH", description: "Plan Markdown to split and rank; never modified; skills.json is written beside it" },
 		{ name: "--root", value: "DIR", repeatable: true, description: "Index <DIR>/<skill>/SKILL.md directories instead of the same discovery skills find uses" },
 		{ name: "--refresh", description: "Rebuild the skill index before ranking" },
+		{ name: "--stdout", description: "Print the full skills document to stdout and do not write or truncate skills.json; safe capture is --stdout [--json] > skills.json" },
 	],
 	example: "omp-kit planning skills --plan PLAN.md --json", runnable: false, dataSchema: planningSkillsData,
 };
@@ -45,7 +48,10 @@ export async function planningSkillsCommand(request: ParsedCommand): Promise<Cli
 		const rank: SkillsRanker = (sectionText, heading) =>
 			index.search(`${heading}\n${sectionText}`, 10).hits.map((hit) => ({ skill: hit.name, score: hit.score }));
 		const planPath = resolve(process.cwd(), planFlag);
-		const { doc, outPath, findings } = runPlanningSkills({ planPath, corpus, rank });
+		const stdoutOnly = request.flags.has("--stdout");
+		const { doc, outPath, findings } = runPlanningSkills({ planPath, corpus, rank, write: !stdoutOnly });
+		if (stdoutOnly)
+			return { code: 0, rawJson: true, data: doc as unknown as Record<string, unknown>, verification: "PERFORMED" };
 		const text = [
 			`Planning skills: ${doc.sections.length} section(s) -> ${outPath}`,
 			"Corpus fingerprint: " + doc.corpus_fingerprint,

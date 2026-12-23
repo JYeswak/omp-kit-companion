@@ -5,7 +5,8 @@
  *
  * Shape: `runPlanningSkills({ plan, rank })` splits the plan into sections, ranks the installed
  * skills per section (the same index `skills find` reads, injected here so tests and the CLI share
- * one code path), and writes `skills.json` beside the plan:
+ * one code path), and writes `skills.json` beside the plan (atomically, so a redirected stdout can
+ * never interleave with the artifact):
  *   { kind, plan, plan_sha256, corpus_fingerprint, sections: [ { section_id, heading_path,
  *     traits, ranked: [{skill, score}], chosen: [{skill, author?, source?, items: [...]}] } ] }
  * `checkPlanSkills(skillsJson, context)` returns findings; `SKILL_UNCOVERED` is the one that fails
@@ -16,8 +17,8 @@
  * a manual step.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { YAML } from "bun";
 import { defaultCachePath, INDEX_SCHEMA, launchProfile } from "./skill-find.ts";
 import {
@@ -28,6 +29,7 @@ import {
 	TYPED_BOX_REF,
 	validItemCoverage,
 } from "./planning-coverage.ts";
+import { atomicReplaceBytes } from "./kitlib/io.ts";
 
 export type PlanSkillItem = { item: string; covered_by: string | null; reason: string | null };
 export type PlanSkillChosen = { skill: string; author?: string; source?: string; items: PlanSkillItem[] };
@@ -369,9 +371,11 @@ export type RunPlanningSkillsOptions = {
 	rank?: SkillsRanker;
 	corpus?: readonly SkillCorpusRow[];
 	top?: number;
+	/** False emits the document to the caller without touching the filesystem (the `--stdout` mode). */
+	write?: boolean;
 };
 
-/** Split, rank, choose and write `skills.json` beside the plan. Never modifies the plan. */
+/** Split, rank, choose and write `skills.json` beside the plan. Never modifies the plan. With `write: false` the document is returned without touching the filesystem. */
 export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: PlanSkillsDoc; outPath: string; findings: PlanSkillFinding[] } {
 	const planText = readFileSync(options.planPath, "utf8");
 	const sections = splitPlanSections(planText);
@@ -424,7 +428,8 @@ export function runPlanningSkills(options: RunPlanningSkillsOptions): { doc: Pla
 		corpus_fingerprint: corpusFingerprint(corpus),
 		sections: rows,
 	};
-	writeFileSync(outPath, `${JSON.stringify(doc, null, 1)}\n`);
+	if (options.write ?? true)
+		atomicReplaceBytes(resolve(outPath), Buffer.from(`${JSON.stringify(doc, null, 1)}\n`), { mode: 0o644, durability: "file" });
 	return { doc, outPath, findings: checkPlanSkills(doc, { planText, corpus }) };
 }
 
