@@ -142,7 +142,14 @@ test("RELEASELANE1: disk, mixed legacy load+disk, other rc 75 and probe errors s
 	} finally { probe.cleanup(); }
 }, fixtureDeadlineS(15) * 1000);
 
-test("RELEASELANE1: the release-local fixture closure runs the real helper and continues past legacy LOAD1", () => {
+// Bead ompkit-hostedred1-4f89r9 (close criterion: hosted core suites green on every main commit): external
+// precondition, not a failure. The real preflight at scripts/release-local.sh:840 refuses every host whose
+// `uname -s` is not Darwin ("the local release runs on macOS (it signs and notarizes the darwin archive)"), a
+// production guard this fixture keeps and executes; on Linux the closure never reaches the release_lane_probe it
+// asserts. The sibling preflight closures RELFAILFAST1 (release-local-chain.test.ts:43) and RELPENDINGLOOP1
+// (release-local.test.ts:273) carry the same Darwin gate. Re-enable when release-local.sh admits a non-Darwin host;
+// until then the test runs green on the hosted macOS core job and is skipped on Linux.
+test.skipIf(process.platform !== "darwin")("RELEASELANE1: the release-local fixture closure runs the real helper and continues past legacy LOAD1", () => {
 	const work = realpathSync(ownedTmp("releaselane1-fixture", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 	const bin = join(work, "bin"), outFile = join(work, "probe.out"), kitArgs = join(work, "kit-args");
 	const observerFile = join(work, "observer"), gitCalled = join(work, "git-called");
@@ -196,20 +203,21 @@ exit "$FAKE_RC"`);
 }, fixtureDeadlineS(120) * 1000);
 
 test("RELEASELANE1: release-local.sh and release-load-wait.sh parse under sh and bash", () => {
-	// macOS /bin/sh is bash 3.2, which refuses process substitution in release-local.sh; the sh on the
-	// caller's PATH is the modern bash the `sh -n scripts/release-local.sh` gate runs.
-	const work = realpathSync(ownedTmp("releaselane1-parse", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
-	const bin = join(work, "bin");
-	try {
-		mkdirSync(bin);
-		symlinkSync(Bun.which("bash") ?? "bash", join(bin, "sh"));
-		const env: Record<string, string> = {};
-		for (const [name, value] of Object.entries(process.env)) if (value !== undefined) env[name] = value;
-		const local = runFixture(["sh", "-n", join(ROOT, "scripts", "release-local.sh")], {
-			cwd: ROOT, floor_s: 10, env: { ...env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+	// macOS runs the real system /bin/sh -n against scripts/release-local.sh, proving the stock
+	// interpreter parses it (process substitution was removed, so no modern-bash shim is needed).
+	// Linux has no macOS /bin/sh, so it runs the same file under bash -n instead. The helper always
+	// parses under bash.
+	if (process.platform === "darwin") {
+		const local = runFixture(["/bin/sh", "-n", join(ROOT, "scripts", "release-local.sh")], {
+			cwd: ROOT, floor_s: 10,
 		});
 		expect(local.rc, decode(local.stderr)).toBe(0);
-		const helper = runFixture(["bash", "-n", HELPER], { cwd: ROOT, floor_s: 10 });
-		expect(helper.rc, decode(helper.stderr)).toBe(0);
-	} finally { rmSync(work, { recursive: true, force: true }); }
+	} else {
+		const local = runFixture(["bash", "-n", join(ROOT, "scripts", "release-local.sh")], {
+			cwd: ROOT, floor_s: 10,
+		});
+		expect(local.rc, decode(local.stderr)).toBe(0);
+	}
+	const helper = runFixture(["bash", "-n", HELPER], { cwd: ROOT, floor_s: 10 });
+	expect(helper.rc, decode(helper.stderr)).toBe(0);
 }, fixtureDeadlineS(15) * 1000);
