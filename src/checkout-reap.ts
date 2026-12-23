@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, existsSync, lstatSync, mkdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MountpointGuardError, requireArchiveVolume, statArchiveFile } from "./kitlib/mountpoint.ts";
 import { runSync } from "./kitlib/run.ts";
@@ -7,6 +7,8 @@ import { ownedTmp } from "./kitlib/tmp.ts";
 import { checkoutFileInsideRoot, diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
 import type { OvnfsCheckoutRow } from "./ovnfs-checkouts.ts";
 import { defaultLiveness, defaultRunner, LSOF_TIMEOUT_MS, snapshotClear, stateRoot, takeLsofSnapshot } from "./scratch.ts";
+import { preserveCheckout } from "./checkout-preservation.ts";
+import type { PreserveCheckoutResult } from "./checkout-preservation.ts";
 
 /**
  * Checkout lifecycle (CHECKOUTREAP1, CHECKOUTREAP2): inventory ovnfs checkouts fleet-wide and reap them by rule.
@@ -389,6 +391,12 @@ export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 	reserveMs?: number;
 	/** Called with the checkout name just before its reap starts (the reaper forwards it as the action a timeout interrupted). */
 	onReap?: (name: string) => void;
+	/** Verified-custody preservation seam; production defaults to `preserveCheckout` for an existing checkout path. */
+	preserve?: (row: CheckoutPlanRow) => PreserveCheckoutResult;
+	/** Authoritative tip (fresh origin/main) for exact commit reachability; defaults to origin/main then source main. */
+	authoritativeTip?: string;
+	/** Checkout base commit override; defaults to the checkout's ovnfs diff base captured by preservation. */
+	baseCommit?: (row: CheckoutPlanRow) => string | undefined;
 }
 
 export interface CheckoutApplyResult {
@@ -430,10 +438,26 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 		try { deps.onReap?.(row.name); } catch { /* progress reports never fail a reap */ }
 		const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
 		const archiveDir = join(deps.archiveRoot, stamp.slice(0, 10), `${row.name}-${stamp.slice(11, 19)}`);
-		const patchText = deps.patchText?.(row);
-		const archived = archiveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source,
-			sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now, ...(patchText === undefined || patchText === null ? {} : { patchText }),
-			...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }) });
+		let archived: { verified: boolean; archiveDir: string; patchBytes: number; reason: string };
+		if (existsSync(row.path)) {
+			// I3: verified custody (base tree, private bytes, staged index, commit roots) before any removal.
+			const preserved = deps.preserve
+				? deps.preserve(row)
+				: preserveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source, archiveRoot: deps.archiveRoot, now,
+					...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }), ...(deps.authoritativeTip === undefined ? {} : { authoritativeTip: deps.authoritativeTip }),
+					...(deps.baseCommit?.(row) === undefined ? {} : { baseCommit: deps.baseCommit(row) }),
+					...(deps.freeBytes === undefined ? {} : { freeBytes: deps.freeBytes }) });
+			if (!preserved.verified) {
+				kept.push({ name: row.name, reason: preserved.reason });
+				continue;
+			}
+			archived = { verified: preserved.verified, archiveDir: preserved.archiveDir, patchBytes: preserved.patchBytes, reason: preserved.reason };
+		} else {
+			const patchText = deps.patchText?.(row);
+			archived = archiveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source,
+				sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now, ...(patchText === undefined || patchText === null ? {} : { patchText }),
+				...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }) });
+		}
 		if (!archived.verified) {
 			kept.push({ name: row.name, reason: archived.reason });
 			continue;
