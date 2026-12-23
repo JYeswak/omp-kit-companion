@@ -146,11 +146,13 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	// HOSTEDRED1: these fixtures land, so they admit disk and take the fleet lock. Both read ambient
 	// host state by default (the volume's free space, the shared lock dir under $HOME), which passes on a
 	// roomy dev machine and refuses on a nearly-full hosted runner. Control both readings the way
-	// land-exact-parent.helpers already does: forced free space beside this case root, and a per-fixture
-	// state home so the lock never touches the operator's dir. Explicit values (a forced-low-free case,
-	// a lock-contention case) still win via ??=.
+	// land-exact-parent.helpers already does: forced free space beside this case root, and a per-cwd
+	// state home so the lock never touches the operator's dir and repeated commands in the same cwd
+	// share their Board snapshot while distinct fixtures stay disjoint. Explicit values (a forced-low-free
+	// case, a lock-contention case) still win via ??=.
+	const cwdKey = createHash("sha256").update(realpathSync(cwd)).digest("hex").slice(0, 16);
 	for (const [key, value] of Object.entries(fixtureDiskObservation(cwd))) env[key] ??= value;
-	env.XDG_STATE_HOME ??= join(scratch, `xdg-state-${globalThis.fixtureNumber++}`);
+	env.XDG_STATE_HOME ??= join(scratch, `xdg-state-${cwdKey}`);
 
 	if (options.tmuxPane === null) delete env.TMUX_PANE;
 	else env.TMUX_PANE = options.tmuxPane ?? "%60";
@@ -174,7 +176,7 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	seedBoardHolds(cwd, holds);
 	env.BOARD_URL = options.reservationMode === "unavailable" ? "http://127.0.0.1:1/api/board" : landBoardUrl;
 	env.XDG_CONFIG_HOME = join(landBoardHome, "xdg");
-	env.FLEET_BOARD_RES_STATE = join(landBoardHome, "state", String(globalThis.fixtureNumber));
+	env.FLEET_BOARD_RES_STATE = join(landBoardHome, "state", cwdKey);
 	return env;
 }
 

@@ -85,6 +85,10 @@ function depsFor(co: string, bead: string, acceptance: string, stub: ReviewStub)
 
 async function runReviewAuto(mod: LandModule, work: string, deps: LandReviewDeps, bead: string, message: string): Promise<CliResult> {
 	const repo = realpathSync(work);
+	const stateHome = join(repo, "var", "agent-tmp", "landreviewdiff-state");
+	const boardState = join(stateHome, "board");
+	mkdirSync(stateHome, { recursive: true, mode: 0o700 });
+	mkdirSync(boardState, { recursive: true, mode: 0o700 });
 	let result: CliResult | null = null;
 	await withEnv({
 		TMUX_PANE: "%60",
@@ -93,6 +97,8 @@ async function runReviewAuto(mod: LandModule, work: string, deps: LandReviewDeps
 		HERDR_PANE_ID: undefined,
 		AGENT_NAME: "DarkFern",
 		...landBoardEnv("landreviewdiff"),
+		XDG_STATE_HOME: stateHome,
+		FLEET_BOARD_RES_STATE: boardState,
 	}, async () => {
 		result = await mod.landReviewAutoCommand!(repo, requestFor(bead, message), deps);
 	});
