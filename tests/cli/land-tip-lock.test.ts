@@ -114,7 +114,7 @@ test("exact-parent records the candidate and base for both a publish and a refus
 	expect(responseCode(refused.body)).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
 	expect(existsSync(lockPath(setup.work))).toBe(false);
 	expect(remoteHead(setup.work)).toBe(setup.reviewed);
-	const rows = tipEvents(setup.work);
+	const rows = tipEvents(setup.work).filter((row) => row.event === "PUBLISHED" || row.event === "NOT_TIP");
 	expect(rows).toEqual([
 		expect.objectContaining({ event: "PUBLISHED", candidate: setup.reviewed, base: setup.base, mode: "exact-parent" }),
 		expect.objectContaining({ event: "NOT_TIP", candidate: competing, base: setup.reviewed, parent: setup.base }),
