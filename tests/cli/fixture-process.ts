@@ -142,6 +142,83 @@ export async function runFixtureAsync(argv: readonly string[], options: FixtureO
 	const context = prepareFixture(argv, options);
 	return finishFixture(await run(context.command, context.runOptions), context);
 }
+/** EXT LIVE setup budgets (ompkit-rhy9.37, core8:extlive-setup-budgets): the two
+ * beforeAll setup compiles in tests/cli/external-live.test.ts route through here so a
+ * slow host fails named (phase, bound, elapsed, load) instead of dying silent under
+ * bun's default hook bound. The unbounded parent logic arrives as
+ * options.parentCompile from the calling test file, which keeps this module free of
+ * raw-spawn sites. */
+export const SETUP_COMPILE_PHASE = "setup-compile";
+
+export interface ParentSetupCompile {
+	(argv: readonly string[], opts: { cwd: string; env?: Record<string, string>; kind: "bundle" | "compile" }): RunResult;
+}
+
+export interface SetupCompileOptions {
+	cwd: string;
+	env?: Record<string, string>;
+	floor_s?: number;
+	/** "bundle" mirrors the harness-bundle setup compile; "compile" the executable one. */
+	kind: "bundle" | "compile";
+	/** TEST-ONLY transplant of the parent raw setup-compile logic, used only when
+	 * OMP_KIT_SETUP_COMPILE_MODE=unbounded. */
+	parentCompile: ParentSetupCompile;
+}
+
+function setupCompileSeam(): { slowS: number; unbounded: boolean } {
+	const raw = process.env.OMP_KIT_SETUP_COMPILE_SLOW_S;
+	const slowS = raw === undefined || raw === "" ? 0 : Number(raw);
+	if (!(slowS >= 0) || !Number.isFinite(slowS))
+		throw new RangeError(`OMP_KIT_SETUP_COMPILE_SLOW_S must be a non-negative finite number of seconds, got ${JSON.stringify(raw)}`);
+	return { slowS, unbounded: process.env.OMP_KIT_SETUP_COMPILE_MODE === "unbounded" };
+}
+
+function sleepSeconds(seconds: number): void {
+	if (!(seconds > 0)) return;
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.ceil(seconds * 1000));
+}
+
+/** Bounded (default) or parent-transplant (MODE=unbounded) setup compile.
+ * The default path bounds the compile with runSync under fixtureDeadlineS and fails
+ * naming phase, bound, elapsed_s and loadavg. The seam slow path first sleeps in
+ * process to simulate a slow host at zero host load, so its bound stays at the floor
+ * and always trips with attribution instead of depending on ambient worker load. */
+export function compileSetupBinary(argv: readonly string[], options: SetupCompileOptions): RunResult {
+	if (!Array.isArray(argv) || argv.length === 0 || argv.some(arg => typeof arg !== "string"))
+		throw new TypeError("compileSetupBinary needs a non-empty argv of strings");
+	const floorS = options.floor_s ?? 30;
+	const { slowS, unbounded } = setupCompileSeam();
+	const load = fixtureLoad();
+	const bound = slowS > 0 ? floorS : fixtureDeadlineS(floorS, load);
+	const started = performance.now();
+	const stamped = (extra: string) =>
+		`kind=${options.kind} bound=${bound} elapsed_s=${((performance.now() - started) / 1000).toFixed(3)} loadavg=${load.load1} ncpu=${load.ncpu} floor_s=${floorS}${extra}`;
+	sleepSeconds(slowS);
+	if ((performance.now() - started) / 1000 >= bound) {
+		if (unbounded)
+			throw new Error(`external-live fixture ${options.kind} failed on a simulated slow host (${stamped("")}): the parent setup compile carries no attribution`);
+		throw new Error(`SETUP_COMPILE_TIMEOUT phase="${SETUP_COMPILE_PHASE}" ${stamped(" rc=null timed_out=true")}`);
+	}
+	if (unbounded) {
+		if (options.kind === "bundle") {
+			const parent = runFixture(argv, { cwd: options.cwd, env: options.env, floor_s: floorS });
+			if (parent.rc !== 0)
+				throw new Error(`external-live fixture bundle failed (${parent.rc}): ${new TextDecoder().decode(parent.stderr)}`);
+			return parent;
+		}
+		return options.parentCompile(argv, { cwd: options.cwd, env: options.env, kind: options.kind });
+	}
+	let childEnv: Record<string, string> | undefined;
+	if (options.env !== undefined) {
+		childEnv = {};
+		for (const [key, value] of Object.entries({ ...process.env, ...options.env }))
+			if (value !== undefined) childEnv[key] = value;
+	}
+	const result = runSync(argv, { cwd: options.cwd, env: childEnv, deadline_s: Math.max(0.001, bound - (performance.now() - started) / 1000) });
+	if (result.timed_out || result.rc !== 0)
+		throw new Error(`SETUP_COMPILE_${result.timed_out ? "TIMEOUT" : "FAILED"} phase="${SETUP_COMPILE_PHASE}" ${stamped(` rc=${result.rc} timed_out=${result.timed_out} stderr=${JSON.stringify(new TextDecoder().decode(result.stderr).slice(-2000))}`)}`);
+	return result;
+}
 
 /** A seat's mail-backend environment is not part of a diagnostic fixture and must not change its verdicts. */
 export function withoutMailEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

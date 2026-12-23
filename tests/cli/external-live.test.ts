@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { runtimeTempRoot, sanitizedEnv } from "../../src/runtime.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
-import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { compileSetupBinary, fixtureDeadlineS, runFixture, runFixtureAsync, type ParentSetupCompile } from "./fixture-process.ts";
 import { evaluateExternalLiveEvidence, runExternalLive, validateExternalLiveSchema } from "../../src/external-live.ts";
 import { readExternalPackSnapshot, type ExternalPackSnapshot } from "../../src/external-pack.ts";
 import { reduceCandidate } from "../../src/reducer.ts";
@@ -26,9 +26,8 @@ function copyResources(destination: string): void {
 		cpSync(join(REPO_ROOT, "scripts", file), join(destination, "scripts", file));
 		if (file.endsWith(".sh")) chmodSync(join(destination, "scripts", file), 0o755);
 	}
-	const externalLive = runFixture([process.execPath, "build", join(REPO_ROOT, "scripts", "external-live.mjs"),
-		"--target=bun", "--format=esm"], { cwd: REPO_ROOT, floor_s: 30 });
-	if (externalLive.rc !== 0) throw new Error(`external-live fixture bundle failed (${externalLive.rc}): ${new TextDecoder().decode(externalLive.stderr)}`);
+	const externalLive = compileSetupBinary([process.execPath, "build", join(REPO_ROOT, "scripts", "external-live.mjs"),
+		"--target=bun", "--format=esm"], { cwd: REPO_ROOT, floor_s: 30, kind: "bundle", parentCompile: parentRawSetupCompile });
 	writeFileSync(join(destination, "scripts", "external-live.mjs"), externalLive.stdout);
 	for (const file of ["lib.mjs", "mock-model.mjs", "scenarios.json"]) {
 		mkdirSync(join(destination, "tests", "live"), { recursive: true });
@@ -36,6 +35,29 @@ function copyResources(destination: string): void {
 	}
 	writeBundledHarness(destination);
 }
+
+/** TEST-ONLY transplant (ompkit-rhy9.37, core8:extlive-setup-budgets): the parent
+ * tree's raw setup-compile logic for the executable, selected by
+ * OMP_KIT_SETUP_COMPILE_MODE=unbounded. It carries no attribution: on a simulated
+ * slow host the helper fails before calling it, and a real failure throws the
+ * parent's own text. */
+const parentRawSetupCompile: ParentSetupCompile = (argv, opts) => {
+	const started = performance.now();
+	const built = Bun.spawnSync([
+		...argv,
+	], { cwd: opts.cwd, env: opts.env, stdout: "pipe", stderr: "pipe" });
+	const elapsedS = (performance.now() - started) / 1000;
+	const stdout = new Uint8Array(built.stdout);
+	const stderr = new Uint8Array(built.stderr);
+	if (built.exitCode !== 0)
+		throw new Error(`external-live fixture compile failed (${built.exitCode}): ${built.stdout.toString()}\n${built.stderr.toString()}`);
+	return {
+		rc: built.exitCode, timed_out: false, killed: false, stdout, stderr,
+		truncated: false, elapsed_s: elapsedS, total_truncated: false,
+		captured_bytes: stdout.byteLength + stderr.byteLength,
+		streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null,
+	};
+};
 
 beforeAll(() => {
 	scratch = ownedTmp("omp-kit-external-live-test", { root: runtimeTempRoot() }).path;
@@ -50,12 +72,11 @@ beforeAll(() => {
 	};
 	mkdirSync(buildEnv.HOME, { recursive: true });
 	mkdirSync(buildEnv.TMPDIR, { recursive: true });
-	const built = Bun.spawnSync([
+	compileSetupBinary([
 		process.execPath, "build", join(REPO_ROOT, "src", "cli.ts"), "--compile",
 		"--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--no-compile-autoload-tsconfig",
 		`--outfile=${executable}`,
-	], { cwd: REPO_ROOT, env: buildEnv, stdout: "pipe", stderr: "pipe" });
-	if (built.exitCode !== 0) throw new Error(`external-live fixture compile failed (${built.exitCode}): ${built.stdout.toString()}\n${built.stderr.toString()}`);
+	], { cwd: REPO_ROOT, env: buildEnv, floor_s: 30, kind: "compile", parentCompile: parentRawSetupCompile });
 	stableExecutable = join(scratch, "prefix", "bin", "omp-kit");
 	mkdirSync(dirname(stableExecutable), { recursive: true });
 	symlinkSync(executable, stableExecutable);
