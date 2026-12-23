@@ -4,6 +4,7 @@ import { parseBoxes } from "./verify.ts";
 import { approvalCommand, ApprovalIdentityError, CHANGE_CLASSES, changeIdentity, writeApproval } from "./approval-binding.ts";
 import type { ApprovalRecord, ChangeClass, ChangeIdentity } from "./approval-binding.ts";
 import { run } from "./kitlib/run.ts";
+import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 
 /**
  * AUTHORVERIFY1 (ompkit-az30ri, J-2026-12-18-49): the reviewer's own command. It records the one approval a close
@@ -39,7 +40,7 @@ async function readBeadFacts(bead: string, project: string, env: Record<string, 
 	// subcommand, returning nothing (that is how the front-of-command form broke the FRONTENDGATE1 control).
 	const brBin = env.PIPELINE_BR && env.PIPELINE_BR.trim() !== "" ? env.PIPELINE_BR : "br";
 	const dbArgs = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
-	const shown = await run([brBin, "show", bead, "--json", ...dbArgs, "--lock-timeout", "5000"], { cwd: project, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
+	const shown = await run([brBin, ...readOnlyBrArgs(["show", bead, "--json", ...dbArgs, "--lock-timeout", "5000"])], { cwd: project, deadline_s: 60, env, max_output_bytes: 4 * 1024 * 1024 });
 	if (shown.rc !== 0 || shown.timed_out || shown.killed) return null;
 	let doc: unknown;
 	try { doc = JSON.parse(decoder.decode(shown.stdout)); } catch { return null; }

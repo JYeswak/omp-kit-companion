@@ -7,6 +7,7 @@
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { run } from "./kitlib/run.ts";
+import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import type { FrontendTree } from "./frontend-gate.ts";
 
 type GateEnv = Record<string, string | undefined>;
@@ -168,7 +169,7 @@ export async function changedPaths(repo: string, parent: string, landed: string,
 /** A bead record read through `br show <bead> --json`; null when unreadable or not JSON. */
 export async function showBeadRecord(repo: string, bead: string, env: GateEnv, timeoutS: number): Promise<unknown | null> {
 	const br = commandOf(env, "PIPELINE_BR", "br");
-	const shown = await gitCommand([br, "show", bead, "--json"], repo, env, Math.min(timeoutS, 30), 256 * 1024);
+	const shown = await gitCommand([br, ...readOnlyBrArgs(["show", bead, "--json"])], repo, env, Math.min(timeoutS, 30), 256 * 1024);
 	if (shown === null || shown.rc !== 0 || shown.timedOut || shown.killed || shown.truncated) return null;
 	try {
 		return JSON.parse(new TextDecoder().decode(shown.stdout)) as unknown;

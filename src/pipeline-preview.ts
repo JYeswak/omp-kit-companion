@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { buildBeadPacket, PacketError, type BeadPacketInput, type PacketRole } from "./bead-packet.ts";
 import type { BeadFields } from "./bead-pipeline.ts";
 import { isBuildAcceptance, type AcceptanceBox } from "./pipeline-spec.ts";
@@ -98,7 +99,7 @@ export function previewRefusal(issues: SpecIssue[], input: PreviewContext): Prev
 		: first.code === "PLANTED_MISMATCH" ? "BLOCKED:PLANTED_MISMATCH" : "BLOCKED:needs-spec";
 	const nextArgv = first.code === "RESULT_DIR" || first.code === "REPO" ? ["pwd", "-P"]
 		: first.code === "PARENT" ? ["git", "-C", input.repo, "rev-parse", "--verify", "origin/main^{commit}"]
-		: first.code === "BEAD" ? ["br", "list", "--json", "--no-auto-import"] : ["br", "show", input.bead, "--json", "--no-auto-import"];
+		: first.code === "BEAD" ? readOnlyBrArgs(["br", "list", "--json"]) : readOnlyBrArgs(["br", "show", input.bead, "--json"]);
 	return { ok: false, state, issues, nextArgv };
 }
 

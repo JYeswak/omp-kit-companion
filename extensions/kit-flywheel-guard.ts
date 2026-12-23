@@ -25,7 +25,7 @@ import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts"; im
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
 import { claimTitle, parseBrCreates, priorArtForClaim, priorArtForTitle } from "./prior-art.ts";
 import { checkNativeClose } from "../src/native-close.ts";
-import { run as runFrontendProbe } from "../src/kitlib/run.ts";
+import { run as runFrontendProbe } from "../src/kitlib/run.ts"; import { readOnlyBrArgs } from "../src/kitlib/br-read.ts";
 import { checkDesignArtifacts, DESIGN_EXPORT, DESIGN_LOOK, DESIGN_SCREENSHOT, FrontendShellObserver, isUiLabelList, nearestFrontendDir, readPassingFrontend, UI_FILE } from "../src/frontend-looks.ts";
 import { isGrillReady, shapeGrillReadyTools } from "../src/grill-ready.ts"; import { checkWranglerDeploy } from "../src/deploy-guard.ts";
 import { shellCommands, shellCommandsWithExpansions, shellExpansionStarts } from "./shell-command.ts";
@@ -1217,7 +1217,7 @@ function isDoneFirstComment(text: string): boolean {
 }
 
 export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string, timeoutMs: number = FLYWHEEL_EXEC_TIMEOUT_MS): Promise<BeadStateWithAuthorship> {
-	const args = ["show", id, "--json", "--no-auto-import", "--no-auto-flush", ...(request.db ? ["--db", request.db] : [])];
+	const args = readOnlyBrArgs(["show", id, "--json", ...(request.db ? ["--db", request.db] : [])]);
 	let result: FlywheelExecResult;
 	try {
 		result = await exec(request.bin, args, { cwd: request.cwd, timeout: timeoutMs });
@@ -1637,7 +1637,7 @@ type TrackerRead = { ok: true; value: unknown } | { ok: false; why: string; stdo
 async function execJson(exec: FlywheelExec, request: TrackerRequest, args: string[]): Promise<TrackerRead> {
 	let result: FlywheelExecResult;
 	try {
-		result = await exec(request.bin, [...args, "--no-auto-import", "--no-auto-flush", ...(request.db ? ["--db", request.db] : [])], { cwd: request.cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS });
+		result = await exec(request.bin, [...readOnlyBrArgs(args), ...(request.db ? ["--db", request.db] : [])], { cwd: request.cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS });
 	} catch (error) {
 		return { ok: false, why: `\`${request.bin} ${args.join(" ")}\` could not run (${error instanceof Error ? error.message : String(error)})`, stdout: "", spawned: false };
 	}

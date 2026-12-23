@@ -11,6 +11,7 @@
 // `-> <expected>` or `expect: <expected>`. A bead with no such line can never
 // be verified, so publishing its change makes an unverifiable claim.
 import { runSync, type RunResult } from "./kitlib/run.ts";
+import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { parseBoxes, unreplayableReason } from "./verify.ts";
 
 /** The tracker read is one leaf `br show`; it must not hold a land open for long. */
@@ -42,7 +43,7 @@ export function readBeadAcceptance(repo: string, bead: string): BeadAcceptanceRe
 	const binary = process.env.PIPELINE_BR?.trim() || "br";
 	let run: RunResult;
 	try {
-		run = runSync([binary, "show", bead, "--json"], { cwd: repo, deadline_s: ACCEPTANCE_READ_DEADLINE_S, max_output_bytes: ACCEPTANCE_READ_BYTES });
+		run = runSync([binary, ...readOnlyBrArgs(["show", bead, "--json"])], { cwd: repo, deadline_s: ACCEPTANCE_READ_DEADLINE_S, max_output_bytes: ACCEPTANCE_READ_BYTES });
 	} catch (error) {
 		return { ok: false, why: `\`${binary} show ${bead} --json\` could not run (${error instanceof Error ? error.message : String(error)})` };
 	}

@@ -17,6 +17,7 @@ import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import { wipLimit } from "./kitlib/wip-limit.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
 import { gitReadArgv, run } from "./kitlib/run.ts";
+import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { runTrackerRead } from "./verify-showlock.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { releaseRoot, resolveReleaseFile } from "./paths.ts";
@@ -310,7 +311,7 @@ function descopedBoxes(bead: BeadView): string[] {
 /** Claim reads bind the raw tracker explicitly; other transitions retain their PATH namespace and budget. */
 async function readTracker(repo: string, env: Record<string, string>, args: string[], claim: boolean): Promise<unknown> {
 	const db = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
-	const argv = claim ? [env.BR_REAL || "br", ...args, "--no-auto-import", "--no-auto-flush", ...db] : ["br", ...args];
+	const argv = claim ? [env.BR_REAL || "br", ...readOnlyBrArgs(args), ...db] : ["br", ...readOnlyBrArgs(args)];
 	const r = await runTrackerRead(argv, {
 		deadline_s: claim ? 3 : 60, cwd: repo, env, max_output_bytes: 4 * 1024 * 1024,
 	});
@@ -323,7 +324,7 @@ the bound tracker's own identity read from the tracker itself (never a hardcoded
 async function missingBeadDetail(repo: string, env: Record<string, string>, id: string, rc: number, firstLine: string | undefined, claim: boolean): Promise<string> {
 	let binding = `tracker binding unresolved in ${repo}`;
 	try {
-		const argv = claim ? [env.BR_REAL || "br", "where", ...(env.BEADS_DB ? ["--db", env.BEADS_DB] : [])] : ["br", "where"];
+		const argv = claim ? [env.BR_REAL || "br", ...readOnlyBrArgs(["where", ...(env.BEADS_DB ? ["--db", env.BEADS_DB] : [])])] : ["br", ...readOnlyBrArgs(["where"])];
 		const w = await run(argv, { deadline_s: claim ? 3 : 30, cwd: repo, env, max_output_bytes: 65536 });
 		binding = text(w.stdout).split("\n").map(l => l.trim()).find(l => l.startsWith("database:")) ?? binding;
 	} catch { /* the original failed read still produces an UNJUDGED finding */ }

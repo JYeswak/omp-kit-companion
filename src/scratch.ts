@@ -8,7 +8,7 @@ import { incarnationSync, isDead, normalizeStart, probeIncarnationSync, type Inc
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { privateLock, tryPrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
-import { runSync } from "./kitlib/run.ts";
+import { runSync } from "./kitlib/run.ts"; import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
 import { ownedTmpRoot } from "./kitlib/tmp.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
@@ -1794,7 +1794,7 @@ function beadClosed(bead: string, repo: string | null, run: ScratchRunner): bool
 	if (!stat.isDirectory()) return null;
 	let out: ScratchRunResult;
 	try {
-		out = run(["br", "show", bead, "--json"], { timeoutMs: 15_000 });
+		out = run(readOnlyBrArgs(["br", "show", bead, "--json"]), { timeoutMs: 15_000 });
 	} catch {
 		return null;
 	}
