@@ -31,6 +31,7 @@ type Workflow = { jobs: Record<string, ShortShellPythonJob> };
 interface ShortShellPythonJob {
 	"runs-on"?: unknown;
 	needs?: unknown;
+	strategy?: { "fail-fast"?: boolean; matrix?: { part?: number[] } };
 	steps?: Step[];
 }
 
@@ -79,10 +80,20 @@ async function runBlock(
 	cwd: string,
 	extraEnv: Record<string, string | undefined> = {},
 	floorS = 30,
+	part = "1",
 ) {
 	const script = join(cwd, "job-step.sh");
-	writeFileSync(script, block + "\n");
+	// The run step reads its matrix leg from ${{ matrix.part }}; fixtures pin one leg.
+	writeFileSync(script, block.replaceAll("${{ matrix.part }}", part) + "\n");
 	return runFixtureAsync(["bash", script], { cwd, floor_s: floorS, env: { ...process.env, ...extraEnv } });
+}
+
+/** Suites the job's run step reported PASS, in output order. */
+function passedSuites(output: string): string[] {
+	return output.split("\n").flatMap(line => {
+		const match = line.match(/^short-shell-python: PASS (\S+)$/);
+		return match?.[1] === undefined ? [] : [match[1]];
+	});
 }
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -95,7 +106,10 @@ test("short-shell-python job lists exactly the store's short suites and picks up
 		expect(String(JSON.stringify(job!["runs-on"]))).toContain("ubuntu-24.04");
 		const needs = job !== null ? job.needs : undefined;
 		expect(needs ?? null, "quick job must run in parallel with no serial dependency").toBeNull();
+		expect(job!.strategy?.matrix?.part, "quick job splits the list across three matrix parts").toEqual([1, 2, 3]);
+		expect(job!.strategy?.["fail-fast"]).toBe(false);
 		const blocks = runBlocks(job!);
+		expect(blocks.join("\n")).toContain("timeout 300");
 		expect(blocks.length).toBeGreaterThan(0);
 		const combined = blocks.join("\n");
 		expect(combined).toContain("full-suite-verdict-store");
@@ -168,7 +182,7 @@ test("macOS-only shell/Python suites stay in local-required and out of the Ubunt
 	}
 }, fixtureDeadlineS(60) * 1_000);
 
-test("a planted failing shell suite makes the job runner exit nonzero", async () => {
+test("each matrix part runs its third; a planted failure reds only its part", async () => {
 	const scratch = ownedTmp("hosted-short-tests", { bead: "ompkit-vsg6s" });
 	try {
 		const job = ciJob();
@@ -177,33 +191,45 @@ test("a planted failing shell suite makes the job runner exit nonzero", async ()
 		expect(blocks.length).toBe(2);
 
 		const green = await makeFixture(scratch.path, {
-			"tests/cli/ok.test.sh": "#!/bin/sh\nprintf 'OK_SH_RAN\\n'\n",
-			"tests/cli/ok_test.py": "print('OK_PY_RAN')\n",
+			"tests/cli/ok-a.test.sh": "#!/bin/sh\nprintf 'OK_A_RAN\\n'\n",
+			"tests/cli/ok-b.test.sh": "#!/bin/sh\nprintf 'OK_B_RAN\\n'\n",
+			"tests/cli/ok-c.test.py": "print('OK_C_RAN')\n",
 		});
-		await writeTiersManifest(green, { "tests/cli/ok.test.sh": 100 });
+		await writeTiersManifest(green, { "tests/cli/ok-a.test.sh": 100 });
 		const greenList = await runBlock(blocks[0]!, green, { RUNNER_TEMP: green });
 		expect(greenList.rc, text(greenList.stderr)).toBe(0);
-		const greenRun = await runBlock(blocks[1]!, green, { RUNNER_TEMP: green });
-		expect(greenRun.rc, text(greenRun.stderr)).toBe(0);
-		expect(text(greenRun.stdout)).toContain("OK_SH_RAN");
-		expect(text(greenRun.stdout)).toContain("OK_PY_RAN");
+		// Sorted [ok-a, ok-b, ok-c] land on parts 1, 2, 3: disjoint and jointly complete.
+		const greenParts = [];
+		for (const part of ["1", "2", "3"]) {
+			const run = await runBlock(blocks[1]!, green, { RUNNER_TEMP: green }, 30, part);
+			expect(run.rc, `green part ${part} must pass`).toBe(0);
+			greenParts.push(passedSuites(text(run.stdout)));
+		}
+		expect(greenParts).toEqual([["tests/cli/ok-a.test.sh"], ["tests/cli/ok-b.test.sh"], ["tests/cli/ok-c.test.py"]]);
 
 		const red = join(scratch.path, "red");
 		mkdirSync(join(red, "scripts"), { recursive: true });
 		mkdirSync(join(red, "tests/cli"), { recursive: true });
 		for (const helper of STORE_HELPERS) copyFileSync(join(root, "scripts", helper), join(red, "scripts", helper));
-		writeFileSync(join(red, "tests/cli/ok.test.sh"), "#!/bin/sh\nprintf 'OK_SH_RAN\\n'\n");
+		writeFileSync(join(red, "tests/cli/ok1.test.sh"), "#!/bin/sh\nprintf 'OK1_RAN\\n'\n");
+		writeFileSync(join(red, "tests/cli/ok2.test.sh"), "#!/bin/sh\nprintf 'OK2_RAN\\n'\n");
 		writeFileSync(join(red, "tests/cli/boom.test.sh"), "#!/bin/sh\nprintf 'PLANTED_BOOM_MARKER\\n'\nexit 4\n");
 		mkdirSync(join(red, ".github"), { recursive: true });
-		await writeTiersManifest(red, { "tests/cli/ok.test.sh": 100, "tests/cli/boom.test.sh": 100 });
+		await writeTiersManifest(red, {
+			"tests/cli/boom.test.sh": 100, "tests/cli/ok1.test.sh": 100, "tests/cli/ok2.test.sh": 100,
+		});
 		const redList = await runBlock(blocks[0]!, red, { RUNNER_TEMP: red });
 		expect(redList.rc, text(redList.stderr)).toBe(0);
-		const redRun = await runBlock(blocks[1]!, red, { RUNNER_TEMP: red });
-		expect(redRun.rc, "planted failing shell suite must red the runner").not.toBe(0);
-		const redOut = text(redRun.stdout) + text(redRun.stderr);
-		expect(redOut).toContain("boom.test.sh");
-		expect(redOut).toContain("PLANTED_BOOM_MARKER");
-		expect(redOut).toContain("OK_SH_RAN");
+		// Sorted [boom, ok1, ok2]: the failure reds only part 1 and names itself.
+		const bad = await runBlock(blocks[1]!, red, { RUNNER_TEMP: red }, 30, "1");
+		expect(bad.rc, "planted failing shell suite must red its part").not.toBe(0);
+		const badOut = text(bad.stdout) + text(bad.stderr);
+		expect(badOut).toContain("boom.test.sh");
+		expect(badOut).toContain("PLANTED_BOOM_MARKER");
+		expect(passedSuites(text(bad.stdout))).toEqual([]);
+		const good = await runBlock(blocks[1]!, red, { RUNNER_TEMP: red }, 30, "2");
+		expect(good.rc, "a part without the failure must pass").toBe(0);
+		expect(passedSuites(text(good.stdout))).toEqual(["tests/cli/ok1.test.sh"]);
 	} finally {
 		scratch.cleanup();
 	}
