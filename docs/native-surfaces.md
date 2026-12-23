@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Native surfaces inventory (NATIVEMODES1 ompkit-df90aq)
 
 Every kit path that types text into a seat pane or composer, mapped to its

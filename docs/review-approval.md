@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Review approval: binding the acceptance to the change
 
 `omp-kit review approve` records the reviewer's approval in the kit state dir, bound to the bead's
