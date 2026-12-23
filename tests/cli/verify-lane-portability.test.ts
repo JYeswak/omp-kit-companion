@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, withdrawChild } from "../../src/verify.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -298,16 +298,50 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	const live = "- [ ] [c] [live] `sh scripts/t.sh` -> 16 pass";
 	const acceptance = `${BUILD_BOXES}\n${live}`;
 	const id = await reviewBead(t, "withdraw native parent", acceptance, epic);
+	// CLOSECHILD1 native-authority device (close-children.test.ts:141): capture the
+	// parent before its blocker exists. This stale view answers the preflight read
+	// only, so a later invoke replays and the native close fails on the still-open
+	// ordinary blocker child.
+	const stale = (await brun(["show", id, "--json", "--no-auto-import", "--no-auto-flush"], t.dir, env)).out;
 	const blocker = await createBead(t, "original unfinished child", [
 		"--parent", id, "--assignee", "AnotherAuthor", "--acceptance-criteria", BUILD_BOXES,
 	]);
 	// AUTHORVERIFY1: the real CLI close rests on the reviewer's recorded approval for this acceptance and export.
 	approveFixture(id, acceptance, code.dir, code.sha);
-	const invoke = () => run([
+	const invoke = (invEnv: typeof env) => run([
 		"bun", "run", "--silent", cliPath, "verify", id, "--export", code.sha,
 		"--project", code.dir, "--actor", "Peer", "--lesson", "native handled rollback", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json",
-	], { cwd: code.dir, env, deadline_s: fixtureDeadlineS(45) });
-	const failed = await invoke();
+	], { cwd: code.dir, env: invEnv, deadline_s: fixtureDeadlineS(45) });
+	// With the ordinary open child present from the start, verify refuses before
+	// replay and creates no readback child.
+	const pending = await invoke(env);
+	const pendingData = JSON.parse(new TextDecoder().decode(pending.stdout)).data;
+	expect(pending.rc).not.toBe(0);
+	expect(pendingData.overall).toBe("PENDING");
+	expect(pendingData.child ?? null).toBeNull();
+	expect((await row(t, id)).status).toBe("in_review");
+	expect((await row(t, blocker)).status).toBe("open");
+	// Stale-view wrapper: the first `br show <id>` answers the preflight read;
+	// every later call runs the native br, which still sees the open blocker.
+	const bin = join(base, "withdraw-native-bin");
+	mkdirSync(bin, { recursive: true });
+	const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+	const preflightMarker = join(base, "withdraw-native-preflight-read");
+	const staleFile = join(base, "withdraw-native-stale.json");
+	writeFileSync(staleFile, stale);
+	const wrapper = join(bin, "br");
+	writeFileSync(wrapper, [
+		"#!/bin/sh",
+		`if [ "$1" = "show" ] && [ "$2" = ${quote(id)} ] && [ ! -e ${quote(preflightMarker)} ]; then`,
+		`  touch ${quote(preflightMarker)}`,
+		`  exec cat ${quote(staleFile)}`,
+		"fi",
+		`exec ${quote(nativeBr())} "$@"`,
+		"",
+	].join("\n"));
+	chmodSync(wrapper, 0o755);
+	const staleEnv = { ...env, PATH: `${bin}:${env.PATH ?? ""}` };
+	const failed = await invoke(staleEnv);
 	const first = JSON.parse(new TextDecoder().decode(failed.stdout)).data;
 	expect(failed.rc).toBe(2);
 	expect(first.overall).toBe("ACT_FAILED");
@@ -318,7 +352,10 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	const restored = await row(t, id);
 	expect(restored.status).toBe("in_review");
 	expect(restored.acceptance_criteria).toBe(acceptance);
-	const failedAgain = await invoke();
+	// Reset the preflight read so the retry's preflight is answered stale again;
+	// the row load still reads native state and reuses the same marked child.
+	rmSync(preflightMarker, { force: true });
+	const failedAgain = await invoke(staleEnv);
 	const repeated = JSON.parse(new TextDecoder().decode(failedAgain.stdout)).data;
 	expect(repeated.overall).toBe("ACT_FAILED");
 	expect(repeated.child).toBe(first.child);
@@ -328,7 +365,7 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 		bead: blocker, exportSha: code.sha, repo: code.dir, actor: "Peer", env, lesson: "finish the original blocking child",
 	});
 	expect(finishedBlocker.code, finishedBlocker.log).toBe("CLOSED");
-	const retried = await invoke();
+	const retried = await invoke(env);
 	const second = JSON.parse(new TextDecoder().decode(retried.stdout)).data;
 	expect(retried.rc, new TextDecoder().decode(retried.stderr)).toBe(0);
 	expect(second.overall).toBe("CLOSED");
@@ -341,7 +378,7 @@ test("withdraw rehome: real CLI withdraws after a failed close and retries the s
 	expect(JSON.parse(marker.text.slice("verify-rollback:".length))).toMatchObject({
 		version: 1, parent: id, child: first.child, actor: "Peer",
 	});
-}, fixtureDeadlineS(120) * 1_000);
+}, fixtureDeadlineS(180) * 1_000);
 
 test("withdraw: a real peer edit after creation is retained and the child stays active", async () => {
 	const t = await policyTracker("withdraw-native-peer-t");

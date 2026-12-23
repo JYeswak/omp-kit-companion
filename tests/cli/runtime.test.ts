@@ -12,7 +12,9 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { installReadonlyBr, resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { safePid } from "../../src/kitlib/proc.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
-import { verifyBead } from "../../src/verify.ts";
+import { parseBoxes, verifyBead } from "../../src/verify.ts";
+import { changeIdentity, writeApproval } from "../../src/approval-binding.ts";
+import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
 import { identifyExactSource } from "../../scripts/exact-source.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -23,7 +25,6 @@ afterAll(() => {
 	for (const dir of createdScratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	cleanupAllOwnedTmp();
 });
-
 
 function fixtureRoot(): string {
 	// Keep owner-mismatch fixtures under the caller tree, independent of ambient TMPDIR.
@@ -1250,15 +1251,12 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		expect(strippedDeny.rc).toBe(77);
 		expect(strippedDeny.out).toContain("READONLY_TRACKER");
 		expect(readFileSync(join(tdir, ".beads", "issues.jsonl"), "utf8")).toBe(before);
-		// Official exact-source HOST candidate: build the unmodified official recipe
-		// from the exact source tree (never the dirty shared tree), then smoke it.
-		// The previous PATH-binary comparator is not this proof (old guardless release).
-		// Identity via the shared helper (scripts/exact-source.ts): a tree with
-		// its own .git keeps plain Git behavior (top-level guard, archive HEAD);
-		// a history-free archive resolves its stamped source_revision and builds
-		// from that tree. Anything else is an unmet prerequisite, never a
-		// silent pass. Fresh gates run this file from a git archive with no
-		// .git, where rev-parse HEAD cannot pass.
+		// Official exact-source HOST candidate: build the unmodified official recipe from the
+		// exact source tree (never the dirty shared tree), then smoke it; the old PATH-binary
+		// comparator is not this proof. Identity via scripts/exact-source.ts: a .git tree keeps
+		// plain Git behavior (top-level guard, archive HEAD) while a history-free archive
+		// resolves its stamped source_revision. Anything else is an unmet prerequisite, never
+		// a silent pass (fresh gates run this file from a git archive with no .git).
 		const identity = identifyExactSource(REPO_ROOT, readFileSync(join(REPO_ROOT, "package.json")));
 		if (identity === null) throw new Error("no exact source identity; unmet prerequisite: clean checkout or stamped archive export");
 		let revision: string;
@@ -1338,9 +1336,11 @@ describe("REPLAYBR1 AC3 native guard (ompkit-t7cn7.21)", () => {
 		const officialReplays = typeof officialData === "object" && officialData !== null && "replays" in officialData && Array.isArray(officialData.replays) ? officialData.replays as Array<{ letter?: unknown; pass?: unknown }> : null;
 		if (officialReplays === null) throw new Error(`official verifier returned no replays: ${utf8(official.stdout).slice(0, 300)}`);
 		expect(officialReplays.map(r => [r.letter, r.pass])).toEqual([["a", true], ["b", true], ["c", true]]);
-		// The close act requires the min_reviewers gate on in_review -> closed;
-		// replicate the production tracker's workflow policy into the fixture.
+		// The close act requires the min_reviewers gate; replicate the production policy here.
 		writeFileSync(join(tdir, ".beads", "policy.yaml"), "workflow:\n  strict: true\n  statuses: [open, in_progress, in_review, rework, blocked, deferred, closed]\n  transitions:\n    initial: [open]\n    open: [in_progress, blocked, deferred, closed]\n    in_progress: [in_review, open, blocked, deferred]\n    in_review: [closed, rework]\n    rework: [in_progress, in_review, open]\n    blocked: [open, in_progress]\n    deferred: [open]\n    closed: [open]\n  gates:\n    \"in_review -> closed\":\n      require_all:\n        - min_reviewers: 1\n");
+		// AUTHORVERIFY1: the real close needs the reviewer's approval (dry runs record none); bind this acceptance and export into the CLI's state root. The digest ignores ticks, so the unticked text binds the ticked close.
+		const closeIdentity = changeIdentity(cdir, sha, verifyEnv);
+		if (closeIdentity === null || writeApproval(verifyEnv, { schema: 1, bead: id, export: closeIdentity.commit, tree: closeIdentity.tree, patch_sha256: closeIdentity.patch_sha256, patch_id: closeIdentity.patch_id, acceptance_sha256: acceptanceDigest(parseBoxes(ac)), approved_classes: [...closeIdentity.classes], reviewer: "Reviewer", time: new Date().toISOString() }) === null) throw new Error("pre-close approval unrecordable; unmet prerequisite: exact export and usable fixture state dir");
 		const cliPath = resolve(import.meta.dir, "..", "..", "src", "cli.ts");
 		const closed = await run([process.execPath, "run", "--silent", cliPath, "verify", id, "--export", sha, "--project", cdir, "--actor", "Peer", "--family", fam, "--lesson", "native replay-barrier fixture", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], { cwd: root, deadline_s: fixtureDeadlineS(600), env: verifyEnv });
 		if (closed.rc !== 0) throw new Error(`cli close -> ${closed.rc}: out=${utf8(closed.stdout).slice(0, 500)} err=${utf8(closed.stderr).slice(0, 300)}`);

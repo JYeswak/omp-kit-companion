@@ -332,4 +332,9 @@ test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async ()
 			expect(gateExitCode(red)).toBe(1);
 		}
 	} finally { cleanup(fixture.dir); }
-}, fixtureDeadlineS(60) * 1000);
+	// MANAGERTRACK1 costs ~190 s idle / ~230 s hosted export: fifteen full
+	// five-sample gates are the designed workload, not waste (valid + 7
+	// single-field wrongs + missing + diverged + over-budget + legacy +
+	// sweep-baseline + 2 red ratios). Do not lower this floor to "save" CI
+	// minutes without cutting scenarios first.
+}, fixtureDeadlineS(300) * 1000);

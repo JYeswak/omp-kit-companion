@@ -159,7 +159,9 @@ test("planted: unsatisfied close gate refuses before verify", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-neg11");
 	const gateFile = join(h.dir, "gates-empty.json");
-	writeFileSync(gateFile, JSON.stringify({ issue_id: "kit-neg11", current_status: "in_review", history: [], legacy_results: [], gated_transitions: [] }));
+	// The fixture mimics a strict tracker whose workflow gates in_review -> closed: the edge is
+	// declared but no min_reviewers pass is recorded, so the close must refuse before verify.
+	writeFileSync(gateFile, JSON.stringify({ issue_id: "kit-neg11", current_status: "in_review", history: [], legacy_results: [], gated_transitions: [{ from: "in_review", to: "closed", gates: [{ gate: "min_reviewers" }] }] }));
 	const out = await h.run("run", flags(h, "kit-neg11"), { BR_GATE_LIST_FILE: gateFile });
 	expect(out.data["state"]).toBe("BLOCKED:close-gate");
 	expect(h.calls("kit").filter((line) => /(^| )verify /.test(line)).length).toBe(0);

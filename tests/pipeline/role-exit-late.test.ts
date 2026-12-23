@@ -243,9 +243,13 @@ await runBeadPipeline(${JSON.stringify({ bead, repo: h.repo, resultDir: h.result
 
 test("conveyor role_finality P_A11", async () => {
 	expect(await raceStart(moduleUrl, mod)).toMatchObject({ starts: ["test-prov/test-model"], state: "BLOCKED:ROLE_IN_FLIGHT" });
+	// P_A11 breaks the conveyor-driver private lock, so the second driver reaches the builder
+	// station instead of stopping at ROLE_IN_FLIGHT. The builder checkpoint intent journal
+	// (pending from the live first driver) still holds it there: exactly one spawn, still
+	// BLOCKED and never CLOSED. The lock is defense in depth; the journal is the backstop.
 	await withMutant("P_A11", async (url, mutant) => {
 		const raced = await raceStart(url, mutant);
-		expect(raced).toMatchObject({ starts: ["test-prov/test-model", "test-prov/test-model"], state: "BLOCKED:ROLE_TIMEOUT" });
+		expect(raced).toMatchObject({ starts: ["test-prov/test-model"], state: "BLOCKED:INTENT_JOURNAL_HELD" });
 	});
 }, fixtureDeadlineS(50) * 1000);
 
