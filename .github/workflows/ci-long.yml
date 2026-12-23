@@ -7,7 +7,8 @@ name: CI long tier
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('Long tier v{0} {1} from {2}.{3}', inputs.version, inputs.source_sha, inputs.publisher_run_id, inputs.publisher_attempt) || 'Long tier' }}
 on:
   push:
-    branches: [main]
+    # decision: trigger this throwaway probe branch too; reason: measure the six-shard long tier on this timings table; who: AmberHeron; when: 2026-12-23
+    branches: [main, wip/amberheron/vsg6s-corebalance-probe1]
   release:
     types: [published]
   workflow_dispatch:
