@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
@@ -143,6 +143,14 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	if (options.prCiScope === undefined) env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
 	else if (options.prCiScope === null) delete env.OMP_KIT_PR_CI_SCOPE;
 	else env.OMP_KIT_PR_CI_SCOPE = options.prCiScope;
+	// HOSTEDRED1: these fixtures land, so they admit disk and take the fleet lock. Both read ambient
+	// host state by default (the volume's free space, the shared lock dir under $HOME), which passes on a
+	// roomy dev machine and refuses on a nearly-full hosted runner. Control both readings the way
+	// land-exact-parent.helpers already does: forced free space beside this case root, and a per-fixture
+	// state home so the lock never touches the operator's dir. Explicit values (a forced-low-free case,
+	// a lock-contention case) still win via ??=.
+	for (const [key, value] of Object.entries(fixtureDiskObservation(cwd))) env[key] ??= value;
+	env.XDG_STATE_HOME ??= join(scratch, `xdg-state-${globalThis.fixtureNumber++}`);
 
 	if (options.tmuxPane === null) delete env.TMUX_PANE;
 	else env.TMUX_PANE = options.tmuxPane ?? "%60";

@@ -1,1 +1,2 @@
 - Converge no longer compares a Git ref-store lock's timestamp against the CPU clock: a holderless empty lock that predates our own custody file on the same filesystem clock is refused as stale instead of locked, so recovery proceeds without touching the lock.
+- `omp-kit land --checkout ... --review auto` now diffs the checkout against the commit base (local HEAD) instead of the worktree file, so a worktree carrying the same edits no longer blinds the reviewer with an empty diff and refuses a publishable change.

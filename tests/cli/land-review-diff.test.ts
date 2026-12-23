@@ -1,7 +1,7 @@
 // LANDREVIEWDIFF1 (ompkit-wkv8c): `land --checkout X --bead ID --review auto` reviewer diff.
 // Affected-test source dependencies: src/land.ts, src/land-review-diff.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git, landBoardEnv } from "./private-index-land.helpers.ts";
@@ -16,6 +16,7 @@ type LandReviewDeps = {
 };
 type LandpipeTouched = { path: string; status: string };
 type LandModule = {
+	LANDPIPE_EMPTY_DIFF?: string;
 	landpipeTouched?: (repo: string, checkout: string, name: string) => { touched: LandpipeTouched[]; renamed: string[]; outOfTree: string[] } | null;
 	landpipeDiff?: (repo: string, checkout: string, touched: LandpipeTouched[]) => string;
 	landReviewAutoCommand?: (repo: string, request: ParsedCommand, deps: LandReviewDeps) => Promise<CliResult>;
@@ -202,6 +203,59 @@ test("LANDREVIEWDIFF committed-and-staged: committed and staged new and modified
 	expect(diff).toContain("+staged new line");
 	expect(diff).toContain("-peer baseline");
 	expect(diff).toContain("+staged peer modification");
+});
+
+test("LANDREVIEWDIFF worktree-mirror: a shared-worktree edit identical to the checkout still diffs HEAD->checkout", async () => {
+	const mod = await loadLand();
+	expect(typeof mod.landpipeTouched).toBe("function");
+	expect(typeof mod.landpipeDiff).toBe("function");
+	const { work } = fixture();
+	const repo = realpathSync(work);
+	const co = checkoutOf(work);
+	writeFileSync(join(work, "owned.txt"), "worktree mirror\n");
+	writeFileSync(join(co, "owned.txt"), "worktree mirror\n");
+	const seen = mod.landpipeTouched!(repo, co, "co-review");
+	expect(seen).not.toBeNull();
+	expect(seen!.touched.map((entry) => entry.path)).toContain("owned.txt");
+	const diff = mod.landpipeDiff!(repo, co, seen!.touched);
+	expect(diff).toContain("-base owned");
+	expect(diff).toContain("+worktree mirror");
+});
+
+test("LANDREVIEWDIFF executable-mode: an identical executable diffs empty and edits show no mode header", async () => {
+	const mod = await loadLand();
+	expect(typeof mod.landpipeDiff).toBe("function");
+	const { work } = fixture();
+	const repo = realpathSync(work);
+	writeFileSync(join(work, "run.sh"), "#!/bin/sh\necho hi\n");
+	chmodSync(join(work, "run.sh"), 0o755);
+	git(work, ["add", "run.sh"]);
+	git(work, ["commit", "--quiet", "-m", "feat: helper script [test]"]);
+	const co = checkoutOf(work);
+	const noop = mod.landpipeDiff!(repo, co, [{ path: "run.sh", status: "M" }]);
+	expect(noop).toBe(mod.LANDPIPE_EMPTY_DIFF);
+	writeFileSync(join(co, "run.sh"), "#!/bin/sh\necho hi there\n");
+	const edit = mod.landpipeDiff!(repo, co, [{ path: "run.sh", status: "M" }]);
+	expect(edit).toContain("echo hi there");
+	expect(edit).not.toContain("old mode");
+	expect(edit).not.toContain("new mode");
+});
+
+test("LANDREVIEWDIFF absent-from-head: a new file also present in the shared worktree diffs /dev/null->checkout", async () => {
+	const mod = await loadLand();
+	expect(typeof mod.landpipeTouched).toBe("function");
+	expect(typeof mod.landpipeDiff).toBe("function");
+	const { work } = fixture();
+	const repo = realpathSync(work);
+	const co = checkoutOf(work);
+	writeFileSync(join(work, "fresh.txt"), "stale worktree bytes\n");
+	writeFileSync(join(co, "fresh.txt"), "checkout new bytes\n");
+	const seen = mod.landpipeTouched!(repo, co, "co-review");
+	expect(seen).not.toBeNull();
+	expect(seen!.touched.map((entry) => entry.path)).toContain("fresh.txt");
+	const diff = mod.landpipeDiff!(repo, co, seen!.touched);
+	expect(diff).toContain("+checkout new bytes");
+	expect(diff).not.toContain("stale worktree bytes");
 });
 
 test("LANDREVIEWDIFF empty-spawns-no-reviewer: an empty touched set or empty diff spawns no reviewer", async () => {

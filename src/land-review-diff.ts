@@ -2,9 +2,10 @@
 // includes added, deleted, binary and committed-in-checkout files. A missing side diffs
 // against `/dev/null`, the stray `land-review-<bead>.md` refusal file stays in the checkout
 // but is never a touched path, and an empty diff is refused before any reviewer spawns.
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
+import { ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
 import { diffOvnfsCheckout } from "./ovnfs-checkouts.ts";
 
 export type LandpipeTouched = { path: string; status: string };
@@ -142,30 +143,79 @@ export function landpipeTouched(repo: string, checkout: string, name: string): {
 	return null;
 }
 
-/** Bounded unified diff of the checkout's touched paths against shared main bytes; a missing side is /dev/null. */
+/** Bounded unified diff of the checkout's touched paths against the commit base (local HEAD), never the
+ * worktree: the review lands the checkout bytes onto HEAD, so worktree edits must neither blind the
+ * reviewer (identical edits read as empty) nor fabricate a diff. Either missing side diffs against /dev/null:
+ * a path the base never carried diffs against /dev/null even when the shared worktree carries a same-named
+ * file. Only an unresolvable base (no HEAD, an ls-tree failure or timeout, a symlink on either side, a
+ * truncated or unreadable blob) keeps the historical worktree comparison. */
 export function landpipeDiff(repo: string, checkout: string, touched: LandpipeTouched[]): string {
-	const parts: string[] = [];
-	let bytes = 0;
-	for (const entry of touched.slice(0, 50)) {
-		if (bytes >= LANDPIPE_DIFF_BYTES) { parts.push("... (diff truncated: file cap reached)"); break; }
-		const repoPath = join(repo, entry.path);
-		const coPath = join(checkout, entry.path);
-		const repoExists = existsSync(repoPath);
-		const coExists = existsSync(coPath);
-		let left: string;
-		let right: string;
-		if (repoExists && coExists) { left = repoPath; right = coPath; }
-		else if (coExists) { left = "/dev/null"; right = coPath; }
-		else if (repoExists) { left = repoPath; right = "/dev/null"; }
-		else continue;
-		const run = runGit(repo, ["diff", "--no-index", "--", left, right], LANDPIPE_DIFF_BYTES);
-		if (!run || (run.rc !== 0 && run.rc !== 1)) continue;
-		const text = stdoutText(run);
-		if (text.length === 0) continue;
-		const slice = text.slice(0, LANDPIPE_DIFF_BYTES - bytes);
-		parts.push(slice);
-		bytes += slice.length;
+	const head = runGit(repo, ["rev-parse", "--verify", "HEAD^{commit}"]);
+	const headSha = head !== null && head.rc === 0 && !head.timed_out && !head.killed ? stdoutText(head).trim() : "";
+	let tmp: OwnedTmp | null = null;
+	let side = 0;
+	// The commit-base bytes for one path: the HEAD blob materialized beside the checkout with HEAD's
+	// mode, so the diff names the base the commit will land on. A path the base never carried (clean
+	// ls-tree with no entry) diffs against /dev/null. Only an unresolvable base (no HEAD, an ls-tree
+	// failure or timeout, a symlink on either side, a truncated or unreadable blob) keeps the
+	// historical worktree file or /dev/null.
+	const baseSide = (entryPath: string, repoPath: string, repoExists: boolean, coExists: boolean): string | null => {
+		if (headSha !== "") {
+			let link = false;
+			try { link = lstatSync(repoPath).isSymbolicLink(); } catch { link = false; }
+			if (!link) {
+				const tree = runGit(repo, ["ls-tree", headSha, "--", entryPath]);
+				if (tree !== null && tree.rc === 0 && !tree.timed_out && !tree.killed) {
+					const line = stdoutText(tree).trim();
+					if (line.startsWith("120000 ")) {
+						/* symlink in HEAD: keep the historical worktree comparison below */
+					} else if (line === "") {
+						if (coExists) return "/dev/null";
+						if (repoExists) return repoPath;
+						return null;
+					} else {
+						const blob = runGit(repo, ["show", `${headSha}:./${entryPath}`]);
+						if (blob !== null && blob.rc === 0 && !blob.timed_out && !blob.killed && !blob.truncated) {
+							try {
+								tmp ??= ownedTmp("land-review-diff", { autoCleanup: false });
+								const path = join(tmp.path, `${side++}.base`);
+								writeFileSync(path, blob.stdout);
+								if (line.startsWith("100755 ")) chmodSync(path, 0o755);
+								else chmodSync(path, 0o644);
+								return path;
+							} catch { /* fall through to the historical side */ }
+						}
+					}
+				}
+			}
+		}
+		if (repoExists && coExists) return repoPath;
+		if (coExists) return "/dev/null";
+		if (repoExists) return repoPath;
+		return null;
+	};
+	try {
+		const parts: string[] = [];
+		let bytes = 0;
+		for (const entry of touched.slice(0, 50)) {
+			if (bytes >= LANDPIPE_DIFF_BYTES) { parts.push("... (diff truncated: file cap reached)"); break; }
+			const repoPath = join(repo, entry.path);
+			const coPath = join(checkout, entry.path);
+			const coExists = existsSync(coPath);
+			const left = baseSide(entry.path, repoPath, existsSync(repoPath), coExists);
+			if (left === null) continue;
+			const right = coExists ? coPath : "/dev/null";
+			const run = runGit(repo, ["diff", "--no-index", "--", left, right], LANDPIPE_DIFF_BYTES);
+			if (!run || (run.rc !== 0 && run.rc !== 1)) continue;
+			const text = stdoutText(run);
+			if (text.length === 0) continue;
+			const slice = text.slice(0, LANDPIPE_DIFF_BYTES - bytes);
+			parts.push(slice);
+			bytes += slice.length;
+		}
+		const text = parts.join("\n");
+		return text.length > 0 ? text : LANDPIPE_EMPTY_DIFF;
+	} finally {
+		try { tmp?.cleanup(); } catch { /* best effort: the exit hook retries */ }
 	}
-	const text = parts.join("\n");
-	return text.length > 0 ? text : LANDPIPE_EMPTY_DIFF;
 }
