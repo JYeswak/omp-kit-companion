@@ -154,6 +154,27 @@ step() { # step <label> <cmd...>
   fi
   run_stage "$step_label" "$log" "$@"
   step_rc=$?
+  # decision: one named second try for the regex-budget timing-limit stage; reason: this 500 ms timing gate flaked once on 718adda6 (505.9 ms) and the ladder job needs the same RELFLAKE1 rule; who: 7583/AmberHeron; when: 2026-12-23
+  if [ "$step_rc" -ne 0 ] && [ "$step_label" = regex-budget ]; then
+    rerun_log="$WORK/ladder-$step_label.rerun.txt"
+    run_stage "$step_label" "$rerun_log" "$@"
+    rerun_rc=$?
+    if [ "$rerun_rc" -eq 0 ]; then
+      KEEP_WORK=1
+      printf '\nFLAKE %s: first run failed (producer_rc=%s); single rerun passed. first_output=%s rerun_output=%s\n' "$step_label" "$step_rc" "$log" "$rerun_log"
+      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf '\n### One second try per failed stage (RELFLAKE1)\n\n- FLAKE `%s`: first run failed (producer_rc=%s); single rerun passed. First output: `%s`; rerun output: `%s`\n' "$step_label" "$step_rc" "$log" "$rerun_log" >> "$GITHUB_STEP_SUMMARY"
+      fi
+      if [ -n "${OMP_KIT_LADDER_FLAKE_REPORT:-}" ]; then
+        mkdir -p "$(dirname "$OMP_KIT_LADDER_FLAKE_REPORT")"
+        printf '{"schema":"omp-kit.test.quarantine_report.v1","today":"%s","flakes":[{"file":"scripts/ladder.sh::regex-budget","first_fail_tests":1,"failed_tests":["scripts/ladder.sh::regex-budget"],"rerun":"pass","first_output":"%s","rerun_output":"%s"}]}\n' "$(date -u +%Y-%m-%d)" "$log" "$rerun_log" > "$OMP_KIT_LADDER_FLAKE_REPORT"
+      fi
+      step_rc=0
+    else
+      step_rc=$rerun_rc
+      KEEP_WORK=1; exit 1
+    fi
+  fi
   if [ "$step_rc" -ne 0 ]; then KEEP_WORK=1; exit 1; fi
 }
 if [ -e "$HERE/.git" ]; then

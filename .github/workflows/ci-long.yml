@@ -165,6 +165,16 @@ jobs:
           bun-version-file: .bun-version
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
+      # decision: put br and this commit's compiled omp-kit CLI on the Mac job PATH; reason: preflight contracts are user-facing Mac contracts that call both tools; who: FoggyValley/7583/AmberHeron; when: 2026-12-23
+      - name: Install br and this commit's omp-kit CLI on PATH
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: |
+          set -euo pipefail
+          bash scripts/hosted-test-role.sh
+          mkdir -p "$RUNNER_TEMP/bin"
+          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-arm64 src/cli.ts --outfile "$RUNNER_TEMP/bin/omp-kit"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Install the certified OMP for service receipt contracts
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
@@ -187,6 +197,8 @@ jobs:
       - name: Run the Mac-only core tests the Ubuntu shards skip
         env:
           TMPDIR: ${{ runner.temp }}
+          # decision: OMP_KIT_GIT_CONVERGE points at the repo's scripts/git_converge.py; reason: portability rule, the fixture must not read a home-folder checkout; who: FoggyValley/AmberHeron; when: 2026-12-23
+          OMP_KIT_GIT_CONVERGE: ${{ github.workspace }}/scripts/git_converge.py
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/test-reports"
@@ -540,7 +552,11 @@ jobs:
         env:
           # Reuse G4's existing pool on stock Ubuntu. macOS keeps the harness default.
           OMP_KIT_E2E_JOBS: ${{ runner.os == 'Linux' && '2' || '' }}
-        run: sh scripts/ladder.sh
+          # decision: write the regex-budget flake event where long-gate's flake list reads reports; reason: every flake goes onto the list; who: AmberHeron; when: 2026-12-23
+          OMP_KIT_LADDER_FLAKE_REPORT: ${{ runner.temp }}/test-reports/quarantine-ladder.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          sh scripts/ladder.sh
       - name: Check versioned installer against native archive
         env:
           TMPDIR: ${{ runner.temp }}
@@ -556,6 +572,14 @@ jobs:
           path: reports/
           if-no-files-found: warn
           retention-days: 2
+      - name: Retain the ladder flake report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-reports-ladder-${{ matrix.os }}-${{ matrix.omp.track }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: ignore
+          retention-days: 2
   long-gate:
     # The long lane's own conclusion: every long job must succeed, the JUnit
     # merge must cover every in-scope `.long` entry, and the per-file timings
@@ -565,11 +589,18 @@ jobs:
     needs: [resolve-omp-versions, long-suites, long-mac-service, long-ladder, fresh-gate-long]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # decision: actions: read lets long-gate read the prior main flake-ledger artifact; reason: count each test's flakes in the trailing week; who: AmberHeron; when: 2026-12-23
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
       - name: Require every long job to succeed
         env:
           SUITES_RESULT: ${{ needs.long-suites.result }}
@@ -604,6 +635,26 @@ jobs:
           path: long-tier-timings.json
           if-no-files-found: error
           retention-days: 7
+      # decision: fetch the newest main-branch flake-ledger artifact before aggregating; reason: carry the trailing week's flake counts across runs; who: AmberHeron; when: 2026-12-23
+      - name: Fetch the prior flake ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: sh scripts/fetch-flake-ledger.sh "$RUNNER_TEMP/flake-ledger"
+      - name: Aggregate the seven-day flake list
+        run: |
+          set -euo pipefail
+          bun scripts/test-quarantine.ts flakes --report-dir "$RUNNER_TEMP/long-junit" \
+            --ledger "$RUNNER_TEMP/flake-ledger/flake-ledger.json" --out "$RUNNER_TEMP/flake-ledger/flake-list.json" \
+            --run "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" --workflow ci-long.yml \
+            --window-days 7 --fail-owner-required
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: flake-ledger
+          path: ${{ runner.temp }}/flake-ledger/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Require JUnit evidence for every in-scope long entry
         run: python3 -B .github/long-tier-tools.py check --junit-dir "$RUNNER_TEMP/long-junit"
       - name: Require executed conveyor oracle cases
