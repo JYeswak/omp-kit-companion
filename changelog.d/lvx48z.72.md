@@ -1,0 +1,1 @@
+- `omp-kit verify` now recognises a plant-parent witness box with an optional leading `env` prefix (`env [VAR=value ...] sh scripts/plant-parent.sh FILE ENVVAR -- CMD`); the plain form keeps working, a genuinely empty plant (no command after `--`) stays refused in both forms, and shell operators/newlines are still refused.

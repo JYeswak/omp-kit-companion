@@ -64,7 +64,8 @@ import { SELF_REPLAY_RECEIPT_SCHEMA, acceptanceDigest, writeReceipt } from "./se
 import type { VerifyAttemptFinish, VerifyAttemptOutcome, VerifyAttemptRef, VerifyFinalEvidence } from "./verify-ledger.ts";
 import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
-import { shellTokens, shellTokenSpans } from "./fleet-guard/scratch.ts";
+import { shellTokens } from "./fleet-guard/scratch.ts";
+import { witnessInvocation } from "./verify-witness-env.ts";
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const CMD = /`([^`]+)`/;
@@ -342,11 +343,6 @@ export function isPlantedWitness(box: Box): boolean {
 /** A control box states its non-regression intent up front; it is never replayed at the parent. */
 export function isControlBox(box: Box): boolean {
 	return boxRole(box.body) === "control";
-}
-
-function witnessInvocation(command: string) {
-	const words = shellTokenSpans(command);
-	return { words, at: words.findIndex(w => !/^[A-Za-z_]\w*=/.test(command.slice(w.start, w.end))) };
 }
 
 /** Only the harness as runner supplies parent evidence; a harness self-test needs its own parent replay. */
