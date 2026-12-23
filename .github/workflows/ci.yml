@@ -5,7 +5,8 @@ name: CI
 # Both workflows read .github/release-test-tiers.json and pinned OMP tracks.
 on:
   push:
-    branches: [main]
+    # decision: trigger this throwaway probe branch too; reason: verify the flake second-try log tail and job times on a real GitHub run before landing; who: AmberHeron; when: 2026-12-23
+    branches: [main, wip/amberheron/flake-probe]
   pull_request:
     branches: [main]
   workflow_call:
