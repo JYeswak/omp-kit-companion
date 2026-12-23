@@ -54,8 +54,12 @@ active="$role_root/active"
 mkdir -p "$role_root"
 role=$(mktemp -d "$role_root/hosted.XXXXXXXX") # tempsafe: private hosted job state, discarded with the runner
 bin="$role/bin"
-mkdir "$bin" "$role/node" "$role/state" "$role/cache"
-export PATH="$bin:$PATH" XDG_STATE_HOME="$role/state" XDG_CACHE_HOME="$role/cache"
+mkdir "$bin" "$role/node" "$role/cache"
+# The fixed-environment suite roles derive state from HOME. Keep hosted
+# fixtures' temporary HOME overrides effective instead of sharing runner state.
+mkdir -p "$HOME/.local/state" "$HOME/.cache"
+chmod 700 "$HOME/.local/state" "$HOME/.cache"
+export PATH="$bin:$PATH"
 export UV_CACHE_DIR="$role/cache/uv" UV_PYTHON_INSTALL_DIR="$role/python"
 
 fetch() { curl -fsSL --connect-timeout 10 --max-time 90 "$@"; }
@@ -127,5 +131,8 @@ if ! PYTHONPATH="$root/scripts" python3 -B -m full-suite-remote runtime --root "
   die 'fixed-environment role verification failed; no suites started'
 fi
 printf '%s\n' "$active/bin" >> "$GITHUB_PATH"
-printf 'XDG_STATE_HOME=%s\nXDG_CACHE_HOME=%s\n' "$XDG_STATE_HOME" "$XDG_CACHE_HOME" >> "$GITHUB_ENV"
+# Read this step's complete environment command file before reporting readiness.
+if grep -Eq '^XDG_(STATE|CACHE)_HOME(=|<<)' "$GITHUB_ENV"; then
+  die 'hosted test role must not override HOME-relative state or cache for subsequent steps'
+fi
 printf 'HOSTED_ROLE=verified platform=%s\n' "$node_platform"
