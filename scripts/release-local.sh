@@ -1095,13 +1095,13 @@ UNSIGNED_DARWIN="$WORK/build/darwin-arm64-none/$DARWIN"
 ENTITLEMENTS="$SRC/packaging/macos/omp-kit.entitlements.plist"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "the source's entitlements plist is invalid"
 bounded 300 python3 "$SRC/scripts/devid_release.py" prepare --archive "$UNSIGNED_DARWIN" \
-	--index "$WORK/unsigned/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json" || die "devid prepare failed"
+	--index "$WORK/unsigned/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json" || die "devid prepare failed"; jq -r '.members[] | "\(.path) \(.identifier)"' "$WORK/prepare.json" >"$WORK/members.txt" || die "devid prepare members are unreadable (jq failed on $WORK/prepare.json)"
 while read -r path identifier; do
 	bounded 300 codesign --force --keychain "$KEYCHAIN" --sign "$SHA1" --options runtime --timestamp --identifier "$identifier" \
 		--entitlements "$ENTITLEMENTS" "$WORK/signed/$path" || die "codesign failed for $path"
 	bounded 120 codesign --verify --strict "$WORK/signed/$path" || die "codesign --verify failed for $path"
 	say "signed $path as $identifier"
-done < <(jq -r '.members[] | "\(.path) \(.identifier)"' "$WORK/prepare.json")
+done < "$WORK/members.txt"
 mkdir "$WORK/out"
 bounded 300 python3 "$SRC/scripts/devid_release.py" repack --archive "$UNSIGNED_DARWIN" --index "$WORK/unsigned/release-index.json" \
 	--version "$VERSION" --signed-dir "$WORK/signed" --out-archive "$WORK/out/$DARWIN" --out-index "$WORK/out/release-index.json" >"$WORK/repack.json" ||
@@ -1442,9 +1442,9 @@ advance_next_version() {
 			die "NEXT_VERSION_BASE_CHANGED: hosted main no longer states v$VERSION in both package fields"
 	fi
 	# Fold exactly the fragments the tagged source shipped that main still holds.
-	while IFS= read -r path; do
+	git -C "$ROOT" ls-tree --name-only "$SOURCE" -- changelog.d/ > "$WORK/source-fragments.txt" || die "cannot list the tagged source's changelog fragments"; while IFS= read -r path; do
 		git -C "$ROOT" cat-file -e "HEAD:$path" 2>/dev/null && fragments+=("$path")
-	done < <(git -C "$ROOT" ls-tree --name-only "$SOURCE" -- changelog.d/)
+	done < "$WORK/source-fragments.txt"
 	paths+=(${fragments[@]+"${fragments[@]}"})
 	dirty="$(git -C "$ROOT" status --porcelain --untracked-files=all -- "${paths[@]}")" || die "v$VERSION is published; cannot inspect the next-version paths"
 	[ -z "$dirty" ] || die "v$VERSION is published; NEXT_VERSION_PATHS_DIRTY: ${dirty//$'\n'/; }; nothing was written. Once those paths are clean, retry: $resume"
