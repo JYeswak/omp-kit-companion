@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -168,6 +168,68 @@ export function sanitizedEnv(
 	return env;
 }
 
+const RUNTIME_SANDBOX_PATTERN = /^omp-kit-runtime\.(\d+)\.([a-z0-9]{6})$/;
+const RUNTIME_SANDBOX_GRACE_MS = 600_000;
+
+/** True while the creating pid names a live process. EPERM counts as alive so another
+ * owner's live process is never cut; only ESRCH proves the creator is gone. */
+function runtimeSandboxCreatorAlive(pid: number): boolean {
+	if (pid === process.pid) return true;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
+/** Remove this kit's own orphaned runtime sandboxes from a previous crashed run.
+ * Only the `omp-kit-runtime.<pid>.<6 lowercase alnum>` shape, only when the creating
+ * pid is gone (ESRCH; EPERM counts as alive), only past a ten-minute grace so a
+ * starting sibling is never raced. Best-effort: a sandbox that cannot be removed
+ * never fails the run that needed the space. Never touches any other prefix,
+ * never follows the .owner marker to decide liveness, never runs on a schedule:
+ * callers that never start a sandbox never sweep. Returns the removed names. */
+export function reapRuntimeSandboxes(root: string): string[] {
+	const removed: string[] = [];
+	if (process.env.OMP_KIT_REAP_FORCE_LIVE === "1") return removed;
+	let entries: string[];
+	try {
+		entries = readdirSync(root);
+	} catch {
+		return removed;
+	}
+	const now = Date.now();
+	for (const name of entries) {
+		const match = RUNTIME_SANDBOX_PATTERN.exec(name);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+		const full = join(root, name);
+		try {
+			const info = lstatSync(full);
+			if (!info.isDirectory() || info.isSymbolicLink()) continue;
+			if (now - info.mtimeMs < RUNTIME_SANDBOX_GRACE_MS) continue;
+		} catch {
+			continue;
+		}
+		let alive = true;
+		try {
+			alive = runtimeSandboxCreatorAlive(pid);
+		} catch {
+			continue;
+		}
+		if (alive) continue;
+		try {
+			rmSync(full, { recursive: true, force: true });
+			removed.push(name);
+		} catch {
+			/* best-effort: the run that needed the space must not fail here */
+		}
+	}
+	return removed;
+}
+
 /** Run allowlisted packaged scripts under one private HOME/XDG/Bun/OMP environment. */
 /** Options for one isolated run; a write fence keeps the test off the live fleet's state (operatorWriteFence). */
 export type IsolatedRunOptions = { writeFence?: WriteFence | null; deadlineMs?: number };
@@ -195,6 +257,13 @@ async function runIsolated(
 	// kitlib owned dir omp-kit-runtime.<pid>.<6> (ompkit-b3zgu), the shape runtime-adapter.sh admits. Auto-cleanup is
 	// off: the sandbox drains descendants before removal and is retained when the child's exit is unconfirmed, so the
 	// finally below stays its only remover; a crash leaves its .owner for the scratch reaper.
+	// A crashed run's sandbox is collected here by the next process that wants one (ompkit-grska),
+	// so temp hygiene no longer depends on the background reaper alone.
+	try {
+		reapRuntimeSandboxes(runtimeTempRoot());
+	} catch {
+		/* best-effort: a failed sweep must never fail the run that needed the space */
+	}
 	const privateRoot = ownedTmp("omp-kit-runtime", { root: runtimeTempRoot(), autoCleanup: false }).path;
 	let cleanupPrivateRoot = true;
 	try {
