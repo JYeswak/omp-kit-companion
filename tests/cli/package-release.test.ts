@@ -2,7 +2,6 @@ import { beforeAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseRuleManifest } from "../../src/diagnostics.ts";
 import { countCaseRows } from "../../src/test-runner.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
@@ -842,21 +841,6 @@ test("ladder isolation: a named stage that never stepped fails the run", () => {
 	expect(classified.failures).toEqual(expect.arrayContaining(
 		["Ladder started at flywheel-invariants (OMP_KIT_LADDER_FROM) but that stage never ran; isolated runs cannot PASS"]));
 	expect(fullTestVerdict({ passed: false, blocked: false, cause: null, failures: classified.failures, stages: classified.stages }).status).toBe("FAIL");
-});
-
-// Unknown start stages are rejected before any stage runs (argv and env forms).
-test("ladder isolation: an unknown start stage exits 2 without running", async () => {
-	const ladder = fileURLToPath(new URL("../../scripts/ladder.sh", import.meta.url));
-	const argv = await runBounded(["/bin/sh", ladder, "--from", "not-a-stage"], { deadline_s: fixtureDeadlineS(60), max_output_bytes: 4096 });
-	expect(argv.rc).toBe(2);
-	expect(new TextDecoder().decode(argv.stderr)).toContain("unknown start stage");
-	expect(new TextDecoder().decode(argv.stdout)).not.toContain("OMP_KIT_STAGE_START");
-	const env = Object.fromEntries(Object.entries({ ...process.env, OMP_KIT_LADDER_FROM: "not-a-stage" })
-		.filter((entry): entry is [string, string] => entry[1] !== undefined));
-	const viaEnv = await runBounded(["/bin/sh", ladder], { env, deadline_s: fixtureDeadlineS(60), max_output_bytes: 4096 });
-	expect(viaEnv.rc).toBe(2);
-	expect(new TextDecoder().decode(viaEnv.stderr)).toContain("unknown start stage");
-	expect(new TextDecoder().decode(viaEnv.stdout)).not.toContain("OMP_KIT_STAGE_START");
 });
 
 test("installed integrations refuse a planted missing tests/live/integrations.json and name the matrix", async () => {

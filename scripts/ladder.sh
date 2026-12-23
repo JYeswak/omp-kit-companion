@@ -89,6 +89,17 @@ while [ "$#" -gt 0 ]; do
       exit 2 ;;
   esac
 done
+# Validate isolation arguments before requiring a runtime or opening a work directory.
+# An unbuilt source export can still explain why the invocation is invalid.
+case " $ladder_from " in
+	"  ") ;;
+	" manifest "|" harness-gate "|" harness-selftest "|" flywheel-invariants "|" regex-budget "|" claim-selftest "|" cli-crosscheck "|" metamorphic-ratchet "|" readiness-selftest "|" shipped-config-selftest "|" e2e-live "|" e2e-plant ") ;;
+	*) echo "ladder: unknown start stage $ladder_from" >&2; exit 2 ;;
+esac
+# POSTCHECKFAST1 (ompkit-e7xq3): the kit-update postcheck runs only the manifest
+# check plus the live G4 proof. Never combined with --from isolation.
+if [ "$postcheck" = 1 ] && [ "$ladder_from" != "" ]; then echo "ladder: --postcheck cannot be combined with --from $ladder_from" >&2; exit 2; fi
+
 HERE=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
 cd "$HERE" || exit 1
 OMP_KIT_BUN="$HERE/scripts/runtime-adapter.sh"
@@ -112,19 +123,8 @@ cleanup() {
 }
 trap cleanup EXIT
 export OMP_KIT_WORK_DIR="$WORK"
-# Test-only isolation (RELFLAKE1): start the ladder at a named stage (--from, or
-# OMP_KIT_LADDER_FROM) so a fixture that plants a later-stage failure does not depend on
-# load-sensitive earlier gates. Skipped stages do not run; the runner reports them NOT_RUN.
-# Never set in release or update runs; the isolated runner passes --from through argv because
-# its child env is allowlisted.
-case " $ladder_from " in
-	"  ") ;;
-	" manifest "|" harness-gate "|" harness-selftest "|" flywheel-invariants "|" regex-budget "|" claim-selftest "|" cli-crosscheck "|" metamorphic-ratchet "|" readiness-selftest "|" shipped-config-selftest "|" e2e-live "|" e2e-plant ") ;;
-	*) echo "ladder: unknown start stage $ladder_from" >&2; exit 2 ;;
-esac
-# POSTCHECKFAST1 (ompkit-e7xq3): the kit-update postcheck runs only the manifest
-# check plus the live G4 proof. Never combined with --from isolation.
-if [ "$postcheck" = 1 ] && [ "$ladder_from" != "" ]; then echo "ladder: --postcheck cannot be combined with --from $ladder_from" >&2; exit 2; fi
+# Test isolation (RELFLAKE1) leaves skipped gates NOT_RUN. Release and update
+# always run without --from; the fixture's isolated child passes it by argv.
 step() { # step <label> <cmd...>
   step_label=$1; shift
   if [ "$ladder_from" != "" ] && [ "${ladder_started:-}" != "yes" ]; then
