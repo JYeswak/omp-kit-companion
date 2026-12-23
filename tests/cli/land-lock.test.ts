@@ -2,8 +2,8 @@
 // Affected-test source dependencies: src/land.ts src/land-fleet-lock.ts
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { acquireFleetLandLock, readFleetLandHolder } from "../../src/land-fleet-lock.ts";
+import { delimiter, dirname, join } from "node:path";
+import { acquireFleetLandLock, fleetLandLockScope, readFleetLandHolder, underFleetLandLock } from "../../src/land-fleet-lock.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -115,11 +115,12 @@ test("busy and release: a killed holder releases the lock", async () => {
 	expect(readFleetLandHolder(state)).toBeNull();
 }, fixtureDeadlineS(60) * 1000);
 
-	test("busy and release: LAND_BUSY does not publish when the fleet lock is held", async () => {
+	test("busy and release: LAND_BUSY does not publish when the repository lock is held", async () => {
 	const setup = exactParentSetup();
 	const state = stateDir("busy-cli");
 	const stateRoot = state;
-	const lock = await acquireFleetLandLock("blocker", fixtureDeadlineS(10) * 1000, stateRoot);
+	const scope = fleetLandLockScope(setup.work);
+	const lock = await acquireFleetLandLock("blocker", fixtureDeadlineS(10) * 1000, stateRoot, scope);
 	expect("release" in lock).toBe(true);
 	if (!("release" in lock)) throw new Error("holder not acquired");
 	const env = commandEnvironment(setup.work, setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
@@ -139,7 +140,203 @@ test("busy and release: a killed holder releases the lock", async () => {
 	const after = await acquireFleetLandLock("after-cli", fixtureDeadlineS(10) * 1000, state);
 	expect("release" in after).toBe(true);
 	if ("release" in after) after.release();
-	expect(readFleetLandHolder(state)).toBeNull();
+	expect(readFleetLandHolder(state, scope)).toBeNull();
+}, fixtureDeadlineS(60) * 1000);
+
+test("different repository slots hold concurrently while the same slot serializes", async () => {
+	const root = ownedTmp(`land-lock-scopes-${++globalThis.fixtureNumber}`).path;
+	const repoFor = (name: string, url: string): string => {
+		const dir = join(root, name);
+		mkdirSync(dir, { recursive: true });
+		git(dir, ["init", "-b", "main"]);
+		git(dir, ["remote", "add", "origin", url]);
+		return dir;
+	};
+	const scopeA = fleetLandLockScope(repoFor("a", "https://github.com/example/repo-a.git"));
+	const scopeB = fleetLandLockScope(repoFor("b", "https://github.com/example/repo-b.git"));
+	expect(scopeA).not.toBe(scopeB);
+	const state = stateDir("scopes");
+	const first = await acquireFleetLandLock("repo-a", fixtureDeadlineS(10) * 1000, state, scopeA);
+	const second = await acquireFleetLandLock("repo-b", fixtureDeadlineS(10) * 1000, state, scopeB);
+	expect("release" in first).toBe(true);
+	expect("release" in second).toBe(true);
+	const same = await acquireFleetLandLock("repo-a-second", 75, state, scopeA);
+	expect("refusal" in same).toBe(true);
+	if ("refusal" in same) expect(same.refusal.code).toBe("LAND_BUSY");
+	if ("release" in first) first.release();
+	if ("release" in second) second.release();
+	expect(readFleetLandHolder(state, scopeA)).toBeNull();
+	expect(readFleetLandHolder(state, scopeB)).toBeNull();
+}, fixtureDeadlineS(60) * 1000);
+
+test("linked worktrees share one repository slot without calling git", async () => {
+	const root = ownedTmp(`land-lock-wt-${++globalThis.fixtureNumber}`).path;
+	const main = join(root, "main");
+	mkdirSync(main, { recursive: true });
+	git(main, ["init", "-b", "main"]);
+	git(main, ["remote", "add", "origin", "https://github.com/example/repo.git"]);
+	writeFileSync(join(main, "a.txt"), "a bytes\n");
+	git(main, ["add", "--", "a.txt"]);
+	git(main, ["commit", "-qm", "feat(land): fixture candidate [test]"]);
+	const wt = join(root, "wt");
+	git(main, ["worktree", "add", "--detach", wt, "HEAD"]);
+	const fakeBin = join(root, "fakebin");
+	mkdirSync(fakeBin, { recursive: true });
+	writeFileSync(join(fakeBin, "git"), "#!/bin/sh\nsleep 6\nexit 1\n", { mode: 0o755 });
+	const previousPath = process.env.PATH ?? "";
+	const state = stateDir("worktree");
+	try {
+		process.env.PATH = `${fakeBin}${delimiter}${previousPath}`;
+		expect(fleetLandLockScope(main)).toBe(fleetLandLockScope(wt));
+		const held = await acquireFleetLandLock("main", fixtureDeadlineS(10) * 1000, state, fleetLandLockScope(main));
+		expect("release" in held).toBe(true);
+		if ("release" in held) {
+			const contender = await acquireFleetLandLock("wt", 75, state, fleetLandLockScope(wt));
+			expect("refusal" in contender).toBe(true);
+			if ("refusal" in contender) expect(contender.refusal.code).toBe("LAND_BUSY");
+			held.release();
+		}
+	} finally {
+		process.env.PATH = previousPath;
+	}
+	expect(readFleetLandHolder(state, fleetLandLockScope(main))).toBeNull();
+}, fixtureDeadlineS(60) * 1000);
+
+test("an unresolvable scope refuses through underFleetLandLock without running the body", async () => {
+	let ran = false;
+	let seen: { code: string; message: string; remediation: string } | undefined;
+	const missing = join(ownedTmp(`land-lock-missing-${++globalThis.fixtureNumber}`).path, "no-repo");
+	const result = await underFleetLandLock(
+		"owner",
+		1000,
+		(code, message, remediation) => { seen = { code, message, remediation }; return `refused:${code}`; },
+		async () => { ran = true; return "ran"; },
+		() => fleetLandLockScope(missing),
+	);
+	expect(result).toBe("refused:LAND_LOCK_SCOPE_UNRESOLVED");
+	expect(ran).toBe(false);
+	expect(seen?.code).toBe("LAND_LOCK_SCOPE_UNRESOLVED");
+	expect(seen?.remediation).toContain("nothing was published");
+});
+
+test("an ovnfs-like checkout shares the main copy's slot for the same push target", async () => {
+	const root = ownedTmp(`land-lock-ovnfs-${++globalThis.fixtureNumber}`).path;
+	const main = join(root, "main");
+	mkdirSync(main, { recursive: true });
+	git(main, ["init", "-b", "main"]);
+	git(main, ["remote", "add", "origin", "https://github.com/Example/Repo.git"]);
+	const store = join(root, "store");
+	mkdirSync(store, { recursive: true });
+	writeFileSync(join(store, "config"), `[remote "origin"]\n\turl = https://github.com/Example/Repo.git\n`);
+	const ovnfsLike = join(root, "ovnfs");
+	mkdirSync(ovnfsLike, { recursive: true });
+	writeFileSync(join(ovnfsLike, ".git"), "gitdir: ../store\n");
+	expect(fleetLandLockScope(main)).toBe(fleetLandLockScope(ovnfsLike));
+}, fixtureDeadlineS(60) * 1000);
+
+test("ssh and https forms of one repo share a slot; a different repo does not", async () => {
+	const root = ownedTmp(`land-lock-forms-${++globalThis.fixtureNumber}`).path;
+	const repoFor = (name: string, url: string): string => {
+		const dir = join(root, name);
+		mkdirSync(dir, { recursive: true });
+		git(dir, ["init", "-b", "main"]);
+		git(dir, ["remote", "add", "origin", url]);
+		return dir;
+	};
+	const ssh = fleetLandLockScope(repoFor("ssh", "git@github.com:Owner/Repo.git"));
+	const https = fleetLandLockScope(repoFor("https", "https://github.com/Owner/Repo.git"));
+	const other = fleetLandLockScope(repoFor("other", "https://github.com/Owner/Other.git"));
+	expect(ssh).toBe(https);
+	expect(ssh).not.toBe(other);
+}, fixtureDeadlineS(60) * 1000);
+
+test("an old machine-wide lock refuses a new land with LAND_BUSY without running the body", async () => {
+	const root = ownedTmp(`land-lock-legacy-${++globalThis.fixtureNumber}`).path;
+	const repo = join(root, "repo");
+	mkdirSync(repo, { recursive: true });
+	git(repo, ["init", "-b", "main"]);
+	git(repo, ["remote", "add", "origin", "https://github.com/example/legacy.git"]);
+	const stateHome = join(root, "statehome");
+	mkdirSync(stateHome, { recursive: true });
+	const state = join(stateHome, "omp-kit");
+	const previous = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = stateHome;
+	try {
+		const legacy = await acquireFleetLandLock("old", fixtureDeadlineS(10) * 1000, state);
+		expect("release" in legacy).toBe(true);
+		if (!("release" in legacy)) throw new Error("legacy holder not acquired");
+		let ran = false;
+		let seen: { code: string; message: string; remediation: string } | undefined;
+		const refused = await underFleetLandLock(
+			"new",
+			1000,
+			(code, message, remediation) => { seen = { code, message, remediation }; return `refused:${code}`; },
+			async () => { ran = true; return "ran"; },
+			() => fleetLandLockScope(repo),
+		);
+		expect(refused).toBe("refused:LAND_BUSY");
+		expect(ran).toBe(false);
+		expect(seen?.message).toContain("old machine-wide lock");
+		legacy.release();
+		const after = await underFleetLandLock(
+			"new",
+			1000,
+			(code) => `refused:${code}`,
+			async () => { ran = true; return "ran"; },
+			() => fleetLandLockScope(repo),
+		);
+		expect(after).toBe("ran");
+		expect(ran).toBe(true);
+	} finally {
+		if (previous === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previous;
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("a missing push target refuses LAND_LOCK_SCOPE_UNRESOLVED without running the body", async () => {
+	const repo = join(ownedTmp(`land-lock-no-origin-${++globalThis.fixtureNumber}`).path, "repo");
+	mkdirSync(repo, { recursive: true });
+	git(repo, ["init", "-b", "main"]);
+	let ran = false;
+	let seen: { code: string; message: string; remediation: string } | undefined;
+	const result = await underFleetLandLock(
+		"owner",
+		1000,
+		(code, message, remediation) => { seen = { code, message, remediation }; return `refused:${code}`; },
+		async () => { ran = true; return "ran"; },
+		() => fleetLandLockScope(repo),
+	);
+	expect(result).toBe("refused:LAND_LOCK_SCOPE_UNRESOLVED");
+	expect(ran).toBe(false);
+	expect(seen?.remediation).toContain("nothing was published");
+}, fixtureDeadlineS(60) * 1000);
+
+test("two publishers with the same parent serialize on push: the second push fails and the tip stays first", async () => {
+	const root = ownedTmp(`land-lock-same-parent-${++globalThis.fixtureNumber}`).path;
+	const bare = join(root, "remote.git");
+	const seed = join(root, "seed");
+	mkdirSync(seed, { recursive: true });
+	git(seed, ["init", "-b", "main"]);
+	writeFileSync(join(seed, "base.txt"), "base bytes\n");
+	git(seed, ["add", "--", "base.txt"]);
+	git(seed, ["commit", "-qm", "feat(land): base candidate [test]"]);
+	git(seed, ["init", "--bare", "-b", "main", bare]);
+	git(seed, ["remote", "add", "origin", bare]);
+	git(seed, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+	git(root, ["clone", "-q", bare, "first"]);
+	git(root, ["clone", "-q", bare, "second"]);
+	const first = join(root, "first");
+	const second = join(root, "second");
+	writeFileSync(join(first, "first.txt"), "first bytes\n");
+	git(first, ["add", "--", "first.txt"]);
+	git(first, ["commit", "-qm", "feat(land): first candidate [test]"]);
+	writeFileSync(join(second, "second.txt"), "second bytes\n");
+	git(second, ["add", "--", "second.txt"]);
+	git(second, ["commit", "-qm", "feat(land): second candidate [test]"]);
+	const firstSha = git(first, ["rev-parse", "HEAD"]).trim();
+	git(first, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+	expect(() => git(second, ["push", "origin", "HEAD:refs/heads/main"])).toThrow();
+	expect(git(bare, ["rev-parse", "refs/heads/main"]).trim()).toBe(firstSha);
 }, fixtureDeadlineS(60) * 1000);
 
 test("a stale holder record does not block acquisition once the flock is free", async () => {
