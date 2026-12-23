@@ -142,7 +142,14 @@ test("RELEASELANE1: disk, mixed legacy load+disk, other rc 75 and probe errors s
 	} finally { probe.cleanup(); }
 }, fixtureDeadlineS(15) * 1000);
 
-test("RELEASELANE1: the release-local fixture closure runs the real helper and continues past legacy LOAD1", () => {
+// Bead ompkit-hostedred1-4f89r9 (close criterion: hosted core suites green on every main commit): external
+// precondition, not a failure. The real preflight at scripts/release-local.sh:840 refuses every host whose
+// `uname -s` is not Darwin ("the local release runs on macOS (it signs and notarizes the darwin archive)"), a
+// production guard this fixture keeps and executes; on Linux the closure never reaches the release_lane_probe it
+// asserts. The sibling preflight closures RELFAILFAST1 (release-local-chain.test.ts:43) and RELPENDINGLOOP1
+// (release-local.test.ts:273) carry the same Darwin gate. Re-enable when release-local.sh admits a non-Darwin host;
+// until then the test runs green on the hosted macOS core job and is skipped on Linux.
+test.skipIf(process.platform !== "darwin")("RELEASELANE1: the release-local fixture closure runs the real helper and continues past legacy LOAD1", () => {
 	const work = realpathSync(ownedTmp("releaselane1-fixture", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 	const bin = join(work, "bin"), outFile = join(work, "probe.out"), kitArgs = join(work, "kit-args");
 	const observerFile = join(work, "observer"), gitCalled = join(work, "git-called");
