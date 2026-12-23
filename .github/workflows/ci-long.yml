@@ -180,6 +180,32 @@ jobs:
           mkdir -p "$RUNNER_TEMP/test-reports"
           bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-service.xml" \
             --report "$RUNNER_TEMP/test-reports/quarantine-service.json" -- bun test --timeout 120000 ./tests/cli/service.test.ts
+      # decision: run only the platform files the local-required list marks Mac-only (the Darwin cases the Ubuntu
+      # shards skip: operator-snapshot, release-local, runtime, plutil, preflight, release-next-version; whole file:
+      # release-suite-lease); reason: the release will trust only GitHub's CI and CI long tier, and Ubuntu skips
+      # Darwin-only contracts; who: 7583/AmberHeron; when: 2026-12-23
+      - name: Run the Mac-only core tests the Ubuntu shards skip
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          mac_suite() {
+            label="$1"; shift
+            bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-mac-$label.xml" \
+              --report "$RUNNER_TEMP/test-reports/quarantine-mac-$label.json" -- \
+              bun test --timeout 120000 "$@"
+          }
+          # bun -t takes a regex; each filter selects the Darwin/skipped cases of that file.
+          mac_suite operator ./tests/cli/operator-snapshot.test.ts \
+            -t 'POSTFENCE planted|UPDPOST1 only attributes|UPDPOST1 attributes only|WAKEFENCE1 admits|WAKEFENCE1 keeps'
+          mac_suite release-local ./tests/cli/release-local.test.ts -t 'RELPENDINGLOOP1 preflight reconciles'
+          mac_suite runtime ./tests/cli/runtime.test.ts -t 'POSTFENCE planted'
+          mac_suite plutil ./tests/fleet-guard/plutil.test.ts -t 'real plist fixtures'
+          mac_suite preflight ./tests/cli/preflight.test.ts \
+            -t 'local preflight bootstrap survives|preflight fixtures keep inherited tracker writes|REWORKCLAIM1: candidate shim atomically claims|preflight claim: unresolved needs-director refuses'
+          mac_suite release-next-version ./tests/cli/release-next-version.test.ts -t 'planted origin move: a peer push during the release is converged'
+          mac_suite release-suite-lease ./tests/cli/release-suite-lease.test.ts
       - name: Retain the JUnit and quarantine reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

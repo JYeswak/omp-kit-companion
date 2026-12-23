@@ -1,0 +1,1 @@
+- `CI long tier` now runs the Mac-only core contracts in `long-mac-service` on macOS: the Darwin cases the Ubuntu shards skip in `operator-snapshot`, `release-local`, `runtime`, `plutil`, `preflight` and `release-next-version`, plus the whole `release-suite-lease` file, so the GitHub long tier covers what the retired local full run used to.
