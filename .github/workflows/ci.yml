@@ -219,6 +219,115 @@ jobs:
           path: ${{ runner.temp }}/test-reports/
           if-no-files-found: warn
           retention-days: 2
+  short-shell-python:
+    # The short shell/Python suites the old local run covered: the release tier's short
+    # set (tier-selection) filtered to tests/cli/*.test.sh and tests/{cli,scripts,kit-gate}
+    # *_test.py/.test.py, minus the store's macOS-only local-required set. The list is
+    # computed at run time from scripts/full-suite-verdict-store.py, so a new suite file
+    # is picked up without editing this workflow. The macOS-only suites stay on the
+    # macos-15 release lane, which judges local-required on the host. The legs provision
+    # the pinned hosted test role (node, br, certified OMP, regexploit, TypeScript),
+    # expose its regexploit-py entrypoint, and export TMPDIR, so suites that need those
+    # tools run the same as in the long lane. Deliberately non-blocking until cleanup:
+    # this job is not in cli-contracts' needs and does not gate the fast lane. A
+    # follow-up lands the needs+loop wiring once 5 consecutive green main pushes pass.
+    if: github.event.repository.private == false
+    needs: resolve-omp-versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install and verify the pinned hosted test role
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: bash scripts/hosted-test-role.sh
+      - name: Expose the role venv's regexploit-py entrypoint
+        run: |
+          set -euo pipefail
+          # The pinned role links regexploit and regexploit-js onto PATH but not the
+          # package's regexploit-py console script, which the range gate suite requires.
+          active="$HOME/.local/share/omp-kit/test-role/active"
+          src="$active/regex/bin/regexploit-py"
+          [ -x "$src" ] || { echo "role venv is missing its regexploit-py entrypoint" >&2; exit 1; }
+          ln -sf "$src" "$active/bin/regexploit-py"
+          command -v regexploit-py
+      - name: List the short shell and Python suites from the verdict store
+        run: |
+          set -euo pipefail
+          # exec_module defines the store's helpers without running its __main__ gate,
+          # so listing needs no pinned test-role provisioning on this runner.
+          PYTHONPATH=scripts python3 -B - <<'PY' > "$RUNNER_TEMP/short-shell-python.txt"
+          import importlib.util
+          import sys
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("short_suite_store", "scripts/full-suite-verdict-store.py")
+          if spec is None or spec.loader is None:
+              raise SystemExit("cannot load scripts/full-suite-verdict-store.py")
+          store = importlib.util.module_from_spec(spec)
+          sys.modules["short_suite_store"] = store
+          spec.loader.exec_module(store)
+          root = Path(".").resolve()
+          short, _digest = store.release_tiers(
+              (root / store.TIER_MANIFEST).read_bytes(), store.declared_suite_files(root, "base"))
+          macos = set(store.local_required(store.declared_suite_files(root, "main")))
+          names = sorted(
+              path for path in short
+              if (path.endswith(".test.sh") or path.endswith("_test.py") or path.endswith(".test.py"))
+              and path not in macos
+          )
+          sys.stdout.write("".join(name + "\n" for name in names))
+          PY
+          [ -s "$RUNNER_TEMP/short-shell-python.txt" ] || { echo "short-shell-python: empty suite list" >&2; exit 1; }
+      - name: Run this part's suites with its interpreter
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP"
+          part=${{ matrix.part }}
+          total=3
+          start=$SECONDS
+          mapfile -t short_files < "$RUNNER_TEMP/short-shell-python.txt"
+          ran=0
+          fail=0
+          index=0
+          # Every leg lists the full set from the same source; each leg runs the
+          # sorted files whose position falls in its third, so the parts are
+          # disjoint and together cover the list exactly once.
+          for suite in "${short_files[@]}"; do
+            [ -n "$suite" ] || continue
+            index=$((index + 1))
+            if [ $(( (index - 1) % total )) -ne $(( part - 1 )) ]; then continue; fi
+            case "$suite" in
+              *.test.sh) runner="sh" ;;
+              *.py) runner="python3" ;;
+              *) echo "short-shell-python: unexpected suite $suite" >&2; fail=1; continue ;;
+            esac
+            if timeout 300 "$runner" "$suite"; then
+              echo "short-shell-python: PASS $suite"
+            else
+              rc=$?
+              echo "short-shell-python: FAIL $suite rc=$rc" >&2
+              fail=$((fail + 1))
+            fi
+            ran=$((ran + 1))
+          done
+          echo "short-shell-python: part=$part ran=$ran failed=$fail elapsed=$((SECONDS - start))s"
+          if [ "$ran" -eq 0 ]; then
+            echo "short-shell-python: part=$part ran no suites; every matrix part must run at least one suite" >&2
+            exit 1
+          fi
+          exit "$fail"
   cli-contracts-suites:
     # Push/PR gets these suites from ci-long.yml; release uses the full matrix.
     if: github.event.repository.private == false && github.event_name != 'pull_request' && github.event_name != 'push'

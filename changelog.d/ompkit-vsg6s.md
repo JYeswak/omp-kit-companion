@@ -1,0 +1,1 @@
+- Quick CI runs the short shell/Python suites (`tests/cli/*.test.sh`, `tests/{cli,scripts,kit-gate}` `*_test.py`/`.test.py`) as a new `short-shell-python` matrix job sourced from `scripts/full-suite-verdict-store.py`, so a new suite file is picked up without editing the workflow; macOS-only suites stay on the macOS release lane.
