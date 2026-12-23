@@ -6,7 +6,7 @@ name: CI
 on:
   push:
     # TEMPORARY probe trigger for the short-shell-python first run (removed before land).
-    branches: [main, wip/foggytower/short-shell-python-probe]
+    branches: [main, wip/foggytower/short-shell-python-probe, wip/foggytower/short-shell-python-probe-v2]
   pull_request:
     branches: [main]
   workflow_call:
