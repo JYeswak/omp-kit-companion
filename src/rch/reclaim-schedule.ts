@@ -10,6 +10,7 @@ export const RCH_RECLAIM_FLOOR_GB = 30;
 export const RCH_RECLAIM_INTERVAL_SECONDS = 3600;
 export const RCH_RECLAIM_JOB = "rch-reclaim-schedule";
 export const RCH_RECLAIM_LABEL = "com.omp-kit.rch-reclaim-schedule";
+export const RCH_RECLAIM_CACHE_CLEAN_DEADLINE_S = 120;
 
 export type ReclaimClass = "AUTO" | "OWNER-ONLY" | "IGNORE";
 
@@ -41,8 +42,17 @@ export interface ReclaimCommandResult {
 	detail?: string;
 }
 
+export interface ReclaimCacheClean {
+	ok: boolean;
+	removedCount: number | null;
+	removedBytes: number;
+	failedCount: number | null;
+	detail?: string;
+}
+
 export interface ReclaimExecutor {
 	run(args: readonly string[], deadlineS: number): Promise<ReclaimCommandResult>;
+	runWorkerCacheClean(worker: string, base: string, deadlineS: number): Promise<ReclaimCommandResult>;
 }
 
 export interface ReclaimPageTask {
@@ -78,6 +88,7 @@ export type ReclaimRunStatus =
 	| "SKIPPED-PREVIEW-FAILED"
 	| "SKIPPED-APPLY-FAILED"
 	| "RECLAIMED"
+	| "CACHE_CLEAN_FAILED"
 	| "ENABLE_FAILED"
 	| "PROBE_FAILED"
 	| "STATUS_UNAVAILABLE";
@@ -90,6 +101,7 @@ export interface ReclaimRunRecord {
 	freeBeforeGb: number | null;
 	freeAfterGb: number | null;
 	reclaimedBytes: number;
+	cacheClean: ReclaimCacheClean | null;
 	ownerOnly: ReclaimOwnerOnly[];
 	workers: { id: string; freeGb: number | null }[];
 	page: { posted: boolean; taskId?: string; error?: string } | null;
@@ -106,6 +118,7 @@ export interface RchReclaimScheduleResult {
 	freeBeforeGb: number | null;
 	freeAfterGb: number | null;
 	reclaimedBytes: number;
+	cacheClean: ReclaimCacheClean | null;
 	ownerOnly: ReclaimOwnerOnly[];
 	page: { posted: boolean; taskId?: string; error?: string } | null;
 	probeOk: boolean | null;
@@ -255,6 +268,28 @@ function parseGc(result: ReclaimCommandResult, workerId: string, apply: boolean)
 	};
 }
 
+function parseCacheClean(result: ReclaimCommandResult): ReclaimCacheClean {
+	const envelope = object(parseJson(result.stdout));
+	const data = object(envelope?.data);
+	const removedCount = typeof data?.removed_count === "number" && Number.isFinite(data.removed_count) ? data.removed_count : null;
+	const removedBytes = typeof data?.removed_bytes === "number" && Number.isFinite(data.removed_bytes) && data.removed_bytes >= 0 ? data.removed_bytes : 0;
+	const failedCount = Array.isArray(data?.failed) ? data.failed.length : null;
+	const ok = commandOk(result) && envelope?.success === true && (failedCount === null || failedCount === 0);
+	const detail = ok ? undefined
+		: failedCount !== null && failedCount > 0 ? `rch cache clean reported ${failedCount} failed paths`
+		: envelope?.success !== true ? "rch cache clean did not return success"
+		: `rch cache clean exited ${result.exit ?? "unknown"}`;
+	return { ok, removedCount, removedBytes, failedCount, ...(detail !== undefined ? { detail } : {}) };
+}
+
+async function runWorkerCacheClean(executor: ReclaimExecutor, worker: string, base: string, deadlineS: number): Promise<ReclaimCommandResult> {
+	try {
+		return await executor.runWorkerCacheClean(worker, base, deadlineS);
+	} catch (error) {
+		return { ok: false, exit: null, stdout: "", timedOut: false, detail: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 async function runCommand(executor: ReclaimExecutor, args: readonly string[], deadlineS: number): Promise<ReclaimCommandResult> {
 	try {
 		return await executor.run(args, deadlineS);
@@ -338,6 +373,7 @@ function buildPageText(worker: string, freeGb: number, reclaimedBytes: number, o
 
 export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps: ReclaimScheduleDeps): Promise<RchReclaimScheduleResult> {
 	const roots = defaultReclaimRoots();
+	const cacheBase = dirname(roots.offrootRoot);
 	const statePath = statePathFor(input.home);
 	const cursor = readCursor(deps, statePath);
 	const workerId = RCH_RECLAIM_WORKERS[cursor]!;
@@ -348,6 +384,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 		freeBeforeGb?: number | null;
 		freeAfterGb?: number | null;
 		reclaimedBytes?: number;
+		cacheClean?: ReclaimCacheClean | null;
 		ownerOnly?: ReclaimOwnerOnly[];
 		page?: { posted: boolean; taskId?: string; error?: string } | null;
 		probeOk?: boolean | null;
@@ -363,6 +400,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 			freeBeforeGb: fields.freeBeforeGb ?? null,
 			freeAfterGb: fields.freeAfterGb ?? null,
 			reclaimedBytes: fields.reclaimedBytes ?? 0,
+			cacheClean: fields.cacheClean ?? null,
 			ownerOnly: fields.ownerOnly ?? [],
 			page: fields.page ?? null,
 			probeOk: fields.probeOk ?? null,
@@ -377,6 +415,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 			freeBeforeGb: result.freeBeforeGb,
 			freeAfterGb: result.freeAfterGb,
 			reclaimedBytes: result.reclaimedBytes,
+			cacheClean: result.cacheClean,
 			ownerOnly: result.ownerOnly,
 			workers: recordWorkers(fields.workers ?? null),
 			page: result.page,
@@ -385,7 +424,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 			...(fields.detail !== undefined ? { detail: fields.detail } : {}),
 		};
 		deps.log(record);
-		result.overall = result.page !== null ? "FINDINGS" : "OK";
+		result.overall = result.page !== null || result.status === "CACHE_CLEAN_FAILED" ? "FINDINGS" : "OK";
 		return result;
 	};
 
@@ -440,6 +479,9 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 		});
 	}
 
+	const cacheResult = await runWorkerCacheClean(deps.executor, workerId, cacheBase, RCH_RECLAIM_CACHE_CLEAN_DEADLINE_S);
+	const cacheClean = parseCacheClean(cacheResult);
+
 	let previewParsed: ParsedGc | null = null;
 	const preview = await runCommand(deps.executor, ["gc", "--workers", workerId, "--json"], 960);
 	if (!commandOk(preview)) {
@@ -472,14 +514,14 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 
 	const apply = await runCommand(deps.executor, ["gc", "--workers", workerId, "--apply", "--json"], 960);
 	const applyParsed = parseGc(apply, workerId, true);
-	let reclaimedBytes = 0;
+	let reclaimedBytes = cacheClean.removedBytes;
 	let status: ReclaimRunStatus = "RECLAIMED";
 	let detail: string | undefined;
 	if (!applyParsed) {
 		status = "SKIPPED-APPLY-FAILED";
 		detail = apply.detail ?? `gc --apply returned ${apply.exit ?? "unknown"}`;
 	} else if (applyParsed.freedKb !== null) {
-		reclaimedBytes = applyParsed.freedKb * 1024;
+		reclaimedBytes += applyParsed.freedKb * 1024;
 	}
 
 	const enabled = await enableWorker(deps.executor, workerId);
@@ -489,6 +531,10 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 	const freeAfterGb = finalWorker?.buildDiskFreeGb ?? null;
 	if (status === "RECLAIMED" && !enabled.ok) status = "ENABLE_FAILED";
 	else if (status === "RECLAIMED" && !probeOk) status = "PROBE_FAILED";
+	else if (status === "RECLAIMED" && !cacheClean.ok) {
+		status = "CACHE_CLEAN_FAILED";
+		detail = cacheClean.detail ?? "rch cache clean failed";
+	}
 	if (!enabled.ok && detail === undefined) detail = enabled.detail;
 
 	const ownerOnly = [
@@ -508,6 +554,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 		freeBeforeGb,
 		freeAfterGb,
 		reclaimedBytes,
+		cacheClean,
 		ownerOnly,
 		page,
 		probeOk,
@@ -517,7 +564,8 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 	});
 }
 
-// The service only invokes the sanctioned native RCH sequence; it never touches worker paths.
+// The service invokes the sanctioned native RCH sequence and rch cache clean on the drained worker;
+// it never touches worker paths itself.
 export async function runRchReclaimService(
 	home: string,
 	recordJobReceipt: (home: string, job: string, receipt: Record<string, unknown>) => boolean,
@@ -530,6 +578,32 @@ export async function runRchReclaimService(
 	}
 
 	const native = nativeRchExecutor(realpathSync(rchBin), home);
+	let sshTargets: Map<string, { host: string; user: string }> | null = null;
+	let sshTargetsError: string | null = null;
+	async function workerSshTarget(worker: string): Promise<{ host: string; user: string } | null> {
+		if (sshTargets === null) {
+			const listed = await native.capture(["workers", "list", "--format", "json"], 30_000);
+			const envelope = listed.state === "exited" && listed.exit === 0 ? object(parseJson(listed.stdout)) : null;
+			const data = object(envelope?.data);
+			const rows = data && Array.isArray(data.workers) ? data.workers : [];
+			sshTargets = new Map();
+			for (const item of rows) {
+				const row = object(item);
+				if (row && typeof row.id === "string" && typeof row.host === "string" && typeof row.user === "string") {
+					sshTargets.set(row.id, { host: row.host, user: row.user });
+				}
+			}
+			if (listed.state !== "exited" || listed.exit !== 0 || rows.length === 0) {
+				sshTargetsError = listed.state !== "exited" || listed.exit !== 0
+					? `rch workers list ${listed.state}${listed.exit === null ? "" : ` rc ${listed.exit}`}`
+					: "rch workers list returned no workers";
+			}
+		}
+		const target = sshTargets.get(worker) ?? null;
+		if (target === null && sshTargetsError !== null) sshTargetsError = `${sshTargetsError}; worker ${worker} not found`;
+		return target;
+	}
+	const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 	const boardBin = Bun.which(process.env.OMP_KIT_BOARD_CLI ?? "vb");
 	const startedAt = new Date().toISOString();
 	const result = await runRchReclaimSchedule({ home }, {
@@ -543,6 +617,29 @@ export async function runRchReclaimService(
 					stdout: result.stdout,
 					timedOut: result.state === "timeout",
 					...(result.state !== "exited" ? { detail: `rch ${result.state}` } : {}),
+				};
+			},
+			async runWorkerCacheClean(worker, base, deadlineS) {
+				const target = await workerSshTarget(worker);
+				if (target === null) {
+					return { ok: false, exit: null, stdout: "", timedOut: false, detail: sshTargetsError ?? `worker ${worker} not found in rch workers list` };
+				}
+				const cleaned = await runBounded(
+					["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", `${target.user}@${target.host}`,
+						`rch cache clean --base ${shellQuote(base)} --execute --json`],
+					{ deadline_s: deadlineS, max_output_bytes: 256 * 1024 },
+				);
+				const stdout = new TextDecoder().decode(cleaned.stdout);
+				const error = new TextDecoder().decode(cleaned.stderr).trim().slice(0, 200);
+				const detail = cleaned.rc === 0 && !cleaned.timed_out
+					? undefined
+					: cleaned.timed_out ? `ssh cache clean timed out after ${deadlineS}s` : error || `ssh exited ${cleaned.rc ?? "unknown"}`;
+				return {
+					ok: cleaned.rc === 0 && !cleaned.timed_out,
+					exit: cleaned.rc,
+					stdout,
+					timedOut: cleaned.timed_out,
+					...(detail !== undefined ? { detail } : {}),
 				};
 			},
 		},
