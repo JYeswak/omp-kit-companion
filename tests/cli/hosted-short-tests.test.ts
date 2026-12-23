@@ -106,8 +106,9 @@ test("short-shell-python job lists exactly the store's short suites and picks up
 		expect(String(JSON.stringify(job!["runs-on"]))).toContain("ubuntu-24.04");
 		const needs = job !== null ? job.needs : undefined;
 		expect(needs ?? null, "quick job must run in parallel with no serial dependency").toBeNull();
-		expect(job!.strategy?.matrix?.part, "quick job splits the list across three matrix parts").toEqual([1, 2, 3]);
-		expect(job!.strategy?.["fail-fast"]).toBe(false);
+		const strategy = job !== null ? job.strategy : undefined;
+		expect(strategy?.matrix?.part, "quick job splits the list across three matrix parts").toEqual([1, 2, 3]);
+		expect(strategy?.["fail-fast"]).toBe(false);
 		const blocks = runBlocks(job!);
 		expect(blocks.join("\n")).toContain("timeout 300");
 		expect(blocks.length).toBeGreaterThan(0);
