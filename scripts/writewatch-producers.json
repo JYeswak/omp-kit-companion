@@ -25,12 +25,8 @@
       "budget_bytes": 32212254720,
       "rules": ["/Volumes/ZestWork/mutation-sandboxes/"]
     },
-    {
-      "id": "external-volume",
-      "owner": "operator (off-device storage)",
-      "lifecycle": "operator-managed backups, offloads and recovery targets; never a kit scratch location, so a scratch path here is a finding. No budget_bytes on purpose: this capacity is not the Studio floor and the operator owns the bound, so an invented number would be a claim nobody measured.",
-      "rules": ["/Volumes/"]
-    },
+    {"id":"model-caches","owner":"GapGrill (pod omp-kit; mathlas/model caches)","lifecycle":"Mathlas dense index and HuggingFace model cache plus shared model stores; keep the current index and current model files, remove superseded versions when replaced","budget_bytes":214748364800,"rules":["/Volumes/ZestWork/mathlas-index/","/Volumes/ZestWork/models/"]},
+    {"id":"external-volume","owner":"operator (off-device storage)","lifecycle":"operator-managed backups, offloads and recovery targets; never a kit scratch location, so a scratch path here is a finding. No budget_bytes on purpose: this capacity is not the Studio floor and the operator owns the bound, so an invented number would be a claim nobody measured.","rules":["/Volumes/"]},
     {
       "id": "kit-state",
       "owner": "omp-kit",

@@ -1,0 +1,1 @@
+- Register the model-caches class on ZestWork (200 GiB budget; keep current mathlas/model files, remove superseded versions on replacement).
