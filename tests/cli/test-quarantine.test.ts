@@ -2,7 +2,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkRegistry, gate, readJunit, type QuarantineEntry } from "../../scripts/test-quarantine.ts";
+import { checkRegistry, gate, readJunit, rerunArguments, type QuarantineEntry } from "../../scripts/test-quarantine.ts";
 
 const script = resolve(import.meta.dir, "../../scripts/test-quarantine.ts");
 const TODAY = "2026-10-19";
@@ -24,8 +24,12 @@ function cli(args: string[], entries: QuarantineEntry[]) {
 	const file = join(temp, `registry-${Math.random().toString(36).slice(2)}.json`);
 	writeFileSync(file, registry(...entries));
 	const [mode, ...rest] = args;
+	const summaryPath = join(temp, `summary-${Math.random().toString(36).slice(2)}.md`);
+	const separator = rest.indexOf("--");
+	if (separator >= 0) rest.splice(separator, 0, "--summary", summaryPath);
+	else rest.push("--summary", summaryPath);
 	const child = Bun.spawnSync([process.execPath, script, mode!, "--file", file, "--today", TODAY, ...rest], { cwd: temp, stdout: "pipe", stderr: "pipe" });
-	return { code: child.exitCode, out: child.stdout.toString() + child.stderr.toString() };
+	return { code: child.exitCode, out: child.stdout.toString() + child.stderr.toString(), summary: existsSync(summaryPath) ? readFileSync(summaryPath, "utf8") : "" };
 }
 
 // A real bun JUnit report: one passing test and one failing test inside a describe block.
@@ -119,14 +123,154 @@ test("stale entries, unexplained bun failures and an empty report fail the gate"
 	expect(gate(checkRegistry(registry(), TODAY), [], 0).exitCode).toBe(1);
 });
 
-test("run executes the suite exactly once, never retrying, and gates its report", () => {
+function executions(marker: string): number {
+	return existsSync(join(temp, marker)) ? Number(readFileSync(join(temp, marker), "utf8")) : 0;
+}
+
+test("a quarantined failure is excused without a second try; a real failure runs twice and stays red", () => {
 	const before = readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
-	const report = join(temp, "run-junit.xml");
-	const held = cli(["run", "--junit", report, "--", "bun", "test", "./fixture.test.ts"], [entry()]);
+	const junitPath = join(temp, "run-junit.xml");
+	const reportPath = join(temp, "run-report.json");
+	const held = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./fixture.test.ts"], [entry()]);
 	expect(held.code, held.out).toBe(0);
 	expect(held.out).toContain(`QUARANTINED-FAIL ${FAILING}`);
-	expect(existsSync(report)).toBe(true);
-	const bare = cli(["run", "--junit", report, "--", "bun", "test", "./fixture.test.ts"], []);
+	expect(held.summary).toBe("");
+	expect(existsSync(junitPath)).toBe(true);
+	expect(readFileSync(counter, "utf8").split("\n").filter(Boolean).length - before).toBe(1);
+
+	const bare = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./fixture.test.ts"], []);
 	expect(bare.code).toBe(1);
-	expect(readFileSync(counter, "utf8").split("\n").filter(Boolean).length - before).toBe(2);
+	expect(bare.out).toContain("TWICE-FAILING fixture.test.ts: single rerun failed again.");
+	expect(readFileSync(counter, "utf8").split("\n").filter(Boolean).length - before).toBe(3);
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("FAIL");
+	expect(report.twice_failing_files).toEqual(["fixture.test.ts"]);
+	expect(report.flakes).toEqual([]);
+});
+
+test("RELFLAKE1 rerun arguments keep the first run's options and name only the failed file", () => {
+	expect(rerunArguments(
+		["./tests/cli", "./tests/fleet-guard", "--path-ignore-patterns=**/package-release.test.ts", "--timeout", "120000", "-t", "foo|bar", "--shard=2/4", "--timings=.github/core-test-timings.json"],
+		"tests/cli/a.test.ts",
+	)).toEqual([
+		"tests/cli/a.test.ts",
+		"--path-ignore-patterns=**/package-release.test.ts",
+		"--timeout", "120000",
+		"-t", "foo|bar",
+	]);
+});
+
+test("planted RELFLAKE1: a one-time failure gets one rerun, turns green and is named a FLAKE with both outputs", () => {
+	writeFileSync(join(temp, "once-flake.test.ts"), [
+		'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+		'import { expect, test } from "bun:test";',
+		'const p = "once-flake.attempt";',
+		'const n = existsSync(p) ? Number(readFileSync(p, "utf8")) + 1 : 1;',
+		'writeFileSync(p, String(n));',
+		'console.error(`flaky attempt ${n}`);',
+		'test("one-time failure", () => { expect(n).toBe(2); });',
+		"",
+	].join("\n"));
+	const junitPath = join(temp, "once-flake.xml");
+	const reportPath = join(temp, "once-flake-report.json");
+	const result = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./once-flake.test.ts"], []);
+	expect(result.code, result.out).toBe(0);
+	expect(executions("once-flake.attempt")).toBe(2);
+	expect(result.out).toContain("FLAKE once-flake.test.ts: first run failed 1 test(s); single rerun passed.");
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("PASS");
+	expect(report.unquarantined_failures).toEqual([]);
+	expect(report.first_run_unquarantined_failures).toEqual(["once-flake.test.ts::one-time failure"]);
+	expect(report.reruns.map((row: { outcome: string }) => row.outcome)).toEqual(["flake"]);
+	const flake = report.flakes[0];
+	expect(flake).toMatchObject({ file: "once-flake.test.ts", first_fail_tests: 1, rerun: "pass" });
+	expect(readFileSync(flake.first_output, "utf8")).toContain("flaky attempt 1");
+	expect(readFileSync(flake.rerun_output, "utf8")).toContain("flaky attempt 2");
+	expect(result.summary).toContain("FLAKE `once-flake.test.ts`");
+	expect(result.summary).toContain(String(flake.first_output));
+	expect(result.summary).toContain(String(flake.rerun_output));
+});
+
+test("planted RELFLAKE1: a real failure stays red after its one rerun and is named TWICE-FAILING with both outputs", () => {
+	writeFileSync(join(temp, "always-red.test.ts"), [
+		'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+		'import { expect, test } from "bun:test";',
+		'const p = "always-red.attempt";',
+		'const n = existsSync(p) ? Number(readFileSync(p, "utf8")) + 1 : 1;',
+		'writeFileSync(p, String(n));',
+		'console.error(`always attempt ${n}`);',
+		'test("real failure", () => { expect(n).toBe(0); });',
+		"",
+	].join("\n"));
+	const junitPath = join(temp, "always-red.xml");
+	const reportPath = join(temp, "always-red-report.json");
+	const result = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./always-red.test.ts"], []);
+	expect(result.code).toBe(1);
+	expect(executions("always-red.attempt")).toBe(2);
+	expect(result.out).toContain("TWICE-FAILING always-red.test.ts: single rerun failed again.");
+	expect(result.out).not.toContain("FLAKE always-red.test.ts");
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("FAIL");
+	expect(report.twice_failing_files).toEqual(["always-red.test.ts"]);
+	expect(report.flakes).toEqual([]);
+	const rerun = report.reruns[0];
+	expect(rerun.outcome).toBe("twice-failing");
+	expect(readFileSync(report.first_run_output, "utf8")).toContain("always attempt 1");
+	expect(readFileSync(rerun.output, "utf8")).toContain("always attempt 2");
+	expect(result.summary).toContain("TWICE-FAILING `always-red.test.ts`");
+	expect(result.summary).toContain(String(report.first_run_output));
+	expect(result.summary).toContain(String(rerun.output));
+});
+
+test("planted RELFLAKE1: a test that fails first and skips itself on the rerun stays red", () => {
+	writeFileSync(join(temp, "skip-second.test.ts"), [
+		'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+		'import { expect, test } from "bun:test";',
+		'const p = "skip-second.attempt";',
+		'const n = existsSync(p) ? Number(readFileSync(p, "utf8")) + 1 : 1;',
+		'writeFileSync(p, String(n));',
+		'console.error(`skip-second attempt ${n}`);',
+		'test.skipIf(n >= 2)("skips on its second run", () => { expect(n).toBe(0); });',
+		"",
+	].join("\n"));
+	const junitPath = join(temp, "skip-second.xml");
+	const reportPath = join(temp, "skip-second-report.json");
+	const result = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./skip-second.test.ts"], []);
+	expect(result.code).toBe(1);
+	expect(executions("skip-second.attempt")).toBe(2);
+	expect(result.out).toContain("TWICE-FAILING skip-second.test.ts: the failed test did not run again (skips on its second run).");
+	expect(result.out).not.toContain("FLAKE skip-second.test.ts");
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("FAIL");
+	expect(report.flakes).toEqual([]);
+	expect(report.twice_failing_files).toEqual(["skip-second.test.ts"]);
+	expect(report.reruns[0].reason).toContain("the failed test did not run again");
+	expect(result.summary).toContain("TWICE-FAILING `skip-second.test.ts`: the failed test did not run again");
+});
+
+test("planted RELFLAKE1: four failed files are a broad failure and get no second try", () => {
+	for (let i = 0; i < 4; i++) {
+		writeFileSync(join(temp, `broad-${i}.test.ts`), [
+			'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+			'import { expect, test } from "bun:test";',
+			`const p = "broad-${i}.attempt";`,
+			'const n = existsSync(p) ? Number(readFileSync(p, "utf8")) + 1 : 1;',
+			'writeFileSync(p, String(n));',
+			`test("broad failure ${i}", () => { expect(n).toBe(2); });`,
+			"",
+		].join("\n"));
+	}
+	const junitPath = join(temp, "broad.xml");
+	const reportPath = join(temp, "broad-report.json");
+	const result = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test",
+		"./broad-0.test.ts", "./broad-1.test.ts", "./broad-2.test.ts", "./broad-3.test.ts"], []);
+	expect(result.code).toBe(1);
+	for (let i = 0; i < 4; i++) expect(executions(`broad-${i}.attempt`)).toBe(1);
+	expect(result.out).toContain("RERUN-SKIPPED: 4 failed files: more than 3 is a broad failure, no second try.");
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("FAIL");
+	expect([...report.failed_files].sort()).toEqual(["broad-0.test.ts", "broad-1.test.ts", "broad-2.test.ts", "broad-3.test.ts"]);
+	expect(report.reruns).toEqual([]);
+	expect(report.flakes).toEqual([]);
+	expect(report.twice_failing_files).toEqual([]);
 });
