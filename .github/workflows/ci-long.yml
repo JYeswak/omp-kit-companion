@@ -122,9 +122,14 @@ jobs:
         id: suites
         shell: bash
         env:
-          # Push and PR run Ubuntu only, where four core shards cut the 12.0 min p50 critical path. Release
-          # qualification (inputs.version) keeps one core leg per OS: sharding there would multiply macOS jobs
-          # against the five-slot macOS pool (tests/cli/ci-concurrency.test.sh).
+          # Push and PR run Ubuntu only, where six core shards bound the test step under 15 min: run
+          # 51396140154 measured ~3,618 s of test time over 859 files (job wall 3,891 s; old table had
+          # only 429/859 timing rows), and six shards with the complete per-file timings table put the
+          # predicted max shard test step around 600-610 s (~11-12 min with job overhead). Release
+          # qualification (inputs.version) keeps one core leg per OS: sharding
+          # there would multiply macOS jobs against the five-slot macOS pool
+          # (tests/cli/ci-concurrency.test.sh).
+          # decision: six Ubuntu core shards with full per-file timings; reason: run 51396140154 measured core-4 1361 s vs core-3 638 s with 429/859 timing rows; six shards bound max under 15 min; who: AmberHeron; when: 2026-12-23
           SHARDED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
           # The unsharded Ubuntu core leg outgrew its 40 min cap: all eight scheduled runs 2026-11-08..11-20
           # (the first at 42466843421) ended with that job cancelled at 40 min. Scheduled and OMP-certification
@@ -135,10 +140,10 @@ jobs:
           shards=1
           excludes='[]'
           includes='[]'
-          if [[ "$SHARDED" == "true" ]]; then shards=4; fi
+          if [[ "$SHARDED" == "true" ]]; then shards=6; fi
           suites="$(jq -cn --argjson n "$shards" '(if $n > 1 then [range(1; $n + 1) | "core-\(.)"] else ["core"] end) + ["package-release", "kit-update"]')"
           if [[ "${SHARD_UBUNTU:-false}" == "true" ]]; then
-            shards=4
+            shards=6
             excludes='[{"os":"ubuntu-24.04","suite":"core"}]'
             includes="$(jq -cn --argjson n "$shards" '[range(1; $n + 1) | {os: "ubuntu-24.04", suite: "core-\(.)"}]')"
           fi
