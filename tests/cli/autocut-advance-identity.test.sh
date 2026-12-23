@@ -27,24 +27,6 @@ git -C "$repo" config user.email t@example.invalid
 export GIT_CEILING_DIRECTORIES="$TMP"
 git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
-cat > "$repo/scripts/full-suite-verdict-store.py" <<'PY'
-import os, sys
-assert sys.argv[1] == "require-pass" and sys.argv[sys.argv.index("--role") + 1] == "main"
-tree = sys.argv[sys.argv.index("--tree") + 1]
-listed = open(os.environ["PASS_TREES"]).read().split() if os.path.exists(os.environ.get("PASS_TREES", "")) else []
-pinned = os.environ.get("PINNED_DIR")
-# AUTOCUTENV1: like the real store, a verdict is readable only by the interpreter order it was judged under.
-if pinned and not os.environ.get("PATH", "").startswith(pinned + ":"):
-    print("MISS")
-    sys.exit(1)
-print("PASS" if tree in listed else "MISS")
-sys.exit(0 if tree in listed else 1)
-PY
-# The fixture's pinned tool order (the real one is scripts/fixed-env.sh): a no-op unless the test sets PINNED_DIR.
-# shellcheck disable=SC2016 # the fixture's fixed-env.sh expands PINNED_DIR when sourced, not this shell
-printf 'PATH="${PINNED_DIR:+$PINNED_DIR:}$PATH"\nexport PATH\n' > "$repo/scripts/fixed-env.sh"
-# shellcheck disable=SC2016 # the suite probe expands its own fixture environment
-printf 'printf "suite started\\n" >"$PASS_TREES.suite"\nexit 4\n' > "$repo/scripts/release-verdict.sh"
 printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- Base.\n' > "$repo/CHANGELOG.md"
 mkdir -p "$repo/src" "$repo/changelog.d"
 commit() { # VERSION MESSAGE -> prints the new sha
@@ -67,8 +49,7 @@ done
 c5=$(commit 0.1.2 "work five")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
-tree() { git -C "$repo" rev-parse "$1^{tree}"; }
-export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
+export AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
 printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"}]]\n' > "$TMP/releases.json"
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
 field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action != "ADVANCE_OK" and .action != "ADVANCE_FAILED" and .action != "ADVANCE_PENDING") | .'"$2" | tail -n 1; }
@@ -78,18 +59,10 @@ field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action !=
 mkdir -p "$TMP/ci-bin"
 cat > "$TMP/ci-bin/gh" <<'SH'
 #!/bin/sh
-[ "$1 $2 $3 $5 $6 $7 $9 ${10}" = 'run list --repo --workflow ci.yml --commit --branch main' ] || exit 92
-sha=$8
-case "${CI_TEST_MODE:-green}" in
-	error) exit 93 ;;
-	missing) printf '[]\n'; exit 0 ;;
-	dispatch) event=workflow_dispatch ;;
-	*) event=push ;;
-esac
-status=success
-[ "$sha" != "${CI_TEST_RED_SHA:-}" ] || status=failure
-printf '[{"databaseId":1,"headSha":"%s","event":"%s","status":"completed","conclusion":"%s"}]\n' \
-	"$sha" "$event" "$status"
+[ "$1 $2 $3 $5 $7 $9 ${10}" = 'run list --repo --workflow --commit --branch main' ] || exit 92
+case "$6" in ci.yml|ci-long.yml) ;; *) exit 92 ;; esac
+jq -cn --arg sha "$8" \
+	'[{databaseId:1,headSha:$sha,headBranch:"main",event:"push",status:"completed",conclusion:"success"}]'
 SH
 chmod +x "$TMP/ci-bin/gh"
 PATH="$TMP/ci-bin:$PATH"
@@ -101,7 +74,6 @@ cat > "$TMP/install-record" <<EOF
 printf '%s\n' "\$1" > "$TMP/installed-version"
 printf '%s\n' "\$1"
 EOF
-tree "$c5" > "$PASS_TREES"
 
 # 1. ADVANCEIDENT1 (ompkit-zxrgx): the unattended advance runs under the service identity, and a
 # metadata PR waiting for review is pending, not a failure.

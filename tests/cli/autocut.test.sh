@@ -1,7 +1,6 @@
 #!/bin/sh
 # autocut.test.sh -- AUTOCUT1 (ompkit-2uubn) contract for scripts/autocut.sh on an owned fixture repo.
-# Each fixture commit carries a stub full-suite-verdict-store.py that answers PASS only for trees listed in
-# $PASS_TREES, so verdicts are planted per tree; release and install are stub commands that record their args.
+# GitHub reports qualification only for listed commits. Release and install are isolated fixture commands.
 set -u
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 AUTOCUT="${AUTOCUT_UNDER_TEST:-$REPO/scripts/autocut.sh}"
@@ -23,24 +22,7 @@ git -C "$repo" config user.email t@example.invalid
 export GIT_CEILING_DIRECTORIES="$TMP"
 git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
-cat > "$repo/scripts/full-suite-verdict-store.py" <<'PY'
-import os, sys
-assert sys.argv[1] == "require-pass" and sys.argv[sys.argv.index("--role") + 1] == "main"
-tree = sys.argv[sys.argv.index("--tree") + 1]
-listed = open(os.environ["PASS_TREES"]).read().split() if os.path.exists(os.environ.get("PASS_TREES", "")) else []
-pinned = os.environ.get("PINNED_DIR")
-# AUTOCUTENV1: like the real store, a verdict is readable only by the interpreter order it was judged under.
-if pinned and not os.environ.get("PATH", "").startswith(pinned + ":"):
-    print("MISS")
-    sys.exit(1)
-print("PASS" if tree in listed else "MISS")
-sys.exit(0 if tree in listed else 1)
-PY
-# The fixture's pinned tool order (the real one is scripts/fixed-env.sh): a no-op unless the test sets PINNED_DIR.
-# shellcheck disable=SC2016 # the fixture's fixed-env.sh expands PINNED_DIR when sourced, not this shell
-printf 'PATH="${PINNED_DIR:+$PINNED_DIR:}$PATH"\nexport PATH\n' > "$repo/scripts/fixed-env.sh"
-# shellcheck disable=SC2016 # the suite probe expands its own fixture environment
-printf 'printf "suite started\\n" >"$PASS_TREES.suite"\nexit 4\n' > "$repo/scripts/release-verdict.sh"
+printf 'printf "suite started\\n" >"$PASS_SHAS.suite"\nexit 4\n' > "$repo/scripts/release-verdict.sh"
 printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- Base.\n' > "$repo/CHANGELOG.md"
 mkdir -p "$repo/src" "$repo/changelog.d"
 commit() { # VERSION MESSAGE -> prints the new sha
@@ -66,7 +48,7 @@ c3=$(commit 0.1.1 "work three")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
 tree() { git -C "$repo" rev-parse "$1^{tree}"; }
-export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
+export PASS_SHAS="$TMP/pass-shas" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
 releases() { # PUBLISHED_AT for v0.1.0
 	printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"%s"}]]\n' "$1" > "$TMP/releases.json"
 }
@@ -79,32 +61,33 @@ field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action !=
 mkdir -p "$TMP/ci-bin"
 cat > "$TMP/ci-bin/gh" <<'SH'
 #!/bin/sh
-[ "$1 $2 $3 $5 $6 $7 $9 ${10}" = 'run list --repo --workflow ci.yml --commit --branch main' ] || exit 92
+[ "$1 $2 $3 $5 $7 $9 ${10}" = 'run list --repo --workflow --commit --branch main' ] || exit 92
 sha=$8
+grep -Fxq "$sha" "$PASS_SHAS" || { printf '[]\n'; exit 0; }
+event=push
+case "$6" in ci.yml|ci-long.yml) ;; *) exit 92 ;; esac
 case "${CI_TEST_MODE:-green}" in
 	error) exit 93 ;;
 	missing) printf '[]\n'; exit 0 ;;
 	dispatch) event=workflow_dispatch ;;
-	*) event=push ;;
 esac
 status=success
 [ "$sha" != "${CI_TEST_RED_SHA:-}" ] || status=failure
-printf '[{"databaseId":1,"headSha":"%s","event":"push","status":"completed","conclusion":"success"},{"databaseId":2,"headSha":"%s","event":"%s","status":"completed","conclusion":"%s"}]\n' \
-	"0000000000000000000000000000000000000000" "$sha" "$event" "$status"
+jq -cn --arg sha "$sha" --arg event "$event" --arg status "$status" \
+	'[{databaseId:1,headSha:("0"*40),headBranch:"main",event:"push",status:"completed",conclusion:"success"},
+	  {databaseId:2,headSha:$sha,headBranch:"main",event:$event,status:"completed",conclusion:$status}]'
 SH
 chmod +x "$TMP/ci-bin/gh"
 PATH="$TMP/ci-bin:$PATH"
 export PATH
 
-# A version bump with no product bead, plus a full-suite PASS and green CI,
-# still cannot cut, including --now: that option only changes the time floor.
-tree "$none" > "$PASS_TREES"
+# A version bump with no product bead still cannot cut, even with hosted qualification.
+echo "$none" > "$PASS_SHAS"
 out=$(sh "$AUTOCUT" plan --repo "$repo" --now 2>&1)
 if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'RELEASE_PRODUCT_FLOOR: 0/1 product beads'; then ok; else bad "zero product beads must wait: $out"; fi
 
-# A locally passing tree still cannot cut from red, absent, unreadable, or
-# input-overridable CI. A passed older candidate may be selected instead.
-tree "$c3" > "$PASS_TREES"
+# Red, absent, unreadable or input-overridable CI cannot authorize a cut.
+echo "$c3" > "$PASS_SHAS"
 for state in red error missing dispatch; do
 	if [ "$state" = red ]; then
 		out=$(CI_TEST_RED_SHA="$c3" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
@@ -114,34 +97,21 @@ for state in red error missing dispatch; do
 	if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'CI_NOT_GREEN'; then
 		ok
 	else
-		bad "CI $state must wait despite full-suite PASS: $out"
+		bad "CI $state must wait: $out"
 	fi
 done
-tree "$c2" >> "$PASS_TREES"
+echo "$c2" >> "$PASS_SHAS"
 out=$(CI_TEST_RED_SHA="$c3" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c2" ]; then ok; else bad "red CI skips newest tree: $out"; fi
 
-# 1. Newest commit FAIL/missing, previous PASS: the PASS one is picked (planted FAIL skips to the previous PASS).
-tree "$c2" > "$PASS_TREES"
-out=$(sh "$AUTOCUT" plan --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c2" ] && [ "$(field "$out" version)" = 0.1.1 ]; then ok; else bad "plan picks newest PASS: $out"; fi
-
-# 1b. AUTOCUTENV1 (ompkit-2uubn): the verdict reader runs under the PATH the candidate's scripts/fixed-env.sh pins, not the caller's.
-# The launchd job's PATH put Homebrew python 3.15 before /usr/bin 3.9.6, so every PASS judged under the pinned order read back MISS.
-mkdir -p "$TMP/pinned"
-ln -sf "$(command -v python3)" "$TMP/pinned/python3"
-tree "$c2" > "$PASS_TREES"
-out=$(PINNED_DIR="$TMP/pinned" sh "$AUTOCUT" plan --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c2" ]; then ok; else bad "pinned-order read finds the PASS: $out"; fi
-
-# 2. Missing PASS refuses without touching the release, install or suite.
-: > "$PASS_TREES"
+# Missing hosted proof refuses without touching the release, install or suite.
+: > "$PASS_SHAS"
 out=$(AUTOCUT_RELEASE_LOCAL="touch $TMP/cut-without-pass" AUTOCUT_INSTALL="touch $TMP/install-without-pass" sh "$AUTOCUT" run --repo "$repo" 2>&1)
-if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'NOT_QUALIFIED(MISS)' \
-	&& [ ! -e "$PASS_TREES.suite" ] && [ ! -e "$TMP/cut-without-pass" ] && [ ! -e "$TMP/install-without-pass" ]; then ok; else bad "no PASS waits: $out"; fi
+if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'no exact main run' \
+	&& [ ! -e "$PASS_SHAS.suite" ] && [ ! -e "$TMP/cut-without-pass" ] && [ ! -e "$TMP/install-without-pass" ]; then ok; else bad "missing hosted qualification waits: $out"; fi
 
 # 3. A stable release at 00:30Z blocks the 21:30Z cut, even with --now and a zero optional floor.
-tree "$c3" > "$PASS_TREES"
+echo "$c3" > "$PASS_SHAS"
 mkdir -p "$TMP/clock"
 cat > "$TMP/clock/date" <<'SH'
 #!/bin/sh
@@ -181,12 +151,12 @@ releases "2026-01-01T00:00:00Z"
 c4=$(commit 0.1.0 "unprepared work")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
-tree "$c4" > "$PASS_TREES"
+echo "$c4" > "$PASS_SHAS"
 out=$(sh "$AUTOCUT" plan --repo "$repo" 2>&1)
 if [ "$(field "$out" action)" = WAIT ] && printf '%s' "$out" | grep -q 'version-0.1.0'; then ok; else bad "unprepared version waits: $out"; fi
 
 # 5. run --dry-run: release-local gets the exact version, source and --dry-run; nothing installed.
-tree "$c3" > "$PASS_TREES"
+echo "$c3" > "$PASS_SHAS"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/release-args"\n' "$TMP" > "$TMP/release-stub"
 out=$(AUTOCUT_RELEASE_LOCAL="sh $TMP/release-stub" AUTOCUT_INSTALL="false" sh "$AUTOCUT" run --repo "$repo" --dry-run 2>&1)
 if [ "$(field "$out" action)" = CUT ] && [ "$(cat "$TMP/release-args")" = "--version 0.1.1 --source $c3 --dry-run" ]; then ok; else bad "dry run args: $out / $(cat "$TMP/release-args" 2>/dev/null)"; fi
@@ -228,7 +198,7 @@ EOF
 c5=$(commit 0.1.2 "release stub in tree")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
-tree "$c5" > "$PASS_TREES"
+echo "$c5" > "$PASS_SHAS"
 out=$(AUTOCUT_INSTALL="echo" sh "$TMP/driver/scripts/autocut.sh" run --repo "$repo" 2>&1)
 clone_args=$(sed -n 1p "$TMP/clone-args" 2>/dev/null); clone_here=$(sed -n 2p "$TMP/clone-args" 2>/dev/null); clone_head=$(sed -n 3p "$TMP/clone-args" 2>/dev/null)
 if [ "$(field "$out" action)" = CUT ] && [ "$(field "$out" source)" = "$c5" ] \
@@ -389,7 +359,7 @@ draft_releases() { # TAG... -> the published v0.1.0 plus one draft row per tag
 	printf '[[%s]]\n' "$rows" > "$TMP/releases.json"
 }
 draft_releases v0.0.9 v0.2.9 v0.3.0
-: > "$PASS_TREES"
+: > "$PASS_SHAS"
 mkdir -p "$TMP/clock2"
 cat > "$TMP/clock2/date" <<EOF
 #!/bin/sh

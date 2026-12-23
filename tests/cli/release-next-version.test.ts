@@ -285,25 +285,17 @@ function sameDayFixture(label: string): Fixture {
 	return f;
 }
 
-// The cadence throttle is gone, so the exact-tree PASS gate is the refusal that must survive it. The control run
-// proves a same-day publication reaches the source selection; the plant proves the refusal comes from the verdict
-// gate itself, because replacing that producer with a stub prints PASS and admits the unqualified cut.
-test("cadence-refuse planted: an unqualified same-day cut is still refused by the exact-tree PASS gate", () => {
+// Same-day cuts are no longer throttled, but still require both exact hosted checks.
+test("cadence-refuse planted: a same-day cut with red hosted long CI remains refused", () => {
 	const f = sameDayFixture("release-cadence-refuse");
 	const main = originMain(f);
 	const sameDay = runPreflight(f, "1.2.4", main);
 	expect(sameDay.rc, decode(sameDay.stderr)).toBe(0);
 	expect(decode(sameDay.stderr)).not.toContain("RELEASE_CADENCE_WAIT");
-	copyFileSync(join(ROOT, "scripts/full-suite-verdict-store.py"), join(f.repo, "scripts/full-suite-verdict-store.py"));
-	const tree = f.git(f.repo, "rev-parse", "HEAD^{tree}");
-	const args = ["sh", join(f.repo, "scripts/release-preflight.sh"), "verdict", f.repo, tree, f.repo];
-	const refused = runFixture(args, { cwd: f.repo, env: f.env, floor_s: 60 });
-	expect(refused.rc, `${decode(refused.stdout)}${decode(refused.stderr)}`).not.toBe(0);
-	expect(decode(refused.stdout).trim()).not.toBe("PASS");
-	writeFileSync(join(f.repo, "scripts/full-suite-verdict-store.py"), 'print("PASS")\nraise SystemExit(0)\n');
-	const planted = runFixture(args, { cwd: f.repo, env: f.env, floor_s: 60 });
-	expect(planted.rc, `${decode(planted.stdout)}${decode(planted.stderr)}`).toBe(0);
-	expect(decode(planted.stdout).trim()).toBe("PASS");
+	f.env.RELEASE_TEST_HOSTED_CI_RED = "1";
+	const refused = runPreflight(f, "1.2.4", main);
+	expect(refused.rc, decode(refused.stderr)).toBe(4);
+	expect(decode(refused.stderr)).toContain(`CI_NOT_GREEN sha=${main} workflow=ci-long.yml run=1 status=completed conclusion=failure`);
 	expect(originMain(f)).toBe(main);
 }, fixtureDeadlineS(60) * 1_000);
 

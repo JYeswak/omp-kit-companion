@@ -171,7 +171,8 @@ class Fixture:
     def install(self) -> None:
         scripts = self.repo / "scripts"
         scripts.mkdir(exist_ok=True)
-        for name in ("install-pre-push-gate.sh", "pre-push-gate.sh", "check-staged-board-reservations.sh"):
+        for name in ("install-pre-push-gate.sh", "pre-push-gate.sh", "check-staged-board-reservations.sh",
+                     "pysafe.py", "release-preflight.sh"):
             shutil.copyfile(ROOT / "scripts" / name, scripts / name)
         self.run("sh", str(scripts / "install-pre-push-gate.sh"))
         member = self.hooks / "hooks.d/pre-commit" / BOARD_MEMBER

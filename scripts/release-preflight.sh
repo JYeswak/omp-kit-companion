@@ -17,13 +17,6 @@ release_preflight_attestation() {
 		printf 'source release.yml has no attest-local job (LOCAL-RELEASE-V1)\n'; return 1;
 	}
 }
-release_preflight_verdict() (
-	# REPO TREE SOURCE_EXPORT; pin before selecting the Python interpreter.
-	cd "$3/scripts" || exit 1
-	# shellcheck source=scripts/fixed-env.sh
-	. ./fixed-env.sh
-	python3 -B -m full-suite-verdict-store require-pass --repo "$1" --tree "$2" --role main --judge-root "$3" --suite-root "$3"
-)
 release_preflight_published_base() {
 	jq -er '[.[][] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last'
 }
@@ -36,7 +29,7 @@ release_preflight_hotfix_decision() {
 release_preflight_cadence() (
 	# HOTFIX_DECISION [RELEASES_JSON]. CADENCERETIRE1 (J-2026-12-14-03): the one-stable-release-per-UTC-day
 	# cadence is retired, so a same-day publication is never throttled here. Every other gate still refuses an
-	# unqualified cut (exact-tree PASS, hosted CI, signing, provenance, verify, install smoke). The hosted clock
+	# unqualified cut (exact hosted qualification, signing, provenance, verify, install smoke). The hosted clock
 	# is still read so an unreadable or future published_at is an error rather than a silent waiver, and a
 	# caller that asks for a decision still gets it recorded.
 	decision=$1
@@ -229,37 +222,51 @@ release_preflight_next_version() {
 	fi
 }
 
-release_preflight_ci() {
-	# A dispatched run can check out inputs.source_sha instead of its head SHA.
+release_preflight_ci() (
 	repository=$1
 	sha=$2
-	case "$sha" in *[!0-9a-f]*|'') printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; return 1 ;; esac
-	[ "${#sha}" = 40 ] || { printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; return 1; }
-	if ! runs=$(gh run list --repo "$repository" --workflow ci.yml --commit "$sha" --branch main --limit 20 \
-		--json databaseId,headSha,status,conclusion,event); then
-		printf 'CI_NOT_GREEN sha=%s reason=lookup-failed\n' "$sha"
-		return 1
-	fi
-	if ! row=$(printf '%s\n' "$runs" | jq -er --arg sha "$sha" '
-		[.[] | select(.headSha == $sha and (.event == "push" or .event == "schedule"))]
-		| sort_by(.databaseId) | last
-		| select((.databaseId | type) == "number" and .databaseId > 0 and (.status | type) == "string")
-		| if .status == "completed" and .conclusion == "success" then
-			"CI_GREEN sha=\($sha) run=\(.databaseId) conclusion=success"
-		  else
-			"CI_NOT_GREEN sha=\($sha) run=\(.databaseId) status=\(.status) conclusion=\(.conclusion // "none")"
-		  end'); then
-		printf 'CI_NOT_GREEN sha=%s reason=no-readable-push-or-scheduled-run\n' "$sha"
-		return 1
-	fi
-	printf '%s\n' "$row"
-	case "$row" in 'CI_GREEN '*) return 0 ;; *) return 1 ;; esac
-}
+	case "$sha" in *[!0-9a-f]*|'') printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; exit 1 ;; esac
+	[ "${#sha}" = 40 ] || { printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; exit 1; }
+	overall=0
+	for workflow in ci.yml ci-long.yml; do
+		if ! runs=$(gh run list --repo "$repository" --workflow "$workflow" --commit "$sha" --branch main --event push \
+			--limit 20 --json databaseId,headSha,headBranch,status,conclusion,event); then
+			printf 'CI_NOT_GREEN sha=%s workflow=%s: could not read GitHub\n' "$sha" "$workflow"
+			overall=1
+			continue
+		fi
+		# A dispatch may test inputs other than the run's commit. Only actual main pushes count.
+		record=$(printf '%s\n' "$runs" | jq -er --arg sha "$sha" '
+			[.[] | select(.headSha == $sha and .headBranch == "main" and .event == "push")]
+			| max_by(.databaseId)
+			| select((.databaseId | type) == "number" and .databaseId > 0 and (.status | type) == "string")
+			| [.databaseId, .status, (if (.conclusion // "") == "" then "none" else .conclusion end)]
+			| @tsv
+		' 2>/dev/null) || {
+			printf 'CI_NOT_GREEN sha=%s workflow=%s: no exact main run\n' "$sha" "$workflow"
+			overall=1
+			continue
+		}
+		IFS="$(printf '\t')" read -r id status conclusion <<EOF
+$record
+EOF
+		if [ "$status:$conclusion" = completed:success ]; then
+			printf 'CI_GREEN sha=%s workflow=%s run=%s conclusion=success\n' "$sha" "$workflow" "$id"
+			continue
+		fi
+		printf 'CI_NOT_GREEN sha=%s workflow=%s run=%s status=%s conclusion=%s\n' "$sha" "$workflow" "$id" "$status" "$conclusion"
+		case "$status" in
+			queued|in_progress|waiting|pending|requested) [ "$overall" -ne 0 ] || overall=75 ;;
+			*) overall=1 ;;
+		esac
+	done
+	exit "$overall"
+)
 
 check=${1:-}
 [ "$#" -eq 0 ] || shift
 case "$check" in
-	version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision|emergency|emergency_marker|emergency_draft|emergency_install)
+	version|signing|attestation|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision|emergency|emergency_marker|emergency_draft|emergency_install)
 		"release_preflight_$check" "$@" ;;
-	*) printf 'release-preflight: expected version|signing|attestation|verdict|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision|emergency|emergency_marker|emergency_draft|emergency_install\n' >&2; exit 2 ;;
+	*) printf 'release-preflight: expected version|signing|attestation|releases|export|next_version|ci|product_beads|current_product_beads|cadence|hotfix_decision|emergency|emergency_marker|emergency_draft|emergency_install\n' >&2; exit 2 ;;
 esac

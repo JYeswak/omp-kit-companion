@@ -112,8 +112,10 @@ F=$(new_repo checkfresh)
 mkdir -p "$F/.git/hooks/hooks.d/pre-push"
 printf 'dummy\n' > "$F/.git/hooks/hooks.d/pre-push/00-dummy"
 cp "$SCRIPTS/pre-push-gate.sh" "$F/.git/hooks/hooks.d/pre-push/40-omp-kit-fresh-gate"
-cp "$SCRIPTS/pysafe.py" "$F/.git/hooks/hooks.d/pre-push/pysafe.py"
-chmod -x "$F/.git/hooks/hooks.d/pre-push/pysafe.py"
+for helper in pysafe.py release-preflight.sh; do
+	cp "$SCRIPTS/$helper" "$F/.git/hooks/hooks.d/pre-push/$helper"
+	chmod -x "$F/.git/hooks/hooks.d/pre-push/$helper"
+done
 mkdir -p "$F/.git/hooks/hooks.d/pre-commit"
 cp "$SCRIPTS/check-staged-board-reservations.sh" "$F/.git/hooks/hooks.d/pre-commit/50-omp-kit-board-reservations"
 F_BEFORE=$(snapshot "$F")
@@ -142,7 +144,7 @@ ok "$rc" "2" "check-norepo-rc"
 # is a disposable kit copy (the installer resolves its own checkout as ROOT) with a PATH `am` that records any call.
 K=$(new_repo bk)
 mkdir -p "$K/scripts" "$K/.git/hooks/hooks.d/pre-commit" "$K/.git/hooks/hooks.d/pre-push" "$TMP/bin"
-cp "$SCRIPTS/install-pre-push-gate.sh" "$SCRIPTS/pre-push-gate.sh" "$SCRIPTS/check-staged-board-reservations.sh" "$SCRIPTS/pysafe.py" "$K/scripts/"
+cp "$SCRIPTS/install-pre-push-gate.sh" "$SCRIPTS/pre-push-gate.sh" "$SCRIPTS/check-staged-board-reservations.sh" "$SCRIPTS/pysafe.py" "$SCRIPTS/release-preflight.sh" "$K/scripts/"
 for hook in pre-commit pre-push; do printf '#!/bin/sh\n# hooks.d %s\nexit 0\n' "$hook" > "$K/.git/hooks/$hook"; chmod +x "$K/.git/hooks/$hook"; done
 for old in pre-commit/50-agent-mail.py pre-push/50-agent-mail.py pre-commit/10-omp-kit-storage-root; do printf 'old\n' > "$K/.git/hooks/hooks.d/$old"; done
 printf '#!/bin/sh\nprintf called >> "%s/am-called"\nexit 0\n' "$TMP" > "$TMP/bin/am"; chmod +x "$TMP/bin/am"
@@ -164,6 +166,11 @@ if sh "$K/scripts/install-pre-push-gate.sh" --check "$K" >"$TMP/pysafe-missing.l
 ok "$rc" "3" "planted-missing-pysafe-refused"
 ok_grep "$TMP/pysafe-missing.log" "MISSING installed member: .*hooks.d/pre-push/pysafe.py" "planted-missing-pysafe-named"
 mv "$TMP/pysafe.saved" "$K/.git/hooks/hooks.d/pre-push/pysafe.py"
+mv "$K/.git/hooks/hooks.d/pre-push/release-preflight.sh" "$TMP/release-preflight.saved"
+if sh "$K/scripts/install-pre-push-gate.sh" --check "$K" >"$TMP/preflight-missing.log" 2>&1; then rc=0; else rc=$?; fi
+ok "$rc" "3" "planted-missing-hosted-checker-refused"
+ok_grep "$TMP/preflight-missing.log" "MISSING installed member: .*hooks.d/pre-push/release-preflight.sh" "planted-missing-hosted-checker-named"
+mv "$TMP/release-preflight.saved" "$K/.git/hooks/hooks.d/pre-push/release-preflight.sh"
 
 # 9. A non-kit repo's own pre-push hook stays intact, and uncommitted kit
 # scripts cannot make the archive gate installable. The parent witness runs

@@ -3,9 +3,7 @@
 #
 # A release is a scheduled read of verdicts already produced as work lands:
 #   plan  pick the newest first-parent origin/main commit since the latest published release whose package.json
-#         version is newer than that release and untagged, and whose exact tree has a reusable main-role
-#         full-suite PASS (read through that commit's own full-suite-verdict-store.py, as release-local does).
-#         A FAIL or missing verdict is skipped. Hosted CI must also be green on the exact source.
+#         version is newer than that release and untagged, and whose exact commit passed hosted qualification.
 #   run   plan; when a candidate exists and the floor has passed (--floor-hours since the latest release, default
 #         12, J-2026-10-29-13) or --now is given, cut it with release-local.sh --version V --source SHA, then
 #         install it (gh release download + omp-kit update --apply) and read the version back. After public
@@ -207,7 +205,7 @@ source_sha='' version='' skipped='' resume=0
 # AUTOCUTRESUME1 (ompkit-sx22n): v0.2.174 was tagged as a draft, attest failed twice on a GitHub 502, and every later
 # run skipped its commit as "tagged" while newer main commits still stated 0.2.174, so the release line stopped until a
 # hand resume. A kept draft is therefore resumed here before any candidate is considered. release-local's resume stage
-# re-checks the tag, hosted main, the stated version, CI and the main-role verdict itself.
+# re-checks the tag, hosted main, the stated version and hosted qualification itself.
 RESUME_EVERY=3600
 DRAFT_FILTER='[.[][] | select(.draft == true and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) | .tag_name] | unique | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | reverse | .[]'
 if [ "$dry_run" = 0 ]; then
@@ -269,18 +267,6 @@ for sha in $candidates; do
 		skipped="$skipped ${sha%"${sha#??????????}"}:product-bead-floor"
 		continue
 	}
-	export_dir="$WORK/export.$sha"
-	mkdir -p "$export_dir"
-	git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir" || { skipped="$skipped ${sha%"${sha#??????????}"}:no-export"; continue; }
-	tree=$(git -C "$ROOT" rev-parse "$sha^{tree}")
-	# The readback uses the candidate's pinned interpreter and judge, not launchd's PATH order.
-	verdict_rc=0
-	verdict=$(run_bounded --timeout 30 -- \
-		sh "$scripts/release-preflight.sh" verdict "$ROOT" "$tree" "$export_dir") || verdict_rc=$?
-	if [ "$verdict_rc" -ne 0 ] || [ "$verdict" != PASS ]; then
-		skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(${verdict:-unavailable})"
-		continue
-	fi
 	ci=$(run_bounded --timeout 40 -- \
 		sh "$scripts/release-preflight.sh" ci "$REPO_SLUG" "$sha") || {
 		skipped="$skipped ${sha%"${sha#??????????}"}:${ci:-CI_NOT_GREEN lookup-failed}"
@@ -373,7 +359,7 @@ if [ -z "$source_sha" ]; then
 			fi
 		fi
 	fi
-	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version, a main-role PASS and green CI;${skipped:- no candidates}"
+	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version and green hosted qualification;${skipped:- no candidates}"
 	exit 0
 fi
 age_h=$(( ($(date +%s) - base_epoch) / 3600 ))
@@ -382,7 +368,7 @@ if [ "$resume" = 0 ] && [ -z "$hotfix" ] && [ "$now" = 0 ] && [ "$age_h" -lt "$f
 	exit 0
 fi
 if [ "$mode" = plan ]; then
-	decide CUT "planned: newest main-role PASS with green CI and an untagged newer version ($ci)" "$source_sha" "$version"
+	decide CUT "planned: newest commit with green hosted qualification and an untagged newer version ($ci)" "$source_sha" "$version"
 	exit 0
 fi
 

@@ -11,6 +11,65 @@ import { gitFixtureEnv } from "./release-fixture.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 
+const hostedSource = "a".repeat(40);
+for (const [mode, expected] of [
+	["green", "CI_GREEN"], ["red", "conclusion=failure"], ["missing", "no exact main run"],
+	["running", "status=in_progress"], ["wrong-sha", "no exact main run"],
+	["unreachable", "could not read GitHub"], ["wrong-event", "no exact main run"], ["red-release-only", "CI_GREEN"],
+] as const) {
+	test(`hosted release qualification: ${mode}`, () => {
+		const work = ownedTmp("hosted-release-verdict");
+		try {
+			const gitEnv = gitFixtureEnv(work.path);
+			const gh = join(work.path, "gh");
+			const proof = join(work.path, "suite-started");
+			writeFileSync(gh, `#!/bin/sh
+[ "$1 $2" = "run list" ] || exit 91
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = --workflow ]; then workflow=$2; break; fi
+	shift
+done
+sha=$TEST_SHA
+status=completed conclusion=success event=push id=10
+case "$workflow" in
+ci.yml) ;;
+ci-long.yml)
+	id=20
+	case "$TEST_MODE" in
+	red) conclusion=failure ;;
+	missing) echo '[]'; exit 0 ;;
+	running) status=in_progress conclusion='' ;;
+	wrong-sha) sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+	unreachable) exit 1 ;;
+	wrong-event) event=workflow_dispatch ;;
+	esac ;;
+release.yml) id=30 event=workflow_dispatch conclusion=failure ;;
+*) exit 92 ;;
+esac
+jq -cn --argjson id "$id" --arg sha "$sha" --arg status "$status" --arg conclusion "$conclusion" --arg event "$event" \
+	'[{databaseId:$id,headSha:$sha,headBranch:"main",status:$status,conclusion:$conclusion,event:$event}]'
+`, { mode: 0o755 });
+			for (const name of ["bun", "python3", "python"]) {
+				writeFileSync(join(work.path, name), '#!/bin/sh\nprintf "started\\n" > "$TEST_SUITE_MARKER"\nexit 93\n', { mode: 0o755 });
+			}
+			const result = runSync(["sh", join(ROOT, "scripts/release-preflight.sh"), "ci", "fixture/release", hostedSource], {
+				cwd: ROOT, env: { ...gitEnv, PATH: `${work.path}:${gitEnv.PATH ?? ""}`, TEST_SHA: hostedSource, TEST_MODE: mode, TEST_SUITE_MARKER: proof },
+				deadline_s: fixtureDeadlineS(5),
+			});
+			const out = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+			const shouldPass = mode === "green" || mode === "red-release-only";
+			expect(result.rc, out).toBe(shouldPass ? 0 : mode === "running" ? 75 : 1);
+			expect(out).toContain(expected);
+			if (shouldPass) {
+				expect(out).toContain("workflow=ci.yml");
+				expect(out).toContain("workflow=ci-long.yml");
+				expect(out).not.toContain("workflow=release.yml");
+			}
+			expect(existsSync(proof)).toBe(false);
+		} finally { work.cleanup(); }
+	}, fixtureDeadlineS(10) * 1000);
+}
+
 test("release gate refuses a kit rule with its fire fixture removed", () => {
 	const work = realpathSync(ownedTmp("kitpost-gate", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 	const cases = join(ROOT, "cases", "cases.tsv");
@@ -482,7 +541,7 @@ test("EMERGENCYCUT1 the local cutter and hosted publication consume the permit o
 	// The floor and CI gates precede the tag push; the permit digest enters the draft body and is re-read before attest.
 	const push = script.indexOf('push --porcelain origin "$SOURCE:refs/tags/v$VERSION"');
 	expect(push).toBeGreaterThan(0);
-	for (const gate of ["product_beads", '"$ROOT/scripts/release-preflight.sh" ci "$REPO"', "floor_gate ||", "require_main_verdict"])
+	for (const gate of ["product_beads", '"$ROOT/scripts/release-preflight.sh" ci "$REPO"', "floor_gate ||"])
 	{
 		expect(script.indexOf(gate), gate).toBeGreaterThan(0);
 		expect(script.indexOf(gate), gate).toBeLessThan(push);

@@ -11,7 +11,7 @@ const repo = join(work.path, "repo");
 mkdirSync(repo);
 const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: work.path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
 	GIT_DIR: undefined, GIT_INDEX_FILE: undefined, GIT_WORK_TREE: undefined, BEADS_DB: undefined, BEADS_DIR: undefined,
-	FULL_SUITE_VERDICT_CACHE_DIR: join(work.path, "cache"), GIT_AUTHOR_NAME: "fixture", GIT_COMMITTER_NAME: "fixture",
+	GIT_AUTHOR_NAME: "fixture", GIT_COMMITTER_NAME: "fixture",
 	GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 function run(argv: string[], extra: Record<string, string> = {}) {
@@ -27,8 +27,7 @@ function file(path: string, body: string) {
 	mkdirSync(dirname(join(repo, path)), { recursive: true });
 	writeFileSync(join(repo, path), body);
 }
-// Real, deliberately tiny repository: the actual suite/store produce the main PASS.
-// GitHub transport is a fixture; source, runtime, suite and both release preflight predicates are real.
+// The repository and preflight predicates are real; only GitHub's run responses are fixtures.
 let source = "";
 let belowFloor = "";
 function setup() {
@@ -41,17 +40,26 @@ function setup() {
 case "$1 $2" in
   "api --paginate") printf '%s\\n' '[[{"tag_name":"v0.2.98","draft":false,"prerelease":false}]]' ;;
   "run list")
-    sha=$(git rev-parse HEAD) || exit 96
-    conclusion=success
-    case "\${RELEASE_READY_FIXTURE_CI:-green}" in
-      green) ;;
-      red) conclusion=failure ;;
-      missing) printf '[]\\n'; exit 0 ;;
-      wrong-sha) sha=$(git rev-parse HEAD^) || exit 96 ;;
-      unavailable) exit 97 ;;
+    sha=$8
+    conclusion=success status=completed id=42
+    case "$6" in
+      ci.yml) [ "$sha" = "$(git rev-parse HEAD)" ] || { printf '[]\\n'; exit 0; } ;;
+      ci-long.yml) id=43 ;;
       *) exit 98 ;;
     esac
-    printf '[{"databaseId":42,"headSha":"%s","status":"completed","conclusion":"%s","event":"push"}]\\n' "$sha" "$conclusion"
+    if [ "$6" = ci-long.yml ]; then
+      case "\${RELEASE_READY_FIXTURE_CI:-green}" in
+        green) ;;
+        red) conclusion=failure ;;
+        missing) printf '[]\\n'; exit 0 ;;
+        wrong-sha) sha=$(git rev-parse HEAD^) || exit 96 ;;
+        running) status=in_progress conclusion='' ;;
+        unavailable) exit 97 ;;
+        *) exit 98 ;;
+      esac
+    fi
+    jq -cn --argjson id "$id" --arg sha "$sha" --arg status "$status" --arg conclusion "$conclusion" \
+      '[{databaseId:$id,headSha:$sha,headBranch:"main",status:$status,conclusion:$conclusion,event:"push"}]'
     ;;
   *) exit 97 ;;
 esac
@@ -94,10 +102,6 @@ esac
 	}
 	const candidate = git("rev-parse", "HEAD");
 	git("update-ref", "refs/remotes/origin/main", candidate);
-	const verdict = run(["sh", join(repo, "scripts/full-suite-verdict.sh"), "--repo", repo, "--commit", candidate, "--judge-role", "main"],
-		{ FULL_SUITE_REMOTE: "0" });
-	expect(verdict.rc, text(verdict.stdout) + text(verdict.stderr)).toBe(0);
-	expect(text(verdict.stdout)).toContain("FULL-SUITE: VERDICT PASS");
 	source = candidate;
 }
 function readiness(extra: Record<string, string> = {}) {
@@ -243,7 +247,7 @@ fi
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-test("ready exact origin/main fixture reports READY; runtime-id mismatch is NOT-READY", () => {
+test("ready exact origin/main fixture reports READY without a stored verdict", () => {
 	setup();
 	const index = join(repo, ".git", "index");
 	const readme = join(repo, "README.md");
@@ -256,7 +260,9 @@ test("ready exact origin/main fixture reports READY; runtime-id mismatch is NOT-
 	expect(ready.status).toBe("READY");
 	expect(ready.commit).toBe(source);
 	expect(readFileSync(index).equals(before), "readiness probe refreshed a shared index").toBe(true);
-	expect(ready.checks).toContainEqual({ name: "hosted-ci", ok: true, detail: `CI_GREEN sha=${source} run=42 conclusion=success` });
+	expect(ready.checks).toContainEqual({ name: "hosted-ci", ok: true, detail: [
+		["ci.yml", 42], ["ci-long.yml", 43],
+	].map(([workflow, id]) => `CI_GREEN sha=${source} workflow=${workflow} run=${id} conclusion=success`).join("\n") });
 	const floor = ready.checks.find((row: { name: string }) => row.name === "product-bead-floor");
 	expect(JSON.parse(floor.detail)).toMatchObject({ count: 10, remaining: 0, source_sha: source });
 	const doctor = run(["bun", join(ROOT, "src/cli.ts"), "doctor", "--scope", "release", "--project", repo, "--json"]);
@@ -264,10 +270,6 @@ test("ready exact origin/main fixture reports READY; runtime-id mismatch is NOT-
 	const diagnosed = JSON.parse(text(doctor.stdout)).data;
 	expect(diagnosed.overall).toBe("OK");
 	expect(diagnosed.findings.find((row: { component: string }) => row.component === "release").evidence.commit).toBe(source);
-	const negative = readiness({ FULL_SUITE_RUNTIME_ID: "planted-runtime-change" });
-	expect(negative.rc, negative.out + negative.err).toBe(1);
-	expect(JSON.parse(negative.out).line).toContain("NOT-READY");
-	expect(JSON.parse(negative.out).line).toContain("RUNTIME_MISMATCH");
 	file("README.md", readFileSync(join(repo, "README.md"), "utf8") + "uncommitted peer edit\n");
 	const dirty = JSON.parse(readiness().out);
 	expect(dirty.status).toBe("NOT-READY");
@@ -278,10 +280,11 @@ test("ready exact origin/main fixture reports READY; runtime-id mismatch is NOT-
 test("CIGATE1: release doctor names red, missing, wrong-SHA and unavailable hosted CI", () => {
 	setup();
 	for (const [mode, reason] of [
-		["red", "run=42 status=completed conclusion=failure"],
-		["missing", "reason=no-readable-push-or-scheduled-run"],
-		["wrong-sha", "reason=no-readable-push-or-scheduled-run"],
-		["unavailable", "reason=lookup-failed"],
+		["red", " run=43 status=completed conclusion=failure"],
+		["missing", ": no exact main run"],
+		["wrong-sha", ": no exact main run"],
+		["running", " run=43 status=in_progress conclusion=none"],
+		["unavailable", ": could not read GitHub"],
 	] as const) {
 		const doctor = run(["bun", join(ROOT, "src/cli.ts"), "doctor", "--scope", "release", "--project", repo, "--json"],
 			{ RELEASE_READY_FIXTURE_CI: mode });
@@ -291,7 +294,7 @@ test("CIGATE1: release doctor names red, missing, wrong-SHA and unavailable host
 		const release = diagnosed.findings.find((row: { component: string }) => row.component === "release");
 		expect(release, mode).toMatchObject({ status: "FAIL", evidence: { status: "NOT-READY", commit: source } });
 		expect(release.evidence.checks.filter((row: { ok: boolean }) => !row.ok)).toEqual([
-			{ name: "hosted-ci", ok: false, detail: `CI_NOT_GREEN sha=${source} ${reason}` },
+			{ name: "hosted-ci", ok: false, detail: expect.stringContaining(`CI_NOT_GREEN sha=${source} workflow=ci-long.yml${reason}`) },
 		]);
 	}
 }, fixtureDeadlineS(180) * 1000);
@@ -322,7 +325,6 @@ test("an unqualified source without ship signing remains NOT-READY", () => {
 	expect(report.line).toContain("NOT-READY");
 	const failed = report.checks.filter((row: { ok: boolean }) => !row.ok).map((row: { name: string }) => row.name);
 	expect(failed).toContain("ship-signing");
-	expect(failed).toContain("main-verdict");
 }, fixtureDeadlineS(180) * 1000);
 
 test("an already tagged main version requires the next version rather than re-cutting the published version", () => {

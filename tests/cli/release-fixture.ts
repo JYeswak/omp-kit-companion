@@ -129,8 +129,12 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 case "$*" in
 	"api --paginate --slurp "*) printf '[[{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"%s"}]]\\n' "\${RELEASE_TEST_PUBLISHED_AT:-2020-01-01T00:00:00Z}" ;;
 	"run list "*)
-		[ "$5 $6 $7 $8" = "--workflow ci.yml --commit ${head}" ] || exit 98
-		printf '[{"headSha":"%s","event":"push","status":"completed","conclusion":"success","databaseId":1}]\\n' "$8" ;;
+		[ "$5 $7 $8" = "--workflow --commit ${head}" ] || exit 98
+		case "$6" in ci.yml|ci-long.yml) ;; *) exit 98 ;; esac
+		conclusion=success
+		if [ "$6" = ci-long.yml ] && [ "\${RELEASE_TEST_HOSTED_CI_RED:-0}" = 1 ]; then conclusion=failure; fi
+		jq -cn --arg sha "$8" --arg conclusion "$conclusion" \
+			'[{headSha:$sha,headBranch:"main",event:"push",status:"completed",conclusion:$conclusion,databaseId:1}]' ;;
 	*) echo "unexpected gh $*" >&2; exit 97 ;;
 esac
 `);

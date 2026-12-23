@@ -374,7 +374,6 @@ function initFixtureRepo(work: string, env: Record<string, string>): string {
 	if (result.rc !== 0) throw new Error(new TextDecoder().decode(result.stderr));
 	return repo;
 }
-const qualification = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\t# A preparation never locks', "substep source.spawn-smoke");
 
 function expectSubstepTiming(output: string, name: string): void {
 	const prefix = `== substep ${name}`;
@@ -557,64 +556,6 @@ wait "$publisher"
 		} finally { tmp.cleanup(); }
 	}
 }, fixtureDeadlineS(25) * 1_000);
-
-for (const verdict of ["PASS", "flakes", "MISS", "FAIL", "RUNTIME_MISMATCH", "rc0-not-pass"] as const) {
-	test(`release qualification ${verdict} reads the exact-source main verdict without starting a suite`, async () => {
-		const work = realpathSync(ownedTmp("release-verdict-read", { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
-		const env = gitFixtureEnv(work);
-		const repo = initFixtureRepo(work, env);
-		const scriptDir = join(repo, "scripts"), judge = join(work, "export"), bin = join(work, "bin");
-		for (const dir of [scriptDir, join(judge, "scripts"), bin]) mkdirSync(dir, { recursive: true });
-		cpSync(join(ROOT, "scripts/release-preflight.sh"), join(scriptDir, "release-preflight.sh"));
-		writeFileSync(join(judge, "scripts/fixed-env.sh"), ":\n");
-		writeFileSync(join(scriptDir, "release-verdict.sh"), 'printf "suite started\\n" >"$RELEASE_TEST_WORK/producer"\nexit 4\n');
-		const mismatch = "RUNTIME_MISMATCH stored env-aaaa current env-bbbb (stored PASS)";
-		writeFileSync(join(bin, "python3"), `#!/bin/sh
-case "$1" in -B) shift 2 ;; esac
-printf '%s\\n' "$*" >>"$RELEASE_TEST_WORK/reads"
-if [ "$2" = flakes ]; then
-  [ "$RELEASE_TEST_VERDICT" != flakes ] || printf 'tests/cli/once_test.py\\n'
-  exit 0
-fi
-case "$RELEASE_TEST_VERDICT" in
-  PASS|flakes) echo PASS ;;
-  rc0-not-pass) echo MISS ;;
-  RUNTIME_MISMATCH) echo ${JSON.stringify(mismatch)}; exit 1 ;;
-  *) echo "$RELEASE_TEST_VERDICT"; exit 1 ;;
-esac
-`);
-		chmodSync(join(bin, "python3"), 0o755);
-		try {
-			const source = "0123456789012345678901234567890123456789";
-			const result = await runFixtureAsync(["bash", "-c", `${stagePrelude}
-ROOT="$WORK/repo"; SRC="$WORK/export"; SOURCE=${source}; source_tree=exact-tree; PREPARE_ONLY=0
-${qualification}
-substep ''`, "release-verdict-test", work], {
-				cwd: ROOT, env: { ...env, PATH: `${bin}:${env.PATH ?? ""}`, RELEASE_TEST_WORK: work, RELEASE_TEST_VERDICT: verdict }, floor_s: 10,
-			});
-			const stdout = new TextDecoder().decode(result.stdout);
-			const stderr = new TextDecoder().decode(result.stderr);
-			expect(existsSync(join(work, "producer")), stderr).toBe(false);
-			const reads = readFileSync(join(work, "reads"), "utf8").trim().split("\n");
-			const pass = verdict === "PASS" || verdict === "flakes";
-			expect(result.rc, stderr).toBe(pass ? 0 : 4);
-			expect(reads.map(line => line.split(" ")[1])).toEqual(pass ? ["require-pass", "flakes"] : ["require-pass"]);
-			for (const read of reads) {
-				expect(read).toContain(`--repo ${repo} --tree exact-tree --role main`);
-				expect(read).toContain(`--judge-root ${judge} --suite-root ${judge}`);
-			}
-			if (pass) {
-				expect(stdout).toContain("full-suite verdict exact-tree: PASS (main role)");
-				expectSubstepTiming(stdout, "verdict.readback");
-			} else {
-				expect(stderr).toContain(`NOT_QUALIFIED: source ${source}`);
-				expect(stderr).toContain(verdict === "RUNTIME_MISMATCH" ? mismatch : verdict === "rc0-not-pass" ? "MISS" : verdict);
-			}
-			if (verdict === "flakes") expect(stdout).toContain("== full-suite flake: tests/cli/once_test.py (passed on single rerun)");
-			else expect(stdout).not.toContain("full-suite flake:");
-		} finally { rmSync(work, { recursive: true, force: true }); }
-	}, fixtureDeadlineS(30) * 1_000);
-}
 
 for (const failure of ["none", "http", "bytes"] as const) {
 	test(`public release downloads ${failure === "none" ? "overlap without rejecting valid bytes" : "refuse " + failure + " failures"}`, async () => {
@@ -1003,10 +944,9 @@ advance_next_version
 }, fixtureDeadlineS(180) * 1_000);
 
 const handoffHelpers = releaseStage("HANDOFF_REFUSAL=''", "# Shared with the normal post-push readback.");
-const handoffCiGate = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\tci_out=', 'sh "$ROOT/scripts/release-preflight.sh" version');
-const handoffVerdict = releaseStage('if [ "$PREPARE_ONLY" = 1 ]; then\n\t# A preparation never locks', "substep source.spawn-smoke");
+const handoffCiGate = releaseStage('ci_rc=0\nci_out=', 'sh "$ROOT/scripts/release-preflight.sh" version');
 const handoffEnv = `SHIP=(${packageTargets.join(" ")})
-SOURCE=${"a".repeat(40)}; source_tree=${"b".repeat(40)}; VERSION=0.2.99; BASE_TAG=v0.2.98; CI_STATE=pending; VERDICT_STATE=pending
+SOURCE=${"a".repeat(40)}; source_tree=${"b".repeat(40)}; VERSION=0.2.99; BASE_TAG=v0.2.98; CI_STATE=pending
 HANDOFF_DIR="$WORK/handoff"`;
 
 test("RELEASEPREP1 a staged handoff is consumed byte-identically once and every changed package, rule or tag refuses reuse", async () => {
@@ -1076,43 +1016,37 @@ test("RELEASEPREP1 prepare-only admits a pending CI and a denied CI refuses befo
 	const source = "c".repeat(40);
 	try {
 		mkdirSync(join(work, "root/scripts"), { recursive: true });
-		const stub = (ciBody: string, verdictOut: string) => writeFileSync(join(work, "root/scripts/release-preflight.sh"), `#!/bin/sh
+		const stub = (ciBody: string) => writeFileSync(join(work, "root/scripts/release-preflight.sh"), `#!/bin/sh
 case "$1" in
 ci) ${ciBody} ;;
-verdict) printf '%s\\n' "${verdictOut}" ;;
 *) printf 'unexpected check %s\\n' "$1" >&2; exit 2 ;;
 esac
 `);
 		const run = (prepareOnly: number, body: string) => runFixture(["bash", "-c", `${stagePrelude}
 ${handoffHelpers}
-ROOT="$WORK/root"; REPO=fixture/release; PREPARE_ONLY=${prepareOnly}; SOURCE=${source}; source_tree=${"d".repeat(40)}; CI_STATE=green; VERDICT_STATE=pass; SRC="$WORK/src"
+ROOT="$WORK/root"; REPO=fixture/release; PREPARE_ONLY=${prepareOnly}; SOURCE=${source}; CI_STATE=green
 ${body}`, "releaseprep-gate", work], { cwd: ROOT, env, floor_s: 30 });
 		const decoded = (result: { stdout: Uint8Array; stderr: Uint8Array }) => decode(result.stdout) + decode(result.stderr);
 
-		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 75');
 		const pending = run(1, `${handoffCiGate}
 echo "AFTER_GATE CI_STATE=$CI_STATE"`);
 		expect(pending.rc, decoded(pending)).toBe(0);
-		expect(decoded(pending)).toContain("prepare-only: hosted CI");
+		expect(decoded(pending)).toContain("prepare-only: hosted qualification");
 		expect(decoded(pending)).toContain("AFTER_GATE CI_STATE=pending");
 
-		stub('printf "CI_NOT_GREEN sha=%s run=1 status=completed conclusion=failure\\n" "$3"; exit 1', "MISS");
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=completed conclusion=failure\\n" "$3"; exit 1');
 		const denied = run(1, handoffCiGate);
 		expect(denied.rc).toBe(4);
 		expect(decoded(denied)).toContain("CI_NOT_GREEN");
 
-		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 1', "MISS");
+		stub('printf "CI_NOT_GREEN sha=%s run=1 status=in_progress conclusion=none\\n" "$3"; exit 75');
 		const normalPending = run(0, handoffCiGate);
 		expect(normalPending.rc).toBe(4);
 		expect(decoded(normalPending)).toContain("CI_NOT_GREEN");
 
-		stub('printf "CI_GREEN sha=%s run=1 conclusion=success\\n" "$3"; exit 0', "MISS");
-		const prepareVerdict = run(1, handoffVerdict);
-		expect(prepareVerdict.rc, decoded(prepareVerdict)).toBe(0);
-		expect(decoded(prepareVerdict)).toContain("is pending");
-		const normalVerdict = run(0, handoffVerdict);
-		expect(normalVerdict.rc).toBe(4);
-		expect(decoded(normalVerdict)).toContain("NOT_QUALIFIED");
+		stub('printf "CI_GREEN sha=%s run=1 conclusion=success\\n" "$3"; exit 0');
+		expect(run(0, handoffCiGate).rc).toBe(0);
 	} finally { rmSync(work, { recursive: true, force: true }); }
 }, fixtureDeadlineS(60) * 1_000);
 
@@ -1135,7 +1069,7 @@ console.log(args.includes("--selftest") ? "selftest ok" : JSON.stringify({ statu
 ${handoffHelpers}
 ROOT="$WORK/root"; SRC="$WORK/src"; mkdir -p "$ROOT"
 VERSION=0.2.99; BASE_TAG=v0.2.98; SOURCE=${"e".repeat(40)}; source_tree=${"f".repeat(40)}
-SHIP=(${packageTargets.join(" ")}); CI_STATE=pending; VERDICT_STATE=pending; PREPARE_ONLY=1
+SHIP=(${packageTargets.join(" ")}); CI_STATE=pending; PREPARE_ONLY=1
 HANDOFF_DIR="$WORK/handoff"
 mkdir -p "$WORK/unsigned"
 for p in "\${SHIP[@]}"; do mkdir -p "$WORK/build/$p"; printf 'unsigned %s\\n' "$p" > "$WORK/build/$p/omp-kit-v$VERSION-$p.tar.gz"; done
@@ -1146,12 +1080,12 @@ echo "REACHED_SIGN"`;
 		const stdout = new TextDecoder().decode(result.stdout), stderr = new TextDecoder().decode(result.stderr);
 		expect(result.rc, stderr).toBe(0);
 		expect(stdout).toContain("prepared unsigned handoff at ");
-		expect(stdout).toContain("(CI pending, verdict pending); stopping before sign, tag, draft and install");
+		expect(stdout).toContain("(hosted qualification pending); stopping before sign, tag, draft and install");
 		// The preparation stops before sign: the stage after it never runs.
 		expect(stdout).not.toContain("REACHED_SIGN");
 		expect(stdout).not.toContain("stage sign");
 		const identity = JSON.parse(readFileSync(join(work, "handoff/identity.json"), "utf8"));
-		expect(identity).toMatchObject({ ci_state: "pending", verdict_state: "pending", rule_gate_status: "PASS", base_tag: "v0.2.98" });
+		expect(identity).toMatchObject({ ci_state: "pending", rule_gate_status: "PASS", base_tag: "v0.2.98" });
 		for (const platform of packageTargets) expect(existsSync(join(work, "handoff", `omp-kit-v0.2.99-${platform}.tar.gz`))).toBe(true);
 		expect(readFileSync(join(work, "handoff/release-notes.md"), "utf8")).toBe("notes for fixture\n");
 	} finally { rmSync(work, { recursive: true, force: true }); }

@@ -78,15 +78,13 @@ owned_dir() {
 }
 archive_root=""
 base_root=""
-tag_root=""
 gate_red=0
 # Every non-directory goes (files, symlinks, sockets): a symlink left by a test fixture kept
 # its parents non-empty, so the whole extract survived (pre-push-gate.vx9qma, 2026-10-12).
 # A red gate keeps its log: archive_root/gate.log and .owner survive, everything else goes, so the
 # failure can be read after the push is refused and the reaper still owns the dir (ompkit-fp72.40).
-# The tag verdict dir holds no log: a refused tag prints its reason, then cleanup takes the whole dir.
 cleanup() {
-	for dir in ${archive_root:+"$archive_root"} ${base_root:+"$base_root"} ${tag_root:+"$tag_root"}; do
+	for dir in ${archive_root:+"$archive_root"} ${base_root:+"$base_root"}; do
 		[ -d "$dir" ] || continue
 		chmod -R u+w "$dir" 2>/dev/null || true
 		if [ "$gate_red" = 1 ] && [ "$dir" = "$archive_root" ]; then
@@ -97,54 +95,29 @@ cleanup() {
 		find "$dir" -depth -type d -empty -delete 2>/dev/null || true
 	done
 }
-# TAGPUSHGATE1 (ompkit-t7cn7.2): a brand-new tag whose target is already on the
-# pushed-to remote's main skips fresh-gate, but never the full-suite verdict.
-# The verdict for the exact target commit is read back from its cache (cheap;
-# no suite runs) and the tag is admitted only on VERDICT PASS. A cache miss is
-# a missing build artifact: the push is refused with the command that produces
-# the verdict, never a silent suite inside the push. Every other case runs the
-# full gate unchanged: a branch push, a tag move (remote sha set), or a tag
-# whose target is not on the remote's main. The remote is git's pre-push $1;
-# when the chain runner drops argv ($1 empty) the gate falls back to origin
-# and says so. The fetch names the literal refs/heads/main on that remote; a
-# stale local ref is never trusted. A fetch or peel failure fails closed into
-# the gate below.
-# tag_reusable_verdict TARGET WORKDIR: status 0 only for a complete main-role PASS.
-#
-tag_reusable_verdict() {
-	v_tree=$(git -C "$ROOT" rev-parse "$1^{tree}" 2>/dev/null) || return 1
-	[ -f "$2/scripts/full-suite-verdict-store.py" ] || return 1
-	python3 "$2/scripts/full-suite-verdict-store.py" require-pass \
-		--repo "$ROOT" --tree "$v_tree" --role main --judge-root "$2" --suite-root "$2" >/dev/null
-}
-# tag_on_main_verdict NAME TARGET NOTE: admit or refuse the tag from the
-# verdict readback. Returns nonzero only when the target cannot be judged this
-# way (archive or checker missing); the caller then runs the full gate.
+# A new tag on the push destination's main is admitted by the installed
+# hosted proof reader. It never runs a test suite or loads policy from the tag.
 tag_on_main_verdict() {
-	tag_root=$(owned_dir pre-push-gate-tag) || return 1
-	if ! git -C "$ROOT" archive "$2" | tar -xf - -C "$tag_root/tree" 2>/dev/null; then cleanup; tag_root=""; return 1; fi
-	if [ ! -f "$tag_root/tree/scripts/full-suite-verdict.sh" ] || [ ! -f "$tag_root/tree/scripts/full-suite-verdict-store.py" ] || [ ! -f "$tag_root/tree/scripts/fresh-gate.sh" ]; then cleanup; tag_root=""; return 1; fi
-	if ! tag_reusable_verdict "$2" "$tag_root/tree"; then
-		cleanup; tag_root=""
-		printf 'pre-push-gate: REFUSED new tag %s: no reusable main-role full-suite verdict for %s; run sh scripts/full-suite-verdict.sh --repo %s --commit %s --judge-role main, then push the tag\n' "$1" "$2" "$ROOT" "$2" >&2
+	url=$4
+	case "$url" in
+		https://github.com/*) repository=${url#https://github.com/} ;;
+		git@github.com:*) repository=${url#git@github.com:} ;;
+		ssh://git@github.com/*) repository=${url#ssh://git@github.com/} ;;
+		*) printf 'pre-push-gate: REFUSED new tag %s: cannot resolve the GitHub push destination\n' "$1" >&2; exit 1 ;;
+	esac
+	repository=${repository%.git}
+	if ! printf '%s\n' "$repository" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+		printf 'pre-push-gate: REFUSED new tag %s: invalid GitHub repository\n' "$1" >&2
 		exit 1
 	fi
-	if grep -Fxq '# release-test-tiers-v1' "$tag_root/tree/scripts/full-suite-verdict.sh"; then
-		cleanup; tag_root=""
-		printf 'pre-push-gate: ADMIT new tag %s: %s is %s; exact main release-set PASS\n' "$1" "$2" "$3"
-		exit 0
+	tag_hook_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+	if ! (cd -- "$tag_hook_dir" && python3 -B pysafe.py run --timeout 40 -- \
+		sh ./release-preflight.sh ci "$repository" "$2"); then
+		printf 'pre-push-gate: REFUSED new tag %s: hosted qualification did not pass for %s\n' "$1" "$2" >&2
+		exit 1
 	fi
-	verdict_rc=0
-	verdict_out=$(sh "$tag_root/tree/scripts/full-suite-verdict.sh" --repo "$ROOT" --commit "$2" --judge-role main --archive-dir "$tag_root/tree" 2>&1) || verdict_rc=$?
-	cleanup; tag_root=""
-	if [ "$verdict_rc" = 0 ] && printf '%s\n' "$verdict_out" | grep -qE 'VERDICT (REUSED )?PASS'; then
-		verdict_line=$(printf '%s\n' "$verdict_out" | grep -E 'VERDICT (REUSED )?PASS' | head -n 1)
-		printf 'pre-push-gate: ADMIT new tag %s: %s is %s; %s\n' "$1" "$2" "$3" "$verdict_line"
-		exit 0
-	fi
-	printf '%s\n' "$verdict_out" >&2
-	case "$verdict_rc" in ''|*[!0-9]*|0) verdict_rc=1 ;; esac
-	exit "$verdict_rc"
+	printf 'pre-push-gate: ADMIT new tag %s: %s is %s; exact hosted qualification PASS\n' "$1" "$2" "$3"
+	exit 0
 }
 ZERO40=0000000000000000000000000000000000000000
 case "${remote_ref:-}" in
@@ -158,10 +131,12 @@ case "${remote_ref:-}" in
 				remote_note="an ancestor of $push_remote/main"
 			fi
 			tag_target=$(git -C "$ROOT" rev-parse "$local_sha^{commit}" 2>/dev/null) || tag_target=
-			if [ -n "$tag_target" ] && git -C "$ROOT" fetch -q "$push_remote" refs/heads/main 2>/dev/null; then
+			destination=${2:-$(git -C "$ROOT" config --get "remote.$push_remote.pushurl" 2>/dev/null ||
+				git -C "$ROOT" config --get "remote.$push_remote.url" 2>/dev/null || printf '%s' "$push_remote")}
+			if [ -n "$tag_target" ] && git -C "$ROOT" fetch -q "$destination" refs/heads/main 2>/dev/null; then
 				main_tip=$(git -C "$ROOT" rev-parse FETCH_HEAD 2>/dev/null) || main_tip=
 				if [ -n "$main_tip" ] && git -C "$ROOT" merge-base --is-ancestor "$tag_target" "$main_tip" 2>/dev/null; then
-					tag_on_main_verdict "${remote_ref#refs/tags/}" "$tag_target" "$remote_note"
+					tag_on_main_verdict "${remote_ref#refs/tags/}" "$tag_target" "$remote_note" "$destination"
 				fi
 			fi
 		fi

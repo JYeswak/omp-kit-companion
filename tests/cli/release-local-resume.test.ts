@@ -115,10 +115,6 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 		cpSync(join(ROOT, "scripts", name), join(origin, "scripts", name));
 	cpSync(join(ROOT, "installer", "install.py"), join(origin, "installer", "install.py"));
 	writeFileSync(join(origin, "scripts", "fixed-env.sh"), ":\n");
-	writeFileSync(join(origin, "scripts", "full-suite-verdict-store.py"), `import sys
-if sys.argv[1] == "require-pass":
-    print("PASS")
-`);
 	const versioned = runFixture(["bun", "--version"], { cwd: work, env, floor_s: 30 });
 	if (versioned.rc !== 0) throw new Error("bun --version is required for the resume export fixture");
 	const pinned = new TextDecoder().decode(versioned.stdout).trim();
@@ -201,9 +197,8 @@ if sys.argv[1] == "require-pass":
 	]]));
 	writeFileSync(join(work, "draft-page.json"), JSON.stringify({ tagName: `v${VERSION}`,
 		isDraft: draft !== "published", assets: draftAssets }));
-	writeFileSync(join(work, "tag-page.json"), JSON.stringify({
-		object: { type: "commit", sha: git(origin, ["rev-parse", `v${VERSION}^{commit}`]) },
-	}));
+	const draftSource = git(origin, ["rev-parse", `v${VERSION}^{commit}`]);
+	writeFileSync(join(work, "tag-page.json"), JSON.stringify({ object: { type: "commit", sha: draftSource } }));
 	writeFileSync(join(work, "gh-calls"), "");
 	// Stubbed gh: authenticated, serves the recorded releases/draft, and
 	// materializes the draft assets. Tamper replaces one archive after the
@@ -213,8 +208,9 @@ printf '%s\\n' "$*" >>"$RELEASE_TEST_WORK/gh-calls"
 case "$*" in
 "auth status"*) exit 0 ;;
 "run list "*)
-	[ "$5 $6 $7 $8" = "--workflow ci.yml --commit ${git(origin, ["rev-parse", `v${VERSION}^{commit}`])}" ] || exit 98
-	printf '[{"headSha":"%s","event":"push","status":"completed","conclusion":"success","databaseId":1}]\\n' "$8" ;;
+	[ "$5 $7 $8" = "--workflow --commit ${draftSource}" ] || exit 98
+	case "$6" in ci.yml|ci-long.yml) ;; *) exit 98 ;; esac
+	printf '[{"headSha":"%s","headBranch":"main","event":"push","status":"completed","conclusion":"success","databaseId":1}]\\n' "$8" ;;
 "api --paginate --slurp"*) cat "$RELEASE_TEST_WORK/releases-page.json" ;;
 "api repos/fixture/release/git/ref/tags/"*) cat "$RELEASE_TEST_WORK/tag-page.json" ;;
 "release create"*)

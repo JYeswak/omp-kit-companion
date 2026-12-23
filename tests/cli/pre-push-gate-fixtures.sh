@@ -1582,115 +1582,59 @@ if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "FRESH-GATE-RAN" && ! printf 
 else
 	fail=$((fail + 1)); printf 'FAIL tagpush-remote-mismatch-runs-gate: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
-# TAGPUSHGATE1 rework: a new tag on main skips fresh-gate but never the
-# full-suite verdict. The verdict fixtures below carry the real judging script,
-# and each seeds its cache by running that script once (the suite runs at seed
-# time, never inside the tag push). The gate reads the entry back.
-tag_judge_closure="$TMP/tag-judge-closure"
-judge_closure "$KITREPO" > "$tag_judge_closure" || exit 1
-mktagverdictrepo() {
-	name=$1
-	failing_suite=${2:-}
-	repo=$(mktagrepo "$name")
-	# The canonical judge closure includes verdict, store and their PIDGUARD1 helper.
-	carry_measurement "$KITREPO" "$repo" || return 1
-	# TAGVERDICTSEED1 (ompkit-fehxh): this fixture repo has no remote workers. A main-role verdict
-	# takes the release-set branch when the candidate commit carries the tiers marker
-	# (scripts/full-suite-verdict.sh:371-378), and that branch refuses every non-local-required file
-	# with RELEASE_WORKER_UNAVAILABLE when FULL_SUITE_REMOTE is unset (:644-651) - exit 75 at seed
-	# time, so no verdict is ever recorded. Strip the marker from this copy so the seed takes the
-	# local complete-suite path over the fixture's stub checkers, as it did before the tiers change.
-	grep -v '^# release-test-tiers-v1$' "$repo/scripts/full-suite-verdict.sh" > "$repo/scripts/full-suite-verdict.sh.x" \
-		&& mv "$repo/scripts/full-suite-verdict.sh.x" "$repo/scripts/full-suite-verdict.sh" || return 1
-	# The judge asks the gate for its worker count (fresh-gate.sh --test-workers) when it records timings.
-	# shellcheck disable=SC2016 # literal $#/$1: the generated stub script expands them, not this shell
-	printf '#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = "--test-workers" ]; then printf "1\\n"; exit 0; fi\necho FRESH-GATE-RAN\n' > "$repo/scripts/fresh-gate.sh"
-	if [ -n "$failing_suite" ]; then
-		printf '#!/bin/sh\necho RED-FAIL; exit 1\n' > "$repo/tests/cli/$failing_suite"
-		git -C "$repo" add -- "tests/cli/$failing_suite" || return 1
+# The real tag adapter consumes GitHub qualification. No local suite exists
+# to seed, and neither a red nor a missing provider record may start one.
+trepo=$(mktagrepo tagpushhosted)
+ttip=$(git -C "$trepo" rev-parse HEAD)
+hosted_url=https://github.com/fixture/release.git
+git -C "$trepo" remote set-url origin "$hosted_url"
+git -C "$trepo" config "url.$trepo.origin.git.insteadOf" "$hosted_url"
+old_path=$PATH
+mkdir -p "$TMP/hosted-bin"
+cat > "$TMP/hosted-bin/gh" <<'SH'
+#!/bin/sh
+[ "$1 $2 $4" = "run list fixture/release" ] || exit 91
+sha=$8
+conclusion=success
+case "$6" in
+ci.yml) ;;
+ci-long.yml)
+	case "$TAG_PROOF" in
+	green) ;;
+	red) conclusion=failure ;;
+	missing) echo '[]'; exit 0 ;;
+	*) exit 92 ;;
+	esac ;;
+*) exit 93 ;;
+esac
+jq -cn --arg sha "$sha" --arg conclusion "$conclusion" \
+	'[{databaseId:1,headSha:$sha,headBranch:"main",status:"completed",conclusion:$conclusion,event:"push"}]'
+SH
+chmod +x "$TMP/hosted-bin/gh"
+export PATH="$TMP/hosted-bin:$PATH"
+for mode in green red missing; do
+	export TAG_PROOF=$mode
+	rc=$(run_adapter_line "$trepo" "refs/tags/v3 $ttip refs/tags/v3 $ZERO40" origin "$hosted_url")
+	out=$(cat "$TMP/out")
+	if { [ "$mode" = green ] && [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'exact hosted qualification PASS'; } ||
+		{ [ "$mode" != green ] && [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'REFUSED new tag v3: hosted qualification did not pass'; }; then
+		if ! printf '%s' "$out" | grep -Eq 'FRESH-GATE-RAN|running the complete suite'; then
+			pass=$((pass + 1))
+			continue
+		fi
 	fi
-	git -C "$repo" --literal-pathspecs add --pathspec-from-file="$tag_judge_closure" || return 1
-	git -C "$repo" commit -qm "[test] tag verdict judge"
-	git -C "$repo" push -q origin HEAD:refs/heads/main
-	printf '%s' "$repo"
-}
-seed_verdict() {
-	repo=$1
-	sha=$2
-	cache=$3
-	tag=$4
-	seed_arch="$TMP/seed-arch-$tag"
-	rm -rf "$seed_arch" "$cache"
-	mkdir -p "$seed_arch" "$cache"
-	git -C "$repo" archive "$sha" | tar -xf - -C "$seed_arch"
-		sh "$repo/scripts/full-suite-verdict.sh" --repo "$repo" --commit "$sha" --judge-role main --archive-dir "$seed_arch" --cache-dir "$cache" >"$TMP/seed-$tag.out" 2>&1
-	printf '%s' "$?"
-}
-# (a) a new tag at main with a cached PASS is admitted and names the verdict;
-# fresh-gate never runs and the suite never reruns (no "running the complete suite").
-vpass=$(mktagverdictrepo tagpushverdictpass)
-vptip=$(git -C "$vpass" rev-parse HEAD)
-vpcache="$TMP/tag-verdict-pass-cache"
-vseedrc=$(seed_verdict "$vpass" "$vptip" "$vpcache" vpass)
-if [ "$vseedrc" = "0" ] && [ -f "$(verdictcache "$vpass" main "$vpcache")" ]; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1)); printf 'FAIL tagpush-verdict-seed-pass: rc=%s out<<<%s>>>\n' "$vseedrc" "$(cat "$TMP/seed-vpass.out")"
-fi
-export FULL_SUITE_VERDICT_CACHE_DIR="$vpcache"
-rc=$(run_adapter_line "$vpass" "refs/tags/v3 $vptip refs/tags/v3 $ZERO40" origin)
+	fail=$((fail + 1)); printf 'FAIL tagpush-hosted-%s: rc=%s out<<<%s>>>\n' "$mode" "$rc" "$out"
+done
+export TAG_PROOF=green
+rc=$(run_adapter_line "$trepo" "refs/tags/v3 $ttip refs/tags/v3 $ZERO40")
 out=$(cat "$TMP/out")
-if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "ADMIT new tag v3: .* is an ancestor of origin/main; FULL-SUITE: VERDICT REUSED PASS" \
-	&& ! printf '%s' "$out" | grep -q "FRESH-GATE-RAN" && ! printf '%s' "$out" | grep -q "running the complete suite"; then
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q "remote unknown to the hook; judged against origin/main; exact hosted qualification PASS"; then
 	pass=$((pass + 1))
 else
-	fail=$((fail + 1)); printf 'FAIL tagpush-admit-verdict-pass: rc=%s out<<<%s>>>\n' "$rc" "$out"
+	fail=$((fail + 1)); printf 'FAIL tagpush-hosted-fallback: rc=%s out<<<%s>>>\n' "$rc" "$out"
 fi
-# $1 empty (chain runner drops argv): origin fallback with visible reason, same verdict
-rc=$(run_adapter_line "$vpass" "refs/tags/v3 $vptip refs/tags/v3 $ZERO40")
-out=$(cat "$TMP/out")
-if [ "$rc" = "0" ] && printf '%s' "$out" | grep -q "remote unknown to the hook; judged against origin/main; FULL-SUITE: VERDICT REUSED PASS" \
-	&& ! printf '%s' "$out" | grep -q "running the complete suite"; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1)); printf 'FAIL tagpush-admit-verdict-fallback: rc=%s out<<<%s>>>\n' "$rc" "$out"
-fi
-unset FULL_SUITE_VERDICT_CACHE_DIR
-# (b) a valid cached FAIL is refused; it never admits the tag or runs a suite inside the push.
-vfail=$(mktagverdictrepo tagpushverdictfail fail.test.sh)
-vftip=$(git -C "$vfail" rev-parse HEAD)
-vfcache="$TMP/tag-verdict-fail-cache"
-vfseedrc=$(seed_verdict "$vfail" "$vftip" "$vfcache" vfail)
-if [ "$vfseedrc" != "0" ] && [ -f "$(verdictcache "$vfail" main "$vfcache")" ]; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1)); printf 'FAIL tagpush-verdict-seed-fail: rc=%s out<<<%s>>>\n' "$vfseedrc" "$(cat "$TMP/seed-vfail.out")"
-fi
-export FULL_SUITE_VERDICT_CACHE_DIR="$vfcache"
-rc=$(run_adapter_line "$vfail" "refs/tags/v4 $vftip refs/tags/v4 $ZERO40" origin)
-out=$(cat "$TMP/out")
-if [ "$rc" != "0" ] && ! printf '%s' "$out" | grep -q "ADMIT new tag" \
-	&& ! printf '%s' "$out" | grep -q "running the complete suite"; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1)); printf 'FAIL tagpush-verdict-fail-refused: rc=%s out<<<%s>>>\n' "$rc" "$out"
-fi
-unset FULL_SUITE_VERDICT_CACHE_DIR
-# (c) an empty cache is refused; the suite never runs inside the push.
-vmiss=$(mktagverdictrepo tagpushverdictmiss)
-vmtip=$(git -C "$vmiss" rev-parse HEAD)
-vmcache="$TMP/tag-verdict-miss-cache"
-mkdir -p "$vmcache"
-export FULL_SUITE_VERDICT_CACHE_DIR="$vmcache"
-rc=$(run_adapter_line "$vmiss" "refs/tags/v5 $vmtip refs/tags/v5 $ZERO40" origin)
-out=$(cat "$TMP/out")
-if [ "$rc" != "0" ] && ! printf '%s' "$out" | grep -q "ADMIT new tag" \
-	&& ! printf '%s' "$out" | grep -q "running the complete suite"; then
-	pass=$((pass + 1))
-else
-	fail=$((fail + 1)); printf 'FAIL tagpush-verdict-miss-refused: rc=%s out<<<%s>>>\n' "$rc" "$out"
-fi
-unset FULL_SUITE_VERDICT_CACHE_DIR
+export PATH="$old_path"
+unset TAG_PROOF
 
 # COMMITPARITY1: prepare the same gate outside the commit lock and record its
 # pass; the push of that same commit reuses it. Any changed input misses.

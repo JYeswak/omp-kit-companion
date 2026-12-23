@@ -3,8 +3,8 @@
 #
 # Run on the signing Mac. It cuts one omp-kit release without the CI qualification pipeline:
 #   1. preflight  use the version already on origin/main (or an explicit --source there).
-#                 Its exact tree must have a stored main-role full-suite PASS; never start qualification here.
-#   2. build      after the verdict readback and signing-identity preflight, build every ship-set platform
+#                 GitHub must have passed CI, CI long tier, and native candidate qualification for that exact commit.
+#   2. build      after the hosted readback and signing-identity preflight, build every ship-set platform
 #                 (darwin-arm64-none, linux-arm64-gnu, linux-x64-gnu) from an exact-commit `git archive`
 #                 export with scripts/package-release.sh, exactly as ci.yml build-candidates does (bun
 #                 cross-compiles the linux targets); the unsigned release-index.json as native-candidate.py
@@ -31,8 +31,8 @@
 #
 # Usage: scripts/release-local.sh [--version X.Y.Z | --next] [--source SHA] [--dry-run] [--install | --no-install [--wake-installer]] [--hotfix-decision J-YYYY-MM-DD-NN] [--emergency-cut] [--caller-commit-next-version] [--prepare-only --handoff DIR] [--handoff DIR]
 # RELEASEPREP1: --prepare-only stages the unsigned packages, release notes and both rule proofs into an owned private
-# handoff directory while hosted CI and the main-role suite are still running, then exits BEFORE sign/tag/draft/install
-# and never unlocks the keychain. A normal run given --handoff rechecks CI and the main-role PASS, then consumes those
+# handoff directory while hosted qualification is still running, then exits BEFORE sign/tag/draft/install
+# and never unlocks the keychain. A normal run given --handoff rechecks hosted qualification, then consumes those
 # exact bytes only when every identity and digest still matches; anything changed or unreadable falls back to the cold build.
 # --wake-installer requests an existing configured kit-update wake after verified publication. The updater still owns install and its timer is the fallback.
 # Resume only the next-version advance of a published release: --advance-only --fresh-main --version X.Y.Z
@@ -177,7 +177,6 @@ ADVANCE_ONLY=0
 PREPARE_ONLY=0
 HANDOFF_DIR=''
 CI_STATE=green
-VERDICT_STATE=pass
 USED_HANDOFF=0
 FRESH_MAIN=0
 RESUME_FROM_DRAFT=0
@@ -660,28 +659,9 @@ install_release() {
 	if [ -n "$manifest_findings" ]; then say "INSTALLED_WITH_FINDINGS: $manifest_findings"; fi
 }
 
-# Use the candidate's own pinned reader with no producer or polling fallback.
-require_main_verdict() {
-	local source_tree=$1 result
-	stage verdict
-	substep verdict.readback
-	if ! result="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" verdict "$ROOT" "$source_tree" "$SRC")" ||
-		[ "$result" != PASS ]; then
-		die "NOT_QUALIFIED: source $SOURCE (tree $source_tree) has no stored main-role PASS (${result:-unavailable})"
-	fi
-	say "full-suite verdict $source_tree: PASS (main role)"
-	bounded 30 python3 "$SRC/scripts/full-suite-verdict-store.py" flakes \
-		--repo "$ROOT" --tree "$source_tree" --role main --judge-root "$SRC" --suite-root "$SRC" \
-		>"$WORK/full-suite-flakes.out" || die "cannot read flake evidence for $source_tree"
-	while IFS= read -r flake; do
-		say "full-suite flake: $flake (passed on single rerun)"
-	done <"$WORK/full-suite-flakes.out"
-	substep ''
-}
-
 # RELEASEPREP1: one owned private exact-stage handoff. Prepare writes unsigned packages, release notes and both rule
-# proofs beside their identity digests while CI and the main-role suite are still pending; the normal cutter consumes
-# those bytes only after its own CI and verdict gates pass again, and only when every identity and digest still matches.
+# proofs beside their identity digests. The cutter consumes those bytes only after hosted qualification is green
+# and every identity and digest still matches.
 HANDOFF_REFUSAL=''
 handoff_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
 handoff_check() {
@@ -730,16 +710,16 @@ handoff_write() {
 	for platform in "${SHIP[@]}"; do
 		cp "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz" "$HANDOFF_DIR/" || die "cannot stage the $platform package"
 	done
-	python3 - "$HANDOFF_DIR" "$SOURCE" "$source_tree" "$VERSION" "$BASE_TAG" "$CI_STATE" "$VERDICT_STATE" "${SHIP[@]}" <<'PY'
+	python3 - "$HANDOFF_DIR" "$SOURCE" "$source_tree" "$VERSION" "$BASE_TAG" "$CI_STATE" "${SHIP[@]}" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 handoff = Path(sys.argv[1])
-source, tree, version, base, ci_state, verdict_state = sys.argv[2:8]
-platforms = sys.argv[8:]
+source, tree, version, base, ci_state = sys.argv[2:7]
+platforms = sys.argv[7:]
 def digest(name):
     return hashlib.sha256((handoff / name).read_bytes()).hexdigest()
 doc = {"schema_version": 1, "source_sha": source, "source_tree": tree, "version": version,
-       "base_tag": base, "ci_state": ci_state, "verdict_state": verdict_state,
+       "base_tag": base, "ci_state": ci_state,
        "rule_gate_status": json.loads((handoff / "rule-gate.json").read_text())["status"],
        "files": {n: digest(n) for n in ("release-notes.md", "rule-gate.json", "rule-selftest.stdout", "release-index.json")},
        "packages": {p: {"filename": "omp-kit-v%s-%s.tar.gz" % (version, p),
@@ -933,21 +913,13 @@ EMERGENCY_REPO=''
 bounded 120 sh "$ROOT/scripts/release-preflight.sh" product_beads "$ROOT" "$BASE_TAG" "$SOURCE" "$EMERGENCY_REPO" ||
 	die "not enough landed product beads for a new release"
 SOURCE="$(git -C "$ROOT" rev-parse "$SOURCE^{commit}")" || die "cannot resolve release source"
-if [ "$PREPARE_ONLY" = 1 ]; then
-	ci_out=''
-	if ci_out="$(bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" 2>&1)"; then
-		CI_STATE=green
-	else
-		case "$ci_out" in
-			*status=queued*|*status=in_progress*|*status=waiting*|*status=pending*|*status=requested*)
-				CI_STATE=pending; say "prepare-only: hosted CI on $SOURCE is pending ($ci_out)" ;;
-			*) die "CI_NOT_GREEN: the release requires successful CI on $SOURCE ($ci_out)" ;;
-		esac
-	fi
-else
-	bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
-		die "CI_NOT_GREEN: the release requires successful CI on $SOURCE"
-fi
+ci_rc=0
+ci_out="$(bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" 2>&1)" || ci_rc=$?
+case "$PREPARE_ONLY:$ci_rc" in
+	*:0) printf '%s\n' "$ci_out" ;;
+	1:75) CI_STATE=pending; say "prepare-only: hosted qualification on $SOURCE is pending ($ci_out)" ;;
+	*) die "CI_NOT_GREEN: hosted qualification did not pass for $SOURCE ($ci_out)" ;;
+esac
 sh "$ROOT/scripts/release-preflight.sh" version "$ROOT" "$SOURCE" "$VERSION" "$ROOT" ||
 	die "package.json version does not match v$VERSION at $SOURCE"
 MODE="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" signing "$ROOT" "$SOURCE" "$VERSION" "$ROOT" "$DRY_RUN")" ||
@@ -959,20 +931,12 @@ say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MO
 stage source
 SRC="$WORK/src"
 mkdir -p "$SRC" "$WORK/tmp" "$WORK/build"
-# Check the exact main tree's PASS before unlocking the signing keychain.
 substep source.archive
 git -C "$ROOT" archive --format=tar "$SOURCE" | tar -xf - -C "$SRC"
 substep ''
 MERGE_HISTORY="$WORK/merge-history.json"; history_args=(); if [ -f "$ROOT/scripts/emit-merge-history.py" ] && grep -q -- '--history-file' "$SRC/scripts/release-notes.ts" 2>/dev/null; then bounded 120 python3 "$ROOT/scripts/emit-merge-history.py" "$ROOT" "$SOURCE" "$MERGE_HISTORY" || die "could not carry merge history into the export"; [ -s "$MERGE_HISTORY" ] || die "could not carry merge history into the export"; history_args=(--history-file "$MERGE_HISTORY"); fi
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" || die "source export preflight failed"
 source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
-if [ "$PREPARE_ONLY" = 1 ]; then
-	# A preparation never locks the keychain or signs, so it may start while the main-role suite is still running.
-	verdict_probe="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" verdict "$ROOT" "$source_tree" "$SRC" 2>/dev/null || true)"
-	if [ "$verdict_probe" = PASS ]; then VERDICT_STATE=pass; say "prepare-only: main-role verdict $source_tree is PASS"; else VERDICT_STATE=pending; say "prepare-only: main-role verdict $source_tree is pending ($verdict_probe); the cutter rechecks it before sign"; fi
-else
-	require_main_verdict "$source_tree"
-fi
 substep source.spawn-smoke
 bounded 180 bun "$SRC/scripts/spawn-smoke.ts" || die "fresh non-kit native build spawn smoke failed"
 substep ''
@@ -1084,7 +1048,7 @@ if [ "$PREPARE_ONLY" = 1 ]; then
 	bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
 		die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
 	handoff_write
-	say "prepared unsigned handoff at $HANDOFF_DIR (CI $CI_STATE, verdict $VERDICT_STATE); stopping before sign, tag, draft and install"
+	say "prepared unsigned handoff at $HANDOFF_DIR (hosted qualification $CI_STATE); stopping before sign, tag, draft and install"
 	exit 0
 fi
 
@@ -1698,8 +1662,6 @@ tar -xf "$WORK/source.tar" -C "$SRC" || die "cannot export the adopted source $S
 rm -f "$WORK/source.tar"
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" export "$SRC" "$SOURCE" ||
 	die "source export preflight failed; retry: $resume"
-source_tree="$(git -C "$ROOT" rev-parse "$SOURCE^{tree}")" || die "cannot resolve exact source tree"
-require_main_verdict "$source_tree"
 bounded 120 gh release view "v$VERSION" --repo "$REPO" --json tagName,isDraft,assets,body >"$WORK/draft.json" ||
 	die "draft readback failed; if no draft exists, rebuild with: $resume --source $SOURCE"
 if [ -n "${HOTFIX_DECISION:-}" ]; then
@@ -1822,8 +1784,8 @@ bounded 40 sh "$ROOT/scripts/release-preflight.sh" ci "$REPO" "$SOURCE" ||
 floor_gate || die "release cadence, product bead floor or published base changed; refusing tag"
 if [ "${RESUME_FROM_TAG:-0}" = 0 ]; then
 # This transport includes every unchanged local pre-push hook, not just the network.
-# 360s focused selection + 180s machinery + 180s checker contracts + 60s cached
-# full-verdict readback + 120s margin = 900s. The selected pre-push fixture alone
+# Allow the installed hook chain to read hosted qualification and verify transport.
+# The selected pre-push fixture alone
 # took 119s, so the old 120s transport cap could not contain the mandatory work.
 PUSH_STARTED=$(date +%s)
 bounded 900 git -C "$ROOT" -c push.followTags=false push --porcelain origin "$SOURCE:refs/tags/v$VERSION" || die "tag push failed"
