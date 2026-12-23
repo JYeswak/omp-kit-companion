@@ -36,7 +36,8 @@ export function inspectStateRoot(path: string): StateRootIssue | null {
  * parents are created with default modes; only the leaf itself is forced 0700, so `~/.local/state`
  * keeps its conventional mode. An existing owned leaf with group/other bits is tightened to 0700
  * once and the receipt says so; a foreign owner, a symlink or a non-directory refuses and never
- * chmods. Mode 0o700 is umask-proof (0700 & ~umask === 0700 for any umask); a mode-less recursive
+ * chmods. A creation-only caller ({ repair: false }) never chmods: the receipt reports the actual
+ * surviving mode. Mode 0o700 is umask-proof (0700 & ~umask === 0700 for any umask); a mode-less recursive
  * mkdir is not, which is how a fresh HOME with umask 022 births a 0755 root.
  */
 export interface StateRootEnsureReceipt {
@@ -45,7 +46,8 @@ export interface StateRootEnsureReceipt {
 	/** True when an existing owned 0755-style leaf was tightened; previous_mode names what it was. */
 	repaired: boolean;
 	previous_mode: string | null;
-	mode: "0700";
+	/** Actual leaf mode after this call: "0700", except creation-only callers see the untouched mode. */
+	mode: string;
 }
 
 export interface StateRootEnsureDeps {
@@ -83,9 +85,12 @@ export function ensureStateRootDir(path: string, deps: StateRootEnsureDeps = {})
 	if (!stat.isDirectory()) throw new Error(`STATE_ROOT_NOT_DIRECTORY ${path}`);
 	const expected = ensureUid(deps);
 	if (expected !== undefined && stat.uid !== expected) throw new Error(`STATE_ROOT_FOREIGN_OWNER ${path}`);
-	if (deps.repair === false)
-		return { path, created: false, repaired: false,
-			previous_mode: (stat.mode & 0o077) !== 0 ? `0${(stat.mode & 0o777).toString(8)}` : null, mode: "0700" };
+	if (deps.repair === false) {
+		// Creation-only: never chmod; the receipt names the actual mode truthfully so a
+		// permissive survivor is visible instead of masquerading as "0700".
+		const actual = `0${(stat.mode & 0o777).toString(8)}`;
+		return { path, created: false, repaired: false, previous_mode: null, mode: actual };
+	}
 	if ((stat.mode & 0o077) !== 0) {
 		const previous = `0${(stat.mode & 0o777).toString(8)}`;
 		chmodSync(path, 0o700);

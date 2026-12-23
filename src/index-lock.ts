@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { ensureStateRootDir } from "./state-root.ts";
+import { defaultStateRootPath, ensureStateRootDir } from "./state-root.ts";
 import { parseEtime, type ScratchRunner } from "./scratch.ts";
 export type { ScratchRunner } from "./scratch.ts";
 
@@ -533,9 +533,18 @@ export function defaultGitLockLedgerPath(home: string): string {
 /** Append one reap receipt line; creates the ledger directory 0700. False only when unwritable. */
 export function appendReapReceipt(ledgerPath: string, receipt: ReapReceipt): boolean {
 	try {
-		// STATEUMASK1: the shared creator births the root 0700 under any umask and tightens an
-		// existing owned permissive leaf once; foreign/symlink stays a refusal (false).
-		ensureStateRootDir(dirname(ledgerPath));
+		// STATEUMASK1: the shared creator births the root 0700 under any umask; foreign/symlink
+		// stays a refusal (false). Repair (chmod) is reserved for the explicitly managed kit
+		// state root: a caller-supplied ledger parent (scratch --ledger PATH, fleet-watch or
+		// land custom ledgerPath) is creation-only, never chmodded when existing.
+		const parent = dirname(ledgerPath);
+		let managed = false;
+		try {
+			managed = parent === defaultStateRootPath();
+		} catch {
+			managed = false;
+		}
+		ensureStateRootDir(parent, { repair: managed });
 		appendFileSync(ledgerPath, JSON.stringify({ kind: "GITLOCK_REAPED", ...receipt }) + "\n");
 		return true;
 	} catch {

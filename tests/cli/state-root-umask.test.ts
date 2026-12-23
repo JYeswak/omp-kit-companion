@@ -110,6 +110,44 @@ test("existing-0755-leaf: tightened to 0700 once, and the receipt says so", () =
 	expect(readFileSync(join(root, ".mode-repairs.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 });
 
+test("caller-supplied-ledger: existing custom 0755 ledger parent is never chmodded", () => {
+	const { xdg } = freshRoot("custom-ledger");
+	// The managed kit root is join(xdg, "omp-kit"); a caller-supplied ledger lives beside it.
+	const custom = join(xdg, "custom-ledgers");
+	mkdirSync(custom, { recursive: true });
+	chmodSync(custom, 0o755);
+	withUmask022();
+	const ok = appendReapReceipt(join(custom, "ledger.jsonl"), {
+		repo: "/repo", lock: "index.lock", movedTo: "index.lock.reaped", dev: 1, ino: 2,
+		sizeBytes: 0, mtimeMs: 1, ageMs: 2, staleAfterMs: 3, atMs: "t", checks: "c", guardClean: true,
+	});
+	expect(ok).toBe(true);
+	expect(modeOf(custom)).toBe("0755");
+	expect(readFileSync(join(custom, "ledger.jsonl"), "utf8")).toContain("GITLOCK_REAPED");
+});
+
+test("managed-kit-root-ledger: existing owned 0755 kit root is still tightened once", () => {
+	const { root } = freshRoot("managed-ledger");
+	mkdirSync(root, { recursive: true });
+	chmodSync(root, 0o755);
+	withUmask022();
+	const ok = appendReapReceipt(join(root, "index-lock-ledger.jsonl"), {
+		repo: "/repo", lock: "index.lock", movedTo: "index.lock.reaped", dev: 1, ino: 2,
+		sizeBytes: 0, mtimeMs: 1, ageMs: 2, staleAfterMs: 3, atMs: "t", checks: "c", guardClean: true,
+	});
+	expect(ok).toBe(true);
+	expect(modeOf(root)).toBe("0700");
+});
+
+test("creation-only-receipt: repair:false reports the actual surviving mode", () => {
+	const { root } = freshRoot("creation-only");
+	mkdirSync(root, { recursive: true });
+	chmodSync(root, 0o755);
+	const receipt = ensureStateRootDir(root, { repair: false });
+	expect(receipt).toMatchObject({ created: false, repaired: false, previous_mode: null, mode: "0755" });
+	expect(modeOf(root)).toBe("0755");
+});
+
 test("foreign-owner-and-symlink: refusal, never chmod", () => {
 	const { root } = freshRoot("refuse");
 	mkdirSync(root, { recursive: true });
