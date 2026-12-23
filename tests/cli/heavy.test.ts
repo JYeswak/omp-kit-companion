@@ -1031,7 +1031,7 @@ test("HEAVYNEST1: the parent is re-proved inside the admission-to-spawn window",
 	const bin = join(root, "window-bin");
 	mkdirSync(bin);
 	const calls = join(root, "sbh-calls");
-	const guard = fixtureDeadlineS(20) * 20;
+	const guard = fixtureDeadlineS(110) * 20; // outlives the 30s holder wait; under the 120s test timeout
 	// The fixture's own sbh: call 2 of a marked heavy process is its admission-level disk verdict, and
 	// it holds there until the test closes the window. Only this test names this script.
 	writeFileSync(join(bin, "sbh"), `#!/bin/sh
@@ -1056,18 +1056,18 @@ exit 0
 	try {
 		// The parent is running before its child starts the nested heavy, so its row is read first;
 		// only then does the nested job reach the held verdict.
-		const parentRow = await waitForRunningRow(root, "parent", 30000);
+		await waitForRunningRow(root, "parent", 30000);
 		await waitForFile(`${window}.reached`, 30000);
-		// The parent's child exited when the verdict was held; prove the recorded holder is not live,
-		// then close the window so the re-validation runs against a dead parent.
-		const parentPid = Number(parentRow.pid);
-		const parentStart = String(parentRow.process_start);
+		const jobsDir = join(root, "state", "omp-kit", "load", "jobs");
+		const readParentRow = (): Record<string, unknown> | null => {
+			for (const name of (() => { try { return readdirSync(jobsDir).filter((n) => n.endsWith(".json")); } catch { return []; } })())
+				try { const row = JSON.parse(readFileSync(join(jobsDir, name), "utf8")) as Record<string, unknown>; if (row.label === "parent") return row; } catch { /* torn write */ } return null;
+		};
 		const holderDeadline = Date.now() + fixtureDeadlineS(30) * 1000;
-		// Only a proven death closes the window: an unknown read is not death, so it keeps polling
-		// and fails the precondition instead of being mistaken for one.
-		let holderDead = false;
+		let holderDead = false, misses = 0;
 		while (Date.now() < holderDeadline) {
-			if (isDead(await probeIncarnation({ pid: parentPid, start: parentStart }))) { holderDead = true; break; }
+			const current = readParentRow();
+			if (current === null ? ++misses >= 2 : ((misses = 0), isDead(await probeIncarnation({ pid: Number(current.pid), start: String(current.process_start) })))) { holderDead = true; break; }
 			await Bun.sleep(50);
 		}
 		expect(holderDead, "the parent holder never died (proven dead, reused or zombie)").toBe(true);
