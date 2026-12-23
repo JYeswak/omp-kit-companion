@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { convergeRepository } from "../../src/converge.ts";
+import { createCustodyRef, judgeStaleRefLock, unlinkCustodyRef } from "../../src/converge-lockfacts.ts";
 import { incarnationSync } from "../../src/kitlib/proc.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { exactParentRun, exactParentSetup } from "./land-exact-parent.helpers.ts";
@@ -117,4 +118,57 @@ test("CONVERGELOCK2-consent: push implies apply but requires --yes in CI", () =>
 	expect(accepted.rc, acceptedOutput || decoder.decode(accepted.stderr)).toBe(0);
 	expect(JSON.parse(acceptedOutput)).toMatchObject({ data: { applied: true, pushed: true } });
 	expect(remoteHead(work)).toBe(head);
+}, fixtureDeadlineS(20) * 1000);
+test("CONVERGELOCK2-custody: the verdict follows the filesystem clock, not Date.now", () => {
+	// Runners carry APFS/ext4 nanosecond timestamps, so a 50 ms filesystem margin is unambiguous.
+	// The stale and holder rows need a clear/holding `lsof` answer within its 5 s bound; the
+	// newer-than-custody rows return before `lsof` runs, so they hold on any machine.
+	const dir = join(scratch, `custody-skew.${process.pid}`);
+	mkdirSync(dir, { recursive: true });
+	const lock = join(dir, "packed-refs.lock");
+	writeFileSync(lock, "");
+	const custody = createCustodyRef(dir);
+	expect(custody).not.toBeNull();
+	if (custody === null) throw new Error("custody reference was not created");
+	// Explicit custody pins the reference, so the offsets stay exact no matter how long the test runs.
+	const older = new Date(Number(custody.mtimeNs - 50_000_000n) / 1e6);
+	const newer = new Date(Number(custody.mtimeNs + 50_000_000n) / 1e6);
+	const realNow = Date.now;
+	try {
+		// The lock predates custody by 50 ms of filesystem time: stale under either CPU skew.
+		utimesSync(lock, older, older);
+		try {
+			for (const skewMs of [-50, 50]) {
+				Date.now = () => realNow() + skewMs;
+				expect(judgeStaleRefLock(lock, custody.mtimeNs)).toBe("stale");
+			}
+		} finally { Date.now = realNow; }
+		// The lock is dated 50 ms after custody (filesystem ahead of the CPU clock): held under either skew.
+		utimesSync(lock, newer, newer);
+		try {
+			for (const skewMs of [-50, 50]) {
+				Date.now = () => realNow() + skewMs;
+				expect(judgeStaleRefLock(lock, custody.mtimeNs)).toBe("held");
+			}
+		} finally { Date.now = realNow; }
+		// A process holding the lock open is live contention even when the lock predates custody.
+		utimesSync(lock, older, older);
+		const held = openSync(lock, "r");
+		try {
+			expect(judgeStaleRefLock(lock, custody.mtimeNs)).toBe("held");
+		} finally { closeSync(held); }
+		// The omitted-custody form takes custody at call time: a fresh lock is stale, a future lock is held.
+		const fresh = join(dir, "fresh.lock");
+		writeFileSync(fresh, "");
+		const aged = new Date(Date.now() - 10_000);
+		utimesSync(fresh, aged, aged);
+		expect(judgeStaleRefLock(fresh)).toBe("stale");
+		const future = join(dir, "future.lock");
+		writeFileSync(future, "");
+		utimesSync(future, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+		expect(judgeStaleRefLock(future)).toBe("held");
+	} finally {
+		Date.now = realNow;
+		unlinkCustodyRef(custody);
+	}
 }, fixtureDeadlineS(20) * 1000);

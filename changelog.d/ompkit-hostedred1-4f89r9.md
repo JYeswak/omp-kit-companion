@@ -1,0 +1,1 @@
+- Converge no longer compares a Git ref-store lock's timestamp against the CPU clock: a holderless empty lock that predates our own custody file on the same filesystem clock is refused as stale instead of locked, so recovery proceeds without touching the lock.

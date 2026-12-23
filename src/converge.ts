@@ -506,14 +506,14 @@ function refusedRefUpdate(common: string, ref: string, failure: string): Refused
 	if (target.kind === "unverified") return unverifiedLock(`Unverified ref store entry: ${target.detail} (${observed})`);
 	return unverifiedLock(`git update-ref failed with no observed ref lock (${observed})`);
 }
-function preflightRefLocks(repo: string, refs: string[], custodySinceMs: number): Refused | null {
+function preflightRefLocks(repo: string, refs: string[]): Refused | null {
 	const common = out(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	for (const path of [join(common, "packed-refs.lock"), ...refs.map(ref => join(common, `${ref}.lock`))]) {
 		const shape = refStoreShape(path);
 		if (shape.kind === "absent") continue;
 		if (shape.kind === "unverified") return unverifiedLock(`Hostile ref lock: ${shape.detail} (${path})`);
-		const verdict = judgeStaleRefLock(path, custodySinceMs);
-		if (verdict === "stale") return new Refused("CONVERGE_STALE_REF_LOCK", [{ path: "", kind: "CONVERGE_STALE_REF_LOCK", detail: `Stale empty Git ref-store lock ${path} predates custody and has no holder; inspect it without unlinking from this command.` }]);
+		const verdict = judgeStaleRefLock(path);
+		if (verdict === "stale") return new Refused("CONVERGE_STALE_REF_LOCK", [{ path: "", kind: "CONVERGE_STALE_REF_LOCK", detail: `Stale empty Git ref-store lock ${path} predates our custody file on the same filesystem clock and has no holder; inspect it without unlinking from this command.` }]);
 		if (verdict === "held") return new Refused("CONVERGE_REF_LOCKED", [{ path: "", kind: "CONVERGE_REF_LOCKED", detail: `Git ref-store lock ${path} exists (owner unverified); inspect the lock without deleting it; retry after the contention is resolved.` }]);
 		return unverifiedLock(`Git ref-store lock ${path} is not proven stale or held (holder proof unavailable)`);
 	}
@@ -646,7 +646,7 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 	if (git(repo, ["cat-file", "-e", `${requested}^{commit}`]).code !== 0) { result.reason = "TIP_OBJECT_MISSING"; return done(); }
 	let lock: ConvergeLock;
 	try {
-		const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
+		const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"]);
 		if (blocked) throw blocked;
 		lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0);
 	} catch (error) {
@@ -687,7 +687,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 	let lock: ConvergeLock | undefined;
 	try {
 		if (apply) {
-			const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"], Date.now());
+			const blocked = preflightRefLocks(repo, ["refs/omp-kit/converge-lock", "refs/heads/main"]);
 			if (blocked) throw blocked;
 			lock = await takeLockWaiting(repo, options.lockWaitMs ?? 0, options.verifiedCopy);
 		}
