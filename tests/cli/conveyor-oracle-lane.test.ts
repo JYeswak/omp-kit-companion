@@ -116,6 +116,32 @@ test("conveyor oracle_lane P_ORACLE_SELECTOR", async () => {
 	});
 }, fixtureDeadlineS(10) * 1000);
 
+test("strict conveyor coverage counts nested cases only when they execute", async () => {
+	await fixture(async (root, run) => {
+		installPlanner(root);
+		writeCase(root, oracle, "tracked nested oracle");
+		expect((await run(["git", "add", "--", oracle])).rc).toBe(0);
+		mkdirSync(join(root, "reports"));
+		for (const skipped of [false, true]) {
+			writeFileSync(join(root, oracle), `import { describe, expect, test } from "bun:test";
+describe("nested oracle suite", () => {
+	${skipped ? "test.skip" : "test"}("checks the fixture", async () => {
+		expect(await Bun.file(import.meta.path + ".input").text()).toBe("tracked nested oracle");
+	});
+});
+`);
+			const executed = await run(["bun", "test", `./${oracle}`, "--reporter=junit", "--reporter-outfile=reports/nested.xml"]);
+			expect(executed.rc, executed.out + executed.err).toBe(0);
+			const coverage = await run(["python3", "-B", tool, ...cover, "--pipeline-junit-dir", "reports"]);
+			if (skipped) assertUncovered(coverage, [oracle]);
+			else {
+				expect(coverage.rc, coverage.out + coverage.err).toBe(0);
+				expect(coverage.out).toContain("conveyor coverage: 1/1");
+			}
+		}
+	});
+}, fixtureDeadlineS(10) * 1000);
+
 test("conveyor oracle_lane P_CACHE_CONTROL", async () => {
 	await fixture(async (root, run) => {
 		copyFileSync(join(repo, ".gitignore"), join(root, ".gitignore"));

@@ -72,13 +72,6 @@ FAST_ROOTS = ("tests/cli", "tests/fleet-guard")
 PIPELINE_ROOT = "tests/pipeline"
 # decision: run conveyor tests in the existing long core lane; reason: CI must check the oracle without changing release qualification; who: Conveyor v6 C17a; when: 2026-12-20
 LANE_ROOTS_RUN = (*FAST_ROOTS, PIPELINE_ROOT)
-# decision: count every hosted Bun lane in fast-cover; reason: 20 src + 6 tests Bun files had no hosted
-# execution and the 40 extensions files run in the stock-extensions job, so strict coverage failed open on 66 files;
-# the fast shards pick up the new roots by weight (short by default) while the stock-extensions lane is counted, not
-# duplicate-run; who: PeachLeopard; when: 2026-12-23
-FAST_EXTRA_ROOTS = ("src", "tests/extensions", "tests/kitlib", "tests/rules", "tests/regex-engineering.test.ts")
-FAST_DISCOVERY_ROOTS = (*FAST_ROOTS, *FAST_EXTRA_ROOTS)
-STOCK_EXTENSIONS_PREFIX = "extensions/"
 
 
 def load_tiers(path: Path) -> dict:
@@ -216,7 +209,9 @@ def parse_junit_files(junit_dir: Path, *, executed_only: bool = False) -> dict[s
             suite_ms = elapsed_ms(suite.get("time"))
             suite_failed = (suite.get("failures", "0") not in ("0", "")
                             or suite.get("errors", "0") not in ("0", ""))
-            cases = suite.findall("testcase")
+            # Bun puts cases in nested suites for describe blocks. Execution
+            # coverage must count their cases without changing per-suite timings.
+            cases = list(suite.iter("testcase")) if executed_only else suite.findall("testcase")
             if executed_only:
                 cases = [case for case in cases if case.find("skipped") is None]
             if not cases:
@@ -307,8 +302,6 @@ def coverage_problems(tiers: dict, fast_roots: list[str] | tuple[str, ...]) -> t
     globs = excluded(tiers)
     long = set(tiers["long"])
     fast = set(discover(REPO, list(fast_roots)))
-    lane = set(discover(REPO, list(LANE_ROOTS_RUN)))
-    stock = set(discover(REPO, [STOCK_EXTENSIONS_PREFIX.rstrip("/")]))
     pipeline_prefix = f"{PIPELINE_ROOT}/"
     pipeline_scheduled = PIPELINE_ROOT in LANE_ROOTS_RUN
     problems: list[str] = []
@@ -319,17 +312,10 @@ def coverage_problems(tiers: dict, fast_roots: list[str] | tuple[str, ...]) -> t
         if path in fast:
             # The fast roots are what both hosted lanes actually pass to their runner; the tier list only splits them.
             if path in long:
-                # A long-listed file only counts when a hosted lane runs its root: the long lane runs LANE_ROOTS_RUN.
-                if path in lane:
-                    declared_long += 1
-                else:
-                    problems.append(f"UNCOVERED {path} (listed in long, but no lane runs its root)")
+                declared_long += 1
             else:
                 short += 1
         elif pipeline_scheduled and path.startswith(pipeline_prefix):
-            declared_long += 1
-        elif path in stock:
-            # The stock-extensions job runs bun ./extensions: a hosted run, counted here and never duplicate-run.
             declared_long += 1
         elif is_excluded(path, globs):
             left_out += 1
@@ -339,8 +325,7 @@ def coverage_problems(tiers: dict, fast_roots: list[str] | tuple[str, ...]) -> t
     # Shell and Python suites are a different runner's population, so this accounting is about bun test files only.
     in_long_only = sorted(path for path in long
                           if path.endswith(TEST_SUFFIXES) and path not in fast
-                          and not (pipeline_scheduled and path.startswith(pipeline_prefix))
-                          and not path.startswith(STOCK_EXTENSIONS_PREFIX) and not is_excluded(path, globs))
+                          and not (pipeline_scheduled and path.startswith(pipeline_prefix)) and not is_excluded(path, globs))
     for path in in_long_only:
         if f"UNCOVERED {path}" not in problems:
             problems.append(f"UNCOVERED {path} (listed in long, but no lane runs its root)")
@@ -362,10 +347,10 @@ def main(argv: list[str] | None = None) -> int:
     shard_cmd = sub.add_parser("shard", parents=[tier_parent])
     shard_cmd.add_argument("--shard", type=int, required=True)
     shard_cmd.add_argument("--shards", type=int, required=True)
-    shard_cmd.add_argument("--roots", nargs="+", default=list(FAST_DISCOVERY_ROOTS))
+    shard_cmd.add_argument("--roots", nargs="+", default=["tests/cli", "tests/fleet-guard"])
     cover_cmd = sub.add_parser("fast-cover", parents=[tier_parent])
     cover_cmd.add_argument("--shards", type=int, help="expected fast matrix size (default: use ci.yml)")
-    cover_cmd.add_argument("--roots", nargs="+", default=list(FAST_DISCOVERY_ROOTS))
+    cover_cmd.add_argument("--roots", nargs="+", default=["tests/cli", "tests/fleet-guard"])
     cover_cmd.add_argument("--strict-coverage", action="store_true", help="fail on uncovered test files")
     cover_cmd.add_argument("--pipeline-junit-dir", type=Path,
                            help="judge only tests/pipeline coverage against actual long-lane JUnit")
