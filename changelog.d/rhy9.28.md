@@ -1,0 +1,1 @@
+- `omp-kit planning review record` generates the exact `Planning-Review: {...}` line from flags and a readable evidence file (validating fields and refusing missing/unreadable evidence), so plan authors no longer hand-type admission JSON.

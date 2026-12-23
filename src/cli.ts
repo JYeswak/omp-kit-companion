@@ -107,7 +107,7 @@ import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
 import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
 import { runPlanningProcessCompareCli } from "./planning-version.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts"; import { runPlanningAdoptCommand } from "./planning-adopt.ts";
-import { runPlanningReviews } from "./planning-reviews.ts";
+import { runPlanningReviews } from "./planning-reviews.ts"; import { planningReviewCommand } from "./planning-review-record.ts";
 import { runPlanningRound } from "./planning-round.ts"; import { planningRoundModesCommand, writeRoundSnapshot } from "./planning-close.ts";
 import { runPlanningAdmission, runPlanningConvert } from "./planning-convert.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
@@ -5988,7 +5988,7 @@ function planningReviewsCommand(request: ParsedCommand): CliResult {
 		return refusal("INVALID_FLAG", "--dispositions requires a non-empty JSONL path", "Use omp-kit planning reviews --plan PATH --findings PATH --dispositions PATH.");
 	return runPlanningReviews({ plan, findings, dispositions, table: request.flags.has("--table"), sealRounds: typeof sealRounds === "string" && sealRounds.trim() ? sealRounds : undefined, cwd: process.cwd() });
 }
-registerCommandHandler("planning reviews", planningReviewsCommand);
+registerCommandHandler("planning reviews", planningReviewsCommand); registerCommandHandler("planning review", planningReviewCommand);
 async function planningRoundCommand(request: ParsedCommand): Promise<CliResult> {
 	const plan = request.flags.get("--plan");
 	const mission = request.flags.get("--mission");
