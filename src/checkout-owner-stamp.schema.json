@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/JYeswak/omp-kit-companion/schemas/checkout-owner-stamp.schema.json",
+  "title": "omp-kit checkout owner stamp v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "instance",
+    "name",
+    "source",
+    "base",
+    "seat",
+    "session",
+    "pid",
+    "process_start",
+    "bead",
+    "purpose",
+    "created_at",
+    "expires_at",
+    "expected_end"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "instance": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "source": { "type": "string", "pattern": "^/" },
+    "base": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{4,64}$" },
+    "seat": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" },
+    "session": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" },
+    "pid": { "type": "integer", "minimum": 2 },
+    "process_start": { "type": "string", "minLength": 1 },
+    "bead": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "purpose": { "enum": ["build", "repro", "reanchor", "land", "review", "verify"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "expected_end": { "type": "string", "format": "date-time" }
+  }
+}

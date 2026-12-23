@@ -534,10 +534,11 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
-| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare desired and observed seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
-| `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine and delete scratch. A `PARTIAL` plan shows subtotals and `UNKNOWN` sizes. Index-lock reports HELD pid/command and orphan helpers (`--reap --yes` renames; `--apply` refused) | `omp-kit scratch plan --json` |
-| `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle ovnfs checkouts: `reap` archives the diff, then removes | `omp-kit checkouts plan --json` |
-| `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; report and keep unique edits unless HEAD's receipt marks them `keep-origin`. | `omp-kit help worktree resync` |
+| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
+| `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine or delete scratch; index-lock reports HELD pid and orphan helpers | `omp-kit scratch plan --json` |
+| `omp-kit checkouts` | `checkouts plan\|reap [--idle-days N] [--apply --yes]` | Idle checkouts: `reap` archives then removes | `omp-kit checkouts plan --json` |
+| `omp-kit checkout` | `checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]` | Stamped per-seat checkout; ninth refuses `CHECKOUT_CAP` | `omp-kit help checkout new` |
+| `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; keep unique edits | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |
 | `omp-kit infra` | `infra pin\|check\|promote\|undo\|upgrade-plan\|upgrade-verify` | Pin, test, promote toolchain; gate upgrades | `omp-kit infra pin --json` |
