@@ -5,10 +5,10 @@
  */
 // Affected-test source dependencies: src/land.ts src/land-close.ts src/land-published-receipt.ts
 import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PIPELINE_LAND_ENV } from "../../src/land.ts";
-import { readFleetLandHolder } from "../../src/land-fleet-lock.ts";
+import { fleetLandLockScope, readFleetLandHolder } from "../../src/land-fleet-lock.ts";
 import { landCommandWithClose } from "../../src/land-close.ts";
 import type { ParsedCommand } from "../../src/cli.ts";
 import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
@@ -117,6 +117,7 @@ test("lock after push readback", async () => {
 	mkdirSync(sharedState, { recursive: true });
 	const setupA = exactParentSetup();
 	const setupB = exactParentSetup();
+	const scopeA = fleetLandLockScope(setupA.work);
 	installSlowReleaseQualification(setupA.work);
 	const counterA = join(scratchDir, "pushes-a.log");
 	const counterB = join(scratchDir, "pushes-b.log");
@@ -136,7 +137,7 @@ test("lock after push readback", async () => {
 	const lockStart = Date.now();
 	let aHolds = false;
 	while (Date.now() - lockStart < lockBudgetMs) {
-		if (readFleetLandHolder(join(sharedState, "omp-kit")) !== null) {
+		if (readFleetLandHolder(join(sharedState, "omp-kit"), scopeA) !== null) {
 			aHolds = true;
 			break;
 		}
@@ -151,7 +152,7 @@ test("lock after push readback", async () => {
 	// push readback, while A is still inside its 8 s post-push tail.
 	let released = false;
 	for (;;) {
-		const locksGone = readFleetLandHolder(join(sharedState, "omp-kit")) === null
+		const locksGone = readFleetLandHolder(join(sharedState, "omp-kit"), scopeA) === null
 			&& !existsSync(join(setupA.work, ".git", "omp-kit", "land-tip.lock"));
 		if (locksGone && receiptRows(setupA.work).length === 1) {
 			released = !aDone;
@@ -364,6 +365,7 @@ test("accepted push delayed unknown readback", async () => {
 	// Setup C accepts the push, then withholds a terminal readback: the post-receive hook parks
 	// the ref update for 3 s and then moves the ref away, so the readback never proves the push.
 	const setup = exactParentSetup();
+	const scope = fleetLandLockScope(setup.work);
 	installSlowReleaseQualification(setup.work);
 	writeFileSync(join(setup.bare, "hooks", "post-receive"),
 		"#!/bin/sh\nread old new ref\nsleep 3\ngit update-ref refs/heads/main \"$old\"\n", { mode: 0o755 });
@@ -383,7 +385,7 @@ test("accepted push delayed unknown readback", async () => {
 	const lockStart = Date.now();
 	let heldDuringUnknown = false;
 	while (!heldDuringUnknown && Date.now() - lockStart < lockBudgetMs && !done) {
-		if (readFleetLandHolder(join(sharedState, "omp-kit")) !== null) {
+		if (readFleetLandHolder(join(sharedState, "omp-kit"), scope) !== null) {
 			heldDuringUnknown = true;
 			break;
 		}
@@ -408,12 +410,14 @@ test("receipt write failure keeps locks and pushed", async () => {
 	const sharedState = join(scratchDir, "fleet-state");
 	mkdirSync(sharedState, { recursive: true });
 	const setup = exactParentSetup();
+	const scope = fleetLandLockScope(setup.work);
 	installSlowReleaseQualification(setup.work);
 	const counter = join(scratchDir, "pushes.log");
 	installPushCounter(setup.work, counter, "A");
-	// The pre-push hook (copied into the private checkout) makes the journal read-only after the
-	// pre-transport intent is already durable, so only the post-push receipt write fails.
-	appendFileSync(join(setup.work, ".git", "hooks", "pre-push"), `chmod 444 '${journalPath(setup.work)}'\n`);
+	// The pre-push hook (copied into the private checkout) swaps the journal file for a directory
+	// after the pre-transport intent is already durable, so only the post-push receipt write fails.
+	// A directory (EISDIR) refuses appends even as root, where a 0444 mode would not.
+	appendFileSync(join(setup.work, ".git", "hooks", "pre-push"), `rm -f '${journalPath(setup.work)}' && mkdir '${journalPath(setup.work)}'\n`);
 	let aDone = false;
 	const flight = runFixtureAsync(landArgv(setup.reviewed),
 		{ cwd: setup.work, env: landEnv(setup, sharedState, { OMP_KIT_RELEASE_VERDICT: "1" }), floor_s: 90 })
@@ -429,7 +433,7 @@ test("receipt write failure keeps locks and pushed", async () => {
 	const tailStart = Date.now();
 	while (Date.now() - tailStart < 5_000) {
 		if (aDone) break;
-		if (readFleetLandHolder(join(sharedState, "omp-kit")) !== null) {
+		if (readFleetLandHolder(join(sharedState, "omp-kit"), scope) !== null) {
 			heldThroughTail = true;
 			break;
 		}
@@ -444,7 +448,7 @@ test("receipt write failure keeps locks and pushed", async () => {
 	expect(String(receipt?.verify ?? "")).toContain(setup.reviewed);
 	expect(heldThroughTail).toBe(true);
 	expect(pushLines(counter).length).toBe(1);
-	chmodSync(journalPath(setup.work), 0o644);
+	rmSync(journalPath(setup.work), { recursive: true, force: true });
 }, Math.round(fixtureDeadlineS(120) * 1000));
 
 test("crash cut real close one push", async () => {
