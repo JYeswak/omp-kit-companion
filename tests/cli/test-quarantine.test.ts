@@ -227,6 +227,32 @@ test("planted RELFLAKE1: a real failure stays red after its one rerun and is nam
 	expect(result.summary).toContain(String(rerun.output));
 });
 
+test("planted RELFLAKE1: a test that fails first and skips itself on the rerun stays red", () => {
+	writeFileSync(join(temp, "skip-second.test.ts"), [
+		'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+		'import { expect, test } from "bun:test";',
+		'const p = "skip-second.attempt";',
+		'const n = existsSync(p) ? Number(readFileSync(p, "utf8")) + 1 : 1;',
+		'writeFileSync(p, String(n));',
+		'console.error(`skip-second attempt ${n}`);',
+		'test.skipIf(n >= 2)("skips on its second run", () => { expect(n).toBe(0); });',
+		"",
+	].join("\n"));
+	const junitPath = join(temp, "skip-second.xml");
+	const reportPath = join(temp, "skip-second-report.json");
+	const result = cli(["run", "--junit", junitPath, "--report", reportPath, "--", "bun", "test", "./skip-second.test.ts"], []);
+	expect(result.code).toBe(1);
+	expect(executions("skip-second.attempt")).toBe(2);
+	expect(result.out).toContain("TWICE-FAILING skip-second.test.ts: the failed test did not run again (skips on its second run).");
+	expect(result.out).not.toContain("FLAKE skip-second.test.ts");
+	const report = JSON.parse(readFileSync(reportPath, "utf8"));
+	expect(report.status).toBe("FAIL");
+	expect(report.flakes).toEqual([]);
+	expect(report.twice_failing_files).toEqual(["skip-second.test.ts"]);
+	expect(report.reruns[0].reason).toContain("the failed test did not run again");
+	expect(result.summary).toContain("TWICE-FAILING `skip-second.test.ts`: the failed test did not run again");
+});
+
 test("planted RELFLAKE1: four failed files are a broad failure and get no second try", () => {
 	for (let i = 0; i < 4; i++) {
 		writeFileSync(join(temp, `broad-${i}.test.ts`), [

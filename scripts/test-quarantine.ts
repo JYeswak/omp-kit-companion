@@ -196,7 +196,7 @@ export interface FlakeRecord {
 	first_output: string;
 	rerun_output: string;
 }
-export interface RerunRecord { file: string; rc: number; junit: string; output: string; outcome: "flake" | "twice-failing" }
+export interface RerunRecord { file: string; rc: number; junit: string; output: string; outcome: "flake" | "twice-failing"; reason?: string }
 
 // Bun test flags that consume the following token when they carry no '='.
 const BUN_TEST_VALUE_FLAGS: Record<string, true> = {
@@ -254,7 +254,7 @@ async function teeSpawn(argv: string[], logPath: string): Promise<number> {
 	} finally { closeSync(fd); }
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
 	const separator = process.argv.indexOf("--");
 	const args = process.argv.slice(2, separator >= 0 ? separator : undefined);
 	const [mode] = args;
@@ -265,12 +265,12 @@ async function main(): Promise<void> {
 		for (const text of registry.warnings) console.log(`WARNING ${text}`);
 		for (const text of registry.errors) console.error(`ERROR ${text}`);
 		console.log(`quarantine registry: ${registry.entries.length} entr${registry.entries.length === 1 ? "y" : "ies"}, ${registry.errors.length} error(s), ${registry.errors.length ? "FAIL" : "PASS"}`);
-		process.exit(registry.errors.length ? 1 : 0);
+		return registry.errors.length ? 1 : 0;
 	}
 	const junit = flag(args, "--junit");
 	if ((mode !== "gate" && mode !== "run") || !junit) {
 		console.error("usage: test-quarantine.ts check | gate --junit FILE --bun-exit N | run --junit FILE -- bun test ARGS...");
-		process.exit(2);
+		return 2;
 	}
 	const reportPath = flag(args, "--report");
 	const writeReport = (report: Record<string, unknown>) => {
@@ -285,17 +285,17 @@ async function main(): Promise<void> {
 		const bunExit = Number(flag(args, "--bun-exit"));
 		if (!Number.isInteger(bunExit)) {
 			console.error("gate needs --bun-exit with bun test's exit status");
-			process.exit(2);
+			return 2;
 		}
 		const result = gate(registry, existsSync(junit) ? readJunit(readFileSync(junit, "utf8")) : [], bunExit);
 		writeReport(result.report);
 		printLines(result.lines);
-		process.exit(result.exitCode);
+		return result.exitCode;
 	}
 	const command = separator >= 0 ? process.argv.slice(separator + 1) : [];
 	if (command[0] !== "bun" || command[1] !== "test") {
 		console.error("run takes a bun test command after --");
-		process.exit(2);
+		return 2;
 	}
 	const base = junit.replace(/\.xml$/i, "");
 	const firstOutput = `${base}.first.log`;
@@ -327,12 +327,22 @@ async function main(): Promise<void> {
 					rerunOutput,
 				);
 				const rerunCases = existsSync(rerunJunit) ? readJunit(readFileSync(rerunJunit, "utf8")) : [];
+				const failedHere = firstUnquarantined.filter(test => test.file === failed).map(test => test.id);
+				const rerunStatus = new Map(rerunCases.map(test => [test.id, test.status]));
+				const notPassed = failedHere.filter(id => rerunStatus.get(id) !== "pass");
+				const ranAgainAndFailed = notPassed.filter(id => rerunStatus.get(id) === "fail");
+				const missingAgain = notPassed.filter(id => rerunStatus.get(id) !== "fail");
 				const rerunFailures = rerunCases.filter(test => test.status === "fail");
 				const rerunUnexcused = rerunFailures.filter(test => !registry.live.has(test.id));
 				const quarantinedOnly = rerunFailures.length > 0 && rerunUnexcused.length === 0;
-				const passed = rerunCases.length > 0 && rerunUnexcused.length === 0
-					&& ((rc === 0 && rerunFailures.length === 0) || (rc !== 0 && quarantinedOnly));
-				reruns.push({ file: failed, rc, junit: rerunJunit, output: rerunOutput, outcome: passed ? "flake" : "twice-failing" });
+				const exitExplained = (rc === 0 && rerunFailures.length === 0) || (rc !== 0 && quarantinedOnly);
+				let reason = "";
+				if (missingAgain.length > 0) reason = `the failed test did not run again (${missingAgain.map(id => id.split("::").pop()).join(", ")})`;
+				else if (ranAgainAndFailed.length > 0 || rerunUnexcused.length > 0) reason = "single rerun failed again";
+				else if (rerunCases.length === 0) reason = "the second run reported no testcases";
+				else if (!exitExplained) reason = rc === 0 ? "bun test exited 0 with a failing testcase" : "bun test exited nonzero without an excused failing testcase";
+				const passed = reason === "";
+				reruns.push({ file: failed, rc, junit: rerunJunit, output: rerunOutput, outcome: passed ? "flake" : "twice-failing", ...(reason ? { reason } : {}) });
 				if (passed) {
 					const firstFailTests = cases.filter(test => test.file === failed && test.status === "fail").length;
 					flakes.push({ file: failed, first_fail_tests: Math.max(1, firstFailTests), rerun: "pass", first_output: firstOutput, rerun_output: rerunOutput });
@@ -348,7 +358,7 @@ async function main(): Promise<void> {
 		// Green, quarantined-only failures, or a crash/load error with no failing testcase to retry.
 		writeReport(first.report);
 		printLines(first.lines);
-		process.exit(first.exitCode);
+		return first.exitCode;
 	}
 
 	const flaked = new Set(flakes.map(row => row.file));
@@ -364,7 +374,7 @@ async function main(): Promise<void> {
 	}
 	for (const path of twiceFailing) {
 		const row = reruns.find(entry => entry.file === path)!;
-		lines.push(`TWICE-FAILING ${path}: single rerun failed again. first_output=${firstOutput} rerun_output=${row.output}`);
+		lines.push(`TWICE-FAILING ${path}: ${row.reason ?? "single rerun failed again"}. first_output=${firstOutput} rerun_output=${row.output}`);
 	}
 	if (rerunSkipped) lines.push(`RERUN-SKIPPED: ${rerunSkipped}. first_output=${firstOutput}`);
 	const flakeNote = flakes.length ? `, ${flakes.length} flake${flakes.length === 1 ? "" : "s"}` : "";
@@ -388,7 +398,7 @@ async function main(): Promise<void> {
 			...flakes.map(row => `- FLAKE \`${row.file}\`: first run failed ${row.first_fail_tests} test(s); single rerun passed. First output: \`${row.first_output}\`; rerun output: \`${row.rerun_output}\``),
 			...twiceFailing.map(path => {
 				const row = reruns.find(entry => entry.file === path)!;
-				return `- TWICE-FAILING \`${path}\`: reran once and failed again. First output: \`${firstOutput}\`; rerun output: \`${row.output}\``;
+				return `- TWICE-FAILING \`${path}\`: ${row.reason ?? "single rerun failed again"}. First output: \`${firstOutput}\`; rerun output: \`${row.output}\``;
 			}),
 			...(rerunSkipped ? [`- RERUN-SKIPPED: ${rerunSkipped}. First output: \`${firstOutput}\``] : []),
 			"",
@@ -396,7 +406,8 @@ async function main(): Promise<void> {
 		appendFileSync(summaryPath, summary);
 	}
 	printLines(lines);
-	process.exit(exitCode);
+	return exitCode;
 }
 
-if (import.meta.main) await main();
+// Set exitCode instead of process.exit(): exiting right after a lot of piped output can cut the tail off.
+if (import.meta.main) process.exitCode = await main();
