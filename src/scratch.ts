@@ -927,7 +927,7 @@ type LsofInodeFailure = (detail: string, timedOut?: boolean) => void;
 /** Inode-aware veto for descriptors opened through a different hard link. */
 function lsofInodeFields(dir: string, run: ScratchRunner, timeoutMs: number, onFailure?: LsofInodeFailure): string | null {
 	try {
-		const out = run(["lsof", "-nP", "-O", "+w", "-x", "f", "-F0p", "+D", dir], { timeoutMs });
+		const out = run(["lsof", "-nP", "-O", "+w", "-xf", "-F0p", "+D", dir], { timeoutMs });
 		if (out.timedOut || out.truncated || out.stderr !== "" || (out.code !== 0 && out.code !== 1)) {
 			onFailure?.(out.timedOut ? `final inode proof timed out (${timeoutMs} ms)`
 				: out.truncated ? "final inode proof output was truncated"
@@ -1233,11 +1233,11 @@ function lsofClearDir(deps: InspectDeps, dir: string, ...priorPaths: string[]): 
 		const clear = snapshotClear(snapshot, dir);
 		return clear === true ? priorPaths.every(path => snapshotClear(snapshot, path) === true) : clear;
 	}
-	return lsofClear(dir, deps.run, deps.lsofTimeoutMs ?? LSOF_TIMEOUT_MS);
+	return lsofClear(dir, deps.run, scaledLsofMs(deps));
 }
 
 /** Load-scaled per-proof deadline: the 15 s quiet-host window times the clamped host-load factor (1..4), so a loaded host grants headroom instead of failing every proof. An explicit deps.lsofTimeoutMs stays exact. */
-function scaledLsofMs(deps: ApplyDeps): number {
+function scaledLsofMs(deps: InspectDeps): number {
 	return deps.lsofTimeoutMs ?? Math.ceil(LSOF_TIMEOUT_MS * loadFactor());
 }
 
