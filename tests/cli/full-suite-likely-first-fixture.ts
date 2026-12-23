@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { installFixtureRole } from "./full-suite-role-fixture.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const judge = process.env.FULL_SUITE_JUDGE_UNDER_TEST ?? join(root, "scripts/full-suite-verdict.sh");
@@ -49,10 +50,10 @@ test.skipIf(process.platform !== "linux")("LIKELYFIRST1 runs the regression befo
 	};
 	try {
 		mkdirSync(repo);
-		mkdirSync(join(worker, ".bun/bin"), { recursive: true });
-		symlinkSync(process.execPath, join(worker, ".bun/bin/bun"));
+		mkdirSync(join(worker, "work"), { recursive: true });
 		const pins = await command(["python3", "-B", join(root, "scripts/full-suite-remote.py"), "pins", "--marker"]);
 		expect(pins.rc, pins.stderr).toBe(0);
+		installFixtureRole(worker, pins.stdout);
 		const ssh = join(tmp.path, "ssh");
 		input(tmp.path, "ssh", `#!/usr/bin/env python3
 import json, os, sys

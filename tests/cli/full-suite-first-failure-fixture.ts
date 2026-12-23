@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { installFixtureRole } from "./full-suite-role-fixture.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const judge = process.env.FULL_SUITE_JUDGE_UNDER_TEST ?? join(root, "scripts/full-suite-verdict.sh");
@@ -234,10 +235,9 @@ async function workerFixture(mode: "control" | "delay" | "unbound" | "healthy", 
 			writeFileSync(join(judgeRoot, "scripts", "full-suite-remote.py"), changed);
 			script = join(judgeRoot, "scripts", "full-suite-verdict.sh");
 		}
-		for (const dir of [join(repo, "tests/cli"), join(repo, "scripts"), join(worker, ".bun/bin"), join(worker, "work"), join(archive, "var/agent-tmp"), cache]) {
+		for (const dir of [join(repo, "tests/cli"), join(repo, "scripts"), join(worker, "work"), join(archive, "var/agent-tmp"), cache]) {
 			mkdirSync(dir, { recursive: true });
 		}
-		symlinkSync(process.execPath, join(worker, ".bun/bin/bun"));
 		writeFileSync(join(repo, "scripts/kitlib-tmp.sh"), readFileSync(join(root, "scripts/kitlib-tmp.sh")));
 		writeFileSync(join(repo, path), `import { test, expect } from "bun:test";
 			test(${JSON.stringify(name)}, () => {
@@ -269,6 +269,7 @@ async function workerFixture(mode: "control" | "delay" | "unbound" | "healthy", 
 		const pins = await run(["python3", "-B", "-m", "full-suite-remote", "pins", "--marker"],
 			{ cwd: join(root, "scripts"), deadline_s: fixtureDeadlineS(10) });
 		expect(pins.rc, decoder.decode(pins.stderr)).toBe(0);
+		installFixtureRole(worker, decoder.decode(pins.stdout).trim());
 		const ssh = join(tmp.path, "ssh");
 		writeFileSync(ssh, `#!/usr/bin/env python3
 import json, os, subprocess, sys

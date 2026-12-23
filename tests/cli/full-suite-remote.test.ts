@@ -12,6 +12,7 @@ import process from "node:process";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
+import { installFixtureRole } from "./full-suite-role-fixture.ts";
 import "./full-suite-likely-first-fixture.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -22,6 +23,8 @@ const scratch = ownedTmp("suite-remote", { root: process.env.TMPDIR, bead: "ompk
 afterAll(() => { if (!process.env.FIXTURE_KEEP) cleanupAllOwnedTmp(); });
 const CASE_MS = fixtureDeadlineS(240) * 1_000;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+// Let the real coordinator report a typed timeout before the harness can kill it.
+const ROLE_COMMAND_FLOOR_S = 45;
 
 // Fixture ssh runs the worker programs in separate HOMEs. Only the host-level READY path,
 // capacity inputs and provisioned tool commands are stand-ins; the admission shell runs for real.
@@ -193,18 +196,6 @@ exec /usr/bin/awk "$@"`,
 	nproc: "printf '%s\\n' \"\${FIXTURE_CORES:-2}\"",
 };
 
-const ROLE_TOOL = String.raw`#!/bin/sh
-tool=$(basename "$0")
-# ROLEPROBESTATUS1: a planted hang, so a probe can consume the shared budget instead of answering.
-if [ -f "$HOME/hang/$tool" ]; then exec sleep 30; fi
-if [ "$tool" = bun ] && [ "$1" != --version ]; then exec "$(cat "$HOME/real-bun")" "$@"; fi
-if [ "$tool" = npm ] && [ -f "$HOME/npm-version" ]; then exec cat "$HOME/npm-version"; fi
-case "$tool" in
-	docker) [ "$1" = image ] && [ "$2" = inspect ] && [ "$3" = "$(cat "$HOME/versions/docker")" ]; exit "$?" ;;
-esac
-exec cat "$HOME/versions/$tool"
-`;
-
 function executable(path: string, body: string) {
 	writeFileSync(path, body, { mode: 0o755 });
 }
@@ -230,32 +221,6 @@ function cleanEnv(): Record<string, string> {
 
 interface Fixture { dir: string; repo: string; cache: string; commit: string; tree: string; env: Record<string, string> }
 
-function installFixtureRole(home: string, pins: Record<string, string>, ready: string) {
-	const selected = join(home, ".local/share/omp-kit/test-role", "active");
-	const role = join(home, "roles", pins.role_digest!);
-	const active = join(role, "bin");
-	const versions = join(home, "versions");
-	const regex = join(home, "regex");
-	for (const dir of [active, versions, regex]) mkdirSync(dir, { recursive: true });
-	mkdirSync(dirname(selected), { recursive: true });
-	symlinkSync(role, selected);
-	writeFileSync(join(dirname(active), "READY.json"), JSON.stringify({ pins: ready }));
-	writeFileSync(join(home, "real-bun"), process.execPath);
-	const outputs = {
-		node: `v${pins.node}`, npm: pins.npm, bun: pins.bun, omp: "omp/19.8.9",
-		tsc: `Version ${pins.ts}`, "typescript-language-server": pins.tsls, br: `br ${pins.br}`,
-		"python3.11": `Python ${pins.python311}`, uv: `uv ${pins.uv} (fixture)`, rch: `rch ${pins.rch} (fixture)`,
-		python: pins.regexploit, regexploit: "usage: regexploit", "regexploit-js": "usage: regexploit-js",
-		docker: pins.shellcheck, bwrap: "bubblewrap fixture", gh: "gh fixture", tsserver: "",
-	};
-	for (const [name, output] of Object.entries(outputs)) {
-		writeFileSync(join(versions, name), `${output}\n`);
-		executable(join(name === "python" || name === "regexploit" ? regex : active, name), ROLE_TOOL);
-	}
-	symlinkSync(join(regex, "regexploit"), join(active, "regexploit"));
-	return active;
-}
-
 async function studioRole(name: string) {
 	const home = join(scratch.path, name);
 	mkdirSync(home);
@@ -263,11 +228,9 @@ async function studioRole(name: string) {
 	const module = process.env.SHARDPHASE_MODULE ?? remote;
 	const marker = await sh(["python3", module, "pins", "--root", repoRoot, "--marker"], home, env);
 	if (marker.rc !== 0) throw new Error(text(marker.stderr));
-	const ready = text(marker.stdout).trim();
-	const pins = Object.fromEntries(ready.split(",").map(field => field.split("=")));
-	const bin = installFixtureRole(home, pins, `${ready},worker_tools=3`);
+	const bin = installFixtureRole(home, text(marker.stdout).trim());
 	return { home, bin, env,
-		check: () => sh(["python3", module, "runtime", "--root", repoRoot, "--check-role"], home, env) };
+		check: () => sh(["python3", module, "runtime", "--root", repoRoot, "--check-role"], home, env, ROLE_COMMAND_FLOOR_S) };
 }
 
 // A candidate with Bun, shell and Python suites, and tests/cli/service.test.ts, the local-required file.
@@ -319,7 +282,7 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 	// The immutable plant predates role_digest in its pins record, but it still checks the selected role
 	// directory by that digest. It is a property of this tree's role record, not of the coordinator.
 	pins.role_digest ??= createHash("sha256").update(readFileSync(join(repoRoot, "scripts", "test-role.json"))).digest("hex");
-	const ready = `${text(marker.stdout).trim()},worker_tools=3`;
+	const ready = text(marker.stdout).trim();
 	writeFileSync(join(hosts, "legacy-READY.json"), JSON.stringify({
 		pins: text(marker.stdout).trim().split(",").filter((field) => !/^(npm|role_digest)=/.test(field)).join(","),
 	}));
@@ -328,7 +291,7 @@ async function fixture(name: string, failing: boolean | number = false): Promise
 		mkdirSync(home, { recursive: true });
 		writeFileSync(join(home, "parent.commit"), `${parent}\n`);
 		writeFileSync(join(home, "fixture.repo"), `${repo}\n`);
-		installFixtureRole(home, pins, ready);
+		installFixtureRole(home, ready, pins);
 	}
 	const env = cleanEnv();
 	Object.assign(env, fixtureDiskObservation(dir), {
@@ -1160,8 +1123,9 @@ async function planWorker(f: Fixture, label: string, extra: Record<string, strin
 		if (value === undefined) delete env[key]; else Object.assign(env, { [key]: value });
 	}
 	const r = await sh(["python3", coordinator, "plan", "--repo", f.repo, "--commit", f.commit, "--tree", f.tree,
-		"--role", "main", "--checks", "fixture", "--files", join(out, "files"), "--local-required",
-		join(out, "local"), "--cache-dir", f.cache, "--out", out, ...(requireFleet ? ["--require-role-fleet"] : [])], f.repo, env);
+		"--role", "main", "--checks", "fixture", "--files", join(out, "files"),
+		"--local-required", join(out, "local"), "--cache-dir", f.cache, "--out", out,
+		...(requireFleet ? ["--require-role-fleet"] : [])], f.repo, env, ROLE_COMMAND_FLOOR_S);
 	return { rc: r.rc, out: `${text(r.stdout)}\n${text(r.stderr)}`, plan: join(out, "plan.json") };
 }
 
@@ -1266,14 +1230,14 @@ test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", 
 	mkdirSync(hang, { recursive: true });
 	writeFileSync(join(hang, "node"), "");
 	try {
-		const observe = await sh(["python3", remote, "runtime", "--json"], f.repo, { ...f.env, HOME: home });
+		const observe = await sh(["python3", remote, "runtime", "--json"], f.repo, { ...f.env, HOME: home }, ROLE_COMMAND_FLOOR_S);
 		expect(observe.rc, text(observe.stderr)).toBe(0);
 		const reasons = text(observe.stderr);
 	expect(reasons).toContain("node: observed killed at the shared thirty-second deadline (TIMEOUT)");
 	expect(reasons).toContain("npm: observed the shared thirty-second budget was gone before it could start (BUDGET_EXHAUSTED)");
 		const inventory = JSON.parse(text(observe.stdout)) as Record<string, unknown>;
 		expect(Object.keys(inventory).sort()).toEqual([
-			"br", "bun", "node", "npm", "omp", "python311", "rch", "regexploit", "shellcheck", "typescript",
+			"br", "bun", "node", "npm", "python311", "rch", "regexploit", "shellcheck", "typescript",
 			"typescript-language-server", "uv",
 		]);
 		for (const value of Object.values(inventory)) expect(value === null || typeof value === "string").toBe(true);
@@ -1282,27 +1246,23 @@ test("ROLEPROBESTATUS1: every qualification failure keeps its own typed cause", 
 	}
 }, CASE_MS);
 
-test("ROLEOVERLAP1: OMP and Node can rendezvous within the unchanged role deadline", async () => {
-	const f = await fixture("role-overlap");
-	const home = join(f.env.FIXTURE_HOSTS, "omp-suite@worker-1");
-	const bin = join(home, ".local/share/omp-kit/test-role/active/bin");
-	const fifo = await sh(["mkfifo", join(home, "role-probe")], f.repo, f.env);
+test("ROLEOVERLAP1: Node and npm rendezvous before the coordinator qualification deadline", async () => {
+	const { home, bin, env, check } = await studioRole("role-overlap");
+	const fifo = await sh(["mkfifo", join(home, "role-probe")], home, env);
 	expect(fifo.rc, text(fifo.stderr)).toBe(0);
-	// The old serial loop blocks on Node before ever starting the OMP writer.
+	// Coordinator qualification runs these lanes together; worker inventory is deliberately serial.
 	executable(join(bin, "node"), `#!/bin/sh
-IFS= read -r token <"$HOME/role-probe" && [ "$token" = omp ] || exit 1
+IFS= read -r token <"$HOME/role-probe" && [ "$token" = npm ] || exit 1
 printf '%s\\n' "$token" >"$HOME/role-probe-joined"
 exec cat "$HOME/versions/node"
 `);
-	executable(join(bin, "omp"), `#!/bin/sh
-printf 'omp\\n' >"$HOME/role-probe" || exit 1
-exec cat "$HOME/versions/omp"
+	executable(join(bin, "npm"), `#!/bin/sh
+printf 'npm\\n' >"$HOME/role-probe" || exit 1
+exec cat "$HOME/versions/npm"
 `);
-	const result = await planWorker(f, "overlap-plan", {}, false, process.env.SHARDPHASE_MODULE ?? remote);
-	expect(result.rc, result.out).toBe(0);
-	expect(existsSync(result.plan)).toBe(true);
-	expect(readFileSync(join(home, "role-probe-joined"), "utf8")).toBe("omp\n");
-	expect(readdirSync(join(home, "work"))).toEqual([]);
+	const result = await check();
+	expect(result.rc, text(result.stderr)).toBe(0);
+	expect(readFileSync(join(home, "role-probe-joined"), "utf8")).toBe("npm\n");
 }, CASE_MS);
 
 test("ROLESTUDIO1: Studio checks Docker and language tools while Node is still starting", async () => {
