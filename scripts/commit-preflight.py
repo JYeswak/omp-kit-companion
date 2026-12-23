@@ -769,7 +769,7 @@ def main():
                         raise RuntimeError('pinned ShellCheck unavailable: ' + probe.stderr.decode(errors='replace').strip())
                     result = shellcheck_judge(name[len('shellcheck:'):], shell_root, check_env)
                 elif name == 'stale-worktree':
-                    from gate_event_replay import DEFAULT_MEMBER_DEADLINE_S, STALE_WORKTREE_LARGE_DEADLINE_S
+                    from gate_event_replay import preflight_stale_worktree_deadline
                     # The shared classifier inherits Git context; isolate it with the member's own index.
                     probe = command([sys.executable, '-I', '-B', '-c',
                                      'import sys; sys.path.insert(0, sys.argv[1]); '
@@ -777,7 +777,7 @@ def main():
                                      str(HERE)], check_env, cwd=root)
                     if probe.rc not in (0, 1):
                         raise RuntimeError('stale-worktree deadline classifier failed (exit ' + str(probe.rc) + ')')
-                    deadline = STALE_WORKTREE_LARGE_DEADLINE_S if probe.rc == 0 else DEFAULT_MEMBER_DEADLINE_S
+                    deadline = preflight_stale_worktree_deadline(probe.rc == 0)  # OMP_KIT_GATE_MEMBER_DEADLINE_S
                     result = command(argv, check_env, cwd=root, deadline_s=deadline)
                 else:
                     result = command(argv, check_env)
