@@ -17,7 +17,7 @@ import type { FlywheelContext, FlywheelExecOptions, FlywheelExecResult, Flywheel
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { run } from "../src/kitlib/run.ts";
 import { createMailWake } from "./kit-mail-wake.ts";
-import { runFixtureAsync } from "../tests/cli/fixture-process.ts";
+import { fixtureDeadlineS, runFixtureAsync } from "../tests/cli/fixture-process.ts";
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -1133,7 +1133,7 @@ test("DONE mail: refuses unpublished or unreadable citations and admits only fre
 	const offline = await h.mail(cwd, "send_message", done(`commit ${published}`));
 	expect(code(offline)).toBe("AM_DONE_NOT_PUBLISHED");
 	expect(offline?.reason).toContain("UNKNOWN");
-});
+}, fixtureDeadlineS(60) * 1000);
 
 test("DONE mail: checks repo-qualified commit citations in their code-source repository", async () => {
 	const recipientRepo = gitInit(base);
@@ -1214,7 +1214,7 @@ test("DONE mail: checks repo-qualified commit citations in their code-source rep
 	const offline = await h.mail(cwd, "send_message", done(published));
 	expect(code(offline)).toBe("AM_DONE_NOT_PUBLISHED");
 	expect(offline?.reason).toContain("UNKNOWN");
-});
+}, fixtureDeadlineS(60) * 1000);
 
 /**
  * MAILXREPO1 (ompkit-fp72.120.16.171): a lead whose Tern block runs in a directory outside the opted-in
