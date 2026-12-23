@@ -8,10 +8,61 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkInfraCandidate, diffInfraPins, parseInfraPins, promoteInfra, updatePinVersion } from "../../src/infra.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const utf8 = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+const HOSTED_ROLE_JOBS = { "ci.yml": "cli-contracts-suites", "ci-long.yml": "long-suites" } as const;
+const HOSTED_ROLE_COMMAND = "bash scripts/hosted-test-role.sh";
+const hostedWorkflow = (file: string) => readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8");
+type HostedJob = { uses?: string; steps?: { run?: string; if?: string; uses?: string; with?: Record<string, string> }[] };
+type HostedWorkflow = { jobs: Record<string, HostedJob> };
+
+function hostedRoleProblems(source: string, jobName: string, pins: { tools: Record<string, { version: string }> }): string[] {
+	const job = (Bun.YAML.parse(source) as HostedWorkflow).jobs[jobName];
+	if (!job?.steps) return [`missing suite job: ${jobName}`];
+	const setup = job.steps.filter(step => !step.if && step.run?.trim() === HOSTED_ROLE_COMMAND);
+	const problems = setup.length === 1 ? [] : [`${jobName}: node must be installed by the shared test role before any suite`];
+	for (const step of job.steps) {
+		for (const word of (step.run ?? "").split(/\s+/)) {
+			const [tool, version] = word.replace(/^['"]|['"]$/g, "").split("@");
+			if (tool && version && !version.startsWith("$") && Object.hasOwn(pins.tools, tool) && version !== pins.tools[tool]!.version) {
+				problems.push(`${jobName}: ${tool} expected ${pins.tools[tool]!.version}, found ${version}`);
+			}
+		}
+		for (const tool of Object.keys(pins.tools)) {
+			const version = step.with?.[`${tool}-version`];
+			if (version && version !== pins.tools[tool]!.version) problems.push(`${jobName}: ${tool} expected ${pins.tools[tool]!.version}, found ${version}`);
+		}
+	}
+	return problems;
+}
+
+test("HOSTEDPARITY1 control: both hosted suites use the same pinned role and release reaches it", async () => {
+	const pins = JSON.parse(readFileSync(join(REPO_ROOT, "scripts/test-role.json"), "utf8"));
+	for (const [source, job] of Object.entries(HOSTED_ROLE_JOBS)) {
+		expect({ source, problems: hostedRoleProblems(hostedWorkflow(source), job, pins) }).toEqual({ source, problems: [] });
+	}
+	const plan = await runFixtureAsync(["bash", "scripts/hosted-test-role.sh", "--print-pins"],
+		{ cwd: REPO_ROOT, floor_s: 30, label: "hosted-role-pins" });
+	expect({ rc: plan.rc, timedOut: plan.timed_out, truncated: plan.truncated, stderr: utf8(plan.stderr) })
+		.toEqual({ rc: 0, timedOut: false, truncated: false, stderr: "" });
+	expect(Object.fromEntries(utf8(plan.stdout).trim().split("\n").map(row => row.split("\t"))))
+		.toEqual(Object.fromEntries(Object.entries(pins.tools as Record<string, { version: string }>).map(([tool, pin]) => [tool, pin.version])));
+	const release = Bun.YAML.parse(hostedWorkflow("release.yml")) as HostedWorkflow;
+	expect(Object.values(release.jobs).some(job => job.uses === "./.github/workflows/ci.yml")).toBe(true);
+}, fixtureDeadlineS(35) * 1_000);
+
+test("HOSTEDPARITY1 planted: out-of-date br and absent Node are individually refused by name", () => {
+	const pins = JSON.parse(readFileSync(join(REPO_ROOT, "scripts/test-role.json"), "utf8"));
+	const jobName = HOSTED_ROLE_JOBS["ci.yml"];
+	const source = hostedWorkflow("ci.yml");
+	const drift = source.replace(`run: ${HOSTED_ROLE_COMMAND}`, `run: ${HOSTED_ROLE_COMMAND}\n      - run: npm install --global br@0.0.0`);
+	expect(hostedRoleProblems(drift, jobName, pins)).toContain(`${jobName}: br expected ${pins.tools.br.version}, found 0.0.0`);
+	const missing = source.replace(HOSTED_ROLE_COMMAND, "echo no-role");
+	expect(hostedRoleProblems(missing, jobName, pins)).toContain(`${jobName}: node must be installed by the shared test role before any suite`);
+});
 
 const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"];
 

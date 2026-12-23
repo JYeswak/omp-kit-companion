@@ -1,0 +1,1 @@
+- Hosted release qualification and long CI suites now read one toolchain lock, check the tools the suite actually resolves, and use owner-only state directories. Missing or mismatched tools stop the job before the long suite starts.

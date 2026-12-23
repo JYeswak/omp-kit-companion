@@ -218,11 +218,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 2
   long-suites:
-    # The long lane's copy of ci.yml's cli-contracts-suites: identical legs and
-    # steps, except the three version literals (TypeScript servers, br, reviewed
-    # OMP fixture) are probed at runtime — the shell reads them out of ci.yml and
-    # omp-compat.json instead of copying them here, so ci.yml stays the single
-    # version source. The long core also runs the registered conveyor oracle roots.
+    # Same pinned test role as ci.yml's cli-contracts-suites. The long core
+    # also runs the registered conveyor oracle roots.
     needs: resolve-omp-versions
     strategy:
       fail-fast: false
@@ -251,9 +248,10 @@ jobs:
           # The README currency check proves the release line names a published tag with `git tag -l`; a depth-1 scheduled checkout has no tags, so it read the published release as absent and failed (scheduled run 45007154834).
           fetch-tags: true
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version-file: .bun-version
+      - name: Install and verify the pinned hosted test role
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: bash scripts/hosted-test-role.sh
       - name: Install source-locked build dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Check TypeScript error ratchet (advisory)
@@ -285,38 +283,6 @@ jobs:
           smoke="$RUNNER_TEMP/bwrap-containment"
           mkdir -p "$smoke"
           bwrap --ro-bind / / --bind "$smoke" "$smoke" --proc /proc --dev /dev --share-net --die-with-parent -- /usr/bin/true
-      - name: Install the certified OMP and the probed TypeScript servers
-        env:
-          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
-        run: |
-          set -euo pipefail
-          pins=$(PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root .)
-          tsls=$(printf '%s' "$pins" | sed 's/.*tsls=\([^ ]*\).*/\1/')
-          tsc=$(printf '%s' "$pins" | sed 's/.* ts=\([^ ]*\).*/\1/')
-          npm install --global "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" "typescript-language-server@${tsls}" "typescript@${tsc}"
-      - name: Install pinned br for policy-gate tests
-        run: |
-          set -euo pipefail
-          case "${{ runner.os }}/${{ runner.arch }}" in
-            Linux/X64) asset="linux_amd64" ;;
-            macOS/ARM64) asset="darwin_arm64" ;;
-            *) echo "unsupported runner for pinned br" >&2; exit 1 ;;
-          esac
-          ver=$(PYTHONPATH=scripts python3 -B -m full-suite-remote pins --root . | sed 's/.* br=\([^ ]*\).*/\1/')
-          dir="$RUNNER_TEMP/br-bin"
-          mkdir -p "$dir"
-          base="br-${ver}-${asset}.tar.gz"
-          url="https://github.com/Dicklesworthstone/beads_rust/releases/download/v${ver}/$base"
-          curl -fsSL -o "$dir/$base" "$url"
-          want=$(curl -fsSL "$url.sha256" | awk '{print $1}')
-          got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$dir/$base")
-          [ "$want" = "$got" ] || { echo "br sha256 mismatch" >&2; exit 1; }
-          tar -xzf "$dir/$base" -C "$dir"
-          bin=$(find "$dir" -name br -type f | head -n 1)
-          [ -n "$bin" ] || { echo "br binary missing in $base" >&2; exit 1; }
-          chmod +x "$bin"
-          printf '%s\n' "$(dirname "$bin")" >> "$GITHUB_PATH"
-          "$bin" --version
       - name: Generate ignored source manifest for CLI contracts
         run: sh scripts/build-manifest.sh
       - name: Exercise real Git import and hook installer contracts

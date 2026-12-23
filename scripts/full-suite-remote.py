@@ -80,7 +80,7 @@ SSH_OPTIONS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAl
 # Worker-side commands are fixed programs; every variable part is a positional argument.
 # This same runtime check runs in the planning probe, under the shard lock, and for
 # diagnostic inventory. Only the shipped fixed-env policy supplies the suite PATH.
-ROLE_RUNTIME = r'''
+ROLE_RUNTIME = (SCRIPTS / "suite_role_shellcheck.py").read_text(encoding="utf-8") + r'''
 import json, os, re, shutil, signal, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -198,10 +198,7 @@ def regexploit():
     return got
 
 def shellcheck():
-    got = output(["docker", "image", "inspect", pins["shellcheck"]])
-    if got.status == OK:
-        return Probe(OK, pins["shellcheck"])
-    return Probe(got.status if got.status != OK else PROBE_FAILED, detail=got.detail or "docker image inspect failed")
+    return shellcheck_probe(ready, check, pins["shellcheck"], output, Probe, OK, MALFORMED)
 
 tools = (
     ("node", "node", lambda: version("node", "v")),
