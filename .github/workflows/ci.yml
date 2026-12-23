@@ -227,8 +227,9 @@ jobs:
     # computed at run time from scripts/full-suite-verdict-store.py, so a new suite file
     # is picked up without editing this workflow. The macOS-only suites stay on the
     # macos-15 release lane, which judges local-required on the host. The legs provision
-    # the pinned hosted test role (node, br, certified OMP, regexploit, TypeScript) and
-    # export TMPDIR, so suites that need those tools run the same as in the long lane.
+    # the pinned hosted test role (node, br, certified OMP, regexploit, TypeScript),
+    # expose its regexploit-py entrypoint, and export TMPDIR, so suites that need those
+    # tools run the same as in the long lane.
     if: github.event.repository.private == false
     needs: resolve-omp-versions
     runs-on: ubuntu-24.04
@@ -251,6 +252,16 @@ jobs:
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
         run: bash scripts/hosted-test-role.sh
+      - name: Expose the role venv's regexploit-py entrypoint
+        run: |
+          set -euo pipefail
+          # The pinned role links regexploit and regexploit-js onto PATH but not the
+          # package's regexploit-py console script, which the range gate suite requires.
+          active="$HOME/.local/share/omp-kit/test-role/active"
+          src="$active/regex/bin/regexploit-py"
+          [ -x "$src" ] || { echo "role venv is missing its regexploit-py entrypoint" >&2; exit 1; }
+          ln -sf "$src" "$active/bin/regexploit-py"
+          command -v regexploit-py
       - name: List the short shell and Python suites from the verdict store
         run: |
           set -euo pipefail

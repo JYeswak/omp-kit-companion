@@ -114,6 +114,8 @@ test("short-shell-python job lists exactly the store's short suites and picks up
 			"quick job provisions the pinned hosted test role").toBe(true);
 		expect(stepTexts.some(text => text.includes("needs.resolve-omp-versions.outputs.certified")),
 			"role installs the resolved certified OMP").toBe(true);
+		expect(stepTexts.some(text => text.includes("regexploit-py")),
+			"quick job exposes the role venv's regexploit-py entrypoint").toBe(true);
 		const blocks = runBlocks(job!);
 		expect(blocks.join("\n")).toContain("timeout 300");
 		expect(blocks.length).toBeGreaterThan(0);
