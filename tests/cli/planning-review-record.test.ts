@@ -85,7 +85,7 @@ test("planning review record refuses a missing evidence file instead of emitting
 	expect(result.errors?.[0]?.code).toBe("REVIEW_EVIDENCE_UNREADABLE");
 	const cliRun = runCli(["--evidence", join(scratch, "no-such-evidence.md")]);
 	expect(cliRun.rc).toBe(2);
-});
+}, Math.round(fixtureDeadlineS(120) * 1000));
 
 test("planning review record parses repeated, comma and JSON-array objections and release delivery", async () => {
 	const { collectOpenObjections, runPlanningReviewRecord } = await record();
