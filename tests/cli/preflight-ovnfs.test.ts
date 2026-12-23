@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, preflightPathWithoutRch, runFixtureAsync } from "./fixture-process.ts";
 
 const base = ownedTmp("preflight-ovnfs-test").path;
 const kitScripts = new URL("../../scripts/", import.meta.url).pathname;
@@ -40,15 +40,7 @@ function pathWithoutOvnfs(): string {
 // --tests is remote-only: hermetic refusal tests strip any rch from PATH so no
 // remote worker can be reached, while the ovnfs stub stays on PATH.
 function withoutRch(env: Record<string, string>): Record<string, string> {
-	const stripped = (env["PATH"] ?? "").split(delimiter).filter((part) => {
-		if (!part) return false;
-		try {
-			return !existsSync(join(part, "rch"));
-		} catch {
-			return true;
-		}
-	}).join(delimiter);
-	return { ...env, PATH: stripped };
+	return { ...env, PATH: preflightPathWithoutRch(base, env.PATH) };
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string>): Promise<void> {

@@ -8,12 +8,13 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, preflightPathWithoutRch, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("commit-preflight-export");
 afterAll(() => scratch.cleanup());
 const repo = join(scratch.path, "repo");
+const noRemotePath = preflightPathWithoutRch(scratch.path);
 const env: Record<string, string | undefined> = {
 	...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
 	TMPDIR: scratch.path,
@@ -82,7 +83,7 @@ test("PREFLIGHTREMOTE1: --tests is remote-only; without rch it refuses and never
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite];
 
 	plant(head);
-	const refused = await sh(preflight, 120, repo, { ...isolatedExport("normal"), PATH: "/usr/bin:/bin" });
+	const refused = await sh(preflight, 120, repo, { ...isolatedExport("normal"), PATH: noRemotePath });
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	// Planted negative: the old Studio-local fallback would have run the suite and passed.
@@ -144,7 +145,7 @@ test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cach
 	writeFileSync(join(checkout, ".gitattributes"), "attributed.txt export-subst=set\nliteral.txt export-subst\n");
 
 	// No remote worker on PATH: the run must refuse before any local execution.
-	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: "/usr/bin:/bin" };
+	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: noRemotePath };
 	if (route === "planted-cache-fault") {
 		// Plant the 2.56.1 storage fault on older Git; delegate every other command to real Git.
 		const nativeGit = Bun.which("git");
@@ -189,7 +190,7 @@ exec ${JSON.stringify(nativeGit)} "$@"
 test("PREFLIGHTREMOTE1: a refused remote run retires the export with no local heavy run", async () => {
 	writeFileSync(join(repo, suite), "import time\ntime.sleep(5)\nraise RuntimeError('this fixture must never execute on the Studio')\n");
 	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
-		25, repo, { ...isolatedExport("timeout"), PATH: "/usr/bin:/bin" });
+		25, repo, { ...isolatedExport("timeout"), PATH: noRemotePath });
 	expect(result.rc, result.out).toBe(1);
 	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(result.out).not.toContain("RUNTIME_BUDGET_EXCEEDED");
@@ -246,7 +247,7 @@ test("PREFLIGHTMANIFEST1: a manifest test is dispatched remote-only; without rch
 	].join("\n"));
 	const result = await sh(
 		["sh", join(source, "scripts/commit-preflight.sh"), "--files", rule, manifestTest, "--tests", manifestTest],
-		120, manifestRepo, { OMP_SRC: ompSource, PATH: "/usr/bin:/bin" },
+		120, manifestRepo, { OMP_SRC: ompSource, PATH: noRemotePath },
 	);
 	expect(result.rc, result.out).toBe(1);
 	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
@@ -259,7 +260,7 @@ test("a bun test is never executed by --tests on the Studio; the run refuses rem
 	const slow = "tests/cli/slow.test.ts";
 	writeFileSync(join(repo, slow), 'import { expect, test } from "bun:test";\ntest("six seconds", async () => {\n\tawait Bun.sleep(6000);\n\texpect(true).toBe(true);\n});\n');
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", slow, "--tests", slow];
-	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
+	const refused = await sh(preflight, 120, repo, { PATH: noRemotePath });
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(refused.out).not.toContain(`PASS export-test:${slow}`);
@@ -279,7 +280,7 @@ test("PREFLIGHTWS1: a workspace test is dispatched remote-only; without rch it r
 	const wsText = 'import { expect, test } from "bun:test";\nimport dep from "DEP";\ntest("dep", () => expect(dep.answer).toBe(42));\n';
 	writeFileSync(join(repo, wsTest), wsText.replace("DEP", "ws-fixture-dep"));
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", wsTest, "--tests", wsTest];
-	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
+	const refused = await sh(preflight, 120, repo, { PATH: noRemotePath });
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(refused.out).not.toContain(`PASS export-test:${wsTest}`);
@@ -304,11 +305,14 @@ test("PREFLIGHTAFFECTED1: --tests affected selects the changed source's importer
 	expect((await sh(["git", "commit", "-qm", "affected fixture"])).rc).toBe(0);
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", lib, "--tests", "affected"];
 	writeFileSync(join(repo, lib), "export const value = 1; // touched\n");
-	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
-	expect(refused.rc, refused.out).toBe(1);
-	// Both bun importers are selected, then the remote dispatch refuses with no local run.
+	const refused = await sh(preflight, 120, repo, { PATH: noRemotePath });
+	// Affected mode is author feedback: no worker is unrun, not a passing test verdict.
+	expect(refused.rc, refused.out).toBe(0);
 	expect(refused.out).toContain(`affected tests selected: ${importer2} ${importer}`);
 	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(refused.out).toContain("affected selection 2 files; remote not run (no worker)");
+	expect(refused.out).not.toContain("affected test file(s) run; green");
+	expect(refused.out).not.toContain("== export-test:");
 	expect(refused.out).not.toContain(`PASS export-test:${importer}`);
 	expect(refused.out).not.toContain(unrelated);
 	// A path nothing imports selects nothing, and says so in the summary line the brief accepts.
@@ -326,7 +330,7 @@ test("PREFLIGHTAFFECTED1: --tests affected selects the changed source's importer
 test("PREFLIGHTLEAK1: a refused remote-only run leaves no export behind", async () => {
 	writeFileSync(join(repo, suite), "raise RuntimeError('this fixture must never execute on the Studio')\n");
 	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
-		25, repo, { ...isolatedExport("refused-clean"), PATH: "/usr/bin:/bin" });
+		25, repo, { ...isolatedExport("refused-clean"), PATH: noRemotePath });
 	expect(result.rc, result.out).toBe(1);
 	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(result.out).not.toContain(`PASS export-test:${suite}`);

@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, preflightPathWithoutRch, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("fixture-long-path");
@@ -46,7 +46,8 @@ test("planted long-path file is never executed by --tests on the Studio; the sta
 
 	plant(scratch.path.length + 40);
 	// No remote worker on PATH: the run must refuse before any local execution.
-	const refused = await sh(literal, 120, { PATH: "/usr/bin:/bin" });
+	const noRemote = { PATH: preflightPathWithoutRch(scratch.path) };
+	const refused = await sh(literal, 120, noRemote);
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(refused.out).toContain("1 refused/unjudged");
@@ -54,7 +55,7 @@ test("planted long-path file is never executed by --tests on the Studio; the sta
 
 	// Control: the staged-only default passes the same file with no test run.
 	plant(1 << 20);
-	const quiet = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", planted], 120);
+	const quiet = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", planted], 120, noRemote);
 	expect(quiet.rc, quiet.out).toBe(0);
 	expect(quiet.out).not.toContain("EXPORT_TEST_FAILED");
 	expect(quiet.out).not.toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");

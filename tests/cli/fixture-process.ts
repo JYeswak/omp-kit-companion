@@ -1,5 +1,5 @@
-import { closeSync, constants as fsConstants, lstatSync, openSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, symlinkSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "../../src/kitlib/tmp.ts";
@@ -70,6 +70,20 @@ export function fixtureDiskObservation(caseRoot: string): Record<string, string>
 		OMP_KIT_TEST_DISK_FREE_BYTES: "1000000000000000",
 		OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3),
 	};
+}
+
+/** Exercise the remote-unavailable branch without hiding the real parser or disk observer. */
+export function preflightPathWithoutRch(root: string, path = "/usr/bin:/bin"): string {
+	const tools = join(root, "preflight-toolchain");
+	mkdirSync(tools, { recursive: true });
+	for (const name of ["bun", "node", "tsc"]) {
+		const link = join(tools, name);
+		if (existsSync(link)) continue;
+		const executable = name === "bun" ? process.execPath : Bun.which(name);
+		if (!executable) throw new Error(`commit-preflight fixture requires ${name}`);
+		symlinkSync(executable, link);
+	}
+	return [tools, ...path.split(delimiter).filter(part => part && !existsSync(join(part, "rch")))].join(delimiter);
 }
 
 interface FixtureOptions {
