@@ -12,10 +12,16 @@
  *   is reported (QUARANTINED-FAIL or QUARANTINED-PASS); only its failure stops failing the step.
  *   Any other failing test fails, bun's exit status must be explained by failing testcases, and
  *   an entry naming a test that is gone from a file that ran fails as stale.
- * run: runs the bun test command once with a JUnit reporter appended, then gates it. No retries.
+ * run: runs the bun test command with a JUnit reporter appended, then gates it.
+ *   RELFLAKE1 (J-2026-12-23, taking over full-suite-verdict.sh's rule): when
+ *   1-3 files have unquarantined failing tests, each failed file is rerun alone
+ *   exactly once in the same job. A rerun that passes makes the step green and
+ *   names the file a FLAKE with both outputs; a second failure stays red. More
+ *   than 3 failed files is a broad failure and gets no second try.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { run } from "../src/kitlib/run.ts";
 
 export const MAX_QUARANTINE_DAYS = 14;
 export const CATEGORIES = ["FLAKE-TIMING", "FLAKE-ENV", "FLAKE-RACE", "FLAKE-RES", "FLAKE-EXT", "FLAKE-LOGIC"] as const;
@@ -181,7 +187,74 @@ function flag(args: string[], name: string): string | undefined {
 	return index >= 0 ? args[index + 1] : undefined;
 }
 
-if (import.meta.main) {
+export const MAX_FLAKE_FILES = 3;
+
+export interface FlakeRecord {
+	file: string;
+	first_fail_tests: number;
+	rerun: "pass";
+	first_output: string;
+	rerun_output: string;
+}
+export interface RerunRecord { file: string; rc: number; junit: string; output: string; outcome: "flake" | "twice-failing"; reason?: string }
+
+// Bun test flags that consume the following token when they carry no '='.
+const BUN_TEST_VALUE_FLAGS: Record<string, true> = {
+	"-t": true, "--test-name-pattern": true, "--timeout": true, "--rerun-each": true, "--retry": true, "--seed": true,
+	"--coverage-reporter": true, "--coverage-dir": true, "--reporter": true, "--reporter-outfile": true,
+	"--max-concurrency": true, "--path-ignore-patterns": true, "--changed": true, "--parallel": true, "--parallel-delay": true,
+	"--shard": true, "--timings": true,
+};
+const RERUN_DROPPED_FLAGS: Record<string, true> = { "--shard": true, "--timings": true, "--reporter": true, "--reporter-outfile": true };
+
+/** A rerun names the single failed file alone, keeping the first run's options except shard, timings and reporter. */
+export function rerunArguments(args: string[], failedFile: string): string[] {
+	const kept: string[] = [];
+	for (let index = 0; index < args.length; ) {
+		const token = args[index]!;
+		const equals = token.indexOf("=");
+		const name = equals > 0 ? token.slice(0, equals) : token;
+		if (Object.hasOwn(RERUN_DROPPED_FLAGS, name)) {
+			index += equals > 0 ? 1 : (Object.hasOwn(BUN_TEST_VALUE_FLAGS, name) ? 2 : 1);
+			continue;
+		}
+		if (token.startsWith("-")) {
+			kept.push(token);
+			if (equals < 0 && Object.hasOwn(BUN_TEST_VALUE_FLAGS, token) && index + 1 < args.length) {
+				kept.push(args[index + 1]!);
+				index += 2;
+			} else index += 1;
+			continue;
+		}
+		// A positional root or file: the rerun passes its one failed file instead.
+		index += 1;
+	}
+	return [failedFile, ...kept];
+}
+
+const CHILD_DEADLINE_S = 60 * 60;
+const CHILD_OUTPUT_CAP_BYTES = 64 * 1024;
+const CHILD_SINK_QUEUE_BYTES = 64 * 1024 * 1024;
+
+/** Run a child through kitlib's bounded run, streaming stdout/stderr to this process and keeping an intact copy in logPath. */
+async function teeSpawn(argv: string[], logPath: string): Promise<number> {
+	mkdirSync(dirname(logPath), { recursive: true });
+	const fd = openSync(logPath, "w");
+	try {
+		const result = await run(argv, {
+			deadline_s: CHILD_DEADLINE_S,
+			max_output_bytes: CHILD_OUTPUT_CAP_BYTES,
+			max_sink_queue_bytes: CHILD_SINK_QUEUE_BYTES,
+			on_output(stream, chunk) {
+				writeSync(fd, chunk);
+				(stream === "stdout" ? process.stdout : process.stderr).write(chunk);
+			},
+		});
+		return result.timed_out || result.killed ? 1 : result.rc ?? 1;
+	} finally { closeSync(fd); }
+}
+
+async function main(): Promise<number> {
 	const separator = process.argv.indexOf("--");
 	const args = process.argv.slice(2, separator >= 0 ? separator : undefined);
 	const [mode] = args;
@@ -192,33 +265,149 @@ if (import.meta.main) {
 		for (const text of registry.warnings) console.log(`WARNING ${text}`);
 		for (const text of registry.errors) console.error(`ERROR ${text}`);
 		console.log(`quarantine registry: ${registry.entries.length} entr${registry.entries.length === 1 ? "y" : "ies"}, ${registry.errors.length} error(s), ${registry.errors.length ? "FAIL" : "PASS"}`);
-		process.exit(registry.errors.length ? 1 : 0);
+		return registry.errors.length ? 1 : 0;
 	}
 	const junit = flag(args, "--junit");
 	if ((mode !== "gate" && mode !== "run") || !junit) {
 		console.error("usage: test-quarantine.ts check | gate --junit FILE --bun-exit N | run --junit FILE -- bun test ARGS...");
-		process.exit(2);
+		return 2;
 	}
-	let bunExit: number;
-	if (mode === "run") {
-		const command = separator >= 0 ? process.argv.slice(separator + 1) : [];
-		if (command[0] !== "bun" || command[1] !== "test") {
-			console.error("run takes a bun test command after --");
-			process.exit(2);
-		}
-		const child = Bun.spawnSync([process.execPath, ...command.slice(1), "--reporter=junit", `--reporter-outfile=${junit}`],
-			{ stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-		bunExit = child.exitCode ?? 1;
-	} else {
-		bunExit = Number(flag(args, "--bun-exit"));
+	const reportPath = flag(args, "--report");
+	const writeReport = (report: Record<string, unknown>) => {
+		if (!reportPath) return;
+		mkdirSync(dirname(reportPath), { recursive: true });
+		writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+	};
+	const printLines = (lines: string[]) => {
+		for (const line of lines) (line.startsWith("ERROR") || line.startsWith("FAIL") || line.startsWith("TWICE-FAILING") ? console.error : console.log)(line);
+	};
+	if (mode === "gate") {
+		const bunExit = Number(flag(args, "--bun-exit"));
 		if (!Number.isInteger(bunExit)) {
 			console.error("gate needs --bun-exit with bun test's exit status");
-			process.exit(2);
+			return 2;
+		}
+		const result = gate(registry, existsSync(junit) ? readJunit(readFileSync(junit, "utf8")) : [], bunExit);
+		writeReport(result.report);
+		printLines(result.lines);
+		return result.exitCode;
+	}
+	const command = separator >= 0 ? process.argv.slice(separator + 1) : [];
+	if (command[0] !== "bun" || command[1] !== "test") {
+		console.error("run takes a bun test command after --");
+		return 2;
+	}
+	const base = junit.replace(/\.xml$/i, "");
+	const firstOutput = `${base}.first.log`;
+	const bunExit = await teeSpawn([process.execPath, ...command.slice(1), "--reporter=junit", `--reporter-outfile=${junit}`], firstOutput);
+	const cases = existsSync(junit) ? readJunit(readFileSync(junit, "utf8")) : [];
+	const first = gate(registry, cases, bunExit);
+	const firstErrors = (first.report.errors as string[] | undefined) ?? [];
+	const firstUnquarantined = cases.filter(test => test.status === "fail" && !registry.live.has(test.id));
+	const failedFiles = [...new Set(firstUnquarantined.map(test => test.file))];
+	const flakes: FlakeRecord[] = [];
+	const twiceFailing: string[] = [];
+	const reruns: RerunRecord[] = [];
+	let rerunSkipped = "";
+	let exitCode = first.exitCode;
+	if (exitCode !== 0 && failedFiles.length > 0) {
+		if (failedFiles.length > MAX_FLAKE_FILES) {
+			rerunSkipped = `${failedFiles.length} failed files: more than ${MAX_FLAKE_FILES} is a broad failure, no second try`;
+			exitCode = 1;
+		} else if (failedFiles.some(path => !path)) {
+			rerunSkipped = "a failing testcase reported no file path; it cannot be rerun alone";
+			exitCode = 1;
+		} else {
+			const original = command.slice(2);
+			for (const [index, failed] of failedFiles.entries()) {
+				const rerunJunit = `${base}.rerun-${index + 1}.xml`;
+				const rerunOutput = `${base}.rerun-${index + 1}.log`;
+				const rc = await teeSpawn(
+					[process.execPath, "test", ...rerunArguments(original, failed), "--reporter=junit", `--reporter-outfile=${rerunJunit}`],
+					rerunOutput,
+				);
+				const rerunCases = existsSync(rerunJunit) ? readJunit(readFileSync(rerunJunit, "utf8")) : [];
+				const failedHere = firstUnquarantined.filter(test => test.file === failed).map(test => test.id);
+				const rerunStatus = new Map(rerunCases.map(test => [test.id, test.status]));
+				const notPassed = failedHere.filter(id => rerunStatus.get(id) !== "pass");
+				const ranAgainAndFailed = notPassed.filter(id => rerunStatus.get(id) === "fail");
+				const missingAgain = notPassed.filter(id => rerunStatus.get(id) !== "fail");
+				const rerunFailures = rerunCases.filter(test => test.status === "fail");
+				const rerunUnexcused = rerunFailures.filter(test => !registry.live.has(test.id));
+				const quarantinedOnly = rerunFailures.length > 0 && rerunUnexcused.length === 0;
+				const exitExplained = (rc === 0 && rerunFailures.length === 0) || (rc !== 0 && quarantinedOnly);
+				let reason = "";
+				if (missingAgain.length > 0) reason = `the failed test did not run again (${missingAgain.map(id => id.split("::").pop()).join(", ")})`;
+				else if (ranAgainAndFailed.length > 0 || rerunUnexcused.length > 0) reason = "single rerun failed again";
+				else if (rerunCases.length === 0) reason = "the second run reported no testcases";
+				else if (!exitExplained) reason = rc === 0 ? "bun test exited 0 with a failing testcase" : "bun test exited nonzero without an excused failing testcase";
+				const passed = reason === "";
+				reruns.push({ file: failed, rc, junit: rerunJunit, output: rerunOutput, outcome: passed ? "flake" : "twice-failing", ...(reason ? { reason } : {}) });
+				if (passed) {
+					const firstFailTests = cases.filter(test => test.file === failed && test.status === "fail").length;
+					flakes.push({ file: failed, first_fail_tests: Math.max(1, firstFailTests), rerun: "pass", first_output: firstOutput, rerun_output: rerunOutput });
+				} else {
+					twiceFailing.push(failed);
+				}
+			}
+			exitCode = firstErrors.length > 0 || twiceFailing.length > 0 ? 1 : 0;
 		}
 	}
-	const result = gate(registry, existsSync(junit) ? readJunit(readFileSync(junit, "utf8")) : [], bunExit);
-	const reportPath = flag(args, "--report");
-	if (reportPath) writeFileSync(reportPath, `${JSON.stringify(result.report, null, 2)}\n`);
-	for (const line of result.lines) (line.startsWith("ERROR") || line.startsWith("FAIL") ? console.error : console.log)(line);
-	process.exit(result.exitCode);
+
+	if (failedFiles.length === 0) {
+		// Green, quarantined-only failures, or a crash/load error with no failing testcase to retry.
+		writeReport(first.report);
+		printLines(first.lines);
+		return first.exitCode;
+	}
+
+	const flaked = new Set(flakes.map(row => row.file));
+	const remainingFailures = firstUnquarantined.filter(test => !flaked.has(test.file)).map(test => test.id);
+	const quarantinedFailures = (first.report.quarantined_failures as string[] | undefined) ?? [];
+	const lines = first.lines.filter(line => {
+		if (line.startsWith("quarantine gate: ")) return false;
+		if (line.startsWith("FAIL ")) return remainingFailures.includes(line.slice("FAIL ".length));
+		return true;
+	});
+	for (const row of flakes) {
+		lines.push(`FLAKE ${row.file}: first run failed ${row.first_fail_tests} test(s); single rerun passed. first_output=${row.first_output} rerun_output=${row.rerun_output}`);
+	}
+	for (const path of twiceFailing) {
+		const row = reruns.find(entry => entry.file === path)!;
+		lines.push(`TWICE-FAILING ${path}: ${row.reason ?? "single rerun failed again"}. first_output=${firstOutput} rerun_output=${row.output}`);
+	}
+	if (rerunSkipped) lines.push(`RERUN-SKIPPED: ${rerunSkipped}. first_output=${firstOutput}`);
+	const flakeNote = flakes.length ? `, ${flakes.length} flake${flakes.length === 1 ? "" : "s"}` : "";
+	lines.push(`quarantine gate: ${cases.length} ran, ${cases.filter(test => test.status === "fail").length} failed (${quarantinedFailures.length} quarantined), ${registry.live.size} live entr${registry.live.size === 1 ? "y" : "ies"}${flakeNote}, ${exitCode === 0 ? "PASS" : "FAIL"}`);
+	writeReport({
+		...first.report,
+		status: exitCode === 0 ? "PASS" : "FAIL",
+		unquarantined_failures: remainingFailures,
+		first_run_unquarantined_failures: firstUnquarantined.map(test => test.id),
+		first_run_output: firstOutput,
+		failed_files: failedFiles,
+		flakes,
+		twice_failing_files: twiceFailing,
+		reruns,
+		...(rerunSkipped ? { rerun_skipped: rerunSkipped } : {}),
+	});
+	const summaryPath = flag(args, "--summary") ?? process.env.GITHUB_STEP_SUMMARY;
+	if (summaryPath && (flakes.length || twiceFailing.length || rerunSkipped)) {
+		const summary = [
+			"", "### One second try per failed file (RELFLAKE1)",
+			...flakes.map(row => `- FLAKE \`${row.file}\`: first run failed ${row.first_fail_tests} test(s); single rerun passed. First output: \`${row.first_output}\`; rerun output: \`${row.rerun_output}\``),
+			...twiceFailing.map(path => {
+				const row = reruns.find(entry => entry.file === path)!;
+				return `- TWICE-FAILING \`${path}\`: ${row.reason ?? "single rerun failed again"}. First output: \`${firstOutput}\`; rerun output: \`${row.output}\``;
+			}),
+			...(rerunSkipped ? [`- RERUN-SKIPPED: ${rerunSkipped}. First output: \`${firstOutput}\``] : []),
+			"",
+		].join("\n");
+		appendFileSync(summaryPath, summary);
+	}
+	printLines(lines);
+	return exitCode;
 }
+
+// Set exitCode instead of process.exit(): exiting right after a lot of piped output can cut the tail off.
+if (import.meta.main) process.exitCode = await main();
