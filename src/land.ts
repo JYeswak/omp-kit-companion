@@ -33,7 +33,7 @@ import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gat
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
 import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts";
-import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestReparentedCandidate, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
+import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
 import { probeLandQueueOwner } from "./land-guard.ts";
@@ -2438,7 +2438,7 @@ function defaultBeadText(bead: string): LandBeadRead {
 	let run: RunResult;
 	const command = `br show ${bead} --json`;
 	try {
-		run = kitlibRunSync(["br", "show", bead, "--json"], { deadline_s: LANDPIPE_RESERVE_DEADLINE_S, max_output_bytes: 64 * 1024, env: landpipeEnv() });
+		run = kitlibRunSync(["br", "show", bead, "--json", "--no-auto-import", "--no-auto-flush"], { deadline_s: LANDPIPE_RESERVE_DEADLINE_S, max_output_bytes: 64 * 1024, env: landpipeEnv() });
 	} catch (error) {
 		return { ok: false, finding: `acceptance: \`${command}\` could not run (${error instanceof Error ? error.message : String(error)})` };
 	}
@@ -3530,11 +3530,11 @@ async function landExactParentBody(
 				});
 			}
 			rebased.record.inherited_trunk_paths = inheritedPaths;
-			const retest = await retestReparentedCandidate(repo, rebased.record.base, rebased.candidate);
+			const retest = await retestSingleReparent(repo, rebased.record.base, rebased.candidate, candidate);
 			rebased.record.retest = retest;
 			queueRecord = queueRecord === null ? null : { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths, retest };
 			if (retest.status === "FAIL") {
-				rebaseRefusal = refused("LAND_EXACT_PARENT_REBASE_RETEST_FAILED", `The re-parented commit ${rebased.candidate.slice(0, 12)} failed its selected-test re-test: ${retest.detail}`, "Fix the red selected test on the re-parented tree or have the reviewed patch re-reviewed; nothing was published.");
+				rebaseRefusal = refused("LAND_EXACT_PARENT_REBASE_RETEST_FAILED", `The re-parented commit ${rebased.candidate.slice(0, 12)} does not carry the reviewed patch: ${retest.detail}`, "Rebase the reviewed commit onto the current origin/main tip and have that exact diff reviewed again; nothing was published.");
 				break;
 			}
 			const carryGate = gatedCandidate !== null && gatedCandidate === candidate && inheritedPaths.length === 0 && retest.status === "PASS" && retest.ran > 0;
@@ -3862,12 +3862,6 @@ async function prepareExactParentAttempt(
 			member.qualifiedBlobs[path] = entry;
 		}
 	}
-	if (chain !== undefined && candidate !== reviewedTip) {
-		for (const member of members) {
-			const retest = await retestReparentedCandidate(repo, base, member.candidate);
-			if (retest.status === "FAIL") return refused("LAND_EXACT_PARENT_REBASE_RETEST_FAILED", `The re-parented commit ${member.candidate} failed its selected-test re-test: ${retest.detail}`, "Fix the red selected test; nothing was published.");
-		}
-	}
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
@@ -3881,7 +3875,7 @@ async function prepareExactParentAttempt(
 	// Judge both trees with the trusted gate at fresh main, not a gate changed by the first reviewed commit.
 	for (const member of members) {
 		if (carriedGate?.candidate === member.candidate) continue;
-		const gateRefusal = await exactParentCandidateGate(repo, member.candidate, base, admission);
+		const gateRefusal = await exactParentCandidateGate(repo, member.candidate, member.base, admission);
 		if (gateRefusal !== null) return gateRefusal;
 	}
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
@@ -4087,7 +4081,7 @@ function landedReviewBinding(repo: string, sha: string): string {
 
 function moveBeadToReview(repo: string, bead: string, comment: string, actor: string): TrackerBeadResult {
 	const refusal = (detail: string, reached: string | null): TrackerBeadResult => ({ bead, outcome: "refused", detail: previewText(acceptanceTrackerDetail(repo, bead, detail), 300), reached });
-	const shown = trackerRun(repo, ["show", bead, "--json"]);
+	const shown = trackerRun(repo, ["show", bead, "--json", "--no-auto-import", "--no-auto-flush"]);
 	if (shown.rc !== 0) return refusal(`br show ${bead} failed (rc ${String(shown.rc)}): ${shown.err.trim() || "no output"}`, null);
 	let status: string;
 	try {

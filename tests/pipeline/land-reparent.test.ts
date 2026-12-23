@@ -1,9 +1,8 @@
 /**
- * ompkit-z6yym: a re-parent carries the approval and the earned gate verdict when the verbatim patch-id
- * is unchanged and the selected tests on the successor's merged tree are green; a changed hunk or a
- * red re-test still refuses. The HEROLIVEAXIS1 history (PR #1124 -> #1132 unchanged verbatim patch-id;
- * #1132 -> #1135 changed patch) is the shape these fixtures reproduce: same patch with shifted base
- * context, then a patch whose content changed.
+ * ompkit-x9msas.115: after an unchanged re-parent land runs the fast-only gate on the successor and
+ * starts no test tier; a changed patch still refuses. The HEROLIVEAXIS1 history (PR #1124 -> #1132
+ * unchanged patch; #1132 -> #1135 changed patch) is the shape these fixtures reproduce: same patch
+ * with shifted base context, then a patch whose content changed.
  */
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,17 +12,17 @@ import { COMMANDS } from "../../src/commands.ts";
 import type * as LandModule from "../../src/land.ts";
 import { cleanMergeQueueReparent, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
 import type * as RetestModule from "../../src/land-reparent.ts";
-import { run, type RunResult } from "../../src/kitlib/run.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
-import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "../cli/land-exact-parent.helpers.ts";
-import { git, remoteHead, responseCode } from "../cli/private-index-land.helpers.ts";
+import { exactParentRun, exactParentSetup, writeExactParentGate } from "../cli/land-exact-parent.helpers.ts";
+import { git, remoteHead } from "../cli/private-index-land.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module (same seam as land-rebase.test.ts).
 const { landCommand } = (await import(process.env.LAND_REPARENT_MODULE ?? "../../src/land.ts")) as typeof LandModule;
-const { retestReparentedCandidate } = (await import(process.env.LAND_REPARENT_RETEST_MODULE ?? "../../src/land-reparent.ts")) as typeof RetestModule;
+const { retestReparentedCandidate, retestSingleReparent } = (await import(process.env.LAND_REPARENT_RETEST_MODULE ?? "../../src/land-reparent.ts")) as typeof RetestModule;
 
 async function gitIn(work: string, args: string[]): Promise<string> {
 	const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
@@ -201,9 +200,10 @@ test("conveyor acceptance: a receipt binds the reviewed diff digest, and a tampe
 	expect(cleanMergeQueueReparent({ ...legacy, data: { ...(legacy.data as Record<string, unknown>), exact_parent_rebase: { attempts: 1, root_candidate: approved, candidate: landed, base, range_diff: "IDENTICAL", commits: 1, reviewed_diff_sha256: approvedDiff, published_diff_sha256: approvedDiff } } }, approved, landed, approvedDiff)).toEqual({ base });
 });
 
-test("planted pass: a verbatim patch-id re-parent carries the green gate verdict, runs the selected green test, and lands", () => {
+test("planted pass: an unchanged re-parent runs the fast-only gate on the successor, starts no bun test, and lands", () => {
 	const setup = exactParentSetup();
-	// The peer tip adds the affected-test selector and a selected test that proves the merged tree kept the reviewed bytes.
+	// The peer tip adds the affected-test selector and a selected test. The
+	// re-parent path must ignore both: no selector runs and no test executes.
 	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
 	mkdirSync(join(setup.work, "scripts"), { recursive: true });
 	mkdirSync(join(setup.work, "tests"), { recursive: true });
@@ -219,25 +219,40 @@ test("planted pass: a verbatim patch-id re-parent carries the green gate verdict
 	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
 	git(setup.work, ["switch", "-q", "main"]);
 	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
-	// The first gate run (on the reviewed commit) advances origin and is GREEN; a second run would be RED.
+	// The first gate run (on the reviewed commit) advances origin; every run is
+	// GREEN, so the fast-only gate on the re-parented successor passes too.
 	const advanced = join(setup.copyRoot, "advanced");
 	const gateLog = join(setup.copyRoot, "gate.log");
 	writeExactParentGate(setup.work, [
 		`if [ ! -e ${JSON.stringify(advanced)} ]; then`,
 		`  : > ${JSON.stringify(advanced)}`,
 		`  git -C ${JSON.stringify(setup.bare)} update-ref refs/heads/main ${peer} ${setup.base} || exit 1`,
-		`  printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-		"  exit 0",
-		"fi",
-		`printf 'FRESH-GATE: RED commit=%s file=scripts/fresh-gate.sh\\n' "$2"`,
-		"exit 1",
+		`fi`,
+		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
 	].join("\n"), gateLog);
-	const runResult = exactParentRun(setup, setup.reviewed);
+	// Log every bun invocation the land flow spawns through a PATH shim: the
+	// re-parent path must start no `bun test` (and no selector `bun run`).
+	const shimDir = join(setup.copyRoot, "shim");
+	const bunLog = join(setup.copyRoot, "bun.log");
+	mkdirSync(shimDir, { recursive: true });
+	writeFileSync(join(shimDir, "bun"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(bunLog)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
+	const savedPath = process.env.PATH ?? "";
+	process.env.PATH = `${shimDir}:${savedPath}`;
+	let runResult: { status: number; body: Record<string, unknown> };
+	try {
+		runResult = exactParentRun(setup, setup.reviewed);
+	} finally {
+		process.env.PATH = savedPath;
+	}
 	expect(runResult.status, JSON.stringify(runResult.body)).toBe(0);
+	const bunCalls = existsSync(bunLog) ? readFileSync(bunLog, "utf8").trim().split("\n").filter((line) => line !== "") : [];
+	expect(bunCalls.length).toBeGreaterThan(0);
+	expect(bunCalls.filter((line) => line === "test" || line.startsWith("test ") || line.includes("affected-tests"))).toEqual([]);
 	const data = runResult.body.data as {
 		overall?: string; pushed_sha?: string;
 		exact_parent_receipt?: {
 			old_sha?: string; new_sha?: string; patch_id?: string; gate_reused?: boolean; gate_verdict?: string;
+			gate?: { ran_on_successor?: boolean };
 			retest?: { status?: string; ran?: number; failed?: number };
 		};
 	};
@@ -246,11 +261,11 @@ test("planted pass: a verbatim patch-id re-parent carries the green gate verdict
 	expect(remoteHead(setup.work)).toBe(data.pushed_sha as string);
 	const receipt = data.exact_parent_receipt;
 	expect(receipt).toMatchObject({
-		old_sha: setup.reviewed, new_sha: data.pushed_sha, gate_verdict: "PASS", gate_reused: true,
-		retest: { status: "PASS", ran: 1, failed: 0 },
+		old_sha: setup.reviewed, new_sha: data.pushed_sha, gate_verdict: "PASS", gate_reused: false,
+		gate: { ran_on_successor: true }, retest: { status: "PASS", ran: 0, failed: 0 },
 	});
 	expect(receipt?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
-	expect(readFileSync(gateLog, "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
+	expect(readFileSync(gateLog, "utf8").trim().split("\n").filter(Boolean)).toHaveLength(2);
 	expect(git(setup.work, ["show", `${data.pushed_sha}:reviewed.txt`]).trim()).toBe("reviewed bytes");
 });
 
@@ -266,165 +281,10 @@ test("planted refuse: a changed hunk after re-base refuses with the git range-di
 	expect((await gitIn(fixture.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"])).trim()).toBe("");
 });
 
-function expectRedRetestRefusesPublication(remote = false): void {
-	const setup = exactParentSetup();
-	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
-	mkdirSync(join(setup.work, "scripts"), { recursive: true });
-	mkdirSync(join(setup.work, "tests"), { recursive: true });
-	writeFileSync(join(setup.work, "scripts", "affected-tests.ts"), `if (process.argv.includes("--root")) console.log("tests/reparent-red.test.ts");\n`);
-	writeFileSync(join(setup.work, "tests", "reparent-red.test.ts"), [
-		`import { test } from "bun:test";`,
-		`test("planted red selected re-test", () => { throw new Error("red selected re-test"); });`,
-		"",
-	].join("\n"));
-	if (remote) {
-		mkdirSync(join(setup.work, ".github"), { recursive: true });
-		writeFileSync(join(setup.work, ".github", "core-test-timings.json"), JSON.stringify({
-			version: 1, files: { "tests/reparent-red.test.ts": 610_000 },
-		}));
-		writeFileSync(join(setup.work, "scripts", "suite-metrics.py"), 'print("e" * 64)\n');
-		writeFileSync(join(setup.work, "scripts", "full-suite-verdict-store.py"),
-			'import sys\nfrom pathlib import Path\nif sys.argv[1] == "timings": print(Path(sys.argv[-1]) / "timings")\n');
-		// Coordinator stand-in at the process boundary. Land still exports, selects, matches exact
-		// rows, adjudicates the completed red result, and refuses to advance its real fixture remote.
-		writeFileSync(join(setup.work, "scripts", "full-suite-remote.py"), [
-			"import json, sys",
-			"from pathlib import Path",
-			"def arg(flag): return sys.argv[sys.argv.index(flag) + 1]",
-			'out = Path(arg("--out"))',
-			'if sys.argv[1] == "plan":',
-			'    files = Path(arg("--files")).read_text().splitlines()',
-			'    shard = dict(worker="fixture-linux", files=files, runtime="fixture-linux/runtime", verdict="FAIL")',
-			'    plan = {name: arg("--" + name) for name in ("repo", "commit", "tree", "role", "checks")}',
-			'    (out / "plan.json").write_text(json.dumps(dict(plan, local_required=[], shards=[shard])))',
-			'else:',
-			'    plan = json.loads((out / "plan.json").read_text())',
-			'    shard, = plan["shards"]',
-			'    path, = shard["files"]',
-			'    row = dict(path=path, runner="bun", worker=shard["worker"], origin="remote", complete=True,',
-			'               rc=1, test_count=1, test_failures=1, timed_out=False, killed=False,',
-			'               closure=dict(kind="whole-source-tree", tree=plan["tree"]))',
-			'    (out / "shards.json").write_text(json.dumps([shard]))',
-			'    (out / "rows.json").write_text(json.dumps([row]))',
-			"",
-		].join("\n"));
-	}
-	git(setup.work, ["add", "--", "."]);
-	git(setup.work, ["commit", "-m", "feat: peer advance with a red selected test [test]"]);
-	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
-	git(setup.work, ["switch", "-q", "main"]);
-	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
-	const advanced = join(setup.copyRoot, "advanced");
-	const gateLog = join(setup.copyRoot, "gate.log");
-	writeExactParentGate(setup.work, [
-		`if [ ! -e ${JSON.stringify(advanced)} ]; then`,
-		`  : > ${JSON.stringify(advanced)}`,
-		`  git -C ${JSON.stringify(setup.bare)} update-ref refs/heads/main ${peer} ${setup.base} || exit 1`,
-		`  printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-		"  exit 0",
-		"fi",
-		`printf 'FRESH-GATE: RED commit=%s file=scripts/fresh-gate.sh\\n' "$2"`,
-		"exit 1",
-	].join("\n"), gateLog);
-	const runResult = exactParentRun(setup, setup.reviewed);
-	expect(runResult.status, JSON.stringify(runResult.body)).not.toBe(0);
-	expect(responseCode(runResult.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_RETEST_FAILED");
-	expect(JSON.stringify(runResult.body)).toContain(remote ? "red remote re-test: tests/reparent-red.test.ts (rc 1)" : "red selected re-test");
-	expect(remoteHead(setup.work)).toBe(peer);
-	expectUnpublished(setup, setup.reviewed);
-}
-
-test("planted refuse: a red selected-test re-test on a stable-patch-id re-parent refuses without publishing", () => expectRedRetestRefusesPublication());
-
-const manifestBytes = "name\tsha256\tclass\tpack\n";
-const corpusPath = "tests/cli/corpus.test.ts";
-const manifestProducer = "scripts/build-manifest.sh";
-
-async function selectedCorpusManifest(prepared: boolean, fault?: "failure" | "empty" | "truncated") {
-	const scratch = ownedTmp("land-reparent-manifest");
-	const work = scratch.path;
-	const commit = async (message: string): Promise<string> => {
-		await gitIn(work, ["add", "-A"]);
-		await gitIn(work, ["commit", "-q", "-m", message]);
-		return gitIn(work, ["rev-parse", "HEAD"]);
-	};
-	try {
-		await gitIn(work, ["init", "-q", "-b", "main"]);
-		await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
-		await gitIn(work, ["config", "user.name", "fixture"]);
-		mkdirSync(join(work, "scripts"));
-		mkdirSync(join(work, "tests", "cli"), { recursive: true });
-		writeFileSync(join(work, "scripts", "affected-tests.ts"), `console.log(${JSON.stringify(corpusPath)});\n`);
-		writeFileSync(join(work, manifestProducer), [
-			'test "$#" -eq 1 && test "$1" = --stdout && test ! -e .git && test ! -e MANIFEST.tsv || exit 7',
-			fault === "failure" ? "echo producer-failed >&2; exit 9" : fault === "empty" ? "exit 0"
-				: `printf '%s\\n' '${manifestBytes.trimEnd()}'`,
-		].join("\n") + "\n");
-		writeFileSync(join(work, corpusPath), `
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-test("selected corpus receives the exact generated manifest", () => {
-	const manifest = existsSync("MANIFEST.tsv") ? readFileSync("MANIFEST.tsv", "utf8") : null;
-	expect(manifest).toBe(${JSON.stringify(manifestBytes)});
-});
-`);
-		if (prepared) writeFileSync(join(work, "MANIFEST.tsv"), manifestBytes);
-		const base = await commit("feat: manifest fixture base [test]");
-		writeFileSync(join(work, "reviewed.txt"), "selected patch\n");
-		const candidate = await commit("feat: manifest fixture candidate [test]");
-		writeFileSync(join(work, "MANIFEST.tsv"), "dirty worktree bytes\n");
-		writeFileSync(join(work, manifestProducer), "exit 8\n");
-		let manifest: string | null = null;
-		let productionRuns = 0;
-		const execute: typeof run = async (argv, options) => {
-			if (argv[0] === "sh" && argv.includes(manifestProducer)) {
-				productionRuns++;
-				if (fault === "truncated") return run(argv, { ...options, max_output_bytes: 1 });
-			}
-			if (argv.at(-1) === `./${corpusPath}` && options.cwd) {
-				const file = join(options.cwd, "MANIFEST.tsv");
-				manifest = existsSync(file) ? readFileSync(file, "utf8") : null;
-			}
-			return run(argv, options);
-		};
-		const result = await retestReparentedCandidate(work, base, candidate, execute);
-		expect(readFileSync(join(work, "MANIFEST.tsv"), "utf8")).toBe("dirty worktree bytes\n");
-		expect(readFileSync(join(work, manifestProducer), "utf8")).toBe("exit 8\n");
-		return { result, manifest, productionRuns };
-	} finally {
-		scratch.cleanup();
-	}
-}
-
-test("REPARENTMANIFEST1 control: generated manifest makes a selected corpus re-test green", async () => {
-	expect(await selectedCorpusManifest(true)).toMatchObject({
-		result: { status: "PASS", selected: [corpusPath], ran: 1, rc: 0 }, manifest: manifestBytes, productionRuns: 0,
-	});
-});
-
-test("REPARENTMANIFEST1 planted: selected corpus passes after bare-archive preparation", async () => {
-	expect(await selectedCorpusManifest(false)).toMatchObject({
-		result: { status: "PASS", selected: [corpusPath], ran: 1, rc: 0 }, manifest: manifestBytes, productionRuns: 1,
-	});
-});
-
-test("REPARENTMANIFEST1 producer defects leave the selected re-test unrun", async () => {
-	for (const fault of ["failure", "empty", "truncated"] as const) {
-		const actual = await selectedCorpusManifest(false, fault);
-		expect(actual, fault).toMatchObject({
-			result: { status: "UNRUN", selected: [corpusPath], ran: 0, failed: 0 }, manifest: null, productionRuns: 1,
-		});
-		expect(actual.result.detail).toContain(manifestProducer);
-		expect(actual.result.detail).toContain({ failure: "producer-failed", empty: "empty", truncated: "truncated" }[fault]);
-	}
-});
-
-type SelectedFixtureMode = "green" | "prior-tree" | "partial" | "skipped" | "cancelled";
-
-type SelectedFixture = { work: string; base: string; candidate: string; priorTree: string; tree: string };
-
-async function selectedFixture(files: Record<string, number>): Promise<SelectedFixture> {
-	const work = ownedTmp("land-selected-remote-fixture").path;
+/** A real repo where the reviewed change edits line 03; the peer adds a disjoint path, so the hunk context is untouched. */
+async function disjointPeerRepo(): Promise<{ work: string; bare: string; base: string; candidate: string; tip: string }> {
+	const work = ownedTmp("land-reparent-disjoint").path;
+	const lines = Array.from({ length: 10 }, (_, index) => `line${String(index + 1).padStart(2, "0")}`);
 	const commit = async (message: string): Promise<string> => {
 		await gitIn(work, ["add", "-A"]);
 		await gitIn(work, ["commit", "-q", "-m", message]);
@@ -433,118 +293,99 @@ async function selectedFixture(files: Record<string, number>): Promise<SelectedF
 	await gitIn(work, ["init", "-q", "-b", "main"]);
 	await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
 	await gitIn(work, ["config", "user.name", "fixture"]);
-	for (const dir of ["scripts", "tests", ".github"]) mkdirSync(join(work, dir));
-	const selector = join(work, "scripts", "affected-tests.ts");
-	const selected = Object.keys(files);
-	writeFileSync(selector, `console.log(${JSON.stringify(selected.join("\n"))});\n`);
-	for (const file of selected) {
-		writeFileSync(join(work, file), file.endsWith(".sh")
-			? "test \"$(cat reviewed.txt)\" = 'reviewed bytes'\n"
-			: 'import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\ntest("successor bytes", () => expect(readFileSync("reviewed.txt", "utf8")).toBe("reviewed bytes\\n"));\n');
-	}
-	writeFileSync(join(work, ".github", "core-test-timings.json"), JSON.stringify({ version: 1, files }));
-	for (const file of ["suite-metrics.py", "full-suite-verdict-store.py", "full-suite-remote.py"]) {
-		writeFileSync(join(work, "scripts", file), "raise AssertionError('only the injected coordinator may execute')\n");
-	}
-	const base = await commit("feat: successor base [test]");
-	const priorTree = await gitIn(work, ["rev-parse", `${base}^{tree}`]);
-	writeFileSync(selector, 'throw new Error("candidate must not replace the base selector");\n');
-	writeFileSync(join(work, "reviewed.txt"), "reviewed bytes\n");
-	const candidate = await commit("feat: re-parented candidate [test]");
-	const tree = await gitIn(work, ["rev-parse", `${candidate}^{tree}`]);
-	writeFileSync(join(work, "reviewed.txt"), "working copy must not be used\n");
-	return { work, base, candidate, priorTree, tree };
+	writeFileSync(join(work, "file.txt"), `${lines.join("\n")}\n`);
+	const base = await commit("feat: base [test]");
+	const bare = ownedTmp("land-reparent-disjoint-origin").path;
+	const init = await run(["git", "init", "-q", "--bare", bare], { deadline_s: fixtureDeadlineS(10) });
+	if (init.rc !== 0) throw new Error(new TextDecoder().decode(init.stderr));
+	await gitIn(work, ["remote", "add", "origin", bare]);
+	await gitIn(work, ["push", "-q", "origin", `${base}:refs/heads/main`]);
+	await gitIn(work, ["switch", "-q", "-c", "reviewed", base]);
+	const reviewed = [...lines];
+	reviewed[2] = "line03 reviewed";
+	writeFileSync(join(work, "file.txt"), `${reviewed.join("\n")}\n`);
+	const candidate = await commit("feat: reviewed [test]");
+	await gitIn(work, ["switch", "-q", "-c", "peer", base]);
+	writeFileSync(join(work, "other.txt"), "peer\n");
+	const tip = await commit("feat: peer disjoint path [test]");
+	await gitIn(work, ["push", "-q", "origin", `${tip}:refs/heads/main`]);
+	await gitIn(work, ["switch", "-q", "main"]);
+	return { work, bare, base, candidate, tip };
 }
 
-function selectedRunner(fixture: SelectedFixture, mode: SelectedFixtureMode, local: string[] = []) {
-	const calls: string[] = [];
-	const planned: string[] = [];
-	const checks = "e".repeat(64);
-	const worker = "fixture-linux";
-	const runtime = "bun-1.4.5/linux-x64/env-fixture";
-	const encoder = new TextEncoder();
-	const result = (text = "", rc = 0, cancelled = false): RunResult => ({
-		rc, stdout: encoder.encode(text), stderr: new Uint8Array(), timed_out: cancelled, killed: cancelled,
-		truncated: false, total_truncated: false, elapsed_s: 0, captured_bytes: text.length,
-		streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null,
-	});
-	const execute: typeof run = async (argv, options) => {
-		const arg = (flag: string) => String(argv[argv.indexOf(flag) + 1]);
-		if (argv.includes("full-suite-verdict-store")) {
-			if (argv.includes("timings")) return result(join(fixture.work, "timings"));
-			if (argv.includes("local-required")) return result(local.join("\n"));
-		}
-		if (argv.includes("suite-metrics") && argv.includes("identity")) return result(checks);
-		if (argv.includes("full-suite-remote")) {
-			const dir = arg("--out");
-			if (argv.includes("plan")) {
-				calls.push("plan");
-				expect(arg("--commit")).toBe(fixture.candidate);
-				expect(arg("--tree")).toBe(fixture.tree);
-				expect(arg("--checks")).toBe(checks);
-				expect(argv.includes("--selection")).toBe(true);
-				const localFiles = readFileSync(arg("--local-required"), "utf8").trim().split("\n").filter(Boolean);
-				expect(localFiles).toEqual(local);
-				const fileList: string = readFileSync(arg("--files"), "utf8");
-				planned.push(...fileList.trim().split("\n").filter((file) => !local.includes(file)));
-				writeFileSync(join(dir, "plan.json"), JSON.stringify({
-					repo: fixture.work, commit: fixture.candidate, tree: fixture.tree, role: "main", checks,
-					local_required: local, shards: [{ worker, files: planned }], tool_pins: { bun: "1.4.5" },
-				}));
-				return result();
-			}
-			calls.push("run");
-			if (mode === "cancelled") return result("", 1, true);
-			const files = mode === "partial" ? planned.slice(1) : planned;
-			writeFileSync(join(dir, "shards.json"), JSON.stringify([{ worker, runtime, files, verdict: "PASS" }]));
-			writeFileSync(join(dir, "rows.json"), JSON.stringify(files.map((path) => ({
-				path, runner: path.endsWith(".sh") ? "sh" : "bun", worker, origin: "remote",
-				closure: { kind: "whole-source-tree", tree: mode === "prior-tree" ? fixture.priorTree : fixture.tree },
-				complete: true, rc: 0, test_count: mode === "skipped" ? 0 : 1, test_failures: 0,
-				timed_out: false, killed: false,
-			}))));
-			return result();
-		}
-		if (argv[0] === "bun" && argv[1] === "test") calls.push(String(argv.at(-1)));
-		return run(argv, options);
-	};
-	return { execute, calls, planned };
-}
-
-test("LANDRETESTREMOTE1 small and large selections run remote first and preserve publication rules", async () => {
-	// RETESTREMOTE1: a selection that would fit the local budget still runs on the workers, never on the Studio.
-	const fast = await selectedFixture({ "tests/small.test.ts": 500 });
-	const small = selectedRunner(fast, "green");
-	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, small.execute))
-		.toMatchObject({ status: "PASS", selected: ["tests/small.test.ts"], ran: 1 });
-	expect(small.calls).toEqual(["plan", "run"]);
-	expect(small.planned).toEqual(["tests/small.test.ts"]);
-	// An UNRUN remote result falls back to the Studio only when the selection fits its budget.
-	const fallback = selectedRunner(fast, "cancelled");
-	expect(await retestReparentedCandidate(fast.work, fast.base, fast.candidate, fallback.execute))
-		.toMatchObject({ status: "PASS", selected: ["tests/small.test.ts"], ran: 1 });
-	expect(fallback.calls).toEqual(["plan", "run", "./tests/small.test.ts"]);
-
-	const paths = ["tests/a-long.test.ts", "tests/b-script.test.sh", "tests/z-mac.test.ts"];
-	// A single measured long file is enough to offload, not a test-count threshold.
-	const large = await selectedFixture({ [paths[1]!]: 500, [paths[2]!]: 500, [paths[0]!]: 610_000 });
-	const remote = selectedRunner(large, "green", paths.slice(2));
-	expect(await retestReparentedCandidate(large.work, large.base, large.candidate, remote.execute))
-		.toMatchObject({ status: "PASS", selected: paths, ran: 3 });
-	expect(remote.planned).toEqual(paths.slice(0, 2));
-	expect(remote.calls.filter((call) => call.startsWith("./"))).toEqual(["./tests/z-mac.test.ts"]);
-
-	expectRedRetestRefusesPublication(true);
+test("re-parent verification: a real rebase onto a disjoint peer carries the reviewed patch and runs nothing", async () => {
+	const fixture = await disjointPeerRepo();
+	// A real rebase preserves the reviewed message and patch; the retest
+	// proves the named successor carries it without running any test.
+	await gitIn(fixture.work, ["checkout", "-qb", "tmp-rebase", fixture.candidate]);
+	await gitIn(fixture.work, ["rebase", "--onto", fixture.tip, fixture.base]);
+	const successor = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	const rec = await retestReparentedCandidate(fixture.work, fixture.tip, successor, { parent: fixture.base, commit: fixture.candidate });
+	expect(rec.status, rec.detail).toBe("PASS");
+	expect(rec.ran).toBe(0);
+	expect(rec.detail).toContain("fast-only");
 });
 
-test("LANDRETESTREMOTE1 planted exhausted or foreign result leaves land unqualified", async () => {
-	const files = { "tests/a.test.ts": 350_000, "tests/b.test.ts": 320_000 };
-	const fixture = await selectedFixture(files);
-	for (const mode of ["prior-tree", "partial", "skipped", "cancelled"] as const) {
-		const remote = selectedRunner(fixture, mode);
-		const result = await retestReparentedCandidate(fixture.work, fixture.base, fixture.candidate, remote.execute);
-		expect(result, `oversized selection with ${mode} cannot qualify the successor`)
-			.toMatchObject({ status: "UNRUN", selected: Object.keys(files), ran: 0, failed: 0 });
-		expect(remote.calls).toEqual(["plan", "run"]);
-	}
+test("re-parent verification: a changed patch after a real rebase refuses", async () => {
+	const fixture = await disjointPeerRepo();
+	await gitIn(fixture.work, ["checkout", "-qb", "tmp-rebase-changed", fixture.candidate]);
+	await gitIn(fixture.work, ["rebase", "--onto", fixture.tip, fixture.base]);
+	// Tamper with the successor so it no longer carries the reviewed patch.
+	const content = readFileSync(join(fixture.work, "file.txt"), "utf8").split("\n");
+	content[2] = "line03 tampered";
+	writeFileSync(join(fixture.work, "file.txt"), content.join("\n"));
+	await gitIn(fixture.work, ["add", "--", "file.txt"]);
+	await gitIn(fixture.work, ["commit", "-q", "--amend", "--no-edit"]);
+	const successor = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	const rec = await retestReparentedCandidate(fixture.work, fixture.tip, successor, { parent: fixture.base, commit: fixture.candidate });
+	expect(rec.status, rec.detail).toBe("FAIL");
+	expect(rec.detail).toContain("does not carry the reviewed patch");
+});
+
+test("re-parent verification: a peer change inside the hunk context is not the reviewed patch", async () => {
+	const fixture = await contextRepo();
+	// The peer edits line 05 inside the reviewed hunk's context: the rebase
+	// applies, but the successor's patch text differs, so the retest enforces
+	// the same range-diff proof as the rebase step and refuses.
+	await gitIn(fixture.work, ["checkout", "-qb", "tmp-rebase-context", fixture.candidate]);
+	await gitIn(fixture.work, ["rebase", "--onto", fixture.tip, fixture.base]);
+	const successor = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	const rec = await retestReparentedCandidate(fixture.work, fixture.tip, successor, { parent: fixture.base, commit: fixture.candidate });
+	expect(rec.status, rec.detail).toBe("FAIL");
+	expect(rec.detail).toContain("does not carry the reviewed patch");
+});
+
+test("retestSingleReparent: the binding comes from the reviewed commit, not the successor", async () => {
+	const fixture = await disjointPeerRepo();
+	await gitIn(fixture.work, ["checkout", "-qb", "tmp-single", fixture.candidate]);
+	await gitIn(fixture.work, ["rebase", "--onto", fixture.tip, fixture.base]);
+	const successor = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	// The unchanged successor carries the reviewed patch.
+	const pass = await retestSingleReparent(fixture.work, fixture.tip, successor, fixture.candidate);
+	expect(pass.status, pass.detail).toBe("PASS");
+	expect(pass.ran).toBe(0);
+	// One additional changed line refuses with the range-diff evidence.
+	const content = readFileSync(join(fixture.work, "file.txt"), "utf8").split("\n");
+	content[3] = "line04 tampered";
+	writeFileSync(join(fixture.work, "file.txt"), content.join("\n"));
+	await gitIn(fixture.work, ["add", "--", "file.txt"]);
+	await gitIn(fixture.work, ["commit", "-q", "--amend", "--no-edit"]);
+	const tampered = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	const fail = await retestSingleReparent(fixture.work, fixture.tip, tampered, fixture.candidate);
+	expect(fail.status, fail.detail).toBe("FAIL");
+	expect(fail.detail).toContain("range-diff");
+});
+
+test("retestSingleReparent: the verdict follows the reviewed commit, not the successor", async () => {
+	const fixture = await contextRepo();
+	await gitIn(fixture.work, ["checkout", "-qb", "tmp-single-self", fixture.candidate]);
+	await gitIn(fixture.work, ["rebase", "--onto", fixture.tip, fixture.base]);
+	const successor = await gitIn(fixture.work, ["rev-parse", "HEAD"]);
+	// The peer shifted the hunk context, so the successor does not carry the
+	// reviewed patch text: the verdict must refuse. The old three-argument
+	// form derived the binding from the successor and compared the successor
+	// with itself, passing vacuously here.
+	const rec = await retestSingleReparent(fixture.work, fixture.tip, successor, fixture.candidate);
+	expect(rec.status, rec.detail).toBe("FAIL");
+	expect(rec.detail).toContain("range-diff");
 });

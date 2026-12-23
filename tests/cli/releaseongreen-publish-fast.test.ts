@@ -19,6 +19,7 @@ import {
 } from "../../src/land-gate-verdict.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process";
 import { gateFunctions } from "./fresh-gate.helpers";
+import { retestReparentedCandidate, type ReviewedPatch } from "../../src/land-reparent.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const scratchRoot = resolve(root, "var/agent-tmp");
@@ -104,6 +105,45 @@ function initRepo(dir: string, env: Record<string, string | undefined>): { repo:
 	writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
 	git(batch, dir, env, "cfgcommit", repo);
 	return { repo, batch };
+}
+
+// Moved-main fixture for the re-parent rerun: tip is the old tip, candidate
+// the reviewed commit, moved the peer-advanced tip (a disjoint new file, so
+// the reviewed hunk keeps its bytes), successor the patch-identical child of
+// moved, and changed a child of moved with a different hunk. Reset returns to
+// a known commit between branches because the batch has no checkout operation.
+function movedMainFixture(dir: string, env: Record<string, string | undefined>): {
+	repo: string; tip: string; candidate: string; moved: string; successor: string; changed: string;
+} {
+	const { repo, batch } = initRepo(dir, env);
+	const lines = ["line01", "line02", "line03", "line04", "line05"];
+	writeFileSync(join(repo, "file.txt"), `${lines.join("\n")}\n`);
+	git(batch, dir, env, "add", repo, "file.txt");
+	git(batch, dir, env, "commitm", repo, "base [test]");
+	const tip = git(batch, dir, env, "revparse", repo, "HEAD");
+	const reviewed = [...lines];
+	reviewed[2] = "line03 reviewed";
+	writeFileSync(join(repo, "file.txt"), `${reviewed.join("\n")}\n`);
+	git(batch, dir, env, "add", repo, "file.txt");
+	git(batch, dir, env, "commitm", repo, "reviewed [test]");
+	const candidate = git(batch, dir, env, "revparse", repo, "HEAD");
+	git(batch, dir, env, "reset", repo, "--hard", tip);
+	writeFileSync(join(repo, "other.txt"), "peer\n");
+	git(batch, dir, env, "add", repo, "other.txt");
+	git(batch, dir, env, "commitm", repo, "peer [test]");
+	const moved = git(batch, dir, env, "revparse", repo, "HEAD");
+	writeFileSync(join(repo, "file.txt"), `${reviewed.join("\n")}\n`);
+	git(batch, dir, env, "add", repo, "file.txt");
+	git(batch, dir, env, "commitm", repo, "reviewed [test]");
+	const successor = git(batch, dir, env, "revparse", repo, "HEAD");
+	git(batch, dir, env, "reset", repo, "--hard", moved);
+	const altered = [...lines];
+	altered[2] = "line03 changed";
+	writeFileSync(join(repo, "file.txt"), `${altered.join("\n")}\n`);
+	git(batch, dir, env, "add", repo, "file.txt");
+	git(batch, dir, env, "commitm", repo, "reviewed [test]");
+	const changed = git(batch, dir, env, "revparse", repo, "HEAD");
+	return { repo, tip, candidate, moved, successor, changed };
 }
 
 test("commit skips test tiers", () => {
@@ -480,6 +520,62 @@ run_gate
 			key: keyFor(), greenLine: fullLines.green, completionLine: fullLines.completion,
 			candidate: "dummy", elapsedMs: 1,
 		})).not.toBeNull();
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(300) * 1000);
+
+test("publish skips test tiers on moved main", async () => {
+	const scratch = ownedTmp("releaseongreen-reparent", { root: runRoot });
+	const dir = scratch.path;
+	const env = fixtureGitEnv(dir);
+	try {
+		// Source gate: the re-parent rerun binds the fast-only mode and can
+		// never spawn a test tier. The planted negative is the exact defect
+		// Peach observed as land's child: a direct `bun test` rerun.
+		const reparentSrc = readFileSync(join(root, "src/land-reparent.ts"), "utf8");
+		expect(reparentSrc).toContain("fast-only");
+		expect(reparentSrc).not.toContain('"bun", "test"');
+		const { repo, tip, candidate, moved, successor } = movedMainFixture(dir, env);
+		// No subprocess seam remains for a test tier: the module spawns no
+		// `bun test` child (source gate above) and no remote runner. The
+		// behavioral proof that nothing executes lives in the real-land
+		// publish test in tests/pipeline/land-reparent.test.ts, which logs
+		// every `bun` invocation through a PATH shim.
+		const rec = await retestReparentedCandidate(repo, moved, successor, { parent: tip, commit: candidate });
+		expect(rec.status, rec.detail).toBe("PASS");
+		expect(rec.ran).toBe(0);
+		expect(rec.detail).toContain("fast-only");
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(300) * 1000);
+
+test("publish skips test tiers, refuses a changed diff", async () => {
+	const scratch = ownedTmp("releaseongreen-reparent-changed", { root: runRoot });
+	const dir = scratch.path;
+	const env = fixtureGitEnv(dir);
+	try {
+		const { repo, tip, candidate, moved, changed } = movedMainFixture(dir, env);
+		const rec = await retestReparentedCandidate(repo, moved, changed, { parent: tip, commit: candidate });
+		expect(rec.status, rec.detail).toBe("FAIL");
+		expect(rec.detail).toContain("does not carry the reviewed patch");
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(300) * 1000);
+
+test("publish skips test tiers, missing reviewed binding refuses", async () => {
+	const scratch = ownedTmp("releaseongreen-reparent-unbound", { root: runRoot });
+	const dir = scratch.path;
+	const env = fixtureGitEnv(dir);
+	try {
+		// Counter-check: the reviewed binding is required, so a call site
+		// that omits it fails closed instead of claiming an unverified PASS.
+		const { repo, moved, successor } = movedMainFixture(dir, env);
+		const rec = await retestReparentedCandidate(repo, moved, successor, undefined as unknown as ReviewedPatch);
+		expect(rec.status, rec.detail).toBe("FAIL");
+		expect(rec.detail).toContain("missing the reviewed patch binding");
 	} finally {
 		scratch.cleanup();
 	}

@@ -24,7 +24,16 @@ function reviewedChain(): ReviewedChainFixture {
 	git(setup.work, ["switch", "-q", "main"]);
 	git(setup.work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
 	const gateLog = `${setup.calls}.gate`;
-	writeExactParentGate(setup.work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`, gateLog);
+	// The stub enforces bounded admission the way scripts/fresh-gate.sh does:
+	// the admitted commit's sole parent must equal the passed base, so a
+	// member gated against the outer base instead of its own parent refuses.
+	writeExactParentGate(setup.work, [
+		`COMMIT=""; BASE=""`,
+		`while [ "$#" -gt 0 ]; do case "$1" in --commit) COMMIT="$2"; shift 2;; --base) BASE="$2"; shift 2;; *) shift;; esac; done`,
+		`PARENTS=$(git -C "\${FRESH_GATE_REPO:-.}" show -s --format=%P "$COMMIT") || exit 1`,
+		`[ "$PARENTS" = "$BASE" ] || { printf 'FRESH-GATE: REFUSED commit=%s\\n' "$COMMIT"; exit 1; }`,
+		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$COMMIT"`,
+	].join("\n"), gateLog);
 	return { ...setup, tip, current: remoteHead(setup.work), gateLog, hold: [...setup.hold,
 		{ agent: "DarkFern", path: "next.bin", exclusive: true, remaining_seconds: 3600 }] };
 }
@@ -81,8 +90,9 @@ test("LANDCHAIN1 publishes both reviewed patches in order on moved main", async 
 		],
 	} });
 	expect(git(setup.work, ["rev-parse", "refs/heads/main"]).trim()).toBe(second);
+	// Each member is admitted against its own sole parent, not the outer base.
 	expect(readFileSync(setup.gateLog, "utf8").trim().split("\n")).toEqual([
-		`--commit ${first} --base ${setup.current}`, `--commit ${second} --base ${setup.current}`,
+		`--commit ${first} --base ${setup.current}`, `--commit ${second} --base ${first}`,
 	]);
 });
 

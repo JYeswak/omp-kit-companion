@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { cliPath, command, commandEnvironment, git, remoteHead, repoRoot, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate, type ExactParentSetup } from "./land-exact-parent.helpers.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
 setDefaultTimeout(Math.max(240_000, Math.round(fixtureDeadlineS(120) * 1000)));
 
@@ -99,7 +99,12 @@ test("queue-lands-clean: a single-commit candidate whose parent is an ancestor l
 		});
 		expect(data.exact_parent_queue?.patch_id).toMatch(/^[0-9a-f]{40,64}$/);
 		expect(data.exact_parent_queue?.inherited_trunk_paths).toEqual([]);
-		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "UNRUN", ran: 0, failed: 0 });
+		// LANDREPARENT1 (.115): an unchanged re-parent runs no test tier. The record names the
+		// reviewed sha, the published successor and the new base it was carried onto.
+		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "PASS", ran: 0, failed: 0, rc: 0 });
+		const retestDetail = String(data.exact_parent_queue?.retest?.detail ?? "");
+		for (const needle of ["fast-only", "no local test tier ran", setup.reviewed.slice(0, 12), published.slice(0, 12), tip.slice(0, 12)])
+			expect(retestDetail).toContain(needle);
 		expect(data.exact_parent_rebase).toMatchObject({ root_candidate: setup.reviewed, candidate: published, base: tip, range_diff: "IDENTICAL", commits: 1, patch_id: data.exact_parent_queue?.patch_id });
 		const receipt = data.exact_parent_receipt;
 		expect(receipt).toMatchObject({
@@ -108,7 +113,10 @@ test("queue-lands-clean: a single-commit candidate whose parent is an ancestor l
 			gate: { verdict: "PASS", carried_from_sha: setup.reviewed, verified_on_successor: false, ran_on_successor: true, reused: false, verification: "full-gate" },
 			approval_carried: true,
 		});
-		expect(receipt?.retest).toMatchObject({ status: "UNRUN", ran: 0, failed: 0 });
+		expect(receipt?.retest).toMatchObject({ status: "PASS", ran: 0, failed: 0, rc: 0 });
+		const receiptDetail = String(receipt?.retest?.detail ?? "");
+		for (const needle of ["fast-only", "no local test tier ran", setup.reviewed.slice(0, 12), published.slice(0, 12), tip.slice(0, 12)])
+			expect(receiptDetail).toContain(needle);
 		expect(readFileSync(gateLog, "utf8")).toContain(published);
 	} finally {
 		delete process.env.OMP_KIT_GH;
@@ -421,21 +429,69 @@ test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused
 	inheritedTrunkChangeRefused();
 });
 
-test("planted: a red selected-test re-test on the re-parented tree refuses without publishing", () => {
+test("fast-only: a trunk edit inside the reviewed hunk's context conflicts and nothing is published", () => {
 	const setup = exactParentSetup();
-	// The peer adds the selector the real repo ships. In selector mode it emits itself; run as a Bun test it fails,
-	// so the re-test proves that a merged tree whose selected test is red is refused, not carried.
+	// The reviewed commit appends a block to a tracked script; the peer edits a line inside that
+	// hunk's context, so no successor can carry the reviewed patch unchanged: the rebase conflicts
+	// and the land is refused. The pre-peer baseline is useless here (the peer's own push moves main),
+	// so the ls-remote proof starts at the peer tip: the refused land must add no ref of its own, not
+	// even a staging ref, and the reviewed commit stays unpublished.
+	git(setup.work, ["switch", "-q", "reviewed"]);
+	const target = join(setup.work, "scripts", "pre-push-gate.sh");
+	writeFileSync(target, `${readFileSync(target, "utf8")}\n# reviewed block a\n# reviewed block b\n# reviewed block c\n`);
+	git(setup.work, ["add", "--", "scripts/pre-push-gate.sh"]);
+	git(setup.work, ["commit", "--amend", "--no-edit"]);
+	setup.reviewed = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	const tip = advanceOrigin(setup, "scripts/pre-push-gate.sh", (file) => {
+		const lines = readFileSync(file, "utf8").split("\n");
+		const last = lines.length - 1 - [...lines].reverse().findIndex((line) => line.trim() !== "");
+		lines[last] = `${lines[last]} # peer`;
+		writeFileSync(file, lines.join("\n"));
+	});
+	expect(tip).not.toBe(setup.base);
+	const before = git(setup.work, ["ls-remote", setup.bare]).trim();
+	const digest = diffDigest(setup.work, setup.reviewed);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
+	try {
+		const run = queueRun(setup, setup.reviewed, digest);
+		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
+		expect(remoteHead(setup.work)).toBe(tip);
+		expect(git(setup.work, ["ls-remote", setup.bare]).trim()).toBe(before);
+		expectUnpublished(setup, setup.reviewed);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
+test("fast-only: a red selected test on an unchanged patch is published; GitHub's CI on the pushed sha decides", () => {
+	const setup = exactParentSetup();
+	// Same fixture the old planted refusal used: the peer adds the selector the real repo ships. In
+	// selector mode it emits itself; run as a Bun test it throws "red selected re-test". The reviewed
+	// patch itself is unchanged, so under LANDREPARENT1 (.115) the re-parent is carried and published
+	// with retest PASS ran 0: the old local red-test refusal is gone on purpose, and the red result is
+	// left to GitHub's CI on the pushed sha.
 	const selector = `if (process.argv.includes("--root")) { console.log("scripts/affected-tests.ts"); } else { throw new Error("red selected re-test"); }\n`;
 	const tip = advanceOrigin(setup, "scripts/affected-tests.ts", (file) => writeFileSync(file, selector));
 	const digest = diffDigest(setup.work, setup.reviewed);
 	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
 	try {
 		const run = queueRun(setup, setup.reviewed, digest);
-		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
-		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_RETEST_FAILED");
-		expect(JSON.stringify(run.body)).toContain("red selected re-test");
-		expect(remoteHead(setup.work)).toBe(tip);
-		expectUnpublished(setup, setup.reviewed);
+		expect(run.status, JSON.stringify(run.body)).toBe(0);
+		const data = run.body.data as QueueData;
+		expect(data.overall).toBe("PUSHED");
+		const published = data.pushed_sha;
+		expect(published).not.toBe(setup.reviewed);
+		expect(remoteHead(setup.work)).toBe(published);
+		expect(data.exact_parent_queue?.retest).toMatchObject({ status: "PASS", ran: 0, failed: 0, rc: 0 });
+		const detail = String(data.exact_parent_queue?.retest?.detail ?? "");
+		for (const needle of ["fast-only", "no local test tier ran", setup.reviewed.slice(0, 12), published.slice(0, 12), tip.slice(0, 12)])
+			expect(detail).toContain(needle);
+		// The selected test really is red on the published tree: run it directly and require failure,
+		// so this case cannot go green on a fixture that stopped being red.
+		const red = runFixture([process.execPath, "test", join(setup.work, "scripts", "affected-tests.ts")], { cwd: setup.work, floor_s: 30 });
+		expect(red.rc).not.toBe(0);
 	} finally {
 		delete process.env.OMP_KIT_GH;
 	}
