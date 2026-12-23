@@ -67,7 +67,7 @@ export function appendLedgerEntry(stateRoot: string, entry: WriteLedgerEntry): L
 	const started = Date.now();
 	try {
 		const file = ledgerFileFor(stateRoot, entry.repo);
-		mkdirSync(path.dirname(file), { recursive: true });
+		mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 		appendFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: "utf8" });
 		return { ok: true, durationMs: Date.now() - started };
 	} catch {

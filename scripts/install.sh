@@ -151,7 +151,8 @@ if [ "$dry" = 1 ]; then
 fi
 
 # ---- apply ----
-mkdir -p "$target" "$state/backups"
+mkdir -p "$target"
+(umask 077 && mkdir -p "$state/backups")
 if [ "$n_inst" != 0 ] || [ "$n_rm" != 0 ]; then
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   bdir="$state/backups/$stamp"

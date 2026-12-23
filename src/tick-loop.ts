@@ -276,7 +276,7 @@ function tickHandler(request: ParsedCommand): CliResult {
 		if (request.flags.has("--post")) {
 			const path = join(stateDir, "latest-report.txt");
 			try {
-				mkdirSync(stateDir, { recursive: true });
+				mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 				writeFileSync(path, report, { mode: 0o600 });
 			} catch {
 				return fail("TICK_REPORT_UNWRITABLE", `Cannot write the report file ${path}.`, "Point --state at a writable directory.");

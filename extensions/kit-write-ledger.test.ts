@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import kitSaveGuard, { omitPeerLedgerPaths, type SaveGuardApi, type SaveGuardContext } from "./kit-save-guard";
 import {
@@ -18,6 +18,9 @@ import {
 	resolveLedgerAgent,
 	type WriteLedgerEntry,
 } from "../src/kit-write-ledger";
+import { acquireFleetLandLock, underFleetLandLock } from "../src/land-fleet-lock.ts";
+import { run } from "../src/kitlib/run.ts";
+import { TICKLOOP_COMMANDS, tickCommand } from "../src/tick-loop.ts";
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 
 let freshSeq = 0;
@@ -308,6 +311,87 @@ test("AC4: ledger writes add under 5 ms p95 per tool call", () => {
 	console.log(`ledger append p95: ${p95} ms over ${durations.length} writes`);
 	expect(p95).toBeLessThan(5);
 	expect(ledgerFileFor(stateRoot(), root).length).toBeGreaterThan(0);
+});
+
+async function expectFleetLandAvailable(state: string): Promise<void> {
+	const lock = await acquireFleetLandLock("Fixture", 0, state);
+	if ("refusal" in lock) throw new Error(lock.refusal.message);
+	lock.release();
+	expect(statSync(state).mode & 0o777).toBe(0o700);
+}
+
+test("fleet land accepts the default private state after a first ledger write", async () => {
+	const home = freshDir(base, "first-writer");
+	const state = ledgerStateRoot(home, undefined)!;
+	const row: WriteLedgerEntry = {
+		v: 1, repo: home, relpath: "a.txt", agent: "Fixture",
+		session: "session-1", ts: "2026-12-22T00:00:00Z", blob: null,
+	};
+	const originalMask = process.umask(0o022);
+	try {
+		expect(appendLedgerEntry(state, row).ok).toBe(true);
+	} finally {
+		process.umask(originalMask);
+	}
+	await expectFleetLandAvailable(state);
+});
+
+test("fleet land accepts the default private state after a fresh shell install", async () => {
+	const home = freshDir(base, "first-install");
+	const kit = freshDir(base, "installer-source");
+	const scripts = join(kit, "scripts");
+	const rules = join(kit, "rules-fleet");
+	mkdirSync(scripts);
+	mkdirSync(rules);
+	const script = join(scripts, "install.sh");
+	copyFileSync(join(import.meta.dir, "../scripts/install.sh"), script);
+	const rule = "---\ninterruptMode: never\n---\nFixture rule.\n";
+	writeFileSync(join(rules, "fixture.md"), rule);
+	writeFileSync(join(kit, "MANIFEST.fleet.tsv"), `name\tsha256\tmode\tpack\nfixture\t${createHash("sha256").update(rule).digest("hex")}\treminder\tfleet\n`);
+	const install = await run(["/bin/sh", "-c", 'umask 022; exec /bin/sh "$@"', "fixture", script, "--fleet"],
+		{ cwd: kit, env: { ...process.env, HOME: home }, deadline_s: 10 });
+	expect(install.rc, new TextDecoder().decode(install.stderr)).toBe(0);
+	expect(readFileSync(join(home, ".agents/rules/fixture.md"), "utf8")).toBe(rule);
+	await expectFleetLandAvailable(ledgerStateRoot(home, undefined)!);
+});
+
+test("fleet land accepts the default private state after a first tick report", async () => {
+	const home = freshDir(base, "first-tick-report");
+	const state = ledgerStateRoot(home, undefined)!;
+	const reportDir = join(state, "chief", "ceo");
+	const originalMask = process.umask(0o022);
+	try {
+		const result = tickCommand({
+			command: TICKLOOP_COMMANDS[0]!.subcommands!.find(command => command.name === "report")!,
+			flags: new Map<string, string | true>([["--state", reportDir], ["--post", true]]), json: true, robot: false,
+		});
+		expect(result.code).toBe(0);
+	} finally {
+		process.umask(originalMask);
+	}
+	expect(readFileSync(join(reportDir, "latest-report.txt"), "utf8")).toMatch(/\b[1-9]\d* unknown\b/);
+	await expectFleetLandAvailable(state);
+});
+
+test("fleet land names the manual repair for an existing permissive directory without changing it", async () => {
+	const home = join(freshDir(base, "existing-permissive"), "has a quote'");
+	const state = ledgerStateRoot(home, undefined)!;
+	const oldXdg = process.env.XDG_STATE_HOME;
+	mkdirSync(state, { recursive: true, mode: 0o700 });
+	chmodSync(state, 0o755);
+	process.env.XDG_STATE_HOME = join(home, ".local", "state");
+	try {
+		const result = await underFleetLandLock("Fixture", 0,
+			(code, message, remediation) => ({ code, message, remediation }),
+			async () => { throw new Error("permissive directories must not reach the land body"); });
+		expect(result.code).toBe("LAND_FLEET_LOCK_UNAVAILABLE");
+		expect(result.message).toContain("PERMISSIVE_MODE");
+		expect(result.remediation).toContain(`chmod go-rwx -- '${state.replaceAll("'", "'\\''")}'`);
+		expect(statSync(state).mode & 0o777).toBe(0o755);
+	} finally {
+		if (oldXdg === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = oldXdg;
+	}
 });
 
 test("AC4 negative: a ledger write failure never blocks the tool call", async () => {

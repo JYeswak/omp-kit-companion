@@ -167,7 +167,10 @@ export async function underFleetLandLock<T>(
 	try {
 		lock = await acquireFleetLandLock(owner, waitMs);
 	} catch (error) {
-		return refuse("LAND_FLEET_LOCK_UNAVAILABLE", `Could not take the fleet land lock: ${previewText(error instanceof Error ? error.message : String(error), 300)}`, "Retry land; nothing was published.");
+		const remediation = error instanceof PrivateLockError && error.code === "PERMISSIVE_MODE"
+			? `Confirm you own the reported path and it is not a symlink, then run chmod go-rwx -- '${error.evidence.path.replaceAll("'", "'\\''")}' and retry land; nothing was published.`
+			: "Retry land; nothing was published.";
+		return refuse("LAND_FLEET_LOCK_UNAVAILABLE", `Could not take the fleet land lock: ${previewText(error instanceof Error ? error.message : String(error), 300)}`, remediation);
 	}
 	if ("refusal" in lock) return refuse(lock.refusal.code, lock.refusal.message, lock.refusal.remediation);
 	if (preHolder !== null && preHolder.pid !== process.pid)
