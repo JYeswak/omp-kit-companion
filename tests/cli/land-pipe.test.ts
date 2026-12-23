@@ -117,6 +117,7 @@ async function runReviewAuto(work: string, fakeBin: string, files: { holds: stri
 	let result: CliResult | null = null;
 	await withEnv({
 		PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+		XDG_STATE_HOME: join(repo, ".git", "fixture-state"),
 		TMUX_PANE: "%60",
 		TERN_PANE: undefined,
 		HERDR_ENV: undefined,

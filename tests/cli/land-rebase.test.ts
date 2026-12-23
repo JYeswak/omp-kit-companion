@@ -16,7 +16,7 @@ const { LAND_REBASE_MAX_RETRIES, landCommand, parseRawDiff, patchIdentityDrift }
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(60) * 1000));
 
-/** Run landCommand in this process from `cwd`, restoring the working directory and PATH afterwards.
+/** Run landCommand in this process from `cwd` with case-local land locks, restoring the process state afterwards.
  * PRBRANCH1 (J-2026-12-11-34): these fixtures push to an isolated local bare remote that no pull request can
  * carry, so the call declares that scope the way private-index-land.helpers.ts does and restores it afterwards
  * - a process-wide seed would hide the next file in the same Bun process (guide item 70c). The seam is ignored
@@ -24,9 +24,11 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(60) * 1000));
 async function landIn(cwd: string, flags: [string, string | true][]) {
 	const before = process.cwd();
 	const scope = process.env.OMP_KIT_PR_CI_SCOPE;
+	const stateHome = process.env.XDG_STATE_HOME;
 	try {
 		process.chdir(cwd);
 		process.env.OMP_KIT_PR_CI_SCOPE = "not-applicable";
+		process.env.XDG_STATE_HOME = join(cwd, ".git", "fixture-state");
 		const command = COMMANDS.find((entry) => entry.name === "land");
 		if (command === undefined) throw new Error("land is not registered");
 		const request: ParsedCommand = { command, flags: new Map(flags), json: true, robot: false };
@@ -34,6 +36,8 @@ async function landIn(cwd: string, flags: [string, string | true][]) {
 	} finally {
 		if (scope === undefined) delete process.env.OMP_KIT_PR_CI_SCOPE;
 		else process.env.OMP_KIT_PR_CI_SCOPE = scope;
+		if (stateHome === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = stateHome;
 		process.chdir(before);
 	}
 }
