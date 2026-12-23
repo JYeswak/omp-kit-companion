@@ -274,7 +274,7 @@ test.each(["source-and-live", "malformed-source", "live-only", "missing-field"] 
 	const acceptance = kind === "missing-field" ? undefined : kind === "malformed-source" ? description : kind === "live-only" ? live : `${build}\n${live}`;
 	writeFileSync(`${br}.json`, JSON.stringify([{ id: "TEST", title: "LandReplay1", assignee: "AuthorSeat", description, acceptance_criteria: acceptance }]));
 	writeFileSync(`${br}.txt`, `TEST title\nassignee: AuthorSeat\n${description}\nAcceptance:\n${acceptance}\n`);
-	writeFileSync(br, "#!/bin/sh\ncase \"$*\" in\n  'show TEST --json') exec /bin/cat \"$0.json\";;\n  'show TEST') exec /bin/cat \"$0.txt\";;\n  *) exit 2;;\nesac\n", { mode: 0o755 });
+	writeFileSync(br, "#!/bin/sh\ncase \"$*\" in\n  'show TEST --json --no-auto-import --no-auto-flush') exec /bin/cat \"$0.json\";;\n  'show TEST --json') exec /bin/cat \"$0.json\";;\n  'show TEST') exec /bin/cat \"$0.txt\";;\n  *) exit 2;;\nesac\n", { mode: 0o755 });
 	let review: string | undefined;
 	const deps: LandReviewDeps = { ...defaultLandReviewDeps, checkoutDir: () => co, runReviewer: (prompt) => {
 		review = prompt;

@@ -50,6 +50,7 @@ esac
 		acceptance_criteria: "- [ ] [a] [build] Replay `test -f owned.txt` -> rc 0" }]);
 	writeFileSync(join(fakeBin, "br"), `#!/bin/sh
 case "$*" in
+  'show caller-237 --json --no-auto-import --no-auto-flush') printf '%s\\n' '${bead}' ;;
   'show caller-237 --json') printf '%s\\n' '${bead}' ;;
   *) exit 2 ;;
 esac
