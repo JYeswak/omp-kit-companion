@@ -1,7 +1,7 @@
-// EXPORTTEST1 [a] (ompkit-fp72.120.16.157): a planted test that passes in the checkout but fails
-// in commit-preflight's export (no .git, long TMPDIR) is refused EXPORT_TEST_FAILED; the same file
-// with no path-length dependence is clean. The planted file lives in a fixture repository this
-// test builds, because a really failing file shipped here would fail the full-suite verdict too.
+// EXPORTTEST1 [a] (ompkit-fp72.120.16.157): --tests is remote-only. A planted path-sensitive file
+// is never executed on the Studio: without a remote worker the run refuses
+// EXPORT_REMOTE_UNAVAILABLE. The planted file lives in a fixture repository this test builds,
+// because a really failing file shipped here would fail the full-suite verdict too.
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -25,8 +25,8 @@ const env: Record<string, string | undefined> = {
 };
 const planted = "tests/cli/fixture-long-path.test.ts";
 
-async function sh(argv: string[], floor = 20) {
-	const result = await runFixtureAsync(argv, { cwd: repo, env, floor_s: floor });
+async function sh(argv: string[], floor = 20, extraEnv: Record<string, string | undefined> = {}) {
+	const result = await runFixtureAsync(argv, { cwd: repo, env: { ...env, ...extraEnv }, floor_s: floor });
 	const decoder = new TextDecoder();
 	return { rc: result.rc, out: decoder.decode(result.stdout) + decoder.decode(result.stderr) };
 }
@@ -36,7 +36,7 @@ function plant(bound: number): void {
 	writeFileSync(join(repo, planted), `import { expect, test } from "bun:test";\ntest("socket-length path fits", () => {\n\tconst length = (process.env["TMPDIR"] ?? "").length;\n\texpect(length).toBeLessThan(${bound});\n});\n`);
 }
 
-test("planted long-path failure is refused by the box's literal command; the passing file is clean", async () => {
+test("planted long-path file is never executed by --tests on the Studio; the staged default is clean", async () => {
 	mkdirSync(join(repo, "tests/cli"), { recursive: true });
 	expect((await sh(["git", "init", "-q", "--template=", repo])).rc).toBe(0);
 	writeFileSync(join(repo, "seed.txt"), "seed\n");
@@ -45,18 +45,17 @@ test("planted long-path failure is refused by the box's literal command; the pas
 	const literal = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", planted, "--tests", planted];
 
 	plant(scratch.path.length + 40);
-	const checkout = await sh(["bun", "test", `./${planted}`]);
-	expect(checkout.rc, checkout.out).toBe(0);
-	const fire = await sh(literal, 120);
-	expect(fire.rc, fire.out).toBe(1);
-	expect(fire.out).toContain(`REFUSED EXPORT_TEST_FAILED ${planted} (exit 1)`);
-	expect(fire.out).toContain("1 refused/unjudged");
+	// No remote worker on PATH: the run must refuse before any local execution.
+	const refused = await sh(literal, 120, { PATH: "/usr/bin:/bin" });
+	expect(refused.rc, refused.out).toBe(1);
+	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(refused.out).toContain("1 refused/unjudged");
+	expect(refused.out).not.toContain(`PASS export-test:${planted}`);
 
-	// Control: the same file with no path-length dependence passes in the same export.
+	// Control: the staged-only default passes the same file with no test run.
 	plant(1 << 20);
-	const quiet = await sh(literal, 120);
+	const quiet = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", planted], 120);
 	expect(quiet.rc, quiet.out).toBe(0);
-	expect(quiet.out).toContain(`PASS export-test:${planted}`);
-	expect(quiet.out).toMatch(/commit-preflight: \d+ checks, 0 refused\/unjudged, [^\n]*; 1 export test file\(s\) run/);
 	expect(quiet.out).not.toContain("EXPORT_TEST_FAILED");
+	expect(quiet.out).not.toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 }, fixtureDeadlineS(300) * 1000);

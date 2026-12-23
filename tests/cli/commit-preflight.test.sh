@@ -165,25 +165,28 @@ try:
         print(f'commit-preflight schema scope: {passed} pass 0 fail; {time.monotonic() - started:.2f}s')
         sys.exit(0)
     assert cmd(['git','read-tree','HEAD'],root,env).rc == 0
-    # EXPORTTEST1 [a]: a planted test passes in the checkout but overflows a
-    # path limit under the verdict-shaped export TMPDIR; preflight refuses it.
+    # EXPORTTEST1 [a]: --tests is remote-only. With no remote worker on PATH the
+    # run refuses EXPORT_REMOTE_UNAVAILABLE and never executes the suite on the Studio.
+    no_rch = dict(env, PATH=os.pathsep.join(
+        part for part in env['PATH'].split(os.pathsep)
+        if not os.path.exists(os.path.join(part, 'rch'))))
     limit = len(str(root)) + 40
     (root/'long.test.sh').write_text('#!/bin/sh\nif [ "${#TMPDIR}" -ge ' + str(limit) + ' ]; then\n    printf "path too long: %s bytes\\n" "${#TMPDIR}"\n    exit 1\nfi\n')
     checkout_run = cmd(['sh','long.test.sh'],root,env)
     assert checkout_run.rc == 0, 'planted file must pass in the checkout'
-    planted = cmd(['sh',str(scripts/'commit-preflight.sh'),'--files','long.test.sh','--tests','long.test.sh'],root,env)
+    planted = cmd(['sh',str(scripts/'commit-preflight.sh'),'--files','long.test.sh','--tests','long.test.sh'],root,no_rch)
     planted_text = (planted.stdout+planted.stderr).decode()
     print('export-test planted rc=' + str(planted.rc) + '\n' + planted_text, flush=True)
-    assert planted.rc == 1 and 'REFUSED EXPORT_TEST_FAILED long.test.sh (exit 1)' in planted_text, planted_text
-    assert 'path too long:' in planted_text and '/archive)' in planted_text, planted_text
+    assert planted.rc == 1 and 'REFUSED EXPORT_REMOTE_UNAVAILABLE' in planted_text, planted_text
+    assert 'PASS export-test:' not in planted_text and 'path too long:' not in planted_text, planted_text
     passed += 1
-    # [b] quiet control: a passing file in the same export is clean.
-    (root/'ok.test.sh').write_text('#!/bin/sh\nif [ ! -d .git ] || git rev-parse -q --verify HEAD >/dev/null; then\n    exit 3\nfi\nprintf "ok\\n"\n')
-    ok = cmd(['sh',str(scripts/'commit-preflight.sh'),'--files','ok.test.sh','--tests','ok.test.sh'],root,env)
+    # [b] quiet control: the staged-only default passes the same file with no test run.
+    (root/'ok.test.sh').write_text('#!/bin/sh\nprintf "ok\\n"\n')
+    ok = cmd(['sh',str(scripts/'commit-preflight.sh'),'--files','ok.test.sh'],root,env)
     ok_text = (ok.stdout+ok.stderr).decode()
     print('export-test quiet rc=' + str(ok.rc) + '\n' + ok_text, flush=True)
-    assert ok.rc == 0 and 'PASS export-test:ok.test.sh' in ok_text and 'EXPORT_TEST_FAILED' not in ok_text, ok_text
-    assert '1 export test file(s) run' in ok_text, ok_text
+    assert ok.rc == 0 and 'EXPORT_TEST_FAILED' not in ok_text, ok_text
+    assert 'REFUSED EXPORT_REMOTE_UNAVAILABLE' not in ok_text, ok_text
     (root/'long.test.sh').unlink()
     (root/'ok.test.sh').unlink()
     passed += 1

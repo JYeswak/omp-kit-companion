@@ -266,9 +266,16 @@ def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
         print('== export-test-remote:' + ' '.join(group), flush=True)
         result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
                      env=env, cwd=str(root))
-        sys.stdout.write(result.stdout.decode(errors='replace'))
-        sys.stdout.write(result.stderr.decode(errors='replace'))
+        out = result.stdout.decode(errors='replace')
+        err = result.stderr.decode(errors='replace')
+        sys.stdout.write(out)
+        sys.stdout.write(err)
         if result.rc != 0 or result.timed_out or result.truncated:
+            # A nonzero remote run that carried no test verdict is an unavailable worker,
+            # not a test failure: refuse by name and never fall back to the Studio.
+            if 'REFUSED EXPORT_TEST_FAILED' not in out and 'PASS export-test:' not in out:
+                print('REFUSED EXPORT_REMOTE_UNAVAILABLE: no remote worker is free/available; '
+                      'the Studio never runs --tests', flush=True)
             return result.rc or 1
     return 0
 

@@ -1,18 +1,13 @@
-// EXPORTPARITY1 (ompkit-fp72.120.16.195): commit-preflight --tests runs in the verdict's layout.
-// The export carries the judged bytes and HEAD stamp (export-subst fills source_revision).
-// `git init -q` makes it a history-free repository root, as in
-// full-suite-verdict.sh. Planted: a suite that needs all three passes. Control: the same suite
-// asserting a wrong stamp is still refused EXPORT_TEST_FAILED.
+// PREFLIGHTREMOTE1 (ompkit-fp72.120.16.195): commit-preflight --tests is voluntary and remote-only.
+// Nothing executes on the Studio: without a remote worker the run refuses EXPORT_REMOTE_UNAVAILABLE
+// and leaves no export behind. Planted negative: the old Studio-local fallback would have run the
+// suite and printed PASS export-test lines.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { constants } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
-import { applyReap, defaultLiveness, defaultRunner, inspectSession } from "../../src/scratch.ts";
-import { incarnation, isDead, probeIncarnation, safePid } from "../../src/kitlib/proc.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { pollUntil } from "../../src/kitlib/poll.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const source = resolve(import.meta.dir, "../..");
@@ -83,28 +78,28 @@ beforeAll(async () => {
 	expect(head).toMatch(/^[0-9a-f]{40}$/);
 });
 
-test("PREFLIGHTLEAK1: export carries the stamp, the overlay record and a repository root; a wrong stamp is still refused", async () => {
+test("PREFLIGHTREMOTE1: --tests is remote-only; without rch it refuses and never runs the suite locally", async () => {
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite];
 
 	plant(head);
-	const parity = await sh(preflight, 120, repo, isolatedExport("normal"));
-	expect(parity.rc, parity.out).toBe(0);
-	expect(parity.out).toContain("verdict layout ok");
-	expect(parity.out).toContain(`export: HEAD ${head} + 1 overlaid, 0 deleted`);
-	expect(parity.out).toContain(`PASS export-test:${suite}`);
-	expect(parity.out).toMatch(/commit-preflight: \d+ checks, 0 refused\/unjudged, [^\n]*; 1 export test file\(s\) run/);
+	const refused = await sh(preflight, 120, repo, { ...isolatedExport("normal"), PATH: "/usr/bin:/bin" });
+	expect(refused.rc, refused.out).toBe(1);
+	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	// Planted negative: the old Studio-local fallback would have run the suite and passed.
+	expect(refused.out).not.toContain("verdict layout ok");
+	expect(refused.out).not.toContain(`PASS export-test:${suite}`);
+	expect(refused.out).not.toContain("== export-test:");
 	expect(exportsLeft()).toEqual([]);
 
-	// Control: a stamp the export does not carry is a real failure and stays refused.
-	plant("0".repeat(40));
-	const refused = await sh(preflight, 120, repo, isolatedExport("refusal"));
-	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain("source_revision unstamped");
-	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 1)`);
+	// Control: the staged-only default still passes the same files with no test run.
+	const staged = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite], 120, repo, isolatedExport("staged"));
+	expect(staged.rc, staged.out).toBe(0);
+	expect(staged.out).toMatch(/commit-preflight: \d+ checks, 0 refused\/unjudged/);
+	expect(staged.out).not.toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
 
-test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cache-fault"]] as const)("PREFLIGHTSUBST1: %s HEAD %s archive retains original provenance", async (headShape, route) => {
+test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cache-fault"]] as const)("PREFLIGHTSUBST1: %s HEAD %s archive never executes locally; --tests refuses remote-unavailable", async (headShape, route) => {
 	const label = `staged-attributes-${headShape}-${route}`;
 	const checkout = join(scratch.path, label);
 	mkdirSync(join(checkout, "tests/cli"), { recursive: true });
@@ -148,7 +143,8 @@ test.each([["populated", "native"], ["empty", "native"], ["empty", "planted-cach
 	writeFileSync(join(checkout, "package.json"), pkg("9.9.9"));
 	writeFileSync(join(checkout, ".gitattributes"), "attributed.txt export-subst=set\nliteral.txt export-subst\n");
 
-	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: env.PATH ?? "" };
+	// No remote worker on PATH: the run must refuse before any local execution.
+	const testEnv = { ...isolatedExport(label), OMP_KIT_TEST_CASE_CWD: checkout, PATH: "/usr/bin:/bin" };
 	if (route === "planted-cache-fault") {
 		// Plant the 2.56.1 storage fault on older Git; delegate every other command to real Git.
 		const nativeGit = Bun.which("git");
@@ -178,27 +174,26 @@ exec ${JSON.stringify(nativeGit)} "$@"
 	}
 	const script = process.env.COMMIT_PREFLIGHT_SCRIPT ?? join(source, "scripts/commit-preflight.py");
 	const result = await sh(["python3", "-B", script, "--tests", suite], 120, checkout, testEnv);
-	expect(result.rc, result.out).toBe(0);
-	expect(result.out).toContain("PREFLIGHTSUBST1 staged archive verified");
-	expect(result.out).toContain(`PASS export-test:${suite}`);
+	expect(result.rc, result.out).toBe(1);
+	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	// The suite never executes on the Studio: no provenance output, no pass line, no local run.
+	expect(result.out).not.toContain("PREFLIGHTSUBST1 staged archive verified");
+	expect(result.out).not.toContain(`PASS export-test:${suite}`);
+	expect(result.out).not.toContain("== export-test:");
 	expect(await git("rev-parse", "HEAD")).toBe(stamp);
 	expect(await git("replace", "-l")).toBe("");
 	expect(await git("show", ":package.json")).toBe(pkg("1.2.4").trim());
 	expect(readFileSync(join(checkout, "package.json"), "utf8")).toBe(pkg("9.9.9"));
 }, fixtureDeadlineS(180) * 1000);
 
-test("PREFLIGHTLEAK1: a nested test runtime deadline still retires the export", async () => {
-	const config = join(scratch.path, "timeout-config");
-	mkdirSync(join(config, "omp-kit"), { recursive: true });
-	writeFileSync(join(config, "omp-kit", "load.json"), JSON.stringify({
-		runtime_budget_s: { "commit-preflight-export-test": 1 },
-	}));
-	writeFileSync(join(repo, suite), "import time\ntime.sleep(5)\nraise RuntimeError('nested runtime cap did not interrupt this fixture')\n");
+test("PREFLIGHTREMOTE1: a refused remote run retires the export with no local heavy run", async () => {
+	writeFileSync(join(repo, suite), "import time\ntime.sleep(5)\nraise RuntimeError('this fixture must never execute on the Studio')\n");
 	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
-		25, repo, { ...isolatedExport("timeout"), XDG_CONFIG_HOME: config });
+		25, repo, { ...isolatedExport("timeout"), PATH: "/usr/bin:/bin" });
 	expect(result.rc, result.out).toBe(1);
-	expect(result.out).toContain("RUNTIME_BUDGET_EXCEEDED");
-	expect(result.out).toContain(`REFUSED EXPORT_TEST_FAILED ${suite} (exit 124)`);
+	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(result.out).not.toContain("RUNTIME_BUDGET_EXCEEDED");
+	expect(result.out).not.toContain(`PASS export-test:${suite}`);
 	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(30) * 1000);
 
@@ -221,7 +216,7 @@ test("PREFLIGHTLEAK1: prepare preserves the wrapper's raw message and file group
 	]);
 });
 
-test("PREFLIGHTMANIFEST1: an exported test reads the manifest of the staged rule bytes", async () => {
+test("PREFLIGHTMANIFEST1: a manifest test is dispatched remote-only; without rch it refuses and never runs", async () => {
 	const manifestRepo = join(scratch.path, "manifest-repo");
 	for (const dir of ["scripts", "rules", "tests/cli"]) mkdirSync(join(manifestRepo, dir), { recursive: true });
 	const ompSource = resolveOmpIdentity().source;
@@ -251,40 +246,30 @@ test("PREFLIGHTMANIFEST1: an exported test reads the manifest of the staged rule
 	].join("\n"));
 	const result = await sh(
 		["sh", join(source, "scripts/commit-preflight.sh"), "--files", rule, manifestTest, "--tests", manifestTest],
-		120, manifestRepo, { OMP_SRC: ompSource },
+		120, manifestRepo, { OMP_SRC: ompSource, PATH: "/usr/bin:/bin" },
 	);
-	expect(result.rc, result.out).toBe(0);
-	expect(result.out).toContain("staged rule manifest ok");
-	expect(result.out).toContain(`PASS export-test:${manifestTest}`);
+	expect(result.rc, result.out).toBe(1);
+	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(result.out).not.toContain("staged rule manifest ok");
+	expect(result.out).not.toContain(`PASS export-test:${manifestTest}`);
 }, fixtureDeadlineS(180) * 1000);
 
-// The gate runs bun through suite-metrics.py stage with --timeout=120000; bun's own default is 5 s.
-// The planted wait is real on purpose: it is bun's per-test wall-clock timeout under test.
-test("a 6 s bun test the gate's runner admits is admitted by --tests too; a failing one is still refused", async () => {
+// --tests never runs a bun suite on the Studio: with no remote worker the run refuses.
+test("a bun test is never executed by --tests on the Studio; the run refuses remote-unavailable", async () => {
 	const slow = "tests/cli/slow.test.ts";
-	const slowText = 'import { expect, test } from "bun:test";\ntest("six seconds", async () => {\n\tawait Bun.sleep(6000);\n\texpect(OUTCOME).toBe(true);\n});\n';
-	writeFileSync(join(repo, slow), slowText.replace("OUTCOME", "true"));
-	// The gate's runner on the same bytes in the checkout: fresh-gate's stage invocation.
-	const records = join(scratch.path, "gate-records");
-	const gate = await sh(["python3", join(source, "scripts/suite-metrics.py"), "stage", "--runner", "bun",
-		"--records", records, "--cwd", repo, "--tree", head, "--summary", `${records}.summary.json`,
-		"--workers", "1", "--deadline", "120", slow], 60);
-	expect(gate.rc, gate.out).toBe(0);
+	writeFileSync(join(repo, slow), 'import { expect, test } from "bun:test";\ntest("six seconds", async () => {\n\tawait Bun.sleep(6000);\n\texpect(true).toBe(true);\n});\n');
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", slow, "--tests", slow];
-	const admitted = await sh(preflight, 120);
-	expect(admitted.rc, admitted.out).toBe(0);
-	expect(admitted.out).toContain(`PASS export-test:${slow}`);
-	expect(admitted.out).not.toContain("timed out after 5000ms");
-	// Control: the same 6 s test failing its assertion is still refused.
-	writeFileSync(join(repo, slow), slowText.replace("OUTCOME", "false"));
-	const refused = await sh(preflight, 120);
+	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
 	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${slow} (exit 1)`);
+	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(refused.out).not.toContain(`PASS export-test:${slow}`);
+	expect(refused.out).not.toContain("timed out after 5000ms");
+	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
 
 // PREFLIGHTWS1 (ompkit-1ra0d.54): a workspace package's test resolves its own node_modules in the export,
 // as it does in the checkout. Control: a dependency the checkout lacks is still a real failure.
-test("PREFLIGHTWS1: a workspace test resolves the package's own node_modules; a missing dependency is still refused", async () => {
+test("PREFLIGHTWS1: a workspace test is dispatched remote-only; without rch it refuses and never runs", async () => {
 	const dep = join(repo, "apps/x/node_modules/ws-fixture-dep");
 	mkdirSync(dep, { recursive: true });
 	writeFileSync(join(dep, "package.json"), '{ "name": "ws-fixture-dep", "version": "1.0.0", "main": "index.js" }\n');
@@ -294,20 +279,18 @@ test("PREFLIGHTWS1: a workspace test resolves the package's own node_modules; a 
 	const wsText = 'import { expect, test } from "bun:test";\nimport dep from "DEP";\ntest("dep", () => expect(dep.answer).toBe(42));\n';
 	writeFileSync(join(repo, wsTest), wsText.replace("DEP", "ws-fixture-dep"));
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", wsTest, "--tests", wsTest];
-	const admitted = await sh(preflight, 120);
-	expect(admitted.rc, admitted.out).toBe(0);
-	expect(admitted.out).toContain(`PASS export-test:${wsTest}`);
-	// Control: a package that exists nowhere in the checkout is not resolved by the links.
-	writeFileSync(join(repo, wsTest), wsText.replace("DEP", "ws-fixture-absent"));
-	const refused = await sh(preflight, 120);
+	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
 	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${wsTest} (exit 1)`);
+	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(refused.out).not.toContain(`PASS export-test:${wsTest}`);
+	expect(exportsLeft()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
 
-// PREFLIGHTAFFECTED1 (ompkit-1ra0d.198): `--tests affected` runs what the push gate's affected-test stage
-// selects for the staged paths: the importer of a changed source runs (and its failure refuses), an
-// unrelated failing suite is not selected. Planted: before this, "affected" was read as a file name.
-test("PREFLIGHTAFFECTED1: --tests affected runs the changed source's importer and only it", async () => {
+// PREFLIGHTAFFECTED1 (ompkit-1ra0d.198): `--tests affected` selects what the push gate's affected-test stage
+// selects for the staged paths, then dispatches remote-only: the importer of a changed source is selected
+// (and without a remote worker the run refuses), an unrelated failing suite is not selected.
+// Planted: before this, "affected" was read as a file name.
+test("PREFLIGHTAFFECTED1: --tests affected selects the changed source's importer and dispatches remote-only", async () => {
 	const lib = "src/lib.ts";
 	const importer = "tests/cli/importer.test.ts";
 	const importer2 = "tests/cli/importer-two.test.ts";
@@ -321,19 +304,13 @@ test("PREFLIGHTAFFECTED1: --tests affected runs the changed source's importer an
 	expect((await sh(["git", "commit", "-qm", "affected fixture"])).rc).toBe(0);
 	const preflight = ["sh", join(source, "scripts/commit-preflight.sh"), "--files", lib, "--tests", "affected"];
 	writeFileSync(join(repo, lib), "export const value = 1; // touched\n");
-	const admitted = await sh(preflight, 120);
-	expect(admitted.rc, admitted.out).toBe(0);
-	// Two bun importers run as one parallel stage; each still gets its own verdict line.
-	expect(admitted.out).toContain(`affected tests selected: ${importer2} ${importer}`);
-	expect(admitted.out).toContain(`PASS export-test:${importer}`);
-	expect(admitted.out).toContain(`PASS export-test:${importer2}`);
-	expect(admitted.out).not.toContain(unrelated);
-	// Control: the change breaks both importers, and the grouped run refuses each by name.
-	writeFileSync(join(repo, lib), "export const value = 2;\n");
-	const refused = await sh(preflight, 120);
+	const refused = await sh(preflight, 120, repo, { PATH: "/usr/bin:/bin" });
 	expect(refused.rc, refused.out).toBe(1);
-	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${importer} (exit 1)`);
-	expect(refused.out).toContain(`REFUSED EXPORT_TEST_FAILED ${importer2} (exit 1)`);
+	// Both bun importers are selected, then the remote dispatch refuses with no local run.
+	expect(refused.out).toContain(`affected tests selected: ${importer2} ${importer}`);
+	expect(refused.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(refused.out).not.toContain(`PASS export-test:${importer}`);
+	expect(refused.out).not.toContain(unrelated);
 	// A path nothing imports selects nothing, and says so in the summary line the brief accepts.
 	writeFileSync(join(repo, lib), "export const value = 1;\n");
 	writeFileSync(join(repo, "notes.txt"), "no importer\n");
@@ -343,106 +320,15 @@ test("PREFLIGHTAFFECTED1: --tests affected runs the changed source's importer an
 	expect(empty.out).toMatch(/; 0 export test file\(s\) run; affected selection empty/);
 }, fixtureDeadlineS(300) * 1000);
 
-// PREFLIGHTLEAK1 (ompkit-h3pto.22): every catchable termination retires the export; SIGKILL cannot, and hands
-// the exact dead owner (pid and start) to the reaper instead. Plant: drop the installed hook and the SIGTERM
-// case leaves the export.
-test.each(["SIGTERM", "SIGINT", "SIGHUP", "SIGKILL"] as const)("PREFLIGHTLEAK1: %s cleans or hands the exact dead owner's export off safely", async (signal) => {
-	const ready = join(scratch.path, `${signal}-ready`);
-	const release = join(scratch.path, `${signal}-release`);
-	const done = join(scratch.path, `${signal}-done`);
-	const childEnv = isolatedExport(signal);
-	writeFileSync(join(repo, suite), [
-		"from pathlib import Path",
-		"import os, time",
-		"with open('.preflight-held', 'x'):",
-		`    Path(${JSON.stringify(ready)}).write_text(str(os.getpid()))`,
-		`    until = time.monotonic() + ${fixtureDeadlineS(30)}`,
-		`    while not Path(${JSON.stringify(release)}).exists():`,
-		"        if time.monotonic() >= until:",
-		"            raise RuntimeError('fixture release was not observed')",
-		"        time.sleep(0.025)",
-		`Path(${JSON.stringify(done)}).touch()`,
-		"",
-	].join("\n"));
-	const log = join(scratch.path, `${signal}.log`);
-	const leader = join(scratch.path, `${signal}-owner`);
-	let finished = false;
-	const exited = runFixtureAsync([
-		"sh", "-ec", 'printf "%s\\n" "$$" >"$1"; log=$2; shift 2; exec "$@" >"$log" 2>&1',
-		"preflight-owner", leader, log, "sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite,
-	], { cwd: repo, env: { ...env, ...childEnv }, floor_s: 45 }).then(
-		result => ({ result }), error => ({ error }),
-	).finally(() => { finished = true; });
-	const liveness = defaultLiveness();
-	let childPid = 0;
-	let checked = false;
-	try {
-		const started = await pollUntil(() => existsSync(ready) ? Number(readFileSync(ready, "utf8")) : 0, {
-			deadline_s: fixtureDeadlineS(15), interval_s: 0.025,
-			classify: pid => pid > 0 ? "success" : finished ? "terminal" : "retry",
-		});
-		if (started.outcome !== "success") {
-			const output = existsSync(log) ? readFileSync(log, "utf8") : "";
-			throw new Error(`export suite did not reach the latch (${started.outcome}):\n${output}`);
-		}
-		childPid = started.observation as number;
-		const owned = exportsLeft();
-		expect(owned).toHaveLength(1);
-		const dir = join(exportRoot, owned[0]!);
-		const owner = await incarnation(safePid(readFileSync(leader, "utf8")));
-		if (owner === null || finished || (await probeIncarnation(owner)).state !== "live") {
-			throw new Error("preflight leader is not the live fixture incarnation");
-		}
-		process.kill(safePid(owner.pid), signal);
-		const stopped = await exited;
-		if ("error" in stopped) throw stopped.error;
-		expect(stopped.result.rc).toBe(-constants.signals[signal]);
-		if (signal !== "SIGKILL") {
-			expect(exportsLeft(), "terminated preflight cannot leave the export owned by an untracked Python child").toEqual([]);
-		} else {
-			const deps = { liveness, run: defaultRunner, home: scratch.path, lsofTimeoutMs: 4000 };
-			const fd = openSync(join(dir, ".owner"), "r");
-			let held;
-			try {
-				held = inspectSession(dir, exportRoot, deps);
-			} finally {
-				closeSync(fd);
-			}
-			// export_tests validates owner_repo as canonical (realpath), so the record names the resolved repo.
-			expect(held).toMatchObject({ action: "LIVE", reason: "owner-dead-but-open-fds-present", owner: { pid: owner.pid, repo: realpathSync(repo) } });
-			// The record carries the incarnation, so the reaper proves the owner dead rather than pid-only.
-			const record = readFileSync(join(dir, ".owner"), "utf8");
-			expect(record).toContain(`pid=${owner.pid}\n`);
-			expect(record).toContain(`process_start=${owner.start}`);
-			expect(record).toContain(`argv0=`);
-			// The reaper's classifier reads a different recorded start as a reused pid, never a dead owner.
-			expect(isDead(await probeIncarnation({ pid: owner.pid, start: "Thu Jan  1 00:00:00 1970" }))).toBe(true);
-			writeFileSync(release, "done\n");
-			const readyToReap = await pollUntil(() => inspectSession(dir, exportRoot, deps),
-				{ deadline_s: fixtureDeadlineS(20), interval_s: 0.25,
-					classify: row => row.action === "REAP" ? "success" : "retry" });
-			expect(readyToReap.outcome).toBe("success");
-			const previous = process.env.XDG_STATE_HOME;
-			process.env.XDG_STATE_HOME = join(scratch.path, "reaper-state");
-			try {
-				const verdict = applyReap(dir, exportRoot, readyToReap.observation as typeof held, {
-					...deps, deadlineMs: Date.now() + fixtureDeadlineS(15) * 1000,
-				});
-				expect(verdict).toMatchObject({ action: "REAP", reason: "owner-dead-no-open-fds-applied" });
-				expect(existsSync(dir)).toBe(false);
-			} finally {
-				if (previous === undefined) delete process.env.XDG_STATE_HOME;
-				else process.env.XDG_STATE_HOME = previous;
-			}
-		}
-		checked = true;
-	} finally {
-		writeFileSync(release, "done\n");
-		const drained = await pollUntil(() => (childPid === 0 || existsSync(done) || !liveness.signalAlive(childPid)) &&
-			(signal === "SIGKILL" || exportsLeft().length === 0), {
-			deadline_s: fixtureDeadlineS(15), interval_s: 0.025, classify: finished => finished ? "success" : "retry",
-		});
-		await exited;
-		if (checked) expect(drained.outcome, "fixture's owned child must drain").toBe("success");
-	}
+// PREFLIGHTLEAK1 (ompkit-h3pto.22): a refused remote-only run retires its scratch and leaves no export
+// behind. The signal-latch execution tests retired with the Studio-local runner: --tests never
+// executes a suite on the Studio, so no latch can gate termination.
+test("PREFLIGHTLEAK1: a refused remote-only run leaves no export behind", async () => {
+	writeFileSync(join(repo, suite), "raise RuntimeError('this fixture must never execute on the Studio')\n");
+	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
+		25, repo, { ...isolatedExport("refused-clean"), PATH: "/usr/bin:/bin" });
+	expect(result.rc, result.out).toBe(1);
+	expect(result.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(result.out).not.toContain(`PASS export-test:${suite}`);
+	expect(exportsLeft(), "refused remote-only run cannot leave an export behind").toEqual([]);
 }, fixtureDeadlineS(65) * 1000);

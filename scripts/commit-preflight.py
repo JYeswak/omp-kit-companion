@@ -5,13 +5,20 @@
 effective staged index, including GIT_INDEX_FILE. Both use a private index and
 object directory, never writing the caller's index or object store. --message
 FILE supplies planned trailers; absent it Deploy-Step uses an empty message.
---tests FILE... (EXPORTTEST1, EXPORTPARITY1) runs those test files in the
-verdict's shape: native `git archive` of the judged index stamped with the HEAD
-commit, a fresh `git init -q` (no history), the generated MANIFEST.tsv, and a
-long TMPDIR under the export's var/agent-tmp, each file through `heavy`. A
-failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests no test runs.
+--tests FILE... (EXPORTTEST1, EXPORTPARITY1) is voluntary and remote-only: those test files
+run on a Contabo worker via `rch exec --job --require-remote` against the exact judged-tree
+export archive (native `git archive` stamped with the HEAD commit, a fresh `git init -q`
+with no history, the generated MANIFEST.tsv, and a long TMPDIR under the export's
+var/agent-tmp). A failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests
+no test runs, and no brief or guard may require test output. When `rch` is absent or no
+remote worker is free, the run refuses REFUSED EXPORT_REMOTE_UNAVAILABLE and never falls
+back to the Studio. Mac-only tests (Decision 45484 / J-2026-12-21-27) refuse
+REFUSED EXPORT_MAC_ONLY_REMOTE: they run in GitHub long-mac-service, never on the Studio.
 --tests affected (PREFLIGHTAFFECTED1) selects the files the push gate's affected-test stage
-would run for the staged paths (scripts/affected-tests.ts) and runs those the same way.
+would run for the staged paths (scripts/affected-tests.ts) and runs those the same remote way.
+It is the recommended author step before land, on Contabo only; above the 80-file author
+threshold (shared runtime selections) use "GitHub on a throwaway branch" instead. A missing
+remote worker never blocks the commit; it is reported openly as "not run".
 """
 import argparse
 import atexit
@@ -525,11 +532,13 @@ def bead_labels(message: Path, env: dict, root: Path) -> list:
 
 def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
                  admission_labels: Optional[list] = None, admission_changed: Optional[list] = None,
-                 alternate_root: Optional[Path] = None) -> int:
-    """Run each test file in an exact export of the judged index; return failures.
+                 alternate_root: Optional[Path] = None, author_selection: bool = False) -> int:
+    """Run each test file remotely in an exact export of the judged index; return failures.
 
-    workers > 1 (the `--tests affected` selection) runs each runner's files as one stage with that
-    many workers, as fresh-gate's run_affected_tests does; workers == 1 keeps one stage per file.
+    --tests is voluntary and remote-only: every requested file runs on a Contabo worker via
+    `rch exec --job --require-remote`, never on the Studio. workers > 1 (the `--tests affected`
+    selection) runs each runner's files as one stage with that many workers, as fresh-gate's
+    run_affected_tests does; workers == 1 keeps one stage per file.
 
     EXPORTPARITY1: use the same long repository var/agent-tmp layout, stamp
     the judged index with HEAD, and initialize a history-free Git root.
@@ -574,91 +583,25 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
             return remote_export_tests(tests, env, root, workers, admission_changed, tree)
         parent = Path(decision['root'])
     parent.mkdir(parents=True, exist_ok=True)
-    if env.get('FULL_SUITE_REMOTE') == '1':
-        required_local = local_required_files()
-        local_tests = [path for path in tests if path in required_local]
-        remote_tests = [path for path in tests if path not in required_local]
-    else:
-        local_tests, remote_tests = list(tests), []
-    if remote_tests:
-        if shutil.which('rch', path=env.get('PATH')) is None:
-            print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH', flush=True)
-            return 1
-        remote_scratch = Path(_settle_owned(lambda: owned_tmp(
-            'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
-        archive, _test_env = build_export_archive(remote_scratch, root, env, tree, remote_tests)
-        remote_rc = remote_export_tests(remote_tests, env, archive, workers, None, tree)
-        if remote_rc:
-            return remote_rc
-    if not local_tests:
-        return 0
-    return run_export_tests(local_tests, env, Path(_settle_owned(
-        lambda: owned_tmp('commit-preflight-export', root=str(parent), owner_repo=str(export_source)))),
-        root, workers, tree=tree)
-
-
-def run_export_tests(tests: list, env: dict, scratch: Path, root: Path, workers: int = 1, *, tree: str) -> int:
-    archive, test_env = build_export_archive(scratch, root, env, tree, tests)
-    cli = HERE.parent / 'src' / 'cli.ts'
-    bun_config = archive / 'bunfig.toml'
-    failures = 0
-    present = []
-    for path in tests:
-        if (archive / path).is_file():
-            present.append(path)
-        else:
-            failures += 1
-            print('REFUSED EXPORT_TEST_FAILED ' + path + ': not in the exported tree (add it to --files)')
-    if workers > 1:
-        groups = [[path for path in present if path.endswith(('.test.sh', '.py'))],
-                  [path for path in present if not path.endswith(('.test.sh', '.py'))]]
-    else:
-        groups = [[path] for path in present]
-    for index, group in enumerate(groups):
-        if not group:
-            continue
-        runner = 'scripts' if group[0].endswith(('.test.sh', '.py')) else 'bun'
-        print('== export-test:' + ' '.join(group) + ' (export ' + str(archive) + ')', flush=True)
-        # The gate's own runner: fresh-gate's run_affected_tests stage, so bun gets
-        # suite-metrics.py's flags (--timeout=120000, --config) and scripts its sh/python3 split.
-        records = scratch / ('records-' + str(index))
-        summary = Path(str(records) + '.summary.json')
-        stage = ['python3', str(HERE / 'suite-metrics.py'), 'stage',
-                 '--runner', runner,
-                 '--records', str(records), '--cwd', str(archive), '--tree', tree,
-                 '--summary', str(summary), '--workers', str(min(workers, len(group))), '--deadline', '3600']
-        if bun_config.is_file():
-            stage += ['--bun-config', str(bun_config)]
-        # Heavy lane exactly as fresh-gate's heavy_step: the gate's own cli.
-        argv = ['bun', 'run', '--no-env-file', '--config=/dev/null', str(cli), 'heavy',
-                '--label', 'commit-preflight-export-test', '--disk-observer', 'statfs', '--',
-                'env', 'PATH=' + test_env.get('PATH', ''), *stage, *group]
-        result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
-                     env=test_env, cwd=str(archive))
-        sys.stdout.write(result.stdout.decode(errors='replace'))
-        sys.stdout.write(result.stderr.decode(errors='replace'))
-        rows = []
-        if len(group) > 1 and summary.is_file():
-            try:
-                rows = json.loads(summary.read_text()).get('files') or []
-            except (OSError, ValueError):
-                rows = []
-        for position, path in enumerate(group):
-            row = rows[position] if len(group) > 1 and len(rows) == len(group) else None
-            if row is not None and row.get('path') == path and not result.timed_out and not result.truncated:
-                # A row whose output never proved a run is not a pass even with rc 0; a row with no
-                # completeness fact passes only when the whole stage did.
-                ok = row.get('rc') == 0 and (row.get('complete') is True or (row.get('complete') is None and result.rc == 0))
-                why = 'incomplete run' if row.get('complete') is False else 'exit ' + str(row.get('rc'))
-            else:
-                ok = not (result.rc or result.timed_out or result.truncated)
-                why = 'timed out' if result.timed_out else 'output truncated' if result.truncated else 'exit ' + str(result.rc)
-            if ok:
-                print('PASS export-test:' + path)
-            else:
-                failures += 1
-                print('REFUSED EXPORT_TEST_FAILED ' + path + ' (' + why + ')')
-    return failures
+    # Decision 45484 (J-2026-12-21-27): Mac-only tests never run on the Studio. Refuse by name
+    # and point at GitHub long-mac-service; never route them to any local runner.
+    mac_only = [path for path in tests if path in local_required_files()]
+    if mac_only:
+        print('REFUSED EXPORT_MAC_ONLY_REMOTE: Mac-only tests run in GitHub long-mac-service '
+              '(Decision 45484 / J-2026-12-21-27), never on the Studio: '
+              + ' '.join(mac_only), flush=True)
+        return 1
+    if author_selection and len(tests) > 80:
+        print(f'REFUSED EXPORT_AFFECTED_TOO_WIDE: affected selection {len(tests)} files > 80; use GitHub on a throwaway branch instead', flush=True)
+        return 20
+    if shutil.which('rch', path=env.get('PATH')) is None:
+        print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH; '
+              'no remote worker is free/available, and the Studio never runs --tests', flush=True)
+        return (21 if author_selection else 1)
+    remote_scratch = Path(_settle_owned(lambda: owned_tmp(
+        'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
+    archive, _test_env = build_export_archive(remote_scratch, root, env, tree, tests)
+    return remote_export_tests(tests, env, archive, workers, None, tree)
 
 
 def fresh_gate_arguments(argv: list[str]) -> list[str]:
@@ -879,7 +822,8 @@ def main():
         else:
             advisory_typecheck(root, env)
         workers = 1
-        if args.tests == ['affected']:
+        author_selection = args.tests == ['affected']
+        if author_selection:
             # fresh-gate's test_workers: a quarter of the online cores, 2..4.
             workers = min(4, max(2, (os.cpu_count() or 4) // 4))
             try:
@@ -891,14 +835,24 @@ def main():
                 print('UNJUDGED affected-tests: ' + str(error))
         if args.tests:
             run_count = 0
+            affected_not_run = False
             try:
                 if checkout_name is not None and checkout_source is None:
                     raise RuntimeError('cannot prove the registered ovnfs source for export test scratch')
                 export_source = checkout_source[0] if checkout_source is not None else root
-                failures += export_tests(args.tests, env, root, export_source, workers,
+                export_rc = export_tests(args.tests, env, root, export_source, workers,
                                          admission_labels=admission_labels, admission_changed=admission_changed,
-                                         alternate_root=alternate_root)
-                run_count = len(args.tests)
+                                         alternate_root=alternate_root, author_selection=author_selection)
+                if author_selection and export_rc == 20:
+                    print(f'commit-preflight: affected selection {len(args.tests)} files > 80; use GitHub on a throwaway branch; not run')
+                    affected_not_run = True
+                elif author_selection and export_rc == 21:
+                    print(f'commit-preflight: affected selection {len(args.tests)} files; remote not run (no worker)')
+                    affected_not_run = True
+                else:
+                    failures += export_rc
+                    if export_rc == 0:
+                        run_count = len(args.tests)
             except DiskAdmissionRefused as error:
                 failures += 1
                 print(error.line)
@@ -906,7 +860,14 @@ def main():
             except (OSError, RuntimeError) as error:
                 failures += 1
                 print('UNJUDGED export-tests: ' + str(error))
-            print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; {run_count} export test file(s) run; no fresh gate run')
+            if author_selection and affected_not_run:
+                pass
+            elif author_selection and failures:
+                print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; affected test file(s) run; red; no fresh gate run')
+            elif author_selection and run_count:
+                print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; {run_count} affected test file(s) run; green; no fresh gate run')
+            else:
+                print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; {run_count} export test file(s) run; no fresh gate run')
         elif workers > 1:
             # PREFLIGHTAFFECTED1: the gate selects nothing for these paths, so there is nothing to run.
             print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; 0 export test file(s) run; affected selection empty')

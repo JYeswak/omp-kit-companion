@@ -492,8 +492,9 @@ function scratchRepo(label: string, extraEnv: Record<string, string>, physical =
 	return { home, repo, head, env };
 }
 
-// PREFLIGHTFIXTURE: a small repository with one python suite the preflight's export runs through the gate's
-// runner; the export lands under the repo's own var/agent-tmp, so its absence is a directory listing away.
+// PREFLIGHTFIXTURE: a small repository with one python suite for the preflight's remote-only --tests;
+// no worker is on PATH, so dispatch refuses and the export never lands under the repo's own
+// var/agent-tmp — its absence is a directory listing away.
 async function preflightFixture(scratchRoot: string, source: string) {
 	const home = ownedTmp("diskadmit-preflight", { root: scratchRoot });
 	created.push(home);
@@ -646,16 +647,20 @@ test("DISKADMIT1 the parity twin calls the shared rule: a forced low reading ref
 	expect(viaSource.rc, textOf(viaSource)).toBe(0);
 }, fixtureDeadlineS(120) * 1000);
 
-test("DISKADMIT1 the commit-preflight export refuses under a low free reading and creates no export dir; the control exports", async () => {
+test("DISKADMIT1 the commit-preflight export refuses under a low free reading and creates no export dir; the control reaches remote dispatch", async () => {
 	const { runPreflight, suite, exportMarkers } = await preflightFixture(scratch, root);
 	const low = await runPreflight({ OMP_KIT_TEST_DISK_FREE_BYTES: "1024" });
 	expect(low.out).toContain("DISK_ADMISSION_REFUSED");
 	for (const part of ["free_bytes=", "needed_bytes=", "floor_bytes=", "REFUSED export-tests: DISK_ADMISSION_REFUSED"]) expect(low.out).toContain(part);
 	expect(low.rc).toBe(1);
 	expect(exportMarkers()).toEqual([]);
+	// Admission passes with room, but --tests is remote-only and no worker is on PATH:
+	// the run refuses without ever executing the suite on the Studio.
 	const control = await runPreflight({ OMP_KIT_TEST_DISK_FREE_BYTES: String(1024 ** 4) });
-	expect(control.rc, control.out).toBe(0);
-	expect(control.out).toContain(`PASS export-test:${suite}`);
+	expect(control.rc, control.out).toBe(1);
+	expect(control.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(control.out).not.toContain(`PASS export-test:${suite}`);
+	expect(exportMarkers()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);
 
 test("EXPORTPEAK1 the staged tree, not HEAD, is quoted before the export parent is made", async () => {
@@ -675,12 +680,12 @@ test("EXPORTPEAK1 the staged tree, not HEAD, is quoted before the export parent 
 	expect(refused.rc, refused.out).toBe(1);
 	expect(refused.out).toContain("DISK_ADMISSION_REFUSED");
 	expect(exportMarkers()).toEqual([]);
-	// The control proves the same staged tree exports with room, so the refusal above is the quote and
-	// not anything about the staged file itself.
+	// The control proves the same staged tree passes the quote with room: admission succeeds and the
+	// run only refuses at remote dispatch, so the refusal above is the quote and not anything about
+	// the staged file itself.
 	const control = await runPreflightStaged({ OMP_KIT_TEST_DISK_FREE_BYTES: String(floor + 8 * 1024 ** 3) });
-	expect(control.rc, control.out).toBe(0);
-	expect(control.out).toContain(`PASS export-test:${suite}`);
-	// The export itself carried the staged addition; the scratch dir is removed when the run settles.
-	expect(control.out).toContain("+ 1 overlaid");
-	expect(control.out).toContain("PASS export-test:" + suite);
+	expect(control.rc, control.out).toBe(1);
+	expect(control.out).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(control.out).not.toContain(`PASS export-test:${suite}`);
+	expect(exportMarkers()).toEqual([]);
 }, fixtureDeadlineS(300) * 1000);

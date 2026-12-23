@@ -1,0 +1,3 @@
+- Commit preflight is now staged-checks only by default: `sh scripts/commit-preflight.sh --message <msg> --files <paths>` runs in seconds with no test run, and DONE no longer requires `--tests` output for src/test changes.
+- `commit-preflight --tests` is now voluntary and remote-only: requested files run on a Contabo worker via `rch exec --job --require-remote`, never on the Studio; a missing or busy remote refuses `REFUSED EXPORT_REMOTE_UNAVAILABLE`, and Mac-only tests refuse `REFUSED EXPORT_MAC_ONLY_REMOTE` (they run in GitHub long-mac-service).
+- Before land, `commit-preflight --tests affected` is recommended on Contabo only (threshold 80 files; above that GitHub on a throwaway branch; one-line count/green or red/seconds; if no worker, openly not run).

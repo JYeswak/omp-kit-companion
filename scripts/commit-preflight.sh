@@ -3,10 +3,14 @@
 # With --message, prepare the fresh gate outside Git's index lock after these
 # checks pass. commit-msg then verifies the unchanged candidate; without a
 # message this remains cheap author feedback, not commit admission.
-# Opt-in exception: [--tests FILE...] runs those files in the verdict's export
-# layout (judged index archive stamped with HEAD, fresh `git init -q`, long
-# TMPDIR, the gate's suite-metrics runner under heavy); a failure is
-# REFUSED EXPORT_TEST_FAILED FILE.
+# Staged checks only by default: no test run, and no brief or guard may require
+# test output. [--tests FILE...|affected] is optional and remote-only: those files
+# run on a Contabo worker via `rch exec --job --require-remote` in the verdict's
+# export layout (judged index archive stamped with HEAD, fresh `git init -q`,
+# long TMPDIR, the gate's suite-metrics runner under heavy); a failure is
+# REFUSED EXPORT_TEST_FAILED FILE. Without a free remote worker the run refuses
+# REFUSED EXPORT_REMOTE_UNAVAILABLE with no Studio fallback, and Mac-only tests
+# refuse REFUSED EXPORT_MAC_ONLY_REMOTE (GitHub long-mac-service, never local).
 # Without --message, Deploy-Step previews the obligation; stale-worktree,
 # reversal authority and commit-notes are explicitly NOT_JUDGED.
 # Exits 0 when executed checks pass (not commit admission), 1 findings or broken

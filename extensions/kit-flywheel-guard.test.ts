@@ -1799,11 +1799,11 @@ test("BRIEFCONTRACT1 parent's task-result hook refuses DONE without preflight, a
 	expect(missingMember).toMatchObject({ isError: true, details: { accepted: false } });
 	const [unknownDespiteZero] = await emit("DONE\nsh scripts/commit-preflight.sh --files src/feature.ts\nUNKNOWN installed-gate: no installed hook chain\ncommit-preflight: 12 checks, 0 refused/unjudged, 1.00s");
 	expect(unknownDespiteZero).toMatchObject({ isError: true, details: { accepted: false } });
-	// EXPORTTEST1 planted: changed src without an export test run is refused even at 0 refused/unjudged.
+	// Staged-only preflight is sufficient evidence even for changed src: no export test run required.
 	const [noExportTests] = await emit("DONE\nsh scripts/commit-preflight.sh --files src/feature.ts\ncommit-preflight: 12 checks, 0 refused/unjudged, 1.00s; no fresh gate or tests run");
-	expect(noExportTests).toMatchObject({ isError: true, details: { accepted: false } });
-	const [zeroTests] = await emit("DONE\nsh scripts/commit-preflight.sh --files src/feature.ts --tests tests/cli/feature.test.ts\ncommit-preflight: 12 checks, 0 refused/unjudged, 1.00s; 0 export test file(s) run; no fresh gate run");
-	expect(zeroTests).toMatchObject({ isError: true, details: { accepted: false } });
+	expect(noExportTests).toBeUndefined();
+	const [zeroTests] = await emit("DONE\nsh scripts/commit-preflight.sh --files src/feature.ts\ncommit-preflight: 12 checks, 0 refused/unjudged, 1.00s; no fresh gate or tests run");
+	expect(zeroTests).toBeUndefined();
 	const [admitted] = await emit("DONE\nsh scripts/commit-preflight.sh --files src/feature.ts tests/cli/feature.test.ts --tests tests/cli/feature.test.ts\ncommit-preflight: 12 checks, 0 refused/unjudged, 1.00s; 1 export test file(s) run; no fresh gate run");
 	expect(admitted).toBeUndefined();
 	// PREFLIGHTAFFECTED1: a code change the push gate selects no test for is clean with the empty-selection line.
