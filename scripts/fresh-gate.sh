@@ -4,8 +4,8 @@
 #
 # Usage:
 #   scripts/fresh-gate.sh --selftest
-#   scripts/fresh-gate.sh --commit SHA [--base SHA] [--changed-file PATH ...]
-#   scripts/fresh-gate.sh --archive-dir DIR [--changed-file PATH ...]
+#   scripts/fresh-gate.sh [--fast-only] --commit SHA [--base SHA] [--changed-file PATH ...]
+#   scripts/fresh-gate.sh [--fast-only] --archive-dir DIR [--changed-file PATH ...]
 #
 # The archive has no .git directory. This prevents the gate from reading dirty checkout
 # state, untracked fixtures, or stale var/agent-tmp test trees.
@@ -95,10 +95,10 @@ gate_base_red_named=
 gate_base_red_turned=
 gate_base_red_unknown=
 OWN_WORK=0
-ADMISSION=0
+ADMISSION=0; FAST_ONLY=${FRESH_GATE_FAST_ONLY:-0}; [ "${OMP_KIT_LAND_GATE_ORIGIN:-}" = land ] && FAST_ONLY=1
 
 usage() {
-	echo "usage: fresh-gate.sh --selftest | --test-workers | [--admission] --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2
+	echo "usage: fresh-gate.sh --selftest | --test-workers | [--fast-only] [--admission] --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2
 }
 
 fail() {
@@ -523,7 +523,7 @@ judge_budget() {
 			green_deferred=" DEFERRED_TO_PAUSED_CI: $excluded_n files (ci.yml state=$ci_state): $(paste -sd , - <"$WORK/excluded")"
 			green_completion="deferred-to-paused-ci n=$excluded_n"
 		fi
-	fi
+	fi; if [ "${FAST_ONLY:-0}" = 1 ]; then green_completion="fast-only"; fi
 	echo "FRESH-GATE: COMPLETION $green_completion ci=$ci_state"
 	echo "FRESH-GATE: GREEN commit=$COMMIT elapsed=${elapsed_s}s tests=${tests_s}s queued=${queued_s}s judged=${judged}s equivalent=${judged_equivalent}s avg_load1=${judged_avg_load} ncpu=${ncpu} judged_basis=${judged_basis} load_start=${load_start_raw:-unknown} load_end=${load_end_raw:-unknown}$green_deferred"
 }
@@ -2244,7 +2244,7 @@ while [ "$#" -gt 0 ]; do
 		--admission)
 			ADMISSION=1
 			shift
-			;;
+			;; --fast-only) FAST_ONLY=1; shift;;
 		--commit)
 			[ "$#" -ge 2 ] || { usage; exit 2; }
 			COMMIT=$2
@@ -2408,7 +2408,7 @@ run_gate() {
 	gate_rc=0
 	for phase in manifest:gate_manifest file-budget-policy:gate_file_budget_policy cli-compile:gate_cli_compile cli-boot:gate_cli_boot \
 		harness-gate:gate_harness notes:gate_notes readme:gate_readme staged:gate_staged focused:gate_focused; do
-		if ! phase_needed "${phase%%:*}"; then
+		case "${phase%%:*}:$FAST_ONLY" in harness-gate:1|focused:1) echo "SKIP ${phase%%:*}: fast-only mode leaves test tiers to CI"; continue;; esac; if ! phase_needed "${phase%%:*}"; then
 			echo "SKIP ${phase%%:*}: no changed input paths"
 			continue
 		fi

@@ -179,7 +179,8 @@ test("a completion token that only starts with complete (complete-invalid) write
 	expect(gateVerdictFromRun({
 		key, greenLine, completionLine: "FRESH-GATE: COMPLETION complete ci=active", candidate: key.candidate, elapsedMs: null,
 	})).not.toBeNull();
-	// Planted negatives: a complete-prefixed unknown token, a bare complete token and the real deferral lines.
+	// Planted negatives: a complete-prefixed unknown token, a bare complete token, the real deferral
+	// lines, and the fast-only token (skipped tiers are never full proof).
 	for (const line of [
 		"FRESH-GATE: COMPLETION complete-invalid ci=active",
 		"FRESH-GATE: COMPLETION complete ci=",
@@ -187,6 +188,8 @@ test("a completion token that only starts with complete (complete-invalid) write
 		"FRESH-GATE: COMPLETION complete ci=active extra",
 		"FRESH-GATE: COMPLETION deferred-to-ci n=3 ci=active",
 		"FRESH-GATE: COMPLETION deferred-to-paused-ci n=3 ci=paused",
+		"FRESH-GATE: COMPLETION fast-only ci=active",
+		"FRESH-GATE: COMPLETION fast-only ci=UNKNOWN",
 	]) {
 		expect(gateVerdictFromRun({ key, greenLine, completionLine: line, candidate: key.candidate, elapsedMs: null })).toBeNull();
 	}

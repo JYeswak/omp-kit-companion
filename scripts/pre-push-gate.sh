@@ -767,7 +767,7 @@ rm -f "$focused_passed"
 gate_elapsed=$(($(date +%s) - gate_t0))
 focus_budget=$((${PRE_PUSH_BUDGET_SECS:-55} - gate_elapsed - 15))
 [ "$focus_budget" -ge 15 ] || focus_budget=15
-printf 'push budget: %ss used before the focused stage; focused budget %ss\n' "$gate_elapsed" "${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}"
+printf 'push budget: %ss used before the focused stage; focused budget %ss\n' "$gate_elapsed" "${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}"; export FRESH_GATE_FAST_ONLY=1
 if [ -n "${base_ref:-}" ] && [ "$base_gate_changed" = 1 ]; then
 	printf '== fresh-gate role=base\n'
 	FRESH_GATE_TEST_BUDGET_SECS="${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}" \

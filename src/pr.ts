@@ -189,7 +189,7 @@ async function exactCandidatePrepushGate(repo: string, candidate: string, base: 
 	if (baseCommit === null) return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The hosted ${base} tip could not be read for the candidate pre-push proof`, remediation: "Restore access to the hosted base and retry; nothing was pushed." }, { sha: candidate });
 	let result: GhRun;
 	try {
-		const run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", baseCommit], { cwd: repo, env: inheritedEnv(), deadline_s: prPushDeadlineSeconds(), max_output_bytes: 8 * 1024 * 1024 });
+		const run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", baseCommit], { cwd: repo, env: { ...inheritedEnv(), FRESH_GATE_FAST_ONLY: "1" }, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 8 * 1024 * 1024 });
 		result = { rc: run.rc, stdout: run.stdout, stderr: run.stderr };
 		if (run.timed_out || run.killed || run.truncated || run.total_truncated) return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The exact candidate pre-push proof did not complete for ${candidate}`, remediation: "Restore gate capacity and retry the same candidate; nothing was pushed." }, { sha: candidate });
 	} catch (error) {

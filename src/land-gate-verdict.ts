@@ -152,12 +152,16 @@ export function readGateVerdict(dir: string | null, key: GateVerdictKey, candida
  * VERDICTCOMPLETE1: an observed run is recordable only when the gate said every selected file was judged
  * here. The GREEN prefix alone also matches a run that deferred files to CI or to paused CI, which would be
  * reused later as a full PASS - the published-lie class. A missing token is refused too, so an older or
- * changed producer cannot silently reopen the hole.
+ * changed producer cannot silently reopen the hole. A fast-only run (test tiers skipped) emits `fast-only`,
+ * never `complete`: it admits the publication it was run for, but is never recorded as full proof.
  */
 export const VERDICT_COMPLETION_PREFIX = "FRESH-GATE: COMPLETION ";
 // The producer (scripts/fresh-gate.sh judge_budget) emits exactly `complete ci=<state>` when it
 // judged every selected file; a prefix match would also admit `complete-invalid ci=active`.
 const VERDICT_COMPLETE_LINE = /^FRESH-GATE: COMPLETION complete ci=\S+$/;
+// The producer emits `fast-only ci=<state>` when FAST_ONLY skipped test tiers; the
+// `complete` matcher above rejects that token, so full replay and release reuse
+// cannot record it as a full PASS.
 
 /** Build a record from an observed GREEN run; null when the run is not recordable. */
 export function gateVerdictFromRun(input: {

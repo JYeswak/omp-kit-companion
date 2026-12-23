@@ -83,7 +83,7 @@ or from balancing the remote shards better. Both are cheaper than trading covera
 - Every land appends one row to `<git-dir>/omp-kit/land-tip-events.jsonl` (`PUBLISHED`, `NOT_TIP`,
   `TIP_MOVED_DURING_GATE`), each with `elapsed_ms`; `TIP_MOVED_DURING_GATE`'s timer starts before the gate,
   so its value is the discarded work.
-- The reusable-verdict store records a PASS only for a complete run (`FRESH-GATE: COMPLETION complete`) and
+- The reusable-verdict store records a PASS only for a complete run (`FRESH-GATE: COMPLETION complete`); a fast-only run emits `FRESH-GATE: COMPLETION fast-only`, which admits the publication it was run for but is never recorded, and
   keys it by candidate, tree, base, judging closure, selection, runtime and host class. It is opt-in
   (`OMP_KIT_LAND_GATE_VERDICT=on`) because its measured reuse share is 2.4 % of land attempts.
 
