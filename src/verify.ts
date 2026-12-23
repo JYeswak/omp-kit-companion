@@ -40,6 +40,8 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { run } from "./kitlib/run.ts";
 import { parseBeadRow, readFailed, runTrackerRead } from "./verify-showlock.ts";
 import type { BeadRow } from "./verify-showlock.ts";
+import { judgeReadbackReuse, readbackResume, supersedeReadbackUpdate, READBACK_ROLLBACK_PREFIX } from "./verify-readback-supersede.ts";
+import type { ReadbackResume } from "./verify-readback-supersede.ts";
 import { runClosePermit, finishReadbackClose, type ClosePermit } from "./verify-close-permit.ts";
 import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
@@ -1942,10 +1944,12 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	let resume: ReadbackResume | null = null;
 	let readbackKey = "";
 	let readbackRef = "";
+	let superseded = false;
+	const childDescription = `WHAT: read back, on the installed kit, the boxes omp-kit verify deferred when it closed ${row.id} on export ${exportCommit}: \`omp-kit verify <this bead> --live-readback\`. A pass ticks them and closes this bead; a failure reopens ${row.id} with REWORK naming the box.\n\nWHY: ${row.id}'s executed boxes passed, and br closes a bead only with every box ticked (CLOSEPASS1 ompkit-774u.52, J-2026-10-29-20), so these boxes stay open, visible debt until they are read back.\n\nVerified bead: ${row.id} (related link)\nVerified title: ${title}\n\n${LIVE_READBACK_PRIOR_ART}`;
 	if (deferred.length > 0) {
 		if (exportCommit === null || row.readbacks.length > 1) return await finishAttempt({
 			ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays,
-			log: log.concat("pending: readback export identity or unique linked obligation is unproven; no tracker act ran").join("\n"), acts,
+			log: log.concat(row.readbacks.length > 1 ? `pending: ${row.readbacks.length} linked readbacks (${row.readbacks.join(", ")}) refuse a reworked close: keep one live-readback obligation per bead; no tracker act ran` : "pending: readback export identity or unique linked obligation is unproven; no tracker act ran").join("\n"), acts,
 		});
 		// External refs are unique within the selected tracker, even if it moves.
 		readbackKey = createHash("sha256").update(JSON.stringify([row.id, exportCommit, deferredAcceptance])).digest("hex");
@@ -1953,15 +1957,16 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		reuse = row.readbacks[0];
 		if (reuse !== undefined) {
 			const child = await showBead(reuse, trackerCwd, env);
-			const legacy = child?.externalRef === null && child.title === `LIVEREADBACK: ${title}`
-				&& child.description.includes(`when it closed ${row.id} on export ${exportCommit}:`);
-			if (child === null || child.acceptance !== deferredAcceptance || !child.labels.includes(LIVE_READBACK_LABEL)
-				|| child.related.length !== 1 || child.related[0] !== row.id || (child.externalRef !== readbackRef && !legacy)) {
-				return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays,
-					log: log.concat(`pending: linked readback ${reuse} is unreadable or does not match this exact export and obligation; no tracker act ran`).join("\n"), acts });
-			}
-			if (child.status === "deferred") resume = await readbackResume(row.id, child, deferredAcceptance, trackerCwd, env);
+			const verdict = await judgeReadbackReuse({ row, title, child, childId: reuse, deferredAcceptance, exportCommit, readbackRef, label: LIVE_READBACK_LABEL, repo: input.repo, env });
+			if (verdict.kind === "refuse") return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays, log: log.concat(`pending: ${verdict.reason}; no tracker act ran`).join("\n"), acts });
+			if (child !== null && child.status === "deferred") resume = await readbackResume(row.id, child, deferredAcceptance, trackerCwd, env, LIVE_READBACK_LABEL);
 			if (resume !== null && "reason" in resume) return await finishAttempt({ ok: false, code: "PENDING", bead: input.bead, export: input.exportSha, replays, log: log.concat(`pending: ${resume.reason}; no tracker act ran`).join("\n"), acts });
+			if (verdict.kind === "supersede") {
+				log.push(`readback supersede: ${reuse} moves from export ${verdict.priorExport} to ${exportCommit}; the deferred boxes still run on the new export`);
+				if (resume !== null && "revision" in resume) acts.push(["br", "update", reuse, "--status", "open", "--transition-comment", `verify resumed its unchanged withdrawn readback for ${row.id}`, "--if-unchanged", resume.revision, "--json", "--actor", input.actor]);
+				acts.push(supersedeReadbackUpdate({ childId: reuse, readbackKey, readbackRef, description: childDescription, actor: input.actor }));
+				superseded = true;
+			}
 		}
 	}
 	const childRef = reuse ?? CHILD;
@@ -1970,11 +1975,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		const moved = new Set(deferred.map(b => b.item));
 		let item = 0;
 		const remaining = acceptance.split("\n").filter(raw => !CHECKLIST_ITEM.test(raw.trim()) || !moved.has(++item)).join("\n");
-		const childDescription = `WHAT: read back, on the installed kit, the boxes omp-kit verify deferred when it closed ${row.id} on export ${exportCommit}: \`omp-kit verify <this bead> --live-readback\`. A pass ticks them and closes this bead; a failure reopens ${row.id} with REWORK naming the box.\n\nWHY: ${row.id}'s executed boxes passed, and br closes a bead only with every box ticked (CLOSEPASS1 ompkit-774u.52, J-2026-10-29-20), so these boxes stay open, visible debt until they are read back.\n\nVerified bead: ${row.id} (related link)\nVerified title: ${title}\n\n${LIVE_READBACK_PRIOR_ART}`;
 		if (reuse === undefined) acts.push(["br", "create", `LIVEREADBACK: ${readbackKey}`, "-t", "task", "-l", LIVE_READBACK_LABEL,
 			...(home ? ["--parent", home] : []), "--deps", `related:${row.id}`, "--external-ref", readbackRef,
 			"--description", childDescription, "--acceptance-criteria", deferredAcceptance, "--json", "--actor", input.actor]);
-		else if (resume !== null && "revision" in resume) acts.push(["br", "update", reuse, "--status", "open", "--transition-comment", `verify resumed its unchanged withdrawn readback for ${row.id}`, "--if-unchanged", resume.revision, "--json", "--actor", input.actor]);
+		else if (resume !== null && "revision" in resume && !superseded) acts.push(["br", "update", reuse, "--status", "open", "--transition-comment", `verify resumed its unchanged withdrawn readback for ${row.id}`, "--if-unchanged", resume.revision, "--json", "--actor", input.actor]);
 		// br refuses, without --force, a rewrite that keeps less than half of a field's length; only acceptance shrinks.
 		const shrinks = [...remaining].length * 2 < [...acceptance].length + 4;
 		acts.push(["br", "update", input.bead, "--description", `${description}\n\n## Original acceptance (before omp-kit verify moved ${deferredTags} to ${childRef})\n${acceptance}`, "--acceptance-criteria", remaining, ...(shrinks ? ["--force"] : []), "--actor", input.actor]);
@@ -2059,34 +2063,6 @@ async function restoreAcceptance(checkpoint: ActCheckpoint, expected: string, cw
 }
 /** Outcome of withdrawing this attempt's live child after a failed act. No peer child is ever touched. */
 export interface ChildWithdrawal { status: "NOT_NEEDED" | "WITHDRAWN" | "STATE_UNPROVEN" | "WITHDRAW_REFUSED"; detail: string }
-
-const READBACK_ROLLBACK_PREFIX = "verify-rollback:";
-
-type ReadbackResume = { child: string; revision: string } | { reason: string };
-
-/** A receipt's exact child revision prevents a later peer edit or operator pause being resumed. */
-async function readbackResume(parent: string, child: BeadRow, acceptance: string, cwd: string, env: Record<string, string>): Promise<ReadbackResume> {
-	if (child.updatedAt === null || child.assignee !== null || child.acceptance !== acceptance
-		|| !child.labels.includes(LIVE_READBACK_LABEL) || child.related.length !== 1 || child.related[0] !== parent)
-		return { reason: `STATE_UNPROVEN: deferred readback ${child.id} does not match the current parent obligations` };
-	const db = env.BEADS_DB ? ["--db", env.BEADS_DB] : [];
-	const listed = await run(["br", "comments", "list", parent, "--json", ...db], { cwd, env, deadline_s: 60, max_output_bytes: 4 * 1024 * 1024 });
-	if (listed.rc !== 0 || listed.truncated || listed.total_truncated) return { reason: `STATE_UNPROVEN: withdrawal receipts for ${parent} are unreadable` };
-	let comments: unknown;
-	try { comments = JSON.parse(text(listed.stdout)); } catch { return { reason: `STATE_UNPROVEN: withdrawal receipts for ${parent} are invalid` }; }
-	if (!Array.isArray(comments)) return { reason: `STATE_UNPROVEN: withdrawal receipts for ${parent} are incomplete` };
-	for (const comment of comments) {
-		if (comment === null || typeof comment !== "object" || !("text" in comment) || typeof comment.text !== "string"
-			|| !("author" in comment) || typeof comment.author !== "string" || !comment.text.startsWith(READBACK_ROLLBACK_PREFIX)) continue;
-		let receipt: unknown;
-		try { receipt = JSON.parse(comment.text.slice(READBACK_ROLLBACK_PREFIX.length)); } catch { continue; }
-		if (receipt === null || typeof receipt !== "object") continue;
-		const record = receipt as Record<string, unknown>;
-		if (record.version === 1 && record.parent === parent && record.child === child.id
-			&& record.actor === comment.author && record.updated_at === child.updatedAt) return { child: child.id, revision: child.updatedAt };
-	}
-	return { reason: `STATE_UNPROVEN: deferred readback ${child.id} has no unchanged machine-withdrawal receipt; operator state is retained` };
-}
 
 /** The native child transition and its marker commit together. A parent comment records the
  * returned exact child revision without advancing it again, so retry remains revision-bound.
