@@ -619,9 +619,9 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		const agent = hostAgentName(deps?.env);
 		const finish = deps?.seatEnd ?? liveSeatEndDeps();
 		const seatDeps: SeatEndDeps = {
-			...finish,
 			env: guardEnv,
 			...(guardEnv.HOME === undefined ? {} : { home: guardEnv.HOME }),
+			...finish,
 		};
 		const ownerNames = new Set<string>();
 		if (initial.kind === "on" && ending && agent) {
