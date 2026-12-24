@@ -1,0 +1,1 @@
+- `omp-kit land` no longer refuses or crashes when two lands in different repositories start together: the legacy machine-wide lock check now uses a shared probe, so concurrent lands coexist while an old exclusive holder is still refused with `LAND_BUSY`.

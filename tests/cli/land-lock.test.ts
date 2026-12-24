@@ -4,6 +4,8 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { acquireFleetLandLock, fleetLandLockScope, readFleetLandHolder, underFleetLandLock } from "../../src/land-fleet-lock.ts";
+import { LAND_FLEET_LOCK_NAME, LAND_FLEET_LOCK_NAMESPACE } from "../../src/land-fleet-lock.ts";
+import { tryPrivateLock } from "../../src/kitlib/lock.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -287,6 +289,44 @@ test("an old machine-wide lock refuses a new land with LAND_BUSY without running
 		);
 		expect(after).toBe("ran");
 		expect(ran).toBe(true);
+		// A legacy holder with no holder sidecar refuses LAND_BUSY instead of crashing on the record.
+		const raw = tryPrivateLock({ namespace: LAND_FLEET_LOCK_NAMESPACE, name: LAND_FLEET_LOCK_NAME }, { state_dir: state });
+		expect(raw).not.toBeNull();
+		const rawRefused = await underFleetLandLock(
+			"new",
+			1000,
+			(code) => `refused:${code}`,
+			async () => "ran",
+			() => fleetLandLockScope(repo),
+		);
+		expect(rawRefused).toBe("refused:LAND_BUSY");
+		raw?.release();
+	} finally {
+		if (previous === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previous;
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("concurrent new lands probing the legacy machine-wide lock coexist", async () => {
+	const root = ownedTmp(`land-lock-probe-${++globalThis.fixtureNumber}`).path;
+	const stateHome = join(root, "statehome");
+	mkdirSync(stateHome, { recursive: true });
+	const previous = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = stateHome;
+	const waitMs = fixtureDeadlineS(10) * 1000;
+	const refused: string[] = [];
+	try {
+		for (let i = 0; i < 25; i++) {
+			const [a, b] = await Promise.all([`probe-a-${i}`, `probe-b-${i}`].map((scope) => underFleetLandLock(
+				"new",
+				waitMs,
+				(code) => `refused:${code}`,
+				async () => "ran",
+				scope,
+			)));
+			if (a !== "ran" || b !== "ran") refused.push(`${String(i)}:${a},${b}`);
+		}
+		expect(refused).toEqual([]);
 	} finally {
 		if (previous === undefined) delete process.env.XDG_STATE_HOME;
 		else process.env.XDG_STATE_HOME = previous;
