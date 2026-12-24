@@ -436,7 +436,7 @@ const infraData: DataSchema = { type: "object", required: ["overall", "command"]
 	tool: { type: ["string", "null"] }, version: { type: ["string", "null"] },
 	status: { type: "string" }, failed_stage: { type: ["string", "null"] },
 	stages: { type: "array", items: { type: "object" } },
-	log_tail: { type: "string" },
+	log_tail: { type: "string" }, load1: { type: "number" }, ncpu: { type: "number" },
 	drift: { type: "array", items: { type: "object" } },
 	receipt_id: { type: ["string", "null"] }, drop_path: { type: ["string", "null"] },
 	detail: { type: "string" }, text: { type: "string" },
@@ -1458,14 +1458,11 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 		{ name: "pin", description: "Show pinned toolchain versions and drift against installed", usage: "infra pin [--file PATH]", flags: [
 			{ name: "--file", value: "PATH", description: "Pin file to read (default: kit scripts/test-role.json)" },
 		], example: "omp-kit infra pin --json", runnable: false, dataSchema: infraData },
-		{ name: "check", description: "Run the ladder with a candidate binary first on PATH and name the failing stage", usage: "infra check --tool NAME --candidate VERSION --binary PATH [--prefix DIR] [--wait] [--force]", flags: [
+		{ name: "check", description: "Run the ladder with a candidate binary first on PATH and name the failing stage; load is recorded, never a gate", usage: "infra check --tool NAME --candidate VERSION --binary PATH [--prefix DIR]", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to check (bun, typescript-language-server)" },
 			{ name: "--candidate", value: "VERSION", description: "Candidate version under test" },
 			{ name: "--binary", value: "PATH", description: "Candidate binary to stage into the isolated prefix" },
 			{ name: "--prefix", value: "DIR", description: "Isolated prefix root (default: state-root infra-check)" },
-			{ name: "--wait", description: "Wait for the load to drop under 1.5x cores instead of refusing" },
-			{ name: "--wait-timeout-min", value: "N", description: "Minutes to wait for quiet with --wait (default 120)" },
-			{ name: "--force", description: "Run now above the load limit; the verdict is INCONCLUSIVE" },
 		], example: "omp-kit infra check --tool bun --candidate 1.5.0 --binary /tmp/bun-1.5.0/bun --json", runnable: false, dataSchema: infraData },
 		{ name: "promote", description: "Certify a checked candidate in an editable standalone pin file (human only)", usage: "infra promote --tool NAME --candidate VERSION --binary PATH --file PATH --human --apply --yes", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to promote" },

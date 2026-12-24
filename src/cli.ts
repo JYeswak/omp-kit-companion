@@ -118,7 +118,7 @@ import { chooseGraderNext, formatGraderSelection, graderUnavailableSources, type
 import { realGradableCandidates } from "./grader-next-sources/gradable.ts";
 import { ccGapCandidates } from "./grader-next-sources/cc-gaps.ts";
 import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./holder-liveness.ts";
-import { checkInfraCandidate, diffInfraPins, loadGate, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
+import { checkInfraCandidate, diffInfraPins, parseInfraPins, promoteInfra, updatePinVersion, type InfraPins } from "./infra.ts";
 import { TOOL_NAME_PATTERN, defaultUpgradeRunner, dependentBinaries, findRepoPins, installedDependents, planUpgrade, verifyDependents } from "./infra-upgrade.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, indexLockStaleAfterMs, maybeMoveStaleIndexLock, reapRepoGitLocks, reapStaleAfterMs, reportOrphanedGitHelpers } from "./index-lock.ts";
 import { goalSwapCommand } from "./goal-swap-cli.ts";
@@ -4641,44 +4641,12 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 			errors: [{ code: "CANDIDATE_MISMATCH", message: `Staged binary reports ${probe.stdout.trim().slice(0, 80) || `exit ${probe.code}`}, not ${candidate}`,
 				remediation: "Pass the binary for the candidate version; nothing else was changed." }], verification: "UNVERIFIED" };
 	}
-	const waitFlag = request.flags.has("--wait");
-	const forceFlag = request.flags.has("--force");
-	if (waitFlag && forceFlag) {
-		return refusal("CONFLICTING_FLAGS", "--wait and --force cannot be combined",
-			`Choose waiting for quiet or forcing now for ${sub}; nothing was changed.`);
-	}
-	const timeoutRaw = flag("--wait-timeout-min");
-	let timeoutMin = 120;
-	if (timeoutRaw !== undefined) {
-		timeoutMin = Number(timeoutRaw);
-		if (!Number.isInteger(timeoutMin) || timeoutMin < 1) {
-			return refusal("INVALID_TIMEOUT", "--wait-timeout-min needs a positive integer number of minutes",
-				"Pass e.g. --wait-timeout-min 60; nothing was changed.");
-		}
-	}
 	const readLoad = (): { load1: number; ncpu: number } => {
 		const loads = loadavg();
 		return { load1: loads[0] ?? 0, ncpu: cpus().length };
 	};
-	let sample = readLoad();
-	let gate = loadGate(sample.load1, sample.ncpu);
-	let waitedMs = 0;
-	if (!gate.ok && waitFlag) {
-		const waitStart = Date.now();
-		const deadline = waitStart + timeoutMin * 60 * 1000;
-		while (Date.now() < deadline) {
-			await new Promise<void>((resolve) => setTimeout(resolve, 30_000));
-			sample = readLoad();
-			gate = loadGate(sample.load1, sample.ncpu);
-			if (gate.ok) break;
-		}
-		waitedMs = Date.now() - waitStart;
-	}
-	if (!gate.ok && !waitFlag && !forceFlag) {
-		return refusal("LOAD_TOO_HIGH", `1-minute load ${sample.load1} exceeds the 1.5x-cores check gate; retry when quiet`,
-			"Re-run with --wait to wait for quiet, or --force to run now (the verdict will be INCONCLUSIVE); nothing was changed.");
-	}
-	const forced = !gate.ok;
+	// ompkit-reaper-disk-admission-747za: load is diagnostic only — recorded on every result, never a stop.
+	const load = readLoad();
 	// Resolve the actual origin once. A local tracking ref, dirty tree or reused export
 	// must never stand in for the hosted commit the check certifies.
 	const gitContext = Object.keys(process.env).filter(key => key.startsWith("GIT_")).flatMap(key => ["-u", key]);
@@ -4711,7 +4679,6 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 			"Fetch origin/main into this checkout, then retry; no candidate was certified.");
 		const exportDir = join(exportScratch.path, SCRATCH_EXPORT_DIRECTORY);
 		report = await checkInfraCandidate({ tool, version: candidate, repoRoot: exportDir, pathPrefix: prefix, baseEnv: childEnv,
-			forcedHighLoad: forced || undefined,
 			exec: { run: (argv, opts) => {
 				const run = Bun.spawnSync([...argv], { cwd: opts.cwd, env: opts.env, stdout: "pipe", stderr: "pipe" });
 				return Promise.resolve({ code: run.exitCode, out: `${run.stdout.toString()}\n${run.stderr.toString()}` });
@@ -4725,17 +4692,12 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 		if (report.status === "PASS") {
 			return { code: 0, data: { overall: "OK", command: sub, tool, version: candidate, status: report.status,
 					failed_stage: null, stages: report.stages, log_tail: report.logTail,
+					load1: load.load1, ncpu: load.ncpu,
 					detail: `${tool} ${candidate} passed the ladder with the candidate first on PATH.` }, verification: "UNVERIFIED" };
-		}
-		if (report.status === "INCONCLUSIVE") {
-			return { code: 3, data: { overall: "UNVERIFIED", command: sub, tool, version: candidate, status: report.status,
-					failed_stage: report.failedStage, stages: report.stages, log_tail: report.logTail,
-					detail: `${tool} ${candidate} ran forced above the load limit${waitedMs > 0 ? ` after waiting ${Math.round(waitedMs / 60000)} min` : ""}; stages are evidence, never a verdict.` },
-				errors: [{ code: "INCONCLUSIVE", message: "A forced run above the load limit cannot pass or fail",
-					remediation: "Re-run when quiet (or with --wait); the machine toolchain is unchanged." }], verification: "UNVERIFIED" };
 		}
 		return { code: 1, data: { overall: "FINDINGS", command: sub, tool, version: candidate, status: report.status,
 				failed_stage: report.failedStage, stages: report.stages, log_tail: report.logTail,
+				load1: load.load1, ncpu: load.ncpu,
 				detail: `${tool} ${candidate} failed at ${report.failedStage ?? "an unknown stage"}.` },
 			errors: [{ code: "CHECK_FAILED", message: `${tool} ${candidate} failed the ladder at ${report.failedStage ?? "an unknown stage"}`,
 				remediation: "Inspect the failing stage; the machine toolchain is unchanged." }], verification: "UNVERIFIED" };
@@ -4746,6 +4708,7 @@ async function infraCommand(request: ParsedCommand): Promise<CliResult> {
 	if (report.status !== "PASS") {
 		return { code: 1, data: { overall: "FINDINGS", command: sub, tool, version: candidate, status: report.status,
 				failed_stage: report.failedStage, stages: report.stages, log_tail: report.logTail,
+				load1: load.load1, ncpu: load.ncpu,
 				detail: `Refusing promote: ${tool} ${candidate} failed at ${report.failedStage ?? "an unknown stage"}.` },
 			errors: [{ code: "CHECK_FAILED", message: "A passing check for the exact candidate is required before promote",
 				remediation: "Fix the failing stage and re-run infra check; nothing was changed." }], verification: "UNVERIFIED" };
