@@ -12,7 +12,7 @@ import { defaultLivenessProbe, holderVerdict, readLivenessSources } from "./hold
 import { scoreFlywheel } from "./flywheel-score.ts";
 import type { Grade } from "./flywheel-score.ts";
 import { scanDerivedText, shouldScanFile } from "./derived-check.ts";
-import { inspectStateRoot } from "./state-root.ts";
+import { cleanupOffNotice, ensureStateRootDir, inspectStateRoot, stateRootSince } from "./state-root.ts";
 import { runtimeTempRoot } from "./runtime.ts";
 import { isSha256Hex, matchesBounded } from "./regex-guards.ts";
 import { ompFingerprint, readTestReceipt } from "./omp-watch.ts";
@@ -1915,7 +1915,7 @@ export function readRchSocketBaseline(stateRoot: string): RchSocketBaseline | nu
 /** Persists the baseline into the private kit state root; false when the root is unsafe. Never throws and never fails the finding. */
 export function writeRchSocketBaseline(stateRoot: string, baseline: RchSocketBaseline): boolean {
 	try {
-		mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+		ensureStateRootDir(stateRoot);
 	} catch {
 		return false;
 	}
@@ -2558,8 +2558,8 @@ const ruleSha256 = new Map(manifest.rules.map(rule => [rule.name, rule.sha256] a
 		? finding("state_root", "OK", "Private state root is absent or a private directory you own", "None.")
 		: finding("state_root", stateIssue.problem === "MODE" ? "DEGRADED" : "FAIL",
 			`Private state root has ${stateIssue.problem === "MODE" ? `mode ${stateIssue.mode}` : stateIssue.problem.toLowerCase()}; receipts, audit, undo and update refuse until it is a 0700 directory you own`,
-			stateIssue.problem === "MODE" ? "Run omp-kit repair --scope state --plan, then --apply --yes." : "Make it a real directory you own with mode 0700, or move it aside.",
-			{ path: stateRoot, problem: stateIssue.problem, mode: stateIssue.mode }));
+			cleanupOffNotice(stateRoot, stateIssue),
+			{ path: stateRoot, problem: stateIssue.problem, mode: stateIssue.mode, since: stateRootSince(stateRoot) }));
 	}
 	// OMP moves under the kit (operator updaters run every few hours): compare against the last recorded test.
 	if (wants("omp_drift")) {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { ensureStateRootDir } from "../state-root.ts";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { runSync } from "../kitlib/run.ts";
@@ -94,7 +95,8 @@ export function readCheckoutStamp(name: string, opts: StampOpts = {}): CheckoutS
 
 export function writeCheckoutStamp(stamp: CheckoutStamp, opts: StampOpts = {}): string {
 	const path = checkoutStampPath(stamp.name, opts);
-	mkdirSync(dirname(path), { recursive: true });
+	// The checkout already exists when its stamp is written: an older, wider state root must not fail the caller here.
+	ensureStateRootDir(dirname(path), { keepExisting: true });
 	const tmp = `${path}.${randomUUID()}.tmp`;
 	writeFileSync(tmp, `${JSON.stringify(stamp, null, 1)}\n`, { mode: 0o600, flag: "wx" });
 	try {

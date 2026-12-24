@@ -38,7 +38,7 @@ JUDGING_FILES = (
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",
     "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts",
     "src/kitlib/lock.ts", "src/kitlib/proc.ts",
-    "scripts/kitlib_run.py", "scripts/kitlib_tmp.py",
+    "scripts/kitlib_run.py", "scripts/kitlib_tmp.py", "scripts/pinned_python.py",
     "scripts/fixed-env.sh",
     "scripts/pysafe.py", "scripts/kitlib-tmp.sh", "scripts/kitlib-proc.sh", "scripts/kitlib-shimpath.sh",
     # SUITESERIAL1 (ompkit-fp72.120.16.264): the suite lease the runner takes and the kitlib lock and process
