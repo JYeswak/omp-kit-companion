@@ -1,0 +1,1 @@
+- Scheduled RCH reclaim now runs `rch cache clean --base <rch-remote base> --execute --json` on the drained worker before `rch gc`, reclaims stale `offroot/*` staging trees, folds the removed bytes into `reclaimedBytes`, and records the result (`CACHE_CLEAN_FAILED` and `FINDINGS` if it fails).
