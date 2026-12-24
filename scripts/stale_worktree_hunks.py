@@ -207,6 +207,32 @@ def restores(added, removed):
     return bool(removed) and not (Counter(line.rstrip(b' \t\r') for line in removed) - added)
 
 
+def tree_blob(revision, path):
+    """The blob oid of path in a tree, or None when the path is absent."""
+    raw, _ = git(['ls-tree', '-z', revision, '--', path])
+    want = path.encode()
+    for entry in raw.split(b'\0'):
+        if not entry:
+            continue
+        meta, sep, name = entry.partition(b'\t')
+        if sep and name == want:
+            fields = meta.split()
+            if len(fields) >= 3 and fields[1] == b'blob':
+                return fields[2]
+    return None
+
+
+def restored_blob(parent, path, blob):
+    """True when blob was already a version of path in history before parent."""
+    if not parent or not blob:
+        return False
+    raw, _ = git(['rev-list', '--objects', parent.decode(), '--', path])
+    for line in raw.split(b'\n'):
+        if line[:40] == blob and line[40:41] in (b'', b' '):
+            return True
+    return False
+
+
 def contains(base, sha):
     try:
         return git(['merge-base', '--is-ancestor', sha.decode(), base], accepted=(0, 1))[1] == 0
@@ -215,7 +241,7 @@ def contains(base, sha):
         return False
 
 
-def judge(directory, joined, path, base, head):
+def judge(directory, joined, path, base, head, tree=''):
     added, sites, top = defaultdict(Counter), defaultdict(dict), defaultdict(lambda: defaultdict(set))
     for row in records(os.path.join(directory, 'fsites')):
         ln, sha, seq, deeper = row.split()
@@ -237,10 +263,21 @@ def judge(directory, joined, path, base, head):
         chain = defaultdict(set)
         membership = {}
         history.load_patches(sha for writers in sites.values() for sha in writers)
+        candidate_blob = tree_blob(tree, path) if tree else None
         for seq, writers in sites.items():
             if restores(added[seq], [line for sha in writers for line in history.patches[sha][0]]):
                 results[seq].extend((b'R1', sha, writers[sha][0]) for sha in sorted(writers))
                 continue
+            # A hunk that adds no replacement is a pure deletion. It is a stale
+            # revert when the staged blob restores a version of the path that
+            # existed before the blamed writer; a replacement with a new value
+            # is never a revert, and the pre-image restoration above stays on.
+            if not added[seq]:
+                stale = [sha for sha in sorted(writers)
+                         if restored_blob(history.parents.get(sha), path, candidate_blob)]
+                if stale:
+                    results[seq].extend((b'R1', sha, writers[sha][0]) for sha in stale)
+                    continue
             denied = []
             for sha, (line, unpaired) in sorted(writers.items()):
                 if sha not in membership:
