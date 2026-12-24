@@ -14,8 +14,9 @@ kit=${OMP_KIT_BIN:-}
 if [ -z "$kit" ]; then
 	if [ -f "$root/src/cli.ts" ] && command -v bun > /dev/null 2>&1; then kit="bun $root/src/cli.ts"; else kit=omp-kit; fi
 fi
+# Keep stderr flowing to the caller: an ovnfs checkout's foreign-hold notice is a one-line stderr message.
 # shellcheck disable=SC2086
-out=$($kit reservations --check-staged --project "$root" --json < /dev/null 2>&1)
+out=$($kit reservations --check-staged --project "$root" --json < /dev/null)
 rc=$?
 if [ "$rc" -ne 0 ]; then
 	printf 'staged-board-reservations: REFUSED: staged paths are reserved by another holder or the Board is unjudgeable\n%s\n' "$out" >&2

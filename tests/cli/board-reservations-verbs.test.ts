@@ -196,11 +196,15 @@ test("BOARDRESCHAN1 ovnfs paths share the source channel and commit hook verdict
 		expect(JSON.parse(text(reserved.stdout)).data.channel).toBe("res/omp-kit-companion");
 		const listed = await kitIn(source, "SeatB", source, ["reservations"]);
 		expect(JSON.parse(text(listed.stdout)).data.holds).toMatchObject([{ path: "src/unit.ts", holder: "SeatA" }]);
+		// RESERVELITE1: an ovnfs checkout is isolated worker space, so a foreign hold is one notice line.
 		const staged = await runFixtureAsync(["sh", HOOK], {
 			cwd: checkout, env: env("SeatB", { ...extra, OMP_KIT_BIN: `bun ${CLI}` }), floor_s: 30,
 		});
-		expect(staged.rc).toBe(1);
-		expect(text(staged.stderr)).toContain("src/unit.ts held by SeatA");
+		expect(staged.rc, text(staged.stderr)).toBe(0);
+		const noticeLines = text(staged.stderr).split("\n").filter((line) => line.includes("also working on it"));
+		expect(noticeLines).toHaveLength(1);
+		expect(noticeLines[0]).toContain("SeatA is also working on it, commit");
+		expect(noticeLines[0]).toContain("src/unit.ts");
 		const released = await kitIn(checkout, "SeatA", checkout, ["release", "src/unit.ts"], extra);
 		expect(JSON.parse(text(released.stdout)).data).toMatchObject({ channel: "res/omp-kit-companion", released: 1 });
 	} finally {
