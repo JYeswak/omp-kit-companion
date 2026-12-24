@@ -1,13 +1,14 @@
 name: mac-probe
 on:
+  push:
+    branches: [mac-probe-x9msas116]
   workflow_dispatch:
     inputs:
       ref:
         description: branch to run
-        required: true
-      sha:
-        description: exact commit whose tree must be tested
-        required: true
+        required: false
+env:
+  PIN: 99e95ca2591b0aa3ed564353e57ad0f30c79c1bf
 jobs:
   mac-tests:
     runs-on: macos-15
@@ -15,22 +16,19 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: "${{ inputs.ref }}"
+          ref: "${{ inputs.ref || github.ref_name }}"
           fetch-depth: 0
       - name: prove the tree under test is exactly the pinned commit
-        env:
-          PIN: "${{ inputs.sha }}"
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$PIN" HEAD
           extra="$(git diff --name-only "$PIN" HEAD -- . ':!.github/workflows/mac-probe.yml')"
           test -z "$extra" || { echo "REFUSED: branch differs from $PIN at: $extra"; exit 1; }
           git checkout "$PIN" -- .
-          git diff --quiet "$PIN" -- . ':!.github/workflows/mac-probe.yml'
           echo "TESTING_TREE_OF=$PIN"
           echo "signing_config=$(git hash-object scripts/release-signing.json)"
-          echo "expected=$(git rev-parse "$PIN:scripts/release-signing.json")"
           test "$(git hash-object scripts/release-signing.json)" = "$(git rev-parse "$PIN:scripts/release-signing.json")"
+          grep -o '"darwin_signing"[^,}]*' scripts/release-signing.json
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: the 17 tests from run 51595662399
