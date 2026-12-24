@@ -32,7 +32,8 @@ const cleanEnv = (tmp: string): Record<string, string> => {
 type Run = { rc: number; out: string; err: string };
 // runFixture owns the spawn (kitlib): no raw process creation in a test.
 function run(argv: string[], cwd: string, env: Record<string, string>, extraEnv: Record<string, string> = {}): Run {
-	const result = runFixture(argv, { cwd, env: { ...env, ...extraEnv } });
+	// A full source install runs every live probe; 40 s was not enough at load 125 (2026-12-24).
+	const result = runFixture(argv, { cwd, env: { ...env, ...extraEnv }, floor_s: 120 });
 	// A signal-killed child reports no code; -1 keeps every assertion explicit about that.
 	return { rc: result.rc ?? -1, out: Buffer.from(result.stdout).toString("utf8"), err: Buffer.from(result.stderr).toString("utf8") };
 }
@@ -210,4 +211,102 @@ it("HOOKCHECKOUT1 --check names a missing checkout dispatcher instead of passing
 	} finally {
 		rmSync(held.path, { recursive: true, force: true });
 	}
+});
+
+const KINDS = ["commit-msg", "post-commit", "pre-commit", "pre-push", "reference-transaction"] as const;
+const hooksOf = (repo: string): string => join(repo, ".git", "hooks");
+/** One owned scratch per case, removed whatever the case did. */
+function withScratch(label: string, body: (tmp: string, env: Record<string, string>) => void): void {
+	const held = ownedTmp(label, { root: process.env.TMPDIR ?? join(root, "var", "agent-tmp") });
+	try {
+		body(held.path, cleanEnv(held.path));
+	} finally {
+		held.cleanup();
+	}
+}
+
+it("HOOKSELF1 provisioning a checkout that runs the source's hooks dir writes nothing there", () => {
+	withScratch("hookself-shared", (tmp, env) => {
+		const source = sourceWithMember(tmp, env, "#!/bin/sh\nexit 3\n");
+		const runner = "#!/bin/sh\n# source chain runner (fixture)\nexit 3\n";
+		writeFileSync(entryOf(source), runner);
+		chmodSync(entryOf(source), 0o755);
+		const work = checkoutOf(tmp, env, source, "seat-shared", true);
+		// What scripts/hookchain-provision.sh sets: the checkout runs the source's hooks directly.
+		expect(run(["git", "-C", work, "config", "--local", "core.hooksPath", hooksOf(source)], work, env).rc).toBe(0);
+		const listing = (): string[] => readdirSync(hooksOf(source), { recursive: true }).map(String).sort();
+		const before = listing();
+
+		const result = provision(work, tmp, env);
+		expect(result.rc, result.err).toBe(0);
+		expect(readFileSync(entryOf(source), "utf8")).toBe(runner);
+		expect(listing()).toEqual(before);
+		expect(run(["sh", installer, "--check", work], tmp, env).rc).toBe(0);
+
+		// A shared dir that holds no commit-msg hook judges nothing, so it is a refusal that names it.
+		rmSync(entryOf(source));
+		const refused = provision(work, tmp, env);
+		expect(refused.rc).toBe(1);
+		expect(refused.err).toContain("HOOKS_DIR_NOT_OWNED");
+	});
+});
+
+it("HOOKSELF1 a dispatcher inside the member directory runs every member once and never itself", () => {
+	withScratch("hookself-once", (tmp, env) => {
+		const calls = join(tmp, "calls");
+		const members = join(tmp, "source", ".git", "hooks", "hooks.d", "commit-msg");
+		const stray = join(members, "99-omp-kit-managed");
+		// The fifth call disarms the stray copy, so a dispatcher that does run itself still ends here.
+		const source = sourceWithMember(tmp, env, `#!/bin/sh\necho call >> '${calls}'\n[ "$(grep -c . '${calls}')" -lt 5 ] || chmod a-x '${stray}'\nexit 7\n`);
+		const work = checkoutOf(tmp, env, source, "seat-self", true);
+		expect(provision(work, tmp, env).rc).toBe(0);
+		writeFileSync(stray, readFileSync(dispatcherOf(work)));
+		chmodSync(stray, 0o755);
+
+		const ran = run(["sh", dispatcherOf(work), "COMMIT_EDITMSG"], work, env, { GIT_DIR: join(work, ".git") });
+		expect(ran.rc).toBe(7);
+		expect(readFileSync(calls, "utf8")).toBe("call\n");
+
+		// With the member gone the directory holds only a dispatcher: nothing judged, so a refusal.
+		rmSync(join(members, "55-omp-kit-commit-gate"));
+		chmodSync(stray, 0o755);
+		const empty = run(["sh", dispatcherOf(work), "COMMIT_EDITMSG"], work, env, { GIT_DIR: join(work, ".git") });
+		expect(empty.rc).toBe(1);
+		expect(empty.err).toContain("HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED");
+	});
+});
+
+it("HOOKSELF1 installing on the source replaces misplaced checkout entries and strays", () => {
+	withScratch("hookself-heal", (tmp, env) => {
+		const source = sourceWithMember(tmp, env, null);
+		const installed = provision(source, tmp, env);
+		expect(installed.rc, installed.err).toBe(0);
+		const runner = readFileSync(entryOf(source), "utf8");
+
+		// Damage the source exactly as the incident did: checkout entries over its runners, plus strays.
+		const donor = checkoutOf(tmp, env, source, "donor", true);
+		expect(provision(donor, tmp, env).rc).toBe(0);
+		for (const kind of KINDS) {
+			for (const file of [kind, join("hooks.d", kind, "99-omp-kit-managed")]) {
+				writeFileSync(join(hooksOf(source), file), readFileSync(join(hooksOf(donor), file)));
+				chmodSync(join(hooksOf(source), file), 0o755);
+			}
+		}
+		const message = join(tmp, "message");
+		writeFileSync(message, "no bead here\n");
+		expect(run(["sh", entryOf(source), message], source, env).rc).toBe(0); // the source judges nothing
+		const check = run(["sh", installer, "--check", source], tmp, env);
+		expect(check.rc).toBe(3);
+		expect(check.err).toContain("STALE chain runner");
+		expect(check.err).toContain("MISPLACED checkout dispatcher");
+
+		const healed = provision(source, tmp, env);
+		expect(healed.rc, healed.err).toBe(0);
+		for (const kind of KINDS) {
+			expect(readFileSync(join(hooksOf(source), kind), "utf8")).toBe(runner);
+			expect(existsSync(join(hooksOf(source), "hooks.d", kind, "99-omp-kit-managed"))).toBe(false);
+		}
+		expect(run(["sh", entryOf(source), message], source, env).rc).not.toBe(0);
+		expect(run(["sh", installer, "--check", source], tmp, env).rc).toBe(0);
+	});
 });
