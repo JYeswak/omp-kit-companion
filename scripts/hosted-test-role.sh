@@ -28,7 +28,7 @@ pin() {
 }
 if [ "${1:-}" = --print-pins ] && [ "$#" = 1 ]; then printf '%s\n' "$plan"; exit 0; fi
 [ "$#" = 0 ] || die 'unexpected argument'
-[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || die 'requires an ephemeral GitHub-hosted runner'
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then die 'requires an ephemeral GitHub-hosted runner'; fi
 : "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}" "${GITHUB_ENV:?}" "${OMP_VERSION:?}"
 case "$OMP_VERSION" in ''|*[!0-9.]*|.*|*.|*..*) die 'invalid OMP compatibility version';; esac
 case "$(uname -s)/$(uname -m)" in
@@ -50,7 +50,7 @@ case "$node_platform" in
 esac
 role_root="$HOME/.local/share/omp-kit/test-role"
 active="$role_root/active"
-[ ! -e "$active" ] && [ ! -L "$active" ] || die 'active role already exists; will not modify it'
+if [ -e "$active" ] || [ -L "$active" ]; then die 'active role already exists; will not modify it'; fi
 mkdir -p "$role_root"
 role=$(mktemp -d "$role_root/hosted.XXXXXXXX") # tempsafe: private hosted job state, discarded with the runner
 bin="$role/bin"
@@ -67,7 +67,7 @@ checked_asset() {
   local file=$1 url=$2 want=${3:-}
   if [ -z "$want" ]; then want=$(fetch "$url.sha256" | awk 'NR==1 {print $1}'); fi
   fetch -o "$file" "$url"
-  [ "${#want}" = 64 ] && [ "$(shasum -a 256 "$file" | awk '{print $1}')" = "$want" ] || die "sha256 mismatch: $url"
+  if [ "${#want}" != 64 ] || [ "$(shasum -a 256 "$file" | awk '{print $1}')" != "$want" ]; then die "sha256 mismatch: $url"; fi
 }
 node_version=$(pin node)
 node_archive="node-v$node_version-$node_platform.tar.xz"
@@ -122,7 +122,15 @@ if [ "$node_platform" = darwin-arm64 ]; then
   tar -xJf "$role/$asset" -C "$role/shellcheck" --strip-components=1 --no-same-owner --no-same-permissions
   ln -s ../shellcheck/shellcheck "$bin/shellcheck"
 else
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    # decision: retry the pinned image pull once under a 60s bound; reason: a Docker Hub refusal canceled the role shard; who: FoggyTower; when: 2026-12-24
+    for attempt in 1 2; do
+      if python3 -B scripts/pysafe.py run --timeout 60 -- docker pull "$image"; then break; fi
+      echo "docker pull attempt ${attempt}/2 failed" >&2
+      sleep 5
+    done
+    docker image inspect "$image" >/dev/null 2>&1 || die "cannot install pinned shellcheck image $image"
+  fi
 fi
 
 # GITHUB_PATH alone is not enough: the suite judge resets PATH to the active role and fixed system dirs.
