@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
@@ -253,6 +253,37 @@ test("each matrix part runs its third; a planted failure reds only its part", as
 		scratch.cleanup();
 	}
 }, fixtureDeadlineS(60) * 1_000);
+
+test("the provisioning retry runs inside one step and fails after two attempts", async () => {
+	const workflow = Bun.YAML.parse(readFileSync(ciPath, "utf8")) as { jobs: Record<string, { steps?: Step[] }> };
+	const block = workflow.jobs["fast-tests"]?.steps?.find(step => step.name === "Provision the pinned tools and containment together")?.run;
+	expect(block, "ci.yml has no provisioning step").toBeDefined();
+	const scratch = ownedTmp("hosted-provision-retry", { bead: "ompkit-vsg6s.3.1" });
+	const bin = join(scratch.path, "bin");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(join(scratch.path, "scripts"), { recursive: true });
+	mkdirSync(join(scratch.path, "br-bin"), { recursive: true });
+	writeFileSync(join(scratch.path, "br-bin", "half.bin"), "half");
+	writeFileSync(join(bin, "timeout"), `#!/bin/sh
+state="\${FAKE_TIMEOUT_STATE:?}"
+n=$(cat "$state" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$state"
+if [ "\${FAKE_TIMEOUT_ALWAYS:-0}" = 1 ] || [ "$n" -le 1 ]; then exit 124; fi
+shift 2
+exec "$@"
+`);
+	writeFileSync(join(scratch.path, "scripts", "ci-prep-parallel.sh"), "#!/bin/sh\n[ ! -e \"$RUNNER_TEMP/br-bin/half.bin\" ] || { echo LEFTOVER >&2; exit 7; }\nexit 0\n");
+	chmodSync(join(bin, "timeout"), 0o755);
+	const one = await runBlock(block!.replaceAll("${{ matrix.shard == 1 }}", "false"), scratch.path, {
+		PATH: `${bin}:${process.env.PATH ?? ""}`, RUNNER_TEMP: scratch.path, FAKE_TIMEOUT_STATE: join(scratch.path, "one.count"),
+	});
+	expect(text(one.stderr)).toContain("provision attempt 1/2 failed");
+	expect(one.rc).toBe(0);
+	const two = await runBlock(block!.replaceAll("${{ matrix.shard == 1 }}", "false"), scratch.path, {
+		PATH: `${bin}:${process.env.PATH ?? ""}`, RUNNER_TEMP: scratch.path, FAKE_TIMEOUT_STATE: join(scratch.path, "two.count"), FAKE_TIMEOUT_ALWAYS: "1",
+	});
+	expect(two.rc).toBe(1);
+	scratch.cleanup();
+});
 
 test("a matrix part with zero suites reds instead of passing silently", async () => {
 	const scratch = ownedTmp("hosted-short-tests", { bead: "ompkit-vsg6s" });
