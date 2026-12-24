@@ -10,7 +10,7 @@ import { acquireRunLock } from "../../src/service-run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { makeWorldRepo } from "./scratch-world.ts";
 
@@ -2561,7 +2561,7 @@ test("EXPORTOWNER: CLI export preserves the structured owner and capability rele
 	writeFileSync(join(source, "browser-inventory.ts"), "");
 	const env = {
 		OMP_KIT_SCRATCH_ROOTS: join(source, "var", "agent-tmp"),
-		XDG_STATE_HOME: state,
+		XDG_STATE_HOME: state, ...fixtureDiskObservation(source),
 	};
 	const created = cli(["scratch", "new", "--label", "expowner", "--export", head, "--bead", "ompkit-774u.9.30"], source, env);
 	expect(created.code).toBe(0);

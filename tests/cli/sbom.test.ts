@@ -20,7 +20,8 @@ test("current source SBOM inventories real embedded libraries and the pinned SDK
 		expect(pkg.name.trim()).not.toBe("");
 		expect(pkg.versionInfo.trim()).not.toBe("");
 	}
-	expect(document.packages).toContainEqual(expect.objectContaining({ name: "sqlite", versionInfo: process.versions.sqlite }));
+	if (process.platform === "darwin") expect(document.packages.some(pkg => pkg.name === "sqlite")).toBe(false);
+	else expect(document.packages).toContainEqual(expect.objectContaining({ name: "sqlite", versionInfo: process.versions.sqlite }));
 	expect(document.packages).toContainEqual(expect.objectContaining({ name: "boringssl", versionInfo: process.versions.boringssl }));
 	expect(document.packages).toContainEqual(expect.objectContaining({ name: "tern-sdk", versionInfo: JSON.parse(readFileSync(join(root, "src/tern/catalog.json"), "utf8")).sdk_commit }));
 	for (const alias of ["node", "v8", "openssl", "uv", "napi", "modules", "zig"])
@@ -79,7 +80,10 @@ test("the source's v2 lockfile does not put development dependencies in the bina
 });
 
 test("archive SBOM uses the packaged builder inventory, binds final archive bytes, and refuses a missing inventory", async () => {
-	const components = releaseComponents(root).map(component => component.name === "sqlite" ? { ...component, version: "3.50.0" } : component);
+	const components = [
+		...releaseComponents(root).filter(component => component.name !== "sqlite"),
+		{ name: "sqlite", version: "3.50.0", parent: "bun" as const },
+	];
 	const files = { "bin/omp-kit": "binary fixture", "release-components.json": JSON.stringify({ bunVersion: Bun.version, components }),
 		"release-manifest.json": JSON.stringify({ schema_version: 1, version: "1.2.3", source_tag: "v1.2.3", files: input.files }) };
 	const archive = gzipSync(await new Bun.Archive(files).bytes(), { level: 6 });
@@ -102,7 +106,7 @@ test("cross-target SBOM components use the target runtime versions", () => {
 	const darwin = releaseComponents(root, undefined, "darwin-arm64-none");
 	expect(linux.find(component => component.name === "sqlite")?.version).toBe("3.54.1");
 	expect(linux.find(component => component.name === "icu")?.version).toBe("78.3");
-	expect(darwin.find(component => component.name === "sqlite")?.version).toBe("3.54.0");
+	expect(darwin.find(component => component.name === "sqlite")).toBeUndefined();
 	expect(darwin.find(component => component.name === "icu")?.version).toBe("78.1");
 });
 

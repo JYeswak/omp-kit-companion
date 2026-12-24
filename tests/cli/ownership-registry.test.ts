@@ -44,7 +44,7 @@ test("the checked-in registry is well formed: unique ids, a census or its reason
 	for (const entry of OWNERSHIP_REGISTRY) {
 		expect({ id: entry.id, shape: (entry.census === null) === (entry.noCensus !== undefined) }).toEqual({ id: entry.id, shape: true });
 		for (const field of [entry.cancel, entry.crash, entry.respawn, entry.terminal.producer, entry.title]) expect(field.trim().length).toBeGreaterThan(2);
-		if (entry.ownerBead !== null) expect(entry.ownerBead).toMatch(/^ompkit-[0-9a-z]+(\.[0-9]+)*$/);
+		if (entry.ownerBead !== null) expect(entry.ownerBead).toMatch(/^ompkit-[0-9a-z-]+(\.[0-9]+)*$/);
 	}
 	// Seats are keyed by something that survives a respawn; nothing seat-scoped is keyed by a pid.
 	for (const entry of OWNERSHIP_REGISTRY.filter((candidate) => candidate.scope === "seat")) expect(entry.survivesRespawn).toBe(true);

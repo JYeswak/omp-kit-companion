@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { ensureStateRootDir, inspectStateRoot } from "./state-root.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { join } from "node:path";
 import type { OmpIdentity } from "./paths.ts";
-import { inspectStateRoot } from "./state-root.ts";
 
 /**
  * OMP moves often (operators run updaters such as UCA every few hours). `test --record` stores which OMP the
@@ -30,7 +30,7 @@ export function ompFingerprint(identity: Pick<OmpIdentity, "launcher" | "package
 
 /** Writes only into a private (0700, owned, real) state root; returns false instead of writing anywhere else. */
 export function recordTestReceipt(stateRoot: string, receipt: TestReceipt): boolean {
-	try { mkdirSync(stateRoot, { recursive: true, mode: 0o700 }); } catch { return false; }
+	try { ensureStateRootDir(stateRoot); } catch { return false; }
 	if (inspectStateRoot(stateRoot)) return false;
 	atomicReplaceBytes(join(stateRoot, RECEIPT_FILE), Buffer.from(`${JSON.stringify(receipt)}\n`), { mode: 0o600, durability: "none" });
 	return true;
