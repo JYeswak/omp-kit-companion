@@ -1,6 +1,6 @@
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkRegistry, gate, readJunit, rerunArguments, type QuarantineEntry } from "../../scripts/test-quarantine.ts";
 
@@ -184,6 +184,7 @@ test("planted RELFLAKE1: a one-time failure gets one rerun, turns green and is n
 	expect(report.reruns.map((row: { outcome: string }) => row.outcome)).toEqual(["flake"]);
 	const flake = report.flakes[0];
 	expect(flake).toMatchObject({ file: "once-flake.test.ts", first_fail_tests: 1, rerun: "pass" });
+	expect(flake.failed_tests).toEqual(["once-flake.test.ts::one-time failure"]);
 	expect(readFileSync(flake.first_output, "utf8")).toContain("flaky attempt 1");
 	expect(readFileSync(flake.rerun_output, "utf8")).toContain("flaky attempt 2");
 	expect(result.summary).toContain("FLAKE `once-flake.test.ts`");
@@ -246,6 +247,36 @@ test("planted RELFLAKE1: a test that fails first and skips itself on the rerun s
 	expect(report.twice_failing_files).toEqual(["skip-second.test.ts"]);
 	expect(report.reruns[0].reason).toContain("the failed test did not run again");
 	expect(result.summary).toContain("TWICE-FAILING `skip-second.test.ts`: the failed test did not run again");
+});
+
+test("RELFLAKE1 flake list: counts a test's flakes over the trailing week and requires an owner after two", () => {
+	const reportsDir = join(temp, "flakes-reports");
+	mkdirSync(reportsDir, { recursive: true });
+	const ledgerPath = join(temp, "flake-ledger.json");
+	const outPath = join(temp, "flake-list.json");
+	writeFileSync(ledgerPath, JSON.stringify({ schema: "omp-kit.test.flake_ledger.v1", window_days: 7, events: [
+		{ at: "2026-10-15", run: "1", attempt: "1", workflow: "ci.yml", file: "fixture.test.ts", tests: [FAILING], first_fail_tests: 1 },
+		{ at: "2026-10-10", run: "0", attempt: "1", workflow: "ci.yml", file: "fixture.test.ts", tests: ["fixture.test.ts::old > gone"], first_fail_tests: 1 },
+	] }));
+	writeFileSync(join(reportsDir, "quarantine-fast-1.json"), JSON.stringify({ schema: "omp-kit.test.quarantine_report.v1", today: TODAY, flakes: [
+		{ file: "fixture.test.ts", first_fail_tests: 1, failed_tests: [FAILING], rerun: "pass", first_output: "first.log", rerun_output: "rerun.log" },
+	] }));
+	// TODAY is 2026-10-19: the 10-10 event is 9 days old and pruned; the 10-15 event is 4 days old and counts.
+	const unowned = cli(["flakes", "--report-dir", reportsDir, "--ledger", ledgerPath, "--out", outPath, "--run", "2", "--workflow", "ci-long.yml", "--fail-owner-required"], []);
+	expect(unowned.code).toBe(1);
+	expect(unowned.out).toContain(`FLAKE-LIST ${FAILING} count=2 owner=NONE OWNER-REQUIRED`);
+	expect(unowned.out).toContain("flake list: 1 test(s), 2 event(s) in the trailing 7d, 1 owner-required, FAIL");
+	expect(unowned.out).toContain(`OWNER-REQUIRED ${FAILING}: two or more flakes in the trailing 7 days`);
+	const list = JSON.parse(readFileSync(outPath, "utf8"));
+	expect(list.owner_required).toEqual([FAILING]);
+	expect(list.flakes).toEqual([{ test: FAILING, file: "fixture.test.ts", count: 2, owner: null, bead: null, expires: null, owner_required: true }]);
+	expect(JSON.parse(readFileSync(ledgerPath, "utf8")).events.map((event: { run: string }) => event.run)).toEqual(["1", "2"]);
+	// A live quarantine entry names the owner; the same two flakes then pass.
+	const owned = cli(["flakes", "--report-dir", reportsDir, "--ledger", ledgerPath, "--out", outPath, "--run", "2", "--workflow", "ci-long.yml", "--fail-owner-required"], [entry()]);
+	expect(owned.code, owned.out).toBe(0);
+	expect(owned.out).toContain(`FLAKE-LIST ${FAILING} count=2 owner=CIFlake bead=ompkit-v66l.27.2 expires=2026-10-29`);
+	expect(owned.summary).toContain("Flake list (trailing 7 days)");
+	expect(JSON.parse(readFileSync(outPath, "utf8")).owner_required).toEqual([]);
 });
 
 test("planted RELFLAKE1: four failed files are a broad failure and get no second try", () => {
