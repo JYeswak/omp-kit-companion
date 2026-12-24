@@ -85,7 +85,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 pins = json.loads(sys.argv[1])
-ready = Path.home() / sys.argv[2]
+ready = (Path(os.environ["OMP_KIT_FIXED_ROLE"]).parent / "READY.json") if os.environ.get("OMP_KIT_FIXED_ROLE") else Path.home() / sys.argv[2]  # FIXEDENVROLE1 (ompkit-eeh5y4): ready comes from the role the policy selected, never from a $HOME it may not own
 mode = sys.argv[3]
 check = mode == "check"
 enforce = check or mode == "check-role"

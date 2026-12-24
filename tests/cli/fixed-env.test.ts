@@ -251,3 +251,40 @@ test("FIXEDENVROLE1: an isolated HOME keeps the test role the kit named, and not
 	// A name that is not a directory is never adopted.
 	expect(node({ OMP_KIT_TEST_ROLE: join(scratch.path, "no-such-role") })).toBe("none");
 }, fixtureDeadlineS(60) * 1_000);
+
+// FIXEDENVROLE1b (ompkit-eeh5y4): pins and observation must come from the same PATH. A healthy role reached through
+// OMP_KIT_TEST_ROLE lives outside $HOME, so the role program's own `ready` must come from the role the policy selected;
+// derived from $HOME it named a foreign path, the native shellcheck branch was skipped for `docker image inspect`, and
+// a healthy macOS role refused RELEASE_ROLE_DRIFT. Planted: every pinned tool answers its pin from a role $HOME does
+// not own, so the only refusal this case can report is the derived-path one.
+test("FIXEDENVROLE1b: a healthy role outside $HOME is not refused", () => {
+	// The tree's own pin table; a wrong shape makes the probes below mismatch, never a silent read.
+	const roleFile = JSON.parse(readFileSync(join(kit, "scripts/test-role.json"), "utf8")) as { tools: Record<string, { version: string }> };
+	const pins = roleFile.tools;
+	const role = join(scratch.path, "healthy-role/active/bin");
+	mkdirSync(role, { recursive: true });
+	const spoke: Record<string, string> = {
+		node: `v${pins.node!.version}`, npm: pins.npm!.version, bun: pins.bun!.version, tsc: `Version ${pins.typescript!.version}`,
+		"typescript-language-server": pins["typescript-language-server"]!.version, br: `br ${pins.br!.version}`,
+		python311: `Python ${pins.python311!.version}`, uv: `uv ${pins.uv!.version}`,
+		rch: `rch ${pins.rch!.version}`, shellcheck: "version: 0.9.0",
+		// regexploit resolves its scanner's sibling python and asks that interpreter for the installed version.
+		regexploit: pins.regexploit!.version, python: pins.regexploit!.version,
+	};
+	for (const [name, line] of Object.entries(spoke)) writeFileSync(join(role, name), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
+	writeFileSync(join(scratch.path, "healthy-role/active/READY.json"), "{\"marker\":\"planted\"}\n");
+	const home = join(scratch.path, "foreign-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	// A healthy macOS host without the hosted shellcheck image: the fallback probe cannot satisfy the pin.
+	const noDocker = join(scratch.path, "no-docker-image");
+	mkdirSync(noDocker, { recursive: true });
+	writeFileSync(join(noDocker, "docker"), "#!/bin/sh\necho 'Error: No such image' >&2\nexit 1\n", { mode: 0o755 });
+	const result = runFixture(["python3", "-B", "-m", "full-suite-remote", "runtime", "--root", kit, "--check-role"], {
+		cwd: join(kit, "scripts"),
+		env: { HOME: home, PATH: `${noDocker}:/usr/bin:/bin`, LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, OMP_KIT_TEST_ROLE: role },
+		floor_s: 60,
+	});
+	// A healthy role must be accepted. Planted failure: without the selected role the shellcheck branch compares a
+	// foreign path and falls through to `docker image inspect`, which a healthy host without that image cannot satisfy.
+	expect(text(result.stderr), text(result.stderr)).toBe("");
+}, fixtureDeadlineS(60) * 1_000);
