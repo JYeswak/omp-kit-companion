@@ -124,7 +124,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"load-watch": { name: "load-watch", label: "com.omp-kit.load-watch", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		ownedState: home => [{ path: join(kitStateDir(home), "load") }] },
 	"ci-poller": { name: "ci-poller", label: "com.omp-kit.ci-poller", kind: "interval", intervalSeconds: 60, runAtLoad: false,
-		ownedState: home => [{ path: join(kitStateDir(home), CACHE_NAME) }] },
+		ownedState: home => [{ path: join(kitStateDir(home), CACHE_NAME) }, { path: join(kitStateDir(home), "main-red.json") }] },
 	"claude-save": { name: "claude-save", label: "com.omp-kit.claude-save", kind: "interval", intervalSeconds: 3600, runAtLoad: false,
 		ownedState: home => [{ path: kitStateDir(home), names: name => CLAUDE_SAVE_RECEIPT.test(name) }] },
 	"am-retain": { name: "am-retain", label: "com.omp-kit.am-retain", kind: "interval", intervalSeconds: 3600, runAtLoad: false },

@@ -90,7 +90,9 @@ import { ExternalPackInputError, readExternalPackSnapshot, runExternalPackTest }
 import { runInstalledRuleReview } from "./rule-review-runner.ts";
 import { FalseFireInputError, runFalseFireReduction } from "./false-fire.ts";
  import { matchesBounded } from "./regex-guards.ts";
-import { CACHE_NAME, STALE_AFTER_MS, defaultTrackedRepos, pollRepos, readCacheFile, readStatus, waitForCi, type CiCacheFile } from "./ci-cache.ts";
+import { CACHE_NAME, STALE_AFTER_MS, readCacheFile, readStatus, waitForCi } from "./ci-cache.ts";
+import { runCiPollerServiceJob } from "./main-red.ts";
+import { dispatchServiceTick } from "./service-run.ts";
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
 import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
@@ -4035,26 +4037,11 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			return { code: 0, data: { overall: "OK", job: job.name, ...brief.receipt, counts: brief.counts, keys: brief.keys, receipt }, verification: "UNVERIFIED" };
 		}
  		if (job.name === "ci-poller") {
- 			const stateDir = process.env.XDG_STATE_HOME ?? join(home, ".local", "state");
- 			const cachePath = join(stateDir, "omp-kit", CACHE_NAME);
- 			const cache: CiCacheFile = readCacheFile(cachePath) ?? { version: 1, repos: {} };
- 			const pollResult = await pollRepos({ fetch: async (url, headers) => {
- 				const response = await fetch(url, { headers });
- 				const out: Record<string, string> = {};
- 				response.headers.forEach((value, key) => { out[key] = value; });
- 				return { status: response.status, headers: out, json: () => response.json() as Promise<unknown> };
- 			} }, cache, defaultTrackedRepos());
-			try {
-				ensureStateRootDir(join(stateDir, "omp-kit"), { keepExisting: true });
- 				writeFileSync(cachePath, `${JSON.stringify(cache)}\n`, { mode: 0o600 });
- 			} catch {
- 				lock.release();
- 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
- 					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "CI cache could not be written to the private state root",
- 						remediation: "Repair the state root; no runs were recorded." }], verification: "UNVERIFIED" };
- 			}
- 			lock.release();
- 			return { code: 0, data: { overall: "OK", job: job.name, ...pollResult }, verification: "UNVERIFIED" };
+			// MAINREDP0: the body lives in main-red.ts (1c owns it); the
+			// branch only releases the lock through the job runner.
+			return runCiPollerServiceJob(home, job.name, () => lock.release(),
+				(name) => dispatchServiceTick(name, { home, nowMs: Date.now(),
+					run: (argv, options) => runBounded(argv, { deadline_s: options.deadline_s, max_output_bytes: options.max_output_bytes }).then(result => ({ rc: result.rc, stdout: result.stdout, stderr: result.stderr })) }));
 		}
 		if (job.name === "claude-save") {
 			let config;
