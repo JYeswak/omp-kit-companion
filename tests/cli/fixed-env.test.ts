@@ -183,3 +183,38 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	// The fixture runs five bounded verdict invocations, a separate identity
 	// lookup, and Git setup. The outer watchdog must not preempt those checks.
 }, fixtureDeadlineS(240) * 1000);
+
+// FIXEDENVBUN1 (ompkit-eeh5y4): the fixed list's only bun entry is ${HOME}/.bun/bin, so a gate started under another
+// HOME (a fixture, a service account, a container) found no bun and refused RED without judging a suite - the two land
+// cases of release-suite-lease on ci-long's core-4, where bun exists only under the installer's HOME. Planted: the
+// policy below carries the hosted layout (no /usr/bin, no /opt/homebrew, bun reachable only under an installer HOME),
+// so only the interpreter the kit named can supply one. The same policy without it is the negative.
+test("FIXEDENVBUN1: an isolated HOME keeps the interpreter the kit named, and nothing else", () => {
+	const hosted = join(scratch.path, "hosted-policy");
+	mkdirSync(hosted, { recursive: true });
+	const policy = readFileSync(join(kit, "scripts/fixed-env.sh"), "utf8");
+	// The hosted runner's toolchain: setup-bun installs into the installer's HOME, and the image ships no bun.
+	const layout = policy.replace(/^PATH=.*$/m, `PATH="${join(scratch.path, "absent-tools")}:${"${HOME}"}/.bun/bin"`);
+	expect(layout).not.toBe(policy);
+	const hostedPolicy = join(hosted, "fixed-env.sh");
+	writeFileSync(hostedPolicy, layout, { mode: 0o755 });
+	const home = join(scratch.path, "isolated-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	const probe = (extra: Record<string, string> = {}) => {
+		const result = runFixture(["/bin/sh", "-c",
+			'. "$1"; b=$(command -v bun || true); printf "bun=%s\\npinned=%s\\n" "${b:-none}" "${OMP_KIT_FIXED_BUN:-none}"',
+			"fixture", hostedPolicy], {
+			cwd: kit, env: { HOME: home, PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, ...extra }, floor_s: 30,
+		});
+		expect({ rc: result.rc, err: text(result.stderr) }).toMatchObject({ rc: 0 });
+		const lines = text(result.stdout).trim().split("\n");
+		return { bun: lines[0]!.slice("bun=".length), pinned: lines[1]!.slice("pinned=".length) };
+	};
+	// Named by the kit: the gate finds it and says which file it took.
+	expect(probe({ OMP_KIT_BUN: process.execPath })).toEqual({ bun: process.execPath, pinned: process.execPath });
+	// Planted negative: the same policy and HOME with no named interpreter, which is every gate that refused on the
+	// hosted runner. Nothing else supplies bun, so the judge's named RED is the only honest outcome.
+	expect(probe()).toEqual({ bun: "none", pinned: "none" });
+	// Fail closed on a name that is not an executable: a stale path never becomes the tool order.
+	expect(probe({ OMP_KIT_BUN: join(scratch.path, "no-such-bun") })).toEqual({ bun: "none", pinned: "none" });
+}, fixtureDeadlineS(60) * 1_000);

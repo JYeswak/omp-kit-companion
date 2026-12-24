@@ -94,8 +94,14 @@ def qualification_environment(*, gate: bool = False) -> dict[str, str]:
     """Construct from empty; the shell policy owns tool order, not the caller."""
     home = os.environ.get("HOME", str(Path.home()))
     policy = Path(__file__).absolute().with_name("fixed-env.sh")
+    probe = {"HOME": home}
+    # FIXEDENVBUN1 (ompkit-eeh5y4): the policy resolves bun from $HOME, so an isolated HOME left every gate without
+    # an interpreter and turned a suite into RED. Hand the policy the interpreter the kit named for its own gates;
+    # the caller's PATH still never reaches the tool order.
+    if os.environ.get("OMP_KIT_BUN"):
+        probe["OMP_KIT_BUN"] = os.environ["OMP_KIT_BUN"]
     result = run(["/bin/sh", "-c", '. "$1"; exec /usr/bin/env -0', "fixed-env", str(policy)],
-                 env={"HOME": home}, deadline_s=10)
+                 env=probe, deadline_s=10)
     if result.rc != 0 or result.timed_out or result.truncated:
         raise ValueError("pinned runtime environment is unavailable")
     environment = {"HOME": home}

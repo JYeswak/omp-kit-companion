@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureLoad, runFixture, runFixtureAsync } from "./fixture-process.ts";
 import { gitFixtureEnv, ROOT } from "./release-fixture.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -75,6 +75,30 @@ afterAll(cleanupAllOwnedTmp);
 		}
 	}
 	const openGate = (fx: LeaseFixture) => writeFileSync(join(fx.marks, "open"), "");
+	// A queue handoff is one request for one land run: it does not grow with the number of files a shard runs, so it
+	// takes the floor without the shard's load factor. Scaled (120 x 4 on core-4) it let a refused producer keep this
+	// file silent for 8 minutes and outrun the 10-minute long-tier job cap (FIXEDENVBUN1); every other wait here keeps
+	// the shared factor, which is the contention the harness itself declares.
+	const queueHandoffS = Math.ceil(fixtureDeadlineS(120) / fixtureLoad().factor);
+	// A land run's fate while its judge queues: the ticket it wrote, or the run's own exit. A run that exits before
+	// its judge queues (a gate that refused) is reported at once, never polled against the deadline: the lease wait
+	// only means something while the run is alive.
+	async function landQueueOutcome(fx: LeaseFixture, landRun: Promise<{ rc: number | null; stdout: Uint8Array; stderr: Uint8Array }>, deadlineAt: number):
+		Promise<{ kind: "queued"; ticket: Record<string, unknown> } | { kind: "land-exited"; rc: number | null; out: string; err: string }> {
+		let exited: { rc: number | null; out: string; err: string } | undefined;
+		void landRun.then(result => {
+			exited = { rc: result.rc, out: decoder.decode(result.stdout), err: decoder.decode(result.stderr) };
+		}, (error: unknown) => {
+			exited = { rc: null, out: "", err: `land run did not complete: ${error instanceof Error ? error.message : String(error)}` };
+		});
+		for (;;) {
+			const ticket = tickets(fx.lease).find(t => t.launcher === "full-suite-verdict" && t.role === "base");
+			if (ticket !== undefined) return { kind: "queued", ticket };
+			if (exited !== undefined) return { kind: "land-exited", rc: exited.rc, out: exited.out, err: exited.err };
+			if (Date.now() > deadlineAt) throw new Error("timed out waiting for land's judge to queue for the lease while the land run was still alive");
+			await Bun.sleep(50);
+		}
+	}
 	// The lease queue's tickets; one taken (removed) between listing and reading is skipped.
 	function tickets(lease: string): Record<string, unknown>[] {
 		const queue = join(lease, "suite-lease", "queue");
@@ -277,6 +301,7 @@ afterAll(cleanupAllOwnedTmp);
 			const fx = leaseFixture(`land-${variant}`);
 			const { work, fakeBin } = land.fixture();
 			const runs: Launch[] = [];
+			let landRun: Launch["done"] | undefined;
 			try {
 				if (variant === "mutant") {
 					const metrics = join(work, "scripts/suite-metrics.py");
@@ -295,15 +320,20 @@ afterAll(cleanupAllOwnedTmp);
 				runs.push(launch(fx, planted.sha, "planted"));
 				await waitFor("the planted suite to start", () => marks(fx, "start", "held").length === 1);
 				const landEnv = land.commandEnvironment(work, hold, { amDir: fakeBin, gitEnv: { PRE_PUSH_FULL_SUITE: "push", FULL_SUITE_LEASE_DIR: fx.lease } });
-				const landRun = runFixtureAsync(["bun", land.cliPath, "land", ...land.landArgs("owned.txt"), "--json"],
+				const settled = runFixtureAsync(["bun", land.cliPath, "land", ...land.landArgs("owned.txt"), "--json"],
 					{ cwd: work, env: land.stringEnvironment(landEnv), floor_s: 180 });
+				landRun = settled;
 				let queued: Record<string, unknown> | undefined;
 				if (variant === "leased") {
-					await waitFor("land's judge to queue for the lease", () => (queued = tickets(fx.lease).find(t => t.launcher === "full-suite-verdict" && t.role === "base")) !== undefined, 120);
+					const outcome = await landQueueOutcome(fx, settled, Date.now() + queueHandoffS * 1_000);
+					expect(outcome.kind, outcome.kind === "land-exited"
+						? `land exited rc=${outcome.rc} before its judge queued for the lease: ${outcome.out}${outcome.err}`
+						: "").toBe("queued");
+					queued = outcome.kind === "queued" ? outcome.ticket : undefined;
 					expect(marks(fx, "end", "held")).toEqual([]);
 					openGate(fx);
 				}
-				const landed = await landRun;
+				const landed = await settled;
 				openGate(fx);
 				const plantedResult = await runs[0]!.done;
 				expect(plantedResult.rc, plantedResult.out + plantedResult.err).toBe(0);
@@ -325,9 +355,56 @@ afterAll(cleanupAllOwnedTmp);
 				expect(tickets(fx.lease)).toEqual([]);
 			} finally {
 				openGate(fx);
-				await Promise.allSettled(runs.map(r => r.done));
+				// Land is settled with the planted judge: a refused or killed run must not outlive its case, where it would
+				// hold the fixture, its git lock and possibly a lease ticket for the next case.
+				await Promise.allSettled([...runs.map(r => r.done), ...(landRun === undefined ? [] : [landRun])]);
 				rmSync(fx.work, { recursive: true, force: true });
 			}
 		}, fixtureDeadlineS(300) * 1_000);
 	}
+
+	// FIXEDENVBUN1 (ompkit-eeh5y4): land exits before its judge ever queues when that judge cannot run, and this file's
+	// waiter must report the refusal at once instead of polling its handoff bound - a 2 s refusal measured as 483 s of
+	// silence on ci-long's core-4. Planted: the base commit carries no scripts/full-suite-verdict.sh, so land cannot
+	// archive a judge and refuses UNRUN while the planted suite holds the lease; nothing ever asks for it.
+	test("SUITESERIAL1 suite lease planted negative: a land run whose judge never queues reports its own refusal, not the queue bound", async () => {
+		// Dynamic for the reason the loop above gives: the helpers build a git template when loaded.
+		const land = await import("./private-index-land.helpers.ts");
+		const fx = leaseFixture("land-unqueued");
+		const { work, fakeBin } = land.fixture();
+		const runs: Launch[] = [];
+		let landRun: Launch["done"] | undefined;
+		try {
+			land.git(work, ["rm", "-q", "scripts/full-suite-verdict.sh"]);
+			land.git(work, ["commit", "-qam", "base without the archived suite judge [test]"]);
+			land.git(work, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+			writeFileSync(join(work, "owned.txt"), "land candidate whose judge cannot be archived\n");
+			const hold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
+			stub(fx, "lease_stub_test.py", "held", "gate");
+			const planted = commit(fx, "planted suite");
+			runs.push(launch(fx, planted.sha, "planted"));
+			await waitFor("the planted suite to start", () => marks(fx, "start", "held").length === 1);
+			const landEnv = land.commandEnvironment(work, hold, { amDir: fakeBin, gitEnv: { PRE_PUSH_FULL_SUITE: "push", FULL_SUITE_LEASE_DIR: fx.lease } });
+			const settled = runFixtureAsync(["bun", land.cliPath, "land", ...land.landArgs("owned.txt"), "--json"],
+				{ cwd: work, env: land.stringEnvironment(landEnv), floor_s: 180 });
+			landRun = settled;
+			const outcome = await landQueueOutcome(fx, settled, Date.now() + queueHandoffS * 1_000);
+			expect(outcome.kind, outcome.kind === "queued" ? "a land run with no archivable judge must not queue for the lease" : "").toBe("land-exited");
+			if (outcome.kind === "land-exited") {
+				expect(outcome.rc).not.toBe(0);
+				expect(outcome.out).toContain("LAND_FULL_SUITE_UNRUN");
+			}
+			// The planted suite still holds the lease and no ticket was ever written.
+			expect(tickets(fx.lease)).toEqual([]);
+			expect(marks(fx, "end", "held")).toEqual([]);
+			// The unserved-queue control: a producer that stays alive and never queues ends this wait with its name, not
+			// a hang. An already-expired deadline makes the bound the subject instead of a duration.
+			await expect(landQueueOutcome(fx, new Promise<never>(() => {}), Date.now() - 1))
+				.rejects.toThrow("timed out waiting for land's judge to queue for the lease while the land run was still alive");
+		} finally {
+			openGate(fx);
+			await Promise.allSettled([...runs.map(r => r.done), ...(landRun === undefined ? [] : [landRun])]);
+			rmSync(fx.work, { recursive: true, force: true });
+		}
+	}, fixtureDeadlineS(180) * 1_000);
 }

@@ -56,6 +56,14 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	return env;
 }
 
+/** FIXEDENVBUN1 (ompkit-eeh5y4): a gate's toolchain is a property of this process, not of HOME. scripts/fixed-env.sh
+ * builds a PATH whose only bun entry is ${HOME}/.bun/bin, so a gate spawned under another HOME (this repository's own
+ * land fixture isolates it, as a service account or container would) found no bun and refused RED without judging a
+ * suite. Name the interpreter this kit runs on so the gate keeps it; the gate still owns its tool order. */
+function gateEnvironment(): Record<string, string> {
+	return { ...gitEnvironment(), OMP_KIT_BUN: process.execPath };
+}
+
 export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
 	let skip = 0; while (args[skip] === "-c") skip += 2;
 	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
@@ -785,7 +793,7 @@ async function runFullSuiteVerdict(repo: string, base: string, candidate: string
 	let verdict: FullSuiteVerdict = "UNRUN";
 	try {
 		const run = await kitlibRun(["sh", judge.script, "--repo", repo, "--commit", candidate, "--judge-role", "base"], {
-			cwd: repo, env: gitEnvironment(), deadline_s: timeoutMs / 1000,
+			cwd: repo, env: gateEnvironment(), deadline_s: timeoutMs / 1000,
 			max_output_bytes: FULL_SUITE_VERDICT_MAX_OUTPUT_BYTES, max_total_bytes: FULL_SUITE_VERDICT_MAX_OUTPUT_BYTES,
 		});
 		verdict = fullSuiteVerdictFromRun(run);
@@ -3155,7 +3163,7 @@ export async function exactParentCandidateGate(
 	try {
 		// The parent gate uses the exact verified base, never a tag, and can retry unqualified load in its legacy budget.
 		// REUSEMEASURE1: identify land as the gate's producer in the ledger.
-		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
+		const env = { ...gateEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
 		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
 		run = await runLandFreshGate(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 }, candidate);

@@ -8,6 +8,19 @@ PATH="${HOME}/Library/Application Support/Tern/omp/bin:/usr/bin:/bin:/opt/homebr
 if [ -d "$HOME/.local/share/omp-kit/test-role/active/bin" ]; then
 	PATH="$HOME/.local/share/omp-kit/test-role/active/bin:$PATH"
 fi
+# FIXEDENVBUN1 (ompkit-eeh5y4): this list's only bun entry is HOME-derived, so a gate started under another HOME
+# (a fixture, a service account, a container) found no bun and refused RED "bun is not on PATH" without running a
+# suite, while the same tree passed under the operator's HOME. When the list resolves no bun, fall back to the
+# interpreter the kit named for its own gates (OMP_KIT_BUN); the caller's PATH is still never searched, and the
+# fixed order still decides wherever it already works. OMP_KIT_FIXED_BUN records which file was taken.
+if [ -n "${OMP_KIT_BUN:-}" ] && [ -x "$OMP_KIT_BUN" ] && ! command -v bun >/dev/null 2>&1; then
+	case "$OMP_KIT_BUN" in
+		/*/*)
+			PATH="${OMP_KIT_BUN%/*}:$PATH"
+			OMP_KIT_FIXED_BUN=$OMP_KIT_BUN
+			export OMP_KIT_FIXED_BUN ;;
+	esac
+fi
 LANG=C
 LC_ALL=C
 export PATH LANG LC_ALL
