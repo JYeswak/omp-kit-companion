@@ -31,10 +31,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex; from full_suite_sweep import sweep_workers
+import shlex
 import stat
 from shutil import copyfileobj
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from full_suite_sweep import sweep_workers
 import tarfile
 import time
 from threading import Lock
