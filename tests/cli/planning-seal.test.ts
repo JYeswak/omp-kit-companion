@@ -186,7 +186,7 @@ test("PLANSEAL1 control: planning round records the planted-menu seal in the row
 	};
 	const result = await mod.runPlanningRound(
 		{ plan: "PLAN.md", mission: "core8", reviewerModel: "anthropic/claude-test", outDir: "out", plantedMenu: "sealed/PLANTED-r1.txt", cwd: dir, kitRoot: repoRoot },
-		{ spawn },
+		{ spawn, reviewerProbe: async () => ({ ok: true }) },
 	);
 	expect(result.code).toBe(0);
 	const rows = readJsonl(join(dir, "out", "rounds.jsonl"));
