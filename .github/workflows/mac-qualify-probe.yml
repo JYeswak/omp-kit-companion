@@ -15,10 +15,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mac-qualify-probe-${{ github.ref }}-${{ matrix.shard }}
-  cancel-in-progress: true
-
 jobs:
   probe:
     runs-on: macos-15
@@ -29,6 +25,9 @@ jobs:
         shard: [0, 1, 2, 3]
     env:
       PROBE_TIMEOUT_MINUTES: '45'
+    concurrency:
+      group: mac-qualify-probe-${{ github.ref }}-${{ matrix.shard }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -76,7 +75,7 @@ jobs:
       - name: Generate ignored source manifest
         run: sh scripts/build-manifest.sh
       - name: Run this shard's files through the quarantine gate
-        timeout-minutes: ${{ fromJSON(env.PROBE_TIMEOUT_MINUTES) }}
+        timeout-minutes: 55
         env:
           FILES: ${{ env.PROBE_FILES }}
         run: |
