@@ -569,6 +569,7 @@ export async function runRchReclaimSchedule(input: RchReclaimScheduleInput, deps
 export async function runRchReclaimService(
 	home: string,
 	recordJobReceipt: (home: string, job: string, receipt: Record<string, unknown>) => boolean,
+	runLoad: { load1: number; ncpu: number },
 ): Promise<PresentationResult> {
 	const rchBin = Bun.which("rch");
 	if (!rchBin) {
@@ -674,7 +675,7 @@ export async function runRchReclaimService(
 	});
 
 	const exit = result.overall === "FINDINGS" ? 1 : 0;
-	const receipt = { started_at: startedAt, finished_at: new Date().toISOString(), exit, omp_version: null,
+	const receipt = { ...runLoad, started_at: startedAt, finished_at: new Date().toISOString(), exit, omp_version: null,
 		status: exit === 1 ? "FINDINGS" : "OK" };
 	if (!recordJobReceipt(home, RCH_RECLAIM_JOB, receipt)) {
 		return { code: 3, data: { overall: "UNAVAILABLE", job: RCH_RECLAIM_JOB }, verification: "UNVERIFIED",

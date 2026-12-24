@@ -135,7 +135,7 @@ import { inspectOwnership, liveOwnershipIo } from "./ownership-doctor.ts";
 import { inspectMissionRch, liveMissionRchIo } from "./mission-rch.ts";
 import { liveRespawnIdentity, parsePsElapsed, reportStalePanes, respawnPanes, type RespawnDeps } from "./fleet-respawn.ts";
 import { readHotPaths } from "./fleet-guard/hot-cap.ts";
-import { acquireDaemonLock, acquireRunLock, claimIncarnation, DAEMON_HELD_EXIT, gateRunLoad, observeServiceLaunchers, OVERLAP_EXIT, readJobOff, readRunClaim, RUN_TIME_CAPS_MS, runWithCap, SKIPPED_LOAD_EXIT, type RunLock } from "./service-run.ts";
+import { acquireDaemonLock, acquireRunLock, claimIncarnation, DAEMON_HELD_EXIT, observeServiceLaunchers, OVERLAP_EXIT, readJobOff, readRunClaim, RUN_TIME_CAPS_MS, runWithCap, type RunLock } from "./service-run.ts";
 import { ensureServiceLauncher, installPrefix, isServiceLauncher, launcherChildPath, launcherExitStatus, serviceLauncherPath } from "./service-launcher.ts";
 import { appendLesson, appendLessonAndCommit, collectCheckinActivity, inspectLessons, isLessonClass, latestCheckinAt, lessonIdentity, lessonRecordId, readLessonsLog, writeCheckin, writeCheckinAndCommit, type AddLessonInput, type CheckinInput } from "./lessons.ts";
 import { lessonsDoctorCommand } from "./lessons-doctor-cli.ts";
@@ -3077,7 +3077,7 @@ registerCommandHandler("review reduce", reviewReduceCommand);
 registerCommandHandler("review approve", reviewApproveCommand);
 /**
  * SVCSKIP1 (ompkit-h3pto.44): the kit's own jobs answer exit 4 when an attempt DEFERS (SKIPPED-OVERLAP with the
- * holder pid, SKIPPED-LOAD above the load ceiling) and never wrote a mutation. Reading that as a failed body is
+ * holder pid) and never wrote a mutation. Reading that as a failed body is
  * what kept scratch-reaper, session-retain, cache-retain, kit-update and ci-poller "red" through healthy runs.
  * The class is derived from the exit code alone (receipts are not rewritten on every failing path, so a stale
  * SKIPPED receipt would relabel a later failure as deferred). directProgram: a job that renders its own argv and
@@ -3275,7 +3275,7 @@ async function runCacheRetainWorker(job: string, home: string, jobsDir: string, 
 		verification: "UNVERIFIED" };
 }
 
-async function runCacheRetainJob(home: string, jobsDir: string, claim: string, capMs: number, env: Record<string, string>): Promise<CliResult> {
+async function runCacheRetainJob(home: string, jobsDir: string, claim: string, capMs: number, env: Record<string, string>, runLoad: { load1: number; ncpu: number }): Promise<CliResult> {
 	const job = "cache-retain";
 	const started = new Date().toISOString();
 	const cap = Math.min(Math.max(1, Math.trunc(capMs)), RUN_TIME_CAPS_MS[job]);
@@ -3303,7 +3303,7 @@ async function runCacheRetainJob(home: string, jobsDir: string, claim: string, c
 			errors: [{ code: "CACHE_RETAIN_WORKER_FAILED", message: redactedHandlerCause(error).cause_message,
 				remediation: "Inspect worker diagnostics; no successful completion is implied." }], verification: "UNVERIFIED" };
 	}
-	const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.code, omp_version: null, status, cap_ms: cap };
+	const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: result.code, omp_version: null, status, cap_ms: cap };
 	if (!recordJobReceipt(home, job, receipt)) {
 		result.code = 3;
 		result.data.overall = "UNAVAILABLE";
@@ -3369,6 +3369,10 @@ async function runCcService(home: string, adapter: string, lock: RunLock): Promi
 async function runLockedConfiguredJob(home: string, jobsDir: string, job: ServiceJobDef & { program: ServiceProgram }): Promise<CliResult> {
 	const off = readJobOff(join(home, ".local", "state", "omp-kit", `${job.name}.off`));
 	if (off.disabled) return { code: 0, data: { overall: "OK", job: job.name, status: "OFF", ...(off.reason ? { reason: off.reason } : {}) }, verification: "UNVERIFIED" };
+	const loadParts = (process.env.OMP_KIT_LOAD_OVERRIDE ?? "").split("/");
+	const runLoad = process.env.OMP_KIT_LOAD_OVERRIDE !== undefined
+		? { load1: Number(loadParts[0]), ncpu: Number(loadParts[1] ?? "") }
+		: { load1: loadavg()[0] ?? 0, ncpu: cpus().length };
 	try {
 		mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
 	} catch { /* acquireRunLock reports unusable directories */ }
@@ -3379,7 +3383,7 @@ async function runLockedConfiguredJob(home: string, jobsDir: string, job: Servic
 	if (claimed.status !== "ACQUIRED") {
 		const now = new Date().toISOString();
 		process.stderr.write(`${now} ${job.name} SKIPPED-OVERLAP holder_pid=${claimed.holderPid ?? "unknown"}: a pass is running; no second pass was started\n`);
-		const receipt = { started_at: now, finished_at: now, exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-OVERLAP", holder_pid: claimed.holderPid };
+		const receipt = { ...runLoad, started_at: now, finished_at: now, exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-OVERLAP", holder_pid: claimed.holderPid };
 		if (!recordJobReceipt(home, job.name, receipt)) return unavailable;
 		return { code: OVERLAP_EXIT, data: { overall: "OK", job: job.name, status: "SKIPPED-OVERLAP", holder_pid: claimed.holderPid, holder_age_ms: claimed.holderAgeMs, receipt }, verification: "UNVERIFIED" };
 	}
@@ -3396,7 +3400,7 @@ async function runLockedConfiguredJob(home: string, jobsDir: string, job: Servic
 		const decoder = new TextDecoder();
 		if (result.stderr.byteLength > 0) process.stderr.write(decoder.decode(result.stderr));
 		const status = result.timed_out ? "TIMED-OUT" : result.rc === 0 ? "COMPLETE" : "FAILED";
-		const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.rc, omp_version: null, status };
+		const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: result.rc, omp_version: null, status };
 		if (!recordJobReceipt(home, job.name, receipt)) return unavailable;
 		return { code: result.rc === 0 ? 0 : 1, data: { overall: result.rc === 0 ? "OK" : "FINDINGS", job: job.name, status, stdout: decoder.decode(result.stdout), receipt },
 			...(result.rc === 0 ? {} : { errors: [{ code: `${jobCodePrefix(job.name)}_FAILED`, message: `${job.name} exited ${result.rc}${result.timed_out ? " after its time cap" : ""}`,
@@ -3437,7 +3441,7 @@ async function runToolUpdateService(home: string, jobsDir: string, job: ServiceJ
 		const result = await runToolUpdate({ home, mode: "apply", deferSwapOnHighLoad: true, load1, ncpu });
 		const installedVersion = result.status === "UPDATED" || result.status === "DEFERRED_LOAD" ? result.latest : (result.status === "CURRENT" ? result.installed : null);
 		const lookupUnavailable = result.status === "REFUSED" && result.code === TOOL_UPDATE_LOOKUP_CODE;
-		const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: lookupUnavailable ? 0 : result.exitCode, omp_version: null, status: lookupUnavailable ? "LOOKUP_UNAVAILABLE" : result.status, installed_ovnfs_version: installedVersion, result };
+		const receipt = { load1, ncpu, started_at: started, finished_at: new Date().toISOString(), exit: lookupUnavailable ? 0 : result.exitCode, omp_version: null, status: lookupUnavailable ? "LOOKUP_UNAVAILABLE" : result.status, installed_ovnfs_version: installedVersion, result };
 		if (!recordJobReceipt(home, job.name, receipt)) return unavailable;
 		if (lookupUnavailable) {
 			return { code: 0, data: { overall: "OK", job: job.name, ...result, status: "LOOKUP_UNAVAILABLE", receipt }, verification: "UNVERIFIED" };
@@ -3798,9 +3802,8 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			}
 		}
 		// OVNFSTRACK1: native tool-update body. It holds the run lock itself and does its own
-		// high-load swap deferral (binary + skill even when loaded, swap deferred), so it bypasses
-		// the global load gate that would SKIPPED-LOAD the whole tick. lockedRun stays true so the
-		// supervisor path remains `service run tool-update`.
+		// high-load swap deferral (binary + skill even when loaded, swap deferred). lockedRun stays
+		// true so the supervisor path remains `service run tool-update`.
 		if (job.name === "tool-update") return await runToolUpdateService(home, jobsDir, job);
 		// SENTINELLIVE1: a configured-command job is executed by launchd/systemd directly from its
 		// rendered argv. A hand `service run` would start a second, unsupervised copy (the failure
@@ -3887,22 +3890,9 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		try {
 			mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
 		} catch { /* acquireRunLock reports unusable directories */ }
-		const claimed = acquireRunLock(jobsDir, job.name);
-		if (claimed.status !== "ACQUIRED") {
-			const receipt = { started_at: new Date().toISOString(), finished_at: new Date().toISOString(), exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-OVERLAP" };
-			if (!recordJobReceipt(home, job.name, receipt)) {
-				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
-					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
-						remediation: "Repair the state root; the job did not run." }], verification: "UNVERIFIED" };
-			}
-			return { code: OVERLAP_EXIT, data: { overall: "OK", job: job.name, status: "SKIPPED-OVERLAP", holder_age_ms: claimed.holderAgeMs, receipt }, verification: "UNVERIFIED" };
-		}
-		const lock = claimed.lock;
 		// OMP_KIT_LOAD_OVERRIDE is a test-only seam (load1/ncpu); production reads the machine.
-		// ompkit-bj08.5: holder incarnation at gate time; bodies re-read the
-		// claim and refuse when the lock changed hands in between.
-		const gateClaim = readRunClaim(jobsDir, job.name);
-		const gateVersion = gateClaim === null ? null : claimIncarnation(gateClaim);
+		// ompkit-reaper-disk-admission-747za: no load gate on service runs — every admitted run does its
+		// work at any load. load1/ncpu below is recorded on receipts only, never a stop.
 		const loadOverride = process.env.OMP_KIT_LOAD_OVERRIDE;
 		let load1: number, ncpu: number;
 		if (loadOverride !== undefined) {
@@ -3914,17 +3904,22 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			load1 = loads[0] ?? 0;
 			ncpu = cpus().length;
 		}
-		const gate = gateRunLoad(load1, ncpu, job.name);
-		if (!gate.proceed) {
-			lock.release();
-			const receipt = { started_at: new Date().toISOString(), finished_at: new Date().toISOString(), exit: gate.exit, omp_version: null, status: "SKIPPED-LOAD" };
+		const claimed = acquireRunLock(jobsDir, job.name);
+		if (claimed.status !== "ACQUIRED") {
+			const receipt = { started_at: new Date().toISOString(), finished_at: new Date().toISOString(), exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-OVERLAP", load1, ncpu };
 			if (!recordJobReceipt(home, job.name, receipt)) {
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
 						remediation: "Repair the state root; the job did not run." }], verification: "UNVERIFIED" };
 			}
-			return { code: gate.exit, data: { overall: "OK", job: job.name, status: gate.status, detail: gate.detail, receipt }, verification: "UNVERIFIED" };
+			return { code: OVERLAP_EXIT, data: { overall: "OK", job: job.name, status: "SKIPPED-OVERLAP", holder_age_ms: claimed.holderAgeMs, receipt }, verification: "UNVERIFIED" };
 		}
+		const lock = claimed.lock;
+		const runLoad = { load1, ncpu };
+		// ompkit-bj08.5: holder incarnation at gate time; bodies re-read the
+		// claim and refuse when the lock changed hands in between.
+		const gateClaim = readRunClaim(jobsDir, job.name);
+		const gateVersion = gateClaim === null ? null : claimIncarnation(gateClaim);
 		// ompkit-bj08.5: bind the lock holder incarnation across the gate-to-body
 		// gap; a changed or unreadable claim refuses with zero effects.
 		// ompkit-bj08.5 [d]: authority and launchers are re-read here, at the
@@ -3952,7 +3947,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		};
 		if (admitActuator(runAdmission).verdict === "REFUSE") {
 			lock.release();
-			const admissionReceipt = { started_at: new Date().toISOString(), finished_at: new Date().toISOString(), exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-ADMISSION" };
+			const admissionReceipt = { started_at: new Date().toISOString(), finished_at: new Date().toISOString(), exit: OVERLAP_EXIT, omp_version: null, status: "SKIPPED-ADMISSION", ...runLoad };
 			if (!recordJobReceipt(home, job.name, admissionReceipt)) {
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -3986,30 +3981,30 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			};
 			const resolved = readBridgeConfig(home);
 			if (!resolved.ok) {
-				return fail(1, "FINDINGS", { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: resolved.code },
+				return fail(1, "FINDINGS", { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: resolved.code },
 					[{ code: resolved.code, message: resolved.message, remediation: resolved.remediation }]);
 			}
 			const bin = findImsgBin();
 			if (bin === null) {
-				return fail(3, "UNAVAILABLE", { started_at: started, finished_at: new Date().toISOString(), exit: 3, omp_version: null, status: "IMSG_UNAVAILABLE" },
+				return fail(3, "UNAVAILABLE", { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 3, omp_version: null, status: "IMSG_UNAVAILABLE" },
 					[{ code: "IMSG_UNAVAILABLE", message: "imessage-bridge needs the native imsg binary, which is not on PATH",
 						remediation: "Install imsg (brew install steipete/tap/imsg); the next tick retries. Install itself is unaffected." }]);
 			}
 			const poll = await pollBridge({ home, config: resolved.config, imsgBin: bin, deliver: bridgeDeliver(home, resolved.config) });
 			if (poll.status !== "OK") {
-				return fail(1, "FINDINGS", { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, ...poll.receipt },
+				return fail(1, "FINDINGS", { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, ...poll.receipt },
 					[{ code: poll.status, message: `imessage-bridge tick ended ${poll.status}`, remediation: "Read the receipt; the cursor still guards redelivery." }]);
 			}
 			// RESTORENOTICE1: the notice never changes the tick's exit status; only the receipt records it.
 			const restore = await readRestoreNotice(home, resolved.config, bin);
-			return fail(0, "OK", { started_at: started, finished_at: new Date().toISOString(), exit: 0, omp_version: null, ...poll.receipt, markers: poll.markers, restore_notice: restore });
+			return fail(0, "OK", { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 0, omp_version: null, ...poll.receipt, markers: poll.markers, restore_notice: restore });
 		}
 		if (job.name === "imessage-brief") {
 			const started = new Date().toISOString();
 			const resolved = readBridgeConfig(home);
 			lock.release();
 			if (!resolved.ok) {
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: resolved.code };
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: resolved.code };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -4019,14 +4014,14 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			}
 			const bin = findImsgBin();
 			if (bin === null) {
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 3, omp_version: null, status: "IMSG_UNAVAILABLE" };
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 3, omp_version: null, status: "IMSG_UNAVAILABLE" };
 				recordJobReceipt(home, job.name, receipt);
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name, receipt },
 					errors: [{ code: "IMSG_UNAVAILABLE", message: "imessage-brief needs the native imsg binary, which is not on PATH",
 						remediation: "Install imsg (brew install steipete/tap/imsg); the next tick retries." }], verification: "UNVERIFIED" };
 			}
 			const brief = runBrief({ home, config: resolved.config, imsgBin: bin });
-			const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: brief.sent ? 0 : 1, omp_version: null, ...brief.receipt, counts: brief.counts };
+			const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: brief.sent ? 0 : 1, omp_version: null, ...brief.receipt, counts: brief.counts };
 			if (!recordJobReceipt(home, job.name, receipt)) {
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -4086,7 +4081,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 						"Set AGENT_MAIL_STORAGE_ROOT when installing or running am-retain; read am doctor locks --json for Agent Mail's storage_root.");
 				}
 				const retention = retainAgentMailRotations(storageRoot, recordPath);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 0,
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 0,
 					omp_version: null, status: "OK", retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name, record_path: recordPath },
@@ -4098,7 +4093,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					receipt_path: jobReceiptPath(home, job.name) }, verification: "UNVERIFIED" };
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1,
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1,
 					omp_version: null, status: "FAILED", record_path: recordPath, message };
 				const receiptWritten = recordJobReceipt(home, job.name, receipt);
 				return { code: 1, data: { overall: "FINDINGS", job: job.name, record_path: recordPath, receipt_written: receiptWritten },
@@ -4111,7 +4106,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			const recordPath = join(jobsDir, "session-retain.log.jsonl");
 			try {
 				const retention = retainOmpSessions(home, ccStateDir(home), recordPath);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 0,
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 0,
 					omp_version: null, status: "OK", retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name, record_path: recordPath },
@@ -4123,7 +4118,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					receipt_path: jobReceiptPath(home, job.name) }, verification: "UNVERIFIED" };
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1,
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1,
 					omp_version: null, status: "FAILED", record_path: recordPath, message };
 				const receiptWritten = recordJobReceipt(home, job.name, receipt);
 				return { code: 1, data: { overall: "FINDINGS", job: job.name, record_path: recordPath, receipt_written: receiptWritten },
@@ -4135,7 +4130,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			try {
 				if (bodyVersion === null) return refusal("CACHE_RETAIN_KEEPER_CHANGED", "The cache job has no current keeper incarnation",
 					"Retry the ordinary service run; no cache work was performed.");
-				return await runCacheRetainJob(home, jobsDir, bodyVersion, capMs, childEnv);
+				return await runCacheRetainJob(home, jobsDir, bodyVersion, capMs, childEnv, runLoad);
 			} finally { lock.release(); }
 		}
 		if (job.name === "loop-close") {
@@ -4156,7 +4151,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 				});
 			} catch (error) {
 				lock.release();
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: "FAILED" };
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: null, status: "FAILED" };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 						errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -4167,7 +4162,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 						remediation: "Read the receipt; the aborted run filed nothing." }] };
 			}
 			lock.release();
-			const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.ok ? 0 : 1, omp_version: null, status: result.ok ? "OK" : "FINDINGS" };
+			const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: result.ok ? 0 : 1, omp_version: null, status: result.ok ? "OK" : "FINDINGS" };
 			if (!recordJobReceipt(home, job.name, receipt)) {
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
 					errors: [{ code: "RECEIPT_UNAVAILABLE", message: "Job receipt could not be written to the private state root",
@@ -4178,7 +4173,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					message: `${result.summary}; findings: ${result.findings.slice(0, 3).join("; ")}`,
 					remediation: "Read the summary row and findings; rerun after repairing the named input." }] };
 		}
-		if (job.name === "rch-reclaim-schedule") return import("./rch/reclaim-schedule.ts").then(m => m.runRchReclaimService(home, recordJobReceipt)).finally(() => lock.release());
+		if (job.name === "rch-reclaim-schedule") return import("./rch/reclaim-schedule.ts").then(m => m.runRchReclaimService(home, recordJobReceipt, runLoad)).finally(() => lock.release());
 		const launcher = stableLauncher(home);
 		if (!executableFile(launcher)) {
 			lock.release();
@@ -4252,7 +4247,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					? scratchRetentionWrites(job, retentionRoot, createHash("sha256").update(bodyVersion).digest("hex"), result.data.ledgerRetention)
 					: null;
 				// REAPTIMEOUT1: the in-flight action survives in the receipt, so the next TIMEOUT names its cause.
-				const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: result.code,
+				const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: result.code,
 					omp_version: null, status, cap_ms: capMs, interruptedAction: run.lastAction, retention };
 				if (!recordJobReceipt(home, job.name, receipt)) {
 					return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
@@ -4293,7 +4288,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		const run = await runWithCap({ argv, cwd: home, env: childEnv, capMs });
 		const ompVersion = job.name === "omp-watch" ? (() => { try { return ompIdentity().version; } catch { return null; } })() : null;
 		if (run.status === "TIMEOUT") {
-			const receipt = { started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: ompVersion, status: "TIMEOUT" };
+			const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit: 1, omp_version: ompVersion, status: "TIMEOUT" };
 			if (!recordJobReceipt(home, job.name, receipt)) {
 				lock.release();
 				return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
@@ -4327,7 +4322,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			}
 			if (fleetResultInvalid) { exit = 1; status = "FAILED"; }
 		}
-		const receipt = { started_at: started, finished_at: new Date().toISOString(), exit, omp_version: ompVersion, status };
+		const receipt = { ...runLoad, started_at: started, finished_at: new Date().toISOString(), exit, omp_version: ompVersion, status };
 		try {
 			mkdirSync(dirname(jobReceiptPath(home, job.name)), { recursive: true, mode: 0o700 });
 			writeFileSync(jobReceiptPath(home, job.name), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
