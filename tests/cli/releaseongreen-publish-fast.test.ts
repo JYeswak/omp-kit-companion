@@ -199,10 +199,15 @@ test("publish skips test tiers", () => {
 	const dir = scratch.path;
 	const env = fixtureGitEnv(dir);
 	try {
-		// Every publish/commit caller binds the fast-only mode at its gate call
-		// (src/land.ts follows separately; its removal is cleanup per the plan
-		// and another seat owns that file right now).
-		for (const path of ["src/pr.ts", "scripts/pre-push-gate.sh", "scripts/check-commit-gate.sh"]) {
+		// PRGATEDROP1: `pr open` no longer runs a local gate at all - hosted CI on the
+		// pushed commit is the pre-land gate (J-2026-12-21-27) - so the old assertion
+		// that src/pr.ts binds fast-only is replaced by the contract that it runs no
+		// gate and records the note instead. The commit/push callers that still gate
+		// keep binding the fast-only mode at their call site.
+		const prSrc = readFileSync(join(root, "src/pr.ts"), "utf8");
+		expect(prSrc).not.toContain("scripts/fresh-gate.sh");
+		expect(prSrc).toContain("Local fast gate is not a publication gate");
+		for (const path of ["scripts/pre-push-gate.sh", "scripts/check-commit-gate.sh"]) {
 			expect(readFileSync(join(root, path), "utf8")).toContain("FRESH_GATE_FAST_ONLY");
 		}
 		// The gate honors it: extract the real run_gate/phase_needed dispatch

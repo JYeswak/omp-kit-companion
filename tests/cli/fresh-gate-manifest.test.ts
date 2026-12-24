@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
 import { AMPLE, MANIFEST_HEADER, affectedArchive, gate, gateFunctions, gateTree, isoDay, root, runFocused, saveFixture } from "./fresh-gate.helpers.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
 test("the staged SDK judge resolves imports with only its declared TypeScript files", async () => {
 	const listed = runSync(["python3", "-I", "-B", "scripts/suite-metrics.py", "judging-files"], { cwd: root, deadline_s: fixtureDeadlineS(5) });
@@ -110,5 +110,72 @@ test("CIGATE1 manifest: the checked-in manifest is valid and names only existing
 	expect(liveReservation?.[3]).toBe("-");
 	expect(liveReservation?.[4]).toContain("owner=SilverCondor");
 	expect(liveReservation?.[4]).toContain("Agent Mail");
+});
+
+function closureList(dir: string, entries: readonly string[], name = "JUDGING_FILES"): string {
+	const path = join(dir, `${name}.py`);
+	writeFileSync(path, `${name} = (\n${entries.map((entry) => `    ${JSON.stringify(entry)},`).join("\n")}\n)\n`);
+	return path;
+}
+function judgingEntries(): string[] {
+	const listed = runSync(["python3", "-I", "-B", "scripts/suite-metrics.py", "judging-files"], { cwd: root, deadline_s: fixtureDeadlineS(5) });
+	expect(listed.rc, Buffer.from(listed.stderr).toString()).toBe(0);
+	return Buffer.from(listed.stdout).toString().trim().split("\n");
+}
+function runClosure(args: string[]) {
+	return runFixture(["python3", "-B", "scripts/check-list-closure.py", ...args], { cwd: root, floor_s: 5 });
+}
+
+test("LISTCLOSURE1 the judged closure is closed over every transitive local reference", () => {
+	const result = runClosure(["--root", root, "--list", "scripts/suite-metrics.py", "--var", "JUDGING_FILES"]);
+	const err = Buffer.from(result.stderr).toString();
+	expect(result.rc, err).toBe(0);
+	expect(err).toBe("");
+});
+
+test("LISTCLOSURE1 removing the phase-log entry fails naming its user and list", () => {
+	const scratch = ownedTmp("list-closure-phase-log");
+	try {
+		const entries = judgingEntries().filter((entry) => entry !== "scripts/fresh-gate-phase-log.sh");
+		const list = closureList(scratch.path, entries);
+		const result = runClosure(["--root", root, "--list", list, "--var", "JUDGING_FILES", "--list-name", "JUDGING_FILES"]);
+		expect(result.rc).toBe(1);
+		expect(Buffer.from(result.stderr).toString().trim()).toBe("file scripts/fresh-gate-phase-log.sh is used by scripts/fresh-gate.sh but missing in list JUDGING_FILES");
+	} finally {
+		scratch.cleanup();
+	}
+});
+
+test("LISTCLOSURE1 removing the copy.ts entry fails through the TypeScript import chain", () => {
+	const scratch = ownedTmp("list-closure-copy");
+	try {
+		const entries = judgingEntries().filter((entry) => entry !== "src/kitlib/copy.ts");
+		const list = closureList(scratch.path, entries);
+		const result = runClosure(["--root", root, "--list", list, "--var", "JUDGING_FILES", "--list-name", "JUDGING_FILES"]);
+		expect(result.rc).toBe(1);
+		expect(Buffer.from(result.stderr).toString().trim().split("\n")).toContain("file src/kitlib/copy.ts is used by src/kitlib/tmp.ts but missing in list JUDGING_FILES");
+	} finally {
+		scratch.cleanup();
+	}
+});
+
+test("LISTCLOSURE1 a python list missing full_suite_sweep.py fails, a complete list passes, and unreadable input refuses", () => {
+	const scratch = ownedTmp("list-closure-python");
+	try {
+		mkdirSync(join(scratch.path, "scripts"));
+		writeFileSync(join(scratch.path, "scripts/full_suite_sweep.py"), "VALUE = 1\n");
+		writeFileSync(join(scratch.path, "scripts/sweep_entry.py"), "import full_suite_sweep\n\nprint(full_suite_sweep.VALUE)\n");
+		writeFileSync(join(scratch.path, "sweep-list.py"), 'JUDGING_FILES = ("scripts/sweep_entry.py",)\n');
+		const red = runClosure(["--root", scratch.path, "--list", "sweep-list.py", "--var", "JUDGING_FILES", "--list-name", "sweep-list.py:JUDGING_FILES"]);
+		expect(red.rc).toBe(1);
+		expect(Buffer.from(red.stderr).toString().trim()).toBe("file scripts/full_suite_sweep.py is used by scripts/sweep_entry.py but missing in list sweep-list.py:JUDGING_FILES");
+		writeFileSync(join(scratch.path, "sweep-list-complete.py"), 'JUDGING_FILES = ("scripts/sweep_entry.py", "scripts/full_suite_sweep.py")\n');
+		const green = runClosure(["--root", scratch.path, "--list", "sweep-list-complete.py", "--var", "JUDGING_FILES"]);
+		expect(green.rc, Buffer.from(green.stderr).toString()).toBe(0);
+		const refused = runClosure(["--root", scratch.path, "--list", "missing-list.py", "--var", "JUDGING_FILES"]);
+		expect(refused.rc).toBe(2);
+	} finally {
+		scratch.cleanup();
+	}
 });
 afterAll(() => cleanupAllOwnedTmp());
