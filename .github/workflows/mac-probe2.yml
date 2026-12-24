@@ -1,0 +1,40 @@
+name: mac-probe2
+on:
+  push:
+    branches: [mac-probe2]
+jobs:
+  mac-tests:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: "${{ github.ref_name }}"
+          fetch-depth: 0
+      - name: prove the tree under test is exactly the pinned commit
+        run: |
+          set -euo pipefail
+          PIN=0539d7050b61d11f2251bda6b62c15b029037f98
+          git merge-base --is-ancestor "$PIN" HEAD
+          extra="$(git diff --name-only "$PIN" HEAD -- . ':!.github/workflows/mac-probe.yml')"
+          test -z "$extra" || { echo "REFUSED: differs from $PIN at: $extra"; exit 1; }
+          git checkout "$PIN" -- .
+          echo "TESTING_TREE_OF=$PIN"
+          grep -o '"darwin_signing"[^,}]*' scripts/release-signing.json
+          grep -c 'hosted-developer-id' tests/cli/devid-release.test.ts
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: the 17 tests from run 51595662399 plus the signing-mode pin
+        env:
+          TMPDIR: "${{ runner.temp }}"
+        run: |
+          set -o pipefail
+          bun test \
+            tests/cli/pre-push-release-verdict.test.ts \
+            tests/cli/private-index-land.test.ts \
+            tests/cli/private-index-land-3b.test.ts \
+            tests/cli/private-index-land-3c.test.ts \
+            tests/cli/private-index-land-3d.test.ts \
+            tests/cli/release-suite-lease.test.ts \
+            tests/cli/scratch-release-now.test.ts \
+            tests/cli/devid-release.test.ts
