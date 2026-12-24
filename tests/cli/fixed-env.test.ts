@@ -183,3 +183,108 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	// The fixture runs five bounded verdict invocations, a separate identity
 	// lookup, and Git setup. The outer watchdog must not preempt those checks.
 }, fixtureDeadlineS(240) * 1000);
+
+// FIXEDENVBUN1 (ompkit-eeh5y4): the fixed list's only bun entry is ${HOME}/.bun/bin, so a gate started under another
+// HOME (a fixture, a service account, a container) found no bun and refused RED without judging a suite - the two land
+// cases of release-suite-lease on ci-long's core-4, where bun exists only under the installer's HOME. Planted: the
+// policy below carries the hosted layout (no /usr/bin, no /opt/homebrew, bun reachable only under an installer HOME),
+// so only the interpreter the kit named can supply one. The same policy without it is the negative.
+test("FIXEDENVBUN1: an isolated HOME keeps the interpreter the kit named, and nothing else", () => {
+	const hosted = join(scratch.path, "hosted-policy");
+	mkdirSync(hosted, { recursive: true });
+	const policy = readFileSync(join(kit, "scripts/fixed-env.sh"), "utf8");
+	// The hosted runner's toolchain: setup-bun installs into the installer's HOME, and the image ships no bun.
+	const layout = policy.replace(/^PATH=.*$/m, `PATH="${join(scratch.path, "absent-tools")}:${"${HOME}"}/.bun/bin"`);
+	expect(layout).not.toBe(policy);
+	const hostedPolicy = join(hosted, "fixed-env.sh");
+	writeFileSync(hostedPolicy, layout, { mode: 0o755 });
+	const home = join(scratch.path, "isolated-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	const probe = (extra: Record<string, string> = {}) => {
+		const result = runFixture(["/bin/sh", "-c",
+			'. "$1"; b=$(command -v bun || true); printf "bun=%s\\npinned=%s\\n" "${b:-none}" "${OMP_KIT_FIXED_BUN:-none}"',
+			"fixture", hostedPolicy], {
+			cwd: kit, env: { HOME: home, PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, ...extra }, floor_s: 30,
+		});
+		expect({ rc: result.rc, err: text(result.stderr) }).toMatchObject({ rc: 0 });
+		const lines = text(result.stdout).trim().split("\n");
+		return { bun: lines[0]!.slice("bun=".length), pinned: lines[1]!.slice("pinned=".length) };
+	};
+	// Named by the kit: the gate finds it and says which file it took.
+	expect(probe({ OMP_KIT_BUN: process.execPath })).toEqual({ bun: process.execPath, pinned: process.execPath });
+	// Planted negative: the same policy and HOME with no named interpreter, which is every gate that refused on the
+	// hosted runner. Nothing else supplies bun, so the judge's named RED is the only honest outcome.
+	expect(probe()).toEqual({ bun: "none", pinned: "none" });
+	// Fail closed on a name that is not an executable: a stale path never becomes the tool order.
+	expect(probe({ OMP_KIT_BUN: join(scratch.path, "no-such-bun") })).toEqual({ bun: "none", pinned: "none" });
+}, fixtureDeadlineS(60) * 1_000);
+
+// FIXEDENVROLE1 (ompkit-eeh5y4): the pinned test role is account provisioning under $HOME, so a gate started under
+// another HOME sees no role and the Darwin role gate compares the host's tools with the tree's pins, refusing
+// RELEASE_ROLE_DRIFT before any test (node 26.13.0 pinned, 26.15.0 observed on ci-long's core-4). Planted: the hosted
+// layout carries no node, so only the role the kit names can supply one - the same layout without it is the negative.
+test("FIXEDENVROLE1: an isolated HOME keeps the test role the kit named, and nothing else", () => {
+	const hosted = join(scratch.path, "hosted-role-policy");
+	mkdirSync(hosted, { recursive: true });
+	const policy = readFileSync(join(kit, "scripts/fixed-env.sh"), "utf8");
+	const layout = policy.replace(/^PATH=.*$/m, `PATH="${join(scratch.path, "no-tools")}:${"${HOME}"}/.bun/bin"`);
+	expect(layout).not.toBe(policy);
+	const hostedPolicy = join(hosted, "fixed-env.sh");
+	writeFileSync(hostedPolicy, layout, { mode: 0o755 });
+	const home = join(scratch.path, "role-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	const role = join(scratch.path, "role-bin");
+	mkdirSync(role, { recursive: true });
+	writeFileSync(join(role, "node"), "#!/bin/sh\necho v26.13.0\n", { mode: 0o755 });
+	const node = (extra: Record<string, string> = {}) => {
+		const result = runFixture(["/bin/sh", "-c",
+			'. "$1"; n=$(command -v node || true); printf "%s\\n" "${n:-none}"', "fixture", hostedPolicy], {
+			cwd: kit, env: { HOME: home, PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, ...extra }, floor_s: 30,
+		});
+		expect({ rc: result.rc, err: text(result.stderr) }).toMatchObject({ rc: 0 });
+		return text(result.stdout).trim();
+	};
+	// Named by the kit: the role's own node, which is the binary the role gate compares against the tree's pins.
+	expect(node({ OMP_KIT_TEST_ROLE: role })).toBe(join(role, "node"));
+	// Planted negative: the same hosted layout without the name, which is the isolated-HOME refusal on hosted macOS.
+	expect(node()).toBe("none");
+	// A name that is not a directory is never adopted.
+	expect(node({ OMP_KIT_TEST_ROLE: join(scratch.path, "no-such-role") })).toBe("none");
+}, fixtureDeadlineS(60) * 1_000);
+
+// FIXEDENVROLE1b (ompkit-eeh5y4): pins and observation must come from the same PATH. A healthy role reached through
+// OMP_KIT_TEST_ROLE lives outside $HOME, so the role program's own `ready` must come from the role the policy selected;
+// derived from $HOME it named a foreign path, the native shellcheck branch was skipped for `docker image inspect`, and
+// a healthy macOS role refused RELEASE_ROLE_DRIFT. Planted: every pinned tool answers its pin from a role $HOME does
+// not own, so the only refusal this case can report is the derived-path one.
+test("FIXEDENVROLE1b: a healthy role outside $HOME is not refused", () => {
+	// The tree's own pin table; a wrong shape makes the probes below mismatch, never a silent read.
+	const roleFile = JSON.parse(readFileSync(join(kit, "scripts/test-role.json"), "utf8")) as { tools: Record<string, { version: string }> };
+	const pins = roleFile.tools;
+	const role = join(scratch.path, "healthy-role/active/bin");
+	mkdirSync(role, { recursive: true });
+	const spoke: Record<string, string> = {
+		node: `v${pins.node!.version}`, npm: pins.npm!.version, bun: pins.bun!.version, tsc: `Version ${pins.typescript!.version}`,
+		"typescript-language-server": pins["typescript-language-server"]!.version, br: `br ${pins.br!.version}`,
+		python311: `Python ${pins.python311!.version}`, uv: `uv ${pins.uv!.version}`,
+		rch: `rch ${pins.rch!.version}`, shellcheck: "version: 0.9.0",
+		// regexploit resolves its scanner's sibling python and asks that interpreter for the installed version.
+		regexploit: pins.regexploit!.version, python: pins.regexploit!.version,
+	};
+	for (const [name, line] of Object.entries(spoke)) writeFileSync(join(role, name), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
+	writeFileSync(join(scratch.path, "healthy-role/active/READY.json"), "{\"marker\":\"planted\"}\n");
+	const home = join(scratch.path, "foreign-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	// A healthy macOS host without the hosted shellcheck image: the fallback probe cannot satisfy the pin.
+	const noDocker = join(scratch.path, "no-docker-image");
+	mkdirSync(noDocker, { recursive: true });
+	writeFileSync(join(noDocker, "docker"), "#!/bin/sh\necho 'Error: No such image' >&2\nexit 1\n", { mode: 0o755 });
+	const result = runFixture(["python3", "-B", "-m", "full-suite-remote", "runtime", "--root", kit, "--check-role"], {
+		cwd: join(kit, "scripts"),
+		env: { HOME: home, PATH: `${noDocker}:/usr/bin:/bin`, LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, OMP_KIT_TEST_ROLE: role },
+		floor_s: 60,
+	});
+	// A healthy role must be accepted. Planted failure: without the selected role the shellcheck branch compares a
+	// foreign path and falls through to `docker image inspect`, which a healthy host without that image cannot satisfy.
+	expect(text(result.stderr), text(result.stderr)).toBe("");
+}, fixtureDeadlineS(60) * 1_000);

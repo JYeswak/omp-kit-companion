@@ -95,7 +95,7 @@ def qualification_environment(*, gate: bool = False) -> dict[str, str]:
     home = os.environ.get("HOME", str(Path.home()))
     policy = Path(__file__).absolute().with_name("fixed-env.sh")
     result = run(["/bin/sh", "-c", '. "$1"; exec /usr/bin/env -0', "fixed-env", str(policy)],
-                 env={"HOME": home}, deadline_s=10)
+                 env={"HOME": home, **{key: os.environ[key] for key in ("OMP_KIT_BUN", "OMP_KIT_TEST_ROLE") if os.environ.get(key)}}, deadline_s=10)  # FIXEDENVBUN1/ROLE1 (ompkit-eeh5y4): the kit's own interpreter and account role are named; the caller's PATH never enters.
     if result.rc != 0 or result.timed_out or result.truncated:
         raise ValueError("pinned runtime environment is unavailable")
     environment = {"HOME": home}
