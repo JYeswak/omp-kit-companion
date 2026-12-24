@@ -1,0 +1,52 @@
+name: Mac qualification group B fast loop
+
+on:
+  push:
+    branches: [wip/orangeriver/mac-qual-b]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Probe host and run group B files
+        shell: bash
+        run: |
+          set -uo pipefail
+          show() {
+            for p in "$@"; do
+              if [ -e "$p" ]; then stat -f '%Sp %N' "$p"; else echo "MISSING $p"; fi
+            done
+          }
+          echo "umask=$(umask) HOME=$HOME XDG_STATE_HOME=${XDG_STATE_HOME-unset} XDG_CONFIG_HOME=${XDG_CONFIG_HOME-unset}"
+          df -Pk / "$PWD"
+          echo "--- state before tests ---"
+          show "$HOME/.local/state" "$HOME/.local/state/omp-kit"
+          echo "--- disk-admit real volume ---"
+          bun --no-env-file run src/cli.ts disk-admit --bytes 30 --json || echo "disk-admit rc=$?"
+          run_one() {
+            local name="$1"; shift
+            echo "=== $name ==="
+            show "$HOME/.local/state/omp-kit"
+            bun --no-env-file test --timeout 120000 "$@" 2>&1
+            echo "=== $name rc=$? ==="
+            show "$HOME/.local/state/omp-kit"
+          }
+          run_one lsof-load tests/cli/scratch-lsof-load.test.ts -t 'LSOFLOAD1'
+          run_one incarnation tests/cli/scratch-incarnation.test.ts -t 'SCRATCHLSOF1 retains a held inode'
+          run_one release-now tests/cli/scratch-release-now.test.ts -t 'createScratch dirs release with now'
+          run_one capability tests/cli/scratch-capability.test.ts -t 'EXPORTCANCEL1'
+          run_one exportowner tests/cli/scratch.test.ts -t 'EXPORTOWNER: CLI export preserves'
+          run_one disk-admit tests/cli/disk-stage.test.ts -t 'DISKADMIT1 the free-reading hook is inert'
