@@ -16,7 +16,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { preserveCheckout } from "./checkout-preservation.ts";
 import type { PreserveCheckoutResult } from "./checkout-preservation.ts";
@@ -41,6 +41,7 @@ export const REAP_STATE_FILE = "ovnfs-reap.json";
 
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const STAMP_INSTANCE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STAMP_SEAT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -64,6 +65,7 @@ export type ReaperOwnerStamp = {
 	instance: string;
 	name: string;
 	source: string;
+	seat: string;
 	pid: number;
 	created_at: string;
 	expires_at: string;
@@ -84,6 +86,7 @@ export function validateReaperOwnerStamp(value: unknown): string[] {
 	if (typeof value.instance !== "string" || !STAMP_INSTANCE_PATTERN.test(value.instance)) errors.push("instance must be a lowercase UUID");
 	if (typeof value.name !== "string" || !NAME_PATTERN.test(value.name)) errors.push("name must be a valid checkout name");
 	if (typeof value.source !== "string" || !value.source.startsWith("/")) errors.push("source must be an absolute path");
+	if (typeof value.seat !== "string" || !STAMP_SEAT_PATTERN.test(value.seat)) errors.push("seat must be a stable enrolled seat identity");
 	if (typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid < 2) errors.push("pid must be above 1");
 	const created = typeof value.created_at === "string" ? Date.parse(value.created_at) : Number.NaN;
 	const expires = typeof value.expires_at === "string" ? Date.parse(value.expires_at) : Number.NaN;
@@ -120,7 +123,7 @@ export function readReaperOwnerStamps(home: string, xdgStateHome?: string): Reap
 		const stamp = parsed as Record<string, unknown>;
 		stamps.push({
 			schema_version: 1, instance: stamp.instance as string, name: stamp.name as string, source: stamp.source as string,
-			pid: stamp.pid as number, created_at: stamp.created_at as string, expires_at: stamp.expires_at as string,
+			seat: stamp.seat as string, pid: stamp.pid as number, created_at: stamp.created_at as string, expires_at: stamp.expires_at as string,
 		});
 	}
 	return { stamps, invalid };
@@ -519,7 +522,7 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 		ownWorkRows.push({
 			name: row.name, path: row.path, source: row.source, age_hours: row.idleHours ?? 0,
 			lines_not_on_main: linesNotOnMain(row), diff_paths: rowDiff?.paths?.length ?? null,
-			ticket: null, last_author_seat: null,
+			ticket: null, last_author_seat: stamp?.seat ?? null,
 			owner_instance: stamp?.instance ?? null, owner_pid: stamp?.pid ?? null,
 			reason: "own-work-list",
 		});

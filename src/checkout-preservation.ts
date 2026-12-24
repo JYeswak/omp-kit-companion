@@ -629,11 +629,11 @@ export function preserveCheckout(input: PreserveCheckoutInput): PreserveCheckout
 		patchBytes = Buffer.from(ovn.stdout);
 	}
 	if (patchBytes.length > PRESERVATION_MAX_BYTES) return fail(archiveDir, "archive-too-large");
-	const patchPath = patchBytes.length === 0 ? null : join(scratch, "checkout.patch");
-	if (patchPath !== null && !writeDurable(patchPath, patchBytes, 0o600)) return fail(archiveDir, "patch-write-failed");
+	let patchPath = patchBytes.length === 0 ? null : join(scratch, "checkout.patch"); if (patchPath !== null && !writeDurable(patchPath, patchBytes, 0o600)) return fail(archiveDir, "patch-write-failed");
 	if (input.baseCommit === undefined && patchPath !== null) {
-		const num = parseNumstat(git(input.checkoutPath, ["apply", "--numstat", "-z", patchPath], {}, 1 << 20));
+		const num = parseNumstat(git(input.checkoutPath, ["apply", "--allow-empty", "--numstat", "-z", patchPath], {}, 1 << 20));
 		if (num === null) return fail(archiveDir, "patch-paths-unreadable"); patchPaths = num.filter((p) => isValidDiffPath(p));
+		if (patchPaths.length === 0) { patchBytes = Buffer.alloc(0); patchPath = null; }
 	}
 
 	const indexResult = captureIndex(input.checkoutPath);

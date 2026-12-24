@@ -90,7 +90,7 @@ function writeUnlandedCommit(repo: string, content: string): string {
 	return commit;
 }
 
-function reapFixture(names: string[]): ReapFx {
+export function reapFixture(names: string[]): ReapFx {
 	const root = ownedTmp("reap-service", { root: join(REPO_ROOT, "var", "agent-tmp"), bead: "ompkit-4ssfue.3" }).path;
 	const home = join(root, "home");
 	const xdg = join(home, ".local", "state");
@@ -111,7 +111,7 @@ function reapFixture(names: string[]): ReapFx {
 /** A schema-1 owner stamp for one fixture row: created when the row was created, expired by default. */
 type OwnerStampFixture = reapService.ReaperOwnerStamp & Record<string, unknown>;
 
-function ownerStamp(fx: ReapFx, name: string, index: number, overrides: Partial<OwnerStampFixture> = {}): OwnerStampFixture {
+export function ownerStamp(fx: ReapFx, name: string, index: number, overrides: Partial<OwnerStampFixture> = {}): OwnerStampFixture {
 	const created = REAP_NOW - 20 * DAY;
 	const stamp = {
 		schema_version: 1 as const,
@@ -156,7 +156,7 @@ type ReapRunOptions = {
 	baseCommit?: (row: CheckoutPlanRow) => string | undefined;
 };
 
-function runReap(fx: ReapFx, names: string[], options: ReapRunOptions = {}) {
+export function runReap(fx: ReapFx, names: string[], options: ReapRunOptions = {}) {
 	const removed: { name: string; fence: RemoveFence }[] = [];
 	const alarms: string[] = [];
 	const rows = names.map((name) => fx.rows.find((row) => row.name === name)!);
