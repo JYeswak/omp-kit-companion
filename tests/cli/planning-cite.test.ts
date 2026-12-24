@@ -72,6 +72,10 @@ const CONTROL_CLAIMS = [
 const PLANTED_LINE = "`omp-kit planning blind` ships in 0.2.220 (`src/planning-blind.ts`).";
 function planDocument(claims: string[]): string {
 	return [
+		"```json",
+		'{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-cite fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}',
+		"```",
+		"",
 		"# Demo plan",
 		"",
 		"## End state",

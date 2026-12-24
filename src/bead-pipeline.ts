@@ -45,7 +45,7 @@ import { appendIntent, readCheckpointArtifact, readIntentJournal, reconcileInten
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
-import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
+import { admissionRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts"; import { pipelineSelfdrivePass, resolveSelfdriveLoopPaths } from "./selfdrive.ts";
 
 export const PIPELINE_VERSION = 1;
@@ -1257,9 +1257,9 @@ async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: num
 	if (planConfig === null) {
 		ledger.planGate = { configured: false, shadow: false, mission: null, slug: null, planRevision: null, graphRevision: null, scorerId: null, sliceSha256: null, reasons: [], metrics: [], at };
 		event(ledger, "plan gate: not configured (no .omp/plan.toml); admit proceeds");
-		return { ok: true };
+		const runtime = admissionRuntimeRefusal(ledger.repo, null, ledger.reservation.paths); if (!runtime.ok) return { ok: false, detail: runtime.detail }; if (runtime.warning !== undefined) event(ledger, runtime.warning); return { ok: true };
 	}
-	const kitRoot = resolvePipelineKitRoot(env);
+	const runtime = admissionRuntimeRefusal(ledger.repo, planConfig, ledger.reservation.paths); if (!runtime.ok) return { ok: false, detail: runtime.detail }; if (runtime.warning !== undefined) event(ledger, runtime.warning); const kitRoot = resolvePipelineKitRoot(env);
 	let tuning: PlanningScoreTuning;
 	try {
 		tuning = loadPlanningScoreConfig(kitRoot, ledger.repo, home).tuning;

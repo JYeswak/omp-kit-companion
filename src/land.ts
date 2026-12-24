@@ -29,7 +29,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
-import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
+import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
 import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
@@ -3836,7 +3836,7 @@ async function prepareExactParentAttempt(
 		const paths = candidateTouchedPaths(repo, commit);
 		if (paths === null || paths.length === 0)
 			return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
-		members.push({ candidate: commit, base: parent, paths, qualifiedBlobs: {} });
+		const changed = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--diff-filter=AM", commit]); if (changed.code !== 0 || changed.interrupted) return refused("LAND_RUNTIME_CONTRACT_UNREADABLE", "BLOCKED:runtime-contract: the candidate's changed paths could not be read", "Repair the repository and retry; nothing was published."); const runtimeRefusal = landRuntimeRefusal(repo, changed.out.split("\n").map((line) => line.trim()).filter((line) => line.length > 0)); if (runtimeRefusal !== null) return refused(runtimeRefusal.code, runtimeRefusal.detail, runtimeRefusal.remediation); members.push({ candidate: commit, base: parent, paths, qualifiedBlobs: {} });
 		parent = commit;
 	}
 	const paths = chain === undefined ? members[0]!.paths : [...new Set(members.flatMap((member) => member.paths))];
