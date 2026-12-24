@@ -167,7 +167,7 @@ export function collectCensus(input: CensusInput): CensusSnapshot {
 		const latest = latestByName.get(row.name)?.receipt;
 		const retained = latest !== undefined && latest.removed !== true
 			&& (latest.result === "handoff" || (Array.isArray(latest.own_work_list) && latest.own_work_list.length > 0));
-		const state: CensusRow["state"] = isLive ? "live" : retained ? "keep" : (!ownerKnown || !touchedKnown ? "quarantine" : "idle");
+		const state: CensusRow["state"] = isLive ? "live" : retained ? "keep" : (!touchedKnown ? "quarantine" : "idle");
 		if (state === "live") live++; else if (state === "keep") keep++; else if (state === "quarantine") quarantine++;
 		const rowOrphaned = !isLive && oids.length > 0;
 		if (rowOrphaned) orphaned++;

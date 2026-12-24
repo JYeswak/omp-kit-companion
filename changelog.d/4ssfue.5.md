@@ -5,3 +5,4 @@
 - The census runs from one `ovnfs ls --json` inventory and one process list plus fresh seat records, prints progress to stderr after a starting line, and bounds private-commit probes per ended row; `--sizes` opts into per-checkout byte measurement, `--timeout-ms`/`--timeout-s` bounds the run, and a timeout exits nonzero with `N of M measured`.
 - A seat's working directory marks a checkout live only when it equals or lies inside the checkout path, so a seat at a parent repository no longer makes every checkout below it read as live.
 - Live status now requires provable occupancy: a fresh seat cwd inside the checkout, an open file or cwd from the one lsof snapshot, a live owner-stamp pid or lease; an unrelated live seat session id alone no longer marks checkouts live.
+- Unknown owner stays in the explicit `unknown.owner` count and no longer forces a known-touched checkout into `quarantine`; quarantine is reserved for unknown touched state.
