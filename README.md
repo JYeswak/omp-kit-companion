@@ -537,7 +537,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine or delete scratch; index-lock reports HELD pid and orphan helpers | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap\|reaper [--idle-days/--batch-size N]` | Bounded resumable reaper; settle on land | `omp-kit checkouts plan --json` |
-| `omp-kit checkout` | `checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]` | Stamped per-seat checkout; ninth refuses `CHECKOUT_CAP` | `omp-kit help checkout new` |
+| `omp-kit checkout` | `checkout new\|broker\|tap [--action begin\|bind]` | Stamped per-seat checkout; helper tap checks LIVE cap and writes the schema-1 owner stamp | `omp-kit help checkout tap` |
 | `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; keep unique edits | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |
 | `omp-kit tern` | `tern catalog\|doctor\|ctl\|script\|native\|api\|sdk\|coverage\|surface\|render` | [Native SDK/control integration](docs/tern-integration.md): context-bound Luau, drift, wire codecs; explicit targets | `omp-kit tern catalog --filter cx.agents` |

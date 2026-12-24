@@ -48,6 +48,7 @@ canon() {
 
 state_arg=""
 mount_arg=""
+name_arg=""
 command_word=""
 want=""
 exempt=0
@@ -56,6 +57,7 @@ for arg in "$@"; do
 		case "$want" in
 			state) state_arg=$arg ;;
 			mount) mount_arg=$arg ;;
+			name) name_arg=$arg ;;
 		esac
 		want=""
 		continue
@@ -67,6 +69,8 @@ for arg in "$@"; do
 		--state=* | -state=*) state_arg=${arg#*=} ;;
 		--mount | -mount) want=mount ;;
 		--mount=* | -mount=*) mount_arg=${arg#*=} ;;
+		--name | -name) want=name ;;
+		--name=* | -name=*) name_arg=${arg#*=} ;;
 		-*) ;;
 		*) [ -n "$command_word" ] || command_word=$arg ;;
 	esac
@@ -154,5 +158,42 @@ while [ -L "$real_path" ]; do
 done
 if [ "$real_path" = "$self_path" ]; then
 	fail "OVNFS_SHIM_LOOP refusing to exec the shim itself (no real ovnfs beyond it on PATH)"
+fi
+
+# checkout-tap: helpers' plain `ovnfs new` on the live state and mount writes the existing
+# schema-1 owner stamp after creation, checking the LIVE per-seat stamp cap (warning only)
+# in the same call. It never writes a second record, never sweeps, and never removes or
+# clears a checkout.
+if [ "$exempt" = 0 ] && [ "$command_word" = new ] && [ "$want_state" = "$live_state" ] && [ "$want_mount" = "$live_mount" ]; then
+	tapbin="${OMP_KIT_BIN:-}"
+	if [ -z "$tapbin" ]; then
+		tapbin=$(command -v omp-kit 2>/dev/null) || tapbin=""
+	fi
+	if [ -z "$tapbin" ]; then
+		kit_guess=$(CDPATH='' cd -- "$(dirname -- "$self_path")/.." 2>/dev/null && pwd -P) || kit_guess=""
+		if [ -n "$kit_guess" ] && [ -x "$kit_guess/bin/omp-kit" ]; then tapbin="$kit_guess/bin/omp-kit"; fi
+	fi
+	if [ -n "$tapbin" ] && [ -x "$tapbin" ] && [ "${OMP_KIT_TAP:-auto}" != "0" ]; then
+		if [ "${OMP_KIT_TAP:-auto}" != "1" ]; then
+			"$tapbin" help checkout 2>/dev/null | grep -Fq "checkout tap" || tapbin=""
+		fi
+	fi
+	if [ -n "$tapbin" ] && [ -x "$tapbin" ]; then
+		out=""
+		rc=0
+		out=$("$real" "$@") || rc=$?
+		if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+		if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+		if [ -n "$name_arg" ]; then
+			if ! "$tapbin" checkout tap --action bind --cwd "$PWD" --output "$out" --name "$name_arg" >/dev/null; then
+				printf 'ovnfs-shim: warning: checkout %s retained; owner stamp failed (tap bind)\n' "$out" >&2
+			fi
+		else
+			if ! "$tapbin" checkout tap --action bind --cwd "$PWD" --output "$out" >/dev/null; then
+				printf 'ovnfs-shim: warning: checkout %s retained; owner stamp failed (tap bind)\n' "$out" >&2
+			fi
+		fi
+		exit 0
+	fi
 fi
 exec "$real" "$@"
