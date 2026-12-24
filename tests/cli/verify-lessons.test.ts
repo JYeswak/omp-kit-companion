@@ -99,7 +99,7 @@ test("LESSONAUTO1 a REWORK verdict adds no lessons row", async () => {
 
 test("LESSONAUTO1 planted: a PENDING verify leaves lessons unchanged", async () => {
 	const { dir, sha } = await repo("lessonauto-pending", {}, true);
-	const br = fakeBr(inReview("- [ ] [a] [live] `sh scripts/t.sh` -> 0 fail"));
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail\n- [ ] [v] [build] reviewer judgement remains pending"));
 	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env, lesson: "pending lesson fixture", lessonClass: "UNPROVEN_GUARD", lessonTarget: "NONE: fixture lesson records no code target" });
 	expect(res.code).toBe("PENDING");
 	expect(existsSync(join(dir, ".omp", "lessons.local.jsonl"))).toBe(false);
