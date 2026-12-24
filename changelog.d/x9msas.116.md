@@ -1,2 +1,3 @@
 - Added a protected GitHub-hosted rehearsal for Developer ID signing and notarization without publishing a release. Published-release verification now checks the exact source and attestation, then runs the Linux archive on the Ubuntu verifier.
-- Fixed GitHub’s startup refusal for hosted signing and other reusable CI callers by granting only the artifact-read permission the called workflow needs.
+- Fixed GitHub’s startup refusal for hosted signing and other reusable CI callers, including the prior-policy check, by granting only the artifact-read permission the called workflow needs.
+- The rule that stops repeated GitHub Actions polling can skip the shell match when the stream contains no matching GitHub command. It keeps the same fire and quiet decisions and leaves the release qualification budget unchanged.

@@ -14,6 +14,7 @@ type Workflow = {
 };
 const root = resolve(import.meta.dir, "../..");
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name), "utf8")) as Workflow;
+const repository = "JYeswak/omp-kit-companion";
 const sha = "a".repeat(40);
 const version = "0.2.227-rehearsal.73.1";
 const archive = `omp-kit-v${version}-darwin-arm64-none.tar.gz`;
@@ -24,13 +25,18 @@ test("same-repo reusable workflow token ceilings cover every callee job", () => 
 	const workflows = new Map(files.map(name => [name, workflow(name)]));
 	const failures: string[] = [];
 	const levels: Readonly<Record<string, number>> = { none: 0, read: 1, write: 2 };
-	const prefix = "./.github/workflows/";
+	const localPrefix = "./.github/workflows/";
+	const mainPrefix = `${repository}/.github/workflows/`;
 	let calls = 0;
 	for (const [name, caller] of workflows) {
 		for (const [jobName, job] of Object.entries(caller.jobs)) {
-			if (!job.uses?.startsWith(prefix)) continue;
+			const uses = job.uses;
+			if (!uses) continue;
+			const target = uses.startsWith(localPrefix) ? uses.slice(localPrefix.length)
+				: uses.startsWith(mainPrefix) && uses.endsWith("@main") ? uses.slice(mainPrefix.length, -"@main".length)
+				: undefined;
+			if (!target) continue;
 			calls++;
-			const target = job.uses.slice(prefix.length);
 			const edge = `${name}:${jobName} -> ${target}`;
 			const callee = workflows.get(target);
 			const ceiling = job.permissions ?? caller.permissions;
@@ -113,7 +119,7 @@ async function signFixture(mode: string, notary: string, approved = sha) {
 		writeFileSync(join(dir, "qualified", "release-index.json"), JSON.stringify({ assets: { "darwin-arm64-none": { filename: archive } } }));
 		const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, SIGNING_FIXTURE: dir, NOTARY_STATUS: notary,
 			FIXTURE_BUN: process.execPath, FIXTURE_DISPATCHER: dispatcher,
-			GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY: "JYeswak/omp-kit-companion",
+			GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY: repository,
 			GITHUB_RUN_ID: "73", GITHUB_RUN_ATTEMPT: "1", RUNNER_TEMP: runner, GITHUB_SHA: sha, APPROVED_SHA: approved,
 			VERSION: version, SIGNING_MODE: mode, RELEASE_ON_GREEN: "false",
 			APPLE_DEVELOPER_ID_P12_B64: Buffer.from("fixture identity").toString("base64"), APPLE_DEVELOPER_ID_P12_PASSWORD: "fixture export passphrase",
