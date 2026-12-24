@@ -26,7 +26,7 @@ import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservation
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
 import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts"; import { settleLandCheckout } from "./checkout-settle-wire.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts"; import { acceptanceTrackerDetail, landAcceptanceRefusal } from "./bead-acceptance-intake.ts";
-import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
+import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; import { runLandFreshGate } from "./land-receipt.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
@@ -3158,7 +3158,7 @@ export async function exactParentCandidateGate(
 		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
 		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
-		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
+		run = await runLandFreshGate(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 }, candidate);
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
 	} finally {
