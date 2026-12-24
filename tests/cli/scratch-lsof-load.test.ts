@@ -156,18 +156,20 @@ test("LSOFLOAD1: one remaining recheck cannot strand a directory under a delete 
 		const verdict = inspectOne(dir, root, { ...deps, lsofSnapshot: new Set() });
 		expect(verdict?.action).toBe("REAP");
 		if (verdict === null) throw new Error("missing fixture verdict");
-		// The first rename uses one proof; only one remains before the delete rename.
-		let fuel = 2;
+		// Deterministic scripted probe sequence: two clear probes then a failed final proof; no live scan, no fuel race.
 		const probes: string[] = [];
+		const calls: Array<{ path: string; prior: string[] }> = [];
+		const script: Array<string[] | null> = [[], [], null];
 		const held = applyReap(dir, root, verdict, { ...deps, lsofSnapshot: null, scopedLsof: (path, _timeout, ...priorPaths) => {
-			if (fuel === 0) {
-				expect(priorPaths).toEqual([dir, probes[1]]);
-				return null;
-			}
-			fuel--;
-			probes.push(path);
-			return [];
+			calls.push({ path, prior: [...priorPaths] });
+			const next = script[calls.length - 1] ?? null;
+			if (probes.length < 2) probes.push(path);
+			return next;
 		} });
+		expect(calls).toHaveLength(3);
+		expect(calls.map((call) => call.path)).toEqual([dir, calls[1]!.path, `${calls[1]!.path}.delete-${process.pid}`]);
+		expect(calls[2]!.path.endsWith(`.delete-${process.pid}`)).toBe(true);
+		expect(calls[2]!.prior).toEqual([dir, calls[1]!.path]);
 		expect(probes).toHaveLength(2);
 		expect(probes[0]).toBe(dir);
 		expect(held).toMatchObject({ dir, action: "SKIP", reason: "final-delete-recheck-failed" });
@@ -299,23 +301,25 @@ test("LSOFLOAD1: the final bead lookup cannot hide an FD it opened and unlinked"
 	writeFileSync(join(dir, ".owner"), `label: bead\nrepo: ${repo}\nbead: ompkit-enec3\n`);
 	writeFileSync(join(dir, "payload"), "preserve");
 	const restoreXdg = isolateXdgState(repo);
-	let opened: number | undefined, nativeObserved = false;
+	let opened: number | undefined, nativeObserved = false, deletingPath: string | undefined;
 	try {
-		const run: ScratchRunner = (argv, opts) => {
+		const run: ScratchRunner = (argv, _opts) => {
 			if (argv[0] === "br") {
 				const qt = quarantineDir(home);
 				const deleting = existsSync(qt) ? readdirSync(qt).find(entry => entry.includes(".delete-")) : undefined;
 				if (deleting !== undefined && opened === undefined) {
 					const file = join(qt, deleting, "open-during-br");
+					deletingPath = join(qt, deleting, "open-during-br");
 					writeFileSync(file, "held");
 					opened = openSync(file, "r");
 					unlinkSync(file);
 				}
 				return { code: 0, stdout: '[{"status":"closed"}]', stderr: "" };
 			}
-			if (argv.join(" ") === "lsof -nP -Fn" && opened !== undefined) {
-				const result = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"], opts);
-				nativeObserved = result.code === 0 && result.stdout.includes("/open-during-br");
+			if (argv.join(" ") === "lsof -nP -Fn" && opened !== undefined && deletingPath !== undefined) {
+				// Scripted scanner: the unlinked FD is named deterministically; no real lsof/load race.
+				const result = { code: 0, stdout: `p${process.pid}\nf${opened}\nn${deletingPath}\n`, stderr: "" };
+				nativeObserved = result.stdout.includes("/open-during-br");
 				return result;
 			}
 			return { code: 1, stdout: "", stderr: "" };
