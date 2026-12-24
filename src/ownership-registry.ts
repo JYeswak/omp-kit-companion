@@ -403,6 +403,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		terminal: { outcome: "self-heals", producer: "src/checkout-reap-service.ts writeReapState after each completed row" },
 		census: null, noCensus: "one cursor per state root, rewritten in place; each run's receipt is a separate record", ownerBead: "ompkit-4ssfue.3",
 	},
+	{
+		id: "ovnfs-census-state", title: "OVNFS checkout census state $XDG_STATE_HOME/omp-kit/ovnfs-census.json (scoped baselines) and chief signal checkout-census.json",
+		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
+		writers: ["src/checkout-census.ts"],
+		cancel: "no cancel: each census run rewrites its scope's baseline entry in place and the chief signal is rewritten on --write",
+		crash: "a run interrupted before publication leaves the previous baseline and signal intact; the next run rewrites its scope's entry atomically",
+		respawn: "keyed by the scoped source path, not pid or session; a successor reads the same baseline and rewrites it",
+		terminal: { outcome: "self-heals", producer: "src/checkout-census.ts writeCensusBaseline and writeCensusSignal" },
+		census: null, noCensus: "one small baseline map per state root, rewritten in place; it is itself the census verdict read by doctor and the chief tick", ownerBead: "ompkit-4ssfue.5",
+	},
 ];
 
 /** Entries that account for an inventory row, for the coverage test and the doctor's row lookup. */

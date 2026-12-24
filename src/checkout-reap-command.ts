@@ -4,7 +4,8 @@
  */
 import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
-import type { DataSchema } from "./commands.ts";
+import type { Command, DataSchema } from "./commands.ts";
+import { censusCommandData } from "./checkout-census.ts";
 import { serviceHome } from "./service.ts";
 import { appendLog } from "./scratch.ts";
 import {
@@ -34,6 +35,32 @@ export const checkoutData: DataSchema = { type: "object", required: ["overall"],
 	scratchKept: { type: "array", items: { type: "string" } }, argvRefusal: { type: ["string", "null"] }, plan: { type: "object" },
 	statePath: { type: "string" }, lastRun: { type: ["object", "null"] },
 } };
+
+export const CHECKOUTS_COMMAND: Command = {
+	name: "checkouts",
+	description: "Inventory ovnfs checkouts fleet-wide and reap them by rule: archive the diff and untracked files first (checkout.patch plus manifest, verified by git apply --check against the recorded HEAD tree), then remove idle checkouts with an empty diff. Active checkouts are never touched; landed or empty checkouts go first. plan is read-only; reap needs --apply --yes.",
+	usage: "checkouts plan|reap|reaper|census [--idle-days N] [--batch-size N] [--source DIR] [--write] [--sizes] [--timeout-ms N] [--apply --yes]", flags: [], subcommands: [
+		{ name: "plan", description: "Read-only inventory of every checkout with idle age, diff state, best-effort bytes and eligibility; changes nothing", usage: "checkouts plan [--idle-days N]", flags: [
+			{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7, minimum 3 = 72 h floor): only checkouts untouched this long are eligible" },
+		], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
+		{ name: "reap", description: "Bounded resumable reap: verify custody, respect owner stamps, lease, identity and fingerprint fences, remove only fenced rows, keep a cursor at $XDG_STATE_HOME/omp-kit/ovnfs-reap.json and emit one schema-pinned receipt; a deadline or budget refusal exits 3 and keeps partial progress", usage: "checkouts reap [--idle-days N] [--batch-size N] [--budget-s N] [--budget-bytes N] --apply --yes", flags: [
+			{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7, minimum 3 = 72 h floor; automatic runs never remove checkouts with own work)" },
+			{ name: "--batch-size", value: "N", description: "Rows considered in one run (default 100, 1..1000); remaining rows stay pending for the next run" },
+			{ name: "--budget-s", value: "N", description: "Wall-clock budget in seconds (default 600); a run not starting with its reserve left stops with exit 3" },
+			{ name: "--budget-bytes", value: "N", description: "Allocated-byte budget for one run; a row that would exceed it stops the run with exit 3" },
+			{ name: "--apply", description: "Request guarded apply" },
+			{ name: "--yes", description: "Confirm the apply in noninteractive mode" },
+		], example: "omp-kit checkouts reap --apply --yes --batch-size 100 --json", runnable: false, mutation: true, dataSchema: checkoutData },
+		{ name: "reaper", description: "Read-only status of the installed ai.zeststream.ovnfs-reaper label: scope argv, duplicate reaper labels, scratch jobs left alone, install plan paths and the last run receipt", usage: "checkouts reaper", flags: [], example: "omp-kit checkouts reaper --json", runnable: false, dataSchema: checkoutData },
+		{ name: "census", description: "Read-only scoped checkout census: owner/touched/size unknowns, deduplicated unlanded OID loss, allocated byte census and one orphan/growth threshold verdict; --write records the baseline and chief signal without mutating custody", usage: "checkouts census [--source DIR] [--write] [--sizes] [--timeout-ms N]", flags: [
+			{ name: "--source", value: "DIR", description: "Absolute project source directory to scope the census" },
+			{ name: "--write", description: "Record the census baseline and chief signal (no checkout is changed)" },
+			{ name: "--sizes", description: "Measure allocated bytes per checkout (otherwise size is unknown)" },
+			{ name: "--timeout-ms", value: "N", description: "Overall census deadline in milliseconds (default 60000)" },
+			{ name: "--timeout-s", value: "N", description: "Overall census deadline in seconds" },
+		], example: "omp-kit checkouts census --source \"$PWD\" --write --json", runnable: false, dataSchema: censusCommandData },
+	], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData,
+};
 
 function refusal(code: string, message: string, remediation: string): CliResult {
 	return { code: 2, data: { overall: "NOT_RUN" }, errors: [{ code, message, remediation }], verification: "NOT_RUN" };
