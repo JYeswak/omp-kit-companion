@@ -393,6 +393,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "cache files are an optional read-through optimization under the per-user state dir; no doctor census reads them",
 		ownerBead: "ompkit-lanespawn1-y96sp8",
 	},
+	{
+		id: "ovnfs-reap-state", title: "OVNFS reaper state $XDG_STATE_HOME/omp-kit/ovnfs-reap.json (order, completed cursor, receipt) and its .ovnfs-reap.json.<pid>.<rand>.tmp",
+		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
+		writers: ["src/checkout-reap-service.ts"],
+		cancel: "no cancel: every run rewrites the durable cursor in place; a completed checkout is removed from order and appended to completed",
+		crash: "a crash between writeSync and renameSync leaves a .ovnfs-reap.json.<pid>.<rand>.tmp beside the target; the durable cursor keeps its last renamed value and the next run writes its own temp name",
+		respawn: "keyed by the state-root path, not pid or session; the next reaper run resumes the same order and completed cursor, and the pid names only the atomic-write temp",
+		terminal: { outcome: "self-heals", producer: "src/checkout-reap-service.ts writeReapState after each completed row" },
+		census: null, noCensus: "one cursor per state root, rewritten in place; each run's receipt is a separate record", ownerBead: "ompkit-4ssfue.3",
+	},
 ];
 
 /** Entries that account for an inventory row, for the coverage test and the doctor's row lookup. */

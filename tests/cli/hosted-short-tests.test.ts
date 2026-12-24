@@ -23,6 +23,8 @@ const STORE_HELPERS = [
 	"kitlib_tmp.py",
 	"kitlib_proc.py",
 	"suite-metrics.py",
+	"pinned_python.py",
+	"fixed-env.sh",
 ];
 
 type Step = { name?: string; run?: string };
