@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { parseRuleManifest } from "../../src/diagnostics.ts";
 import { countCaseRows } from "../../src/test-runner.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
@@ -375,16 +375,16 @@ const runStagedSdkSeed = (root: string) => runBounded(
 	},
 );
 
-test("native release SDK judging closure refuses either missing kitlib dependency", async () => {
+test("native release SDK judging closure refuses missing runtime dependencies", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const files = staged.files.filter(file => file === sdkSeedEntry ||
 		file === "tests/cli/kit-sdk-source.ts" || file.startsWith("src/"));
-	for (const module of ["lock.ts", "proc.ts"]) {
-		const root = join(output, `sdk-seed-without-${module}`);
+	for (const module of ["kitlib/lock.ts", "kitlib/proc.ts", "state-root.ts"]) {
+		const root = join(output, `sdk-seed-without-${basename(module)}`);
 		// Copy only the runtime source from the verified archive. Each plant
 		// omits one dependency without changing the shared staged package.
 		for (const file of files) {
-			if (file === `src/kitlib/${module}`) continue;
+			if (file === `src/${module}`) continue;
 			const target = join(root, file);
 			mkdirSync(dirname(target), { recursive: true });
 			cpSync(join(staged.root, file), target);
@@ -393,9 +393,9 @@ test("native release SDK judging closure refuses either missing kitlib dependenc
 		const error = new TextDecoder().decode(seed.stderr);
 		expect(seed.timed_out || seed.killed).toBe(false);
 		expect(seed.rc, error).toBe(1);
-		expect(error).toContain(`Cannot find module './kitlib/${module}'`);
+		expect(error).toContain(`Cannot find module './${module}'`);
 	}
-}, fixtureDeadlineS(25) * 1_000); // Two bounded 10s seed runs plus fixture overhead.
+}, fixtureDeadlineS(35) * 1_000); // Three bounded 10s seed runs plus fixture overhead.
 
 test("native release ships and runs the declared SDK judging files", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
