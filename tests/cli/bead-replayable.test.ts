@@ -8,7 +8,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseBoxes, verifyBead } from "../../src/verify.ts";
-import { changeIdentity, writeApproval } from "../../src/approval-binding.ts";
+import { changeIdentity, writeApproval, type ChangeIdentity } from "../../src/approval-binding.ts";
 import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -213,8 +213,19 @@ async function exportRepo(): Promise<{ dir: string; sha: string }> {
 	return { dir, sha: await git("rev-parse", "HEAD") };
 }
 
+const verifyCache = new Map<string, Promise<boolean>>();
+const identityCache = new Map<string, Promise<ChangeIdentity | null>>();
 /** Does `omp-kit verify` refuse this acceptance ACCEPTANCE_NOT_REPLAYABLE? (dry run against a fake tracker). */
-async function verifyRefuses(acceptance: string, repo: { dir: string; sha: string }): Promise<boolean> {
+function verifyRefuses(acceptance: string, repo: { dir: string; sha: string }): Promise<boolean> {
+	const key = `${repo.sha}\0${acceptance}`;
+	const cached = verifyCache.get(key);
+	if (cached !== undefined) return cached;
+	const pending = verifyRefusesOnce(acceptance, repo);
+	verifyCache.set(key, pending);
+	return pending;
+}
+
+async function verifyRefusesOnce(acceptance: string, repo: { dir: string; sha: string }): Promise<boolean> {
 	const { dir, br } = fakeBr([{ id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-26T00:00:00Z", labels: [], acceptance_criteria: acceptance }]);
 	const beads = join(dir, ".beads");
 	mkdirSync(beads);
@@ -223,7 +234,13 @@ async function verifyRefuses(acceptance: string, repo: { dir: string; sha: strin
 	// AUTHORVERIFY1 (ompkit-az30ri): every close now rests on the reviewer's recorded approval, so the fixture
 	// records one for this bead's acceptance and the export, in a fixture-owned state dir.
 	const fixtureEnv = { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, BR_REAL: br, BEADS_DB: database, BEADS_DIR: beads, XDG_STATE_HOME: join(dir, "kit-state") } as Record<string, string>;
-	const identity = changeIdentity(repo.dir, repo.sha, fixtureEnv);
+	const identityKey = `${repo.dir}\0${repo.sha}`;
+	let pendingIdentity = identityCache.get(identityKey);
+	if (pendingIdentity === undefined) {
+		pendingIdentity = Promise.resolve(changeIdentity(repo.dir, repo.sha, fixtureEnv));
+		identityCache.set(identityKey, pendingIdentity);
+	}
+	const identity = await pendingIdentity;
 	if (identity === null) throw new Error("fixture identity unreadable");
 	writeApproval(fixtureEnv, {
 		schema: 1, bead: "kit-1", export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
@@ -242,9 +259,17 @@ async function verifyRefuses(acceptance: string, repo: { dir: string; sha: strin
 	return res.code === "ACCEPTANCE_NOT_REPLAYABLE";
 }
 
+const lintCache = new Map<string, Promise<boolean>>();
 /** Does the create lint refuse it r-verify-replayable? (other checks do not count). */
-const lintRefuses = async (acceptance: string) => (await create(acceptance)).err.includes("r-verify-replayable");
+const lintRefuses = (acceptance: string): Promise<boolean> => {
+	const cached = lintCache.get(acceptance);
+	if (cached !== undefined) return cached;
+	const pending = create(acceptance).then(res => res.err.includes("r-verify-replayable"));
+	lintCache.set(acceptance, pending);
+	return pending;
+};
 
+const ALL_LIVE = "- [ ] [a] [live] on the installed kit `sh scripts/ok.sh` -> rc 0; planted negative refused";
 const PARITY: string[] = [
 	"- [ ] [a] [build] widget builds `sh scripts/ok.sh` -> prints ok; planted negative refused",
 	"- [ ] [a] [build] widget builds and the UI looks right; planted negative refused",
@@ -253,7 +278,7 @@ const PARITY: string[] = [
 	"- [ ] [a] [after 7d] widget holds `sh scripts/ok.sh` -> rc 0; planted negative refused",
 	"- [ ] [a] `sh scripts/ok.sh` -> rc 0 letter only, no phase; planted negative refused",
 	"- [ ] [build] phase only `sh scripts/ok.sh` -> rc 0; planted negative refused",
-	"- [ ] [a] [live] on the installed kit `sh scripts/ok.sh` -> rc 0; planted negative refused",
+	ALL_LIVE,
 	"- [x] [a] [build] ticked but names no command; planted negative refused",
 	"- [ ] [v] [live] verification note\n- [ ] [a] [landed] widget lands `sh scripts/ok.sh` -> rc 0; planted negative refused",
 	"- [ ] [a] [build] exit-only `sh scripts/ok.sh`; planted negative refused",
@@ -266,17 +291,25 @@ const PARITY: string[] = [
 
 /** Fixtures on which a judge disagrees with what verify does. */
 async function divergences(judge: (acceptance: string) => Promise<boolean> | boolean, repo: { dir: string; sha: string }): Promise<string[]> {
-	const out: string[] = [];
-	for (const acceptance of PARITY) if ((await judge(acceptance)) !== (await verifyRefuses(acceptance, repo))) out.push(acceptance);
-	return out;
+	const rows = await Promise.all(PARITY.map(async acceptance => {
+		const [judged, verified] = await Promise.all([judge(acceptance), verifyRefuses(acceptance, repo)]);
+		return { acceptance, judged, verified };
+	}));
+	return rows.filter(row => row.judged !== row.verified).map(row => row.acceptance);
 }
 
 test("REPLAYABLE1 parity: on every fixture box the create lint refuses exactly what omp-kit verify refuses ACCEPTANCE_NOT_REPLAYABLE", async () => {
 	const repo = await exportRepo();
 	const diverged = await divergences(lintRefuses, repo);
-	// MINDS1-S1: the only allowed split is a literal prints box verify can still replay.
+	// Two allowed splits: MINDS1-S1's literal prints box (create lint refuses, verify replays) and
+	// ALLLIVE1's all-[live] bead (verify refuses as a whole-bead needs-spec rule, create lint admits its box grammar).
 	expect(diverged.length).toBeGreaterThan(0);
 	for (const acceptance of diverged) {
+		if (acceptance === ALL_LIVE) {
+			expect(await verifyRefuses(acceptance, repo)).toBe(true);
+			expect(await lintRefuses(acceptance)).toBe(false);
+			continue;
+		}
 		expect(acceptance).toMatch(/->\s*prints\s+/i);
 		expect(await verifyRefuses(acceptance, repo)).toBe(false);
 		expect(await lintRefuses(acceptance)).toBe(true);
@@ -289,5 +322,5 @@ test("REPLAYABLE1 parity: on every fixture box the create lint refuses exactly w
 	const secondCopy = (acceptance: string) => !acceptance.split("\n").every(line => line.startsWith("- [ ] [v]") || /^- \[[ xX]\] \[[a-z]\] \[(?:build|landed|live|after)\] [^`]*`[^`]+`/.test(line));
 	// It also admits every box whose first span is not the judged command (exit-only and quoted obligations)
 	// and every box with an obligation arrow before its command.
-	expect(await divergences(secondCopy, repo)).toEqual([PARITY[5]!, PARITY[6]!, PARITY[10]!, ...QUOTED_OBLIGATIONS, ...ARROW_BEFORE]);
+	expect(await divergences(secondCopy, repo)).toEqual([PARITY[5]!, PARITY[6]!, ALL_LIVE, PARITY[10]!, ...QUOTED_OBLIGATIONS, ...ARROW_BEFORE]);
 }, 120_000);
