@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyTreeSync } from "./kitlib/copy.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { snapshotWatched } from "./operator-snapshot.ts";
@@ -350,13 +351,7 @@ function captureUndoBackup(
 		const packageTreeHash = pluginPathHash(before.link_path);
 		const packageBackup = join(stateRoot, `${backupName}.package`);
 		try {
-			cpSync(before.link_path, packageBackup, {
-				recursive: true,
-				dereference: false,
-				errorOnExist: true,
-				force: false,
-				preserveTimestamps: true,
-			});
+			copyTreeSync(before.link_path, packageBackup, { preserveTimestamps: true });
 			if (pluginPathHash(packageBackup) !== packageTreeHash || pluginPathHash(before.link_path) !== packageTreeHash)
 				throw new Error("PLUGIN_PACKAGE_CHANGED_DURING_BACKUP");
 		} catch (error) {
@@ -482,13 +477,7 @@ function restorePluginFilesystem(
 		const packageBackup = join(stateRoot, backup.package_backup);
 		if (filesystemKind(packageBackup) !== "DIRECTORY" || pluginPathHash(packageBackup) !== backup.package_tree_hash)
 			throw new Error("PLUGIN_UNDO_PACKAGE_BACKUP_INVALID");
-		cpSync(packageBackup, linkPath, {
-			recursive: true,
-			dereference: false,
-			errorOnExist: true,
-			force: false,
-			preserveTimestamps: true,
-		});
+		copyTreeSync(packageBackup, linkPath, { preserveTimestamps: true });
 		if (pluginPathHash(linkPath) !== backup.package_tree_hash)
 			throw new Error("PLUGIN_UNDO_PACKAGE_RESTORE_MISMATCH");
 	} else if (backup.package_state !== "ABSENT") throw new Error("PLUGIN_UNDO_PACKAGE_STATE_INVALID");
