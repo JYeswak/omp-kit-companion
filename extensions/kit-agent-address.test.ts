@@ -9,7 +9,7 @@ function writeEvent(path: string, text: string, isError = true): AgentAddressEve
 	return { toolName: "write", input: { path, content: "hello" }, content: [{ type: "text", text }], isError };
 }
 
-const liveDeps = { resolveLiveSeat: (pid: number) => (pid === 7583 ? { pid: 32305, name: "PeachLeopard" } : null) };
+const liveDeps = { resolveLiveSeat: (_pid: number) => ({ pid: 32305, name: "PeachLeopard" }) };
 const noLiveDeps = { resolveLiveSeat: () => null };
 const scratch = ownedTmp("agent-address", { bead: "ompkit-rhy9.46" });
 afterAll(() => scratch.cleanup());
@@ -33,18 +33,20 @@ describe("kit-agent-address", () => {
 		expect(out?.content[0]?.text.toLowerCase()).toContain("resend there");
 	});
 
-	test("timed out undelivered", () => {
+	test("timed out delivery is not called undelivered", () => {
 		const out = rewriteAgentAddressResult(writeEvent("agent://32305", "Delivery unconfirmed (timed out)"));
 		expect(out?.isError).toBe(true);
-		expect(out?.content[0]?.text).toContain("undelivered, seat frozen or restarting");
+		expect(out?.content[0]?.text).toContain("delivery not confirmed: it may have arrived");
+		expect(out?.content[0]?.text).toContain("history://32305");
+		expect(out?.content[0]?.text).not.toContain("undelivered");
 	});
 
-	test("timed out red without handler", () => {
-		// Raw omp failure has no undelivered label; only the handler rewrite adds it.
-		const raw = "Delivery unconfirmed (timed out)";
-		expect(raw).not.toContain("undelivered, seat frozen or restarting");
-		const out = rewriteAgentAddressResult(writeEvent("agent://32305", raw));
-		expect(out?.content[0]?.text).toContain("undelivered, seat frozen or restarting");
+	test("dead process wins over the timeout sentence", () => {
+		const raw = "Failed: 91261 is not running. Delivery unconfirmed (timed out).";
+		const out = rewriteAgentAddressResult(writeEvent("agent://91261", raw), liveDeps);
+		expect(out?.content[0]?.text).toContain("agent://32305");
+		expect(out?.content[0]?.text).toContain("PeachLeopard");
+		expect(out?.content[0]?.text).not.toContain("delivery not confirmed");
 	});
 
 	test("dead pid without live session", () => {

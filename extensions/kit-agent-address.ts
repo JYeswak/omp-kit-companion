@@ -86,34 +86,35 @@ export function rewriteAgentAddressResult(event: AgentAddressEvent, deps: AgentA
 	const match = AGENT_PATH_RE.exec(path);
 	if (!match) return undefined;
 	const text = textOf(event);
-	if (text.includes("resend there") || text.includes("undelivered, seat frozen or restarting")) return undefined;
+	if (text.includes("resend there") || text.includes("delivery not confirmed:")) return undefined;
 
 	if (!event.isError) return undefined;
 
-	// Timed-out / unconfirmed delivery: label it, never retry.
-	if (TIMEOUT_RES.some(re => re.test(text))) {
-		return { isError: true, content: [{ type: "text", text: `${text}\nundelivered, seat frozen or restarting` }] };
+	const deadFromContent = DEAD_PID_RES.flatMap(re => { const m = re.exec(text); return m ? [Number(m[1])] : []; })[0];
+	const hasDeadSignal = deadFromContent !== undefined || DEAD_PID_RES.some(re => re.test(text));
+	const deadPid = deadFromContent ?? Number(match[1]);
+	if (hasDeadSignal) {
+		const home = deps.home ?? homedir();
+		const live = deps.resolveLiveSeat
+			? deps.resolveLiveSeat(deadPid)
+			: defaultResolveLiveSeat(home, deadPid);
+		if (!live) {
+			return { isError: true, content: [{ type: "text", text: `${text}\nNo live seat shares this session; no address inferred.` }] };
+		}
+		const name = live.name ?? deps.lookupAgentName?.(live.pid);
+		const named = name ? ` (${name})` : "";
+		return {
+			isError: true,
+			content: [{ type: "text", text: `Failed: ${deadPid} is not running. The same session is live at agent://${live.pid}${named}. Resend there; the original message was not delivered.` }],
+		};
 	}
 
-	const deadFromContent = DEAD_PID_RES.flatMap(re => { const m = re.exec(text); return m ? [Number(m[1])] : []; })[0];
-	const deadPid = deadFromContent ?? Number(match[1]);
-	if (!deadFromContent && !DEAD_PID_RES.some(re => re.test(text))) {
-		// Generic failure on an agent:// write with no dead-pid signal: leave it.
-		return undefined;
+	// Timed-out / unconfirmed delivery: label it, never retry.
+	if (TIMEOUT_RES.some(re => re.test(text))) {
+		const seen = `history://${match[1]}`;
+		return { isError: true, content: [{ type: "text", text: `${text}\ndelivery not confirmed: it may have arrived. Check ${seen} before you send again (seat busy, frozen or restarting)` }] };
 	}
-	const home = deps.home ?? homedir();
-	const live = deps.resolveLiveSeat
-		? deps.resolveLiveSeat(deadPid)
-		: defaultResolveLiveSeat(home, deadPid);
-	if (!live) {
-		return { isError: true, content: [{ type: "text", text: `${text}\nNo live seat shares this session; no address inferred.` }] };
-	}
-	const name = live.name ?? deps.lookupAgentName?.(live.pid);
-	const named = name ? ` (${name})` : "";
-	return {
-		isError: true,
-		content: [{ type: "text", text: `Failed: ${deadPid} is not running. The same session is live at agent://${live.pid}${named}. Resend there; the original message was not delivered.` }],
-	};
+	return undefined;
 }
 
 export default async function kitAgentAddress(pi: { on: (hook: string, handler: (event: AgentAddressEvent) => unknown) => void }, deps: AgentAddressDeps = {}): Promise<void> {
