@@ -152,7 +152,14 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	// case, a lock-contention case) still win via ??=.
 	const cwdKey = createHash("sha256").update(realpathSync(cwd)).digest("hex").slice(0, 16);
 	for (const [key, value] of Object.entries(fixtureDiskObservation(cwd))) env[key] ??= value;
-	env.XDG_STATE_HOME ??= join(scratch, `xdg-state-${cwdKey}`);
+	// Isolate HOME and XDG_STATE_HOME from the runner; a case's explicit value wins, the runner's inherited value never does.
+	if (env.HOME === undefined || env.HOME === process.env.HOME) {
+		env.HOME = join(scratch, `home-${cwdKey}`);
+		mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
+	}
+	if (env.XDG_STATE_HOME === undefined || env.XDG_STATE_HOME === process.env.XDG_STATE_HOME) {
+		env.XDG_STATE_HOME = join(scratch, `xdg-state-${cwdKey}`);
+	}
 
 	if (options.tmuxPane === null) delete env.TMUX_PANE;
 	else env.TMUX_PANE = options.tmuxPane ?? "%60";
