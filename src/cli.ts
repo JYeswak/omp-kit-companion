@@ -156,7 +156,7 @@ import { agentMailRetentionRoot, retainAgentMailRotations } from "./am-retain.ts
 import { retainFleetCaches } from "./cache-retain.ts";
 import { beadsMigrateCommand } from "./beads-migrate.ts"; import { beadsRepairAcceptanceShapeCommand } from "./beads-acceptance-repair.ts";
 import { cleanClosesCommand } from "./clean-closes.ts";
-import { BRIEF_SCRATCH_CREATE, briefContract, briefCandidates, renderBrief } from "./brief.ts";
+import { BRIEF_SCRATCH_CREATE, briefCacheDir, briefContract, briefCandidates, renderBrief } from "./brief.ts";
 import { buildExplainReport } from "./explain.ts";
 import { toolsVerifyCommand } from "./tools-manifest.ts"; import { loopCommand, tickCommand } from "./tick-loop.ts";
 import { toolsCatalogCommand } from "./tool-catalog.ts";
@@ -5070,7 +5070,7 @@ registerCommandHandler("brief", async request => {
 	const repo = request.flags.get("--repo");
 	if (typeof repo !== "string") return refusal("MISSING_REPO", "brief requires --repo PATH", "Run omp-kit brief --repo PATH.");
 	try {
-		const contract = await briefContract(repo);
+		const contract = await briefContract(repo, undefined, { cacheDir: briefCacheDir(), fresh: true });
 		const paths = request.flags.get("--paths");
 		const candidates = await briefCandidates(contract, typeof paths === "string" ? paths.split("\n") : []);
 		return { code: 0, data: { ...contract, candidates, text: renderBrief(contract, candidates) }, verification: "UNVERIFIED" };

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./kitlib/run.ts";
@@ -37,6 +37,89 @@ export function briefKitRelease(): string {
 /** Committed blob bodies by object id: content-addressed, so a per-process cache never goes stale. */
 const blobCache = new Map<string, string>();
 const BLOB_CACHE_CAP = 4096;
+
+interface BriefCacheEntry { schema: 1; repo: string; rev: string; kit: string; hooksPath: string; hooksFingerprint: string; contract: BriefContract }
+const briefMemoryCache = new Map<string, BriefContract>();
+const briefRefreshing = new Set<string>();
+
+/** Per-user brief cache. A caller may pass an explicit home/state location; absent one disables caching. */
+export function briefCacheDir(env: Readonly<Record<string, string | undefined>> = process.env, home: string | undefined = env.HOME): string | undefined {
+	const base = env.XDG_STATE_HOME && env.XDG_STATE_HOME !== "" ? env.XDG_STATE_HOME : home;
+	if (!base || !isAbsolute(base)) return undefined;
+	return join(base, env.XDG_STATE_HOME && env.XDG_STATE_HOME !== "" ? "omp-kit" : join(".local", "state", "omp-kit"), "brief-cache");
+}
+
+function briefCacheKey(repo: string, rev: string, kit: string): string {
+	return hash(`${repo}\0${rev}\0${kit}`);
+}
+
+function briefLatestFile(cacheDir: string, repo: string): string {
+	return join(cacheDir, `latest-${hash(repo)}.json`);
+}
+
+function briefHooksFingerprint(hooksPath: string): string {
+	const rows: string[] = [];
+	const visit = (directory: string, prefix: string) => {
+		let names: string[];
+		try { names = readdirSync(directory).sort(); } catch { return; }
+		for (const name of names) {
+			const path = join(directory, name);
+			const relativePath = prefix ? `${prefix}/${name}` : name;
+			try {
+				const info = statSync(path);
+				rows.push(`${relativePath}\0${info.size}\0${Math.trunc(info.mtimeMs)}`);
+				if (info.isDirectory()) visit(path, relativePath);
+			} catch { /* a disappearing hook is represented by its absence */ }
+		}
+	};
+	visit(hooksPath, "");
+	return hash(rows.join("\n"));
+}
+
+function parseBriefCacheEntry(raw: string, expectedRepo?: string): BriefCacheEntry | undefined {
+	try {
+		const value = JSON.parse(raw) as Partial<BriefCacheEntry>;
+		if (value.schema !== 1 || typeof value.repo !== "string" || typeof value.rev !== "string" || typeof value.kit !== "string" || typeof value.hooksPath !== "string" || typeof value.hooksFingerprint !== "string" || !value.contract) return undefined;
+		if (expectedRepo !== undefined && value.repo !== expectedRepo) return undefined;
+		if (value.contract.repo !== value.repo || typeof value.contract.marker !== "string" || !Array.isArray(value.contract.rules) || !Array.isArray(value.contract.members)) return undefined;
+		return value as BriefCacheEntry;
+	} catch {
+		return undefined;
+	}
+}
+
+function readBriefCacheFile(path: string, expectedRepo?: string): BriefCacheEntry | undefined {
+	try { return parseBriefCacheEntry(readFileSync(path, "utf8"), expectedRepo); } catch { return undefined; }
+}
+
+function readLatestBriefCache(cacheDir: string, repo: string): BriefCacheEntry | undefined {
+	return readBriefCacheFile(briefLatestFile(cacheDir, repo), repo);
+}
+
+function removeDeadBriefCaches(cacheDir: string): void {
+	let names: string[];
+	try { names = readdirSync(cacheDir); } catch { return; }
+	for (const name of names) {
+		if (!name.startsWith("latest-") || !name.endsWith(".json")) continue;
+		const path = join(cacheDir, name);
+		const entry = readBriefCacheFile(path);
+		if (entry && existsSync(entry.repo)) continue;
+		try { unlinkSync(path); } catch { /* another writer may have removed it */ }
+	}
+}
+
+function writeBriefCache(cacheDir: string, entry: BriefCacheEntry): void {
+	if (!entry.contract || typeof entry.contract.marker !== "string") return;
+	const payload = JSON.stringify(entry);
+	try {
+		mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+		removeDeadBriefCaches(cacheDir);
+		const target = briefLatestFile(cacheDir, entry.repo);
+		const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+		writeFileSync(temporary, payload, { mode: 0o600 });
+		renameSync(temporary, target);
+	} catch { /* cache is an optimization; a failed write never changes the contract */ }
+}
 
 /**
  * Vocabulary is attached only to observed members, never to a repository name. BRIEFSCOPE1 (ompkit-1ra0d.59):
@@ -101,10 +184,47 @@ export function memberRemedies(source: string): { refusals: string[]; remedies: 
 }
 
 /**
+ * Read every committed source member through one `git cat-file --batch`; a single `git` child
+ * replaces one process per script. Any batch failure falls back to the bounded per-object reads.
+ */
+async function prefetchScriptBlobs(repo: string, committed: ReadonlyMap<string, string>, exec: BriefExec): Promise<void> {
+	const oids = [...new Set([...committed.entries()]
+		.filter(([rel]) => /^scripts\/(?:check-staged-.*\.sh|fresh-gate\.sh)$/.test(rel))
+		.map(([, oid]) => oid)
+		.filter(oid => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid) && !blobCache.has(oid)))];
+	if (!oids.length) return;
+	const result = await exec("sh", ["-c", 'printf "%s\\n" "$@" | git cat-file --batch', "brief-cat-file", ...oids], { cwd: repo, timeout: 3000 });
+	if (result.code === 0 && result.stdout) {
+		const bytes = Buffer.from(result.stdout, "utf8");
+		let at = 0;
+		for (let index = 0; index < oids.length; index++) {
+			const newline = bytes.indexOf(10, at);
+			if (newline < 0) break;
+			const header = bytes.subarray(at, newline).toString("utf8");
+			at = newline + 1;
+			const matched = /^([0-9a-f]+) (\S+) (\d+)$/.exec(header);
+			if (!matched || matched[1] !== oids[index] || matched[2] !== "blob") continue;
+			const size = Number(matched[3]);
+			if (!Number.isSafeInteger(size) || size < 0 || at + size > bytes.length) break;
+			blobCache.set(matched[1]!, bytes.subarray(at, at + size).toString("utf8"));
+			at += size;
+			if (bytes[at] === 10) at += 1;
+		}
+	}
+	const missing = oids.filter(oid => !blobCache.has(oid));
+	for (const oid of missing) {
+		const shown = await exec("git", ["cat-file", "blob", oid], { cwd: repo, timeout: 3000 });
+		if (shown.code !== 0) throw new Error(`brief: cannot read git blob ${oid}`);
+		if (blobCache.size >= BLOB_CACHE_CAP) blobCache.clear();
+		blobCache.set(oid, shown.stdout);
+	}
+}
+
+/**
  * Read the hook location Git actually resolves (including core.hooksPath), plus source staged checks
  * at `rev` (default HEAD). `kit` defaults to the running release.
  */
-export async function briefContract(repoPath: string, exec: BriefExec = execute, options: { rev?: string; kit?: string } = {}): Promise<BriefContract> {
+export async function briefContract(repoPath: string, exec: BriefExec = execute, options: { rev?: string; kit?: string; cacheDir?: string; fresh?: boolean } = {}): Promise<BriefContract> {
 	const rev = options.rev ?? "HEAD";
 	const kit = options.kit ?? briefKitRelease();
 	const cwd = realpathSync(resolve(repoPath));
@@ -114,6 +234,24 @@ export async function briefContract(repoPath: string, exec: BriefExec = execute,
 	const found = await exec("git", ["rev-parse", "--git-path", "hooks"], { cwd: repo, timeout: 3000 });
 	if (found.code !== 0) throw new Error("brief: cannot resolve installed hooks");
 	const hooks = resolve(repo, found.stdout.trim());
+	const cacheDir = options.cacheDir;
+	let cacheRev = rev;
+	let hooksFingerprint: string | undefined;
+	if (cacheDir) {
+		const resolved = await exec("git", ["rev-parse", "--verify", `${rev}^{commit}`], { cwd: repo, timeout: 3000 });
+		if (resolved.code === 0 && resolved.stdout.trim()) cacheRev = resolved.stdout.trim();
+		hooksFingerprint = briefHooksFingerprint(hooks);
+		if (!options.fresh) {
+			const memKey = briefCacheKey(repo, cacheRev, `${kit}\0${hooksFingerprint}`);
+			const memory = briefMemoryCache.get(memKey);
+			if (memory) return memory;
+			const disk = readLatestBriefCache(cacheDir, repo);
+			if (disk && disk.rev === cacheRev && disk.kit === kit && disk.hooksPath === hooks && disk.hooksFingerprint === hooksFingerprint) {
+				briefMemoryCache.set(memKey, disk.contract);
+				return disk.contract;
+			}
+		}
+	}
 	const members: BriefMember[] = [];
 	const rules: BriefRule[] = [];
 	let installed = false;
@@ -126,6 +264,7 @@ export async function briefContract(repoPath: string, exec: BriefExec = execute,
 		const [, type, oid] = entry.slice(0, tab).split(" ");
 		if (tab > 0 && type === "blob" && oid) committed.set(entry.slice(tab + 1), oid);
 	}
+	await prefetchScriptBlobs(repo, committed, exec);
 	const readHead = async (path: string): Promise<string | undefined> => {
 		const rel = relative(repo, path);
 		const oid = committed.get(rel);
@@ -181,7 +320,14 @@ export async function briefContract(repoPath: string, exec: BriefExec = execute,
 		{ member: "process:BRIEFCONTRACT1", refuses: "DONE without clean changed-path preflight evidence", compliant: "before DONE run sh scripts/commit-preflight.sh --files <every changed path>; report the exact command and its commit-preflight: ... 0 refused/unjudged ... staged-only output. --tests affected is recommended before land, remote on Contabo only (threshold 80 files; above that GitHub on a throwaway branch, one-line count/green or red/seconds, not run if no worker; never Studio)", topic: "preflight" },
 	);
 	const digest = hash(JSON.stringify({ repo, kit, members, rules }));
-	return { repo, installed, digest, marker: `omp-kit-brief: ${repo} ${digest}`, rules, members, kit };
+	const contract: BriefContract = { repo, installed, digest, marker: `omp-kit-brief: ${repo} ${digest}`, rules, members, kit };
+	if (cacheDir) {
+		const fingerprint = hooksFingerprint ?? briefHooksFingerprint(hooks);
+		const entry: BriefCacheEntry = { schema: 1, repo, rev: cacheRev, kit, hooksPath: hooks, hooksFingerprint: fingerprint, contract };
+		briefMemoryCache.set(briefCacheKey(repo, cacheRev, `${kit}\0${fingerprint}`), contract);
+		writeBriefCache(cacheDir, entry);
+	}
+	return contract;
 }
 
 export interface BriefCandidate { path: string; sha: string; bead: string; line: number; hunk: string; review: string }
@@ -355,8 +501,10 @@ export const BRIEF_WINDOW_MINUTES = 30;
 export const BRIEF_WINDOW_REVS = 16;
 
 /** True when `lines` carries the marker of HEAD or of a first-parent ancestor superseded within the window. */
-export async function briefMarkerAccepted(current: BriefContract, lines: ReadonlySet<string>, exec: BriefExec = execute, now = Date.now()): Promise<boolean> {
+export async function briefMarkerAccepted(current: BriefContract, lines: ReadonlySet<string>, exec: BriefExec = execute, now = Date.now(), cacheDir?: string): Promise<boolean> {
 	if (lines.has(current.marker)) return true;
+	const markerPrefix = `omp-kit-brief: ${current.repo} `;
+	if (![...lines].some(line => line.startsWith(markerPrefix))) return false;
 	const log = await exec("git", ["log", "--first-parent", `--max-count=${BRIEF_WINDOW_REVS + 1}`, "--format=%H %ct", "HEAD", "--"], { cwd: current.repo, timeout: 3000 });
 	if (log.code !== 0) return false;
 	const revs = log.stdout.trim().split("\n").map(line => line.split(" "));
@@ -364,7 +512,7 @@ export async function briefMarkerAccepted(current: BriefContract, lines: Readonl
 		// revs[k]'s contract was current until revs[k - 1] landed.
 		if (Number(revs[k - 1]![1]) * 1000 < now - BRIEF_WINDOW_MINUTES * 60_000) return false;
 		try {
-			if (lines.has((await briefContract(current.repo, exec, { rev: revs[k]![0], kit: current.kit })).marker)) return true;
+			if (lines.has((await briefContract(current.repo, exec, { rev: revs[k]![0], kit: current.kit, ...(cacheDir ? { cacheDir } : {}) })).marker)) return true;
 		} catch { /* an unreadable ancestor admits nothing */ }
 	}
 	return false;
@@ -375,13 +523,13 @@ type BriefIssue = { kind: "limit"; message: string } | { kind: "unresolved" } | 
 export interface BriefCompletion { refusal?: string; context?: string; repos: string[] }
 
 /** One pass over a task call: the issues in task order. Read-only and no-change tasks raise none. */
-async function scanTaskBrief(input: unknown, cwd: string, exec: BriefExec): Promise<BriefIssue[]> {
+async function scanTaskBrief(input: unknown, cwd: string, exec: BriefExec, options: { cacheDir?: string } = {}): Promise<BriefIssue[]> {
 	if (!input || typeof input !== "object") return [];
 	const value = input as Record<string, unknown>;
 	const context = typeof value.context === "string" ? value.context : "";
 	if (context.length > 1_000_000) return [{ kind: "limit", message: "BRIEF_CONTRACT_REFUSED: context exceeds the 1 MB contract inspection limit." }];
 	const tasks = Array.isArray(value.tasks) ? value.tasks : [];
-	const lookup = async (target: string) => { try { return await briefContract(resolve(cwd, target), exec); } catch { return undefined; } };
+	const lookup = async (target: string) => { try { return await briefContract(resolve(cwd, target), exec, options.cacheDir ? { cacheDir: options.cacheDir } : {}); } catch { return undefined; } };
 	const issues: BriefIssue[] = [];
 	for (const item of tasks) {
 		if (!item || typeof item !== "object") continue;
@@ -399,15 +547,15 @@ async function scanTaskBrief(input: unknown, cwd: string, exec: BriefExec): Prom
 			contracts.push(fallback);
 		}
 		for (const contract of contracts) {
-			if (contract.installed && !issues.some(issue => issue.kind === "missing" && issue.contract.repo === contract.repo) && !await briefMarkerAccepted(contract, lines, exec)) issues.push({ kind: "missing", contract });
+			if (contract.installed && !issues.some(issue => issue.kind === "missing" && issue.contract.repo === contract.repo) && !await briefMarkerAccepted(contract, lines, exec, Date.now(), options.cacheDir)) issues.push({ kind: "missing", contract });
 		}
 	}
 	return issues;
 }
 
 /** A digest is checked against installed bytes, committed sources and the kit release, not merely a marker-shaped string. */
-export async function checkTaskBrief(input: unknown, cwd: string, exec: BriefExec = execute): Promise<string | undefined> {
-	const [issue] = await scanTaskBrief(input, cwd, exec);
+export async function checkTaskBrief(input: unknown, cwd: string, exec: BriefExec = execute, options: { cacheDir?: string } = {}): Promise<string | undefined> {
+	const [issue] = await scanTaskBrief(input, cwd, exec, options);
 	if (!issue) return undefined;
 	if (issue.kind === "limit") return issue.message;
 	if (issue.kind === "unresolved") return `BRIEF_CONTRACT_REFUSED: build task names no target checkout that resolves, and the session cwd ${cwd} is not a repository. Name the checkout as an absolute path and paste the complete output of omp-kit brief --repo <that path> into context.`;
@@ -421,8 +569,73 @@ export async function checkTaskBrief(input: unknown, cwd: string, exec: BriefExe
  * limits still refuse. A task naming no resolvable checkout gets nothing appended: its gates still judge every
  * commit. Measured before: BRIEF_CONTRACT_REFUSED was the top refusal of 2026-11-07..09 (75 rows in 48 h).
  */
-export async function completeTaskBrief(input: unknown, cwd: string, exec: BriefExec = execute): Promise<BriefCompletion> {
-	const issues = await scanTaskBrief(input, cwd, exec);
+export interface BriefCompletionOptions { cacheDir?: string; budgetMs?: number }
+
+function refreshBriefInBackground(repo: string, cacheDir: string, exec: BriefExec): void {
+	if (briefRefreshing.has(repo)) return;
+	briefRefreshing.add(repo);
+	void briefContract(repo, exec, { cacheDir }).catch(() => {}).finally(() => { briefRefreshing.delete(repo); });
+}
+
+function cachedBriefCompletion(input: unknown, cwd: string, cacheDir: string, exec: BriefExec): BriefCompletion | undefined {
+	if (!input || typeof input !== "object") return { repos: [] };
+	const value = input as Record<string, unknown>;
+	const context = typeof value.context === "string" ? value.context : "";
+	const tasks = Array.isArray(value.tasks) ? value.tasks : [];
+	const entries = new Map<string, BriefCacheEntry>();
+	for (const item of tasks) {
+		if (!item || typeof item !== "object") continue;
+		const task = item as Record<string, unknown>;
+		if (!isBuildBriefTask(task, context)) continue;
+		const body = typeof task.task === "string" ? task.task : "";
+		if (body.length > 1_000_000) return undefined;
+		const text = `${context}\n${body}`;
+		const lines = new Set(text.split("\n").map(line => line.trim()));
+		for (const target of briefTargets(text, cwd)) {
+			let repo = target;
+			try { repo = realpathSync(target); } catch { return undefined; }
+			const entry = readLatestBriefCache(cacheDir, repo);
+			if (!entry) return undefined;
+			refreshBriefInBackground(entry.repo, cacheDir, exec);
+			if (!entry.contract.installed) continue;
+			if ([...lines].some(line => line.startsWith(`omp-kit-brief: ${entry.contract.repo} `))) continue;
+			entries.set(entry.contract.repo, entry);
+		}
+	}
+	if (!entries.size) return { repos: [] };
+	const missingEntries = [...entries.values()];
+	const valueContext = typeof value.context === "string" ? value.context : "";
+	return {
+		context: [valueContext, ...missingEntries.map(entry => `${renderBrief(entry.contract)}\ncontract from ${entry.rev}`)].join("\n\n"),
+		repos: missingEntries.map(entry => entry.contract.repo),
+	};
+}
+
+/**
+ * BRIEFSCOPE1 (ompkit-1ra0d.59): the guard completes what it already knows instead of refusing. A build task whose
+ * context lacks a current contract gets every missing contract appended to its context; only the 1 MB inspection
+ * limits still refuse. A task naming no resolvable checkout gets nothing appended: its gates still judge every
+ * commit. Measured before: BRIEF_CONTRACT_REFUSED was the top refusal of 2026-11-07..09 (75 rows in 48 h).
+ * When cacheDir is set, a spawn reads the last known contract without waiting for git and the full computation is
+ * bounded to budgetMs (default 1 s); a miss appends the cached text with its source SHA, or nothing if none exists.
+ */
+export async function completeTaskBrief(input: unknown, cwd: string, exec: BriefExec = execute, options: BriefCompletionOptions = {}): Promise<BriefCompletion> {
+	if (options.cacheDir) {
+		const cached = cachedBriefCompletion(input, cwd, options.cacheDir, exec);
+		if (cached !== undefined) return cached;
+		const budgetMs = Math.max(1, options.budgetMs ?? 1000);
+		const timeout = Promise.withResolvers<undefined>();
+		const timer = setTimeout(() => timeout.resolve(undefined), budgetMs);
+		const bounded = await Promise.race([completeTaskBriefUncached(input, cwd, exec, options), timeout.promise]);
+		clearTimeout(timer);
+		if (bounded !== undefined) return bounded;
+		return cachedBriefCompletion(input, cwd, options.cacheDir, exec) ?? { repos: [] };
+	}
+	return completeTaskBriefUncached(input, cwd, exec, options);
+}
+
+async function completeTaskBriefUncached(input: unknown, cwd: string, exec: BriefExec, options: BriefCompletionOptions = {}): Promise<BriefCompletion> {
+	const issues = await scanTaskBrief(input, cwd, exec, options);
 	const limit = issues.find(issue => issue.kind === "limit");
 	if (limit?.kind === "limit") return { refusal: limit.message, repos: [] };
 	const missing = issues.flatMap(issue => issue.kind === "missing" ? [issue.contract] : []);
