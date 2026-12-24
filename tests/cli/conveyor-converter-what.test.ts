@@ -17,6 +17,10 @@ const { scratch, writePlan, runCli, applyArgs, initializeTracker, issueRows } = 
 
 function whatPlan(what: string, mission = "core8"): string {
 	return [
+		"```json",
+		'{"schema":"omp.runtime-contract.v1","required_language":"rust","reason":"planning-convert WHAT test fixture","async_required":false,"required_runtime":"none","unsafe_policy":"forbid-unsafe","owner_waiver_ref":null,"allowed_other_languages":[]}',
+		"```",
+		"",
 		"```text",
 		"### what-check — what check",
 		"type: task priority: 1",

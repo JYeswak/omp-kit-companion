@@ -12,7 +12,7 @@ import { run as runBounded } from "../../src/kitlib/run";
 import { recordOptOut } from "../../src/activation.ts";
 import { KNOWN_JOBS } from "../../src/service.ts";
 import { enclosingOmpPackageVersion, resolveOmpIdentity } from "../../src/paths.ts";
-import { RELEASE_DATA_FILES } from "../../src/release-assets.ts";
+import { RELEASE_DATA_FILES, RELEASE_SERVICE_ASSETS } from "../../src/release-assets.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { copyTreeSync } from "./fixture-copy.ts";
@@ -336,14 +336,14 @@ async function copyReleaseSource(sourceRoot: string, destination: string, option
 		mkdirSync(dirname(target), { recursive: true });
 		copyTreeSync(join(sourceRoot, directory), target);
 	}
-	// The packager consumes release data and judging inputs outside the copied directories.
+	// The packager consumes release data, service assets and judging inputs outside the copied directories.
 	const judging = await runBounded(["python3", "-B", "-m", "suite-metrics", "judging-files"], {
 		deadline_s: fixtureDeadlineS(30), cwd: sourceRoot, env: { ...process.env, PYTHONPATH: join(sourceRoot, "scripts") },
 	});
 	const decoder = new TextDecoder();
 	if (judging.rc !== 0 || judging.timed_out || judging.truncated)
 		throw new Error("candidate judging closure failed: " + decoder.decode(judging.stderr));
-	const files = [...RELEASE_DATA_FILES, ".gitignore", "CHANGELOG.md", "LICENSE", "MANIFEST.fleet.tsv", "package.json",
+	const files = [...RELEASE_DATA_FILES, ...RELEASE_SERVICE_ASSETS, ".gitignore", "CHANGELOG.md", "LICENSE", "MANIFEST.fleet.tsv", "package.json",
 		".github/test-budget.json", "docs/flywheel-invariants.tsv", "docs/tern-integration.md", "docs/tern-verb-map.md",
 		"docs/tern-coverage.tsv", "docs/sources.md", ...decoder.decode(judging.stdout).trim().split("\n")];
 	for (const file of files) {

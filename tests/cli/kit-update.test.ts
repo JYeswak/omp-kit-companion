@@ -10,6 +10,7 @@ import { applyKitUpdate, isUndoneCandidateReleaseDir, judgeKitPostcheck, kitPost
 import type { KitUpdatePlan, KitUpdateResult } from "../../src/kit-update.ts";
 import { kitUpdateJobOverall, pollPublishedRelease } from "../../src/kit-update-job.ts";
 import { serviceLabel } from "../../src/service.ts";
+import { RELEASE_SERVICE_ASSETS } from "../../src/release-assets.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { run as runBounded } from "../../src/kitlib/run";
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -73,6 +74,9 @@ test("KITUPDATELOAD1 moved from kit-update-compiled: a journey candidate carryin
 		expect(journeyWorkload(full).ruleScenarioRows).toBeGreaterThan(JOURNEY_WORKLOAD.ruleScenarioRows);
 		expect(() => assertJourneyWorkload(full)).toThrow(/KITUPDATELOAD1: journey candidate exceeds its workload bound/);
 		await copyReleaseSource(sourceRoot, minimal, { minimal: true });
+		for (const asset of RELEASE_SERVICE_ASSETS) {
+			expect(readFileSync(join(minimal, asset))).toEqual(readFileSync(join(sourceRoot, asset)));
+		}
 		expect(() => assertJourneyWorkload(minimal)).not.toThrow();
 		expect(journeyWorkload(minimal)).toEqual(JOURNEY_WORKLOAD);
 		const scenarios = JSON.parse(readFileSync(join(minimal, "tests", "live", "scenarios.json"), "utf8")) as { id: string }[];
