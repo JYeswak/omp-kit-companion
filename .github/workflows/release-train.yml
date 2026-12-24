@@ -373,9 +373,7 @@ jobs:
             --train-id "$TRAIN_ID" --train-attempt "$TRAIN_ATTEMPT" --qualification-id "$RUN_ID" \
             --qualification-attempt "$PRODUCER_ATTEMPT" --source-sha "$SHA" --version "$VERSION" \
             --base-tag "$BASE_TAG" --output "$RUNNER_TEMP/tag-owner-allocation.json"
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=100" \
-            | jq '{workflow_runs: [.[].workflow_runs[]]}' > source-ci.json
-          python3 scripts/release_reuse.py require-green --ci-runs source-ci.json --source-sha "$SHA"
+          sh scripts/release-preflight.sh ci "$GITHUB_REPOSITORY" "$SHA"
           python3 scripts/release_reuse.py promotion --repository "$GITHUB_REPOSITORY" --source-sha "$SHA" --version "$VERSION"
           # VERSIONSRC1 (ompkit-fp72.135.1.14): the tagged source must state the
           # release version in package.json (.version and .omp.version); a
