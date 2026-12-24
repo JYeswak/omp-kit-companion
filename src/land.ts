@@ -24,7 +24,7 @@ import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
-import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts";
+import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts"; import { settleLandCheckout } from "./checkout-settle-wire.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts"; import { acceptanceTrackerDetail, landAcceptanceRefusal } from "./bead-acceptance-intake.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
@@ -2163,7 +2163,7 @@ async function publishQualifiedCandidate(
 		if (published && pushedSha !== null) {
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
 				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed.", ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}

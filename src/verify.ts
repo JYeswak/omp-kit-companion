@@ -47,7 +47,7 @@ import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
 import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { defaultRunner as scratchRunner } from "./scratch.ts";
+import { defaultRunner as scratchRunner } from "./scratch.ts"; import { sweepStaleVerifyScratch, VERIFY_SCRATCH_MIN_AGE_MS } from "./verify-scratch.ts"; export { sweepStaleVerifyScratch };
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
 import { ensureExportManifest } from "./verify-manifest.ts";
 import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.ts";
@@ -1495,7 +1495,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// full-suite-verdict.sh). A harness-designated root keeps precedence.
 	const harnessRoot = process.env.GRADE_WAVE_SCRATCH || undefined;
 	const scratchRoot = harnessRoot ?? await canonicalScratchRoot(input.repo, env);
-	mkdirSync(scratchRoot, { recursive: true });
+	mkdirSync(scratchRoot, { recursive: true }); sweepStaleVerifyScratch(scratchRoot, { minAgeMs: VERIFY_SCRATCH_MIN_AGE_MS });
 	const scratch = ownedTmp("verify", { bead: input.bead, root: scratchRoot });
 	scratchCleanup = () => scratch.cleanup();
 	const realBr = resolveRealBr(env.PATH);

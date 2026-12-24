@@ -536,7 +536,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine or delete scratch; index-lock reports HELD pid and orphan helpers | `omp-kit scratch plan --json` |
-| `omp-kit checkouts` | `checkouts plan\|reap\|reaper [--idle-days N] [--batch-size N]` | Bounded resumable reaper | `omp-kit checkouts reap --apply --yes --json` |
+| `omp-kit checkouts` | `checkouts plan\|reap\|reaper [--idle-days/--batch-size N]` | Bounded resumable reaper; settle on land | `omp-kit checkouts plan --json` |
 | `omp-kit checkout` | `checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]` | Stamped per-seat checkout; ninth refuses `CHECKOUT_CAP` | `omp-kit help checkout new` |
 | `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; keep unique edits | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |

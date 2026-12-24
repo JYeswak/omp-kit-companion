@@ -9,7 +9,7 @@ import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitlib/run.ts";
-import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts";
+import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts"; import { settlePipelineCheckout, settlePipelineRemoval, settlePipelineReplayCheckouts } from "./checkout-settle-wire.ts";
 import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED, isDeferred, isTerminal, setActiveInterruptedStation, type ResumedDeferral } from "./pipeline-interrupted.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { isRecord } from "./type-guards.ts";
@@ -1533,7 +1533,7 @@ async function removeCheckout(
 			return { removed: false, snapshotRetained: null, detail };
 		}
 	}
-	const rm = await sh([ovnfs, "rm", checkout.name, ...(snapshot === null ? [] : ["--sticky-snapshots", "--if-id", snapshot.original.id])], { cwd: repo, env, timeoutS });
+	const rm = snapshot === null ? await settlePipelineRemoval({ name: checkout.name, repo, env }) : await sh([ovnfs, "rm", checkout.name, "--sticky-snapshots", "--if-id", snapshot.original.id], { cwd: repo, env, timeoutS });
 	if (rm.rc !== 0) {
 		const detail = `${label} removal refused (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}${recovery === null ? "" : `; recovery checkout ${recovery} retained`}`;
 		if (ledger !== null) event(ledger, detail);
@@ -3781,25 +3781,11 @@ async function parentMissCheck(
 	});
 }
 
-/** Removes the ledger's replay checkouts; one that cannot be removed stays for custody release. Returns how many stay, so the next replay can take a distinct name. */
-async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<number> {
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const kept: PipelineLedger["checkouts"] = [];
-	let remaining = 0;
-	for (const entry of ledger.checkouts) {
-		if (entry.role !== "replay") {
-			kept.push(entry);
-			continue;
-		}
-		const rm = await sh([ovnfs, "rm", entry.name], { cwd: ledger.repo, env, timeoutS });
-		if (rm.rc !== 0) {
-			kept.push(entry);
-			remaining += 1;
-		}
-		event(ledger, rm.rc === 0 ? `removed replay checkout ${entry.name} of the old candidate` : `replay checkout ${entry.name} kept for custody release (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
-	}
-	ledger.checkouts = kept;
-	return remaining;
+/** Removes replay checkouts through verified settlement; unstamped or unproven checkouts stay for custody. */
+async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, _timeoutS: number): Promise<number> {
+	const result = settlePipelineReplayCheckouts({ checkouts: ledger.checkouts, repo: ledger.repo, env, onEvent: (message) => event(ledger, message) });
+	ledger.checkouts = result.kept as PipelineLedger["checkouts"];
+	return result.remaining;
 }
 
 /** Times one land may re-parent the candidate onto a newer origin/main before the bead is blocked: main moved again after every rebase. */
@@ -4275,7 +4261,7 @@ async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: numbe
 			event(ledger, `re-parented ${candidate.slice(0, 12)} onto origin/main ${parentMoved.to.slice(0, 12)} as ${publish.slice(0, 12)}; reviewed diff ${(reviewed ?? "").slice(0, 12)} byte-identical (parent was ${parentMoved.from.slice(0, 12)})`);
 		}
 		const result: PrCiVerdict = { state: "pending", sha: publish, pr, url: data.pr?.url ?? null, detail: "waiting for hosted checks on the opened pull request", failed: [] }; ledger.prCi = result; persist(); return result;
-	} finally { const removed = await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS }); if (removed.rc === 0) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout); }
+	} finally { const settled = await settlePipelineCheckout({ name, repo: ledger.repo, env }); if (settled?.removed === true) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout); }
 }
 
 function prCiDetail(ci: PrCiVerdict): string {
