@@ -21,6 +21,7 @@ fi
 trap 'rmdir "$LOCK"' EXIT INT TERM
 {
 	printf 'tick-timer: start %s state=%s\n' "$(date -u +%FT%TZ)" "$STATE"
+	omp-kit checkouts census --write >/dev/null 2>&1 || true
 	omp-kit tick run --state "$STATE"
 	if [ -d "$PROMPT_DIR" ]; then
 		omp-kit loop --check-prompts --prompt-dir "$PROMPT_DIR"
