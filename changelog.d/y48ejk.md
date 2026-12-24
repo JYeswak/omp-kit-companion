@@ -1,0 +1,2 @@
+- The installed git hook dispatcher no longer runs itself. A dispatcher is an `NN-*` file in the directory it dispatches, and a git hook inherits `GIT_DIR`, so it could resolve the same mirror again and recurse without end. On one machine that produced 2,675 processes (57% of all processes) from ten roots and wedged every commit, push and reference update for over twelve minutes at a time.
+- The generated dispatcher now skips its own filename before the member loop, so a stray copy cannot recurse even where the installer did not remove it.

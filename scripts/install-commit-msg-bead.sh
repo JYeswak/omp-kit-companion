@@ -890,7 +890,7 @@ run_mirror_member() {
 }
 for member in "$mirror"/[0-9][0-9]-*; do
 	[ -e "$member" ] || continue
-	[ -x "$member" ] || continue
+	[ -x "$member" ] || continue; [ "${member##*/}" = 99-omp-kit-managed ] && continue  # HOOKSELF1: a dispatcher is itself an NN-* member and a hook inherits GIT_DIR, so running it recursed without end (2,675 procs, 2026-12-24)
 	first=''
 	IFS= read -r first < "$member" || :
 	member_rc=0
