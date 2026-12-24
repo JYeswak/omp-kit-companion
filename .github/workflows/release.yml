@@ -333,6 +333,7 @@ jobs:
       reuse_fast_ci: ${{ needs.validate-tag.outputs.reuse_fast_ci == 'true' }}
       defer_signed_consumers: true
     permissions:
+      actions: read # decision: grant read-only CI artifact access; reason: the called CI flake-ledger job requires it at workflow validation; who: PeachLeopard; when: 2026-12-24
       contents: read
       attestations: read
 

@@ -75,6 +75,7 @@ jobs:
   replay-policy:
     needs: replay-scope
     permissions:
+      actions: read # decision: grant read-only CI artifact access; reason: the called CI flake-ledger job requires it at workflow validation; who: PeachLeopard; when: 2026-12-24
       contents: read
       attestations: read
     # A local reusable call resolves at this wrapper's protected commit, not

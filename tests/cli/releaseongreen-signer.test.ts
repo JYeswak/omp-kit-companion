@@ -1,18 +1,58 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 type Step = { name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Job = { if?: string; environment?: string; needs?: string | string[]; "continue-on-error"?: boolean; permissions?: Record<string, string>; steps?: Step[] };
-type Workflow = { "run-name"?: string; on: Record<string, { inputs?: Record<string, { default?: unknown; options?: string[] }> } | null>; jobs: Record<string, Job> };
+type Job = { if?: string; environment?: string; needs?: string | string[]; "continue-on-error"?: boolean; permissions?: Record<string, string>; steps?: Step[]; uses?: string };
+type Workflow = {
+	"run-name"?: string;
+	on: Record<string, { inputs?: Record<string, { default?: unknown; options?: string[] }> } | null>;
+	permissions?: Record<string, string>;
+	jobs: Record<string, Job>;
+};
 const root = resolve(import.meta.dir, "../..");
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name), "utf8")) as Workflow;
 const sha = "a".repeat(40);
 const version = "0.2.227-rehearsal.73.1";
 const archive = `omp-kit-v${version}-darwin-arm64-none.tar.gz`;
 const output = new TextDecoder();
+
+test("same-repo reusable workflow token ceilings cover every callee job", () => {
+	const files = readdirSync(join(root, ".github/workflows")).filter(name => /\.ya?ml$/.test(name)).sort();
+	const workflows = new Map(files.map(name => [name, workflow(name)]));
+	const failures: string[] = [];
+	const levels: Readonly<Record<string, number>> = { none: 0, read: 1, write: 2 };
+	const prefix = "./.github/workflows/";
+	let calls = 0;
+	for (const [name, caller] of workflows) {
+		for (const [jobName, job] of Object.entries(caller.jobs)) {
+			if (!job.uses?.startsWith(prefix)) continue;
+			calls++;
+			const target = job.uses.slice(prefix.length);
+			const edge = `${name}:${jobName} -> ${target}`;
+			const callee = workflows.get(target);
+			const ceiling = job.permissions ?? caller.permissions;
+			if (!callee || !Object.hasOwn(callee.on ?? {}, "workflow_call") || !ceiling) {
+				failures.push(`${edge}: missing local reusable workflow or explicit token ceiling`);
+				continue;
+			}
+			// GitHub checks the entire reusable graph before it considers a job's `if`.
+			// Validate scope attenuation here; the existing actionlint gate validates inputs and secrets.
+			for (const [nestedName, nested] of Object.entries(callee.jobs)) {
+				for (const [scope, requested] of Object.entries(nested.permissions ?? callee.permissions ?? {})) {
+					const allowed = ceiling[scope] ?? "none";
+					if (!(requested in levels && allowed in levels) || levels[allowed]! < levels[requested]!) {
+						failures.push(`${edge}:${nestedName} requests ${scope}: ${requested}, only allowed ${scope}: ${allowed}`);
+					}
+				}
+			}
+		}
+	}
+	expect(calls).toBeGreaterThan(0);
+	expect(failures).toEqual([]);
+});
 
 // Stub the external Apple and packaging commands only. Bash executes the real signer,
 // including flag checks, input handling, the command argument contracts and cleanup.
