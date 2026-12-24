@@ -1,9 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { sanitizedEnv } from "../../src/runtime.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
-import { runSync } from "../../src/kitlib/run.ts";
+import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 // SAVEFIRST1 (ompkit-774u.16), ReadmeGate instance: a heavy call nested inside the save
@@ -19,6 +19,34 @@ const NEED_BYTES = 10 * 1024 ** 3;
 const AMPLE = Number(statfsSync(root).bavail) * Number(statfsSync(root).bsize) >= NEED_BYTES;
 
 const identity = { launcher: "/bin/omp", packageRoot: "/pkg", source: "/src", nativeRoot: "/native" };
+
+// Invalid arguments must be refused even when a source export has no embedded CLI.
+test("ladder isolation: an unknown start stage exits 2 without running", async () => {
+	const fixture = ownedTmp("ladder-export-args");
+	try {
+		const scripts = join(fixture.path, "scripts");
+		mkdirSync(scripts);
+		const ladder = join(scripts, "ladder.sh");
+		cpSync(process.env.PACKAGE_LADDER_SCRIPT ?? join(root, "scripts", "ladder.sh"), ladder);
+		cpSync(join(root, "scripts", "runtime-adapter.sh"), join(scripts, "runtime-adapter.sh"));
+		const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+		delete env.OMP_KIT_LADDER_FROM;
+		for (const [args, error, from] of [
+			[["--from", "not-a-stage"], "unknown start stage not-a-stage"],
+			[[], "unknown start stage not-a-stage", "not-a-stage"],
+			[["--postcheck", "--from", "manifest"], "--postcheck cannot be combined with --from manifest"],
+			[["--from", "manifest"], "embedded omp-kit executable missing"],
+		] as const) {
+			const result = await run(["/bin/sh", ladder, ...args], {
+				env: from === undefined ? env : { ...env, OMP_KIT_LADDER_FROM: from },
+				deadline_s: fixtureDeadlineS(60), max_output_bytes: 4096,
+			});
+			expect(result.rc).toBe(2);
+			expect(new TextDecoder().decode(result.stderr)).toContain(error);
+			expect(new TextDecoder().decode(result.stdout)).not.toContain("OMP_KIT_STAGE_START");
+		}
+	} finally { fixture.cleanup(); }
+});
 
 test("SAVEFIRST1: sanitizedEnv carries only valid disk observers into the isolated run", () => {
 	expect(sanitizedEnv(identity, { OMP_KIT_DISK_OBSERVER: "statfs" }, "/private").OMP_KIT_DISK_OBSERVER).toBe("statfs");

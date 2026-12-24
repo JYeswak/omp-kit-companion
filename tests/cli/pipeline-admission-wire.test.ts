@@ -143,7 +143,7 @@ test("conveyor cli_check_wire P_CLI_CHECK_WIRE", async () => {
 	expect(bad.code).toBe(2);
 	expect(bad.data).toMatchObject({ overall: "REFUSED", ok: false, state: "BLOCKED:needs-spec",
 		issues: [{ code: "REPLAY_ARGV", field: "acceptance", detail: "acceptance boxes omp-kit verify cannot replay: [a] no-command" }],
-		nextArgv: ["br", "show", "kit-wire-bad", "--json", "--no-auto-import"],
+		nextArgv: ["br", "show", "kit-wire-bad", "--json", "--no-auto-import", "--no-auto-flush"],
 		text: "REPLAY_ARGV: acceptance boxes omp-kit verify cannot replay: [a] no-command" });
 	expect(bad.data.contract).toBeUndefined();
 	expect(conforms(bad.data, schema)).toBe(true);
