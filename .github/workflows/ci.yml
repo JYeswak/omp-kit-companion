@@ -186,8 +186,8 @@ jobs:
         if: matrix.shard == 1
         run: bun test tests/cli/toolchain-contract.test.ts -t HOSTEDPARITY1
       - name: Provision the pinned tools and containment together
-        # decision: cap this shared provision step at 3 minutes; reason: a hung download canceled a green candidate after 10m while measured p95 is 40s; who: FoggyTower; when: 2026-12-24
-        timeout-minutes: 3
+        # decision: cap this shared provision step at 2 minutes; reason: a hung download canceled a green candidate after 10m while measured p95 is 40s; who: FoggyTower; when: 2026-12-24
+        timeout-minutes: 2
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
           npm_config_cache: ${{ runner.temp }}/npm-cache
@@ -204,7 +204,7 @@ jobs:
             sh scripts/ci-prep-parallel.sh "$@"
       - name: Provision the pinned tools and containment together (one automatic retry)
         if: failure()
-        timeout-minutes: 3
+        timeout-minutes: 2
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
           npm_config_cache: ${{ runner.temp }}/npm-cache
@@ -282,6 +282,18 @@ jobs:
           [ -x "$src" ] || { echo "role venv is missing its regexploit-py entrypoint" >&2; exit 1; }
           ln -sf "$src" "$active/bin/regexploit-py"
           command -v regexploit-py
+      - name: Install and verify the pinned hosted test role (one automatic retry)
+        if: failure()
+        timeout-minutes: 2
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: |
+          for attempt in 1 2; do
+            if timeout 55 bash scripts/hosted-test-role.sh; then exit 0; fi
+            echo "hosted role attempt ${attempt}/2 failed"
+            sleep 5
+          done
+          exit 1
       - name: List the short shell and Python suites from the verdict store
         run: |
           set -euo pipefail
