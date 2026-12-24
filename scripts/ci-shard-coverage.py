@@ -8,7 +8,8 @@ discovery change would otherwise let a test file silently stop running while eve
 Each shard writes `junit-<K>.attempt-<A>.xml` (bun's junit reporter). The expected set is every tracked file
 under the given roots whose name matches bun's test-file convention, minus the --ignore globs, which must match
 the core `bun test` invocation in .github/workflows/ci.yml. For each shard the newest attempt's report counts,
-so a re-run of only the failed shard is judged with the other shards' reports.
+so a re-run of only the failed shard is judged with the other shards' reports. Supplemental
+`junit-<K>.attempt-<A>.rerun-<N>.xml` files contain only one retried test file, not shard coverage.
 
 Exit 0 prints CORE_SHARD_COVERAGE=ok; exit 1 names every missing shard report, duplicated, missing and
 unexpected file.
@@ -48,8 +49,12 @@ def shard_reports(junit_dir: Path) -> dict[int, tuple[int, Path]]:
     for path in junit_dir.rglob("junit-*.xml"):
         stem = path.name.removeprefix("junit-").removesuffix(".xml")
         shard, sep, attempt = stem.partition(".attempt-")
-        if not sep or not shard.isdigit() or not attempt.isdigit():
+        attempt, retry_sep, retry = attempt.partition(".rerun-")
+        if (not sep or not shard.isdigit() or not attempt.isdigit()
+                or (retry_sep and (not retry.isascii() or not retry.isdecimal() or retry.startswith("0")))):
             raise ValueError(f"unrecognized shard report name: {path.name}")
+        if retry_sep:
+            continue
         key, rank = int(shard), int(attempt)
         if key not in newest or rank > newest[key][0]:
             newest[key] = (rank, path)

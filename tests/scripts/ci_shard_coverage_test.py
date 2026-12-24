@@ -132,6 +132,20 @@ class ShardCoverageTest(unittest.TestCase):
         code, output = self.run_check(reports)
         self.assertEqual(code, 0, output)
 
+    def test_file_retry_is_not_a_primary_shard_report(self) -> None:
+        reports = self.copy_reports()
+        primary = reports / "junit-1.attempt-1.xml"
+        retry = reports / "junit-1.attempt-1.rerun-1.xml"
+        shutil.copyfile(primary, retry)
+        code, output = self.run_check(reports)
+        self.assertEqual(code, 0, output)
+        self.assertIn("CORE_SHARD_COVERAGE=ok shards=3 files=5", output)
+
+        primary.unlink()
+        code, output = self.run_check(reports)
+        self.assertEqual(code, 1, output)
+        self.assertIn("MISSING_SHARD_REPORT shard=1/3", output)
+
     def test_unrecognized_report_name_fails_closed(self) -> None:
         reports = self.copy_reports()
         (reports / "junit-x.xml").write_text("<testsuites/>")

@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { OWNER_SEAT_PATTERN } from "./checkout-owners.ts";
 import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitlib/run.ts";
 import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts"; import { decodeListedSnapshot, settlePipelineCheckout, settlePipelineRemoval, settlePipelineReplayCheckouts, type ListedSnapshot } from "./checkout-settle-wire.ts";
 import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED, isDeferred, isTerminal, setActiveInterruptedStation, type ResumedDeferral } from "./pipeline-interrupted.ts";
@@ -577,11 +578,9 @@ async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promis
 }
 
 function seatOf(opts: PipelineRunOptions, env: Env): string {
-	const seat = opts.seat ?? env["AGENT_NAME"] ?? "";
-	if (!seat.trim()) {
-		throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline runs as the seat process: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
-	}
-	return seat.trim();
+	const seat = (opts.seat ?? env["AGENT_NAME"] ?? "").trim();
+	if (OWNER_SEAT_PATTERN.test(seat)) return seat;
+	throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline needs a valid checkout owner: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
 }
 
 /** The seat's own default, used after explicit models and configured role defaults. */

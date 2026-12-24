@@ -12,7 +12,7 @@
  * moment. The module under test is loaded through PIPELINE_MODULE (harness.ts) like its neighbours.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
@@ -146,12 +146,24 @@ test("a lead that is a run-scoped role label is not an owner: the verified runni
 	expect(beadOf(h, "kit-rwx2")).toEqual({ ...beadOf(h, "kit-rwx2"), status: "blocked", assignee: "TestSeat" });
 }, fixtureDeadlineS(180) * 1000);
 
+test("an unstamped seat is refused before claiming a bead or starting a checkout", async () => {
+	const h = await makeHarness();
+	const bead = "kit-rwx-invalid";
+	h.mkBead(bead);
+	const out = await h.run("run", runFlags(h, bead), { AGENT_NAME: "Test+Seat" });
+	expect(out).toMatchObject({ errors: [{ code: "NO_SEAT_IDENTITY" }] });
+	expect(out.code).not.toBe(0);
+	expect(beadOf(h, bead)).toMatchObject({ status: "open", assignee: null });
+	expect(existsSync(join(h.resultDir, `${bead}.json`))).toBe(false);
+	expect(h.calls("ovnfs")).toEqual([]);
+}, fixtureDeadlineS() * 1000);
+
 test("a would-be exhausted handoff with no valid owner is refused, never published unowned", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-rwx3");
 	const board = installBoardSnapshot(h, "kit-rwx3");
-	// Neither the lead nor the seat is a name the tracker can assign to.
-	const out = await h.run("run", runFlags(h, "kit-rwx3"), { ...exhaust, ...board.env, AGENT_NAME: "Test+Seat", PIPELINE_LEAD: "lead one" });
+	// The seat can stamp a checkout, but neither identity is a durable tracker assignee.
+	const out = await h.run("run", runFlags(h, "kit-rwx3"), { ...exhaust, ...board.env, AGENT_NAME: "Test:Seat", PIPELINE_LEAD: "lead one" });
 	expect(out.data["state"]).toBe("BLOCKED:handoff-owner");
 	expect(String(out.data["detail"])).toContain("rework-exhausted handoff refused: no durable owner");
 	const ledger = ledgerOf(h, "kit-rwx3");
