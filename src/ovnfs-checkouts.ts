@@ -143,7 +143,6 @@ export function isValidDiffPath(path: string): boolean {
   if (path.length === 0 || path.length > 1024) return false;
   if (path.includes("\0") || path.includes("\n")) return false;
   if (path.startsWith("/") || path.includes("\\")) return false;
-  if (path.startsWith("./") || path === ".") return false;
   const segments = path.split("/");
   for (const segment of segments) {
     if (segment.length === 0 || segment === "." || segment === "..") return false;
@@ -394,11 +393,11 @@ function parseDiffJson(stdout: string): DiffParse {
   return { changes: out };
 }
 
-export function diffOvnfsCheckout(cwd: string, name: string): DiffParse {
+export function diffOvnfsCheckout(cwd: string, name: string, transport?: { executable: string; env: Record<string, string> }): DiffParse {
   if (!isValidCheckoutName(name)) return { unavailable: true };
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "diff", name, "--json"], { cwd, deadline_s: DIFF_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync([transport?.executable ?? "ovnfs", "diff", name, "--json"], { cwd, env: transport?.env, deadline_s: DIFF_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch {
     return { unavailable: true };
   }
@@ -409,7 +408,7 @@ export function diffOvnfsCheckout(cwd: string, name: string): DiffParse {
 function gitLsTreeIdentity(repo: string, rev: string, path: string): BlobIdentity | null {
   let run: RunResult;
   try {
-    run = runSync(["git", "ls-tree", rev, "--", `:(literal)${path}`], { cwd: repo, deadline_s: GIT_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync(["git", "--no-replace-objects", "ls-tree", rev, "--", `:(literal)${path}`], { cwd: repo, deadline_s: GIT_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch {
     return null;
   }
@@ -433,17 +432,17 @@ function errnoCode(error: unknown): string | null {
 }
 
 function checkoutFileOid(repo: string, absFile: string): BlobIdentity | null {
-  let stat: Stats | null = null;
+  let stat: Stats;
   try {
     stat = lstatSync(absFile);
   } catch (error) {
     if (errnoCode(error) === "ENOENT") return { present: false, oid: null, mode: null };
     return null;
   }
-  if (stat === null || !stat.isFile()) return null;
+  if (!stat.isFile()) return null;
   let run: RunResult;
   try {
-    run = runSync(["git", "hash-object", "--", absFile], { cwd: repo, deadline_s: GIT_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync(["git", "hash-object", "--no-filters", "--", absFile], { cwd: repo, deadline_s: GIT_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
   } catch {
     return null;
   }
@@ -504,9 +503,10 @@ function visibleUnapplied(repo: string, paths: string[]): string[] {
   return visible;
 }
 
-/** Byte+mode equality for one landed path; null when unreadable. */
-function pathMatchesLanded(repo: string, checkoutRoot: string, path: string, landedRev: string): boolean | null {
-  const full = checkoutFileInsideRoot(checkoutRoot, path);
+/** Byte+mode equality against a known Git commit; null when unreadable. */
+export function pathMatchesLanded(repo: string, checkoutRoot: string, path: string, landedRev: string): boolean | null {
+  const full = isValidDiffPath(path) && pathEscapesCheckout(checkoutRoot, path) !== "escapes"
+    ? checkoutFileInsideRoot(checkoutRoot, path) : null;
   if (full === null) return null;
   let stat: Stats;
   try {

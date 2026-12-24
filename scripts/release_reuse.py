@@ -23,6 +23,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
 import kitlib_run  # noqa: E402  (bounded subprocess runner; one implementation)
+from release_signing_policy import SIGNING_CONFIG, hosted_notarized_digest, is_sha256 as _sha256, read_darwin_signing  # noqa: E402
 from release_tag_receipt import expected_tag_ack, read_creation_ack, write_creation_receipt  # noqa: E402
 
 SHIPPING_PLATFORMS = (
@@ -37,11 +38,6 @@ RELEASE_PIPELINE_MODE = "ci-pipeline"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 OWNER_WORKFLOW = ".github/workflows/release-train.yml"
 ALLOCATION_PROTOCOL = "rolling-release-allocation-v1"
-# DEVID-SIGN-V1 (docs/release-signing.md): the exact source's checked-in darwin signing mode. "developer-id" means the
-# local Developer ID signer dispatches its tag-ref signing run and the publisher only tags it; "adhoc" (and every
-# source that predates the switch) keeps the publisher-dispatched path.
-SIGNING_CONFIG = "scripts/release-signing.json"
-DARWIN_SIGNING_MODES = ("adhoc", "developer-id")
 
 
 class UnboundQualification(ValueError):
@@ -62,13 +58,7 @@ def darwin_signing(source_sha: str) -> str:
     """The darwin signing mode the exact source declares; a source without the switch is "adhoc"."""
     if not _git_sha(source_sha):
         raise ValueError("signing-mode source is not an exact commit")
-    if not _command(["git", "ls-tree", source_sha, "--", SIGNING_CONFIG]):
-        return "adhoc"
-    config = json.loads(_command(["git", "show", f"{source_sha}:{SIGNING_CONFIG}"]))
-    mode = config.get("darwin_signing") if isinstance(config, dict) and config.get("schema_version") == 1 else None
-    if mode not in DARWIN_SIGNING_MODES:
-        raise ValueError(f"{SIGNING_CONFIG} at {source_sha} declares no valid darwin_signing mode")
-    return mode
+    return read_darwin_signing(source_sha, _command)
 
 
 def devid_protocol(source_sha: str) -> bool:
@@ -83,12 +73,6 @@ def stable_version(value: Any) -> bool:
     return len(parts) == 3 and all(
         part.isascii() and part.isdigit() and (part == "0" or not part.startswith("0"))
         for part in parts
-    )
-
-
-def _sha256(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(
-        char in "0123456789abcdef" for char in value
     )
 
 
@@ -741,9 +725,13 @@ def _verify_final(args: argparse.Namespace) -> int:
     _current_attempt(args.repository, run)
     attempt = run["run_attempt"]
     required = required_candidate_artifacts(attempt) | {f"release-selection-attempt-{attempt}"}
+    hosted_receipt_name = None
     if args.phase == "qualify":
         if binding.get("qualification_run_id") != args.run_id:
             raise ValueError("selection names another qualification run")
+        if darwin_signing(args.source_sha) == "hosted-developer-id":
+            hosted_receipt_name = f"hosted-notarization-receipt-attempt-{attempt}"
+            required |= {f"hosted-notarized-darwin-arm64-none-attempt-{attempt}", hosted_receipt_name}
     else:
         required -= {f"native-receipt-{platform}-{track}-attempt-{attempt}" for platform in SHIPPING_PLATFORMS for track in NATIVE_TRACKS}
         required |= {f"sbom-{platform}-attempt-{attempt}" for platform in SHIPPING_PLATFORMS}
@@ -770,6 +758,10 @@ def _verify_final(args: argparse.Namespace) -> int:
         _require_native_staging(args.repository, run, artifacts, index, args.source_sha, omp_versions)
     if args.phase == "sign":
         _require_signed_consumers(args.repository, run, artifacts, index, Path(args.index).read_bytes(), args.source_sha)
+    if hosted_receipt_name is not None:
+        row = next(row for row in artifacts["artifacts"] if row.get("name") == hosted_receipt_name)
+        receipt = _artifact_files(args.repository, row, {"notarization.json"})["notarization.json"]
+        _write_outputs({"hosted_darwin_sha256": hosted_notarized_digest(receipt, args.source_sha, args.version)})
     print(f"FINAL=verified source_sha={args.source_sha} version={args.version} phase={args.phase}")
     return 0
 
@@ -1313,9 +1305,11 @@ def _drive(args: argparse.Namespace) -> int:
             return _store_plan(args, {"kind": "skip"})
         # Signing runs from the eventual source tag, not this owner's main
         # checkout. Compare its implementation, never a manually bumped label.
-        signer_inputs = [RELEASE_WORKFLOW, ".github/workflows/ci.yml", "scripts/release_reuse.py",
-                         "scripts/native-candidate.py", "tests/e2e/real-home-journey.sh",
-                         "scripts/devid_release.py", "packaging/macos/omp-kit.entitlements.plist", SIGNING_CONFIG]
+        signer_inputs = [RELEASE_WORKFLOW, ".github/workflows/ci.yml", "scripts/release_reuse.py", "scripts/release_tag_receipt.py",
+                         "scripts/native-candidate.py", "tests/e2e/real-home-journey.sh", "scripts/devid_release.py",
+                         "packaging/macos/omp-kit.entitlements.plist", SIGNING_CONFIG, "scripts/release_signing_policy.py"]
+        if darwin_signing(head) == "hosted-developer-id":
+            signer_inputs.append("scripts/sign-qualified-darwin.sh")
         source_signer = _command(["git", "ls-tree", sha, "--", *signer_inputs])
         owner_signer = _command(["git", "ls-tree", head, "--", *signer_inputs])
         if len(source_signer.splitlines()) != len(signer_inputs) or source_signer != owner_signer:

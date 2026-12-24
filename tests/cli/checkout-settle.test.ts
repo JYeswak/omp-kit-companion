@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -10,7 +10,7 @@ import {
 	stampFilePath, wipAncestryCheck, writeOwnerStampFile,
 	type CheckoutOwnerStamp, type OwnerVerdict, type SettleDeps, type SettleOutcome,
 } from "../../src/checkout-settle.ts";
-import { settlePipelineReplayCheckouts } from "../../src/checkout-settle-wire.ts";
+import { settlePipelineCheckout, settlePipelineReplayCheckouts, stampPipelineCheckout } from "../../src/checkout-settle-wire.ts";
 
 const scratch = ownedTmp("checkout-settle-test", process.env.GRADE_WAVE_SCRATCH === undefined
 	? {} : { root: process.env.GRADE_WAVE_SCRATCH });
@@ -312,3 +312,97 @@ test("exit-cleanup plants", async () => {
 	writeFileSync(join(clearReceipts, "001-remove.json"), JSON.stringify({ schema_version: 1, kind: "settle", name: "clear-me", instance: "inst-clear", removed: true, own_work_list: [], code: "SETTLED" }));
 	expect(listOwnWorkCheckouts(clearRoot).map((row) => row.name)).toEqual([]);
 });
+
+for (const planted of ["clean control", "ignored file", "staged change", "reflog-only commit", "foreign incarnation", "pinned overlay", "mutated overlay"] as const) {
+	test(`pipeline custody: ${planted}`, async () => {
+		const tmp = ownedTmp("pipeline-custody");
+		try {
+			const repo = join(tmp.path, "repo");
+			const checkout = join(tmp.path, "checkout");
+			const receipt = join(tmp.path, "rm.receipt");
+			const binary = join(tmp.path, "ovnfs");
+			const env = {
+				...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+				XDG_STATE_HOME: join(tmp.path, "state"),
+				GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fix@example.invalid",
+				GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fix@example.invalid",
+				GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", PIPELINE_OVNFS: binary,
+			};
+			mkdirSync(repo);
+			const git = (cwd: string, ...args: string[]): string => {
+				const result = runSync(["git", "-C", cwd, ...args], { env, deadline_s: fixtureDeadlineS(15), max_output_bytes: 64 * 1024 });
+				if (result.rc !== 0) throw new Error(`git ${args.join(" ")}: ${new TextDecoder().decode(result.stderr)}`);
+				return new TextDecoder().decode(result.stdout).trim();
+			};
+			git(repo, "init", "-qb", "main");
+			writeFileSync(join(repo, ".gitignore"), "ignored.txt\n");
+			writeFileSync(join(repo, "file.txt"), "original\n");
+			git(repo, "add", ".");
+			git(repo, "commit", "-q", "--no-verify", "-m", "base");
+			const base = git(repo, "rev-parse", "HEAD");
+			git(repo, "update-ref", "refs/remotes/origin/main", base);
+			git(repo, "clone", "-qs", repo, checkout);
+			const touched = "2026-01-01T00:00:00Z";
+			const nativeId = planted === "foreign incarnation" ? "replacement" : "created";
+			const listing = JSON.stringify({ checkouts: [{ name: NAME, id: nativeId, path: checkout, source: repo, touched }] });
+			writeFileSync(binary, `#!/bin/sh
+case "$1" in
+ls) if [ -d '${checkout}' ]; then printf '%s\\n' '${listing}'; else echo '{"checkouts":[]}'; fi;;
+diff) echo '{"changes":[]}';;
+rm) printf '%s\\n' "$*" > '${receipt}'
+    [ "$*" = 'rm ${NAME} --if-id ${nativeId} --if-touched ${touched}' ] || exit 4
+    mv '${checkout}' '${join(tmp.path, "removed")}';;
+*) exit 2;;
+esac
+`, { mode: 0o700 });
+			const isOverlay = planted === "pinned overlay" || planted === "mutated overlay";
+			const context = { name: NAME, repo, env, run: "bead-stamp#1", ticket: "bead-stamp", role: isOverlay ? "parent" : "builder" };
+			expect(stampPipelineCheckout({ ...context, path: checkout, base, seat: "TestSeat", ovnfsId: "created" })).toEqual({ ok: true });
+			let privateOid: string | undefined;
+			if (planted === "ignored file") writeFileSync(join(checkout, "ignored.txt"), "keep ignored\n");
+			if (planted === "staged change") {
+				writeFileSync(join(checkout, "file.txt"), "keep staged\n");
+				git(checkout, "add", "file.txt");
+			}
+			if (planted === "reflog-only commit") {
+				git(checkout, "checkout", "-q", "--detach", base);
+				writeFileSync(join(checkout, "file.txt"), "keep reflog\n");
+				git(checkout, "commit", "-q", "--no-verify", "-am", "private");
+				privateOid = git(checkout, "rev-parse", "HEAD");
+				git(checkout, "checkout", "-q", "--detach", base);
+				expect(git(checkout, "for-each-ref", "--format=%(objectname)")).not.toContain(privateOid);
+			}
+			let parentOverlay: { candidate: string; includes: (path: string) => boolean } | undefined;
+			if (isOverlay) {
+				writeFileSync(join(repo, "file.txt"), "pinned test bytes\n");
+				git(repo, "commit", "-q", "--no-verify", "-am", "candidate test");
+				parentOverlay = { candidate: git(repo, "rev-parse", "HEAD"), includes: path => path === "file.txt" };
+				writeFileSync(join(checkout, "file.txt"), planted === "mutated overlay" ? "keep edited overlay\n" : "pinned test bytes\n");
+			}
+			const outcome = await settlePipelineCheckout({ ...context, parentOverlay });
+			if (planted === "clean control" || planted === "pinned overlay") {
+				expect(outcome).toMatchObject({ code: "SETTLED", removed: true });
+				expect(existsSync(checkout)).toBe(false);
+				expect(readFileSync(receipt, "utf8")).toContain(`--if-id created --if-touched ${touched}`);
+				if (parentOverlay !== undefined) {
+					expect(git(repo, "rev-parse", `refs/omp-kit/pipeline/bead-stamp/parent-overlay/${parentOverlay.candidate}`))
+						.toBe(parentOverlay.candidate);
+				}
+			} else {
+				expect(existsSync(checkout)).toBe(true);
+				expect(existsSync(receipt)).toBe(false);
+				if (planted === "foreign incarnation") {
+					expect(outcome).toMatchObject({ code: "CHECKOUT_STATE_UNREADABLE" });
+				} else {
+					expect(outcome).toMatchObject({ code: "OWN_WORK_RETAINED", own_work_list: [{ name: NAME }] });
+					if (planted === "ignored file") expect(readFileSync(join(checkout, "ignored.txt"), "utf8")).toBe("keep ignored\n");
+					if (planted === "staged change") expect(git(checkout, "show", ":file.txt")).toBe("keep staged");
+					if (planted === "mutated overlay") expect(readFileSync(join(checkout, "file.txt"), "utf8")).toBe("keep edited overlay\n");
+					if (privateOid !== undefined) expect(git(checkout, "show", `${privateOid}:file.txt`)).toBe("keep reflog");
+				}
+			}
+		} finally {
+			tmp.cleanup();
+		}
+	}, fixtureDeadlineS(45) * 1000);
+}

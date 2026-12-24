@@ -457,7 +457,8 @@ test("an interrupted release never leaves a pre-release ledger behind, and a sta
 	});
 	expect(blocked.data["state"]).toBe("BLOCKED:land-1");
 	const released = ledgerOf(h, "kit-rp10");
-	expect(released.checkouts.every((checkout) => !existsSync(checkout.path))).toBe(true);
+	expect(released.checkouts.filter(checkout => existsSync(checkout.path)),
+		released.events.filter(line => line.includes("checkout")).join("\n")).toEqual([]);
 	const removedAt = released.events.findIndex((line) => line.startsWith("removed checkout "));
 	expect(removedAt).toBeGreaterThan(-1);
 	const terminalAt = released.events.findIndex((line) => line.startsWith("BLOCKED:land-1: "));

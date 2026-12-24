@@ -147,6 +147,7 @@ jobs:
       train_attempt: ${{ steps.candidate.outputs.train_attempt }}
       base_tag: ${{ steps.candidate.outputs.base_tag }}
       producer_attempt: ${{ steps.candidate.outputs.producer_attempt }}
+      hosted_signing: ${{ steps.candidate.outputs.hosted_signing }}
     permissions:
       contents: write
       actions: write
@@ -212,8 +213,13 @@ jobs:
               mv "sboms/$platform/sbom-$platform-attempt-$attempt" "sboms/$platform/sbom-$platform.spdx.json"
             fi
           done
-          printf 'promote=true\nversion=%s\nsha=%s\nphase=%s\ntrain_id=%s\ntrain_attempt=%s\nbase_tag=%s\nproducer_attempt=%s\n' \
-            "$version" "$sha" "$phase" "$train_id" "$train_attempt" "$base_tag" "$attempt" >> "$GITHUB_OUTPUT"
+          hosted_signing=false
+          if git cat-file -e "$sha:scripts/release-signing.json"; then
+            hosted_signing="$(git show "$sha:scripts/release-signing.json" |
+              jq -er 'select(.schema_version == 1) | (.darwin_signing == "hosted-developer-id") | tostring')"
+          fi
+          printf 'promote=true\nversion=%s\nsha=%s\nphase=%s\ntrain_id=%s\ntrain_attempt=%s\nbase_tag=%s\nproducer_attempt=%s\nhosted_signing=%s\n' \
+            "$version" "$sha" "$phase" "$train_id" "$train_attempt" "$base_tag" "$attempt" "$hosted_signing" >> "$GITHUB_OUTPUT"
       - name: Dispatch the optional Intel probe without waiting for its outcome
         if: steps.candidate.outputs.promote == 'true' && steps.candidate.outputs.phase == 'qualify'
         continue-on-error: true
@@ -271,15 +277,19 @@ jobs:
     if: needs.publish.outputs.promote == 'true' && needs.publish.outputs.phase == 'sign'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: verify-published-${{ needs.publish.outputs.version }}
+      cancel-in-progress: false
     outputs:
       release_id: ${{ steps.publication.outputs.release_id }}
     permissions:
       contents: read
       attestations: read
+      statuses: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -289,17 +299,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.publish.outputs.version }}
+          SOURCE_SHA: ${{ needs.publish.outputs.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/published"
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern release-index.json --dir "$RUNNER_TEMP/published"
           verified="$(bun scripts/verify-published.ts "$GITHUB_REPOSITORY" "v$VERSION" \
-            "$RUNNER_TEMP/published/release-index.json")"
+            "$SOURCE_SHA" "$RUNNER_TEMP/published/release-index.json")"
           printf '%s\n' "$verified"
-          if [[ "$verified" =~ VERIFIED_RELEASE_ID=([1-9][0-9]*)$ ]]; then
-            printf 'release_id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT" || echo "::warning::Long tier release ID could not be recorded"
+          [[ "$verified" =~ VERIFIED_RELEASE_ID=([1-9][0-9]*)$ ]]
+          printf 'release_id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - name: Record verified publication for the exact hosted release
+        if: vars.OMP_KIT_RELEASE_ON_GREEN == 'true' && needs.publish.outputs.hosted_signing == 'true' && steps.publication.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          SOURCE_SHA: ${{ needs.publish.outputs.sha }}
+          RELEASE_ID: ${{ steps.publication.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          target="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
+          description="Verified published release $RELEASE_ID"
+          endpoint="repos/$GITHUB_REPOSITORY"
+          statuses="$(gh api --paginate --slurp "$endpoint/commits/$SOURCE_SHA/statuses?per_page=100")"
+          if jq -e --arg target "$target" --arg description "$description" \
+            'any(.[][]; .context == "release-published" and .state == "success" and .target_url == $target and .description == $description)' \
+            <<< "$statuses" >/dev/null; then
+            exit 0
           fi
+          gh api --silent --method POST "$endpoint/statuses/$SOURCE_SHA" \
+            -f context=release-published -f state=success -f "target_url=$target" -f "description=$description"
 
   dispatch-long:
     name: dispatch-long release ${{ needs.verify-published.outputs.release_id }}
@@ -387,18 +418,18 @@ jobs:
             --base-tag "$BASE_TAG" --output "$RUNNER_TEMP/tag-owner-allocation.json"
           sh scripts/release-preflight.sh ci "$GITHUB_REPOSITORY" "$SHA"
           python3 scripts/release_reuse.py promotion --repository "$GITHUB_REPOSITORY" --source-sha "$SHA" --version "$VERSION"
-          # VERSIONSRC1 (ompkit-fp72.135.1.14): the tagged source must state the
-          # release version in package.json (.version and .omp.version); a
-          # mismatch refuses the tag (exit 4), never a silent mislabel.
-          sh scripts/release-train.sh version-match --version "$VERSION" --sha "$SHA"
+          mode=adhoc
+          if git cat-file -e "$SHA:scripts/release-signing.json" 2>/dev/null; then
+            mode="$(git show "$SHA:scripts/release-signing.json" | jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id" or . == "hosted-developer-id")')"
+          fi
+          # Only historical cuts use source-version equality. Hosted cuts are versioned by the immutable
+          # allocation and the exact final archive/index validated in publish, never by a bump commit.
+          if [[ "$mode" != hosted-developer-id ]]; then
+            sh scripts/release-train.sh version-match --version "$VERSION" --sha "$SHA"
+          fi
           sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$SHA" "$BASE_TAG"
           python3 scripts/release_reuse.py require-attempt --repository "$GITHUB_REPOSITORY" --run producer-run.json
-          # DEVID-SIGN-V1: a source whose checked-in switch says developer-id is signed by the local Developer ID
-          # signer, which dispatches its signing run. Sources without the switch, and "adhoc", keep this dispatch.
-          if git cat-file -e "$SHA:scripts/release-signing.json" 2>/dev/null; then
-            mode="$(git show "$SHA:scripts/release-signing.json" | jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id")')"
-            if [[ "$mode" == developer-id ]]; then echo 'devid=true' >> "$GITHUB_OUTPUT"; fi
-          fi
+          if [[ "$mode" == developer-id ]]; then echo 'devid=true' >> "$GITHUB_OUTPUT"; fi
           if git rev-parse -q --verify "refs/tags/v$VERSION"; then
             [[ "$(git rev-parse "v$VERSION^{commit}")" == "$SHA" ]]
             python3 scripts/release_reuse.py recover-tag-creation --repository "$GITHUB_REPOSITORY" \

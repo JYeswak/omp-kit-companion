@@ -1,0 +1,1 @@
+- Added a protected GitHub-hosted rehearsal for Developer ID signing and notarization without publishing a release. Published-release verification now checks the exact source and attestation, then runs the Linux archive on the Ubuntu verifier.

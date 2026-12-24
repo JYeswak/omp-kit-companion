@@ -27,6 +27,11 @@ function installLaggingOvnfs(h: Harness): string {
 	renameSync(ovnfs, join(h.bin, "ovnfs.base"));
 	const root = join(h.dir, "ovnfs");
 	writeFileSync(ovnfs, `#!/bin/sh
+if [ "$1" = "ls" ] && [ -d "${root}/$2.hidden" ]; then
+	# The daemon knows its checkout instance before the mounted path is visible.
+	printf '{"checkouts":[{"name":"%s","id":"instance-%s","path":"%s","source":"%s","touched":"2020-01-01T00:00:00Z"}]}\\n' "$2" "$2" "${root}/$2" "$PWD"
+	exit 0
+fi
 out=$("${h.bin}/ovnfs.base" "$@"); rc=$?
 if [ "$1" = "new" ] && [ "$rc" = "0" ] && [ ! -e "${h.dir}/lagged" ]; then
 	: > "${h.dir}/lagged"

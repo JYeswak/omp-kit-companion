@@ -5,6 +5,8 @@ import { atomicReplaceBytes } from "./kitlib/io.ts";
 import type { PipelineLedger, runBeadPipeline } from "./bead-pipeline.ts";
 import { run, type RunOptions, type RunResult } from "./kitlib/run.ts";
 import { makeLedgerLocator } from "./pipeline-effect-key.ts";
+import { OWNER_SEAT_PATTERN } from "./checkout-owners.ts";
+import { settlePipelineRemoval, stampPipelineCheckout } from "./checkout-settle-wire.ts";
 
 export interface SeatJobContext {
 	cwd: string;
@@ -82,11 +84,17 @@ export interface ChildRun {
 }
 
 export type CheckoutInstance = { name: string; id: string; path: string };
-type CheckoutCreate = Pick<PipelineLedger["checkouts"][number], "name" | "role">;
+type CheckoutCreate = Pick<PipelineLedger["checkouts"][number], "name" | "role"> & {
+	run?: string;
+	ticket?: string;
+	seat?: string;
+	repo?: string;
+	base?: string | null;
+};
 type PendingCheckout = CheckoutCreate & { instance?: CheckoutInstance; removed?: true };
 export type CancelRequest = { reason: string; by: string; attempt?: number; killed?: boolean; checkout?: PendingCheckout };
 const CHECKOUT_RECOVERY_ERROR = "SEAT_CHECKOUT_CREATE_UNCONFIRMED";
-const CHECKOUT_ROLES: Record<CheckoutCreate["role"], true> = { builder: true, parent: true, replay: true, pr: true, verifier: true };
+const CHECKOUT_ROLES: Record<CheckoutCreate["role"], true> = { builder: true, parent: true, replay: true, pr: true, verifier: true, recovery: true };
 
 export function readCancelRequestFile(file: string, attempt: number): CancelRequest | null {
 	let value: CancelRequest;
@@ -99,7 +107,7 @@ export function readCancelRequestFile(file: string, attempt: number): CancelRequ
 	if (value?.attempt !== attempt) return null;
 	const pending = value.checkout;
 	if (pending !== undefined && (
-		typeof pending?.name !== "string" || !/^w1-[a-z0-9._-]{1,12}-[0-9a-f]{16}$/.test(pending.name)
+		typeof pending?.name !== "string" || !/^w1-[a-z0-9._-]{1,12}-[0-9a-f]{16}(?:-recover-[0-9a-f]{8})?$/.test(pending.name)
 		|| !Object.hasOwn(CHECKOUT_ROLES, pending.role)
 		|| (pending.instance !== undefined && (pending.instance?.name !== pending.name || typeof pending.instance.id !== "string"
 			|| !pending.instance.id || typeof pending.instance.path !== "string" || !isAbsolute(pending.instance.path)))
@@ -132,9 +140,12 @@ export async function reconcileCancelledCheckout(file: string, request: CancelRe
 	pending.instance = instance;
 	const persist = () => atomicReplaceBytes(file, Buffer.from(`${JSON.stringify(request)}\n`), { mode: 0o600, durability: "full" });
 	persist();
-	const removed = await run([ovnfs, "rm", name, "--if-id", instance.id], opts).catch(() => null);
-	if (removed?.rc !== 0 || removed.timed_out)
-		return { ok: false, reason: `${CHECKOUT_RECOVERY_ERROR}: guarded removal of ${name} could not be confirmed` };
+	const removed = await settlePipelineRemoval({
+		name, repo: options.cwd, env: { ...options.env, PIPELINE_OVNFS: ovnfs },
+		run: pending.run, ticket: pending.ticket, role: pending.role,
+		recover: { id: instance.id, path: instance.path, base: pending.base ?? "", seat: pending.seat ?? "" },
+	});
+	if (removed.rc !== 0) return { ok: false, reason: `${CHECKOUT_RECOVERY_ERROR}: ${name} retained: ${removed.stderr}` };
 	pending.removed = true;
 	persist();
 	return { ok: true, path: instance.path };
@@ -166,7 +177,7 @@ export interface SeatRunScope {
 	ledger?: PipelineLedger;
 	children: Set<Promise<RunResult>>;
 	checkoutNonce?: string;
-	checkoutInFlight?: CheckoutCreate;
+	checkoutInFlight?: PendingCheckout;
 }
 
 // Parallel jobs in one seat share a process, not cancellation or tracker cwd.
@@ -204,12 +215,32 @@ export async function runConveyorChild(argv: string[], { timeoutS, finishCheckou
 		timedOut: result.timed_out || (options.timings?.exited_ms == null && result.killed),
 	};
 	if (creatingSeatCheckout) {
-		jobSignal.throwIfAborted();
 		if (output.timedOut || output.rc === null || output.rc < 0
 			|| (output.rc === 0 && !isAbsolute(output.stdout.trim().split("\n").at(-1) ?? ""))) {
 			throw new Error(`${CHECKOUT_RECOVERY_ERROR}: lost create reply for ${finishCheckoutCreate.name}`);
 		}
 	}
+	if (finishCheckoutCreate?.run && finishCheckoutCreate.ticket && finishCheckoutCreate.seat &&
+		OWNER_SEAT_PATTERN.test(finishCheckoutCreate.seat) && finishCheckoutCreate.repo && output.rc === 0) {
+		const binary = argv[0] ?? "ovnfs";
+		const createdPath = output.stdout.trim().split("\n").at(-1) ?? "";
+		const listed = await run([binary, "ls", finishCheckoutCreate.name, "--json"], {
+			cwd: options.cwd, env: options.env, deadline_s: 10, max_output_bytes: 1 << 20,
+		});
+		const instance = listed.rc === 0 && !listed.timed_out && !listed.killed && !listed.truncated
+			? checkoutFromListing(new TextDecoder().decode(listed.stdout), finishCheckoutCreate.name) : null;
+		if (instance === null || instance.path !== createdPath) {
+			throw new Error(`${CHECKOUT_RECOVERY_ERROR}: checkout ${finishCheckoutCreate.name} at ${createdPath} was not confirmed; retained`);
+		}
+		const stamped = stampPipelineCheckout({
+			name: instance.name, path: instance.path, repo: finishCheckoutCreate.repo, env: options.env,
+			run: finishCheckoutCreate.run, ticket: finishCheckoutCreate.ticket, role: finishCheckoutCreate.role,
+			seat: finishCheckoutCreate.seat, base: finishCheckoutCreate.base, ovnfsId: instance.id,
+		});
+		if (!stamped.ok) throw new Error(`${CHECKOUT_RECOVERY_ERROR}: checkout ${instance.name} could not be stamped: ${stamped.message}; retained`);
+		if (scope?.checkoutInFlight !== undefined) scope.checkoutInFlight.instance = instance;
+	}
+	if (creatingSeatCheckout) jobSignal.throwIfAborted();
 	return output;
 }
 

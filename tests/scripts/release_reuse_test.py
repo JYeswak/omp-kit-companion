@@ -166,9 +166,9 @@ def final_authority(values: dict[str, Any], latest: dict[str, Any] | None = None
             return [[{"tag_name": tag, "draft": False, "prerelease": False}
                      for tag in values.get("published", ["v0.2.19"])]]
         return qualified if qualified is not None and endpoint == f"actions/runs/{RUN_ID}" else (latest or values["run"])
-    with patch.object(release_reuse, "_load_owner_authority", return_value=(allocation, bound, notes)), \
-         patch.object(release_reuse, "_api", side_effect=api), \
-         patch.object(release_reuse, "_artifact_files", side_effect=artifacts):
+    with (patch.object(release_reuse, "_load_owner_authority", return_value=(allocation, bound, notes)),
+          patch.object(release_reuse, "_api", side_effect=api), patch.object(release_reuse, "_artifact_files", side_effect=artifacts),
+          patch.object(release_reuse, "darwin_signing", return_value="adhoc")):
         yield
 
 
@@ -1664,13 +1664,13 @@ class RollingReleaseTest(unittest.TestCase):
             git("config", "core.hooksPath", "/dev/null")
             git("config", "commit.gpgsign", "false")
             (root / ".github/workflows").mkdir(parents=True)
-            for name in (".github/workflows/release.yml", ".github/workflows/ci.yml",
-                         "scripts/release_reuse.py", "scripts/native-candidate.py",
+            for name in (".github/workflows/release.yml", ".github/workflows/ci.yml", "scripts/release_tag_receipt.py",
+                         "scripts/release_reuse.py", "scripts/native-candidate.py", "scripts/release_signing_policy.py",
                          "tests/e2e/real-home-journey.sh", "scripts/devid_release.py",
                          "packaging/macos/omp-kit.entitlements.plist", "scripts/release-signing.json"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# ROLLING-RELEASE-V3: fixture protocol\n")
+                path.write_text('{"schema_version":1,"darwin_signing":"adhoc"}\n' if name == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: fixture protocol\n")
             (root / "package.json").write_text(json.dumps({"name": "admission-fixture", "version": "0.2.19", "omp": {"version": "0.2.19"}}))
             (root / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n## [0.2.19] - 2026-10-17\n\n- Earlier note.\n")
             git("add", ".")
@@ -1691,7 +1691,7 @@ class RollingReleaseTest(unittest.TestCase):
             git("commit", "-qm", "eligible source")
             source = git("rev-parse", "HEAD")
             if signer_drift is not None:
-                (root / signer_drift).write_text("# ROLLING-RELEASE-V3: changed signer, unchanged label\n")
+                (root / signer_drift).write_text('{"schema_version":1,"darwin_signing":"developer-id"}\n' if signer_drift == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: changed signer, unchanged label\n")
                 git("add", signer_drift)
                 git("commit", "-qm", "signing implementation advanced beyond green source")
             owner = git("rev-parse", "HEAD")
@@ -1740,8 +1740,8 @@ class RollingReleaseTest(unittest.TestCase):
                 yield args, root, source, dispatch
 
     def test_green_source_with_stale_signer_bytes_cannot_allocate_despite_unchanged_label(self) -> None:
-        for path in (".github/workflows/release.yml", ".github/workflows/ci.yml",
-                     "scripts/release_reuse.py", "scripts/native-candidate.py",
+        for path in (".github/workflows/release.yml", ".github/workflows/ci.yml", "scripts/release_tag_receipt.py",
+                     "scripts/release_reuse.py", "scripts/native-candidate.py", "scripts/release_signing_policy.py",
                      "tests/e2e/real-home-journey.sh", "scripts/devid_release.py",
                      "packaging/macos/omp-kit.entitlements.plist", "scripts/release-signing.json"):
             with self.subTest(path=path), self.published_floor_case(signer_drift=path) as (args, root, _, dispatch):

@@ -111,7 +111,7 @@ function buildFixture(label: string, draft: DraftCase, needsProductFloor = false
 	git(work, ["init", "-q", "-b", "main", origin]);
 	mkdirSync(join(origin, "scripts"), { recursive: true });
 	mkdirSync(join(origin, "installer"), { recursive: true });
-	for (const name of ["release-preflight.sh", "release-notes.sh", "release-notes.ts", "release-train.sh", "release_reuse.py", "kitlib_io.py", "kitlib_run.py", "pysafe.py"])
+	for (const name of ["release-preflight.sh", "release-notes.sh", "release-notes.ts", "release-train.sh", "release_reuse.py", "release_signing_policy.py", "release_tag_receipt.py", "kitlib_io.py", "kitlib_run.py", "pysafe.py"])
 		cpSync(join(ROOT, "scripts", name), join(origin, "scripts", name));
 	cpSync(join(ROOT, "installer", "install.py"), join(origin, "installer", "install.py"));
 	writeFileSync(join(origin, "scripts", "fixed-env.sh"), ":\n");

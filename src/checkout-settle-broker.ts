@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts } from "./ovnfs-checkouts.ts";
+import { diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts, pathMatchesLanded } from "./ovnfs-checkouts.ts";
 import { preserveCheckout } from "./checkout-preservation.ts";
 import { checkoutArchiveRoot } from "./checkout-reap.ts";
 import { runSync } from "./kitlib/run.ts";
@@ -15,7 +15,7 @@ const MAX_OUTPUT = 4 * 1024 * 1024;
 type GitRead = { ok: true; text: string } | { ok: false; reason: string };
 
 function gitRead(repo: string, args: string[], max = MAX_OUTPUT): GitRead {
-	const run = runSync(["git", "-C", repo, ...args], { deadline_s: GIT_DEADLINE_S, max_output_bytes: max });
+	const run = runSync(["git", "--no-replace-objects", "-C", repo, ...args], { deadline_s: GIT_DEADLINE_S, max_output_bytes: max });
 	if (run.rc !== 0 || run.timed_out || run.killed || run.truncated) return { ok: false, reason: `git ${args[0] ?? "read"} failed` };
 	return { ok: true, text: new TextDecoder().decode(run.stdout) };
 }
@@ -26,7 +26,7 @@ export function freshMainCommit(cwd: string): string | null {
 }
 
 export function isAncestorOf(repo: string, oid: string, tip: string): boolean {
-	const run = runSync(["git", "-C", repo, "merge-base", "--is-ancestor", oid, tip], { deadline_s: GIT_DEADLINE_S, max_output_bytes: 64 * 1024 });
+	const run = runSync(["git", "--no-replace-objects", "-C", repo, "merge-base", "--is-ancestor", oid, tip], { deadline_s: GIT_DEADLINE_S, max_output_bytes: 64 * 1024 });
 	return run.rc === 0 && !run.timed_out && !run.killed && !run.truncated;
 }
 
@@ -46,12 +46,13 @@ function parseZ(lines: string): string[] {
 	return lines.split("\0").filter((line) => line.length > 0);
 }
 
-function fileInventory(rowPath: string): CustodyFiles | null {
+function fileInventory(rowPath: string): (CustodyFiles & { modified: string[] }) | null {
 	const status = gitRead(rowPath, ["status", "--ignored", "--porcelain=v1", "-z", "--untracked-files=all"]);
 	if (!status.ok) return null;
 	const untracked: string[] = [];
 	const ignored: string[] = [];
 	const stagedFromStatus: string[] = [];
+	const modified: string[] = [];
 	for (const entry of parseZ(status.text)) {
 		if (entry.length < 4) continue;
 		const xy = entry.slice(0, 2);
@@ -59,68 +60,88 @@ function fileInventory(rowPath: string): CustodyFiles | null {
 		if (xy === "??") { untracked.push(path); continue; }
 		if (xy === "!!") { ignored.push(path); continue; }
 		if (xy[0] !== " " && xy[0] !== "?") stagedFromStatus.push(path);
+		if (xy[1] !== " ") modified.push(path);
 	}
 	const cached = gitRead(rowPath, ["diff", "--cached", "--name-only", "-z"]);
 	if (!cached.ok) return null;
 	const staged = [...new Set([...stagedFromStatus, ...parseZ(cached.text)])].sort();
 	const refs = gitRead(rowPath, ["for-each-ref", "--format=%(objectname) %(refname)"]);
 	if (!refs.ok) return null;
-	return { untracked, ignored, staged, private_oids: [] };
+	return { untracked, ignored, staged, modified, private_oids: [] };
 }
 
 /** Every checkout-private commit not on fresh main: non-main ref tips AND reflog-only commits
  * (e.g. a commit followed by `git reset --hard HEAD~1`). A failed reflog read is unknown. */
-export function checkoutPrivateOids(rowPath: string, source: string, tip: string | null): string[] | null {
-	if (tip === null) return null;
+export function checkoutPrivateOids(rowPath: string, source: string, tip: string | null, retainedHead?: string): string[] | null {
+	if (tip === null && retainedHead === undefined) return null;
+	const retained = (oid: string) => (tip !== null && (oid === tip || isAncestorOf(source, oid, tip))) ||
+		(retainedHead !== undefined && (oid === retainedHead || isAncestorOf(source, oid, retainedHead)));
 	const refs = gitRead(rowPath, ["for-each-ref", "--format=%(objectname) %(refname)"]);
 	if (!refs.ok) return null;
 	const oids: string[] = [];
 	for (const line of refs.text.split("\n")) {
 		const [oid, ref] = line.trim().split(/\s+/, 2);
 		if (!oid || !ref) continue;
-		if (ref === "refs/heads/main" || ref === "refs/remotes/origin/main" || ref === "refs/remotes/origin/HEAD") continue;
-		if (!isAncestorOf(source, oid, tip)) oids.push(oid);
+		if (ref === "refs/remotes/origin/main" || ref === "refs/remotes/origin/HEAD") continue;
+		if (!retained(oid)) oids.push(oid);
 	}
 	const reflog = gitRead(rowPath, ["log", "-g", "--all", "--format=%H"]);
 	if (!reflog.ok) return null;
 	for (const line of reflog.text.split("\n")) {
 		const oid = line.trim();
 		if (!/^[0-9a-f]{40}$/.test(oid)) continue;
-		if (!isAncestorOf(source, oid, tip)) oids.push(oid);
+		if (!retained(oid)) oids.push(oid);
 	}
 	return [...new Set(oids)];
 }
 
 /** Exhaustive custody: ovnfs diff, Git status/ignored, staged-only, non-main refs and HEAD reachability.
  * Any probe that cannot complete makes the result unknown, and unknown never removes. */
-export function captureCustody(input: { cwd: string; name: string; freshMain: string | null }): SettleCustody {
+export function captureCustody(input: {
+	cwd: string;
+	name: string;
+	freshMain: string | null;
+	pipeline?: { path: string; retainedHead?: string; transport: { executable: string; env: Record<string, string> } };
+}): SettleCustody {
 	const unknown = (reason: string): SettleCustody => ({ known: false, clean: false, diff_paths: [], untracked: [], ignored: [], staged: [], unlanded: [], head: null, base: null, reachable: null, unknown_reason: reason });
-	const listed = listOvnfsCheckouts(input.cwd);
-	if ("unavailable" in listed) return unknown("checkout-list-unavailable");
-	const row = listed.rows.find((candidate) => candidate.name === input.name);
-	if (row === undefined) return unknown("checkout-row-missing");
-	const diff = diffOvnfsCheckout(input.cwd, input.name);
+	let path = input.pipeline?.path;
+	if (path === undefined) {
+		const listed = listOvnfsCheckouts(input.cwd);
+		if ("unavailable" in listed) return unknown("checkout-list-unavailable");
+		path = listed.rows.find((candidate) => candidate.name === input.name)?.path;
+		if (path === undefined) return unknown("checkout-row-missing");
+	}
+	const diff = diffOvnfsCheckout(input.cwd, input.name, input.pipeline?.transport);
 	if ("unavailable" in diff || "unhandled" in diff) return unknown("diff-unavailable");
-	const files = fileInventory(row.path);
+	const files = fileInventory(path);
 	if (files === null) return unknown("file-state-unavailable");
-	const headRead = gitRead(row.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	const headRead = gitRead(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
 	if (!headRead.ok) return unknown("head-unavailable");
 	const head = headRead.text.trim() || null;
 	const tip = input.freshMain;
+	// The selected base or attempt ref is read from the repository, never the checkout.
+	const hinted = input.pipeline?.retainedHead;
+	const bound = hinted !== undefined && /^[0-9a-f]{40,64}$/.test(hinted)
+		? gitRead(input.cwd, ["cat-file", "-t", hinted]) : null;
+	const retainedHead = bound?.ok && bound.text.trim() === "commit" ? hinted : undefined;
 	let reachable: boolean | null = null;
 	const unlanded: string[] = [];
 	if (head !== null) {
-		if (tip === null) return unknown("main-tip-unavailable");
-		reachable = head === tip || isAncestorOf(input.cwd, head, tip);
+		if (tip === null && retainedHead === undefined) return unknown("main-tip-unavailable");
+		reachable = head === retainedHead || (tip !== null && (head === tip || isAncestorOf(input.cwd, head, tip)));
 		if (!reachable) unlanded.push(head);
 	}
-	const privateOids = checkoutPrivateOids(row.path, input.cwd, tip);
+	const privateOids = checkoutPrivateOids(path, input.cwd, tip, retainedHead);
 	if (privateOids === null) return unknown("private-refs-unavailable");
 	unlanded.push(...privateOids);
-	const diffPaths = (diff.changes ?? []).map((change) => change.path).sort();
-	const clean = diffPaths.length === 0 && files.untracked.length === 0 && files.ignored.length === 0
+	const diffPaths = new Set(files.modified);
+	for (const change of diff.changes) {
+		if (input.pipeline === undefined || reachable !== true || head === null ||
+			pathMatchesLanded(input.cwd, path, change.path, head) !== true) diffPaths.add(change.path);
+	}
+	const clean = diffPaths.size === 0 && files.untracked.length === 0 && files.ignored.length === 0
 		&& files.staged.length === 0 && unlanded.length === 0 && (head === null || reachable === true);
-	return { known: true, clean, diff_paths: diffPaths, untracked: files.untracked, ignored: files.ignored, staged: files.staged, unlanded: [...new Set(unlanded)], head, base: tip, reachable, unknown_reason: null };
+	return { known: true, clean, diff_paths: [...diffPaths].sort(), untracked: files.untracked, ignored: files.ignored, staged: files.staged, unlanded: [...new Set(unlanded)], head, base: tip, reachable, unknown_reason: null };
 }
 
 export function removeManagedCheckout(cwd: string, name: string, fence: { instance: string; touched: string | null }): boolean {
