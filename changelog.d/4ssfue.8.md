@@ -1,0 +1,1 @@
+- `omp-kit checkouts reap` preservation now reads changed paths from the `ovnfs diff` patch by passing the written patch file to `git apply --numstat -z`, so checkouts without a recorded base commit verify and are archived instead of failing with `patch-paths-unreadable` (empty diffs still verify with no patch).
