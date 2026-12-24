@@ -473,7 +473,7 @@ class RollingReleaseTest(unittest.TestCase):
                                       notes=str(root / "notes"), publisher_id="91", publisher_attempt="1")
             def run(*, proof: Any = receipt, ref: Any = source, artifact: Any = True, sign: Any = None,
                     rerun: Any = False, after_changed: Any = False, attempted: Any = False, prior_recovery: Any = False,
-                    devid: bool = False):
+                    devid: bool = False, split: bool = False, skipped_job: bool = False):
                 args.publisher_id, args.publisher_attempt = ("90", "2") if rerun else ("91", "1")
                 historical_reads = 0
                 recovery = dict(publisher, id=92, run_started_at="2026-01-01T00:03:00Z",
@@ -489,10 +489,12 @@ class RollingReleaseTest(unittest.TestCase):
                     if endpoint == "actions/runs/777" and sign:
                         return sign
                     if endpoint == "actions/runs/90/attempts/1/jobs?per_page=100":
-                        return [{"total_count": 1, "jobs": [{"name": "tag-qualified", "run_id": 90,
-                                  "status": "completed", "steps": [{
-                                      "name": "Dispatch signing after durable creation acknowledgment",
-                                      "status": "completed", "conclusion": "failure" if attempted else "skipped"}]}]}]
+                        name = "dispatch-tag-signing" if split else "tag-qualified"
+                        steps = [] if skipped_job else [{
+                            "name": "Dispatch signing after durable creation acknowledgment",
+                            "status": "completed", "conclusion": "failure" if attempted else "skipped"}]
+                        return [{"total_count": 1, "jobs": [{"name": name, "run_id": 90, "status": "completed",
+                                  "conclusion": "skipped" if skipped_job else "failure", "steps": steps}]}]
                     if endpoint == "actions/runs/90/attempts/1":
                         nonlocal historical_reads
                         historical_reads += 1
@@ -529,29 +531,27 @@ class RollingReleaseTest(unittest.TestCase):
             dispatch.assert_called_once_with(REPOSITORY, "release.yml", f"v{version}", {
                 "version": version, "sha": source, "train_run_id": train, "train_attempt": selection["train_attempt"],
                 "base_tag": selection["base_tag"], "certified_run_id": RUN_ID, "mode": "ci-pipeline"})
-            error, dispatch = run(rerun=True)
-            self.assertIsNone(error)
-            dispatch.assert_called_once()
-            error, dispatch = run(after_changed=True)
-            self.assertIsInstance(error, ValueError)
-            dispatch.assert_not_called()
-            error, dispatch = run(attempted=True)
-            self.assertIsInstance(error, ValueError)
-            self.assertIn("never retry", str(error))
-            dispatch.assert_not_called()
-            error, dispatch = run(prior_recovery=True)
-            self.assertIsInstance(error, ValueError)
-            self.assertIn("never retry", str(error))
-            dispatch.assert_not_called()
-            for options in ({"artifact": False}, {"ref": "f" * 40},
-                            {"proof": dict(receipt, publisher_attempt="2")},
-                            {"proof": dict(receipt, push_status=True)},
-                            {"proof": dict(receipt, ack=receipt["ack"].replace("*\t", "=\t"))},
-                            {"proof": dict(receipt, selection=dict(selection, qualification_attempt=2))}):
+            https = f"https://github.com/{REPOSITORY}.git"
+            https_receipt = dict(receipt, destination=https, ack=receipt["ack"].replace(destination, https))
+            split = dict(proof=https_receipt, split=True, skipped_job=True)
+            for options in (dict(rerun=True), split):
+                error, dispatch = run(**options)
+                self.assertIsNone(error)
+                dispatch.assert_called_once()
+            foreign = "https://github.com/elsewhere/different.git"
+            for options in (dict(after_changed=True), dict(split, after_changed=True), dict(artifact=False), dict(ref="f" * 40),
+                            dict(proof=dict(https_receipt, destination=foreign, ack=https_receipt["ack"].replace(https, foreign)), split=True),
+                            dict(proof=dict(receipt, publisher_attempt="2")), dict(proof=dict(receipt, push_status=True)),
+                            dict(proof=dict(receipt, ack=receipt["ack"].replace("*\t", "=\t"))),
+                            dict(proof=dict(receipt, selection=dict(selection, qualification_attempt=2)))):
                 with self.subTest(options=options):
                     error, dispatch = run(**options)
                     self.assertIsInstance(error, ValueError)
                     dispatch.assert_not_called()
+            for options in (dict(attempted=True), dict(prior_recovery=True), dict(proof=https_receipt, split=True, attempted=True)):
+                error, dispatch = run(**options)
+                self.assertIn("never retry", str(error))
+                dispatch.assert_not_called()
             sign = dict(qualified, id=777, head_sha=source, head_branch=f"v{version}",
                         display_title=release_reuse.release_title("sign", version, source, train),
                         run_started_at="2026-01-01T00:00:00Z")

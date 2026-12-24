@@ -23,6 +23,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
 import kitlib_run  # noqa: E402  (bounded subprocess runner; one implementation)
+from release_tag_receipt import expected_tag_ack, read_creation_ack, write_creation_receipt  # noqa: E402
 
 SHIPPING_PLATFORMS = (
     "darwin-arm64-none",
@@ -1964,8 +1965,7 @@ def _repair_release(args: argparse.Namespace) -> int:
     return 0
 
 
-def _require_created_ref(args: argparse.Namespace) -> int:
-    """Only the acknowledged creator may dispatch the first signing run."""
+def _validated_push_ack(args: argparse.Namespace) -> str:
     if not _git_sha(args.source_sha):
         raise ValueError("tag creation source is not an exact commit")
     if not stable_version(args.version):
@@ -1973,11 +1973,11 @@ def _require_created_ref(args: argparse.Namespace) -> int:
     if (not args.destination or args.destination != args.destination.strip()
             or any(char in args.destination for char in "\r\n\t")):
         raise ValueError("tag creation destination is malformed")
-    expected = f"*\t{args.source_sha}:refs/tags/v{args.version}\t[new tag]"
-    lines = Path(args.ack).read_text(encoding="utf-8").splitlines()
-    if (args.push_status != 0 or len(lines) != 3 or lines[0] != f"To {args.destination}"
-            or lines[1] != expected or lines[2] != "Done"):
-        raise ValueError("OUTCOME_UNKNOWN: no unique exact new-tag creation acknowledgment; signing not dispatched")
+    return read_creation_ack(args)
+
+
+def _require_created_ref(args: argparse.Namespace) -> int:
+    _validated_push_ack(args)
     return 0
 
 
@@ -2037,22 +2037,8 @@ def _probe_source(args: argparse.Namespace) -> int:
 
 
 def _tag_creation_receipt(args: argparse.Namespace) -> int:
-    """Persist the creator's exact acknowledgment before the signing effect."""
-    _require_created_ref(args)
-    selection = _read_json(args.selection)
-    if (selection.get("source_sha") != args.source_sha or selection.get("version") != args.version
-            or selection.get("repository") != args.repository):
-        raise ValueError("tag creator receipt differs from the authorized allocation")
-    receipt = {
-        "schema_version": 1, "repository": args.repository,
-        "publisher_id": args.publisher_id, "publisher_attempt": args.publisher_attempt,
-        "selection": selection, "destination": args.destination,
-        "ack": Path(args.ack).read_text(encoding="utf-8"), "push_status": args.push_status,
-    }
-    target = Path(args.output)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
-    return 0
+    ack = _validated_push_ack(args)
+    return write_creation_receipt(args, _read_json(args.selection), ack)
 
 
 def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], titles: set[str],
@@ -2082,14 +2068,21 @@ def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], ti
             jobs = [job for page in pages for job in page["jobs"]]
             if not pages or len(jobs) != pages[0].get("total_count"):
                 raise ValueError("prior publisher job snapshot is incomplete")
-            tag_jobs = [job for job in jobs if job.get("name") == "tag-qualified"]
             step_name = ("Dispatch signing after durable creation acknowledgment" if creator
                          else "Revalidate exact qualified authority immediately before tag creation")
-            if (len(tag_jobs) != 1 or tag_jobs[0].get("run_id") != row["id"]
-                    or tag_jobs[0].get("status") != "completed"):
+            # The SSH producer used one job; the HTTPS producer separates read-only authority,
+            # the protected write token and dispatch. Judge the effect-bearing step in either layout.
+            jobs_by_name = {job.get("name") for job in jobs}
+            split = "tag-authority" in jobs_by_name or "dispatch-tag-signing" in jobs_by_name
+            name = ("dispatch-tag-signing" if creator else "tag-authority") if split else "tag-qualified"
+            matching = [job for job in jobs if job.get("name") == name]
+            if (len(matching) != 1 or matching[0].get("run_id") != row["id"]
+                    or matching[0].get("status") != "completed"):
                 raise ValueError("prior publisher tag job is unresolved")
-            steps = [step for step in tag_jobs[0].get("steps", []) if step.get("name") == step_name]
-            if len(steps) != 1 or steps[0].get("status") != "completed" or steps[0].get("conclusion") != "skipped":
+            steps = [step for step in matching[0].get("steps", []) if step.get("name") == step_name]
+            skipped_job = split and creator and not steps and matching[0].get("conclusion") == "skipped"
+            skipped_step = len(steps) == 1 and steps[0].get("status") == "completed" and steps[0].get("conclusion") == "skipped"
+            if not (skipped_job or skipped_step):
                 raise ValueError("OUTCOME_UNKNOWN: prior publisher may have dispatched signing; never retry")
             after = _api(repository, endpoint)
             keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at", "status", "conclusion")
@@ -2145,14 +2138,14 @@ def _recover_tag_creation(args: argparse.Namespace) -> int:
             if checked is None:
                 continue
             receipt = json.loads(_artifact_files(args.repository, checked, {"tag-creation.json"})["tag-creation.json"])
-            destination = f"github.com:{args.repository}.git"
-            expected_ack = f"To {destination}\n*\t{source}:refs/tags/v{version}\t[new tag]\nDone\n"
+            destinations = (f"github.com:{args.repository}.git", f"https://github.com/{args.repository}.git")
+            destination = receipt.get("destination") if isinstance(receipt, dict) else None
             if (not isinstance(receipt, dict) or receipt.get("schema_version") != 1
                     or receipt.get("repository") != args.repository or receipt.get("publisher_id") != str(row["id"])
                     or receipt.get("publisher_attempt") != attempt
-                    or receipt.get("selection") != selection or receipt.get("destination") != destination
+                    or receipt.get("selection") != selection or destination not in destinations
                     or type(receipt.get("push_status")) is not int or receipt["push_status"] != 0
-                    or receipt.get("ack") != expected_ack):
+                    or receipt.get("ack") != expected_tag_ack(destination, source, version)):
                 raise ValueError("tag recovery creator artifact differs from exact native allocation/acknowledgment")
             after = _api(args.repository, endpoint)
             keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at",
