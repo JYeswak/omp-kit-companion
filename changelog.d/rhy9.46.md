@@ -1,0 +1,3 @@
+- Added `kit-agent-address` extension: failed `agent://<pid>` writes now name the live seat sharing the session (or state no live seat exists), and timed-out deliveries are reported as unconfirmed with history guidance instead of dropping silently.
+- Require a receipt's process start to match the live process before naming a replacement seat, so a reused pid or an incomplete receipt cannot invent an address.
+- A timed-out delivery is described as unconfirmed with history guidance, not as undelivered; a dead process is identified before the timeout sentence.
