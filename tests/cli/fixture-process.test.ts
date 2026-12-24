@@ -1,8 +1,39 @@
 import { expect, test } from "bun:test";
-import { fixtureDeadlineS, fixtureLoad, runFixture, runFixtureAsync } from "./fixture-process";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fixtureDeadlineS, fixtureLoad, runFixture, runFixtureAsync, seedFixtureRole } from "./fixture-process";
 import type { RunResult } from "../../src/kitlib/run";
+import { ownedTmp } from "../../src/kitlib/tmp";
 
 const cwd = process.cwd();
+
+test("the isolated land role selects pinned tools after the judge resets PATH", () => {
+	const root = ownedTmp("land-fixed-tools");
+	try {
+		const home = join(root.path, "inner");
+		const runnerHome = join(root.path, "runner");
+		const role = ".local/share/omp-kit/test-role/active/bin";
+		mkdirSync(join(runnerHome, role), { recursive: true });
+		symlinkSync("/usr/bin/python3", join(runnerHome, role, "python3"));
+		writeFileSync(join(root.path, "bun"), "#!/bin/sh\nexit 97\n", { mode: 0o700 });
+		const fixedEnv = resolve(import.meta.dir, "../../scripts/fixed-env.sh");
+		const check = () => runFixture(["/bin/sh", "-c", `
+. "$1"
+[ "$(command -v python3)" = "$2/python3" ] || exit 77
+[ "$(command -v bun || :)" = "$2/bun" ] || exit 78
+exec bun --version
+`, "fixture", fixedEnv, join(home, role)], {
+			cwd, env: { HOME: home, PATH: `${root.path}:/usr/bin:/bin` }, floor_s: 5,
+		});
+		expect(check().rc).toBe(77);
+		seedFixtureRole(home, runnerHome);
+		const seeded = check();
+		expect(seeded.rc, new TextDecoder().decode(seeded.stderr)).toBe(0);
+		expect(new TextDecoder().decode(seeded.stdout).trim()).toBe(Bun.version);
+	} finally {
+		root.cleanup();
+	}
+});
 
 test("fixture deadlines keep the quiet floor and bounded load policy", () => {
 	for (const factor of [1, 2, 4]) {

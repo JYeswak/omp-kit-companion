@@ -3,3 +3,4 @@
 - The rule that stops repeated GitHub Actions polling can skip the shell match when the stream contains no matching GitHub command. It keeps the same fire and quiet decisions and leaves the release qualification budget unchanged.
 - Fixed hosted macOS qualification on stock Bash and made the scratch-reaper and artifact tests independent of load and hard-link alias selection. The existing time limits, path protections, and release checks still apply.
 - Fixed packaged SDK startup, rejected invalid checkout owners before claiming work, and kept per-file CI retries from invalidating complete shard coverage. The nested-quantifier reminder now skips exemption checks for inputs that cannot match.
+- macOS releases use the protected GitHub runner for Developer ID signing and Apple notarization, so cutting a release no longer requires the Studio.

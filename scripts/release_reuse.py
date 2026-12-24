@@ -36,6 +36,7 @@ RELEASE_WORKFLOW = ".github/workflows/release.yml"
 # LOCAL-RELEASE-V1: release.yml runs its qualify/sign pipeline only for this explicit mode; its default runs attest-local.
 RELEASE_PIPELINE_MODE = "ci-pipeline"
 CI_WORKFLOW = ".github/workflows/ci.yml"
+LONG_CI_WORKFLOW = ".github/workflows/ci-long.yml"
 OWNER_WORKFLOW = ".github/workflows/release-train.yml"
 ALLOCATION_PROTOCOL = "rolling-release-allocation-v1"
 
@@ -76,17 +77,14 @@ def stable_version(value: Any) -> bool:
     )
 
 
-def has_green_main_ci(runs: Any, source_sha: str) -> bool:
+def has_green_main_ci(runs: Any, source_sha: str, *, workflow: str = CI_WORKFLOW) -> bool:
     if not _git_sha(source_sha) or not isinstance(runs, dict):
         return False
     rows = runs.get("workflow_runs")
     if not isinstance(rows, list):
         return False
-    exact = [
-        row for row in rows if isinstance(row, dict)
-        and row.get("path") == CI_WORKFLOW and row.get("event") == "push"
-        and row.get("head_branch") == "main" and row.get("head_sha") == source_sha
-    ]
+    exact = [row for row in rows if isinstance(row, dict) and row.get("path") == workflow
+             and row.get("event") == "push" and row.get("head_branch") == "main" and row.get("head_sha") == source_sha]
     if not exact:
         return False
     # A later attempt supersedes an earlier green, never the other way around.
@@ -422,7 +420,7 @@ def select_source(runs: Any, history: list[str], requested: str = "") -> str:
     if requested and (not _git_sha(requested) or requested not in history):
         raise ValueError("requested source is outside unreleased main history")
     for sha in history:
-        if has_green_main_ci(runs, sha):
+        if has_green_main_ci(runs, sha) and has_green_main_ci(runs, sha, workflow=LONG_CI_WORKFLOW):
             if requested and sha != requested:
                 raise ValueError("requested source is superseded by a newer qualified source")
             return sha
@@ -1293,9 +1291,10 @@ def _drive(args: argparse.Namespace) -> int:
         history = _command(["git", "rev-list", "--topo-order", head, f"^{floor}"]).splitlines()
         # Query only commits after the promoted floor; GitHub pagination is complete.
         since = _command(["git", "show", "-s", "--format=%cI", floor])
-        pages = _api(repository, f"actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100&created=%3E%3D{quote(since, safe='')}", paginate=True)
-        ci_runs = {"workflow_runs": [row for page in pages for row in page["workflow_runs"]]}
-        sha = select_source(ci_runs, history, args.requested)
+        query = f"runs?branch=main&event=push&per_page=100&created=%3E%3D{quote(since, safe='')}"
+        pages = [page for workflow in (CI_WORKFLOW, LONG_CI_WORKFLOW)
+                 for page in _api(repository, f"actions/workflows/{Path(workflow).name}/{query}", paginate=True)]
+        sha = select_source({"workflow_runs": [row for page in pages for row in page["workflow_runs"]]}, history, args.requested)
         if not sha:
             print("TRAIN=skip REASON=no-qualified-unreleased-source")
             return _store_plan(args, {"kind": "skip"})

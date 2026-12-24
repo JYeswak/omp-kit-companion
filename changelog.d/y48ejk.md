@@ -1,0 +1,5 @@
+- Commits and pushes no longer hang forever in checkouts that share their source repository's hooks. The kit's hook dispatcher could start itself again without end; it now skips itself.
+- Installing kit hooks for an ovnfs checkout no longer overwrites the source repository's hooks. If the checkout runs hooks from a directory it does not own, the installer leaves that directory alone and says so.
+- Installing kit hooks on a repository whose hooks were overwritten this way now repairs them. Before, its commits passed without any kit check, and `--check` reported nothing wrong.
+- The check for undocumented command changes answers most pushes without copying the repository, never writes into another repository's scratch, and stops with a named `DOC_DRIFT_*` refusal after 20 seconds instead of blocking the push.
+- New: `omp-kit hooks where [--repo PATH]` shows which git hooks run in a repository, where their members come from, and any hook that runs nothing, refuses or would run itself.

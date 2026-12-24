@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
@@ -70,6 +70,26 @@ export function fixtureDiskObservation(caseRoot: string): Record<string, string>
 		OMP_KIT_TEST_DISK_FREE_BYTES: "1000000000000000",
 		OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3),
 	};
+}
+
+/** A nested judge resets PATH. Give an owned fixture HOME the installed role's tools, not its state. */
+export function seedFixtureRole(home: string, runnerHome = process.env.HOME): void {
+	const roleBin = ".local/share/omp-kit/test-role/active/bin";
+	const bin = join(home, roleBin);
+	mkdirSync(bin, { recursive: true, mode: 0o700 });
+	if (runnerHome) {
+		const source = join(runnerHome, roleBin);
+		if (existsSync(source)) {
+			for (const tool of readdirSync(source, { withFileTypes: true })) {
+				const executable = join(source, tool.name);
+				const target = join(bin, tool.name);
+				if (tool.name !== "bun" && (tool.isFile() || tool.isSymbolicLink()) && existsSync(executable) && !existsSync(target))
+					symlinkSync(executable, target);
+			}
+		}
+	}
+	const bun = join(bin, "bun");
+	if (!existsSync(bun)) symlinkSync(process.execPath, bun);
 }
 
 // TSCSHIM1: a launcher shim (pnpm global) first on PATH is not the import parser; expose the

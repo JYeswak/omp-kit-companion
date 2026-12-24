@@ -299,7 +299,15 @@ afterAll(cleanupAllOwnedTmp);
 					{ cwd: work, env: land.stringEnvironment(landEnv), floor_s: 180 });
 				let queued: Record<string, unknown> | undefined;
 				if (variant === "leased") {
-					await waitFor("land's judge to queue for the lease", () => (queued = tickets(fx.lease).find(t => t.launcher === "full-suite-verdict" && t.role === "base")) !== undefined, 120);
+					let landExited = false;
+					const markExit = () => { landExited = true; };
+					void landRun.then(markExit, markExit);
+					await waitFor("land's judge to queue for the lease or exit", () =>
+						landExited || (queued = tickets(fx.lease).find(t => t.launcher === "full-suite-verdict" && t.role === "base")) !== undefined, 120);
+					if (queued === undefined) {
+						const early = await landRun;
+						throw new Error(`land exited before queuing for the suite lease (rc ${early.rc}): ${decoder.decode(early.stdout)}${decoder.decode(early.stderr)}`);
+					}
 					expect(marks(fx, "end", "held")).toEqual([]);
 					openGate(fx);
 				}
