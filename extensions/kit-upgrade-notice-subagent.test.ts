@@ -71,7 +71,7 @@ test("flat session with sub-agent kind gets no notice or marker", async () => {
 test("flat main session one release behind gets exactly one notice", async () => {
 	const { sent, markerWritten } = await runNotice({ agent: { kind: "main" } });
 	expect(sent).toHaveLength(1);
-	expect(sent[0]).toMatchObject({ customType: "kit-upgrade-notice", content: expect.stringContaining("0.2.58 is installed; this seat runs 0.2.57") });
+	expect(sent[0]).toMatchObject({ customType: "kit-upgrade-notice", content: expect.stringContaining("0.2.58 is installed; this session still runs 0.2.57") });
 	expect(markerWritten).toBe(true);
 });
 

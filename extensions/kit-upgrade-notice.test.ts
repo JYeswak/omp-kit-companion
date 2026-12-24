@@ -174,66 +174,24 @@ test("semver: numeric comparison (0.2.7 < 0.2.55 < 0.2.57); lexicographic order 
 	expect(upgradeGap("0.2.7", "0.2.55")).toEqual({ installed: "0.2.55", loaded: "0.2.7" });
 });
 
-// SELFRESTART1 (ompkit-v66l.33): the acceptance filter is a regex, so the name is written as
-// "message fleet:" for it to match, and the stock half is asserted here with the fleet half.
-test("message fleet: the three self-restart steps in order, each with its exact command", () => {
-	const msg = upgradeNoticeMessage("0.2.58", "0.2.57", true);
-	expect(msg).toContain("omp-kit 0.2.58 is installed; this seat runs 0.2.57; upgrade now");
-	const save = msg.indexOf("Then save your work: `git commit --only");
-	const run = msg.indexOf("2. Run the self-restart helper: `python3 ~/.claude/skills/omp-kit-orchestration/scripts/self_restart.py`");
-	const final = msg.indexOf("3. If the helper prints a `keep:` line, run that printed line as your one final tool call, then end your turn.");
-	expect(save).toBeGreaterThan(-1);
-	expect(run).toBeGreaterThan(save);
-	expect(final).toBeGreaterThan(run);
-	expect(SELF_RESTART_COMMAND).toBe("python3 ~/.claude/skills/omp-kit-orchestration/scripts/self_restart.py");
-	expect(msg).toContain("`[pending]` commit");
-	expect(msg).toContain("it records the request and returns at once");
-	expect(msg).toContain("once this pane is idle with an empty composer");
-	expect(msg).toContain("If it prints no `keep:` line, end your turn with no further tool call.");
-	expect(msg).not.toContain("3. End your turn with no further tool call:");
-	// SELFRESTARTBUSY1 (ompkit-1ra0d.221): parking the tool call holds the turn, so the pane never
-	// idles and the watcher can never send /restart. The old "leave it running" text retired with that.
-	expect(msg).not.toContain("Leave that command running");
-	expect(msg).not.toContain("holds this tool call");
-	// SUBAGENTRESTART1 (ompkit-o2iif): a task subagent that read this notice restarted its parent seat mid-work.
-	const sub = msg.indexOf("A background task subagent is not the seat: ignore this notice and finish your task.");
-	expect(sub).toBeGreaterThan(final);
-	expect(msg).toContain("the helper refuses a subagent (REFUSED_SUBAGENT)");
-	// Retired steps: no seat waits on the chief's sentinel, and no hand-written handoff ledger.
-	expect(msg).not.toContain("loop_sentinel");
-	expect(msg).not.toContain("handoff");
-	// Stock mode names only how to restart omp: no fleet helper, no keep line, no fleet-only command.
+test("message: native restart text works for every kit user and names no private path", () => {
+	const fleet = upgradeNoticeMessage("0.2.58", "0.2.57", true);
 	const stock = upgradeNoticeMessage("0.2.58", "0.2.57", false);
-	expect(stock).toContain("omp --resume");
-	expect(stock).not.toContain(SELF_RESTART_COMMAND);
-	expect(stock).not.toContain("keep:");
-	expect(stock).not.toContain("respawn_seat");
+	expect(fleet).toBe(stock);
+	expect(fleet).toContain("omp-kit 0.2.58 is installed; this session still runs 0.2.57.");
+	expect(fleet).toContain("When the input line is empty, type /restart (omp restarts in place and keeps this session; writing the archive can take several minutes), then /goal resume if a goal was running.");
+	for (const retired of [".claude", "self_restart", "respawn_seat", "watcher", "idle", "keep:", "--resume", "loop_sentinel", "handoff"]) {
+		expect(fleet).not.toContain(retired);
+	}
 });
 
-test("LIVEAGENTS1 (J-2026-11-08-02): step 1 keeps agents running on omp >= 18.18.1 and collects them first on older omp", () => {
-	// ompkit-fp72.120.16.243 (J-2026-11-05-01): CrimsonHorizon self-restarted on this notice while two background
-	// agents ran on an older omp; both were aborted mid-work. omp 18.18.1's /restart keeps them.
-	const msg = upgradeNoticeMessage("0.2.91", "0.2.90", true);
-	const wait = msg.indexOf("1. On omp 18.18.1 or later, running background task agents keep working across the restart.");
-	const older = msg.indexOf("On an older omp, first collect each running agent's result");
-	const save = msg.indexOf("Then save your work:");
-	const run = msg.indexOf("2. Run the self-restart helper:");
-	expect(wait).toBeGreaterThan(-1);
-	expect(older).toBeGreaterThan(wait);
-	expect(save).toBeGreaterThan(older);
-	expect(run).toBeGreaterThan(save);
-	expect(msg).toContain("REFUSED_LIVE_AGENTS");
-});
-
-test("message (stock): only how to restart omp; no fleet command, sentinel or handoff", () => {
-	const msg = upgradeNoticeMessage("0.2.58", "0.2.57");
-	expect(msg).toBe(
-		"kit-upgrade-notice UPGRADE_NOTICE: omp-kit 0.2.58 is installed; this seat runs 0.2.57; upgrade now.\n" +
-			"To load the new release, restart omp: save your work, exit omp, then start it again with `omp --resume` " +
-			"to continue this session on 0.2.58.",
-	);
-	for (const fleetOnly of ["self_restart", "respawn_seat", "loop_sentinel", "handoff", "git commit --only"]) {
-		expect(msg).not.toContain(fleetOnly);
+test("message: no old watcher or idle clauses remain", () => {
+	for (const fleet of [true, false]) {
+		const msg = upgradeNoticeMessage("0.2.91", "0.2.90", fleet);
+		expect(msg).not.toContain("watcher");
+		expect(msg).not.toContain("idle");
+		expect(msg).not.toContain("REFUSED_LIVE_AGENTS");
+		expect(msg).not.toContain("2. Run the self-restart helper");
 	}
 });
 
@@ -250,7 +208,7 @@ test("mode: the installed self-restart helper under home selects fleet text; its
 		expect(probed).toEqual([`/h/${SELF_RESTART_SCRIPT}`]);
 		expect(sent.length).toBe(1);
 		expect(sent[0]!.content).toBe(upgradeNoticeMessage("0.2.58", "0.2.57", installed));
-		expect(sent[0]!.content.includes(SELF_RESTART_COMMAND)).toBe(installed);
+		expect(sent[0]!.content.includes(SELF_RESTART_COMMAND)).toBe(false);
 	}
 });
 
@@ -296,7 +254,7 @@ test("live: a behind first session gets one notice; a later session gets none ev
 	await kitUpgradeNotice(api, { selfPath: LOADED, home: "/h", sentMemory: processSent, ...f.deps });
 	handlers["session_start"]!(null, IDLE);
 	expect(sent).toHaveLength(1);
-	expect(sent[0]!.content).toContain("0.2.58 is installed; this seat runs 0.2.57");
+	expect(sent[0]!.content).toContain("0.2.58 is installed; this session still runs 0.2.57");
 	expect(sent[0]!.deliverAs).toBe("nextTurn");
 
 	processSent.clear();
@@ -568,11 +526,11 @@ test("UPGRADENOTES1: an over-cap changelog ends with the 'and N more' line namin
 	expect(msg).not.toContain("- change number 59.");
 });
 
-test("UPGRADENOTES1: a missing changelog yields today's exact notice", () => {
+test("UPGRADENOTES1: a missing changelog yields the exact notice", () => {
 	expect(upgradeNoticeMessage("0.2.58", "0.2.57")).toBe(
-		"kit-upgrade-notice UPGRADE_NOTICE: omp-kit 0.2.58 is installed; this seat runs 0.2.57; upgrade now.\n" +
-			"To load the new release, restart omp: save your work, exit omp, then start it again with `omp --resume` " +
-			"to continue this session on 0.2.58.",
+		"kit-upgrade-notice UPGRADE_NOTICE: omp-kit 0.2.58 is installed; this session still runs 0.2.57. " +
+			"When the input line is empty, type /restart (omp restarts in place and keeps this session; writing the " +
+			"archive can take several minutes), then /goal resume if a goal was running.",
 	);
 	const fleet = upgradeNoticeMessage("0.2.58", "0.2.57", true, { path: "/p/CHANGELOG.md", text: undefined });
 	expect(fleet).not.toContain("What changed since");
