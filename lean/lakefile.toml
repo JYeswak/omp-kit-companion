@@ -1,0 +1,6 @@
+name = "omp-kit-line-lean"
+version = "0.1.0"
+defaultTargets = ["OmpKitLine"]
+
+[[lean_lib]]
+name = "OmpKitLine"
