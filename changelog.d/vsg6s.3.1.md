@@ -1,0 +1,2 @@
+- Sweep abandoned `$HOME/work/run-*` suite directories before each remote run; keep running, fresh, foreign and symlinked paths.
+- Treat a `find` failure and any fresh directory entry as unknown; print removal only after the directory is gone.
