@@ -19,7 +19,7 @@
  *   names the file a FLAKE with both outputs; a second failure stays red. More
  *   than 3 failed files is a broad failure and gets no second try.
  */
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { run } from "../src/kitlib/run.ts";
 
@@ -192,6 +192,7 @@ export const MAX_FLAKE_FILES = 3;
 export interface FlakeRecord {
 	file: string;
 	first_fail_tests: number;
+	failed_tests: string[];
 	rerun: "pass";
 	first_output: string;
 	rerun_output: string;
@@ -254,6 +255,94 @@ async function teeSpawn(argv: string[], logPath: string): Promise<number> {
 	} finally { closeSync(fd); }
 }
 
+export interface FlakeEvent { at: string; run: string; attempt: string; workflow: string; file: string; tests: string[]; first_fail_tests: number }
+export interface FlakeLedger { schema: "omp-kit.test.flake_ledger.v1"; window_days: number; events: FlakeEvent[] }
+export interface FlakeListEntry { test: string; file: string; count: number; owner: string | null; bead: string | null; expires: string | null; owner_required: boolean }
+export interface FlakeList { schema: "omp-kit.test.flake_list.v1"; today: string; window_days: number; run: string; workflow: string; flakes: FlakeListEntry[]; owner_required: string[] }
+
+function reportFiles(dir: string): string[] {
+	const found: string[] = [];
+	const walk = (current: string) => {
+		for (const entry of readdirSync(current, { withFileTypes: true })) {
+			const full = resolve(current, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else if (entry.isFile() && /^quarantine-.*\.json$/.test(entry.name)) found.push(full);
+		}
+	};
+	walk(dir);
+	return found.sort();
+}
+
+function eventKey(event: FlakeEvent): string {
+	return [event.at, event.run, event.attempt, event.workflow, event.file, [...event.tests].sort().join(",")].join("|");
+}
+
+function normalizeFlakeEvent(value: unknown): FlakeEvent | null {
+	if (!value || typeof value !== "object") return null;
+	const row = value as Record<string, unknown>;
+	const at = typeof row.at === "string" && day(row.at.slice(0, 10)) !== null ? row.at : null;
+	const file = typeof row.file === "string" && row.file ? row.file : null;
+	const tests = Array.isArray(row.tests) && row.tests.length > 0 && row.tests.every(item => typeof item === "string") ? row.tests as string[] : null;
+	if (!at || !file || !tests) return null;
+	return {
+		at, run: typeof row.run === "string" ? row.run : "unknown", attempt: typeof row.attempt === "string" ? row.attempt : "1",
+		workflow: typeof row.workflow === "string" ? row.workflow : "unknown", file,
+		tests: [...new Set(tests)].sort(),
+		first_fail_tests: typeof row.first_fail_tests === "number" && Number.isFinite(row.first_fail_tests) ? row.first_fail_tests : tests.length,
+	};
+}
+
+/** Merge this run's quarantine reports into the prior ledger's trailing window and compute per-test counts and owners. */
+export function aggregateFlakeList(reports: unknown[], prior: unknown, registry: RegistryReport, options: { today: string; windowDays: number; run: string; attempt: string; workflow: string }): { ledger: FlakeLedger; list: FlakeList; errors: string[] } {
+	const errors: string[] = [];
+	const todayMs = day(options.today);
+	if (todayMs === null) throw new Error(`invalid --today ${options.today}`);
+	const events = new Map<string, FlakeEvent>();
+	if (prior !== null && prior !== undefined) {
+		const doc = prior as { schema?: unknown; events?: unknown };
+		if (doc?.schema !== "omp-kit.test.flake_ledger.v1" || !Array.isArray(doc.events)) errors.push("prior flake ledger is not an omp-kit.test.flake_ledger.v1 document");
+		else for (const raw of doc.events) {
+			const event = normalizeFlakeEvent(raw);
+			if (!event) { errors.push("prior flake ledger holds an unreadable event"); continue; }
+			if (todayMs - day(event.at.slice(0, 10))! >= options.windowDays * DAY_MS) continue; // trailing week: age < window days
+			events.set(eventKey(event), event);
+		}
+	}
+	for (const raw of reports) {
+		const report = raw as { schema?: unknown; today?: unknown; flakes?: unknown };
+		if (report?.schema !== "omp-kit.test.quarantine_report.v1" || !Array.isArray(report.flakes)) continue;
+		const at = typeof report.today === "string" && day(report.today) !== null ? report.today : options.today;
+		for (const value of report.flakes) {
+			const row = value as { file?: unknown; failed_tests?: unknown; first_fail_tests?: unknown };
+			const file = typeof row.file === "string" ? row.file : "";
+			const tests = Array.isArray(row.failed_tests) && row.failed_tests.length > 0 && row.failed_tests.every(item => typeof item === "string") ? row.failed_tests as string[] : file ? [file] : [];
+			if (!file || tests.length === 0) { errors.push("a report flake row has no file or failed test"); continue; }
+			const event = normalizeFlakeEvent({ at, run: options.run, attempt: options.attempt, workflow: options.workflow, file, tests, first_fail_tests: row.first_fail_tests });
+			if (!event) { errors.push(`a report flake row for ${file} has an unreadable date`); continue; }
+			events.set(eventKey(event), event);
+		}
+	}
+	const sorted = [...events.values()].sort((a, b) => a.at.localeCompare(b.at) || a.run.localeCompare(b.run) || a.workflow.localeCompare(b.workflow) || a.file.localeCompare(b.file) || a.tests.join(",").localeCompare(b.tests.join(",")));
+	const counts = new Map<string, { file: string; count: number }>();
+	for (const event of sorted) for (const test of event.tests) {
+		const row = counts.get(test) ?? { file: test.includes("::") ? test.slice(0, test.indexOf("::")) : event.file, count: 0 };
+		row.count += 1;
+		counts.set(test, row);
+	}
+	const flakes: FlakeListEntry[] = [...counts.entries()].map(([test, row]) => {
+		const entry = registry.live.get(test);
+		return {
+			test, file: row.file, count: row.count, owner: entry?.owner ?? null, bead: entry?.bead ?? null, expires: entry?.expires ?? null,
+			owner_required: !entry && row.count >= 2,
+		};
+	}).sort((a, b) => b.count - a.count || a.test.localeCompare(b.test));
+	const list: FlakeList = {
+		schema: "omp-kit.test.flake_list.v1", today: options.today, window_days: options.windowDays, run: options.run, workflow: options.workflow,
+		flakes, owner_required: flakes.filter(row => row.owner_required).map(row => row.test),
+	};
+	return { ledger: { schema: "omp-kit.test.flake_ledger.v1", window_days: options.windowDays, events: sorted }, list, errors };
+}
+
 async function main(): Promise<number> {
 	const separator = process.argv.indexOf("--");
 	const args = process.argv.slice(2, separator >= 0 ? separator : undefined);
@@ -266,6 +355,47 @@ async function main(): Promise<number> {
 		for (const text of registry.errors) console.error(`ERROR ${text}`);
 		console.log(`quarantine registry: ${registry.entries.length} entr${registry.entries.length === 1 ? "y" : "ies"}, ${registry.errors.length} error(s), ${registry.errors.length ? "FAIL" : "PASS"}`);
 		return registry.errors.length ? 1 : 0;
+	}
+	if (mode === "flakes") {
+		const reportDir = flag(args, "--report-dir");
+		if (!reportDir) { console.error("flakes needs --report-dir DIR"); return 2; }
+		const ledgerPath = flag(args, "--ledger");
+		const outPath = flag(args, "--out");
+		const windowDays = Number(flag(args, "--window-days") ?? 7);
+		if (!Number.isInteger(windowDays) || windowDays < 1 || windowDays > 60) { console.error("--window-days must be an integer in 1..60"); return 2; }
+		const run = flag(args, "--run") ?? "local";
+		const attempt = flag(args, "--attempt") ?? "1";
+		const workflow = flag(args, "--workflow") ?? "unknown";
+		const failOwnerRequired = args.includes("--fail-owner-required");
+		if (!existsSync(reportDir)) { console.error(`flakes report dir does not exist: ${reportDir}`); return 2; }
+		const readErrors: string[] = [];
+		let prior: unknown = null;
+		if (ledgerPath && existsSync(ledgerPath)) {
+			try { prior = JSON.parse(readFileSync(ledgerPath, "utf8")); } catch (error) { readErrors.push(`prior flake ledger is not JSON: ${(error as Error).message}`); }
+		}
+		const reports: unknown[] = [];
+		for (const path of reportFiles(reportDir)) {
+			try { reports.push(JSON.parse(readFileSync(path, "utf8"))); } catch (error) { readErrors.push(`${path}: not JSON: ${(error as Error).message}`); }
+		}
+		const aggregate = aggregateFlakeList(reports, prior, registry, { today, windowDays, run, attempt, workflow });
+		const allErrors = [...registry.errors, ...readErrors, ...aggregate.errors];
+		for (const row of aggregate.list.flakes) {
+			console.log(`FLAKE-LIST ${row.test} count=${row.count} owner=${row.owner ?? "NONE"}${row.bead ? ` bead=${row.bead}` : ""}${row.expires ? ` expires=${row.expires}` : ""}${row.owner_required ? " OWNER-REQUIRED" : ""}`);
+		}
+		for (const test of aggregate.list.owner_required) console.error(`OWNER-REQUIRED ${test}: two or more flakes in the trailing ${windowDays} days and no owner in tests/quarantine.json`);
+		for (const text of allErrors) console.error(`ERROR ${text}`);
+		const exitCode = allErrors.length > 0 || (failOwnerRequired && aggregate.list.owner_required.length > 0) ? 1 : 0;
+		console.log(`flake list: ${aggregate.list.flakes.length} test(s), ${aggregate.ledger.events.length} event(s) in the trailing ${windowDays}d, ${aggregate.list.owner_required.length} owner-required, ${exitCode === 0 ? "PASS" : "FAIL"}`);
+		if (ledgerPath) { mkdirSync(dirname(ledgerPath), { recursive: true }); writeFileSync(ledgerPath, `${JSON.stringify(aggregate.ledger, null, 2)}\n`); }
+		if (outPath) { mkdirSync(dirname(outPath), { recursive: true }); writeFileSync(outPath, `${JSON.stringify(aggregate.list, null, 2)}\n`); }
+		const summaryPath = flag(args, "--summary") ?? process.env.GITHUB_STEP_SUMMARY;
+		if (summaryPath) {
+			const summary = ["", `### Flake list (trailing ${windowDays} days)`,
+				...aggregate.list.flakes.map(row => `- \`${row.test}\`: ${row.count} flake(s); owner: ${row.owner ?? "**NONE - owner required**"}${row.bead ? ` (bead ${row.bead})` : ""}`),
+				...(aggregate.list.flakes.length === 0 ? ["- No flakes recorded in this run or the prior trailing week."] : []), ""].join("\n");
+			appendFileSync(summaryPath, summary);
+		}
+		return exitCode;
 	}
 	const junit = flag(args, "--junit");
 	if ((mode !== "gate" && mode !== "run") || !junit) {
@@ -345,7 +475,7 @@ async function main(): Promise<number> {
 				reruns.push({ file: failed, rc, junit: rerunJunit, output: rerunOutput, outcome: passed ? "flake" : "twice-failing", ...(reason ? { reason } : {}) });
 				if (passed) {
 					const firstFailTests = cases.filter(test => test.file === failed && test.status === "fail").length;
-					flakes.push({ file: failed, first_fail_tests: Math.max(1, firstFailTests), rerun: "pass", first_output: firstOutput, rerun_output: rerunOutput });
+					flakes.push({ file: failed, first_fail_tests: Math.max(1, firstFailTests), failed_tests: failedHere, rerun: "pass", first_output: firstOutput, rerun_output: rerunOutput });
 				} else {
 					twiceFailing.push(failed);
 				}
