@@ -1,1 +1,0 @@
-- The conveyor opens a pull request on the current `origin/main` when the trunk moved after review: a byte-identical re-parented commit is pushed and the PR carries it, a conflicting or changed re-parent refuses `BLOCKED:parent-moved` with both diff digests, and nothing is pushed.

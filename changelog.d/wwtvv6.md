@@ -1,1 +1,0 @@
-- `extensions/kit-agent-mail-guard.test.ts` `liveset-enforce` waits for the wake child deterministically (`fastWaitMs` at INT32_MAX, `await wake.settled()` before assertions, 30 s explicit test timeout), and the two `DONE mail` tests get a `fixtureDeadlineS(60)` bound instead of Bun's 5 s default, so a slow machine cannot fail them.

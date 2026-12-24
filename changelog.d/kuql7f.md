@@ -1,1 +1,0 @@
-- `goal-swap`'s command description no longer names an internal bead id.

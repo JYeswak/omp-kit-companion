@@ -1,1 +1,0 @@
-- `site review show` now binds reviewer sessions to the store's render receipt: a reviewer session matching the author session or another reviewer session is refused with `R43_SAME_SESSION`, a render receipt bound to other page bytes with `R43_TAMPERED_BINDING`, and a digest with no render receipt with `R43_MISSING_BINDING`.
