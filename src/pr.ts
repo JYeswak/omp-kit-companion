@@ -8,14 +8,13 @@
  * the local evidence ledger under `<git-dir>/omp-kit/pr-ci.jsonl`.
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
+import { candidateForeignReservation, candidateSecretScan, changedCandidatePaths } from "./pr-publish-checks.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 export const decoder = new TextDecoder();
@@ -38,44 +37,6 @@ interface GhRun { rc: number | null; stdout: Uint8Array; stderr: Uint8Array }
 const FAILED_CONCLUSIONS: Record<string, true> = {
 	FAILURE: true, CANCELLED: true, TIMED_OUT: true, ACTION_REQUIRED: true, STARTUP_FAILURE: true, STALE: true,
 };
-
-/**
- * PRHOOKGATE1 (ompkit-y6j5k.2.2): the push must be judged by the same member bytes the canonical chain
- * runs. A fresh ovnfs checkout carries none of the installed hooks, so a plain `git push` from it publishes
- * the branch with no pre-push gate at all. This resolves the hooks dir git would use for the repo, or null.
- */
-function hooksDirFor(repo: string): string | null {
-	const out = gitOut(repo, ["rev-parse", "--git-path", "hooks"]);
-	const path = out.out.trim();
-	if (out.rc !== 0 || path === "") return null;
-	return isAbsolute(path) ? path : resolve(repo, path);
-}
-
-function originUrl(repo: string): string | null {
-	const out = gitOut(repo, ["remote", "get-url", "origin"]);
-	const url = out.out.trim();
-	return out.rc === 0 && url !== "" ? url : null;
-}
-
-/**
- * PRHOOKGATE1: canonical checkouts of the same project whose hooks carry kit members. Only a repo with the
- * same origin can judge this project's refspec, and only a hooks dir that actually holds 40-/41-omp-kit-*
- * members counts as trusted; a same-origin repo without them is not a substitute.
- */
-function canonicalHookDirs(repo: string): { dir: string; repo: string }[] {
-	const want = originUrl(repo);
-	if (want === null) return [];
-	const found: { dir: string; repo: string }[] = [];
-	for (const entry of installedHookRepos(homedir())) {
-		if (resolve(entry.repo) === resolve(repo)) continue;
-		if (originUrl(entry.repo) !== want) continue;
-		const dir = hooksDirFor(entry.repo);
-		if (dir === null || !dirHasKitMembers(dir)) continue;
-		if (found.some((row) => row.dir === dir)) continue;
-		found.push({ dir, repo: entry.repo });
-	}
-	return found;
-}
 
 function gitOut(repo: string, args: readonly string[], deadlineS = 60): { rc: number | null; out: string } {
 	try {
@@ -158,51 +119,6 @@ export function prPushDeadlineSeconds(): number {
 	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
 	return Number.isSafeInteger(value) ? Math.min(7200, Math.max(1, value)) : 2400;
 }
-export type CandidatePrepushVerdict = { kind: "pass" | "missing-module" } | { kind: "red" | "unjudged" | "unqualified" | "malformed" | "unavailable"; detail: string };
-
-/** A candidate gate is admissible only when one terminal names the exact HEAD and exits cleanly. */
-export function candidatePrepushVerdict(output: string, candidate: string, rc: number | null, complete: boolean): CandidatePrepushVerdict {
-	const terminals = output.split("\n").filter((line) => /^FRESH-GATE: (?:GREEN|RED|REFUSED|UNQUALIFIED|UNJUDGED)\b/.test(line));
-	if (!complete) return { kind: "unavailable", detail: "gate output was incomplete" };
-	if (output.includes("archive is missing the gate scripts")) return { kind: "missing-module" };
-	if (terminals.length > 1) return terminals.every((line) => /^FRESH-GATE: RED\b/.test(line)) ? { kind: "red", detail: terminals.join(" | ") } : { kind: "malformed", detail: "gate produced multiple verdicts" };
-	if (terminals.length === 0) {
-		return rc === 0 ? { kind: "unjudged", detail: "gate exited successfully without a verdict" } : { kind: "unavailable", detail: "gate did not produce a verdict" };
-	}
-	const terminal = terminals[0]!;
-	if (/^FRESH-GATE: GREEN\b/.test(terminal)) {
-		if (!terminal.includes(`commit=${candidate}`)) return { kind: "malformed", detail: "verdict names a different candidate" };
-		return rc === 0 ? { kind: "pass" } : { kind: "malformed", detail: "GREEN verdict had a non-zero exit" };
-	}
-	if (terminal.startsWith("FRESH-GATE: UNJUDGED")) return { kind: "unjudged", detail: terminal };
-	if (terminal.startsWith("FRESH-GATE: UNQUALIFIED")) return { kind: "unqualified", detail: terminal };
-	return { kind: "red", detail: terminal };
-}
-
-async function exactCandidatePrepushGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
-	for (const path of ["scripts/fresh-gate.sh", "scripts/build-manifest.sh", "scripts/ttsr-harness.ts", "scripts/affected-tests.ts", "scripts/check-staged-module-size.sh", "scripts/module-size-check.ts"]) {
-		if (gitOut(repo, ["cat-file", "-e", `${candidate}:${path}`]).rc !== 0) return null; // Keep the manual-hook route when the module is incomplete.
-	}
-	const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);
-	if (headBefore.rc !== 0 || headBefore.out.trim() !== candidate) return refusal(2, { code: "PR_CANDIDATE_GATE_MALFORMED", message: "The candidate HEAD changed before its pre-push proof", remediation: "Restore the exact candidate HEAD and retry; nothing was pushed." }, { sha: candidate });
-	const baseCommit = hostedBaseCommit(repo, base);
-	if (baseCommit === null) return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The hosted ${base} tip could not be read for the candidate pre-push proof`, remediation: "Restore access to the hosted base and retry; nothing was pushed." }, { sha: candidate });
-	let result: GhRun;
-	try {
-		const run = await kitlibRun(["sh", "scripts/fresh-gate.sh", "--commit", candidate, "--base", baseCommit], { cwd: repo, env: { ...inheritedEnv(), FRESH_GATE_FAST_ONLY: "1" }, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 8 * 1024 * 1024 });
-		result = { rc: run.rc, stdout: run.stdout, stderr: run.stderr };
-		if (run.timed_out || run.killed || run.truncated || run.total_truncated) return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The exact candidate pre-push proof did not complete for ${candidate}`, remediation: "Restore gate capacity and retry the same candidate; nothing was pushed." }, { sha: candidate });
-	} catch (error) {
-		return refusal(2, { code: "PR_CANDIDATE_GATE_UNAVAILABLE", message: `The exact candidate pre-push proof could not run: ${error instanceof Error ? error.message : String(error)}`, remediation: "Restore scripts/fresh-gate.sh and its runtime, then retry; nothing was pushed." }, { sha: candidate });
-	}
-	const headAfter = gitOut(repo, ["rev-parse", "HEAD"]);
-	if (headAfter.rc !== 0 || headAfter.out.trim() !== candidate) return refusal(2, { code: "PR_CANDIDATE_GATE_MALFORMED", message: "The candidate HEAD changed while its pre-push proof ran", remediation: "Restore the exact candidate HEAD and retry; nothing was pushed." }, { sha: candidate });
-	const verdict = candidatePrepushVerdict(`${decoder.decode(result.stdout)}\n${decoder.decode(result.stderr)}`, candidate, result.rc, result.rc !== null);
-	if (verdict.kind === "pass" || verdict.kind === "missing-module") return null;
-	const CODE = { red: "PR_CANDIDATE_GATE_RED", unjudged: "PR_CANDIDATE_GATE_UNJUDGED", unqualified: "PR_CANDIDATE_GATE_UNQUALIFIED", malformed: "PR_CANDIDATE_GATE_MALFORMED", unavailable: "PR_CANDIDATE_GATE_UNAVAILABLE" } as const;
-	return refusal(2, { code: CODE[verdict.kind], message: `The exact candidate ${candidate} did not pass its pre-push proof: ${verdict.detail}`, remediation: "Repair the candidate gate result and retry the same HEAD; nothing was pushed or reviewed." }, { sha: candidate, prepush: verdict.kind });
-}
-
 function gh(repo: string, args: readonly string[], deadlineS = GH_CALL_DEADLINE_S): GhRun | null {
 	// OMP_KIT_GH names the GitHub CLI binary; tests point it at a stub so no run reaches GitHub.
 	// The env is passed explicitly: kitlib hands `env: undefined` to Bun, which starts the child with
@@ -719,34 +635,36 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const head = gitOut(repo, ["rev-parse", "HEAD"]);
 	const sha = head.out.trim();
 	if (head.rc !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return refusal(2, { code: "PR_CANDIDATE_UNREADABLE", message: "HEAD is not a readable commit", remediation: "Commit your change first; nothing was pushed." });
-	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a push is only published under the trusted pre-push chain. When this
-	// checkout carries the kit members, its own hooks judge the push as before. When it does not (a fresh
-	// ovnfs checkout), a canonical checkout of the same origin supplies core.hooksPath for this one push, so
-	// the same member bytes the canonical chain runs judge the refspec. With no trusted chain anywhere, the
-	// verb refuses instead of publishing unjudged.
-	const ownDir = hooksDirFor(repo);
-	const trustedOwn = ownDir !== null && dirHasKitMembers(ownDir) ? ownDir : null;
-	const canonical = trustedOwn === null ? canonicalHookDirs(repo) : [];
-	if (trustedOwn === null && canonical.length === 0) {
+	// PUSHCHECK1 (ompkit-huwrf, J-2026-12-24-02): a wip branch is a review candidate, not a landing, so the
+	// publication push is not blocked by the local fast gate, a missing gate verdict, a remote export error or
+	// a timeout; hosted CI on the exact commit is the gate. We push with hooks bypassed and explicitly keep
+	// the two hard stops that matter for a public repo: changed-blob credential shapes and foreign holds.
+	const baseCommit = hostedBaseCommit(repo, base);
+	const changedPaths = changedCandidatePaths(repo, sha, baseCommit, base);
+	if (changedPaths === null) return refusal(2, { code: "PR_SECRET_SCAN_UNAVAILABLE", message: `The changed blobs of ${sha.slice(0, 12)} could not be listed for the credential scan`, remediation: "Repair the repository or base access and retry; nothing was pushed." }, { branch, sha });
+	const secretScan = candidateSecretScan(repo, sha, changedPaths);
+	if ("unavailable" in secretScan) return refusal(2, { code: "PR_SECRET_SCAN_UNAVAILABLE", message: `The credential shape scanner could not judge the changed blobs: ${secretScan.unavailable}`, remediation: "Repair the secret scanner and retry; nothing was pushed." }, { branch, sha });
+	if (secretScan.hit !== null) return refusal(2, { code: "PR_SECRET_SHAPE", message: `The candidate ${sha.slice(0, 12)} changes ${secretScan.hit.path}, which matches credential shape ${secretScan.hit.shape}; the value is not printed. Remove it and rotate the credential before pushing`, remediation: "Remove the credential from the commit, rotate it, then retry; nothing was pushed." }, { branch, sha, path: secretScan.hit.path, shape: secretScan.hit.shape });
+	const reservation = candidateForeignReservation(repo, changedPaths, agent);
+	if (reservation.foreign !== undefined) {
+		const held = reservation.foreign;
 		return refusal(2, {
-			code: "PR_HOOKS_UNAVAILABLE",
-			message: `${repo} carries no installed kit pre-push members and no canonical checkout of ${originUrl(repo) ?? "this origin"} supplies them, so this push would be published without the trusted pre-push gate`,
-			remediation: "Install the gate here with `sh scripts/install-pre-push-gate.sh` from the active release, or run `omp-kit pr open` from the project's canonical checkout; nothing was pushed.",
-		}, { branch, sha });
+			code: "PR_FOREIGN_RESERVATION",
+			message: `The candidate changes ${held.path}, which ${held.holder} holds exclusively (hold ${held.hold_id}${held.bead ? ` for bead ${held.bead}` : ""}); ask that holder to release it or hand it over before pushing`,
+			remediation: "Release or exclude the foreign-held path, then retry; nothing was pushed.",
+		}, { branch, sha, path: held.path, holder: held.holder, hold_id: held.hold_id, bead: held.bead });
 	}
-	const hooks = trustedOwn !== null
-		? { dir: trustedOwn, repo, source: "own" as const }
-		: { dir: canonical[0]!.dir, repo: canonical[0]!.repo, source: "canonical" as const };
-	// The argv stays inline at the call site: PUSHGATESWEEP1's source guard reads the line that names the
-	// push verb and the head ref, and requires the shared deadline helper on it, so a later edit cannot
-	// quietly restore a literal bound.
-	const candidateGate = await exactCandidatePrepushGate(repo, sha, base);
-	if (candidateGate !== null) return candidateGate;
-	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
-	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
+	const notes: string[] = [
+		"Local fast gate is not a publication gate: a failed gate, missing verdict, Mac-only selection, remote export error or timeout is recorded here and left to GitHub CI on this exact commit.",
+	];
+	if (secretScan.note !== null) notes.push(secretScan.note);
+	if (reservation.note !== undefined) notes.push(reservation.note);
+	// PUSHGATESWEEP1: the argv stays inline at the call site; the source guard reads the line naming the
+	// push verb and the head ref, and requires the shared deadline helper on it. `--no-verify` is deliberate:
+	// the explicit changed-blob and reservation checks above replace the bypassed pre-push chain.
+	const pushed = await kitlibRun(["git", "push", "--no-verify", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
-	const baseCommit = hostedBaseCommit(repo, base);
 	const digest = baseCommit === null ? null : candidateDigest(repo, sha, base, baseCommit);
 	const reviewer = flag("--reviewer") ?? "none recorded";
 	const subject = gitOut(repo, ["show", "-s", "--format=%s", sha]).out.trim() || bead;
@@ -759,6 +677,9 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		"",
 		"Hosted CI on this pull request's exact commit is the pre-land gate (J-2026-12-11-34);",
 		"landing still goes through `omp-kit land --exact-parent`.",
+		"",
+		"Notes:",
+		...notes.map((note) => `- ${note}`),
 	].join("\n");
 	const title = `[${bead}] ${subject}`.slice(0, 240);
 	// PRREOPEN1 (ompkit-pr-reopen-edvhm): a create that collides with an existing pull request is a live
@@ -792,7 +713,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 		data: {
 			overall: "PUSHED", branch, sha, digest, base,
 			pr: { number, url: printed ?? reuse?.url ?? null },
-			hooks: { dir: hooks.dir, repo: hooks.repo, source: hooks.source },
+			notes,
 			tracker,
 		},
 		verification: "UNVERIFIED",
