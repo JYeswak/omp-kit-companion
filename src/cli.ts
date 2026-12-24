@@ -101,6 +101,7 @@ import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
+import { checkoutsCommand } from "./checkout-reap-command.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
@@ -5448,48 +5449,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 }
 for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
 
-async function checkoutsCommand(request: ParsedCommand): Promise<CliResult> {
-	const sub = request.command.name;
-	let home: string;
-	try {
-		home = serviceHome();
-	} catch {
-		return { code: 3, data: { overall: "UNAVAILABLE" },
-			errors: [{ code: "HOME_UNAVAILABLE", message: "Checkout commands need an absolute HOME",
-				remediation: "Run with an absolute HOME; no checkout was changed." }], verification: "UNVERIFIED" };
-	}
-	const idleFlag = request.flags.get("--idle-days");
-	const idleDays = typeof idleFlag === "string" && idleFlag !== "" ? Number(idleFlag) : CHECKOUT_IDLE_DAYS_DEFAULT;
-	if (!Number.isInteger(idleDays) || idleDays < 1 || idleDays > 90)
-		return refusal("CHECKOUTS_IDLE_INVALID", "--idle-days must be an integer 1..90",
-			"Pass --idle-days 7 (the default); nothing was changed.");
-	const cwd = process.cwd();
-	const list = () => listIdleEmptyCheckouts(cwd, idleDays);
-	const diff = (name: string) => diffCheckoutEmpty(name, cwd);
-	if (sub === "plan") {
-		const plan = planCheckoutReap({ idleDays, list, diff, sizeBytes: sizeCheckoutBytes });
-		return { code: 0, data: { overall: "OK", rows: plan.rows, eligible: plan.eligible.map((row) => row.name),
-			eligibleBytes: plan.eligibleBytes, unmeasuredBytes: plan.unmeasuredBytes, idleDays }, verification: "UNVERIFIED" };
-	}
-	if (sub === "reap") {
-		if (!request.flags.has("--apply") || !request.flags.has("--yes")) {
-			return refusal("CHECKOUTS_REQUIRES_APPLY", "checkouts reap archives and removes checkouts",
-				"Re-run with --apply --yes, or run checkouts plan to preview without changing anything.");
-		}
-		const result = applyCheckoutReap({ idleDays, list, diff, sizeBytes: sizeCheckoutBytes,
-			archiveRoot: checkoutArchiveRoot(home), log: (event) => appendLog(home, event) });
-		const failed = result.kept.filter((row) => row.reason === "rm-failed").length;
-		return { code: failed > 0 ? 1 : 0,
-			data: { overall: result.reaped.length > 0 ? "CHANGED" : "OK", eligible: result.eligible, reaped: result.reaped,
-				kept: result.kept, archives: result.archives, freedBytes: result.freedBytes, freeBytesBefore: result.freeBytesBefore,
-				freeBytesAfter: result.freeBytesAfter, freedBytesDf: result.freedBytesDf, idleDays },
-			errors: failed > 0 ? [{ code: "CHECKOUTS_RM_FAILED", message: `${failed} checkout(s) archived but not removed`,
-				remediation: "Remove them with `ovnfs rm NAME`; nothing else was changed." }] : [],
-			verification: "UNVERIFIED" };
-	}
-	return refusal("UNKNOWN_CHECKOUTS_COMMAND", `Unknown checkouts subcommand: ${sub}`, "Run omp-kit help checkouts for exact grammar.");
-}
-for (const subcommand of ["plan", "reap"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
+for (const subcommand of ["plan", "reap", "reaper"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
 
 async function scratchIndexLockCommand(request: ParsedCommand): Promise<CliResult> {
 	const repoFlag = request.flags.get("--repo");

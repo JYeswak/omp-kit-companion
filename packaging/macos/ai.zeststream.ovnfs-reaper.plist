@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ai.zeststream.ovnfs-reaper — OVNFS-REAPER1 (ompkit-4ssfue.3).
+  The one installed checkout reaper for Studio ops. It replaces the obsolete
+  checkout scope and never touches the scratch jobs (ai.zeststream.* / com.omp-kit.*
+  scratch-reaper, omp-watch and kit-update stay installed and untouched).
+  Rendered by scripts/install-ovnfs-reaper.sh provision/stage/cutover into
+  ~/Library/LaunchAgents/ai.zeststream.ovnfs-reaper.plist. @KIT@ is the installed
+  absolute omp-kit executable outside the checkout, @WORKSPACE@ the absolute
+  operator workspace, @STATE@ the private state root and @LOG@ the reaper log.
+  The job runs one bounded pass: omp-kit checkouts reap --apply --yes --batch-size 100.
+  A deadline or budget refusal exits 3, alarms and resumes from its cursor.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.zeststream.ovnfs-reaper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@KIT@</string>
+    <string>checkouts</string>
+    <string>reap</string>
+    <string>--apply</string>
+    <string>--yes</string>
+    <string>--batch-size</string>
+    <string>100</string>
+    <string>--json</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@WORKSPACE@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@HOME@</string>
+    <key>XDG_STATE_HOME</key>
+    <string>@STATE@</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+</dict>
+</plist>
