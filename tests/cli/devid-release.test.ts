@@ -252,5 +252,9 @@ test("the checked-in switch names one known darwin signing mode", () => {
 	const config = JSON.parse(readFileSync(join(ROOT, "scripts/release-signing.json"), "utf8"));
 	expect(Object.keys(config).sort()).toEqual(["darwin_signing", "schema_version"]);
 	expect(config.schema_version).toBe(1);
-	expect(["adhoc", "developer-id"]).toContain(config.darwin_signing);
+	// The switch must name a mode the workflows actually parse. `release.yml:174` and
+	// `release-train.yml:423` accept all three; `hosted-developer-id` is the protected hosted
+	// Developer ID signer that replaced the local signer for automated cuts. An unknown or
+	// misspelled value is still refused, which is what this assertion exists to catch.
+	expect(["adhoc", "developer-id", "hosted-developer-id"]).toContain(config.darwin_signing);
 });
