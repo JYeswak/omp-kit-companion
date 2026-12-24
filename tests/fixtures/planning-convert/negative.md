@@ -1,3 +1,7 @@
+```json
+{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-convert fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}
+```
+
 ### 0.9 Work items — planted-negative conversion fixture
 
 ```text
