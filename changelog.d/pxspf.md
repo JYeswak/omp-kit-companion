@@ -1,0 +1,1 @@
+- Commit-note checks batch their fragment reads, so a save no longer spends the member deadline in one git process per changelog file.
