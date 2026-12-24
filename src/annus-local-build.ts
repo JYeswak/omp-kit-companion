@@ -1,5 +1,6 @@
-import { cpSync, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { copyTreeSync } from "./kitlib/copy.ts";
 import { runSync, type RunResult } from "./kitlib/run.ts";
 
 /** The only Annus source revision this local build consumer may build. */
@@ -105,7 +106,7 @@ function promoteStaticOutput(sourceDir: string, distDir: string): void {
 	const nextOut = join(sourceDir, "out");
 	if (!existsSync(nextOut) || resolve(nextOut) === resolve(distDir)) return;
 	if (existsSync(distDir)) return;
-	cpSync(nextOut, distDir, { recursive: true });
+	copyTreeSync(nextOut, distDir);
 }
 
 /** Build the pinned Annus static site locally and require a nonempty dist with a root entry page. */

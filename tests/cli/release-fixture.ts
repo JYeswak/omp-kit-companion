@@ -1,5 +1,6 @@
-import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { copyTreeSync } from "../../src/kitlib/copy.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
 import { releaseShellArg } from "./release-local-fixture.ts";
@@ -15,7 +16,7 @@ export const ROOT = join(import.meta.dir, "..", "..");
 function copyTrackedInto(paths: readonly string[], repo: string): void {
 	const listed = runFixture(["git", "-C", ROOT, "ls-files", "-z", "--", ...paths], { cwd: ROOT, floor_s: 30 });
 	if (listed.rc !== 0 || listed.stdout.length === 0) {
-		for (const path of paths) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+		for (const path of paths) copyTreeSync(join(ROOT, path), join(repo, path));
 		return;
 	}
 	for (const name of decode(listed.stdout).split("\0")) {
