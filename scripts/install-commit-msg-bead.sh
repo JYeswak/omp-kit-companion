@@ -1,8 +1,7 @@
 #!/bin/sh
 # Install the 55-aggregator commit-msg hook (bead-id, verification-level,
 # commit-notes and deploy-step findings report under the one aggregator code),
-# the reference-transaction ref guard, the shared-main pre-push member and the
-# pushed-beads pre-push member into a repo's hook chains, plus the staged-imports,
+# the reference-transaction ref guard, the shared-main and pushed-beads pre-push members into a repo's hook chains, plus the staged-imports,
 # staged-fragments, staged-regexploit, staged-pysafe, staged-tempsafe, staged-kitlib,
 # staged-br-init, staged-readme, staged-wallclock, staged-embed and staged-module-size pre-commit members.
 # Usage: install-commit-msg-bead.sh [--check] [--no-pushed-beads] [REPO] (default: this kit checkout).
@@ -303,6 +302,7 @@ ref_txn reference-transaction bead-verdict.sh scripts/bead-verdict.sh -x
 ref_txn reference-transaction ref-txn-witness.py scripts/ref-txn-witness.py -x
 ref_txn reference-transaction pysafe.py scripts/pysafe.py -x
 staged_imports pre-commit check-commit-imports.sh scripts/check-commit-imports.sh -x
+staged_imports pre-commit check-list-closure.py scripts/check-list-closure.py -x
 staged_imports pre-commit 45-omp-kit-staged-imports scripts/check-staged-imports.sh +x
 staged_fragments pre-commit 47-omp-kit-staged-fragments scripts/check-staged-fragments.sh +x
 staged_regexploit pre-commit 48-omp-kit-staged-regexploit scripts/check-staged-regexploit.sh +x

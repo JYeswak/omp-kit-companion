@@ -181,10 +181,10 @@ git -C "$X" config core.hooksPath .githooks
 mkdir -p "$X/.githooks" "$X/scripts"
 cp -p "$K/.git/hooks/pre-commit" "$X/.githooks/pre-commit"
 cp -p "$R/.git/hooks/pre-push" "$X/.githooks/pre-push"
-for dep in fresh-gate.sh regexploit-gate.py suite-metrics.py pysafe.py; do cp "$SCRIPTS/$dep" "$X/scripts/$dep"; done
+for dep in fresh-gate.sh fresh-gate-phase-log.sh regexploit-gate.py suite-metrics.py pysafe.py; do cp "$SCRIPTS/$dep" "$X/scripts/$dep"; done
 if sh "$FOREIGN_INSTALLER" --install "$X" >"$TMP/foreign.log" 2>&1; then rc=0; else rc=$?; fi
 ok "$rc" "0" "foreign-install-rc"
-ok_grep "$TMP/foreign.log" "SKIP 40-omp-kit-fresh-gate: missing from target HEAD: scripts/fresh-gate.sh, scripts/regexploit-gate.py, scripts/suite-metrics.py, scripts/pysafe.py" "foreign-install-skip-with-reason"
+ok_grep "$TMP/foreign.log" "SKIP 40-omp-kit-fresh-gate: missing from target HEAD: scripts/fresh-gate.sh, scripts/fresh-gate-phase-log.sh, scripts/regexploit-gate.py, scripts/suite-metrics.py, scripts/pysafe.py" "foreign-install-skip-with-reason"
 if sh "$FOREIGN_INSTALLER" --check-compatible "$X" >"$TMP/foreign-check.log" 2>&1; then rc=0; else rc=$?; fi
 ok "$rc" "0" "foreign-install-passes-compatible-check"
 ok_grep "$TMP/foreign-check.log" "SKIP 40-omp-kit-fresh-gate" "foreign-check-names-skip"

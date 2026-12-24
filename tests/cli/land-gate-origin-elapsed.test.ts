@@ -40,6 +40,7 @@ function gateFixture(): { work: string; base: string; candidate: string; dump: s
 			"exit 0",
 			"",
 		].join("\n"),
+		"scripts/fresh-gate-phase-log.sh": "#!/bin/sh\n",
 		"scripts/affected-tests.ts": "export {};\n",
 		"scripts/suite-metrics.py": "pass\n",
 		"scripts/test-budget.ts": "export {};\n",
