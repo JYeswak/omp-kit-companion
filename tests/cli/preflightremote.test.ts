@@ -118,6 +118,19 @@ elif mode == "unverdicted":
 elif mode == "toowide":
     rc = mod["export_tests"]([f"tests/cli/x{i}.test.ts" for i in range(81)], env, root, root, 1, author_selection=True)
     print(json.dumps({"rc": rc, "argv_log": log.read_text() if log.exists() else "", "local": local}))
+elif mode == "ignored":
+    (root / "reports").mkdir()
+    (root / "reports" / "x").write_text("ignored report\\n")
+    (root / ".git" / "info" / "exclude").write_text(".beads\\nreports/\\n")
+    (root / ".beads").symlink_to(work / "beads-store")
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=str(root), text=True).strip()
+    rc = mod["remote_export_tests"](["tests/cli/x.test.ts"], env, root, 1, None, tree)
+    print(json.dumps({"rc": rc, "argv_log": log.read_text() if log.exists() else "", "local": local}))
+elif mode == "modified":
+    (root / "tests" / "cli" / "x.test.ts").write_text("export const changed = true\\n")
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=str(root), text=True).strip()
+    rc = mod["remote_export_tests"](["tests/cli/x.test.ts"], env, root, 1, None, tree)
+    print(json.dumps({"rc": rc, "argv_log": log.read_text() if log.exists() else "", "local": local}))
 elif mode in ("red", "noworker", "green"):
     # Exercise main() with the same affected-selection branch, stubbing only the child stages.
     os.environ["PATH"] = "/usr/bin:/bin"
@@ -240,10 +253,33 @@ test("PREFLIGHTREMOTE1 digest-control: exact synced tree passes the remote diges
 	expect(got.out + got.err, "PREFLIGHTREMOTE1_DIGEST_CONTROL_STAGE").toContain("STAGE-OK");
 }, fixtureDeadlineS(120) * 1000);
 
+test("PREFLIGHTREMOTE1 digest-ignored: ignored checkout entries are skipped on both sides and the remote run proceeds", async () => {
+	const got = await runPython("ignored");
+	expect(got.doc, `PREFLIGHTREMOTE1_IGNORED_JSON ${got.out}\\n${got.err}`).not.toBeNull();
+	expect(got.doc?.rc, "PREFLIGHTREMOTE1_IGNORED_REFUSED").toBe(0);
+	expect(got.out + got.err, "PREFLIGHTREMOTE1_IGNORED_MISMATCH").not.toContain("\nMISMATCH-path:");
+	expect(got.out + got.err, "PREFLIGHTREMOTE1_IGNORED_DIGEST_MISSING").toContain("EXPORT-TREE-DIGEST");
+	expect(got.out + got.err, "PREFLIGHTREMOTE1_IGNORED_STAGE").toContain("STAGE-OK");
+}, fixtureDeadlineS(120) * 1000);
+
+test("PREFLIGHTREMOTE1 digest-modified: a modified tracked file mismatches and its path is in the first ten", async () => {
+	const got = await runPython("modified");
+	expect(got.doc, `PREFLIGHTREMOTE1_MODIFIED_JSON ${got.out}\\n${got.err}`).not.toBeNull();
+	expect(got.doc?.rc, "PREFLIGHTREMOTE1_MODIFIED_NOT_REFUSED").not.toBe(0);
+	const text = got.out + got.err;
+	expect(text, "PREFLIGHTREMOTE1_MODIFIED_MISMATCH_CODE_MISSING").toContain("EXPORT_REMOTE_TREE_MISMATCH");
+	const listed = text.split("\n").filter((line) => line.startsWith("MISMATCH-path:")).slice(0, 10);
+	expect(listed.some((line) => line.startsWith("MISMATCH-path:tests/cli/x.test.ts ")), "PREFLIGHTREMOTE1_MODIFIED_PATH_MISSING").toBe(true);
+	expect(text, "PREFLIGHTREMOTE1_MODIFIED_RAN_STAGE").not.toContain("STAGE-OK");
+}, fixtureDeadlineS(120) * 1000);
+
 test("PREFLIGHTREMOTE1 digest-tamper: an extra file in the synced tree is refused before the stage", async () => {
 	const got = await runPython("digest", true);
 	expect(got.doc, `PREFLIGHTREMOTE1_TAMPER_JSON ${got.out}\\n${got.err}`).not.toBeNull();
 	expect(got.doc?.rc, "PREFLIGHTREMOTE1_TAMPER_NOT_REFUSED").not.toBe(0);
-	expect(got.out + got.err, "PREFLIGHTREMOTE1_TAMPER_MISMATCH_CODE_MISSING").toContain("EXPORT_REMOTE_TREE_MISMATCH");
-	expect(got.out + got.err, "PREFLIGHTREMOTE1_TAMPER_RAN_STAGE").not.toContain("STAGE-OK");
+	const text = got.out + got.err;
+	expect(text, "PREFLIGHTREMOTE1_TAMPER_MISMATCH_CODE_MISSING").toContain("EXPORT_REMOTE_TREE_MISMATCH");
+	const listed = text.split("\n").filter((line) => line.startsWith("MISMATCH-path:")).slice(0, 10);
+	expect(listed.some((line) => line.startsWith("MISMATCH-path:tamper-extra.txt ")), `PREFLIGHTREMOTE1_TAMPER_PATH_MISSING ${text}`).toBe(true);
+	expect(text, "PREFLIGHTREMOTE1_TAMPER_RAN_STAGE").not.toContain("STAGE-OK");
 }, fixtureDeadlineS(120) * 1000);

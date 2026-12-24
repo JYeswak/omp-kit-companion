@@ -46,7 +46,7 @@ for (const killed of [true, false]) {
 			for (const dir of [kitScripts, home, runtimeTemp, join(state, "omp-kit"), join(kit, ".beads")]) {
 				mkdirSync(dir, { recursive: true, mode: 0o700 });
 			}
-			for (const file of ["fresh-gate.sh", "runtime-adapter.sh", "kitlib-shimpath.sh"]) {
+			for (const file of ["fresh-gate.sh", "fresh-gate-phase-log.sh", "runtime-adapter.sh", "kitlib-shimpath.sh"]) {
 				copyFileSync(join(scripts, file), join(kitScripts, file));
 			}
 			writeFileSync(join(kit, ".beads", "issues.jsonl"), "{}\n");
