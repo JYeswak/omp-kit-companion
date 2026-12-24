@@ -103,7 +103,7 @@ import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
-import { checkoutsCommand } from "./checkout-reap-command.ts";
+import { checkoutsCommand } from "./checkout-reap-command.ts"; import { censusCommand } from "./checkout-census-probe.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
@@ -5399,7 +5399,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 }
 for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
 
-for (const subcommand of ["plan", "reap", "reaper"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
+for (const subcommand of ["plan", "reap", "reaper"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkouts census", censusCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
 
 async function scratchIndexLockCommand(request: ParsedCommand): Promise<CliResult> {
 	const repoFlag = request.flags.get("--repo");
