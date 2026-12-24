@@ -1,5 +1,21 @@
 {
   "$comment": "Expiring test quarantine, checked by scripts/test-quarantine.ts (ompkit-v66l.27.2). A quarantined test still runs and is reported; only its failure stops failing push CI. Each entry needs test (<file>::<describe> > <name>), category, owner, bead, quarantined, expires (at most 14 days later), evidence (CI run ids), repro, reason and remove_when. An expired entry fails CI. Never quarantine a regression: an entry is for a test whose flake is observed on green SHAs and tracked by its bead.",
   "schema_version": 1,
-  "entries": []
+  "entries": [
+    {
+      "test": "tests/cli/land-lock-after-push.test.ts::serialize readback and crash recovery",
+      "category": "FLAKE-RACE",
+      "owner": "RoseSquirrel-w1",
+      "bead": "ompkit-icr5si",
+      "quarantined": "2026-12-24",
+      "expires": "2026-12-31",
+      "evidence": [
+        "51558313099",
+        "51583313869"
+      ],
+      "repro": "bun test tests/cli/land-lock-after-push.test.ts -t 'serialize readback and crash recovery' under load",
+      "reason": "Failed on attempt 1 in two runs inside 7 days (ci-long.yml and ci.yml), green on retry both times; two parallel lands share the fleet-state journal and the push counter, and the failure is intermittent under host load.",
+      "remove_when": "the race in the two-parallel-land path is named and fixed in ompkit-icr5si, and 50 consecutive local runs pass"
+    }
+  ]
 }
