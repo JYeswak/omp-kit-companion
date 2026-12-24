@@ -1,0 +1,56 @@
+name: macqualify-228 full rehearsal (do not land)
+
+# Temporary full-release rehearsal: the push of wip/*/macqualify-*-full
+# triggers the REAL ci.yml reusable workflow with the batch sha, exactly as
+# release.yml's native-candidate leg calls it (version + source_sha, full
+# matrix, deferred signed consumers). The batch sha and version come from
+# .github/macqualify-228-full.json ON THE PUSHED REF so the rehearsal can be
+# re-pointed without editing the workflow. It must NOT land.
+on:
+  push:
+    branches:
+      - wip/*/macqualify-*-full
+
+run-name: rehearse ${{ github.sha }}
+
+jobs:
+  read-request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source_sha: ${{ steps.req.outputs.source_sha }}
+      version: ${{ steps.req.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - id: req
+        run: |
+          set -euo pipefail
+          [[ -f .github/macqualify-228-full.json ]] || { echo 'rehearsal needs .github/macqualify-228-full.json on the pushed ref' >&2; exit 1; }
+          sha="$(jq -er .source_sha .github/macqualify-228-full.json)"
+          ver="$(jq -er .version .github/macqualify-228-full.json)"
+          [[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "rehearsal source_sha is not a 40/64-hex sha: $sha" >&2; exit 1; }
+          [[ -n "$ver" ]] || { echo 'rehearsal version must be non-empty, as release passes' >&2; exit 1; }
+          git fetch origin "$sha"
+          git cat-file -e "$sha^{commit}" || { echo "rehearsal source_sha not found on origin: $sha" >&2; exit 1; }
+          {
+            printf 'source_sha=%s\n' "$sha"
+            printf 'version=%s\n' "$ver"
+          } >> "$GITHUB_OUTPUT"
+          printf 'REHEARSE source_sha=%s version=%s\n' "$sha" "$ver"
+
+  rehearse:
+    needs: read-request
+    # Same call release.yml's native-candidate leg makes: full matrix
+    # (reuse_fast_ci false), deferred signed consumers.
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.read-request.outputs.version }}
+      source_sha: ${{ needs.read-request.outputs.source_sha }}
+      reuse_fast_ci: false
+      defer_signed_consumers: true
+    permissions:
+      contents: read
+      attestations: read
