@@ -25,7 +25,7 @@ test("checkout-census: 1,000 rows, one ovnfs/ps read, 16 live seats, slow 50ms g
 	writeFileSync(join(root, "rows.json"), JSON.stringify({ checkouts: rows }));
 	for (let i = 0; i < 16; i++) {
 		const record = join(state, "omp-kit", "seat", "records", `seat-${i}.json`);
-		writeFileSync(record, JSON.stringify({ session_id: `session-${i}`, pid: 1, repo: join(root, "repo") }));
+		writeFileSync(record, JSON.stringify({ session_id: `session-${i}`, pid: 1, repo: join(root, "checkouts", `c${i}`) }));
 	}
 	const scripts: Record<string, string> = {
 		ovnfs: `#!/bin/sh\necho call >> ${JSON.stringify(join(counts, "ovnfs"))}\ncat ${JSON.stringify(join(root, "rows.json"))}\n`,
@@ -109,7 +109,7 @@ test("checkout-census: a seat cwd above a checkout does not mark it live; a cwd 
 	mkdirSync(nestedCheckout, { recursive: true });
 	const oid = "c".repeat(40);
 	const rows = [
-		{ name: "c0", id: "id-0", path: parentCheckout, source: base, dirty: false, touched: "2026-12-23T11:00:00.000Z", created: "2026-12-22T00:00:00.000Z", session: null },
+		{ name: "c0", id: "id-0", path: parentCheckout, source: base, dirty: false, touched: "2026-12-23T11:00:00.000Z", created: "2026-12-22T00:00:00.000Z", session: "parent" },
 		{ name: "c1", id: "id-1", path: nestedCheckout, source: base, dirty: false, touched: "2026-12-23T11:00:00.000Z", created: "2026-12-22T00:00:00.000Z", session: null },
 	];
 	writeFileSync(join(root, "rows.json"), JSON.stringify({ checkouts: rows }));

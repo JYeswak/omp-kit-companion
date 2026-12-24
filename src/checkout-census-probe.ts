@@ -11,6 +11,7 @@ import { checkoutArchiveRoot, sizeCheckoutBytes } from "./checkout-reap.ts";
 import { readReapState } from "./checkout-reap-service.ts";
 import { isAncestorOf } from "./checkout-settle-broker.ts";
 import { run as runAsync, runSync, type RunResult } from "./kitlib/run.ts";
+import { defaultRunner, LSOF_TIMEOUT_MS, snapshotClear, takeLsofSnapshot } from "./scratch.ts";
 import { serviceHome } from "./service.ts";
 import {
 	censusDoctorFinding, censusStatePath, censusStateRoot, chiefStateDir, collectCensus, readCensusBaseline,
@@ -26,7 +27,7 @@ const PROBE_WORKERS = 16;
 const OID_PATTERN = /^[0-9a-f]{40}$/;
 
 type InventoryRow = CensusListRow & { base?: string | null };
-type Liveness = { pids: Set<number> | null; sessions: Set<string>; repos: string[]; fresh: number };
+type Liveness = { pids: Set<number> | null; sessions: Set<string>; repos: string[]; fresh: number; occupied: Set<string> | null };
 type GitResult = { ok: true; text: string } | { ok: false; unknown: boolean };
 
 function childEnv(): Record<string, string> {
@@ -117,18 +118,18 @@ export function readSeatLiveness(stateRoot: string, now: number): Liveness {
 			if (typeof record.repo === "string" && isAbsolute(record.repo)) repos.push(resolve(record.repo));
 		}
 	} catch { /* no fresh records: all rows ended */ }
-	return { pids, sessions, repos, fresh };
+	let occupied: Set<string> | null = null;
+	try { occupied = takeLsofSnapshot(defaultRunner, LSOF_TIMEOUT_MS); } catch { occupied = null; }
+	return { pids, sessions, repos, fresh, occupied };
 }
 
-function seatLive(row: CensusListRow, stamp: CheckoutOwnerStampV1 | null, live: Liveness): boolean | null {
-	if (row.session !== undefined && row.session !== null && live.sessions.has(row.session)) return true;
-	if (stamp !== null && stamp.session !== null && live.sessions.has(stamp.session)) return true;
+function seatLive(row: CensusListRow, stamp: CheckoutOwnerStampV1 | null, live: Liveness, now: number): boolean {
 	const checkout = resolve(row.path);
 	const checkoutPrefix = checkout.endsWith(sep) ? checkout : checkout + sep;
 	for (const cwd of live.repos) if (cwd === checkout || cwd.startsWith(checkoutPrefix)) return true;
-	if (live.pids === null) return null;
-	if (stamp !== null && live.pids.has(stamp.pid)) return true;
-	return false;
+	if (snapshotClear(live.occupied, checkout) === false) return true;
+	if (stamp !== null && live.pids !== null && live.pids.has(stamp.pid)) return true;
+	return leaseLive(stamp, now);
 }
 
 function leaseLive(stamp: CheckoutOwnerStampV1 | null, now: number): boolean {
@@ -138,10 +139,7 @@ function leaseLive(stamp: CheckoutOwnerStampV1 | null, now: number): boolean {
 }
 
 function liveResolver(live: Liveness, now: number): (row: CensusListRow, stamp: CheckoutOwnerStampV1 | null) => boolean {
-	return (row, stamp) => {
-		const observed = seatLive(row, stamp, live);
-		return observed === null ? leaseLive(stamp, now) : observed;
-	};
+	return (row, stamp) => seatLive(row, stamp, live, now);
 }
 
 function parseBase(source: string): string | null {
