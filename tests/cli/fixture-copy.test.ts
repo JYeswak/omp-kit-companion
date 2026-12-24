@@ -15,6 +15,29 @@ function files(root: string, directory = root): string[] {
 	}).sort();
 }
 
+test("copyTreeSync refuses to overwrite an existing file or directory", () => {
+	const root = ownedTmp("fixture-copy-refuse").path;
+	const source = join(root, "source");
+	mkdirSync(source);
+	writeFileSync(join(source, "file.txt"), "new\n");
+
+	const existingFile = join(root, "existing.txt");
+	writeFileSync(existingFile, "keep\n");
+	expect(() => copyTreeSync(source, existingFile)).toThrow(/destination exists/);
+	expect(readFileSync(existingFile, "utf8")).toBe("keep\n");
+
+	const existingDir = join(root, "existing-dir");
+	mkdirSync(existingDir);
+	expect(() => copyTreeSync(source, existingDir)).toThrow(/destination exists/);
+	expect(readdirSync(existingDir)).toEqual([]);
+
+	const destination = join(root, "copy");
+	mkdirSync(destination);
+	writeFileSync(join(destination, "file.txt"), "keep\n");
+	expect(() => copyTreeSync(source, destination)).toThrow(/destination exists/);
+	expect(readFileSync(join(destination, "file.txt"), "utf8")).toBe("keep\n");
+});
+
 test("copyTreeSync copies nested directories, file modes and symlinks as they are", () => {
 	const root = ownedTmp("fixture-copy").path;
 	const source = join(root, "source"), copy = join(root, "copy");

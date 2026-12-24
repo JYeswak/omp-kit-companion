@@ -1,0 +1,1 @@
+- Copy trees with one kitlib primitive that works on the ovnfs mount, preserving modes, symlink targets and file timestamps where asked, and refusing to overwrite an existing destination; new recursive `cpSync` calls are refused by the staged kitlib ratchet (NFS-COPY1, OVNFSFIXTURE1).

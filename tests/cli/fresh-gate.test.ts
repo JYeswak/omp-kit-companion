@@ -165,7 +165,7 @@ test("fresh gate refuses an edited rule with a stale manifest", () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
+}, fixtureDeadlineS(60) * 1_000);
 
 
 test("fresh gate validates the package-time manifest for rule-only edits", () => {
@@ -185,7 +185,7 @@ test("fresh gate validates the package-time manifest for rule-only edits", () =>
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
+}, fixtureDeadlineS(60) * 1_000);
 
 test("archive manifest preserves glob order, exact rule hashes, pack tolerance and the first invalid class", () => {
 	const tmp = ownedTmp("archive-manifest", { root: scratchRoot, bead: "ompkit-92dci" });
@@ -293,7 +293,7 @@ test("focused selection skips deleted suites, fails a closed deleted shell entry
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
+}, fixtureDeadlineS(30) * 1_000);
 
 test("focused shellcheck refuses an A && B || C guard through the pinned runner", () => {
 	const script = readFileSync(gate, "utf8");
@@ -332,7 +332,7 @@ test("focused shellcheck refuses an A && B || C guard through the pinned runner"
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-});
+}, fixtureDeadlineS(30) * 1_000);
 
 
 test("fresh gate selftest refuses a deleted CLI boot check", () => {

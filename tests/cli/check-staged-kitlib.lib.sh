@@ -135,6 +135,8 @@ kitlib_run.run(["x"], deadline_s=5)'
 TS_BAD='export const p = Bun.spawn(["x"]);'
 TS_GOOD='import { run } from "./src/kitlib/run";
 export const p = run(["x"], { deadline_s: 5 });'
+CP_BAD='import { cpSync } from "node:fs";
+cpSync("a", "b", { recursive: true });'
 SH_BAD='timeout 5 git fetch'
 origin_repo() {
 	template="$TMP/.origin-template"

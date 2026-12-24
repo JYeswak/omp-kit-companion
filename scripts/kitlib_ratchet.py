@@ -1,98 +1,26 @@
 #!/usr/bin/env python3
 """kitlib_ratchet: refuse new hand-rolled copies of kitlib primitives (KITLIB-RATCHET).
 
-ompkit-qwqh1 (J-2026-10-22-07/09, plan item KL28): everything builds on
-kitlib, and a mechanism kitlib settles must not be hand-rolled again. One
-ratchet covers every kitlib primitive; each primitive is one rule. The
-engine (selection, pragmas, git ratchet, CLI) is scripts/kitlib_ratchet_core.py,
-shared with scripts/tempsafe_check.py.
+ompkit-qwqh1 (J-2026-10-22-07/09, plan item KL28). One ratchet covers every kitlib primitive; each
+primitive is one rule. Engine (selection, pragmas, git ratchet, CLI): scripts/kitlib_ratchet_core.py,
+shared with tempsafe_check.py. Judged: .py .ts .tsx .js .mjs .cjs .sh .bash and extensionless sh/python.
 
-Judged files: .py .ts .tsx .js .mjs .cjs .sh .bash, and extensionless files
-whose shebang names sh, bash, dash or python. One finding per rule and line,
-naming every construct found on it.
-
-Rule ``raw-spawn``: a process spawned outside kitlib has no deadline, no
-process-group cancel and no output cap unless the call site rebuilds them.
-Spawn through ``kitlib_run.run`` (scripts/kitlib_run.py) or ``run()``
-(src/kitlib/run.ts).
-
-  Python  calls resolving (import aliases followed) to subprocess.run, call,
-          check_call, check_output, Popen, getoutput, getstatusoutput;
-          os.system, os.popen, os.spawn*, os.posix_spawn*, os.exec*; and
-          asyncio(.subprocess).create_subprocess_*.
-  TS/JS   Bun.spawn / Bun.spawnSync references, and spawn, spawnSync, exec,
-          execSync, execFile, execFileSync and fork from "child_process" or
-          "node:child_process": named imports (aliases followed) called by
-          their local name, namespace or default imports (import * as cp,
-          import cp, const cp = require(...), await import(...)) used as
-          cp.<function>, destructured require/import bindings, and
-          require("child_process").<function> chains. Comments and string
-          bodies are blanked first (the lexer tempsafe uses).
-  Shell   a call-site ``timeout`` / ``gtimeout`` (bare or by absolute path) in
-          command position followed by its options, a duration (digits with an
-          optional s/m/h/d suffix, or a $ expansion) and a command; inside an
-          unquoted-delimiter heredoc body only $(timeout / `timeout count.
-
-
-PIDGUARD1 additionally refuses destructive process.kill / os.kill / os.killpg
-and shell kill targets unless they are literal integers with magnitude > 1
-or inline safePid / kitlib_proc.safe_pid calls. Shell callers use kitlib_signal.
-Signal 0 probes are excluded. Existing sites are fingerprint-grandfathered
-and counted in scripts/kitlib-ratchet-signal-baseline.json, leaving the installed
-schema-1 raw-spawn inventory unchanged. First introduction seeds only from
-immutable base source. Regenerate this inventory with --write-baseline
---signal-baseline. This is lexical/AST sink
-checking, not whole-program data-flow or authority/incarnation validation.
-Also: ``suppression-no-reason``, ``suppression-unused``, ``parse-error`` and
-``too-large``, as in every kitlib ratchet. Pragma: a comment (``#`` or
-``//`` or ``/*``) whose text starts ``kitlib: <reason>`` on the flagged line,
-with a reason of two or more words and 10+ characters. In a repo with the
-committed allowlist (scripts/kitlib-ratchet-baseline.json) a pragma only
-documents a site the allowlist already counts: it never admits a new one,
-so pre-commit and pre-push refuse the same new site whether pragma'd or not.
-In a repo without one, the git ratchet alone judges and a pragma suppresses.
-
-Limits (declared, not hidden): Python follows import aliases only, with no
-data flow: a bare reference such as ``r = subprocess.run`` is not judged, nor
-is the later ``r(...)``. TS/JS bindings are matched textually per line: a binding
-re-exported, passed through another module, or a namespace whose member
-access spans lines is not seen; a local method named like an imported
-child_process function in the same file is taken for a call; Bun.$ shell
-templates, execa and zx are not judged; ``const { spawn } = Bun`` is not seen.
-Shell: an env-assignment prefix (``VAR=x timeout 5 cmd``) is not command
-position, and embedded programs (python3 -c, heredoc scripts) are not judged
-as their language.
-
-Exempt (kitlib itself, the process primitive it wraps, and this ratchet with
-its tests and fixtures): see EXEMPT.
-
-Modes:
-  kitlib_ratchet.py PATH...                  judge files/dirs, every finding
-  kitlib_ratchet.py --tree LABEL PATH ...    same, grouped under LABEL
-  kitlib_ratchet.py --staged [--repo DIR]    pre-commit ratchet: staged files
-                                             against HEAD (GIT_INDEX_FILE honoured)
-  kitlib_ratchet.py --head REV [--base REV]  range ratchet (pre-push, CI)
-  kitlib_ratchet.py --write-baseline [--repo DIR] [--output PATH|-]
-                                             write the allowlist from the tracked tree
-  kitlib_ratchet.py --check-baseline [--repo DIR]
-                                             tracked tree within the committed allowlist
-  kitlib_ratchet.py --verify-reversal-message MSGFILE [--repo DIR]
-                                             commit-msg gate: exact named-X
-                                             reversal and per-path verdicts
-Ratchet: a finding is new when its (rule, line text without comments)
-fingerprint occurs more often in the new blob than in the old one (a rename
-keeps the old blob as baseline); only the surplus is reported, as the last
-occurrences. Untouched pre-existing sites do not block, new ones always do.
-Allowlist (scripts/kitlib-ratchet-baseline.json, schema 1: per site rule,
-path -> count, plus totals): on top of the git ratchet, a judged changed path
-with more sites of a rule (pragma'd ones counted) than allowlisted reports the
-surplus; an allowlist that raises a count or adds an entry against the base
-side is ``allowlist-raised`` (a rename may carry its old path's count);
-lowering or removing entries passes, and a lowered path is re-judged so the
-count must really have fallen. A base side with no allowlist seeds it; once
-the base side has one, deleting it is ``allowlist-deleted`` (the zero state
-is empty counts, which --write-baseline writes when no site remains).
---format text|json. Exit 0 clean, 1 findings, 2 usage/infrastructure.
+Rule raw-spawn: process spawned outside kitlib has no deadline, group cancel or output cap; use
+kitlib_run.run (scripts/kitlib_run.py) or run() (src/kitlib/run.ts). Python: subprocess.run/call/
+check_call/check_output/Popen/getoutput/getstatusoutput, os.system/popen/spawn*/posix_spawn*/exec*,
+asyncio(.subprocess).create_subprocess_*. TS/JS: Bun.spawn(Sync) and child_process/node:child_process
+spawn(Sync)/exec(Sync)/execFile(Sync)/fork via named/namespace/default/destructured import or
+require(...).fn chain. Shell: call-site timeout/gtimeout in command position or unquoted heredoc $().
+Rule unsafe-signal-pid (PIDGUARD1): process.kill/os.kill/os.killpg/shell kill must name literal pid > 1
+or inline safePid/kitlib_proc.safe_pid/kitlib_signal; signal 0 excluded; sites in
+scripts/kitlib-ratchet-signal-baseline.json seeded from immutable base. Rule recursive-cpsync: Bun
+cpSync({recursive:true}) fails ENOTSUP on the ovnfs mount; use copyTreeSync (src/kitlib/copy.ts).
+Pragma ``kitlib: <reason>`` documents an allowlisted site and admits no new one; without the committed
+allowlist (scripts/kitlib-ratchet-baseline.json, schema 1) the git ratchet alone judges. Limits:
+lexical/AST sink checks, no data flow; TS/JS bindings matched per line; shell env-prefix/embedded not
+judged; exempt paths see EXEMPT. Modes: PATH... | --tree LABEL PATH... | --staged [--repo DIR] |
+--head REV [--base REV] | --write-baseline --signal-baseline | --check-baseline |
+--verify-reversal-message MSGFILE [--repo DIR]; --format text|json; exit 0 clean, 1 findings, 2 usage.
 """
 from __future__ import annotations
 
@@ -113,6 +41,7 @@ import kitlib_ratchet_core as core  # noqa: E402  (imports only pysafe, never py
 PRAGMA = "kitlib"
 RAW_SPAWN = "raw-spawn"
 UNSAFE_SIGNAL = "unsafe-signal-pid"
+RECURSIVE_CP_SYNC = "recursive-cpsync"
 ALLOWLIST_RAISED = "allowlist-raised"
 ALLOWLIST_INVALID = "allowlist-invalid"
 ALLOWLIST_DELETED = "allowlist-deleted"
@@ -126,6 +55,7 @@ ORIGIN_QUERY_TIMEOUT_S = 10.0
 RULES = {
     RAW_SPAWN: "process spawned outside kitlib (no deadline, no process-group cancel, no output cap)",
     UNSAFE_SIGNAL: "destructive signal target is not a literal pid > 1 or an inline kitlib pid guard",
+    RECURSIVE_CP_SYNC: "recursive cpSync fails ENOTSUP on the ovnfs NFS mount; use kitlib copyTreeSync",
     ALLOWLIST_RAISED: "committed kitlib allowlist raises a count or adds an entry; the allowlist only shrinks",
     ALLOWLIST_INVALID: f"invalid kitlib allowlist (schema {BASELINE_SCHEMA}, positive counts)",
     ALLOWLIST_DELETED: "committed kitlib allowlist is deleted; once committed it stays, shrinking to empty counts",
@@ -142,6 +72,7 @@ HINT = {
     (UNSAFE_SIGNAL, "py"): "use os.kill(safe_pid(value), signal) from scripts/kitlib_proc.py",
     (UNSAFE_SIGNAL, "ts"): "use process.kill(safePid(value), signal) from src/kitlib/proc.ts",
     (UNSAFE_SIGNAL, "sh"): "use kitlib_signal SIGNAL PID [group] from scripts/kitlib-proc.sh",
+    (RECURSIVE_CP_SYNC, "ts"): "use copyTreeSync(source, destination) from src/kitlib/copy.ts",
 }
 # Kitlib's own implementations, pysafe.py (the process primitive kitlib_run
 # wraps), and this ratchet with its tests and fixtures. An entry ending in "/"
@@ -166,6 +97,7 @@ PY_SPAWN = {"subprocess." + name for name in ("run", "call", "check_call", "chec
 PY_SPAWN_PREFIXES = ("os.spawn", "os.posix_spawn", "os.exec")
 PY_ASYNC_PREFIXES = ("asyncio.create_subprocess_", "asyncio.subprocess.create_subprocess_")
 CP_MODULES = {"child_process", "node:child_process"}
+JS_FS_MODULES = {"node:fs", "fs"}
 CP_FUNCS = ("spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork")
 JS_BUN_SPAWN_RE = re.compile(r"\bBun[ \t]*\.[ \t]*(spawn(?:Sync)?)(?![A-Za-z0-9_$])")
 JS_KEYWORD_RE = re.compile(r"(?<![A-Za-z0-9_$.])(import|export)(?![A-Za-z0-9_$])")
@@ -205,7 +137,8 @@ class JsSource:
         self.code_lines = self.code.split("\n")
 
 
-def _js_specifiers(inner: str, separator: str, funcs: Dict[str, str], namespaces: Set[str]) -> None:
+def _js_specifiers(inner: str, separator: str, funcs: Dict[str, str], namespaces: Set[str],
+                   wanted: Sequence[str] = CP_FUNCS) -> None:
     """Bindings from ``{ a, b as c, type d }`` (separator "as") or ``{ a, b: c, d = x }`` (":")."""
     for part in inner.split(","):
         spec = part.split("=", 1)[0].strip()
@@ -219,19 +152,20 @@ def _js_specifiers(inner: str, separator: str, funcs: Dict[str, str], namespaces
             name, alias = name.strip(), (alias.strip() or name.strip())
         if not JS_IDENT_RE.fullmatch(alias):
             continue
-        if name in CP_FUNCS:
+        if name in wanted:
             funcs[alias] = name
         elif name == "default":
             namespaces.add(alias)
 
 
-def _js_import_clause(clause: str, funcs: Dict[str, str], namespaces: Set[str]) -> None:
+def _js_import_clause(clause: str, funcs: Dict[str, str], namespaces: Set[str],
+                      wanted: Sequence[str] = CP_FUNCS) -> None:
     clause = clause.strip()
     if clause.startswith("type ") or clause.startswith("type{"):
         return
     head, brace, rest = clause.partition("{")
     if brace:
-        _js_specifiers(rest.split("}", 1)[0], "as", funcs, namespaces)
+        _js_specifiers(rest.split("}", 1)[0], "as", funcs, namespaces, wanted)
     head = head.strip().rstrip(",").strip()
     if head.startswith("*"):
         words = head[1:].split()
@@ -241,20 +175,21 @@ def _js_import_clause(clause: str, funcs: Dict[str, str], namespaces: Set[str]) 
         namespaces.add(head)
 
 
-def _js_cp_bindings(js: JsSource, hits: core.Hits) -> Tuple[Dict[str, str], Set[str]]:
-    """Local names bound to child_process: (alias -> function, namespace names).
-    A ``require("child_process").fn`` chain is a hit on its own."""
+def _js_bindings(js: JsSource, modules: Set[str], wanted: Sequence[str],
+                 on_require_member: Optional[Callable[["re.Match[str]"], None]] = None,
+                 ) -> Tuple[Dict[str, str], Set[str]]:
+    """Local names bound to functions of ``modules``: (alias -> function, namespace names)."""
     funcs: Dict[str, str] = {}
     namespaces: Set[str] = set()
     code = js.code
     for offset, literal, end, _ in js.strings:
-        if literal not in CP_MODULES or code[offset:offset + 1] not in ("'", '"'):
+        if literal not in modules or code[offset:offset + 1] not in ("'", '"'):
             continue
         before = code[max(0, offset - 4096):offset].rstrip()
         if before.endswith("from") and (len(before) == 4 or not (before[-5].isalnum() or before[-5] in "_$")):
             keywords = list(JS_KEYWORD_RE.finditer(before))
             if keywords and keywords[-1].group(1) == "import":
-                _js_import_clause(before[keywords[-1].end():-4], funcs, namespaces)
+                _js_import_clause(before[keywords[-1].end():-4], funcs, namespaces, wanted)
             continue
         if not before.endswith("("):
             continue
@@ -262,9 +197,8 @@ def _js_cp_bindings(js: JsSource, hits: core.Hits) -> Tuple[Dict[str, str], Set[
         if callee is None or callee.group() not in ("require", "import"):
             continue
         chain = JS_REQUIRE_MEMBER_RE.match(code, end + 1)
-        if chain and chain.group(1) in CP_FUNCS:
-            line, col = js.where(chain.start(1))
-            hits.add(RAW_SPAWN, line, col, "child_process." + chain.group(1))
+        if chain and chain.group(1) in wanted and on_require_member is not None:
+            on_require_member(chain)
         lhs = before[:-1].rstrip()[:callee.start()].rstrip()
         if lhs.endswith("await"):
             lhs = lhs[:-5].rstrip()
@@ -274,12 +208,78 @@ def _js_cp_bindings(js: JsSource, hits: core.Hits) -> Tuple[Dict[str, str], Set[
         if lhs.endswith("}"):
             opening = lhs.rfind("{")
             if opening >= 0:
-                _js_specifiers(lhs[opening + 1:-1], ":", funcs, namespaces)
+                _js_specifiers(lhs[opening + 1:-1], ":", funcs, namespaces, wanted)
         else:
             name = JS_TRAILING_IDENT_RE.search(lhs)
             if name:
                 namespaces.add(name.group())
     return funcs, namespaces
+
+
+def _js_cp_bindings(js: JsSource, hits: core.Hits) -> Tuple[Dict[str, str], Set[str]]:
+    """Local names bound to child_process: (alias -> function, namespace names).
+    A ``require("child_process").fn`` chain is a hit on its own."""
+    def hit_chain(chain: "re.Match[str]") -> None:
+        line, col = js.where(chain.start(1))
+        hits.add(RAW_SPAWN, line, col, "child_process." + chain.group(1))
+    return _js_bindings(js, CP_MODULES, CP_FUNCS, hit_chain)
+
+
+def _js_call_arguments(code: str, paren: int) -> Optional[str]:
+    """Text between a call's ``(`` at ``paren`` and its matching ``)``; None if unbalanced."""
+    if paren < 0 or paren >= len(code) or code[paren] != "(":
+        return None
+    depth = 0
+    for index in range(paren, len(code)):
+        char = code[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return code[paren + 1:index]
+    return None
+
+
+def _js_recursive_enabled(args: str) -> bool:
+    if re.search(r"\brecursive[ \t]*:[ \t]*true\b", args):
+        return True
+    return re.search(r"[,{][ \t]*recursive[ \t]*(?=[,}])", args) is not None
+
+
+def _js_recursive_cpsync(js: JsSource, hits: core.Hits) -> None:
+    """Bun's recursive cpSync throws ENOTSUP on the ovnfs NFS mount; use kitlib copyTreeSync."""
+    if not any(literal in JS_FS_MODULES for _, literal, _, _ in js.strings):
+        return
+    code = js.code
+
+    def hit_require(chain: "re.Match[str]") -> None:
+        after = chain.end()
+        while after < len(code) and code[after] in " \t":
+            after += 1
+        args = _js_call_arguments(code, after)
+        if args is not None and _js_recursive_enabled(args):
+            line, col = js.where(chain.start(1))
+            hits.add(RECURSIVE_CP_SYNC, line, col, "cpSync({recursive:true})")
+
+    funcs, namespaces = _js_bindings(js, JS_FS_MODULES, ("cpSync",), hit_require)
+    patterns: List["re.Pattern[str]"] = []
+    if funcs:
+        names = "|".join(re.escape(alias) for alias in sorted(funcs, key=len, reverse=True))
+        patterns.append(re.compile(r"(?<![A-Za-z0-9_$.])(" + names + r")[ \t]*\("))
+    if namespaces:
+        names = "|".join(re.escape(name) for name in sorted(namespaces, key=len, reverse=True))
+        patterns.append(re.compile(r"(?<![A-Za-z0-9_$.])(?:" + names
+                                   + r")[ \t]*\.[ \t]*(cpSync)(?![A-Za-z0-9_$])[ \t]*\("))
+    for pattern in patterns:
+        for match in pattern.finditer(code):
+            if code[:match.start()].rstrip().endswith("function"):
+                continue
+            args = _js_call_arguments(code, match.end() - 1)
+            if args is None or not _js_recursive_enabled(args):
+                continue
+            line, col = js.where(match.start())
+            hits.add(RECURSIVE_CP_SYNC, line, col, "cpSync({recursive:true})")
 
 
 def _js_raw_spawn(js: JsSource, hits: core.Hits) -> None:
@@ -498,7 +498,7 @@ def _sh_signal_heredoc(code: str, number: int, hits: core.Hits) -> None:
 
 # --- rule registry: add a primitive's rule by appending its functions ----
 PY_RULES: List[Callable[[core.PySource, core.Hits], None]] = [_py_raw_spawn, _py_signal]
-JS_RULES: List[Callable[[JsSource, core.Hits], None]] = [_js_raw_spawn, _js_signal]
+JS_RULES: List[Callable[[JsSource, core.Hits], None]] = [_js_raw_spawn, _js_signal, _js_recursive_cpsync]
 SH_CODE_RULES: List[core.ShCodeFn] = [_sh_raw_spawn_code, _sh_signal]
 SH_HEREDOC_RULES: List[core.ShCodeFn] = [_sh_raw_spawn_heredoc, _sh_signal_heredoc]
 

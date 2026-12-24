@@ -62,6 +62,10 @@ printf '%s\n' "$TS_GOOD" > "$R/tool.ts"
 git -C "$R" add tool.ts src/kitlib/run.ts
 out=$(commit "$R" -m "[test] ts through kitlib")
 check "$?" "0" "ts-kitlib-pass" "x" "x"
+printf '%s\n' "$CP_BAD" > "$R/tool.ts"
+git -C "$R" add tool.ts
+out=$(commit "$R" -m "[test] planted recursive cpSync")
+check "$?" "1" "cp-planted-refused" "$out" "tool.ts:2:.*recursive-cpsync: .*copyTreeSync.*src/kitlib/copy.ts"
 printf '#!/bin/sh\n%s\n' "$SH_BAD" > "$R/fetch.sh"
 git -C "$R" add fetch.sh
 out=$(commit "$R" -m "[test] planted sh")
