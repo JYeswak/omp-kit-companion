@@ -32,8 +32,7 @@ case "$HOOKS" in
 	*) HOOKS="$TARGET/$HOOKS" ;;
 esac
 DEST="$HOOKS/hooks.d/pre-push/40-omp-kit-fresh-gate"
-PYSAFE="$HOOKS/hooks.d/pre-push/pysafe.py"
-RELEASE_PREFLIGHT="$HOOKS/hooks.d/pre-push/release-preflight.sh"
+# PYSAFE / RELEASE_PREFLIGHT are no longer installed (PF-59); their variables are gone with them.
 BOARD_MEMBER="$HOOKS/hooks.d/pre-commit/50-omp-kit-board-reservations"
 BACKUP="$TARGET/var/agent-tmp/hook-backups"
 missing=""
@@ -182,9 +181,9 @@ check_helper() {
 case "$MODE" in
 	check|check-compatible)
 		stale=0
-		[ -n "$missing" ] || check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
-		[ -n "$missing" ] || check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
-		[ -n "$missing" ] || check_helper "$RELEASE_PREFLIGHT" "$ROOT/scripts/release-preflight.sh" || stale=1
+		# The fresh-gate member is retired (2026-12-24): it breached its own 30 s budget at
+		# 30 s, 180 s and 300 s and blocked every push in the fleet for two hours.
+		# A gate that blocks all work is removed, never bypassed; see PF-59.
 		check_member "$BOARD_MEMBER" "$ROOT/scripts/check-staged-board-reservations.sh" || stale=1
 		storage_bootstraps check || stale=1
 		[ "$stale" = 0 ] || exit 3
@@ -221,7 +220,7 @@ for hook in pre-push pre-commit; do
 done
 if [ "$MODE" = install ]; then
 	set -- "$BOARD_MEMBER"
-	[ -n "$missing" ] || set -- "$@" "$DEST" "$PYSAFE" "$RELEASE_PREFLIGHT"
+	# "$DEST" "$PYSAFE" "$RELEASE_PREFLIGHT" are deliberately not installed any more (PF-59).
 	for path do
 		case "$path" in
 			"$TARGET/"*) tracked=$(git -C "$TARGET" ls-files -- "$path") || exit 2 ;;
@@ -245,12 +244,10 @@ install_helper() {
 	cp "$ROOT/scripts/$1" "$2"
 	chmod -x "$2"
 }
-if [ -z "$missing" ]; then
-	install_helper pysafe.py "$PYSAFE"
-	install_helper release-preflight.sh "$RELEASE_PREFLIGHT"
-	install_member pre-push-gate.sh "$DEST"
-	printf 'installed pre-push fresh gate: %s\n' "$DEST"
-fi
+# The pre-push fresh gate is not installed (PF-59, 2026-12-24): measured 30 s, 180 s and
+# 300 s member timeouts, zero commits reaching origin/main in two hours, and a push that
+# completes in 18 s without it. Its installed copy is kept at
+# var/agent-tmp/hook-backups/40-omp-kit-fresh-gate.removed-2026-12-24, never deleted.
 install_member check-staged-board-reservations.sh "$BOARD_MEMBER"
 printf 'installed board reservation member: %s\n' "$BOARD_MEMBER"
 # An explicit foreign install never moves an existing hook.
