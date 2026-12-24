@@ -578,7 +578,7 @@ A load failure traced to a declared dependency outside the export reports
 | `service run JOB` | Run one job now and write a receipt | `omp-kit service run omp-watch --json` |
 | `imessage poll` | Deliver new handle messages; others dropped by hash; no redelivery on restart | `omp-kit imessage poll --json` |
 | `infra pin` | Pinned toolchain versions and drift (`--file PATH`) | `omp-kit infra pin --json` |
-| `infra check` | Run the ladder with a candidate binary first on PATH: `PASS`, `FAIL`, `INCONCLUSIVE`; refuses above 1.5x cores unless `--wait` or `--force` | `omp-kit infra check --tool bun --candidate X.Y.Z --binary /abs/bun --json` |
+| `infra check` | Run the ladder with a candidate binary first on PATH: `PASS`, `FAIL`; records `load1`/`ncpu` and never refuses or waits on load | `omp-kit infra check --tool bun --candidate X.Y.Z --binary /abs/bun --json` |
 | `infra promote` | Certify a checked candidate into the pin file (`--human --apply --yes`) | `omp-kit infra promote --tool bun --candidate X.Y.Z --binary /abs/bun --human --apply --yes` |
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
 | `scratch new` / `plan` / `release DIR` / `apply` | Reap a finished session's scratch while its parent seat runs; it stops counting toward the seat cap only when nothing keeps it. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
