@@ -599,3 +599,55 @@ test("preserve-then-reap plants", () => {
 	expect(whitespace.differences).toEqual(["whitespace: w.txt"]);
 	cleanupAllOwnedTmp();
 }, fixtureDeadlineS(180) * 1000);
+
+// ---------------------------------------------------------------------------------------------------
+// OVNFS-REAPER1 (ompkit-4ssfue.3): bounded executor, cursor/receipt, packaged broker/reaper assets.
+// The fixtures and controls live in checkout-reap-service.helpers.ts; these two boxes stay here.
+// The reaper module is the injected `reap` (CHECKOUT_REAP_MODULE), so the planted box runs red at the
+// parent, whose executor lacks the identity-fenced remover and the allocated-size probe.
+import {
+	REAPER_CONTROLS, budgetControl, cursorControl, fingerprintControl, isolationControl, leaseControl,
+	ownerLiveControl, ownWorkControl, reaperInstaller, unmeasuredControl,
+} from "./checkout-reap-service.helpers.ts";
+import * as reapService from "../../src/checkout-reap-service.ts";
+
+test("reaper-service control", () => {
+	for (const [name, check] of REAPER_CONTROLS) expect([name, check()]).toEqual([name, true]);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);
+
+test("reaper-service plants", () => {
+	for (const [name, check] of REAPER_CONTROLS) expect([name, check()]).toEqual([name, true]);
+
+	// Each seam omits one fence or budget rule; the named control assertion must fail, then hold again restored.
+	const plants: [string, keyof typeof reapService.__testing, () => boolean][] = [
+		["lease fence", "skipLeaseFence", leaseControl],
+		["stamp owner fence", "skipStampFence", ownerLiveControl],
+		["fingerprint fence", "skipFingerprintFence", fingerprintControl],
+		["budget guard", "ignoreBudget", budgetControl],
+		["row error isolation", "abortRunOnRowError", isolationControl],
+		["unmeasured bytes", "coerceUnmeasuredToZero", unmeasuredControl],
+		["cursor resume", "skipCursor", cursorControl],
+		["identity fence on remove", "skipFenceIdOnRemove", leaseControl],
+		["own-work gate", "skipOwnWorkGate", ownWorkControl],
+	];
+	for (const [label, seam, check] of plants) {
+		let held = false;
+		try {
+			reapService.__testing[seam] = true;
+			held = check();
+		} catch {
+			held = false;
+		} finally {
+			reapService.__testing[seam] = false;
+		}
+		expect([label, held]).toEqual([label, false]);
+		expect([label, check()]).toEqual([label, true]);
+	}
+	expect(reapService.__testing.skipAlarm).toBe(false);
+
+	// Packaged installer refusals: each refuses with its named code and preserves custody.
+	for (const mutation of ["missing-template", "missing-asset", "failed-bootstrap", "duplicate-service", "name-reuse", "changed-bytes"] as const)
+		expect([mutation, reaperInstaller(mutation)]).toEqual([mutation, true]);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);

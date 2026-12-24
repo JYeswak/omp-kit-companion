@@ -200,7 +200,9 @@ export interface CheckoutPlanRow extends CheckoutJudgment {
 export interface CheckoutPlan {
 	rows: CheckoutPlanRow[];
 	eligible: CheckoutPlanRow[];
+	/** Allocated bytes of the measured eligible rows; an unknown size contributes nothing. */
 	eligibleBytes: number;
+	/** Eligible rows whose allocated size is unknown. A count, never a byte total: an unmeasured row is not zero bytes. */
 	unmeasuredBytes: number;
 	idleDays: number;
 }
@@ -374,11 +376,18 @@ function verifyArchivePatch(patchPath: string, sourceRepo: string, sourceHead: s
 	}
 }
 
+/** What removal must still match: the instance identity the plan read and its touched time. Both are daemon predicates. */
+export interface RemoveFence {
+	/** Owner-stamp instance id; `ovnfs rm --if-id` refuses a checkout whose instance changed since. */
+	id?: string | null;
+	touched: string | null;
+}
+
 export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 	archiveRoot: string;
 	maxReaps?: number;
-	/** The one deleter. `fence.touched` is the touched time the plan read; `ovnfs rm --if-touched` refuses a checkout touched since. */
-	rm?: (name: string, fence?: { touched: string | null }) => boolean;
+	/** The one deleter. `fence.id` and `fence.touched` are re-checked by `ovnfs rm --if-id --if-touched`. */
+	rm?: (name: string, fence?: RemoveFence) => boolean;
 	/** Test seam: the patch to archive for one row, bypassing `ovnfs diff -p --binary`. Production never passes one. */
 	patchText?: (row: CheckoutPlanRow) => string | null;
 	/** Owned scratch root for the archive verify tree; defaults to the OS temp dir. */
@@ -418,11 +427,25 @@ export interface CheckoutApplyResult {
  * A checkout with a live or unprovable owner is kept and named, never archived over. Every refusal names its
  * reason; every reap leaves a receipt with its archive and bytes.
  */
+function probeFree(measure: () => number | null): number | null {
+	try {
+		return measure();
+	} catch {
+		return null;
+	}
+}
+
+/** A stable code for a row-local error, so one broken row names itself in the receipt without ending the run. */
+export function rowErrorCode(error: unknown): string {
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(code) ? code : "error";
+}
+
 export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult {
 	const now = deps.now ?? Date.now();
 	const idleDays = deps.idleDays ?? CHECKOUT_IDLE_DAYS_DEFAULT;
 	const measure = deps.freeBytes ?? (() => diskFreeBytes(deps.archiveRoot));
-	const freeBytesBefore = measure();
+	const freeBytesBefore = probeFree(measure);
 	const ownerProbe = deps.ownerState;
 	const plan = planCheckoutReap({ ...deps, ownerState: ownerProbe ?? makeDefaultOwnerState(), sizeLimit: Math.min(deps.sizeLimit ?? Number.POSITIVE_INFINITY, deps.maxReaps ?? Number.POSITIVE_INFINITY) });
 	const kept: { name: string; reason: string }[] = plan.rows.filter((row) => row.reason === "owner-live" || row.reason === "owner-unknown").map((row) => ({ name: row.name, reason: row.reason }));
@@ -439,24 +462,30 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 		const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
 		const archiveDir = join(deps.archiveRoot, stamp.slice(0, 10), `${row.name}-${stamp.slice(11, 19)}`);
 		let archived: { verified: boolean; archiveDir: string; patchBytes: number; reason: string };
-		if (existsSync(row.path)) {
-			// I3: verified custody (base tree, private bytes, staged index, commit roots) before any removal.
-			const preserved = deps.preserve
-				? deps.preserve(row)
-				: preserveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source, archiveRoot: deps.archiveRoot, now,
-					...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }), ...(deps.authoritativeTip === undefined ? {} : { authoritativeTip: deps.authoritativeTip }),
-					...(deps.baseCommit?.(row) === undefined ? {} : { baseCommit: deps.baseCommit(row) }),
-					...(deps.freeBytes === undefined ? {} : { freeBytes: deps.freeBytes }) });
-			if (!preserved.verified) {
-				kept.push({ name: row.name, reason: preserved.reason });
-				continue;
+		// I4 row isolation: a probe, preserve or archive error refuses one row and names it; the run goes on.
+		try {
+			if (existsSync(row.path)) {
+				// I3: verified custody (base tree, private bytes, staged index, commit roots) before any removal.
+				const preserved = deps.preserve
+					? deps.preserve(row)
+					: preserveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source, archiveRoot: deps.archiveRoot, now,
+						...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }), ...(deps.authoritativeTip === undefined ? {} : { authoritativeTip: deps.authoritativeTip }),
+						...(deps.baseCommit?.(row) === undefined ? {} : { baseCommit: deps.baseCommit(row) }),
+						...(deps.freeBytes === undefined ? {} : { freeBytes: deps.freeBytes }) });
+				if (!preserved.verified) {
+					kept.push({ name: row.name, reason: preserved.reason });
+					continue;
+				}
+				archived = { verified: preserved.verified, archiveDir: preserved.archiveDir, patchBytes: preserved.patchBytes, reason: preserved.reason };
+			} else {
+				const patchText = deps.patchText?.(row);
+				archived = archiveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source,
+					sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now, ...(patchText === undefined || patchText === null ? {} : { patchText }),
+					...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }) });
 			}
-			archived = { verified: preserved.verified, archiveDir: preserved.archiveDir, patchBytes: preserved.patchBytes, reason: preserved.reason };
-		} else {
-			const patchText = deps.patchText?.(row);
-			archived = archiveCheckout({ name: row.name, checkoutPath: row.path, sourceRepo: row.source,
-				sourceHead: sourceHeadOf(row.source), destDir: archiveDir, now, ...(patchText === undefined || patchText === null ? {} : { patchText }),
-				...(deps.tmpRoot === undefined ? {} : { tmpRoot: deps.tmpRoot }) });
+		} catch (error) {
+			kept.push({ name: row.name, reason: `preserve-error:${rowErrorCode(error)}` });
+			continue;
 		}
 		if (!archived.verified) {
 			kept.push({ name: row.name, reason: archived.reason });
@@ -492,7 +521,7 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 				source: row.source, archive: archived.archiveDir, patchBytes: archived.patchBytes, sizeBytes: row.bytes ?? 0 });
 		} catch { /* receipts never fail a reap */ }
 	}
-	const freeBytesAfter = measure();
+	const freeBytesAfter = probeFree(measure);
 	const freedBytesDf = freeBytesBefore === null || freeBytesAfter === null ? null : freeBytesAfter - freeBytesBefore;
 	return { reaped, kept, archives, freedBytes, eligible: plan.eligible.length, freeBytesBefore, freeBytesAfter, freedBytesDf };
 }
@@ -509,10 +538,15 @@ function sourceHeadOf(source: string): string {
 	}
 }
 
-function removeCheckout(name: string, fence?: { touched: string | null }): boolean {
+/**
+ * The one deleter. Both daemon predicates ride along: the instance id refuses a checkout that was replaced
+ * under the same name (name reuse) and the touched time refuses one written since the plan read it.
+ */
+export function removeCheckout(name: string, fence?: RemoveFence): boolean {
 	try {
-		// The plan's touched time fences the delete: ovnfs refuses a checkout touched since the plan read it.
-		const args = ["ovnfs", "rm", name, ...(fence?.touched ? ["--if-touched", fence.touched] : [])];
+		const args = ["ovnfs", "rm", name,
+			...(fence?.id ? ["--if-id", fence.id] : []),
+			...(fence?.touched ? ["--if-touched", fence.touched] : [])];
 		const run = runSync(args, { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
 		return run.rc === 0;
 	} catch {
@@ -549,6 +583,22 @@ export function diskFreeBytes(path: string): number | null {
 		return null;
 	}
 }
+export type AllocatedSize = {
+	/** Allocated bytes on the volume holding the checkout; null when the probe could not measure it. */
+	bytes: number | null;
+	/** False when bytes is null. An unmeasured row is unknown, never zero. */
+	measured: boolean;
+};
+
+/**
+ * REAPBLIND1: allocated size of one checkout tree (`du -sk` reports allocated 1 KiB blocks, which is what
+ * removal frees). An unreadable or timed-out probe is an explicit unknown, never a zero-byte row.
+ */
+export function allocatedCheckoutBytes(path: string): AllocatedSize {
+	const bytes = sizeCheckoutBytes(path);
+	return bytes === null ? { bytes: null, measured: false } : { bytes, measured: true };
+}
+
 /** Production sizer: best-effort `du -sk`, null on timeout (unmeasured, never blocking). */
 export function sizeCheckoutBytes(path: string): number | null {
 	try {

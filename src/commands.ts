@@ -5,6 +5,7 @@ import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } 
 import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts"; import { TOOLS_COMMAND } from "./tools-manifest.ts";
+import { checkoutData } from "./checkout-reap-command.ts";
 import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts"; import { REPRO_COMMANDS } from "./repro-check.ts"; import { planningAdoptData } from "./planning-adopt.ts"; import { GOAL_SWAP_COMMAND } from "./goal-swap-command.ts"; import { planningReviewSubcommand } from "./planning-review-record.ts";
 export type Flag = {
 	readonly aliases?: readonly string[];
@@ -513,20 +514,6 @@ const scratchData: DataSchema = { type: "object", required: ["overall"], propert
 		by_agent: { type: "object", additionalProperties: { type: "number" } },
 		by_class: { type: "object" },
 	} },
-} };
-const checkoutData: DataSchema = { type: "object", required: ["overall"], properties: {
-	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE"] },
-	rows: { type: "array", items: { type: "object", required: ["name", "eligible", "reason"], properties: {
-		name: { type: "string" }, path: { type: "string" }, source: { type: "string" }, dirty: { type: "boolean" },
-		touched: { type: ["string", "null"] }, idleHours: { type: ["number", "null"] }, eligible: { type: "boolean" },
-		reason: { type: "string" }, diffEmpty: { type: ["boolean", "null"] }, bytes: { type: ["number", "null"] },
-	} } },
-	eligible: { type: "array", items: { type: "string" } },
-	reaped: { type: "array", items: { type: "string" } },
-	kept: { type: "array", items: { type: "object", required: ["name", "reason"], properties: { name: { type: "string" }, reason: { type: "string" } } } },
-	archives: { type: "array", items: { type: "string" } },
-	eligibleBytes: { type: "number" }, freedBytes: { type: "number" }, idleDays: { type: "number" },
-	freeBytesBefore: { type: ["number", "null"] }, freeBytesAfter: { type: ["number", "null"] }, freedBytesDf: { type: ["number", "null"] },
 } };
 const flushPendingData: DataSchema = { type: "object", required: ["overall", "applied", "panes", "stale_steer", "frozen_turn"], properties: {
 	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE"] }, applied: { type: "boolean" },
@@ -1557,16 +1544,20 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 	], example: "omp-kit scratch plan --json", runnable: false, dataSchema: scratchData },
 	{ name: "checkouts",
 		description: "Inventory ovnfs checkouts fleet-wide and reap them by rule: archive the diff and untracked files first (checkout.patch plus manifest, verified by git apply --check against the recorded HEAD tree), then remove idle checkouts with an empty diff. Active checkouts are never touched; landed or empty checkouts go first. plan is read-only; reap needs --apply --yes.",
-		usage: "checkouts plan|reap [--idle-days N] [--apply --yes]", flags: [], subcommands: [
+		usage: "checkouts plan|reap|reaper [--idle-days N] [--batch-size N] [--apply --yes]", flags: [], subcommands: [
 			{ name: "plan", description: "Read-only inventory of every checkout with idle age, diff state, best-effort bytes and eligibility; changes nothing", usage: "checkouts plan [--idle-days N]", flags: [
-				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7): only checkouts untouched this long are eligible" },
+				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7, minimum 3 = 72 h floor): only checkouts untouched this long are eligible" },
 			], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
-			{ name: "reap", description: "Archive each eligible checkout (verified patch plus manifest) and remove it; re-verifies the diff and idleness at apply time and refuses anything changed, unverifiable or active", usage: "checkouts reap [--idle-days N] --apply --yes", flags: [
-				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7)" },
+			{ name: "reap", description: "Bounded resumable reap: verify custody, respect owner stamps, lease, identity and fingerprint fences, remove only fenced rows, keep a cursor at $XDG_STATE_HOME/omp-kit/ovnfs-reap.json and emit one schema-pinned receipt; a deadline or budget refusal exits 3 and keeps partial progress", usage: "checkouts reap [--idle-days N] [--batch-size N] [--budget-s N] [--budget-bytes N] --apply --yes", flags: [
+				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7, minimum 3 = 72 h floor; automatic runs never remove checkouts with own work)" },
+				{ name: "--batch-size", value: "N", description: "Rows considered in one run (default 100, 1..1000); remaining rows stay pending for the next run" },
+				{ name: "--budget-s", value: "N", description: "Wall-clock budget in seconds (default 600); a run not starting with its reserve left stops with exit 3" },
+				{ name: "--budget-bytes", value: "N", description: "Allocated-byte budget for one run; a row that would exceed it stops the run with exit 3" },
 				{ name: "--apply", description: "Request guarded apply" },
 				{ name: "--yes", description: "Confirm the apply in noninteractive mode" },
-			], example: "omp-kit checkouts reap --apply --yes --json", runnable: false, mutation: true, dataSchema: checkoutData },
-	], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
+			], example: "omp-kit checkouts reap --apply --yes --batch-size 100 --json", runnable: false, mutation: true, dataSchema: checkoutData },
+			{ name: "reaper", description: "Read-only status of the installed ai.zeststream.ovnfs-reaper label: scope argv, duplicate reaper labels, scratch jobs left alone, install plan paths and the last run receipt", usage: "checkouts reaper", flags: [], example: "omp-kit checkouts reaper --json", runnable: false, dataSchema: checkoutData },
+		], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
 	{ name: "checkout", description: "Stamped per-seat checkout creation under the managed owner cap", usage: "checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]", flags: [], subcommands: [{ name: "new", description: "Create one stamped checkout under the enrolled seat cap; a ninth refuses CHECKOUT_CAP naming the oldest instance and its existing cleanup command", usage: "checkout new --bead ID --purpose build|repro|reanchor|land|review|verify [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]", flags: [{ name: "--bead", value: "ID", description: "Bead that owns this checkout" }, { name: "--purpose", value: "P", description: "Checkout purpose: build, repro, reanchor, land, review or verify" }, { name: "--source", value: "DIR", description: "Absolute project source directory (default: cwd)" }, { name: "--rev", value: "SHA", description: "Commit SHA to start the checkout at" }, { name: "--name", value: "NAME", description: "Explicit checkout name" }, { name: "--lease", value: "DURATION", description: "Lease duration, default 8h (1 minute to 72 hours)" }], example: "omp-kit checkout new --bead ID --purpose build --json", runnable: false, mutation: true, dataSchema: checkoutOwnerData }, { name: "broker", description: "Run the optional same-user seat-enrollment helper (no dedicated OS principal or authority)", usage: "checkout broker --workspace DIR", flags: [{ name: "--workspace", value: "DIR", description: "Absolute managed workspace directory" }], example: "omp-kit checkout broker --workspace /workspace --json", runnable: false, dataSchema: checkoutOwnerData }], example: "omp-kit checkout new --bead ID --purpose build --json", runnable: false, dataSchema: checkoutOwnerData },
 	{ name: "fleet", description: "Act on the live tmux fleet", usage: "fleet flush-pending [--apply --yes]", flags: [], subcommands: [
 		{ name: "flush-pending", description: "Find idle omp panes holding a queued band or composer text, and turns showing a band for 5+ min or frozen (spinner over an unchanged screen). Plan by default; --apply only sends Alt+Up then Enter to an idle pane whose queued band sits over an empty composer; everything else, busy and frozen panes included, is reported and never sent keys", usage: "fleet flush-pending [--apply --yes]", flags: planApply, example: "omp-kit fleet flush-pending --json", runnable: false, mutation: true, dataSchema: flushPendingData },
