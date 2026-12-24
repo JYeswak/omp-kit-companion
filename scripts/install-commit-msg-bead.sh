@@ -777,8 +777,15 @@ EOF
 # dispatcher for repair without treating an unrelated hooks.d wrapper as ours.
 managed_runner() {
 	has_line_with "$1" 'chain runner: run every executable' ||
+		misplaced_checkout_entry "$1" ||
 		{ has_line_with "$1" '# GATEEVENTS1 runner v9: reuse one driver and screened receipt writer per hook.' &&
 			legacy_runner_v9 | cmp -s - "$1"; }
+}
+
+# misplaced_checkout_entry <path>: HOOKSELF1. An ovnfs-checkout entry where a chain runner belongs. It
+# resolves no source there and exits 0, so every member is off: install replaces it, --check reports it.
+misplaced_checkout_entry() {
+	has_line_with "$1" '# HOOKCHECKOUT1: ovnfs-checkout hook entry.'
 }
 
 # runner_stale <path>: a kit chain runner (bespoke runners are never judged) that
@@ -796,12 +803,10 @@ member_mode_ok() {
 	if [ "$2" = "+x" ]; then [ -x "$1" ]; else [ ! -x "$1" ]; fi
 }
 
-# managed_dispatcher_body: the ignored shim a tracked hook chain executes to
-# reach the $GIT_DIR-local mirror. It runs every executable NN-* member in
-# <git-dir>/omp-kit-hooks/hooks.d/<kind> (or, in an ovnfs checkout with no mirror of its own, the one
-# of the repo named by its local ovnfs.source) with the hook's arguments, replaying
-# stdin for the stdin-fed kinds, and exits with the first refusal code, so the
-# tracked runner judges the current kit rules without tracking kit bytes.
+# managed_dispatcher_body: the ignored shim a tracked hook chain executes to reach the $GIT_DIR-local
+# mirror (or, in an ovnfs checkout with no mirror of its own, the source repo's members). It runs each
+# executable NN-* member with the hook's arguments, replays stdin for the stdin-fed kinds, and exits
+# with the first refusal code, so the tracked runner judges current kit rules without tracking kit bytes.
 managed_dispatcher_body() {
 	emit_heredoc <<'EOF'
 #!/bin/sh
@@ -881,6 +886,7 @@ case "$kind" in
 		;;
 esac
 rc=0
+ran=0
 run_mirror_member() {
 	if [ -n "$input" ]; then
 		"$@" < "$input"
@@ -891,6 +897,9 @@ run_mirror_member() {
 for member in "$mirror"/[0-9][0-9]-*; do
 	[ -e "$member" ] || continue
 	[ -x "$member" ] || continue
+	# HOOKSELF1: a dispatcher is never a member: run here, it resolves this directory again, forever.
+	case "${member##*/}" in 99-omp-kit-managed) continue ;; esac
+	ran=$((ran + 1))
 	first=''
 	IFS= read -r first < "$member" || :
 	member_rc=0
@@ -901,6 +910,10 @@ for member in "$mirror"/[0-9][0-9]-*; do
 	if [ "$member_rc" -ne 0 ] && [ "$rc" -eq 0 ]; then rc=$member_rc; fi
 done
 [ -z "$input" ] || rm -f "$input"
+[ "$ran" -gt 0 ] || [ ! -e "$mirror/99-omp-kit-managed" ] || {
+	printf 'omp-kit hook gate: HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED kind=%s source=%s: %s holds only a dispatcher; no kit member ran, so this commit is not judged. Provision the source (omp-kit install-commit-msg-bead)\n' "$kind" "$checkout_source" "$mirror" >&2
+	exit 1
+}
 exit "$rc"
 EOF
 }
@@ -909,78 +922,55 @@ EOF
 # dispatcher beside it; the dispatcher resolves the source repository's mirror at run time, so the
 # checkout always judges with the SOURCE's current members and never holds a copy that can drift.
 checkout_entry_body() {
-	_entry_kind=$1
-	# The generated body is literal shell for the checkout, so its $ expansions must stay unexpanded
-	# here; that is the whole point of the single-quoted rows below.
-	# shellcheck disable=SC2016
+	# shellcheck disable=SC2016 # literal shell for the checkout: its $ expansions run there, not here
 	printf '%s\n' \
 		'#!/bin/sh' \
 		'# HOOKCHECKOUT1: ovnfs-checkout hook entry. Runs the managed dispatcher beside it, which' \
 		'# resolves the source repository kit members; no member is copied into this checkout.' \
 		'set -u' \
 		'here=$(CDPATH='"''"' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1' \
-		"exec \"\$here/hooks.d/$_entry_kind/99-omp-kit-managed\" \"\$@\""
+		"exec \"\$here/hooks.d/$1/99-omp-kit-managed\" \"\$@\""
 }
 
-# provision_checkout_hooks <install|check>: HOOKCHECKOUT1. Two files per kind under the checkout's
-# own hooks dir - the entry and the managed dispatcher - because git runs nothing in a private git
-# dir with no hooks. The dispatcher refuses (HOOKCHECKOUT_SOURCE_HOOKS_UNRESOLVED) when the source
-# mirror cannot be resolved, so a checkout can never silently commit with the gate off.
+# provision_file <kind> <dest> <label> <body command...>: judge (check) or place (install) one file.
+provision_file() {
+	_file_kind=$1; _dest=$2; _label=$3
+	shift 3
+	if [ "$_provision_mode" = check ]; then
+		[ -x "$_dest" ] && "$@" | cmp -s - "$_dest" && return 0
+		printf 'install-commit-msg-bead: MISSING or STALE checkout %s: %s; rerun %s\n' "$_label" "$_dest" "$0" >&2
+		_provision_rc=1
+		return 0
+	fi
+	mkdir -p "$HOOKS/hooks.d/$_file_kind" || return 1
+	_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-hook.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
+	{ "$@" > "$_staged" && place "$_staged" "$_dest" +x; } || { rm -f "$_staged"; return 1; }
+	rm -f "$_staged"
+	printf 'installed ovnfs-checkout %s: %s (members come from the source mirror)\n' "$_label" "$_dest"
+}
+
+# provision_checkout_hooks <install|check>: HOOKCHECKOUT1. Each kind gets an entry and the managed
+# dispatcher in the checkout's own hooks dir. A tracked entry (core.hooksPath=.githooks, as CFS uses)
+# is product bytes that already runs the dispatcher, so only the dispatcher is ours there.
+# HOOKSELF1: core.hooksPath may instead name the SOURCE's hooks (hookchain-provision.sh). Writing there
+# replaced the source's own runners on 2026-12-24, so a hooks dir outside this checkout is never written.
 provision_checkout_hooks() {
 	_provision_mode=$1
 	_provision_rc=0
-	for _provision_kind in commit-msg post-commit pre-commit pre-push reference-transaction; do
-		_entry="$HOOKS/$_provision_kind"
-		_dispatcher="$HOOKS/hooks.d/$_provision_kind/99-omp-kit-managed"
-		# A checkout whose hooks dir is git-tracked (core.hooksPath=.githooks, as CFS uses) already
-		# ships its chain runners; writing our entry there would rewrite tracked product bytes. In that
-		# layout only the dispatcher is ours, and the tracked runner already execs it.
-		if is_tracked "$_entry"; then
-			if [ "$_provision_mode" = check ]; then
-				_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-				managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
-				if ! [ -x "$_dispatcher" ] || ! cmp -s "$_staged" "$_dispatcher"; then
-					printf 'install-commit-msg-bead: MISSING or STALE checkout dispatcher: %s; rerun %s\n' "$_dispatcher" "$0" >&2
-					_provision_rc=1
-				fi
-				rm -f "$_staged"
-				continue
+	_own_git=$(git -C "$TARGET" rev-parse --absolute-git-dir) && _own_git=$(CDPATH='' cd -- "$_own_git" && pwd -P) || return 1
+	_hooks_phys=$(CDPATH='' cd -- "$HOOKS" 2>/dev/null && pwd -P) || _hooks_phys=$HOOKS
+	case "$_hooks_phys/" in
+		"$_own_git"/*|"$TARGET"/*) ;;
+		*)	if [ ! -x "$HOOKS/commit-msg" ] || misplaced_checkout_entry "$HOOKS/commit-msg"; then
+				printf 'install-commit-msg-bead: HOOKS_DIR_NOT_OWNED: %s runs hooks from %s, whose commit-msg chain runner is missing or overwritten; run this installer on the repository that owns it\n' "$TARGET" "$HOOKS" >&2
+				return 1
 			fi
-			mkdir -p "$HOOKS/hooks.d/$_provision_kind" || return 1
-			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-			managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
-			place "$_staged" "$_dispatcher" +x || { rm -f "$_staged"; return 1; }
-			rm -f "$_staged"
-			printf 'installed ovnfs-checkout dispatcher beside the tracked runner: %s\n' "$_dispatcher"
-			continue
-		fi
-		if [ "$_provision_mode" = check ]; then
-			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-entry.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-			checkout_entry_body "$_provision_kind" > "$_staged" || { rm -f "$_staged"; return 1; }
-			if ! [ -x "$_entry" ] || ! cmp -s "$_staged" "$_entry"; then
-				printf 'install-commit-msg-bead: MISSING or STALE checkout hook entry: %s; rerun %s\n' "$_entry" "$0" >&2
-				_provision_rc=1
-			fi
-			rm -f "$_staged"
-			_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-			managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
-			if ! [ -x "$_dispatcher" ] || ! cmp -s "$_staged" "$_dispatcher"; then
-				printf 'install-commit-msg-bead: MISSING or STALE checkout dispatcher: %s; rerun %s\n' "$_dispatcher" "$0" >&2
-				_provision_rc=1
-			fi
-			rm -f "$_staged"
-			continue
-		fi
-		mkdir -p "$HOOKS/hooks.d/$_provision_kind" || return 1
-		_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-entry.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-		checkout_entry_body "$_provision_kind" > "$_staged" || { rm -f "$_staged"; return 1; }
-		place "$_staged" "$_entry" +x || { rm -f "$_staged"; return 1; }
-		rm -f "$_staged"
-		_staged=$(mktemp "${TMPDIR:-/tmp}/kit-checkout-dispatcher.XXXXXX") || return 1 # tempsafe: installer-owned staged file beside the checkout hooks dir, removed on success or rollback
-		managed_dispatcher_body > "$_staged" || { rm -f "$_staged"; return 1; }
-		place "$_staged" "$_dispatcher" +x || { rm -f "$_staged"; return 1; }
-		rm -f "$_staged"
-		printf 'installed ovnfs-checkout hook entry: %s (members come from the source mirror)\n' "$_entry"
+			printf 'ovnfs checkout runs its source hooks directly; nothing written: %s\n' "$HOOKS"
+			return 0 ;;
+	esac
+	for _kind in commit-msg post-commit pre-commit pre-push reference-transaction; do
+		is_tracked "$HOOKS/$_kind" || provision_file "$_kind" "$HOOKS/$_kind" 'hook entry' checkout_entry_body "$_kind" || return 1
+		provision_file "$_kind" "$HOOKS/hooks.d/$_kind/99-omp-kit-managed" dispatcher managed_dispatcher_body || return 1
 	done
 	return "$_provision_rc"
 }
@@ -988,10 +978,7 @@ provision_checkout_hooks() {
 # HOOKCHECKOUT1: an ovnfs checkout is identified by its own LOCAL ovnfs.checkout key, which the
 # source repo never carries. Provision it here and stop: members belong to the source.
 if [ -n "$(git -C "$TARGET" config --local --get ovnfs.checkout 2>/dev/null || :)" ]; then
-	if [ "$MODE" = check ]; then
-		provision_checkout_hooks check
-		exit $?
-	fi
+	[ "$MODE" != check ] || { provision_checkout_hooks check; exit $?; }
 	provision_checkout_hooks install || { printf 'install-commit-msg-bead: REFUSED cannot provision ovnfs checkout hooks in %s\n' "$TARGET" >&2; exit 1; }
 	printf 'provisioned ovnfs checkout hooks in %s\n' "$HOOKS"
 	exit 0
@@ -1264,6 +1251,11 @@ EOF
 		fi
 	done
 	if ! check_vlevel_pairs; then stale=1; fi
+	[ "$TRACKED_HOOKS" = 1 ] || for stray in "$HOOKS"/hooks.d/*/99-omp-kit-managed; do
+		[ -e "$stray" ] || continue
+		printf 'install-commit-msg-bead: MISPLACED checkout dispatcher: %s; rerun %s\n' "$stray" "$0" >&2
+		stale=1
+	done
 	# KITHOOKHELPER1: a tracked member that sources a sibling kitlib helper is judged by the helper beside it.
 	if [ "$TRACKED_HOOKS" = 1 ]; then
 		while IFS=' ' read -r helper_chain helper_dest helper_member; do
@@ -1409,7 +1401,15 @@ install_managed_dispatchers() {
 # They would run twice (here and via the dispatcher); remove the untracked
 # ones. Tracked files are never touched (the owner migration covers them).
 sweep_untracked_shadow_copies() {
-	[ "$TRACKED_HOOKS" = 1 ] || return 0
+	if [ "$TRACKED_HOOKS" != 1 ]; then
+		# HOOKSELF1: a stray dispatcher here runs every member twice in each checkout sharing this dir.
+		for shadow in "$HOOKS"/hooks.d/*/99-omp-kit-managed; do
+			[ -e "$shadow" ] || continue
+			{ backup "$shadow" && rm -f -- "$shadow"; } || rollback "cannot remove misplaced dispatcher $shadow"
+			printf 'removed misplaced checkout dispatcher: %s\n' "$shadow"
+		done
+		return 0
+	fi
 	keep_outer_folded=0
 	if [ "$TRACKED_PUSH_VLEVEL" = 1 ] && [ -x "$HOOKS/hooks.d/commit-msg/55-omp-kit-commit-gate" ]; then
 		keep_outer_folded=1

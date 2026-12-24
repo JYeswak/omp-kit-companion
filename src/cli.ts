@@ -103,7 +103,7 @@ import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
-import { checkoutsCommand } from "./checkout-reap-command.ts"; import { censusCommand } from "./checkout-census-probe.ts";
+import { checkoutsCommand } from "./checkout-reap-command.ts"; import { censusCommand } from "./checkout-census-probe.ts"; import { hooksWhereCommand } from "./hooks-where.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
 import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
@@ -260,7 +260,7 @@ registerCommandHandler("pipeline stats", pipelineCommand);
 registerCommandHandler("pipeline cancel", pipelineCommand);
 registerCommandHandler("pipeline serve", pipelineCommand);
 registerCommandHandler("pipeline andon", pipelineCommand);
-registerCommandHandler("worktree resync", runWorktreeResync);
+registerCommandHandler("worktree resync", runWorktreeResync); registerCommandHandler("hooks where", hooksWhereCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
 export function registerCommandHandler(path: string, handler: CommandHandler): void {
