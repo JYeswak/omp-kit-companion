@@ -36,11 +36,11 @@ OMP_VERSIONS = {"minimum": "18.4.2", "certified": "18.8.6"}
 EXPECTED_VERSION = f"{BASE_VERSION}-rehearsal.{RUN_ID}.1"
 
 
-def green_ci_runs(source_sha: str = SOURCE_SHA) -> dict[str, Any]:
+def green_ci_runs(source_sha: str = SOURCE_SHA, workflow: str = release_reuse.CI_WORKFLOW) -> dict[str, Any]:
     return {
         "workflow_runs": [
             {
-                "path": release_reuse.CI_WORKFLOW,
+                "path": workflow,
                 "event": "push",
                 "head_branch": "main",
                 "head_sha": source_sha,
@@ -690,20 +690,20 @@ class RollingReleaseTest(unittest.TestCase):
 
     def test_running_and_red_descendants_do_not_starve_eligible_green(self) -> None:
         a, b, c = "a" * 40, "b" * 40, "c" * 40
-        rows = green_ci_runs(a)["workflow_runs"]
-        rows += [dict(rows[0], head_sha=b, status="in_progress", conclusion=None),
-                 dict(rows[0], head_sha=c, conclusion="failure")]
-        runs = {"workflow_runs": rows}
-        self.assertEqual(release_reuse.select_source(runs, [c, b, a]), a)
-        rows[1].update(status="completed", conclusion="failure")
-        self.assertEqual(release_reuse.select_source(runs, [c, b, a]), a)
-        rows[1]["conclusion"] = "success"
-        self.assertEqual(release_reuse.select_source(runs, [c, b, a]), b)
-        rows[2]["conclusion"] = "success"
-        # Completing A's event last does not let event order beat main ancestry.
+        rows = [green_ci_runs(sha, path)["workflow_runs"][0] for sha in (a, b, c)
+                for path in (".github/workflows/ci.yml", ".github/workflows/ci-long.yml")]
+        for b_gate, c_gate in ((2, 5), (3, 4)):
+            for change in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
+                           {"conclusion": "cancelled"}, {"event": "pull_request"}, {"head_sha": "d" * 40}):
+                with self.subTest(path=rows[b_gate]["path"], change=change):
+                    case = rows.copy()
+                    case[b_gate] = dict(rows[b_gate], **change)
+                    case[c_gate] = dict(rows[c_gate], conclusion="failure")
+                    self.assertEqual(release_reuse.select_source({"workflow_runs": case}, [c, b, a]), a)
+        self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:-1]}, [c, b, a]), b)
         self.assertEqual(release_reuse.select_source({"workflow_runs": list(reversed(rows))}, [c, b, a]), c)
         with self.assertRaisesRegex(ValueError, "superseded"):
-            release_reuse.select_source(runs, [c, b, a], a)
+            release_reuse.select_source({"workflow_runs": rows}, [c, b, a], a)
 
     def test_latest_attempt_and_exact_ci_workflow_are_authoritative(self) -> None:
         good = dict(green_ci_runs()["workflow_runs"][0], id=1, run_number=1, run_attempt=1)
@@ -711,7 +711,7 @@ class RollingReleaseTest(unittest.TestCase):
         self.assertFalse(release_reuse.has_green_main_ci({"workflow_runs": [running, good]}, SOURCE_SHA))
         for change in ({"path": ".github/workflows/omp-certify.yml"}, {"event": "schedule"},
                        {"head_branch": "other"}, {"conclusion": "failure"}, {"conclusion": "cancelled"}):
-            self.assertEqual(release_reuse.select_source({"workflow_runs": [dict(good, **change)]}, [SOURCE_SHA]), "")
+            self.assertFalse(release_reuse.has_green_main_ci({"workflow_runs": [dict(good, **change)]}, SOURCE_SHA))
         with self.assertRaisesRegex(ValueError, "outside"):
             release_reuse.select_source({"workflow_runs": [good]}, [SOURCE_SHA], "d" * 40)
 
@@ -1716,8 +1716,8 @@ class RollingReleaseTest(unittest.TestCase):
             def api(repository, endpoint, **kwargs):
                 if endpoint == "releases?per_page=100":
                     return [stable]
-                if endpoint.startswith("actions/workflows/ci.yml/runs?"):
-                    return [green_ci_runs(source)]
+                if endpoint.startswith(("actions/workflows/ci.yml/runs?", "actions/workflows/ci-long.yml/runs?")):
+                    return [green_ci_runs(source, ".github/workflows/" + endpoint.split("/")[2])]
                 if endpoint.startswith("actions/workflows/release.yml/runs?"):
                     return [{"workflow_runs": []}]
                 raise AssertionError(endpoint)

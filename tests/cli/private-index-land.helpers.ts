@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { fixtureDeadlineS, fixtureDiskObservation, runFixture, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixture, runFixtureAsync, seedFixtureRole } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
@@ -155,7 +155,7 @@ export function commandEnvironment(cwd: string, holds: unknown, options: Command
 	// Isolate HOME and XDG_STATE_HOME from the runner; a case's explicit value wins, the runner's inherited value never does.
 	if (env.HOME === undefined || env.HOME === process.env.HOME) {
 		env.HOME = join(scratch, `home-${cwdKey}`);
-		mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
+		seedFixtureRole(env.HOME);
 	}
 	if (env.XDG_STATE_HOME === undefined || env.XDG_STATE_HOME === process.env.XDG_STATE_HOME) {
 		env.XDG_STATE_HOME = join(scratch, `xdg-state-${cwdKey}`);
