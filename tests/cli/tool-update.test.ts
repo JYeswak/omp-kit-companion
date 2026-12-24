@@ -381,7 +381,7 @@ test("OVNFSTRACK1: publisher fetch sends identity and never prints the token", (
 test("OVNFSTRACK1: service tick treats offline lookup as a quiet no-op", async () => {
 	const fx = setupFixture({ installed: "1.0.0", latest: "1.0.1", failRestart: false, checksumOk: true, serveLines: ["ok"], lsNames: ["live1"] });
 	try {
-		const env = cliEnv(fx, { OMP_KIT_OVNFS_GITHUB_API: "http://127.0.0.1:1/", GITHUB_TOKEN: "sentinel-token-xyz", OMP_KIT_OVNFS_FAKE_RELEASE_DIR: undefined });
+		const env = cliEnv(fx, { OMP_KIT_OVNFS_GITHUB_API: "http://127.0.0.1:1/", GITHUB_TOKEN: "sentinel-token-xyz", OMP_KIT_OVNFS_FAKE_RELEASE_DIR: undefined, OMP_KIT_LOAD_OVERRIDE: "500/1" });
 		const result = runFixture([process.execPath, "src/cli.ts", "service", "run", "tool-update", "--json"], {
 			cwd: root, floor_s: fixtureDeadlineS(60), env,
 		});
@@ -392,5 +392,6 @@ test("OVNFSTRACK1: service tick treats offline lookup as a quiet no-op", async (
 		expect(result.rc).toBe(0);
 		expect(envelope.data["overall"]).toBe("OK");
 		expect(envelope.data["status"]).toBe("LOOKUP_UNAVAILABLE");
+		expect(envelope.data["receipt"]).toMatchObject({ load1: 500, ncpu: 1 });
 	} finally { cleanupAll(); }
 }, fixtureDeadlineS(120) * 1000);

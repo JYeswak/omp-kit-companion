@@ -400,7 +400,7 @@ export async function collectHistory(git: Git, gitRaw: Git, gitOk: (args: string
 		}
 	}
 
-	const { fragments, folded } = rangeFragments(git, gitOk, base, base, head, head);
+	const { fragments, folded } = rangeFragments(git, base, base, head, head);
 	const byPr = new Map<string, Fragment>();
 	for (const fragment of fragments) {
 		if (!fragment.pr) continue;
@@ -532,7 +532,6 @@ function toFragment(path: string, content: string): Fragment {
  */
 function rangeFragments(
 	git: Git,
-	gitOk: (args: string[]) => boolean,
 	base: string,
 	baseCommit: string | null,
 	head: string | null,
@@ -544,23 +543,23 @@ function rangeFragments(
 		.split(/\r?\n/).filter(Boolean);
 	const invalidPath = changedPaths.find(path => !FRAGMENT_PATH.test(path));
 	if (invalidPath) fail(`fragment path must be changelog.d/<bead>.md: ${invalidPath}`);
-	// `:path` is the index entry (GIT_INDEX_FILE is respected, so `commit --only` is judged as committed).
-	const at = head ?? "";
-	const fragments = changedPaths.sort().map(path => toFragment(path, git(["show", `${at}:${path}`])));
+	// One grep reads every text: `--cached` is the index (GIT_INDEX_FILE is respected, so `commit --only` is judged as committed).
+	const lines = changedPaths.length === 0 ? [] : git(["grep", "-a", "-z", "--no-line-number", "--no-column", "--no-color", "-e", "",
+		head ?? "--cached", "--", ...changedPaths]).split("\n").map(line => line.split("\0"));
+	const fragments = changedPaths.sort().map(path => toFragment(path, lines
+		.filter(([name]) => name === (head === null ? path : `${head}:${path}`)).map(([, text]) => text).join("\n")));
 	// A fragment added in this range and then folded into CHANGELOG.md (deleted by `fold` or the
 	// release bump commit) still covers its direct commit; read it from just before its deletion.
-	const folded: Fragment[] = [];
-	if (history === null) return { fragments, folded };
-	const range = baseCommit ? `${baseCommit}..${history}` : history;
-	const deletedPaths = new Set(git(["log", "--diff-filter=D", "--name-only", "--format=", range, "--", "changelog.d"])
-		.split(/\r?\n/).filter(Boolean));
-	for (const path of [...deletedPaths].sort()) {
-		if (!FRAGMENT_PATH.test(path) || changedPaths.includes(path)) continue;
-		if (gitOk(["cat-file", "-e", `${base}:${path}`]) || gitOk(["cat-file", "-e", `${at}:${path}`])) continue;
-		const deletion = git(["log", "-1", "--diff-filter=D", "--format=%H", range, "--", path]);
-		folded.push(toFragment(path, git(["show", `${deletion}^:${path}`])));
+	if (history === null) return { fragments, folded: [] };
+	const shipped = new Set(git(["ls-tree", "-r", "--name-only", base, "--", "changelog.d"]).split("\n"));
+	const texts = new Map<string, string>(); // one log holds every deleted text; the newest deletion of a path comes first
+	for (const file of git(["log", "--diff-filter=D", "-p", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/",
+		baseCommit ? `${baseCommit}..${history}` : history, "--", "changelog.d"]).split(/^diff --git /m).slice(1)) {
+		const path = /^--- a\/(.+)$/m.exec(file)?.[1] ?? "";
+		if (texts.has(path) || !FRAGMENT_PATH.test(path) || shipped.has(path) || changedPaths.includes(path)) continue;
+		texts.set(path, file.slice(file.indexOf("\n@@ ") + 1).split("\n").filter(line => line.startsWith("-")).map(line => line.slice(1)).join("\n"));
 	}
-	return { fragments, folded };
+	return { fragments, folded: [...texts.keys()].sort().map(path => toFragment(path, texts.get(path)!)) };
 }
 
 /** PRs named anywhere below `## [Unreleased]`: their notes already shipped at that floor. */
@@ -621,7 +620,7 @@ function commitBeads(body: string): string[] {
 function collectProductBeads(git: Git, gitRaw: Git, gitOk: (args: string[]) => boolean, base: string, head: string): string[] {
 	const net = productChanges(gitRaw, base, head);
 	if (net.size === 0) return [];
-	const range = rangeFragments(git, gitOk, base, base, head, head);
+	const range = rangeFragments(git, base, base, head, head);
 	const fragments = [...range.fragments, ...range.folded];
 	const fields = gitRaw([
 		"log", "--first-parent", "--format=%H%x00%B%x00", `${base}..${head}`,
@@ -787,7 +786,7 @@ function runFragmentFor(options: Extract<Options, { mode: "fragment-for" }>, git
 	const baseCommit = floor ? git(["rev-parse", "--verify", "--end-of-options", `${floor}^{commit}`]) : null;
 	if (baseCommit && !(head && gitOk(["merge-base", "--is-ancestor", baseCommit, head]))) fail(`release floor ${floor} is not an ancestor of HEAD`);
 	const base = baseCommit ?? git(["hash-object", "-t", "tree", "/dev/null"]);
-	const range = rangeFragments(git, gitOk, base, baseCommit, null, head);
+	const range = rangeFragments(git, base, baseCommit, null, head);
 	let fragments = [...range.fragments, ...range.folded];
 	if (baseCommit && gitOk(["cat-file", "-e", `${baseCommit}:CHANGELOG.md`])) {
 		const released = prsReleasedIn(readUnreleasedSection(gitRaw(["show", `${baseCommit}:CHANGELOG.md`])));

@@ -6,6 +6,18 @@ import { applyQuarantineExpiry, applyReap, applyScratch, defaultRunner, inspectO
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
+// The scratch deleters take a process-env lock under XDG_STATE_HOME/HOME (src/kitlib/lock.ts stateRoot),
+// not the fixture `home` dep, so point it at a private 0700 dir inside the owned tmp and restore on exit.
+function isolateXdgState(repo: string): () => void {
+	const prior = process.env.XDG_STATE_HOME;
+	const state = join(repo, "state");
+	// quarantineDir(home) lives under <XDG_STATE_HOME>/omp-kit; create the managed root 0700
+	// before any fixture paths do, or the users lock refuses PERMISSIVE_MODE before lsof runs.
+	mkdirSync(join(state, "omp-kit"), { recursive: true, mode: 0o700 });
+	process.env.XDG_STATE_HOME = state;
+	return () => { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; };
+}
+
 test("LSOFLOAD1: a loaded host can complete a snapshot past the quiet-host deadline", () => {
 	const saved = process.env.OMP_KIT_LOAD_OVERRIDE;
 	try {
@@ -51,17 +63,19 @@ test("LSOFLOAD1: bulk snapshot overflow reaps only the clear directory, not a ne
 	mkdirSync(root, { recursive: true });
 	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
-	const plant = (label: string) => {
-		const dir = join(root, `${label}.42001`);
-		mkdirSync(dir);
-		writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=${label}\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
-		writeFileSync(join(dir, "payload"), label);
-		return dir;
-	};
-	const clear = plant("clear");
-	const held = plant("held");
-	const fd = openSync(join(held, "payload"), "r");
+	let restoreXdg: (() => void) | undefined, clear: string | undefined, held: string | undefined, fd: number | undefined;
 	try {
+		restoreXdg = isolateXdgState(repo);
+		const plant = (label: string) => {
+			const dir = join(root, `${label}.42001`);
+			mkdirSync(dir);
+			writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=${label}\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
+			writeFileSync(join(dir, "payload"), label);
+			return dir;
+		};
+		clear = plant("clear");
+		held = plant("held");
+		fd = openSync(join(held, "payload"), "r");
 		const run: ScratchRunner = (argv, opts) => argv.join(" ") === "lsof -nP -Fn"
 			? { code: null, stdout: "p123\n", stderr: "", truncated: true } : defaultRunner(argv, opts);
 		const home = join(repo, "home");
@@ -77,9 +91,10 @@ test("LSOFLOAD1: bulk snapshot overflow reaps only the clear directory, not a ne
 		expect(existsSync(clear)).toBe(false);
 		expect(existsSync(join(held, "payload"))).toBe(true);
 	} finally {
-		closeSync(fd);
+		if (fd !== undefined) closeSync(fd);
 		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		restoreXdg?.();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);
@@ -92,6 +107,7 @@ test("LSOFLOAD1: bulk snapshot overflow distinguishes clear and held nested work
 	const home = join(repo, "home");
 	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	const restoreXdg = isolateXdgState(repo);
 	try {
 		mkdirSync(home);
 		const plant = (label: string) => {
@@ -118,6 +134,7 @@ test("LSOFLOAD1: bulk snapshot overflow distinguishes clear and held nested work
 	} finally {
 		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		restoreXdg();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);
@@ -132,30 +149,34 @@ test("LSOFLOAD1: one remaining recheck cannot strand a directory under a delete 
 	mkdirSync(home);
 	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=clear\nrepo=${repo}\ncreated=2026-10-20T06:00:00Z\n`);
 	writeFileSync(join(dir, "payload"), "keep");
+	const restoreXdg = isolateXdgState(repo);
 	try {
 		const deps: ApplyDeps = { home, run: () => ({ code: 1, stdout: "", stderr: "" }),
 			systemTempBases: [], liveness: { signalAlive: () => false, psVisible: () => false, processStart: () => null } };
 		const verdict = inspectOne(dir, root, { ...deps, lsofSnapshot: new Set() });
 		expect(verdict?.action).toBe("REAP");
 		if (verdict === null) throw new Error("missing fixture verdict");
-		// The first rename uses one proof; only one remains before the delete rename.
-		let fuel = 2;
+		// Deterministic scripted probe sequence: two clear probes then a failed final proof; no live scan, no fuel race.
 		const probes: string[] = [];
+		const calls: Array<{ path: string; prior: string[] }> = [];
+		const script: Array<string[] | null> = [[], [], null];
 		const held = applyReap(dir, root, verdict, { ...deps, lsofSnapshot: null, scopedLsof: (path, _timeout, ...priorPaths) => {
-			if (fuel === 0) {
-				expect(priorPaths).toEqual([dir, probes[1]]);
-				return null;
-			}
-			fuel--;
-			probes.push(path);
-			return [];
+			calls.push({ path, prior: [...priorPaths] });
+			const next = script[calls.length - 1] ?? null;
+			if (probes.length < 2) probes.push(path);
+			return next;
 		} });
+		expect(calls).toHaveLength(3);
+		expect(calls.map((call) => call.path)).toEqual([dir, calls[1]!.path, `${calls[1]!.path}.delete-${process.pid}`]);
+		expect(calls[2]!.path.endsWith(`.delete-${process.pid}`)).toBe(true);
+		expect(calls[2]!.prior).toEqual([dir, calls[1]!.path]);
 		expect(probes).toHaveLength(2);
 		expect(probes[0]).toBe(dir);
 		expect(held).toMatchObject({ dir, action: "SKIP", reason: "final-delete-recheck-failed" });
 		expect(existsSync(join(dir, "payload"))).toBe(true);
 		expect(readdirSync(quarantineDir(home))).toEqual([]);
 	} finally {
+		restoreXdg();
 		tmp.cleanup();
 	}
 });
@@ -173,6 +194,7 @@ test("LSOFLOAD1: the final delete proof holds an unlinked FD reported at the int
 	writeFileSync(join(dir, "open-me"), "live at intermediate");
 	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	const restoreXdg = isolateXdgState(repo);
 	let captures = 0, opened: number | undefined, intermediate: string | undefined, recordReplaced = false;
 	try {
 		const run: ScratchRunner = (argv, opts) => {
@@ -216,6 +238,7 @@ test("LSOFLOAD1: the final delete proof holds an unlinked FD reported at the int
 		if (opened !== undefined) closeSync(opened);
 		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		restoreXdg();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(25) * 1000);
@@ -232,6 +255,7 @@ test.each(["intermediate", "final"] as const)("LSOFLOAD1: a successful planning 
 	writeFileSync(join(dir, "payload"), "preserve");
 	const prior = process.env.OMP_KIT_SCRATCH_ROOTS;
 	process.env.OMP_KIT_SCRATCH_ROOTS = root;
+	const restoreXdg = isolateXdgState(repo);
 	let names = 0, opened: number | undefined, observedOpen = false;
 	try {
 		const run: ScratchRunner = (argv, opts) => {
@@ -263,6 +287,7 @@ test.each(["intermediate", "final"] as const)("LSOFLOAD1: a successful planning 
 		if (opened !== undefined) closeSync(opened);
 		if (prior === undefined) delete process.env.OMP_KIT_SCRATCH_ROOTS;
 		else process.env.OMP_KIT_SCRATCH_ROOTS = prior;
+		restoreXdg();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(12) * 1000);
@@ -275,23 +300,26 @@ test("LSOFLOAD1: the final bead lookup cannot hide an FD it opened and unlinked"
 	mkdirSync(home);
 	writeFileSync(join(dir, ".owner"), `label: bead\nrepo: ${repo}\nbead: ompkit-enec3\n`);
 	writeFileSync(join(dir, "payload"), "preserve");
-	let opened: number | undefined, nativeObserved = false;
+	const restoreXdg = isolateXdgState(repo);
+	let opened: number | undefined, nativeObserved = false, deletingPath: string | undefined;
 	try {
-		const run: ScratchRunner = (argv, opts) => {
+		const run: ScratchRunner = (argv, _opts) => {
 			if (argv[0] === "br") {
 				const qt = quarantineDir(home);
 				const deleting = existsSync(qt) ? readdirSync(qt).find(entry => entry.includes(".delete-")) : undefined;
 				if (deleting !== undefined && opened === undefined) {
 					const file = join(qt, deleting, "open-during-br");
+					deletingPath = join(qt, deleting, "open-during-br");
 					writeFileSync(file, "held");
 					opened = openSync(file, "r");
 					unlinkSync(file);
 				}
 				return { code: 0, stdout: '[{"status":"closed"}]', stderr: "" };
 			}
-			if (argv.join(" ") === "lsof -nP -Fn" && opened !== undefined) {
-				const result = defaultRunner(["lsof", "-nP", "-a", "-p", String(process.pid), "-d", String(opened), "-Fn"], opts);
-				nativeObserved = result.code === 0 && result.stdout.includes("/open-during-br");
+			if (argv.join(" ") === "lsof -nP -Fn" && opened !== undefined && deletingPath !== undefined) {
+				// Scripted scanner: the unlinked FD is named deterministically; no real lsof/load race.
+				const result = { code: 0, stdout: `p${process.pid}\nf${opened}\nn${deletingPath}\n`, stderr: "" };
+				nativeObserved = result.stdout.includes("/open-during-br");
 				return result;
 			}
 			return { code: 1, stdout: "", stderr: "" };
@@ -308,20 +336,23 @@ test("LSOFLOAD1: the final bead lookup cannot hide an FD it opened and unlinked"
 		expect(readdirSync(quarantineDir(home))).toEqual([]);
 	} finally {
 		if (opened !== undefined) closeSync(opened);
+		restoreXdg();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(12) * 1000);
 
 test("LSOFLOAD1: expiry makes a fresh staged observation after an FD is opened during the early inode walk", () => {
 	const tmp = ownedTmp("scratch-expiry-fd");
-	const home = realpathSync(tmp.path), dir = join(quarantineDir(home), quarantineEntryFor("expired.42001", new Date("2026-10-20T06:00:00Z")));
-	const file = join(dir, "open-me");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=expired\nrepo=${home}\ncreated=2026-10-20T06:00:00Z\n`);
-	writeFileSync(file, "held");
-	writeFileSync(join(dir, "payload"), "preserve");
-	let fd: number | undefined, nativeMiss = false, staged: string | undefined;
+	const home = realpathSync(tmp.path);
+	let restoreXdg: (() => void) | undefined, fd: number | undefined, nativeMiss = false, staged: string | undefined;
 	try {
+		restoreXdg = isolateXdgState(home);
+		const dir = join(quarantineDir(home), quarantineEntryFor("expired.42001", new Date("2026-10-20T06:00:00Z")));
+		const file = join(dir, "open-me");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, ".owner"), `pid=42001\nlabel=expired\nrepo=${home}\ncreated=2026-10-20T06:00:00Z\n`);
+		writeFileSync(file, "held");
+		writeFileSync(join(dir, "payload"), "preserve");
 		const run: ScratchRunner = (argv, opts) => {
 			if (argv.includes("+D") && argv.includes(dir)) {
 				fd = openSync(file, "r");
@@ -348,6 +379,7 @@ test("LSOFLOAD1: expiry makes a fresh staged observation after an FD is opened d
 		expect(readFileSync(fd, "utf8")).toBe("held");
 	} finally {
 		if (fd !== undefined) closeSync(fd);
+		restoreXdg?.();
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);

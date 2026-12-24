@@ -5,7 +5,7 @@ import { defaultPreserveCheckout, recordCreatedCheckout } from "../../src/fleet-
 import { join } from "node:path";
 import type { OvnfsCheckoutRow } from "../../src/ovnfs-checkouts.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
-import { runFixture } from "../cli/fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import {
 	CHECKOUT_CREATION_CAP_DEFAULT,
 	CHECKOUT_STAMP_SCHEMA,
@@ -43,36 +43,48 @@ test("CHECKOUTLIFECYCLE1 cap admits N-1 and refuses N naming the oldest checkout
 	expect(sibling.allowed).toBe(true);
 });
 
-test("CHECKOUTLIFECYCLE1 session-end cleanup removes only that session's clean checkouts and keeps other sessions", () => {
+test("CHECKOUTLIFECYCLE1 session-end cleanup removes only that session's clean checkouts and retains own-work", () => {
 	const e = env();
 	const rows = [row("mine", "s1", false), row("theirs", "s2", false), row("dirty", "s1", true)];
 	// An old name can be reused by another session without clearing its sidecar first.
 	writeCheckoutStamp(stamp("theirs", "s1"), e);
 	const removed: string[] = [];
+	let preserved = 0;
 	const result = cleanupSessionCheckouts({
 		...e, seat: "TealPuma", session: "s1",
 		list: () => ({ rows }),
-		preserve: (r) => ({ ok: true, ref: `refs/omp-kit/preserved/${r.name}` }),
+		preserve: () => { preserved++; return { ok: true, ref: "refs/omp-kit/preserved/should-not-run" }; },
 		rm: (name) => { removed.push(name); return true; },
 	});
-	expect(removed.sort()).toEqual(["dirty", "mine"]);
-	expect(result.preserved).toEqual(["refs/omp-kit/preserved/dirty"]);
-	expect(result.removed.sort()).toEqual(["dirty", "mine"]);
-	expect(result.kept).toEqual([]);
+	expect(removed).toEqual(["mine"]);
+	expect(preserved).toBe(0);
+	expect(result.preserved).toEqual([]);
+	expect(result.removed).toEqual(["mine"]);
+	expect(result.kept).toEqual([{ name: "dirty", reason: "own-work-list" }]);
+	expect(result.own_work_list).toHaveLength(1);
+	expect(result.own_work_list[0]).toMatchObject({
+		name: "dirty", path: rows[2]!.path, source: rows[2]!.source, lines_not_on_main: null,
+		diff_paths: 1, ticket: null, last_author_seat: null, owner_instance: null, owner_pid: null,
+		reason: "own-work-list",
+	});
 });
 
-test("CHECKOUTLIFECYCLE1 dirty checkout is kept when preservation fails (no lost commits)", () => {
+test("CHECKOUTLIFECYCLE1 dirty checkout is retained without preserve or removal (own work)", () => {
 	const e = env();
 	const rows = [row("dirty", "s1", true), row("clean", "s1", false)];
 	const removed: string[] = [];
+	let preserved = 0;
 	const result = cleanupSessionCheckouts({
 		...e, seat: "TealPuma", session: "s1",
 		list: () => ({ rows }),
-		preserve: () => ({ ok: false, reason: "ref-write-failed" }),
+		preserve: () => { preserved++; return { ok: false, reason: "ref-write-failed" }; },
 		rm: (name) => { removed.push(name); return true; },
 	});
 	expect(removed).toEqual(["clean"]);
-	expect(result.kept).toEqual([{ name: "dirty", reason: "ref-write-failed" }]);
+	expect(preserved).toBe(0);
+	expect(result.kept).toEqual([{ name: "dirty", reason: "own-work-list" }]);
+	expect(result.own_work_list).toHaveLength(1);
+	expect(result.own_work_list[0]).toMatchObject({ name: "dirty", reason: "own-work-list" });
 });
 
 test("CHECKOUTLIFECYCLE1 default preservation verifies patch and private commits before rm", () => {
@@ -106,24 +118,21 @@ test("CHECKOUTLIFECYCLE1 default preservation verifies patch and private commits
 	writeFileSync(join(checkout, "tracked.txt"), "still uncommitted\n");
 	const patchText = git(checkout, "diff", "--binary", "HEAD^");
 	const dirty = { ...row("bundle-check", "s1", true), path: checkout, source };
-	const unverified = { ...dirty, name: "unverified" };
 	const commitOnly = { ...dirty, name: "empty-commit", path: empty };
-	const removed: string[] = [];
-	const result = cleanupSessionCheckouts({
-		...env(), seat: "TealPuma", session: "s1", list: () => ({ rows: [dirty, unverified, commitOnly] }),
-		archiveRoot: join(dir, "archive"),
-		preserve: (r, ctx) => defaultPreserveCheckout(r, ctx, { patchText: r === dirty ? patchText : r === commitOnly ? "" : "not a git patch", tmpRoot: dir }),
-		rm: (name) => { removed.push(name); return true; },
-	});
-	expect(removed).toEqual(["bundle-check", "empty-commit"]);
-	expect(git(source, "bundle", "list-heads", result.preserved[1]!)).toContain(`${emptyTip} HEAD`);
-	expect(result.kept).toEqual([{ name: "unverified", reason: "archive-unverifiable" }]);
-	const bundle = result.preserved[0]!;
+	const ctx = { archiveRoot: join(dir, "archive"), sourceRepo: source, now: Date.now() };
+	const preserved = defaultPreserveCheckout(dirty, ctx, { patchText, tmpRoot: dir });
+	expect(preserved.ok).toBe(true);
+	const commitOnlyPreserved = defaultPreserveCheckout(commitOnly, ctx, { patchText: "", tmpRoot: dir });
+	expect(commitOnlyPreserved.ok).toBe(true);
+	expect(git(source, "bundle", "list-heads", commitOnlyPreserved.bundle!)).toContain(`${emptyTip} HEAD`);
+	const unverified = defaultPreserveCheckout({ ...dirty, name: "unverified" }, ctx, { patchText: "not a git patch", tmpRoot: dir });
+	expect(unverified).toMatchObject({ ok: false, reason: "archive-unverifiable" });
+	const bundle = preserved.bundle!;
 	expect(git(source, "bundle", "list-heads", bundle)).toContain(`${tip} HEAD`);
 	expect(readFileSync(join(bundle, "../checkout.patch"), "utf8")).toBe(patchText);
 	const manifest = JSON.parse(readFileSync(join(bundle, "../manifest.json"), "utf8"));
 	expect(manifest.bundle).toBe("commits.bundle");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("CHECKOUTLIFECYCLE1 stamp roundtrip, path, and command matcher", () => {
 	const e = env();
@@ -133,6 +142,9 @@ test("CHECKOUTLIFECYCLE1 stamp roundtrip, path, and command matcher", () => {
 	expect(checkoutStampPath("c1", e)).toContain("omp-kit/checkouts/c1.json");
 	expect(s.schema).toBe(CHECKOUT_STAMP_SCHEMA);
 	expect(checkoutCreationCommand("ovnfs new --name x --rev HEAD")).toEqual({ name: "x", alternateStore: false });
+	expect(checkoutCreationCommand("cd /repo && ovnfs new --name x")).toEqual({ name: "x", alternateStore: false, cwd: "/repo" });
+	expect(checkoutCreationCommand("env --chdir=/repo ovnfs new --name x")).toEqual({ name: "x", alternateStore: false, cwd: "/repo" });
+	expect(checkoutCreationCommand("cd /repo && ovnfs new --name first && ovnfs new --name second")).toHaveProperty("refusal");
 	expect(checkoutCreationCommand("env -u XDG_STATE_HOME ovnfs new x")).toHaveProperty("refusal");
 	expect(checkoutCreationCommand("cd \"$(ovnfs new --name x)\"")).toHaveProperty("refusal");
 	expect(checkoutCreationCommand("ovnfs --json --color never new --name x")).toEqual({ name: "x", alternateStore: false });
@@ -189,6 +201,8 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 	const cwd = join(base.path, "repo-fg");
 	mkdirSync(join(cwd, ".omp"), { recursive: true });
 	writeFileSync(join(cwd, ".omp", "fleet.json"), '{"enabled":true}\n');
+	const init = runFixture(["git", "init", "-q"], { cwd, env: { ...process.env, GIT_CEILING_DIRECTORIES: base.path } });
+	expect(init.rc).toBe(0);
 	const rows = [row("c0", SESSION, false), row("c1", SESSION, false), row("c2", SESSION, true)];
 	const children = Array.from({ length: 4 }, (_, i) => `01a15012-af9e-7628-bee6-49608466841${i + 3}`)
 		.map((session, i) => [row(`child${i}-clean`, session, false), row(`child${i}-dirty`, session, true)]);
@@ -206,21 +220,20 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 		for (const r of rows) writeCheckoutStamp(stamp(r.name, SESSION), e);
 		const removed: string[] = [];
 		const preserved: string[] = [];
+		const listCwds: Array<string | undefined> = [];
 		await fleetGuard(pi as never, {
 			cwd, pid: 1, env: { AGENT_NAME: "TealPuma" }, checkoutCap: 3,
-			listCheckouts: () => ({ rows: inventoried.filter((r) => existsSync(r.path)) }),
+			listCheckouts: (dir) => { listCwds.push(dir); return { rows: inventoried.filter((r) => existsSync(r.path)) }; },
 			rmCheckout: (name) => {
 				const r = inventoried.find((item) => item.name === name)!;
-				if (r.dirty) expect(readFileSync(join(base.path, `preserved-${name}`), "utf8")).toBe(name);
+				expect(r.dirty).toBe(false);
 				rmSync(r.path, { recursive: true });
 				removed.push(name);
 				return true;
 			},
 			preserveCheckout: (r) => {
-				const archiveDir = join(base.path, `preserved-${r.name}`);
-				writeFileSync(archiveDir, readFileSync(join(r.path, "fixture")));
 				preserved.push(r.name);
-				return { ok: true, archiveDir };
+				return { ok: false, reason: "must-not-preserve" };
 			},
 			seatScratch: { ledgerPath: join(base.path, "ledger.json") },
 		});
@@ -267,7 +280,6 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 					"env --split-string='ovnfs --state=/isolated new --name x'",
 					"env -S 'ovnfs --mount /isolated new --name x'",
 					"env -C /isolated ovnfs new --name x",
-					"env --chdir=/isolated ovnfs new --name x",
 					"$(command -v ovnfs) \"$(printf new)\" --name x",
 					"bin=$(command -v ovnfs); sub=new; \"$bin\" \"$sub\" --name x",
 					"ovnfs \"$sub\" --name x",
@@ -287,6 +299,19 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 					const blocked = await toolCall?.({ toolName: "bash", toolCallId: `blocked-${command}`, input: { command } }, childCtx);
 					expect((blocked as { reason?: string } | undefined)?.reason ?? command).toContain("one standalone `ovnfs new --name");
 				}
+				const cdOver = await toolCall?.({ toolName: "bash", toolCallId: "cd-over", input: { command: "cd /repo && ovnfs new --name fresh" } }, ctx);
+				expect((cdOver as { reason?: string } | undefined)?.reason ?? "").toContain("3/3 active");
+				expect((cdOver as { reason?: string } | undefined)?.reason ?? "").toContain("oldest: c0");
+				expect((cdOver as { reason?: string } | undefined)?.reason ?? "").toContain("ovnfs rm c0");
+				const freshCtx = { cwd, sessionManager: { getSessionId: () => "01a15012-af9e-7628-bee6-496084668499" } };
+				const cdUnder = await toolCall?.({ toolName: "bash", toolCallId: "cd-under", input: { command: "cd /repo && ovnfs new --name child-cd" } }, freshCtx);
+				expect(cdUnder).toBeUndefined();
+				const envCtx = { cwd, sessionManager: { getSessionId: () => "01a15012-af9e-7628-bee6-49608466849a" } };
+				const envUnder = await toolCall?.({ toolName: "bash", toolCallId: "env-under", input: { command: "env --chdir=/repo ovnfs new --name child-env" } }, envCtx);
+				expect(envUnder).toBeUndefined();
+				const twoCreates = await toolCall?.({ toolName: "bash", toolCallId: "two-creates", input: { command: "cd /repo && ovnfs new --name one && ovnfs new --name two" } }, envCtx);
+				expect((twoCreates as { reason?: string } | undefined)?.reason ?? "").toContain("run one standalone");
+				expect(listCwds.filter((value) => value === "/repo").length).toBeGreaterThanOrEqual(3);
 				const call = { toolName: "bash", toolCallId: "single", input: { command: "ovnfs new --name child-next" } };
 				const single = await toolCall?.(call, childCtx);
 				expect(single).toBeUndefined();
@@ -297,13 +322,16 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 				expect(await toolCall?.(next, childCtx)).toBeUndefined();
 			}
 			for (const h of handlers.session_shutdown ?? []) await h({}, childCtx);
-			expect(removed).toEqual(children.slice(0, index + 1).flat().map((r) => r.name));
+			expect(removed).toEqual(children.slice(0, index + 1).map((pair) => pair[0]!.name));
 		}
 		for (const h of handlers.session_shutdown ?? []) await h({}, ctx);
-		expect(inventoried.filter((r) => existsSync(r.path)).map((r) => r.name)).toEqual(["foreign"]);
+		const expectedAllRemoved = ["c0", "c1", ...children.map((pair) => pair[0]!.name)].sort();
+		expect(removed.slice().sort()).toEqual(expectedAllRemoved);
+		const retainedNames = inventoried.filter((r) => r.dirty || r === foreign).map((r) => r.name).sort();
+		expect(inventoried.filter((r) => existsSync(r.path)).map((r) => r.name).sort()).toEqual(retainedNames);
 		expect(readFileSync(join(foreign.path, "fixture"), "utf8")).toBe("foreign");
-		expect(preserved.sort()).toEqual(inventoried.filter((r) => r.dirty).map((r) => r.name).sort());
+		expect(preserved).toEqual([]);
 	} finally {
 		if (saved === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved;
 	}
-});
+}, fixtureDeadlineS(60) * 1000);

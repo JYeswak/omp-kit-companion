@@ -151,6 +151,26 @@ function inheritedTrunkChangeRefused(): void {
 	}
 }
 
+test("RESERVELITE1 queue lands with no own reservation and a foreign hold present", () => {
+	const setup = exactParentSetup();
+	// Foreign holder on the reviewed path: the merge queue holds the tip lock, re-parents and re-tests, and takes no file reservation.
+	setup.hold = [{ agent: "OtherSeat", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }];
+	const tip = advanceOrigin(setup, "peer.txt", (file) => writeFileSync(file, "peer advance\n"));
+	expect(tip).not.toBe(setup.base);
+	const digest = diffDigest(setup.work, setup.reviewed);
+	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }]);
+	try {
+		const run = queueRun(setup, setup.reviewed, digest);
+		expect(run.status, JSON.stringify(run.body)).toBe(0);
+		const data = run.body.data as QueueData;
+		expect(data.overall).toBe("PUSHED");
+		expect(remoteHead(setup.work)).toBe(data.pushed_sha);
+		expect(data.exact_parent_queue?.base).toBe(tip);
+	} finally {
+		delete process.env.OMP_KIT_GH;
+	}
+});
+
 test("ci-scoped exact-parent holds a re-parent whose trunk changed a reviewed path for its own review and CI", () => {
 	const setup = exactParentSetup();
 	git(setup.work, ["switch", "-q", "reviewed"]);
@@ -429,8 +449,10 @@ test("queue-inherited-trunk-change: a trunk change to a reviewed path is refused
 	inheritedTrunkChangeRefused();
 });
 
-test("fast-only: a trunk edit inside the reviewed hunk's context conflicts and nothing is published", () => {
+test("RESERVELITE1 planted red: queue without its own reservation still refuses a real conflict and names the file", () => {
 	const setup = exactParentSetup();
+	// No own reservation, and a foreign hold on the reviewed path: the queue still runs without file locks.
+	setup.hold = [{ agent: "OtherSeat", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }];
 	// The reviewed commit appends a block to a tracked script; the peer edits a line inside that
 	// hunk's context, so no successor can carry the reviewed patch unchanged: the rebase conflicts
 	// and the land is refused. The pre-peer baseline is useless here (the peer's own push moves main),
@@ -456,7 +478,8 @@ test("fast-only: a trunk edit inside the reviewed hunk's context conflicts and n
 	try {
 		const run = queueRun(setup, setup.reviewed, digest);
 		expect(run.status, JSON.stringify(run.body)).not.toBe(0);
-		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_EXACT_PARENT_REBASE_CONFLICT");
+		expect(responseCode(run.body as Record<string, unknown>)).toBe("LAND_QUEUE_REBASE_CONFLICT");
+		expect(JSON.stringify(run.body)).toContain("scripts/pre-push-gate.sh");
 		expect(remoteHead(setup.work)).toBe(tip);
 		expect(git(setup.work, ["ls-remote", setup.bare]).trim()).toBe(before);
 		expectUnpublished(setup, setup.reviewed);

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { archiveCheckout } from "../checkout-reap.ts";
 import { requireArchiveVolume } from "../kitlib/mountpoint.ts";
 import { runSync } from "../kitlib/run.ts";
@@ -116,7 +116,7 @@ export function recordCreatedCheckout(args: {
 	seat: string;
 	cwd: string;
 	pid: number;
-	list?: () => CheckoutList;
+	list?: (cwd?: string) => CheckoutList;
 }): CheckoutStamp | undefined {
 	if (args.result.isError === true) return undefined;
 	const details = args.result.details;
@@ -129,7 +129,8 @@ export function recordCreatedCheckout(args: {
 		? content.map((part) => typeof part?.text === "string" ? part.text : "").join("\n") : "";
 	const paths = resultCheckoutPaths(text);
 	if (paths.size === 0) return undefined;
-	const listed = args.list ? args.list() : listOvnfsCheckouts(args.cwd);
+	const listCwd = creation.cwd ? resolve(args.cwd, creation.cwd) : args.cwd;
+	const listed = args.list ? args.list(listCwd) : listOvnfsCheckouts(listCwd);
 	if ("unavailable" in listed) return undefined;
 	const row = listed.rows.find((entry) => entry.name === creation.name && paths.has(entry.path));
 	if (!row || (row.session !== null && row.session !== args.session)) return undefined;

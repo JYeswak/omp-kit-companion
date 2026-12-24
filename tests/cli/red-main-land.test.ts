@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { run, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -68,7 +68,7 @@ async function fixture(): Promise<Fixture> {
 
 // Plant complete structured records using the same schema/validation functions
 // the producer uses. Every case owns its store; no machine verdict is read/written.
-async function record(f: Fixture, mode: string, options: { culprit?: boolean; flakes?: string[]; extraFailure?: string; stamp?: number; commit?: string } = {}) {
+async function record(f: Fixture, mode: string, options: { culprit?: boolean; flakes?: string[]; extraFailure?: string; stamp?: number; commit?: string; foreignPython?: boolean } = {}) {
 	const program = `
 import hashlib, importlib.util, json, pathlib, sys
 root, repo, directory, mode, options = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])
@@ -80,7 +80,9 @@ environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 checks, runtime, stamp = "a" * 64, "Darwin/arm64/fixture/env-" + s.load_metrics(root).environment_digest(environment), options.get("stamp", 1)
 metrics = s.load_metrics(root)
 names = ["tests/cli/broken.test.sh"] + ([options["extraFailure"]] if options.get("extraFailure") else [])
-judge = {"sha256": metrics.JUDGE_SHA256, "python": sys.version.split()[0]}
+judge = s.default_producer(metrics.JUDGE_SHA256, metrics.suite_environment())
+if options.get("foreignPython"):
+    judge["python"] = "0.0"
 files = [{"path": name, "runner": "sh", "elapsed_ms": 1, "started_ms": 1, "finished_ms": 2, "wait_ms": 0, "setup_ms": 0, "run_ms": 1, "phase_basis": "stage-queue+exec-marker", "cpu_user_ms": 0, "cpu_system_ms": 0, "rc": int(mode == "FAIL"), "command": ["sh", name], "complete": True, "judge": judge, "output_sha256": hashlib.sha256(b"fixture").hexdigest(), "closure": {"kind": "whole-source-tree", "tree": tree}} for name in names]
 log = b"planted full-suite release verdict\\n"
 path = directory / (s.record_key(tree, "main", checks, runtime) + ".json")
@@ -90,7 +92,7 @@ if options.get("culprit"):
 if "flakes" in options:
     entry["culprit"] = {"sha": None, "author": None, "bead": None, "failing_files": options["flakes"], "method": "flake-rerun", "reason": "flake: passes on rerun at head"}
 path.with_suffix(".log").write_bytes(log); path.write_text(json.dumps(entry))
-if mode in ("PASS", "FAIL"):
+if mode in ("PASS", "FAIL") and not options.get("foreignPython"):
     valid, reason = s.validate_record(path, judge_root=root, historical=True)
     assert valid is not None, reason
 print(path)
@@ -136,6 +138,23 @@ test("REDMAINLAND1 green full-suite record admits without UNKNOWN", async () => 
 	const result = await commit(f);
 	expect(result.rc, output(result)).toBe(0);
 	expect(output(result)).not.toContain("UNKNOWN");
+}, fixtureDeadlineS(60) * 1000);
+
+test("REDMAINLAND1 a record with a foreign python stays UNKNOWN", async () => {
+	const f = await fixture();
+	await record(f, "PASS", { foreignPython: true });
+	const result = await commit(f);
+	expect(result.rc, output(result)).toBe(0);
+	expect(output(result)).toContain("UNKNOWN");
+}, fixtureDeadlineS(60) * 1000);
+
+for (const missing of ["pinned_python.py", "fixed-env.sh"] as const) test(`REDMAINLAND1 installed copy without ${missing} stays UNKNOWN`, async () => {
+	const f = await fixture();
+	unlinkSync(join(f.repo, ".git/hooks/hooks.d/commit-msg/scripts", missing));
+	await record(f, "PASS");
+	const result = await commit(f);
+	expect(result.rc, output(result)).toBe(0);
+	expect(output(result)).toContain("UNKNOWN");
 }, fixtureDeadlineS(60) * 1000);
 
 for (const mode of ["absent", "PENDING", "corrupt"]) test(`REDMAINLAND1 ${mode} evidence admits with one UNKNOWN notice`, async () => {

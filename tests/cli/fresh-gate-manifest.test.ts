@@ -1,9 +1,37 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
 import { AMPLE, MANIFEST_HEADER, affectedArchive, gate, gateFunctions, gateTree, isoDay, root, runFocused, saveFixture } from "./fresh-gate.helpers.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+
+test("the staged SDK judge resolves imports with only its declared TypeScript files", async () => {
+	const listed = runSync(["python3", "-I", "-B", "scripts/suite-metrics.py", "judging-files"], { cwd: root, deadline_s: fixtureDeadlineS(5) });
+	expect(listed.rc, Buffer.from(listed.stderr).toString()).toBe(0);
+	const staged = ownedTmp("judging-sdk-closure");
+	try {
+		for (const path of Buffer.from(listed.stdout).toString().trim().split("\n")) {
+			if (!path.endsWith(".ts")) continue;
+			const target = join(staged.path, path);
+			mkdirSync(dirname(target), { recursive: true });
+			// Real copies: a symlink could resolve imports through the source checkout and hide an omission.
+			copyFileSync(join(root, path), target);
+		}
+		const resolveSeed = () => Bun.build({
+			entrypoints: [join(staged.path, "scripts/seed-sdk-source.ts")], target: "bun", throw: false,
+		});
+		const intact = await resolveSeed();
+		expect(intact.success, intact.logs.map(log => log.message).join("\n")).toBe(true);
+
+		unlinkSync(join(staged.path, "src/kitlib/copy.ts"));
+		const missing = await resolveSeed();
+		expect(missing.success).toBe(false);
+		expect(missing.logs.map(log => log.message).join("\n")).toMatch(/Could not resolve:.*\.\/copy\.ts/);
+	} finally {
+		staged.cleanup();
+	}
+});
 
 test.skipIf(!AMPLE)("CIGATE1 manifest: a CI-only test is excluded and printed, and the verdict is PARTIAL naming it (needs >= 10 GiB free)", () => {
 	const source = readFileSync(gate, "utf8");

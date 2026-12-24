@@ -7,6 +7,7 @@ import type { runPlanningAdmission, runPlanningConvert } from "../../src/plannin
 import { planningFixture } from "./planning-convert.helpers.ts";
 afterAll(cleanupAllOwnedTmp);
 const f = planningFixture();
+const SCOPE_RUNTIME_BLOCK = '```json\n{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-admit-scope fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}\n```\n\n';
 const oracle = 'test "$#" -eq 0\n';
 const reviewEvidence = "The inputs and positive/negative oracle were checked independently.\n";
 const review = {
@@ -53,7 +54,7 @@ function writeFixture(name: string, blocks: string[], reviewRecord = review): { 
 	writeFileSync(join(trackerRoot, "oracle.sh"), oracle);
 	writeFileSync(join(trackerRoot, "review.md"), reviewEvidence);
 	const planPath = join(trackerRoot, "plan.md");
-	writeFileSync(planPath, "Planning-Review: " + JSON.stringify(reviewRecord) + "\n\n" + blocks.join("\n\n") + "\n");
+	writeFileSync(planPath, SCOPE_RUNTIME_BLOCK + "Planning-Review: " + JSON.stringify(reviewRecord) + "\n\n" + blocks.join("\n\n") + "\n");
 	return { trackerRoot, planPath };
 }
 

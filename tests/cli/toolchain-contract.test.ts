@@ -15,12 +15,12 @@ const utf8 = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 const HOSTED_ROLE_JOBS = { "ci.yml": "cli-contracts-suites", "ci-long.yml": "long-suites" } as const;
 const HOSTED_ROLE_COMMAND = "bash scripts/hosted-test-role.sh";
-const hostedWorkflow = (file: string) => readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8");
 type HostedJob = { uses?: string; steps?: { run?: string; if?: string; uses?: string; with?: Record<string, string> }[] };
 type HostedWorkflow = { jobs: Record<string, HostedJob> };
+const hostedWorkflow = (file: string) => Bun.YAML.parse(readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8")) as HostedWorkflow;
 
-function hostedRoleProblems(source: string, jobName: string, pins: { tools: Record<string, { version: string }> }): string[] {
-	const job = (Bun.YAML.parse(source) as HostedWorkflow).jobs[jobName];
+function hostedRoleProblems(workflow: HostedWorkflow, jobName: string, pins: { tools: Record<string, { version: string }> }): string[] {
+	const job = workflow.jobs[jobName];
 	if (!job?.steps) return [`missing suite job: ${jobName}`];
 	const setup = job.steps.filter(step => !step.if && step.run?.trim() === HOSTED_ROLE_COMMAND);
 	const problems = setup.length === 1 ? [] : [`${jobName}: node must be installed by the shared test role before any suite`];
@@ -50,18 +50,23 @@ test("HOSTEDPARITY1 control: both hosted suites use the same pinned role and rel
 		.toEqual({ rc: 0, timedOut: false, truncated: false, stderr: "" });
 	expect(Object.fromEntries(utf8(plan.stdout).trim().split("\n").map(row => row.split("\t"))))
 		.toEqual(Object.fromEntries(Object.entries(pins.tools as Record<string, { version: string }>).map(([tool, pin]) => [tool, pin.version])));
-	const release = Bun.YAML.parse(hostedWorkflow("release.yml")) as HostedWorkflow;
+	const release = hostedWorkflow("release.yml");
 	expect(Object.values(release.jobs).some(job => job.uses === "./.github/workflows/ci.yml")).toBe(true);
 }, fixtureDeadlineS(35) * 1_000);
 
 test("HOSTEDPARITY1 planted: out-of-date br and absent Node are individually refused by name", () => {
 	const pins = JSON.parse(readFileSync(join(REPO_ROOT, "scripts/test-role.json"), "utf8"));
 	const jobName = HOSTED_ROLE_JOBS["ci.yml"];
-	const source = hostedWorkflow("ci.yml");
-	const drift = source.replace(`run: ${HOSTED_ROLE_COMMAND}`, `run: ${HOSTED_ROLE_COMMAND}\n      - run: npm install --global br@0.0.0`);
-	expect(hostedRoleProblems(drift, jobName, pins)).toContain(`${jobName}: br expected ${pins.tools.br.version}, found 0.0.0`);
-	const missing = source.replace(HOSTED_ROLE_COMMAND, "echo no-role");
-	expect(hostedRoleProblems(missing, jobName, pins)).toContain(`${jobName}: node must be installed by the shared test role before any suite`);
+	const workflow = hostedWorkflow("ci.yml");
+	const steps = workflow.jobs[jobName]?.steps;
+	const setup = steps?.find(step => !step.if && step.run?.trim() === HOSTED_ROLE_COMMAND);
+	if (!steps || !setup) throw new Error(`${jobName}: required pinned-role setup is absent from the control`);
+	// Another job can run the same command; plant drift only in the job the check judges.
+	steps.push({ run: "npm install --global br@0.0.0" });
+	expect(hostedRoleProblems(workflow, jobName, pins)).toContain(`${jobName}: br expected ${pins.tools.br.version}, found 0.0.0`);
+	steps.pop();
+	setup.run = "echo no-role";
+	expect(hostedRoleProblems(workflow, jobName, pins)).toContain(`${jobName}: node must be installed by the shared test role before any suite`);
 });
 
 const RUNTIME_DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies", "bundledDependencies", "bundleDependencies"];
@@ -257,7 +262,7 @@ test("TOOL1 infra check refuses missing hosted history and exports only the exac
 	const exact = git(hosted, "rev-parse", "HEAD");
 	writeFileSync(join(work, ladder), "#!/bin/sh\nprintf 'RED dirty-origin producer_rc=1\\n'\nexit 1\n");
 	writeFileSync(runtime, `#!/bin/sh\nprintf '%s\\n' '${Bun.version}'\n`, { mode: 0o700 });
-	// Supply the OS sample only in this CLI child. Do not change the live load gate or inherit Studio load.
+	// Supply the OS sample only in this CLI child, not the live host load.
 	writeFileSync(hostSample, `
 import { mock } from "bun:test";
 import * as os from "node:os";
@@ -273,9 +278,6 @@ mock.module("node:os", () => ({
 		{ cwd: work, label: "toolchain-hosted-export-cli", env: { ...process.env, HOME: home,
 			XDG_STATE_HOME: join(home, "state"), TOOL1_FIXTURE_HOST_LOAD: String(load),
 			...(gitDir === undefined ? {} : { GIT_DIR: gitDir }) } });
-	const overloaded = check(49);
-	expect(overloaded.rc).not.toBe(0);
-	expect(JSON.parse(utf8(overloaded.stdout)).errors?.[0]).toMatchObject({ code: "LOAD_TOO_HIGH" });
 	const missing = check(16);
 	const rejected = JSON.parse(utf8(missing.stdout));
 	if (process.env.TOOL1_EXPORT_CLI_UNDER_TEST && rejected.data?.failed_stage === "stale-origin") {
@@ -284,9 +286,10 @@ mock.module("node:os", () => ({
 	expect(rejected.errors?.[0]).toMatchObject({ code: "ARCHIVE_FAILED", message: expect.stringContaining(exact) });
 	expect(missing.rc).not.toBe(0);
 	git(work, "fetch", "--quiet", "origin", exact);
-	const report = check(16, join(root, "not-the-worktree.git"));
+	const report = check(49, join(root, "not-the-worktree.git"));
 	expect(report.rc, utf8(report.stderr)).toBe(0);
-	expect(JSON.parse(utf8(report.stdout)).data).toMatchObject({ status: "PASS", stages: [{ label: "hosted-exact", status: "GREEN", producerRc: 0 }] });
+	expect(JSON.parse(utf8(report.stdout)).data).toMatchObject({ status: "PASS", load1: 49, ncpu: 32,
+		stages: [{ label: "hosted-exact", status: "GREEN", producerRc: 0 }] });
 	expect(git(work, "rev-parse", "origin/main")).not.toBe(exact);
 	expect(readFileSync(join(prefix, "export", "private-sentinel"), "utf8")).toBe("do not touch");
 });

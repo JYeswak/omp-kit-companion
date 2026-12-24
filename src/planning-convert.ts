@@ -6,7 +6,7 @@ import { scorePlanningSnapshot, type MissionScore, type PlanningBead, type Plann
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { runSync } from "./kitlib/run.ts";
 import { readLocalArtifact } from "./kitlib/artifact.ts";
-import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts";
+import { checkPlanUnknowns, MAX_PLAN_BYTES, readConversionPlan, splitPlanLines } from "./planning-source.ts"; import { planRuntimeGate, planAdmissionRuntimeGate } from "./runtime-contract-gates.ts";
 import { checkPlanningStations, planningStationLines, type PlanningStationReport } from "./planning-stations.ts";
 import { decodeNativeDependencies, decodeNativeList, decodeNativeShow, decodeNativeShowRow, isJsonRecord, type NativeIssue, type NativeIssueDetails } from "./planning-native.ts";
 import { sha256Hex } from "./self-replay-receipt.ts";
@@ -1554,7 +1554,7 @@ export function runPlanningConvert(options: PlanningConvertOptions): Presentatio
 	} catch (error) {
 		return refuse("PLAN_READ_FAILED", error instanceof Error ? error.message : String(error));
 	}
-	const unknownFindings = checkPlanUnknowns(source);
+	const runtime = planRuntimeGate(source, cwd, mission, true); if (!runtime.ok) return refuse(runtime.code, runtime.message); const unknownFindings = checkPlanUnknowns(source);
 	if (unknownFindings.length)
 		return finish({ ...initial, overall: "REFUSED", item_findings: unknownFindings }, 1);
 	const parsed = parsePlan(source); const citationReport = checkPlanCitations(source, { root: cwd }); const mustReport = checkPlanMustEnforcers(source);
@@ -2110,7 +2110,7 @@ export function readPlanningAdmission(options: PlanningAdmissionOptions): Planni
 	} catch (error) {
 		return unknown("PLAN_READ_FAILED", String(error));
 	}
-	const scope = missionScope(parsed.items, mission);
+	const runtime = planAdmissionRuntimeGate(source, cwd, mission); if (!runtime.ok) return { verdict: "FAIL", diagnostics: runtime.diagnostics }; if (runtime.warning !== undefined) diagnostics.push({ code: "RUNTIME_CONTRACT_TRANSITION", message: runtime.warning }); const scope = missionScope(parsed.items, mission);
 	try {
 		checkAdmissionPlan(parsed, mission, diagnostics, scope.items);
 		for (const finding of checkPlanUnknowns(source)) if (!scope.skipped.some((item) => finding.line >= item.line && finding.line <= item.endLine)) diagnostics.push(finding);

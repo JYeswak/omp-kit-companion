@@ -1,1 +1,0 @@
-- `omp-kit land` now runs its local parent fresh gate by default even when hosted pull-request CI is green; reusing that verdict to skip the local gate is opt-in through `OMP_KIT_LAND_REUSE_PR_CI=1` (or a verdict passed explicitly to the gate), so the default path never skips the gate on an implicit PR CI read.

@@ -1,2 +1,1 @@
-- Scratch roots on a configured cold-storage volume are refused and skipped without touching the drive: `fleet-watch.json` `coldStorageVolumes` or `OMP_KIT_COLD_STORAGE_VOLUMES` names the mounts, and `scratch new` refuses cold roots with `scratch-root-cold-storage` instead of freezing on the slow volume.
 - Every read-only `br` lookup now carries `--no-auto-import --no-auto-flush` through one shared helper, so `br show`/`br list` reads answer in well under a second under load instead of stalling for seconds on the automatic import; writes are unchanged.

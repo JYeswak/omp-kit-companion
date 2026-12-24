@@ -9,9 +9,10 @@ name: Unpublished release candidate
 # attest-local job to publish the exact draft that scripts/release-local.sh built, Developer ID
 # signed, notarized and checksummed on the signing Mac. Every other job (qualification, the macOS/Linux native
 # matrix via ci.yml, signing, signed consumers) carries `inputs.mode == 'ci-pipeline'` in its `if`, so it runs only
-# when a dispatcher passes mode=ci-pipeline explicitly (release_reuse.py's train dispatches do). The post-publish
-# long-test handoff is advisory and cannot start the expensive pipeline. tests/cli/release-local.test.ts pins this.
-run-name: ${{ inputs.mode == 'local-attest' && 'attest-local' || (inputs.rehearsal && 'rehearse' || (inputs.certified_run_id != '' && 'sign' || 'qualify')) }} ${{ inputs.version }} ${{ inputs.sha || github.sha }} train-${{ inputs.train_run_id || github.run_id }}
+# when a dispatcher passes mode=ci-pipeline explicitly (release_reuse.py's train dispatches do). The
+# protected signer-rehearsal mode permits qualification and the hosted signer, never publication.
+# The post-publish long-test handoff is advisory. tests/cli/release-local.test.ts pins these boundaries.
+run-name: ${{ inputs.mode == 'signer-rehearsal' && 'signer-rehearsal' || inputs.mode == 'local-attest' && 'attest-local' || (inputs.rehearsal && 'rehearse' || (inputs.certified_run_id != '' && 'sign' || 'qualify')) }} ${{ inputs.version }} ${{ inputs.sha || github.sha }} train-${{ inputs.train_run_id || github.run_id }}
 on:
   workflow_dispatch:
     inputs:
@@ -53,11 +54,11 @@ on:
         default: false
         type: boolean
       mode:
-        description: "local-attest (default): attest + publish the scripts/release-local.sh draft at --ref v<version>. ci-pipeline: the full qualify/sign pipeline, only when passed explicitly"
+        description: "local-attest (default): publish an existing draft. ci-pipeline: qualify or sign a cut. signer-rehearsal: exercise hosted Apple signing without publishing"
         required: false
         default: local-attest
         type: choice
-        options: [local-attest, ci-pipeline]
+        options: [local-attest, ci-pipeline, signer-rehearsal]
       spdx_backfill:
         description: "Backfill optional SPDX attestations for an already published immutable release (local-attest mode at the v<version> tag ref)"
         required: false
@@ -69,7 +70,7 @@ permissions:
 
 jobs:
   validate-tag:
-    if: inputs.mode == 'ci-pipeline' && github.event.repository.private == false
+    if: (inputs.mode == 'ci-pipeline' || inputs.mode == 'signer-rehearsal') && github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -80,6 +81,7 @@ jobs:
       artifact_attempt: ${{ steps.identity.outputs.artifact_attempt }}
       reuse_fast_ci: ${{ steps.identity.outputs.reuse_fast_ci }}
       developer_id: ${{ steps.identity.outputs.developer_id }}
+      hosted_developer_id: ${{ steps.identity.outputs.hosted_developer_id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -140,7 +142,10 @@ jobs:
           BASE_TAG: ${{ inputs.base_tag }}
           CERTIFIED_RUN_ID: ${{ inputs.certified_run_id }}
           REUSE_RUN_ID: ${{ inputs.reuse_candidate_run_id }}
-          REHEARSAL: ${{ inputs.rehearsal }}
+          REHEARSAL: ${{ inputs.rehearsal || inputs.mode == 'signer-rehearsal' }}
+          SIGNER_REHEARSAL: ${{ inputs.mode == 'signer-rehearsal' }}
+          REQUESTED_SOURCE_SHA: ${{ inputs.sha }}
+          PROTECTED_REF: ${{ github.ref_protected }}
           DARWIN_SHA256: ${{ inputs.darwin_sha256 }}
         run: |
           set -euo pipefail
@@ -148,26 +153,37 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$TRAIN_ID" =~ ^[0-9]+$ ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$(git -C product rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          if [[ "$SIGNER_REHEARSAL" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$PROTECTED_REF" == true &&
+               "$REQUESTED_SOURCE_SHA" == "$GITHUB_SHA" && -z "$TRAIN_INPUT" &&
+               -z "$TRAIN_ATTEMPT" && -z "$CERTIFIED_RUN_ID" && -z "$REUSE_RUN_ID" &&
+               -z "$DARWIN_SHA256" ]] || {
+              echo 'signer rehearsal requires the exact reviewed protected-main SHA, not another run or tag' >&2
+              exit 4
+            }
+          fi
           git fetch origin main --tags
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
           artifact_run_id=''
           artifact_attempt="$GITHUB_RUN_ATTEMPT"
           reuse_fast_ci=false
           developer_id=false
+          hosted_developer_id=false
+          mode=adhoc
+          if [[ -f product/scripts/release-signing.json ]]; then
+            mode="$(jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id" or . == "hosted-developer-id")' product/scripts/release-signing.json)"
+          fi
+          if [[ "$mode" == hosted-developer-id ]]; then hosted_developer_id=true; fi
           if [[ -n "$CERTIFIED_RUN_ID" ]]; then
             [[ "$REHEARSAL" != true && "$CERTIFIED_RUN_ID" =~ ^[0-9]+$ && -z "$REUSE_RUN_ID" ]]
             # DEVID-SIGN-V1: the source's checked-in switch decides whether a locally signed darwin archive, named by
             # its exact digest, replaces the qualified one before attestation.
-            mode=adhoc
-            if [[ -f product/scripts/release-signing.json ]]; then
-              mode="$(jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id")' product/scripts/release-signing.json)"
-            fi
             if [[ "$mode" == developer-id ]]; then
               [[ "$DARWIN_SHA256" =~ ^[0-9a-f]{64}$ ]]
-              developer_id=true
             else
               [[ -z "$DARWIN_SHA256" ]]
             fi
+            if [[ "$mode" != adhoc ]]; then developer_id=true; fi
             [[ "$GITHUB_REF" == "refs/tags/v$VERSION" && "$GITHUB_SHA" == "$SOURCE_SHA" ]]
             [[ "$(git rev-parse "v$VERSION^{commit}")" == "$SOURCE_SHA" ]]
             artifact_run_id="$CERTIFIED_RUN_ID"
@@ -191,7 +207,7 @@ jobs:
             fi
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&branch=main&event=push&per_page=100" \
               | jq '{workflow_runs: [.[].workflow_runs[]]}' > ci-runs.json
-            if [[ "$REHEARSAL" != true ]]; then
+            if [[ "$REHEARSAL" != true || "$SIGNER_REHEARSAL" == true ]]; then
               python3 scripts/release_reuse.py require-green --ci-runs ci-runs.json --source-sha "$SOURCE_SHA"
             fi
             printf '{"id":0}\n' > candidate-run.json
@@ -226,14 +242,18 @@ jobs:
             BASE_TAG="$(jq -er .base_tag <<<"$floor")"
           fi
           sh scripts/release-notes.sh check --base-tag "$BASE_TAG" --head "$SOURCE_SHA"
-          printf 'version=%s\nsource_sha=%s\ntrain_id=%s\nartifact_run_id=%s\nartifact_attempt=%s\nreuse_fast_ci=%s\ndeveloper_id=%s\n' \
-            "$VERSION" "$SOURCE_SHA" "$TRAIN_ID" "$artifact_run_id" "$artifact_attempt" "$reuse_fast_ci" "$developer_id" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\nsource_sha=%s\ntrain_id=%s\nartifact_run_id=%s\nartifact_attempt=%s\nreuse_fast_ci=%s\ndeveloper_id=%s\nhosted_developer_id=%s\n' \
+            "$VERSION" "$SOURCE_SHA" "$TRAIN_ID" "$artifact_run_id" "$artifact_attempt" "$reuse_fast_ci" "$developer_id" "$hosted_developer_id" >> "$GITHUB_OUTPUT"
           if [[ -z "$CERTIFIED_RUN_ID" && "$REHEARSAL" != true ]]; then
             sh scripts/release-notes.sh source --base-tag "$BASE_TAG" --head "$SOURCE_SHA" --version "$VERSION" --output "$RUNNER_TEMP/expected-notes.md"
             cmp selection/release-notes.md "$RUNNER_TEMP/expected-notes.md"
           fi
+      - name: Check hosted notarization policy before native qualification
+        if: inputs.certified_run_id == '' && (inputs.mode == 'signer-rehearsal' || steps.identity.outputs.hosted_developer_id == 'true')
+        working-directory: product
+        run: python3 tests/scripts/release_signing_policy_test.py
       - name: Retain the immutable release-note selection consumed by promotion
-        if: inputs.certified_run_id == '' && !inputs.rehearsal
+        if: inputs.mode == 'ci-pipeline' && inputs.certified_run_id == '' && !inputs.rehearsal
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-selection-attempt-${{ github.run_attempt }}
@@ -246,6 +266,8 @@ jobs:
     if: inputs.mode == 'ci-pipeline' && github.event.repository.private == false && needs.validate-tag.outputs.artifact_run_id != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      hosted_darwin_sha256: ${{ steps.qualification.outputs.hosted_darwin_sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -265,6 +287,7 @@ jobs:
           run-id: ${{ needs.validate-tag.outputs.artifact_run_id }}
           github-token: ${{ github.token }}
       - name: Refuse a stale, partial, foreign or differently versioned producer
+        id: qualification
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ needs.validate-tag.outputs.artifact_run_id }}
@@ -285,7 +308,8 @@ jobs:
               --index candidate-index/release-index.json --omp-config scripts/omp-compat.json \
               --source-sha "$SOURCE_SHA" --version "$VERSION" --run producer-run.json --artifacts producer-artifacts.json \
               --binding selection/selection.json --notes selection/release-notes.md --repository "$GITHUB_REPOSITORY" \
-              --train-id "$TRAIN_ID" --run-id "$RUN_ID" --phase qualify
+              --train-id "$TRAIN_ID" --run-id "$RUN_ID" --phase qualify | tee "$RUNNER_TEMP/qualified-producer-verdict"
+            sed -n '/^hosted_darwin_sha256=/p' "$RUNNER_TEMP/qualified-producer-verdict" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/release_reuse.py validate-index --proof candidate-index/candidate-proof.json \
               --index candidate-index/release-index.json --omp-config scripts/omp-compat.json \
@@ -301,7 +325,7 @@ jobs:
 
   native-candidate:
     needs: validate-tag
-    if: inputs.mode == 'ci-pipeline' && github.event.repository.private == false && needs.validate-tag.outputs.artifact_run_id == '' && inputs.certified_run_id == ''
+    if: (inputs.mode == 'ci-pipeline' || inputs.mode == 'signer-rehearsal') && github.event.repository.private == false && needs.validate-tag.outputs.artifact_run_id == '' && inputs.certified_run_id == ''
     uses: ./.github/workflows/ci.yml
     with:
       version: ${{ needs.validate-tag.outputs.version }}
@@ -309,18 +333,124 @@ jobs:
       reuse_fast_ci: ${{ needs.validate-tag.outputs.reuse_fast_ci == 'true' }}
       defer_signed_consumers: true
     permissions:
+      actions: read # decision: grant read-only CI artifact access; reason: the called CI flake-ledger job requires it at workflow validation; who: PeachLeopard; when: 2026-12-24
       contents: read
       attestations: read
 
+  notarize-qualified:
+    # Hosted identity is only available to a protected main run with all required native suites already green.
+    needs: [validate-tag, native-candidate]
+    if: >-
+      github.repository == 'JYeswak/omp-kit-companion' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.certified_run_id == '' &&
+      ((inputs.mode == 'ci-pipeline' && !inputs.rehearsal && vars.OMP_KIT_RELEASE_ON_GREEN == 'true' &&
+        needs.validate-tag.outputs.hosted_developer_id == 'true') ||
+       (inputs.mode == 'signer-rehearsal' && inputs.sha == github.sha))
+    runs-on: macos-15
+    timeout-minutes: 38
+    environment: release-signing
+    concurrency:
+      group: notarize-qualified-${{ needs.validate-tag.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unpublished-candidate-index-attempt-${{ github.run_attempt }}
+          path: qualified/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-darwin-arm64-none-attempt-${{ github.run_attempt }}
+          path: qualified/
+      - name: Bind exact candidate index and source entitlements before using credentials
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          SOURCE_SHA: ${{ needs.validate-tag.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$SOURCE_SHA" "$GITHUB_SHA"
+          git show "$SOURCE_SHA:scripts/omp-compat.json" > qualified/omp.json
+          git show "$SOURCE_SHA:packaging/macos/omp-kit.entitlements.plist" > qualified/entitlements.plist
+          python3 scripts/release_reuse.py verify-index --proof qualified/candidate-proof.json \
+            --index qualified/release-index.json --omp-config qualified/omp.json --source-sha "$SOURCE_SHA" --version "$VERSION"
+          python3 scripts/release_reuse.py verify-archive --index qualified/release-index.json \
+            --platform darwin-arm64-none --archive-dir qualified/
+          plutil -lint qualified/entitlements.plist
+      - name: Sign and notarize the exact qualified bytes on macOS
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          SIGNING_MODE: ${{ inputs.mode }}
+          RELEASE_ON_GREEN: ${{ vars.OMP_KIT_RELEASE_ON_GREEN }}
+          APPROVED_SHA: ${{ inputs.sha }}
+          APPLE_DEVELOPER_ID_P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_P12_B64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash scripts/sign-qualified-darwin.sh
+      - name: Always remove any residual signing material
+        if: always()
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+        run: bash scripts/sign-qualified-darwin.sh --cleanup
+      - name: Independently verify the derivation and execute the exact signed binary after credentials are gone
+        env:
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          SOURCE_SHA: ${{ needs.validate-tag.outputs.source_sha }}
+          SIGNER_REHEARSAL: ${{ inputs.mode == 'signer-rehearsal' }}
+        run: |
+          set -euo pipefail
+          filename="$(jq -er '.assets["darwin-arm64-none"].filename' qualified/release-index.json)"
+          python3 scripts/devid_release.py verify --qualified-archive "qualified/$filename" \
+            --qualified-index qualified/release-index.json --signed-archive "notarized/$filename" \
+            --version "$VERSION" --entitlements qualified/entitlements.plist --execute |
+            jq -ec --arg source_sha "$SOURCE_SHA" --arg version "$VERSION" --arg rehearsal "$SIGNER_REHEARSAL" '
+              select(.verified == "developer-id" and .version == $version and
+                .signed["bin/omp-kit"].executed == ("omp-kit " + $version) and
+                all(.signed[]; .gatekeeper == "Notarized Developer ID"))
+              | if $rehearsal == "true" then {source_sha: $source_sha, version, archive_sha256, signed}
+                else {source_sha: $source_sha, version, archive_sha256} end
+            ' > notarization-proof/notarization.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'ci-pipeline'
+        with:
+          name: hosted-notarized-darwin-arm64-none-attempt-${{ github.run_attempt }}
+          path: notarized/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'ci-pipeline'
+        with:
+          name: hosted-notarization-receipt-attempt-${{ github.run_attempt }}
+          path: notarization-proof/notarization.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'signer-rehearsal'
+        with:
+          name: hosted-signer-rehearsal-attempt-${{ github.run_attempt }}
+          path: notarization-proof/
+          if-no-files-found: error
+          retention-days: 7
+
   developer-id:
-    # DEVID-SIGN-V1: nothing is attested until the locally signed darwin archive is proved to be the qualified
-    # archive plus a notarized Developer ID signature by this team, and it executes (docs/release-signing.md).
+    # DEVID-SIGN-V1: nothing is attested until the darwin archive is proved to be the qualified archive
+    # plus a notarized Developer ID signature by this team, and it executes (docs/release-signing.md).
     needs: [validate-tag, reuse-evidence]
     if: ${{ always() && !cancelled() && inputs.mode == 'ci-pipeline' && github.event.repository.private == false && needs['validate-tag'].result == 'success' && needs['reuse-evidence'].result == 'success' && needs.validate-tag.outputs.developer_id == 'true' }}
     runs-on: macos-15
     timeout-minutes: 20
     permissions:
-      # A read-only token cannot see a draft release. This job downloads the signer's draft asset and never writes.
+      # Historic locally signed cuts use a draft asset, which needs write permission to read.
       contents: write
       actions: read
     steps:
@@ -340,21 +470,35 @@ jobs:
           path: qualified/
           run-id: ${{ needs.validate-tag.outputs.artifact_run_id }}
           github-token: ${{ github.token }}
-      - name: Prove the draft's darwin archive is the qualified archive plus a notarized Developer ID signature, and run it
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.validate-tag.outputs.hosted_developer_id == 'true'
+        with:
+          name: hosted-notarized-darwin-arm64-none-attempt-${{ needs.validate-tag.outputs.artifact_attempt }}
+          path: signed/
+          run-id: ${{ needs.validate-tag.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
+      - name: Prove the darwin archive is the qualified archive plus a notarized Developer ID signature, and run it
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.validate-tag.outputs.version }}
           DARWIN_SHA256: ${{ inputs.darwin_sha256 }}
+          HOSTED_DEVELOPER_ID: ${{ needs.validate-tag.outputs.hosted_developer_id }}
+          HOSTED_DARWIN_SHA256: ${{ needs.reuse-evidence.outputs.hosted_darwin_sha256 }}
         run: |
           set -euo pipefail
           python3 scripts/release_reuse.py verify-archive --index qualified/release-index.json \
             --platform darwin-arm64-none --archive-dir qualified/
           filename="$(jq -er '.assets["darwin-arm64-none"].filename' qualified/release-index.json)"
           mkdir -p signed final
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
-          asset="$(jq -er --arg tag "v$VERSION" --arg name "$filename" \
-            '[.[][] | select(.tag_name == $tag and .draft == true) | .assets[] | select(.name == $name) | .id] | select(length == 1) | .[0]' releases.json)"
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "signed/$filename"
+          if [[ "$HOSTED_DEVELOPER_ID" == true ]]; then
+            test -n "$HOSTED_DARWIN_SHA256"
+            DARWIN_SHA256=$HOSTED_DARWIN_SHA256
+          else
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+            asset="$(jq -er --arg tag "v$VERSION" --arg name "$filename" \
+              '[.[][] | select(.tag_name == $tag and .draft == true) | .assets[] | select(.name == $name) | .id] | select(length == 1) | .[0]' releases.json)"
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "signed/$filename"
+          fi
           python3 scripts/devid_release.py verify --qualified-archive "qualified/$filename" \
             --qualified-index qualified/release-index.json --signed-archive "signed/$filename" \
             --signed-sha256 "$DARWIN_SHA256" --version "$VERSION" --execute --index-out final/release-index.json

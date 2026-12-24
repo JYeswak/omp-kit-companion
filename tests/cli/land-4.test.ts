@@ -330,7 +330,7 @@ test("LANDREBASE1 exact-parent leaves a candidate pin another land made when its
 	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim()).toBe(foreign);
 });
 
-test("LANDREBASE1 exact-parent carries the GREEN verdict across a re-parent and does not rerun the gate", () => {
+test("LANDREBASE1 exact-parent gates the successor without a local test-tier replay", () => {
 	const setup = exactParentSetup();
 	// Give both repositories a disjoint peer object, without moving either main.
 	git(setup.work, ["switch", "-q", "-c", "peer", setup.base]);
@@ -339,9 +339,8 @@ test("LANDREBASE1 exact-parent carries the GREEN verdict across a re-parent and 
 	writeFileSync(join(setup.work, "peer.txt"), "peer work\n");
 	writeFileSync(join(setup.work, "scripts", "affected-tests.ts"), `if (process.argv.includes("--root")) console.log("tests/reparent-selected.test.ts");\n`);
 	writeFileSync(join(setup.work, "tests", "reparent-selected.test.ts"), [
-		`import { expect, test } from "bun:test";`,
-		`import { readFileSync } from "node:fs";`,
-		`test("merged tree keeps the reviewed bytes", () => { expect(readFileSync("reviewed.txt", "utf8")).toBe("reviewed bytes\\n"); });`,
+		`import { test } from "bun:test";`,
+		`test("local test tier must not run after reparent", () => { throw new Error("local tier ran before push CI"); });`,
 		"",
 	].join("\n"));
 	git(setup.work, ["add", "--", "peer.txt", "scripts/affected-tests.ts", "tests/reparent-selected.test.ts"]);
@@ -349,27 +348,25 @@ test("LANDREBASE1 exact-parent carries the GREEN verdict across a re-parent and 
 	const peer = git(setup.work, ["rev-parse", "HEAD"]).trim();
 	git(setup.work, ["switch", "-q", "main"]);
 	git(setup.bare, ["fetch", "--no-tags", setup.work, "refs/heads/peer"]);
-	// The first gate run (on the reviewed commit) advances origin and goes GREEN; a second run on the
-	// re-parented commit would be RED. The verbatim patch-id carried the verdict, so the second never ran.
+	// The first gate advances origin. Identity alone cannot transfer its verdict: gate the exact
+	// successor too, but leave the planted test to the hosted test tier.
 	const advanced = join(scratch, `exact-parent-advanced-${globalThis.fixtureNumber++}`);
 	const gateLog = join(scratch, `exact-parent-gate-${globalThis.fixtureNumber++}.log`);
 	writeExactParentGate(setup.work, [
 		`if [ ! -e ${JSON.stringify(advanced)} ]; then`,
 		`  : > ${JSON.stringify(advanced)}`,
 		`  git -C ${JSON.stringify(setup.bare)} update-ref refs/heads/main ${peer} ${setup.base} || exit 1`,
-		`  printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
-		"  exit 0",
 		"fi",
-		`printf 'FRESH-GATE: RED commit=%s file=scripts/fresh-gate.sh\\n' "$2"`,
-		"exit 1",
+		`printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`,
 	].join("\n"), gateLog);
 	const run = exactParentRun(setup, setup.reviewed);
 	expect(run.status, JSON.stringify(run.body)).toBe(0);
-	const data = run.body.data as { overall?: string; pushed_sha?: string; exact_parent_receipt?: { gate_verdict?: string; gate_reused?: boolean; old_sha?: string; new_sha?: string } };
+	const data = run.body.data as { overall?: string; pushed_sha?: string; exact_parent_receipt?: unknown };
 	expect(data.overall).toBe("PUSHED");
 	expect(data.pushed_sha).not.toBe(setup.reviewed);
-	expect(data.exact_parent_receipt).toMatchObject({ gate_verdict: "PASS", gate_reused: true, old_sha: setup.reviewed, new_sha: data.pushed_sha });
-	expect(readFileSync(gateLog, "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
+	expect(data.exact_parent_receipt).toMatchObject({ gate_verdict: "PASS", gate_reused: false, old_sha: setup.reviewed, new_sha: data.pushed_sha,
+		retest: { status: "PASS", ran: 0 }, gate: { ran_on_successor: true, retest_ran: 0 } });
+	expect(readFileSync(gateLog, "utf8").trim().split("\n").filter(Boolean)).toHaveLength(2);
 	expect(remoteHead(setup.work)).toBe(data.pushed_sha);
 });
 

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "name": "cli-contracts (ubuntu-24.04)",
+      "workflow": "CI",
+      "job": "cli-contracts",
+      "innerPrefixes": ["stock-extensions", "fresh-gate-contract", "fast-tests", "fast-lint", "ladder", "cli-contracts-suites"]
+    },
+    {
+      "name": "long-gate",
+      "workflow": "CI long tier",
+      "job": "long-gate",
+      "innerPrefixes": ["long-suites", "long-mac-service", "long-ladder", "fresh-gate-long"]
+    }
+  ],
+  "stall": {
+    "windowS": 2400,
+    "qualifyOwner": null
+  }
+}

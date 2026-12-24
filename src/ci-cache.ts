@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
+import { ensureStateRootDir } from "./state-root.ts";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { basename, dirname } from "node:path";
@@ -31,6 +32,111 @@ export interface CiRunRow {
 	stale?: boolean;
 }
 
+/** Extract the `rel="next"` URL from an RFC 5988 Link header without regex. */
+export function nextPageUrl(linkHeader: string | null): string | null {
+	if (linkHeader === null || linkHeader === "") return null;
+	for (const segment of linkHeader.split(",")) {
+		const pieces = segment.split(";");
+		if (pieces.length < 2) continue;
+		const urlPart = (pieces[0] ?? "").trim();
+		let relNext = false;
+		for (const piece of pieces.slice(1)) {
+			if (piece.trim() === 'rel="next"') relNext = true;
+		}
+		if (relNext && urlPart.startsWith("<") && urlPart.endsWith(">")) {
+			return urlPart.slice(1, -1);
+		}
+	}
+	return null;
+}
+
+/** Upper bound on pages consumed per paginated list so one repo cannot hold the tick. */
+export const CI_PAGINATION_MAX_PAGES = 10;
+
+/** One workflow file's trusted identity: display name plus its job ids. */
+export interface WorkflowShape {
+	file: string;
+	workflowName: string;
+	jobIds: string[];
+}
+
+/**
+ * Minimal line parse of .github/workflows/*.yml: the top-level `name:` and
+ * the job ids under the top-level `jobs:` block. Hand lexer pinned to this
+ * subset: two-space job ids, deeper lines are steps. Anything else is
+ * ignored, never misread as a job. Lives beside the other CI shapes so the
+ * main-red tick module stays under the module-size cap.
+ */
+function isWorkflowFile(name: string): boolean {
+	return name.endsWith(".yml") || name.endsWith(".yaml");
+}
+
+export function readWorkflowShapes(workflowDir: string): WorkflowShape[] {
+	let files: string[] = [];
+	try {
+		files = readdirSync(workflowDir).filter(isWorkflowFile).sort();
+	} catch {
+		return [];
+	}
+	const shapes: WorkflowShape[] = [];
+	for (const file of files) {
+		let text: string;
+		try {
+			text = readFileSync(join(workflowDir, file), "utf8");
+		} catch {
+			continue;
+		}
+		let workflowName = "";
+		const jobIds: string[] = [];
+		let inJobs = false;
+		for (const line of text.split("\n")) {
+			if (!line.startsWith(" ") && !line.startsWith("\t")) {
+				const trimmed = line.trim();
+				// Blank lines and full-line comments carry no block
+				// meaning: they must not close the jobs block.
+				if (trimmed === "" || trimmed.startsWith("#")) continue;
+				inJobs = trimmed === "jobs:";
+				if (line.startsWith("name:")) workflowName = line.slice("name:".length).trim();
+				continue;
+			}
+			if (inJobs && line.startsWith("  ") && !line.startsWith("   ") && !line.startsWith(" \t")) {
+				const id = line.trim().split(":")[0] ?? "";
+				if (id !== "" && !id.includes(" ")) jobIds.push(id);
+			}
+		}
+		shapes.push({ file, workflowName, jobIds });
+	}
+	return shapes;
+}
+
+interface GateCheckShape {
+	name: string;
+	workflow?: string;
+	job?: string;
+	statusContext?: string;
+}
+
+/**
+ * Every gate entry must resolve to a real workflow file (by display name)
+ * and a real job id in it. Returns mismatch descriptions; empty means the
+ * gate list matches the repo's actual workflows and producers.
+ */
+export function validateGateList(gate: { checks: readonly GateCheckShape[] }, shapes: readonly WorkflowShape[]): string[] {
+	const mismatches: string[] = [];
+	for (const check of gate.checks) {
+		if (check.statusContext !== undefined && check.statusContext !== "") continue;
+		const shape = shapes.find((candidate) => candidate.workflowName === check.workflow);
+		if (shape === undefined) {
+			mismatches.push(`gate check ${check.name}: workflow ${check.workflow ?? "(unset)"} matches no workflow display name`);
+			continue;
+		}
+		if (check.job !== undefined && check.job !== "" && !shape.jobIds.includes(check.job)) {
+			mismatches.push(`gate check ${check.name}: job ${check.job} is not a job in ${shape.file}`);
+		}
+	}
+	return mismatches;
+}
+
 export interface CiRepoTarget {
 	name: string;
 	path: string | null;
@@ -40,8 +146,35 @@ export interface CiRepoTarget {
 	probe_failed?: boolean;
 }
 
+export interface CiCheckRunRow {
+	id: number;
+	name: string;
+	head_sha: string;
+	status: string;
+	conclusion: string | null;
+	html_url: string;
+	workflow_id: number | null;
+	/** Real API result time: completed_at, else started_at, else null while queued. */
+	completed_at: string | null;
+	started_at: string | null;
+}
+
+export interface CiStatusRow {
+	id: number;
+	context: string;
+	state: string;
+	target_url: string;
+	sha: string;
+	created_at: string | null;
+	updated_at: string | null;
+}
+
 export interface CiRepoCache {
 	etag: string | null;
+	/** Last page cursor consumed while reading a paginated list (check-runs/statuses/runs). Null when a list was fully read. */
+	cursor_next?: string | null;
+	/** Pages read for the most recent paginated list fetch. */
+	pages_read?: number;
 	fetched_at: string;
 	/** Last successful cache validation; 304 updates this without refetching run content. */
 	last_checked_at?: string | null;
@@ -323,11 +456,11 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 		if (previous?.etag) headers["If-None-Match"] = previous.etag;
 		let response: CiFetchResponse;
 		try {
-			response = await deps.fetch(`${base}/repos/${repo}/actions/runs?per_page=10&branch=main`, headers);
+			response = await deps.fetch(`${base}/repos/${repo}/actions/runs?per_page=100&branch=main`, headers);
 		} catch (error) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: preservedLastCheckedAt(previous),
-				source: `error:${(error instanceof Error ? error.message : String(error)).replaceAll(token, "[REDACTED]")}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [] };
+				source: `error:${(error instanceof Error ? error.message : String(error)).replaceAll(token, "[REDACTED]")}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [], cursor_next: null, pages_read: 0 };
 			result.repos[repo] = { status: "ERROR", runs: cache.repos[repo].runs.length };
 			continue;
 		}
@@ -335,6 +468,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 		if (response.status === 304) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: nowIso, source: "poll:304", backoff_until_ms: null, backoff_reason: null,
+				cursor_next: null, pages_read: previous?.pages_read ?? 0,
 				runs: (previous?.runs ?? []).map(row => ({ ...row, source: "cache" })) };
 			result.repos[repo] = { status: "NOT_MODIFIED", runs: cache.repos[repo].runs.length };
 			continue;
@@ -349,7 +483,7 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 			const backoffReason = response.status === 429 || rateLimitRemaining?.trim() === "0" ? "RATE_LIMIT" : "HTTP_403";
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: preservedLastCheckedAt(previous),
-				source: `backoff:${response.status}`, backoff_until_ms: until, backoff_reason: backoffReason, runs: previous?.runs ?? [] };
+				source: `backoff:${response.status}`, backoff_until_ms: until, backoff_reason: backoffReason, runs: previous?.runs ?? [], cursor_next: null, pages_read: 0 };
 			result.repos[repo] = { status: "BACKOFF", runs: cache.repos[repo].runs.length };
 			result.backoffUntilMs = Math.max(result.backoffUntilMs ?? 0, until);
 			return finishPass();
@@ -357,22 +491,152 @@ export async function pollRepos(deps: CiPollDeps, cache: CiCacheFile, repos: rea
 		if (response.status !== 200) {
 			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
 				last_checked_at: preservedLastCheckedAt(previous),
-				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [],
+				source: `error:http-${response.status}`, backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [], cursor_next: null, pages_read: 0,
 				...(target.path === null ? {} : { path: target.path }) };
 			result.repos[repo] = { status: "ERROR", runs: cache.repos[repo].runs.length };
 			continue;
 		}
-		const body = await response.json() as { workflow_runs?: ApiRun[] };
+		const collected: ApiRun[] = [];
+		let pagesRead = 1;
+		let cursor: string | null = null;
+		try {
+			const first = await response.json() as { workflow_runs?: ApiRun[] };
+			collected.push(...(first.workflow_runs ?? []));
+			cursor = nextPageUrl(header(response.headers, "link"));
+			while (cursor !== null && pagesRead < CI_PAGINATION_MAX_PAGES) {
+				const page = await deps.fetch(cursor, headers);
+				result.requestsMade += 1;
+				if (page.status !== 200) break;
+				const pageBody = await page.json() as { workflow_runs?: ApiRun[] };
+				collected.push(...(pageBody.workflow_runs ?? []));
+				pagesRead += 1;
+				cursor = nextPageUrl(header(page.headers, "link"));
+			}
+		} catch {
+			cache.repos[repo] = { etag: previous?.etag ?? null, fetched_at: previous?.fetched_at ?? nowIso,
+				last_checked_at: preservedLastCheckedAt(previous), source: "error:page-read",
+				backoff_until_ms: null, backoff_reason: null, runs: previous?.runs ?? [], cursor_next: cursor, pages_read: pagesRead };
+			result.repos[repo] = { status: "ERROR", runs: cache.repos[repo].runs.length };
+			continue;
+		}
 		const etag = header(response.headers, "etag");
 		cache.repos[repo] = { etag, fetched_at: nowIso, last_checked_at: nowIso, source: "poll:200",
-			backoff_until_ms: null, backoff_reason: null,
-			runs: (body.workflow_runs ?? []).map(run => ({ id: run.id, name: run.name, branch: run.head_branch,
+			backoff_until_ms: null, backoff_reason: null, cursor_next: cursor, pages_read: pagesRead,
+			runs: collected.map(run => ({ id: run.id, name: run.name, branch: run.head_branch,
 				sha: run.head_sha, status: run.status, conclusion: run.conclusion, created_at: run.created_at,
 				updated_at: run.updated_at, fetched_at: nowIso, source: "poll" })) };
 		result.repos[repo] = { status: "OK", runs: cache.repos[repo].runs.length };
 	}
 	return finishPass();
 }
+export interface CheckRunsPage {
+	runs: CiCheckRunRow[];
+	/** Pages consumed; cursor is null when the list was fully read. */
+	pagesRead: number;
+	cursor: string | null;
+	requestsMade: number;
+}
+
+interface ApiCheckRun {
+	id: number;
+	name: string;
+	head_sha: string;
+	status: string;
+	conclusion: string | null;
+	html_url: string;
+	check_suite?: { id: number };
+	workflow_id?: number | null;
+	started_at?: string | null;
+	completed_at?: string | null;
+}
+
+interface ApiStatus {
+	id: number;
+	context: string;
+	state: string;
+	target_url: string;
+	sha: string;
+	created_at?: string | null;
+	updated_at?: string | null;
+}
+
+interface ApiStatus {
+	context: string;
+	state: string;
+	target_url: string;
+	sha: string;
+}
+
+/**
+ * Paginated check-runs read for one commit: every page is consumed into the
+ * returned rows and the residual cursor is reported (null = fully read).
+ * Check-run payloads carry no run attempt; attempt authority comes from the
+ * Actions Jobs API per check-run id, resolved by the consumer for rows that
+ * name a gate check. Ordering uses the real completed/started timestamps
+ * plus the check-run id.
+ */
+export async function fetchCheckRunsPaged(
+	deps: CiPollDeps,
+	repo: string,
+	sha: string,
+	headers: Record<string, string>,
+): Promise<CheckRunsPage> {
+	const base = ciApiBase();
+	let url: string | null = `${base}/repos/${repo}/commits/${sha}/check-runs?per_page=100`;
+	const runs: CiCheckRunRow[] = [];
+	let pagesRead = 0;
+	let requestsMade = 0;
+	while (url !== null && pagesRead < CI_PAGINATION_MAX_PAGES) {
+		const response = await deps.fetch(url, headers);
+		requestsMade += 1;
+		if (response.status !== 200) break;
+		const body = await response.json() as { check_runs?: ApiCheckRun[] };
+		for (const run of body.check_runs ?? []) {
+			runs.push({ id: run.id, name: run.name, head_sha: run.head_sha, status: run.status,
+				conclusion: run.conclusion, html_url: run.html_url, workflow_id: run.workflow_id ?? null,
+				completed_at: run.completed_at ?? null, started_at: run.started_at ?? null });
+		}
+		pagesRead += 1;
+		url = nextPageUrl(header(response.headers, "link"));
+	}
+	return { runs, pagesRead, cursor: url, requestsMade };
+}
+
+export interface StatusesPage {
+	statuses: CiStatusRow[];
+	pagesRead: number;
+	cursor: string | null;
+	requestsMade: number;
+}
+
+/** Paginated commit-statuses read for one commit; cursor null means fully read. */
+export async function fetchStatusesPaged(
+	deps: CiPollDeps,
+	repo: string,
+	sha: string,
+	headers: Record<string, string>,
+): Promise<StatusesPage> {
+	const base = ciApiBase();
+	let url: string | null = `${base}/repos/${repo}/commits/${sha}/statuses?per_page=100`;
+	const statuses: CiStatusRow[] = [];
+	let pagesRead = 0;
+	let requestsMade = 0;
+	while (url !== null && pagesRead < CI_PAGINATION_MAX_PAGES) {
+		const response = await deps.fetch(url, headers);
+		requestsMade += 1;
+		if (response.status !== 200) break;
+		const body = await response.json() as unknown;
+		const rows = Array.isArray(body) ? (body as ApiStatus[]) : [];
+		for (const row of rows) {
+			statuses.push({ id: row.id, context: row.context, state: row.state, target_url: row.target_url,
+				sha: row.sha, created_at: row.created_at ?? null, updated_at: row.updated_at ?? null });
+		}
+		pagesRead += 1;
+		url = nextPageUrl(header(response.headers, "link"));
+	}
+	return { statuses, pagesRead, cursor: url, requestsMade };
+}
+
 export interface CiStatusData {
 	overall: string;
 	stale_after_ms: number;
@@ -464,7 +728,8 @@ export function waitForCi(path: string, options: CiWaitOptions): Promise<CiWaitD
 				finish(row.conclusion === "success" ? "PASS" : "FAIL");
 		};
 		try {
-			mkdirSync(dirname(path), { recursive: true });
+			// STATEUMASK1: a cache; missing dirs are born 0700, an existing one is used as it is.
+			ensureStateRootDir(dirname(path), { keepExisting: true });
 			watcher = watch(dirname(path), (_event, filename) => {
 				if (filename === null || filename.toString() === basename(path)) read();
 			});

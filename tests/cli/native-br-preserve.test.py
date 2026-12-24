@@ -24,6 +24,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / "scripts"))
+from kitlib_run import run as kit_run  # noqa: E402  (bounded child runs; sibling in every release)
 from kitlib_tmp import owned_tmp  # noqa: E402  (kitlib owned temp dirs: removed on exit and on HUP/INT/TERM)
 GUARD = KIT / "scripts/native-br-preserve.py"
 NATIVE = Path(shutil.which("br") or "/missing-native-br").resolve()
@@ -319,6 +320,78 @@ class PreservationTests(unittest.TestCase):
                "-m", "fixture refusal [test]", "-m", "Bead: fixture-aaa", "--", guard.TRACKER], expected=1,
               timeout=INSTALLED_CHAIN_TIMEOUT)
         self.assertEqual(f.git("rev-parse", "HEAD").stdout, before)
+
+    def test_checkout_preservation_reads_changed_paths_from_patch_bytes_without_base_commit(self):
+        def git_fixture(cwd: Path, *args: str) -> bytes:
+            r = kit_run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                         "-c", "user.name=numstat-test", "-c", "user.email=numstat-test@example.test",
+                         "-C", str(cwd), *args], deadline_s=30, env=ENV, max_output_bytes=1 << 20)
+            self.assertEqual(r.rc, 0, f"git {' '.join(args)} rc={r.rc}: {r.stderr!r}")
+            return r.stdout
+
+        root = ROOT / "checkout-preservation-numstat"
+        source = root / "source"
+        source.mkdir(parents=True)
+        git_fixture(source, "init", "-q")
+        (source / "a.txt").write_text("one\n")
+        git_fixture(source, "add", "a.txt")
+        git_fixture(source, "commit", "-qm", "seed numstat fixture")
+        base = git_fixture(source, "rev-parse", "HEAD").decode().strip()
+        checkout = root / "checkout"
+        git_fixture(root, "clone", "-q", str(source), str(checkout))
+        patch_file = root / "fixture.patch"
+        patch_file.write_bytes(b"")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "ovnfs"
+        fake.write_text('#!/bin/sh\nif [ "$1" != "diff" ]; then exit 17; fi\ncat "$OVNFS_FIXTURE_PATCH_FILE"\n')
+        fake.chmod(0o700)
+        env = {**ENV, "PATH": f"{bin_dir}:{ENV.get('PATH', '')}", "OVNFS_FIXTURE_PATCH_FILE": str(patch_file)}
+        bun = shutil.which("bun") or "bun"
+        script = (
+            "const { preserveCheckout } = await import(process.argv[1]);"
+            "const r = preserveCheckout(JSON.parse(process.argv[2]));"
+            "process.stdout.write(JSON.stringify({verified:r.verified,reason:r.reason,patchBytes:r.patchBytes,"
+            "emptyWorktree:r.emptyWorktree,manifest:r.manifest}));"
+        )
+
+        def preserve(name: str, checkout_path: Path) -> dict:
+            payload = {"name": name, "checkoutPath": str(checkout_path), "sourceRepo": str(source),
+                       "archiveRoot": str(root / "archive"), "now": 1799000000000, "tmpRoot": str(root),
+                       "authoritativeTip": base}
+            r = kit_run([bun, "-e", script, str(KIT / "src" / "checkout-preservation.ts"), json.dumps(payload)],
+                        deadline_s=30, env=env, max_output_bytes=1 << 20)
+            self.assertEqual(r.rc, 0, f"preserveCheckout fixture rc={r.rc}: {r.stderr!r}")
+            return json.loads(r.stdout.decode())
+
+        # Dirty checkout with no baseCommit: the patch bytes are the only source of changed paths.
+        (checkout / "a.txt").write_text("one\ntwo\n")
+        patch_file.write_bytes(git_fixture(checkout, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color"))
+        self.assertGreater(patch_file.stat().st_size, 0)
+        dirty = preserve("control-numstat", checkout)
+        self.assertEqual(dirty["reason"], "archive-verified")
+        self.assertTrue(dirty["verified"])
+        self.assertGreater(dirty["patchBytes"], 0)
+        manifest = dirty["manifest"]
+        self.assertIsNotNone(manifest)
+        self.assertEqual(manifest["patch"]["file"], "checkout.patch")
+        self.assertGreater(manifest["patch"]["bytes"], 0)
+        entries = {entry["path"]: entry for entry in manifest["worktree"]["entries"]}
+        self.assertIn("a.txt", entries)
+        self.assertEqual(entries["a.txt"]["type"], "file")
+        self.assertEqual(entries["a.txt"]["size"], len(b"one\ntwo\n"))
+
+        # Unchanged control: an empty diff without baseCommit still verifies with no patch.
+        empty_checkout = root / "empty-checkout"
+        git_fixture(root, "clone", "-q", str(source), str(empty_checkout))
+        patch_file.write_bytes(b"")
+        empty = preserve("control-numstat-empty", empty_checkout)
+        self.assertEqual(empty["reason"], "archive-verified")
+        self.assertTrue(empty["verified"])
+        self.assertEqual(empty["patchBytes"], 0)
+        self.assertTrue(empty["emptyWorktree"])
+        self.assertIsNotNone(empty["manifest"])
+        self.assertIsNone(empty["manifest"]["patch"])
 
     def test_installer_refuses_an_unreviewed_guard_digest_before_any_hook_effect(self):
         f = Fixture()

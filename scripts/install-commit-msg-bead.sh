@@ -276,9 +276,7 @@ exec(compile(data, path, "exec"), {"__name__": "__main__", "__file__": path})
 PY
 EOF
 }
-# Canonical copied-file closure: group chain destination source chmod-mode.
-# Installation and --check consume these same rows; generated wrappers and reviewed
-# caller-supplied template data remain explicit at their existing publication sites.
+# Install and --check share this group/chain/destination/source/chmod-mode manifest.
 installation_manifest() {
 	cat <<'INSTALLATION_MANIFEST'
 commit_msg commit-msg bead-verdict.sh scripts/bead-verdict.sh -x
@@ -358,6 +356,8 @@ commit_gate commit-msg 55-omp-kit-commit-gate scripts/check-commit-gate.sh +x
 commit_gate commit-msg scripts/check-red-main.py scripts/check-red-main.py -x
 commit_gate commit-msg scripts/full-suite-verdict-store.py scripts/full-suite-verdict-store.py -x
 commit_gate commit-msg scripts/suite-metrics.py scripts/suite-metrics.py -x
+commit_gate commit-msg scripts/pinned_python.py scripts/pinned_python.py -x
+commit_gate commit-msg scripts/fixed-env.sh scripts/fixed-env.sh -x
 commit_gate commit-msg scripts/kitlib_run.py scripts/kitlib_run.py -x
 commit_gate commit-msg scripts/kitlib_tmp.py scripts/kitlib_tmp.py -x
 commit_gate commit-msg scripts/pysafe.py scripts/pysafe.py -x

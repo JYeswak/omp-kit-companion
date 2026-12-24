@@ -352,7 +352,7 @@ test("GATEDEMOTE1: a failed brief lookup proceeds with LOOKUP_NOTICE instead of 
 		return { code: result.rc ?? 1, stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
 	};
 	const h = await createFlywheelHost(root, { respond: execute });
-	const input = { context: `Repo: ${repo}`, tasks: [{ task: "# Target\nThese paths are reserved for you: src/x.ts.\n# Change\nFix the bug." }] };
+	const input = { context: `Repo: ${repo}\nomp-kit-brief: ${repo} ${"0".repeat(64)}`, tasks: [{ task: "# Target\nThese paths are reserved for you: src/x.ts.\n# Change\nFix the bug." }] };
 	const [verdict] = await h.emit("tool_call", { toolCallId: "gatedemote-brief", toolName: "task", input }, h.ctx(repo));
 	const result = verdict as FlywheelToolCallResult | undefined;
 	expect(result?.block).not.toBe(true);

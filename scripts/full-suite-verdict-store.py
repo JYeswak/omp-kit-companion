@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import run
+from pinned_python import default_producer, historical_producer
 import pysafe
 
 # RELFLAKE1 (J-2026-11-10-04): four red files indicate a broad failure, not a flake.
@@ -154,7 +155,7 @@ def validate_flakes(entry: dict, metrics) -> set[str]:
         crossed = sorted({row["path"] for row in reruns if row["path"] in remote_failed})[0]
         raise ValueError(f"single rerun crossed executors: {crossed} first failed on a remote worker")
     local_failed = sorted(set(failed) - remote_failed)
-    if not metrics.complete_records(reruns, local_failed):
+    if not metrics.complete_records(reruns, local_failed, expected_judge=default_producer(metrics.JUDGE_SHA256, metrics.suite_environment())):
         raise ValueError("single-rerun evidence is incomplete")
     expected = []
     for row in reruns:
@@ -408,18 +409,18 @@ def rerun_failures(args: argparse.Namespace) -> dict:
             else:
                 command = [runner, path]
             record = Path(scratch) / f"{index}.json"
-            child = run(["nice", "-n", "10", sys.executable, str(root / "scripts/suite-metrics.py"),
+            child = run(["nice", "-n", "10", "python3", str(root / "scripts/suite-metrics.py"),
                          "run", "--record", str(record), "--path", path, "--runner", runner,
                          "--tree", args.tree, "--cwd", str(archive), "--workers", "1",
                          "--deadline", str(args.deadline), "--", *command],
-                        cwd=archive, deadline_s=args.deadline + 15, max_output_bytes=MAX_COMMAND_OUTPUT)
+                        cwd=archive, env=metrics.suite_environment(), deadline_s=args.deadline + 15, max_output_bytes=MAX_COMMAND_OUTPUT)
             with Path(args.log).open("ab") as log:
                 log.write(f"\nFULL-SUITE: single rerun: {path}\n".encode())
                 log.write(child.stdout)
                 log.write(child.stderr)
             row = json_file(record)
             if (child.timed_out or child.killed or child.truncated
-                    or not metrics.complete_records([row], [path])):
+                    or not metrics.complete_records([row], [path], expected_judge=default_producer(metrics.JUDGE_SHA256, metrics.suite_environment()))):
                 raise ValueError("single rerun did not finish completely: " + path)
             result["reruns"].append(row)
             if row["rc"] == 0:
@@ -786,7 +787,7 @@ def validate_remote(remote: object, files: list, declared: list, metrics, produc
     expected_required = local_required(declared)
     if not expected_required or remote["local_required"] != expected_required:
         raise ValueError("remote evidence lacks this judge's local-required files")
-    local_producer = producer or {"sha256": metrics.JUDGE_SHA256, "python": sys.version.split()[0]}
+    local_producer = producer or default_producer(metrics.JUDGE_SHA256, metrics.suite_environment())
     rows: dict[str, dict] = {}
     for row in files:
         if not isinstance(row, dict) or not isinstance(row.get("path"), str) or row["path"] in rows:
@@ -875,9 +876,8 @@ def validate_record(path: Path, *, judge_root: Path, tree: str | None = None, ro
         if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared) or len(set(declared)) != len(declared):
             raise ValueError("declared suite list is invalid")
         metrics = load_metrics(judge_root)
-        # Historical rows establish only a reference, never a reusable current PASS.
         local_rows = [row for row in files if isinstance(row, dict) and row.get("origin") != "remote"]
-        producer = local_rows[0].get("judge") if historical and local_rows else None
+        producer = historical_producer(local_rows[0].get("judge"), metrics.suite_environment(), metrics.JUDGE_SHA256) if historical and local_rows else default_producer(metrics.JUDGE_SHA256, metrics.suite_environment())
         if "remote" in evidence:
             validate_remote(evidence["remote"], files, declared, metrics, producer, entry_runtime)
         elif not metrics.complete_records(files, declared, expected_judge=producer):

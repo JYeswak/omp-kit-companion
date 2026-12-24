@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import gzip
 import hashlib
 import importlib.util
 import io
@@ -34,8 +33,8 @@ from pathlib import Path
 import re
 import shlex
 import stat
-from shutil import copyfileobj
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from full_suite_sweep import sweep_workers
 import tarfile
 import time
 from threading import Lock
@@ -1252,6 +1251,7 @@ def run_plan(args: argparse.Namespace) -> int:
     shards = plan_doc["shards"]
     admitted = plan_doc.get("admitted_workers", {shard["worker"]: shard["jobs"] for shard in shards})
     by_target = {shard["worker"]: len(shard["files"]) for shard in shards}
+    sweep_workers(by_target, upload_ends_at, remote, say)
     say(f"shipping {wire_bytes} wire bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
     pilot = plan_doc.get("storage_pilot", False)
     if type(pilot) is not bool:

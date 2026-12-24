@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { join, relative, resolve } from "node:path";
 import { writeProfileConfig } from "./profile-fixture.ts";
@@ -69,9 +69,9 @@ test("declared extension imports are installed once as manifest entrypoints", ()
 
 
 test("profile-installed extension dependencies resolve from the copied tree", () => {
-	const workspace = ownedTmp("p13-extension-imports", {
+	const workspace = realpathSync(ownedTmp("p13-extension-imports", {
 		root: process.env.TMPDIR ?? join(import.meta.dir, "../../var/agent-tmp"),
-	}).path;
+	}).path);
 	fixtures.push(workspace);
 	const root = resolve(import.meta.dir, "../..");
 	const home = join(workspace, "home");
@@ -80,6 +80,15 @@ test("profile-installed extension dependencies resolve from the copied tree", ()
 	const plan = planExtensions({ root, home, stateRoot: join(workspace, "state"), profiles: "all", includeDefault: true });
 	applyExtensions(plan);
 	expect(checkExtensionImports({ home })).toMatchObject({ status: "OK", findings: [] });
+});
+
+test("a symlinked ancestor in the fixture path refuses before any write", () => {
+	const f = fixture(), config = f.profile("default");
+	const link = join(f.workspace, "linked-parent");
+	symlinkSync(f.workspace, link);
+	expect(() => planExtensions({ ...f.input, root: join(link, "release") })).toThrow("UNSAFE_PATH");
+	expect(existsSync(f.destination)).toBe(false);
+	expect(readFileSync(config, "utf8")).toContain("extensions: []");
 });
 
 test("skipProfiles excludes named profile while install and default config share one receipt", () => {

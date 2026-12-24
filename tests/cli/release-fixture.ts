@@ -1,6 +1,6 @@
-import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { copyTreeSync } from "../../src/kitlib/copy.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
 import { releaseShellArg } from "./release-local-fixture.ts";
@@ -16,7 +16,7 @@ export const ROOT = join(import.meta.dir, "..", "..");
 function copyTrackedInto(paths: readonly string[], repo: string): void {
 	const listed = runFixture(["git", "-C", ROOT, "ls-files", "-z", "--", ...paths], { cwd: ROOT, floor_s: 30 });
 	if (listed.rc !== 0 || listed.stdout.length === 0) {
-		for (const path of paths) cpSync(join(ROOT, path), join(repo, path), { recursive: true });
+		for (const path of paths) copyTreeSync(join(ROOT, path), join(repo, path));
 		return;
 	}
 	for (const name of decode(listed.stdout).split("\0")) {
@@ -164,7 +164,8 @@ export function installReadmeHook(f: Fixture, name: string, readmeCheck: string)
 export const readmeCheckSource = readFileSync(join(ROOT, "scripts/readme-check.ts"), "utf8");
 
 // git_converge.py publishes when origin moved; the tests use the same default the script does.
-export const CONVERGE = process.env.OMP_KIT_GIT_CONVERGE ?? join(homedir(), "Developer/omp-kit/scripts/git_converge.py");
+// decision: default CONVERGE to the repo's scripts/git_converge.py, never a home-folder checkout; reason: portability rule, GitHub runners have no ~/Developer/omp-kit; who: FoggyValley/AmberHeron; when: 2026-12-23
+export const CONVERGE = process.env.OMP_KIT_GIT_CONVERGE ?? join(ROOT, "scripts/git_converge.py");
 export function advance(f: Fixture, source: string, installed: 0 | 1) {
 	// advance_next_version is defined after the dry-run exit, so no GitHub write is reachable before it.
 	const body = `${prelude}${helpers()}\n${segment("# NEXTVERSION1 (ompkit-d8qic", "\n}\n")}\nVERSION=1.2.4; SOURCE=${source}; INSTALLED=${installed}; INSTALL_PREFIX=/fixture/kit\nadvance_next_version\n`;

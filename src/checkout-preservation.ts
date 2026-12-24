@@ -627,14 +627,14 @@ export function preserveCheckout(input: PreserveCheckoutInput): PreserveCheckout
 		const ovn = runSync(["ovnfs", "diff", "-p", "--binary", input.name], { cwd: input.sourceRepo, deadline_s: DEADLINE_S, max_output_bytes: MAX_OUTPUT });
 		if (ovn.rc !== 0 || ovn.truncated || ovn.timed_out) return fail(archiveDir, "archive-diff-unavailable");
 		patchBytes = Buffer.from(ovn.stdout);
-		if (patchBytes.length > PRESERVATION_MAX_BYTES) return fail(archiveDir, "archive-too-large");
-		const num = parseNumstat(git(input.checkoutPath, ["apply", "--numstat", "-z"], {}, 1 << 20));
-		if (num === null) return fail(archiveDir, "patch-paths-unreadable");
-		patchPaths = num.filter((p) => isValidDiffPath(p));
 	}
 	if (patchBytes.length > PRESERVATION_MAX_BYTES) return fail(archiveDir, "archive-too-large");
-	const patchPath = patchBytes.length === 0 ? null : join(scratch, "checkout.patch");
-	if (patchPath !== null && !writeDurable(patchPath, patchBytes, 0o600)) return fail(archiveDir, "patch-write-failed");
+	let patchPath = patchBytes.length === 0 ? null : join(scratch, "checkout.patch"); if (patchPath !== null && !writeDurable(patchPath, patchBytes, 0o600)) return fail(archiveDir, "patch-write-failed");
+	if (input.baseCommit === undefined && patchPath !== null) {
+		const num = parseNumstat(git(input.checkoutPath, ["apply", "--allow-empty", "--numstat", "-z", patchPath], {}, 1 << 20));
+		if (num === null) return fail(archiveDir, "patch-paths-unreadable"); patchPaths = num.filter((p) => isValidDiffPath(p));
+		if (patchPaths.length === 0) { patchBytes = Buffer.alloc(0); patchPath = null; }
+	}
 
 	const indexResult = captureIndex(input.checkoutPath);
 	if ("reason" in indexResult) return fail(archiveDir, indexResult.reason);

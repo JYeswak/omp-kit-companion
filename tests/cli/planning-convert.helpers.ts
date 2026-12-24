@@ -98,8 +98,15 @@ function median(values: number[]): number | null {
 	return ordered.length % 2 ? ordered[middle]! : (ordered[middle - 1]! + ordered[middle]!) / 2;
 }
 
+const RUNTIME_BLOCK = [
+	"```json",
+	'{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-convert fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}',
+	"```",
+	"",
+].join("\n");
+
 function planSource(items: ApplyPlanItem[], mission = "core8"): string {
-	return items.map((item) => [
+	return RUNTIME_BLOCK + items.map((item) => [
 		"```text",
 		"### " + item.slug + " — " + item.slug.replaceAll("-", " "),
 		"type: task priority: 1",
@@ -161,7 +168,7 @@ function applyArgs(plan: string, trackerRoot: string, mission = "core8", actor =
 }
 
 function amendPlanSource(slug: string, existing: string, acceptance: string[], mission = "core8"): string {
-	return [
+	return RUNTIME_BLOCK + [
 		"```text",
 		"### " + slug + " — " + slug.replaceAll("-", " "),
 		"type: task priority: 1",

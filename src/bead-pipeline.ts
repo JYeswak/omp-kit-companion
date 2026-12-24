@@ -8,8 +8,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { OWNER_SEAT_PATTERN } from "./checkout-owners.ts";
 import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitlib/run.ts";
-import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts";
+import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts"; import { decodeListedSnapshot, settlePipelineCheckout, settlePipelineRemoval, settlePipelineReplayCheckouts, type ListedSnapshot } from "./checkout-settle-wire.ts";
 import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED, isDeferred, isTerminal, setActiveInterruptedStation, type ResumedDeferral } from "./pipeline-interrupted.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { isRecord } from "./type-guards.ts";
@@ -45,7 +46,7 @@ import { appendIntent, readCheckpointArtifact, readIntentJournal, reconcileInten
 import { labOf, loadModelLabs, UNKNOWN_LAB, type LabRules, type ModelLabs } from "./planning-labs.ts";
 import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
-import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
+import { admissionRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts"; import { pipelineSelfdrivePass, resolveSelfdriveLoopPaths } from "./selfdrive.ts";
 
 export const PIPELINE_VERSION = 1;
@@ -577,11 +578,9 @@ async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promis
 }
 
 function seatOf(opts: PipelineRunOptions, env: Env): string {
-	const seat = opts.seat ?? env["AGENT_NAME"] ?? "";
-	if (!seat.trim()) {
-		throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline runs as the seat process: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
-	}
-	return seat.trim();
+	const seat = (opts.seat ?? env["AGENT_NAME"] ?? "").trim();
+	if (OWNER_SEAT_PATTERN.test(seat)) return seat;
+	throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline needs a valid checkout owner: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
 }
 
 /** The seat's own default, used after explicit models and configured role defaults. */
@@ -1257,9 +1256,9 @@ async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: num
 	if (planConfig === null) {
 		ledger.planGate = { configured: false, shadow: false, mission: null, slug: null, planRevision: null, graphRevision: null, scorerId: null, sliceSha256: null, reasons: [], metrics: [], at };
 		event(ledger, "plan gate: not configured (no .omp/plan.toml); admit proceeds");
-		return { ok: true };
+		const runtime = admissionRuntimeRefusal(ledger.repo, null, ledger.reservation.paths); if (!runtime.ok) return { ok: false, detail: runtime.detail }; if (runtime.warning !== undefined) event(ledger, runtime.warning); return { ok: true };
 	}
-	const kitRoot = resolvePipelineKitRoot(env);
+	const runtime = admissionRuntimeRefusal(ledger.repo, planConfig, ledger.reservation.paths); if (!runtime.ok) return { ok: false, detail: runtime.detail }; if (runtime.warning !== undefined) event(ledger, runtime.warning); const kitRoot = resolvePipelineKitRoot(env);
 	let tuning: PlanningScoreTuning;
 	try {
 		tuning = loadPlanningScoreConfig(kitRoot, ledger.repo, home).tuning;
@@ -1384,7 +1383,6 @@ interface KeptSnapshot {
 
 type SealedSnapshot = KeptSnapshot & { original: CheckoutInstance };
 type SnapshotRecovery = { attempt: number; snapshot: KeptSnapshot; original: CheckoutInstance; recovery: CheckoutInstance };
-type ListedSnapshot = { ok: true; tree: string } | { ok: false; detail: string };
 
 async function checkoutInstance(env: Env, repo: string, name: string, timeoutS: number): Promise<CheckoutInstance | null> {
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
@@ -1402,35 +1400,8 @@ async function listedSnapshot(
 	timeoutS: number,
 	want: { checkout?: string; tree?: string; dependent?: string } = {},
 ): Promise<ListedSnapshot> {
-	const scope = target ?? "daemon inventory";
 	const ls = await sh([ovnfs, "ls", ...(target === null ? [] : [target]), "--json"], { cwd, env, timeoutS });
-	if (ls.rc !== 0) return { ok: false, detail: `ovnfs ${scope} read failed (rc ${String(ls.rc)}): ${ls.stderr.slice(0, 120)}` };
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(ls.stdout);
-	} catch (error) {
-		return { ok: false, detail: `ovnfs ${scope} read was not JSON: ${error instanceof Error ? error.message : String(error)}` };
-	}
-	if (parsed === null || typeof parsed !== "object" || !("snapshots" in parsed) || !Array.isArray(parsed.snapshots)) {
-		return { ok: false, detail: `ovnfs ${scope} read had no snapshots list` };
-	}
-	const rows: unknown[] = parsed.snapshots;
-	const row = rows.find((entry): entry is Record<string, unknown> =>
-		entry !== null && typeof entry === "object" && "id" in entry && entry.id === id);
-	if (row === undefined) return { ok: false, detail: `snapshot ${id} is not listed in ${scope}` };
-	const tree = typeof row.tree === "string" ? row.tree.trim() : "";
-	if (tree === "") return { ok: false, detail: `snapshot ${id} has no sealed tree` };
-	if (want.checkout !== undefined && row.checkout !== want.checkout) {
-		const owner = typeof row.checkout === "string" ? row.checkout : "an unknown checkout";
-		return { ok: false, detail: `snapshot ${id} belongs to ${owner}, not ${want.checkout}` };
-	}
-	if (want.tree !== undefined && tree !== want.tree) {
-		return { ok: false, detail: `snapshot ${id} tree ${tree.slice(0, 12)} does not match sealed tree ${want.tree.slice(0, 12)}` };
-	}
-	if (want.dependent !== undefined && (!Array.isArray(row.dependent_checkouts) || !row.dependent_checkouts.includes(want.dependent))) {
-		return { ok: false, detail: `snapshot ${id} does not list recovery checkout ${want.dependent}` };
-	}
-	return { ok: true, tree };
+	return decodeListedSnapshot(ls, target, id, want);
 }
 
 /**
@@ -1487,16 +1458,18 @@ async function removeCheckout(
 	env: Env,
 	ledger: PipelineLedger | null,
 	path: string,
-	checkout: { name: string },
+	checkout: { name: string; role?: string },
 	snapshot: SealedSnapshot | null,
 	repo: string,
 	timeoutS: number,
 	label = `checkout ${checkout.name}`,
+	retainedRef?: string,
 ): Promise<{ removed: boolean; snapshotRetained: boolean | null; detail: string }> {
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	const recovery = snapshot === null ? null : `${checkout.name}-recover-${randomUUID().slice(0, 8)}`;
+	let recoveryPath: string | undefined;
 	if (snapshot !== null && recovery !== null) {
-		const opened = await sh([ovnfs, "new", "--from", snapshot.id, "--name", recovery], { cwd: repo, env, timeoutS });
+		const opened = await sh([ovnfs, "new", "--from", snapshot.id, "--name", recovery], { cwd: repo, env, timeoutS, ...(ledger === null ? {} : { finishCheckoutCreate: { name: recovery, role: "recovery", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo, base: null } }) });
 		const checked = opened.rc === 0
 			? await listedSnapshot(env, ovnfs, checkout.name, repo, snapshot.id, timeoutS, { ...snapshot, dependent: recovery })
 			: { ok: false, detail: `reopen failed (rc ${String(opened.rc)}): ${opened.stderr.slice(0, 120)}` } as const;
@@ -1513,6 +1486,7 @@ async function removeCheckout(
 			if (ledger !== null) event(ledger, detail);
 			return { removed: false, snapshotRetained: null, detail };
 		}
+		recoveryPath = instance.path;
 		const locator: SnapshotRecovery = {
 			attempt: ledger.attempt,
 			snapshot: { checkout: snapshot.checkout, id: snapshot.id, tree: snapshot.tree },
@@ -1533,7 +1507,14 @@ async function removeCheckout(
 			return { removed: false, snapshotRetained: null, detail };
 		}
 	}
-	const rm = await sh([ovnfs, "rm", checkout.name, ...(snapshot === null ? [] : ["--sticky-snapshots", "--if-id", snapshot.original.id])], { cwd: repo, env, timeoutS });
+	const parentOverlay = checkout.role === "parent" && ledger?.shas.candidate
+		? { candidate: ledger.shas.candidate, includes: isTestPath } : undefined;
+	const rm = await settlePipelineRemoval({
+		name: checkout.name, repo, env, run: ledger === null ? undefined : `${ledger.bead}#${String(ledger.attempt)}`,
+		ticket: ledger?.bead, role: checkout.role, retainedRef, parentOverlay,
+		pinHead: checkout.role === "builder" && retainedRef === undefined,
+		snapshot: snapshot !== null && recoveryPath !== undefined ? { originalId: snapshot.original.id, recoveryPath } : undefined,
+	});
 	if (rm.rc !== 0) {
 		const detail = `${label} removal refused (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}${recovery === null ? "" : `; recovery checkout ${recovery} retained`}`;
 		if (ledger !== null) event(ledger, detail);
@@ -1683,7 +1664,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	}
 	const name = checkoutName(ledger.bead, "build", ledger.attempt);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const created = await sh([ovnfs, "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name, role: "builder" } });
+	const created = await sh([ovnfs, "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name, role: "builder", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: ledger.parent } });
 	const checkoutPath = created.stdout.trim().split("\n").pop() ?? "";
 	if (created.rc !== 0 || checkoutPath === "" || !checkoutPath.startsWith("/")) {
 		return { ok: false, code: "admit:checkout", detail: `ovnfs checkout ${name} at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 240)}` };
@@ -2532,7 +2513,7 @@ async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS:
 	let at = ledger.checkouts.find((entry) => entry.role === "parent");
 	if (at === undefined) {
 		const name = checkoutName(ledger.bead, "parent", ledger.attempt);
-		const created = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "parent" } });
+		const created = await sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", ledger.parent], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "parent", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: ledger.parent } });
 		const path = created.stdout.trim().split("\n").pop() ?? "";
 		if (created.rc !== 0 || path === "" || !path.startsWith("/")) {
 			throw new PipelineRefusal("BLOCKED:parent-checkout", `parent checkout at ${ledger.parent} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
@@ -2616,9 +2597,9 @@ function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, re
 		ownedPaths: packetPaths(ledger),
 		excluded: [],
 		acceptance: acceptance.commands,
-		passingControl: acceptance.passingControl,
-		plantedFailure: acceptance.plantedFailure,
-		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; commit preflight is staged-checks only (--tests is voluntary and remote-only via Contabo/rch, never the Studio); tests come from GitHub CI or an on-purpose remote run; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command is what rework is made of${rework}`,
+		passingControl: acceptance.passingControl, plantedFailure: acceptance.plantedFailure,
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; `
+			+ `commit preflight is staged-checks only (--tests is voluntary and remote-only via Contabo/rch, never the Studio); tests come from GitHub CI or an on-purpose remote run; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command is what rework is made of${rework}`,
 		pitfalls: acceptance.pitfalls,
 		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
 		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
@@ -3710,7 +3691,7 @@ async function replayEvidence(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	await bringCandidateIntoRepo(ledger, env, candidate, opts.timeoutS);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
 	const name = checkoutName(ledger.bead, "replay", ledger.attempt, opts.serial ?? 0);
-	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name, role: "replay" } });
+	const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name, role: "replay", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: candidate } });
 	const replayPath = created.stdout.trim().split("\n").pop() ?? "";
 	if (created.rc !== 0 || replayPath === "" || !replayPath.startsWith("/")) {
 		throw new PipelineRefusal("BLOCKED:replay-checkout", `replay checkout at candidate ${candidate} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
@@ -3781,25 +3762,11 @@ async function parentMissCheck(
 	});
 }
 
-/** Removes the ledger's replay checkouts; one that cannot be removed stays for custody release. Returns how many stay, so the next replay can take a distinct name. */
-async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<number> {
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const kept: PipelineLedger["checkouts"] = [];
-	let remaining = 0;
-	for (const entry of ledger.checkouts) {
-		if (entry.role !== "replay") {
-			kept.push(entry);
-			continue;
-		}
-		const rm = await sh([ovnfs, "rm", entry.name], { cwd: ledger.repo, env, timeoutS });
-		if (rm.rc !== 0) {
-			kept.push(entry);
-			remaining += 1;
-		}
-		event(ledger, rm.rc === 0 ? `removed replay checkout ${entry.name} of the old candidate` : `replay checkout ${entry.name} kept for custody release (rc ${String(rm.rc)}): ${rm.stderr.slice(0, 120)}`);
-	}
-	ledger.checkouts = kept;
-	return remaining;
+/** Removes replay checkouts through verified settlement; unstamped or unproven checkouts stay for custody. */
+async function removeReplayCheckouts(ledger: PipelineLedger, env: Env, _timeoutS: number): Promise<number> {
+	const result = settlePipelineReplayCheckouts({ checkouts: ledger.checkouts, repo: ledger.repo, env, run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, onEvent: (message) => event(ledger, message) });
+	ledger.checkouts = result.kept as PipelineLedger["checkouts"];
+	return result.remaining;
 }
 
 /** Times one land may re-parent the candidate onto a newer origin/main before the bead is blocked: main moved again after every rebase. */
@@ -4234,7 +4201,7 @@ async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: numbe
 	const refuse = (why: string): PipelineRefusal => new PipelineRefusal("BLOCKED:pr-open", `cannot open a pull request for ${candidate}: ${why}`);
 	let checkout = ledger.checkouts.find((entry) => entry.name === name);
 	if (checkout === undefined) {
-		const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "pr" } }); const path = created.stdout.trim().split("\n").pop() ?? "";
+		const created = await sh([ovnfs, "new", "--name", name, "--rev", candidate], { cwd: ledger.repo, env, timeoutS, finishCheckoutCreate: { name, role: "pr", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: candidate } }); const path = created.stdout.trim().split("\n").pop() ?? "";
 		if (created.rc !== 0 || !isAbsolute(path)) throw refuse(`publication checkout failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
 		checkout = { name, path, role: "pr" }; ledger.checkouts.push(checkout); persist();
 	}
@@ -4275,7 +4242,7 @@ async function openCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: numbe
 			event(ledger, `re-parented ${candidate.slice(0, 12)} onto origin/main ${parentMoved.to.slice(0, 12)} as ${publish.slice(0, 12)}; reviewed diff ${(reviewed ?? "").slice(0, 12)} byte-identical (parent was ${parentMoved.from.slice(0, 12)})`);
 		}
 		const result: PrCiVerdict = { state: "pending", sha: publish, pr, url: data.pr?.url ?? null, detail: "waiting for hosted checks on the opened pull request", failed: [] }; ledger.prCi = result; persist(); return result;
-	} finally { const removed = await sh([ovnfs, "rm", name], { cwd: ledger.repo, env, timeoutS }); if (removed.rc === 0) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout); }
+	} finally { const settled = await settlePipelineCheckout({ name, repo: ledger.repo, env, run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, role: "pr" }); if (settled?.removed === true) ledger.checkouts = ledger.checkouts.filter((entry) => entry !== checkout); }
 }
 
 function prCiDetail(ci: PrCiVerdict): string {
@@ -4689,7 +4656,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			// notes it sends here are the ones where that re-parent was refused — a conflict or a changed patch.
 			// Those are the same parent-moved disposition this branch already gives a NOT_TIP land: the bead goes
 			// back to a builder on the new tip, and never blocks as an unknown land rc.
-			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|EXACT_PARENT_REBASED_NEEDS_REVIEW|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
+			if (/EXACT_PARENT_NOT_TIP|EXACT_PARENT_CHANGED|EXACT_PARENT_REBASE_CONFLICT|QUEUE_REBASE_CONFLICT|EXACT_PARENT_REBASE_CHANGED|EXACT_PARENT_REBASED_NEEDS_REVIEW|PARENT MOVED|PARENT-MOVED|NOT_TIP/.test(upper)) {
 				if (/LAND_EXACT_PARENT_CHANGED/.test(upper)) {
 					const fetched = await runGit(env, ledger.repo, ["fetch", "origin", "refs/heads/main"], timeoutS);
 					const tipRead = fetched.rc === 0 ? await runGit(env, ledger.repo, ["rev-parse", "--verify", "refs/remotes/origin/main"], timeoutS) : null;
@@ -4845,7 +4812,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	// acceptance commands and the landed SHA only, never the builder result.
 	const verifyName = checkoutName(ledger.bead, "verify", ledger.attempt);
 	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const created = await sh([ovnfs, "new", "--name", verifyName, "--rev", landed], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name: verifyName, role: "verifier" } });
+	const created = await sh([ovnfs, "new", "--name", verifyName, "--rev", landed], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name: verifyName, role: "verifier", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: landed } });
 	const checkoutPath = created.stdout.trim().split("\n").pop() ?? "";
 	if (created.rc !== 0 || checkoutPath === "" || !checkoutPath.startsWith("/")) {
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout at landed ${landed} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
@@ -5690,7 +5657,7 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		event(existing, `saved builder checkout ${checkout.name} head ${head.stdout.trim().slice(0, 12)} as ${ref}`);
 		const keepWork = await keepBuilderWork(env, existing, checkout, timeoutS);
 		if (!keepWork.keep) continue;
-		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS);
+		await removeCheckout(env, existing, path, checkout, keepWork.snapshot, opts.repo, timeoutS, undefined, ref);
 	}
 	if (!saved && candidate !== null && (await runGit(env, opts.repo, ["cat-file", "-e", `${candidate}^{commit}`], timeoutS)).rc === 0) {
 		const made = await runGit(env, opts.repo, ["update-ref", ref, candidate], timeoutS);

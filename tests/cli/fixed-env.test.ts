@@ -121,7 +121,10 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	git("config", "user.email", "fixture@example.invalid");
 	git("add", "--", "scripts", "src", "tests", ".github");
 	git("commit", "-qm", "[test] fixture");
-	const argv = ["/bin/sh", join(kit, "scripts/full-suite-verdict.sh"), "--repo", repo,
+	// This fixture must not inherit the caller's live quarantine rows. Its private
+	// source boundary carries the empty list the store resolves beside its own path.
+	writeFileSync(join(repo, "tests/flake-quarantine.json"), "[]\n");
+	const argv = ["/bin/sh", join(repo, "scripts/full-suite-verdict.sh"), "--repo", repo,
 		"--commit", "HEAD", "--judge-role", "main", "--cache-dir", cache];
 	const firstRun = await runFixtureAsync(argv, { cwd: kit, env: env(`${poison}:/usr/bin:/bin`), floor_s: 30 });
 	expect({ rc: firstRun.rc, out: text(firstRun.stdout), err: text(firstRun.stderr) }).toMatchObject({ rc: 0 });
@@ -167,9 +170,13 @@ test("a real stored suite PASS is reused across caller shells and retains the ju
 	writeFileSync(identitySuite, `process.env.OMP_PATH = ${JSON.stringify(foreignOmp)};\n${identityControl}`);
 	git("add", "--", identityPath);
 	git("commit", "-qm", "[test] candidate mixed OMP identity");
+	// Planted: a quarantine row lacking evidence must still refuse the FAIL.
+	writeFileSync(join(repo, "tests/flake-quarantine.json"),
+		JSON.stringify([{ path: "tests/cli/operator-snapshot.test.ts", bead: "ompkit-5ijlp" }]));
 	const broken = await runFixtureAsync(argv, { cwd: kit, env: env(process.env.PATH!), floor_s: 30 });
 	expect(broken.rc).toBe(1);
 	expect(text(broken.stdout) + text(broken.stderr)).toContain("VERDICT FAIL");
+	expect(text(broken.stdout) + text(broken.stderr)).toContain("QUARANTINE_REFUSED");
 	const brokenLogs = readdirSync(cache).filter(name => name.endsWith(".log"))
 		.map(name => readFileSync(join(cache, name), "utf8")).join("\n");
 	expect(brokenLogs).toContain("OMP_PATH conflicts with the PATH-selected OMP launcher");

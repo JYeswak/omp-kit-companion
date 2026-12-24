@@ -15,8 +15,15 @@ type WidthModule = {
 // assert its presence (planted run fails by assertion, never on import).
 const widthMod: WidthModule = mod as unknown as WidthModule;
 
+const RUNTIME_BLOCK = [
+  "```json",
+  '{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-width fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}',
+  "```",
+  "",
+].join("\n");
+
 function widthPlan(): string {
-  return [
+  return [RUNTIME_BLOCK, ...[
     "```text",
     "### wide-bead — Touch two product files",
     "type: task priority: 1",
@@ -63,7 +70,7 @@ function widthPlan(): string {
     "- [a] Planted negative: wide-epic is not applied twice.",
     "NO-CLAIM: This fixture does not certify unrelated tracker state.",
     "```",
-  ].join("\n");
+  ]].join("\n");
 }
 
 test("over one product file: pure helper names only the wide executable bead", () => {

@@ -964,10 +964,10 @@ test("createScratch dirs release with now through the same path", () => {
 	mkdirSync(join(ownerRepo, ".git"), { recursive: true });
 	mkdirSync(ownerRoot, { recursive: true });
 	process.env.OMP_KIT_SCRATCH_ROOTS = ownerRoot;
-	const home = ownedTmp("now-home", { root: scratchParent, autoCleanup: false }).path;
-	cleanup.push(ownerRepo, home);
+	const home = ownedTmp("now-home", { root: scratchParent, autoCleanup: false }).path; cleanup.push(ownerRepo, home);
+	process.env.XDG_STATE_HOME = join(home, "state"); mkdirSync(process.env.XDG_STATE_HOME, { recursive: true, mode: 0o700 });
 	const created = createScratch("nowproof", ownerRepo, deps({ liveness: live }), { bin: "throwaway", purpose: "probe" }, false, join(home, "scratch-budgets.json"));
-	expect(created.ok).toBe(true);
+	expect(created.ok, JSON.stringify(created)).toBe(true);
 	cleanup.push(created.dir);
 	const released = releaseScratch(created.dir, home, deps({ liveness: live }), { bin: "throwaway", now: true });
 	expect(released).toMatchObject({ ok: true, changed: true, reason: "owner-released-deleted" });

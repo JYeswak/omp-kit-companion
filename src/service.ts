@@ -124,7 +124,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"load-watch": { name: "load-watch", label: "com.omp-kit.load-watch", kind: "interval", intervalSeconds: 60, runAtLoad: false,
 		ownedState: home => [{ path: join(kitStateDir(home), "load") }] },
 	"ci-poller": { name: "ci-poller", label: "com.omp-kit.ci-poller", kind: "interval", intervalSeconds: 60, runAtLoad: false,
-		ownedState: home => [{ path: join(kitStateDir(home), CACHE_NAME) }] },
+		ownedState: home => [{ path: join(kitStateDir(home), CACHE_NAME) }, { path: join(kitStateDir(home), "main-red.json") }] },
 	"claude-save": { name: "claude-save", label: "com.omp-kit.claude-save", kind: "interval", intervalSeconds: 3600, runAtLoad: false,
 		ownedState: home => [{ path: kitStateDir(home), names: name => CLAUDE_SAVE_RECEIPT.test(name) }] },
 	"am-retain": { name: "am-retain", label: "com.omp-kit.am-retain", kind: "interval", intervalSeconds: 3600, runAtLoad: false },
@@ -1237,8 +1237,8 @@ export function checkService(input: DoctorInput): ServiceCheck[] {
 	// running stays a warning.
 	const restartedDaemon = input.job.kind === "daemon" && input.print.lastExit === 143
 		&& input.print.state === "running" && input.print.pid !== null;
-	// SVCSKIP1 (ompkit-h3pto.44): exit 4 is this kit's DEFERRED attempt (SKIPPED-OVERLAP holder pid, SKIPPED-LOAD above
-	// the ceiling). It wrote nothing and failed nothing, so it is named as a skip; only a non-skip body failure warns.
+	// SVCSKIP1 (ompkit-h3pto.44): exit 4 is this kit's DEFERRED attempt (SKIPPED-OVERLAP holder pid).
+	// It wrote nothing and failed nothing, so it is named as a skip; only a non-skip body failure warns.
 	// The contract belongs to the kit's supervising launcher, so it covers only the jobs that run through it: a job
 	// whose own program is rendered directly (program set, lockedRun unset - autocut is one) keeps its own exit
 	// meanings, and scripts/autocut.sh documents 4 as "refused or failed". Treating that 4 as a skip would report a
@@ -1246,7 +1246,7 @@ export function checkService(input: DoctorInput): ServiceCheck[] {
 	const directProgram = input.job.program !== undefined && input.job.lockedRun !== true;
 	const deferredExit = input.print.lastExit === 4 && !restartedDaemon && !directProgram;
 	if (deferredExit) {
-		checks.push({ id: "last-exit", status: "PASS", message: `Last attempt deferred (exit 4: the job skipped this tick, e.g. an overlapping run or load above its ceiling) after ${input.print.runs ?? "?"} run(s); no mutation ran`, remediation: `No action: the schedule retries. Read omp-kit service logs ${input.job.name} --errors only if every attempt defers.` });
+		checks.push({ id: "last-exit", status: "PASS", message: `Last attempt deferred (exit 4: the job skipped this tick, e.g. an overlapping run) after ${input.print.runs ?? "?"} run(s); no mutation ran`, remediation: `No action: the schedule retries. Read omp-kit service logs ${input.job.name} --errors only if every attempt defers.` });
 	} else if (input.print.lastExit !== null && input.print.lastExit !== 0 && !restartedDaemon) {
 		checks.push({ id: "last-exit", status: "WARN", message: `Last exit code ${input.print.lastExit} after ${input.print.runs ?? "?"} run(s)`, remediation: `Run omp-kit service logs ${input.job.name} --errors to inspect the failure.` });
 	} else if (restartedDaemon) {

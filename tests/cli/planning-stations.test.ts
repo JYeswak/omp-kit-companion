@@ -6,6 +6,7 @@ import { runPlanningConvert } from "../../src/planning-convert.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const failureClass = "BLOCKED:admit:preflight";
+const STATIONS_RUNTIME_BLOCK = '```json\n{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-stations fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}\n```\n\n';
 const fullRoute = ["build", "review", "push/PR", "CI", "land", "verify", "close", "release", "install", "live use", "rollback"];
 
 function item(slug: string, dependency: string, type = "task"): string {
@@ -61,7 +62,7 @@ function checkPlan(markdown: string, states = ["CLOSED", failureClass, "BUILDING
 			writeFileSync(join(resultDir, `${bead}.json`), JSON.stringify({ v: 1, bead, repo: cwd, attempt: 1, state }));
 		}
 		const planPath = join(cwd, "PLAN.md");
-		writeFileSync(planPath, markdown);
+		writeFileSync(planPath, STATIONS_RUNTIME_BLOCK + markdown);
 		return runPlanningConvert({ planPath, mission: "stations", cwd, dbDir: join(cwd, "db") });
 	} finally {
 		scratch.cleanup();

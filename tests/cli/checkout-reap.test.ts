@@ -6,7 +6,11 @@ import { preserveCheckout, restorePreservedCheckout, supersessionVerdict, verify
 import { isPreservedManifest } from "../../src/checkout-reap-schema.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
-import { fixtureDeadlineS } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { __testing as censusTesting, collectCensus, censusDoctorFinding, validateCensusSnapshot, writeCensusSignal, type CensusInput, type CensusListRow } from "../../src/checkout-census.ts";
+import type { CheckoutOwnerStampV1 } from "../../src/checkout-owners.ts";
+import { evaluateTick } from "../../src/tick-loop.ts";
+import { validateJsonSchema } from "../../src/mcp-apply.ts";
 
 // CHECKOUT_REAP_MODULE lets scripts/plant-parent.sh run these tests against the parent commit's reaper.
 const reap = (await import(process.env.CHECKOUT_REAP_MODULE ?? "../../src/checkout-reap.ts")) as typeof CheckoutReap;
@@ -137,7 +141,7 @@ test.skipIf(process.platform !== "darwin")("CHECKOUTREAD1 the live native census
 		closeSync(fd);
 	}
 	expect(reap.makeDefaultOwnerState()(row)).toBe("none");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("CHECKOUTREAP2 idle clock: a restart-rewritten touched does not reset idleness, a recent real write refuses", () => {
 	const root = base();
@@ -599,3 +603,198 @@ test("preserve-then-reap plants", () => {
 	expect(whitespace.differences).toEqual(["whitespace: w.txt"]);
 	cleanupAllOwnedTmp();
 }, fixtureDeadlineS(180) * 1000);
+
+// ---------------------------------------------------------------------------------------------------
+// OVNFS-REAPER1 (ompkit-4ssfue.3): bounded executor, cursor/receipt, packaged broker/reaper assets.
+// The fixtures and controls live in checkout-reap-service.helpers.ts; these two boxes stay here.
+// The reaper module is the injected `reap` (CHECKOUT_REAP_MODULE), so the planted box runs red at the
+// parent, whose executor lacks the identity-fenced remover and the allocated-size probe.
+import {
+	REAPER_CONTROLS, budgetControl, cursorControl, fingerprintControl, isolationControl, leaseControl,
+	ownerLiveControl, ownWorkControl, reaperInstaller, unmeasuredControl,
+} from "./checkout-reap-service.helpers.ts";
+import * as reapService from "../../src/checkout-reap-service.ts";
+
+test("reaper-service control", () => {
+	for (const [name, check] of REAPER_CONTROLS) expect([name, check()]).toEqual([name, true]);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);
+
+test("reaper-service plants", () => {
+	for (const [name, check] of REAPER_CONTROLS) expect([name, check()]).toEqual([name, true]);
+
+	// Each seam omits one fence or budget rule; the named control assertion must fail, then hold again restored.
+	const plants: [string, keyof typeof reapService.__testing, () => boolean][] = [
+		["lease fence", "skipLeaseFence", leaseControl],
+		["stamp owner fence", "skipStampFence", ownerLiveControl],
+		["fingerprint fence", "skipFingerprintFence", fingerprintControl],
+		["budget guard", "ignoreBudget", budgetControl],
+		["row error isolation", "abortRunOnRowError", isolationControl],
+		["unmeasured bytes", "coerceUnmeasuredToZero", unmeasuredControl],
+		["cursor resume", "skipCursor", cursorControl],
+		["identity fence on remove", "skipFenceIdOnRemove", leaseControl],
+		["own-work gate", "skipOwnWorkGate", ownWorkControl],
+	];
+	for (const [label, seam, check] of plants) {
+		let held = false;
+		try {
+			reapService.__testing[seam] = true;
+			held = check();
+		} catch {
+			held = false;
+		} finally {
+			reapService.__testing[seam] = false;
+		}
+		expect([label, held]).toEqual([label, false]);
+		expect([label, check()]).toEqual([label, true]);
+	}
+	expect(reapService.__testing.skipAlarm).toBe(false);
+
+	// Packaged installer refusals: each refuses with its named code and preserves custody.
+	for (const mutation of ["missing-template", "missing-asset", "failed-bootstrap", "duplicate-service", "name-reuse", "changed-bytes"] as const)
+		expect([mutation, reaperInstaller(mutation)]).toEqual([mutation, true]);
+	cleanupAllOwnedTmp();
+}, fixtureDeadlineS(180) * 1000);
+
+// OVNFS-CENSUS1 (ompkit-4ssfue.5): scoped census, growth/loss guard, bytes, chief/doctor readback and schema.
+const CENSUS_NOW = Date.parse("2026-12-23T12:00:00Z");
+const OID_A = "a".repeat(40);
+const OID_B = "b".repeat(40);
+function censusStamp(name: string, expiresMs = CENSUS_NOW + DAY): CheckoutOwnerStampV1 {
+	const at = new Date(expiresMs).toISOString();
+	return { schema_version: 1, instance: "00000000-0000-4000-8000-000000000001", name, source: "/repo", base: null, seat: "seat-a", session: "session-census", pid: 4242, process_start: "seed", bead: "ompkit-census.1", purpose: "build", created_at: "2026-12-20T00:00:00.000Z", expires_at: at, expected_end: at };
+}
+function censusRow(name: string, extra: Partial<CensusListRow> = {}): CensusListRow {
+	return { name, path: `/checkouts/${name}`, source: "/repo", dirty: false, created: "2026-12-22T00:00:00.000Z", touched: "2026-12-23T11:00:00.000Z", session: "session-census", ...extra };
+}
+function censusInput(over: Partial<CensusInput> = {}): CensusInput {
+	return { now: CENSUS_NOW, source: "/repo", rows: [censusRow("a"), censusRow("b")], stamps: [censusStamp("a"), censusStamp("b")], serviceReceipts: [], terminalReceipts: [], unlandedFor: () => [], reachableOnMain: () => false, sizeFor: () => 1024, refsBytes: 100, bundlesBytes: 50, archivesBytes: 200, baseline: { at: new Date(CENSUS_NOW - 60_000).toISOString(), total: 2 }, ...over };
+}
+function censusCliEnv(home: string): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+	env.HOME = home; env.XDG_STATE_HOME = join(home, ".local", "state");
+	return env;
+}
+
+test("checkout-census control", async () => {
+	const g0 = collectCensus(censusInput());
+	expect(g0.baseline).toEqual({ status: "fresh", at: new Date(CENSUS_NOW - 60_000).toISOString(), total: 2, growth: 0 });
+	expect([g0.verdict.status, g0.verdict.exit_code, g0.verdict.code]).toEqual(["OK", 0, "OK"]);
+	const g1 = collectCensus(censusInput({ baseline: { at: new Date(CENSUS_NOW - 60_000).toISOString(), total: 1 } }));
+	expect([g1.baseline.growth, g1.verdict.exit_code, g1.verdict.code]).toEqual([1, 1, "GROWTH"]);
+	expect(collectCensus(censusInput({ baseline: null })).baseline).toEqual({ status: "missing", at: null, total: null, growth: null });
+	const stale = collectCensus(censusInput({ baseline: { at: new Date(CENSUS_NOW - 2 * DAY).toISOString(), total: 1 } }));
+	expect([stale.baseline.status, stale.baseline.growth, stale.verdict.exit_code]).toEqual(["stale", null, 0]);
+
+	// T5 loss 0/2 vs 1/2 with duplicate expected OID, consuming service and terminal custody receipts.
+	const lossInput = censusInput({
+		unlandedFor: (row) => row.name === "a" ? [OID_A, OID_A] : [OID_B],
+		serviceReceipts: [{ preserved_oids: [OID_A, OID_B] }],
+		terminalReceipts: [{ schema_version: 1, kind: "settle", name: "removed", at: "2026-12-23T10:00:00.000Z", custody: { unlanded: [OID_A, OID_B] } }],
+	});
+	const l0 = collectCensus(lossInput);
+	expect(l0.lost_commits).toMatchObject({ lost: 0, denominator: 2, expected_oids: [OID_A, OID_B] });
+	expect(l0.receipts).toEqual({ service: 1, terminal: 1, invalid_terminal: 0 });
+	expect([l0.verdict.exit_code, l0.verdict.code]).toEqual([0, "OK"]);
+	const l1 = collectCensus({ ...lossInput, serviceReceipts: [{ preserved_oids: [OID_B] }] });
+	expect(l1.lost_commits).toMatchObject({ lost: 1, denominator: 2, lost_oids: [OID_A] });
+	expect([l1.verdict.exit_code, l1.verdict.code]).toEqual([1, "LOST_COMMITS"]);
+
+	// T5 unknown owner/touched/size vs measured zero bytes.
+	const unk = collectCensus(censusInput({
+		rows: [censusRow("a", { touched: null }), censusRow("b", { touched: null })],
+		stamps: [censusStamp("b")], sizeFor: () => null,
+		refsBytes: null, bundlesBytes: null, archivesBytes: null,
+	}));
+	expect(unk.counts.unknown).toEqual({ owner: 1, touched: 2, size: 2 });
+	expect(unk.bytes).toMatchObject({ rows: 0, unknown_rows: 5, total: null });
+	expect(unk.rows[0]).toMatchObject({ size_bytes: null, size_known: false, touched_known: false, owner: "unknown" });
+	const zero = collectCensus(censusInput({
+		stamps: [], rows: [censusRow("a")], unlandedFor: () => [], sizeFor: () => 0,
+		refsBytes: 0, bundlesBytes: 0, archivesBytes: 0, baseline: { at: new Date(CENSUS_NOW - 60_000).toISOString(), total: 1 },
+	}));
+	expect(zero.bytes).toMatchObject({ rows: 0, unknown_rows: 0, total: 0 });
+	expect(zero.counts.unknown).toEqual({ owner: 1, touched: 0, size: 0 });
+
+	// T5 one orphan threshold: non-live unlanded row fires; live owner with unlanded stays quiet.
+	const orphan = collectCensus(censusInput({ stamps: [censusStamp("b")], unlandedFor: (row) => row.name === "a" ? [OID_A] : [] }));
+	expect(orphan.thresholds).toEqual({ orphaned_unlanded: 1, lost_commits: 1, growth: 1 });
+	expect(orphan.counts.orphaned_unlanded).toBe(1);
+	expect([orphan.verdict.status, orphan.verdict.exit_code, orphan.verdict.code]).toEqual(["FINDINGS", 1, "ORPHANED_UNLANDED"]);
+	const live = collectCensus(censusInput({ unlandedFor: (row) => row.name === "a" ? [OID_A] : [], serviceReceipts: [{ preserved_oids: [OID_A] }] }));
+	expect([live.counts.orphaned_unlanded, live.verdict.exit_code]).toEqual([0, 0]);
+
+	// Chief/doctor readback from the same snapshot.
+	const root = base();
+	const stateDir = join(root, "chief-state");
+	const signalPath = writeCensusSignal(orphan, stateDir);
+	expect(signalPath).toBe(join(stateDir, "signals", "checkout-census.json"));
+	const tick = evaluateTick(stateDir);
+	expect(tick.signals.census).toMatchObject({ status: "RED" });
+	expect(tick.signals.census?.reason).toContain("ORPHANED_UNLANDED");
+	const doctor = censusDoctorFinding(orphan, "/repo");
+	expect(doctor.status).toBe("FAIL");
+	expect(doctor.reason).toContain("orphaned_unlanded=1");
+	expect(doctor.reason).toContain("lost_commits=1/1");
+	expect(doctor.recommended_action).toContain("omp-kit checkouts census --source /repo");
+	expect(censusDoctorFinding(g0, "/repo")).toMatchObject({ status: "OK", component: "checkouts" });
+	// T11 published schema (valid and invalid fixtures) and CLI refusal next action.
+	const schema = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "src", "checkout-census.schema.json"), "utf8")) as unknown;
+	expect(validateJsonSchema(orphan, schema)).toEqual([]);
+	expect(validateJsonSchema({ ...orphan, counts: { ...orphan.counts, orphaned_unlanded: -1 } }, schema).length).toBeGreaterThan(0);
+	expect(validateCensusSnapshot(orphan)).toEqual([]);
+	expect(validateCensusSnapshot({ ...orphan, rows: "not-rows" }).length).toBeGreaterThan(0);
+	const home = join(root, "home");
+	mkdirSync(home, { recursive: true });
+	const refusal = await runFixture([process.execPath, join(import.meta.dir, "..", "..", "src", "cli.ts"),
+		"checkouts", "census", "--source", "relative/dir", "--json"],
+		{ cwd: join(import.meta.dir, "..", ".."), env: censusCliEnv(home), floor_s: fixtureDeadlineS(30) });
+	expect(refusal.rc).toBe(2);
+	const envelope = JSON.parse(new TextDecoder().decode(refusal.stdout)) as { data: { census: unknown }; errors: { code: string; remediation: string }[] };
+	expect(envelope.data.census).toBeNull();
+	expect(envelope.errors[0]).toMatchObject({ code: "CENSUS_SOURCE_INVALID" });
+	expect(envelope.errors[0]?.remediation).toContain("--source ABS_DIR");
+	expect(envelope.errors[0]?.remediation).toContain("no checkout was changed");
+}, fixtureDeadlineS(90) * 1000);
+
+test("checkout-census plants", () => {
+	const plantedInput = censusInput({
+		rows: [censusRow("a")], stamps: [], unlandedFor: () => [OID_A],
+		serviceReceipts: [{ preserved_oids: [OID_A] }], sizeFor: () => null,
+		refsBytes: 0, bundlesBytes: 0, archivesBytes: 0,
+		baseline: { at: new Date(CENSUS_NOW - 60_000).toISOString(), total: 1 },
+	});
+	const control = (): boolean => {
+		const snapshot = collectCensus(plantedInput);
+		return snapshot.counts.orphaned_unlanded === 1 && snapshot.verdict.exit_code === 1
+			&& snapshot.verdict.code === "ORPHANED_UNLANDED" && snapshot.bytes.total === null
+			&& snapshot.counts.unknown.size === 1 && snapshot.lost_commits.denominator === 1;
+	};
+	expect(control()).toBe(true);
+	try {
+		censusTesting.clampOrphans = true;
+		const clamped = collectCensus(plantedInput);
+		expect(clamped.counts.orphaned_unlanded).toBe(0);
+		expect([clamped.verdict.exit_code, clamped.verdict.code]).toEqual([0, "OK"]);
+		expect(control()).toBe(false);
+	} finally { censusTesting.clampOrphans = false; }
+	try {
+		// Plant 2: coerce unknown bytes to zero; row size, unknown count and total assertion fail.
+		censusTesting.coerceUnknownBytes = true;
+		const coerced = collectCensus(plantedInput);
+		expect(coerced.rows[0]?.size_bytes).toBe(0);
+		expect(coerced.counts.unknown.size).toBe(0);
+		expect(coerced.bytes).toMatchObject({ unknown_rows: 0, total: 0 });
+		expect(control()).toBe(false);
+	} finally { censusTesting.coerceUnknownBytes = false; }
+	try {
+		// Plant 3: omit the expected OID; denominator drops from 1 to 0 and the loss assertion fails.
+		censusTesting.omitExpectedOid = true;
+		const omitted = collectCensus(plantedInput);
+		expect(omitted.lost_commits.denominator).toBe(0);
+		expect(omitted.lost_commits.expected_oids).toEqual([]);
+		expect(control()).toBe(false);
+	} finally { censusTesting.omitExpectedOid = false; }
+	expect(control()).toBe(true);
+}, fixtureDeadlineS(60) * 1000);

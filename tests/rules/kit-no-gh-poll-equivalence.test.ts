@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseCaseCorpus } from "../../src/case-corpus.ts";
 import { OMP_SRC, loadRuleFile } from "../../scripts/rule-class.ts";
+import { lintCondition } from "../../scripts/regex-budget.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -129,6 +130,14 @@ function longNearMisses(): string[] {
 	];
 }
 
+test("the current polling precheck passes RX1 shape while a leading assertion is refused", () => {
+	const condition = loadRuleFile(join(root, "rules/kit-no-gh-poll.md")).rule.condition?.[1];
+	if (condition === undefined) throw new Error("missing shell-loop polling condition");
+	expect(lintCondition(condition)).toEqual([]);
+	const rejected = String.raw`(?i)^(?=[\s\S]*gh)[\s\S]*?(?:for\b(?<=x*for)|while\b(?<=x*while))`;
+	expect(lintCondition(rejected)).toEqual(["LEADING_LOOKAROUND", "UNBOUNDED_LOOKBEHIND_WITHOUT_LITERAL"]);
+});
+
 test("kit-no-gh-poll cost rewrite preserves every verdict", async () => {
 	const loaded = loadRuleFile(join(root, "rules/kit-no-gh-poll.md"));
 	expect(loaded.name).toBe("kit-no-gh-poll");
@@ -169,6 +178,10 @@ test("kit-no-gh-poll cost rewrite preserves every verdict", async () => {
 	for (const cmd of generated) wires.push({ name: "generated", wire: JSON.stringify({ command: cmd }) });
 	for (const cmd of BOUNDARY_COMMANDS) wires.push({ name: `boundary:${cmd.slice(0, 40)}`, wire: JSON.stringify({ command: cmd }) });
 	for (const cmd of longNearMisses()) wires.push({ name: `near-miss:${cmd.length}B`, wire: JSON.stringify({ command: cmd }) });
+	for (const command of [...BOUNDARY_COMMANDS, ...longNearMisses()]) {
+		wires.push({ name: "raw shell", wire: command });
+		wires.push({ name: "noncanonical JSON", wire: JSON.stringify({ cwd: ".", command }) });
+	}
 	wires.push({ name: "live-wire", wire: JSON.stringify({ command: readFileSync(join(root, "scripts/e2e-live.sh"), "utf8") }) });
 
 	const checks = [

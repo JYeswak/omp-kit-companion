@@ -23,6 +23,8 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
 import kitlib_run  # noqa: E402  (bounded subprocess runner; one implementation)
+from release_signing_policy import SIGNING_CONFIG, hosted_notarized_digest, is_sha256 as _sha256, read_darwin_signing  # noqa: E402
+from release_tag_receipt import expected_tag_ack, read_creation_ack, write_creation_receipt  # noqa: E402
 
 SHIPPING_PLATFORMS = (
     "darwin-arm64-none",
@@ -36,11 +38,6 @@ RELEASE_PIPELINE_MODE = "ci-pipeline"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 OWNER_WORKFLOW = ".github/workflows/release-train.yml"
 ALLOCATION_PROTOCOL = "rolling-release-allocation-v1"
-# DEVID-SIGN-V1 (docs/release-signing.md): the exact source's checked-in darwin signing mode. "developer-id" means the
-# local Developer ID signer dispatches its tag-ref signing run and the publisher only tags it; "adhoc" (and every
-# source that predates the switch) keeps the publisher-dispatched path.
-SIGNING_CONFIG = "scripts/release-signing.json"
-DARWIN_SIGNING_MODES = ("adhoc", "developer-id")
 
 
 class UnboundQualification(ValueError):
@@ -61,13 +58,7 @@ def darwin_signing(source_sha: str) -> str:
     """The darwin signing mode the exact source declares; a source without the switch is "adhoc"."""
     if not _git_sha(source_sha):
         raise ValueError("signing-mode source is not an exact commit")
-    if not _command(["git", "ls-tree", source_sha, "--", SIGNING_CONFIG]):
-        return "adhoc"
-    config = json.loads(_command(["git", "show", f"{source_sha}:{SIGNING_CONFIG}"]))
-    mode = config.get("darwin_signing") if isinstance(config, dict) and config.get("schema_version") == 1 else None
-    if mode not in DARWIN_SIGNING_MODES:
-        raise ValueError(f"{SIGNING_CONFIG} at {source_sha} declares no valid darwin_signing mode")
-    return mode
+    return read_darwin_signing(source_sha, _command)
 
 
 def devid_protocol(source_sha: str) -> bool:
@@ -82,12 +73,6 @@ def stable_version(value: Any) -> bool:
     return len(parts) == 3 and all(
         part.isascii() and part.isdigit() and (part == "0" or not part.startswith("0"))
         for part in parts
-    )
-
-
-def _sha256(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(
-        char in "0123456789abcdef" for char in value
     )
 
 
@@ -740,9 +725,13 @@ def _verify_final(args: argparse.Namespace) -> int:
     _current_attempt(args.repository, run)
     attempt = run["run_attempt"]
     required = required_candidate_artifacts(attempt) | {f"release-selection-attempt-{attempt}"}
+    hosted_receipt_name = None
     if args.phase == "qualify":
         if binding.get("qualification_run_id") != args.run_id:
             raise ValueError("selection names another qualification run")
+        if darwin_signing(args.source_sha) == "hosted-developer-id":
+            hosted_receipt_name = f"hosted-notarization-receipt-attempt-{attempt}"
+            required |= {f"hosted-notarized-darwin-arm64-none-attempt-{attempt}", hosted_receipt_name}
     else:
         required -= {f"native-receipt-{platform}-{track}-attempt-{attempt}" for platform in SHIPPING_PLATFORMS for track in NATIVE_TRACKS}
         required |= {f"sbom-{platform}-attempt-{attempt}" for platform in SHIPPING_PLATFORMS}
@@ -769,6 +758,10 @@ def _verify_final(args: argparse.Namespace) -> int:
         _require_native_staging(args.repository, run, artifacts, index, args.source_sha, omp_versions)
     if args.phase == "sign":
         _require_signed_consumers(args.repository, run, artifacts, index, Path(args.index).read_bytes(), args.source_sha)
+    if hosted_receipt_name is not None:
+        row = next(row for row in artifacts["artifacts"] if row.get("name") == hosted_receipt_name)
+        receipt = _artifact_files(args.repository, row, {"notarization.json"})["notarization.json"]
+        _write_outputs({"hosted_darwin_sha256": hosted_notarized_digest(receipt, args.source_sha, args.version)})
     print(f"FINAL=verified source_sha={args.source_sha} version={args.version} phase={args.phase}")
     return 0
 
@@ -1312,9 +1305,11 @@ def _drive(args: argparse.Namespace) -> int:
             return _store_plan(args, {"kind": "skip"})
         # Signing runs from the eventual source tag, not this owner's main
         # checkout. Compare its implementation, never a manually bumped label.
-        signer_inputs = [RELEASE_WORKFLOW, ".github/workflows/ci.yml", "scripts/release_reuse.py",
-                         "scripts/native-candidate.py", "tests/e2e/real-home-journey.sh",
-                         "scripts/devid_release.py", "packaging/macos/omp-kit.entitlements.plist", SIGNING_CONFIG]
+        signer_inputs = [RELEASE_WORKFLOW, ".github/workflows/ci.yml", "scripts/release_reuse.py", "scripts/release_tag_receipt.py",
+                         "scripts/native-candidate.py", "tests/e2e/real-home-journey.sh", "scripts/devid_release.py",
+                         "packaging/macos/omp-kit.entitlements.plist", SIGNING_CONFIG, "scripts/release_signing_policy.py"]
+        if darwin_signing(head) == "hosted-developer-id":
+            signer_inputs.append("scripts/sign-qualified-darwin.sh")
         source_signer = _command(["git", "ls-tree", sha, "--", *signer_inputs])
         owner_signer = _command(["git", "ls-tree", head, "--", *signer_inputs])
         if len(source_signer.splitlines()) != len(signer_inputs) or source_signer != owner_signer:
@@ -1964,8 +1959,7 @@ def _repair_release(args: argparse.Namespace) -> int:
     return 0
 
 
-def _require_created_ref(args: argparse.Namespace) -> int:
-    """Only the acknowledged creator may dispatch the first signing run."""
+def _validated_push_ack(args: argparse.Namespace) -> str:
     if not _git_sha(args.source_sha):
         raise ValueError("tag creation source is not an exact commit")
     if not stable_version(args.version):
@@ -1973,11 +1967,11 @@ def _require_created_ref(args: argparse.Namespace) -> int:
     if (not args.destination or args.destination != args.destination.strip()
             or any(char in args.destination for char in "\r\n\t")):
         raise ValueError("tag creation destination is malformed")
-    expected = f"*\t{args.source_sha}:refs/tags/v{args.version}\t[new tag]"
-    lines = Path(args.ack).read_text(encoding="utf-8").splitlines()
-    if (args.push_status != 0 or len(lines) != 3 or lines[0] != f"To {args.destination}"
-            or lines[1] != expected or lines[2] != "Done"):
-        raise ValueError("OUTCOME_UNKNOWN: no unique exact new-tag creation acknowledgment; signing not dispatched")
+    return read_creation_ack(args)
+
+
+def _require_created_ref(args: argparse.Namespace) -> int:
+    _validated_push_ack(args)
     return 0
 
 
@@ -2037,22 +2031,8 @@ def _probe_source(args: argparse.Namespace) -> int:
 
 
 def _tag_creation_receipt(args: argparse.Namespace) -> int:
-    """Persist the creator's exact acknowledgment before the signing effect."""
-    _require_created_ref(args)
-    selection = _read_json(args.selection)
-    if (selection.get("source_sha") != args.source_sha or selection.get("version") != args.version
-            or selection.get("repository") != args.repository):
-        raise ValueError("tag creator receipt differs from the authorized allocation")
-    receipt = {
-        "schema_version": 1, "repository": args.repository,
-        "publisher_id": args.publisher_id, "publisher_attempt": args.publisher_attempt,
-        "selection": selection, "destination": args.destination,
-        "ack": Path(args.ack).read_text(encoding="utf-8"), "push_status": args.push_status,
-    }
-    target = Path(args.output)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
-    return 0
+    ack = _validated_push_ack(args)
+    return write_creation_receipt(args, _read_json(args.selection), ack)
 
 
 def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], titles: set[str],
@@ -2082,14 +2062,21 @@ def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], ti
             jobs = [job for page in pages for job in page["jobs"]]
             if not pages or len(jobs) != pages[0].get("total_count"):
                 raise ValueError("prior publisher job snapshot is incomplete")
-            tag_jobs = [job for job in jobs if job.get("name") == "tag-qualified"]
             step_name = ("Dispatch signing after durable creation acknowledgment" if creator
                          else "Revalidate exact qualified authority immediately before tag creation")
-            if (len(tag_jobs) != 1 or tag_jobs[0].get("run_id") != row["id"]
-                    or tag_jobs[0].get("status") != "completed"):
+            # The SSH producer used one job; the HTTPS producer separates read-only authority,
+            # the protected write token and dispatch. Judge the effect-bearing step in either layout.
+            jobs_by_name = {job.get("name") for job in jobs}
+            split = "tag-authority" in jobs_by_name or "dispatch-tag-signing" in jobs_by_name
+            name = ("dispatch-tag-signing" if creator else "tag-authority") if split else "tag-qualified"
+            matching = [job for job in jobs if job.get("name") == name]
+            if (len(matching) != 1 or matching[0].get("run_id") != row["id"]
+                    or matching[0].get("status") != "completed"):
                 raise ValueError("prior publisher tag job is unresolved")
-            steps = [step for step in tag_jobs[0].get("steps", []) if step.get("name") == step_name]
-            if len(steps) != 1 or steps[0].get("status") != "completed" or steps[0].get("conclusion") != "skipped":
+            steps = [step for step in matching[0].get("steps", []) if step.get("name") == step_name]
+            skipped_job = split and creator and not steps and matching[0].get("conclusion") == "skipped"
+            skipped_step = len(steps) == 1 and steps[0].get("status") == "completed" and steps[0].get("conclusion") == "skipped"
+            if not (skipped_job or skipped_step):
                 raise ValueError("OUTCOME_UNKNOWN: prior publisher may have dispatched signing; never retry")
             after = _api(repository, endpoint)
             keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at", "status", "conclusion")
@@ -2145,14 +2132,14 @@ def _recover_tag_creation(args: argparse.Namespace) -> int:
             if checked is None:
                 continue
             receipt = json.loads(_artifact_files(args.repository, checked, {"tag-creation.json"})["tag-creation.json"])
-            destination = f"github.com:{args.repository}.git"
-            expected_ack = f"To {destination}\n*\t{source}:refs/tags/v{version}\t[new tag]\nDone\n"
+            destinations = (f"github.com:{args.repository}.git", f"https://github.com/{args.repository}.git")
+            destination = receipt.get("destination") if isinstance(receipt, dict) else None
             if (not isinstance(receipt, dict) or receipt.get("schema_version") != 1
                     or receipt.get("repository") != args.repository or receipt.get("publisher_id") != str(row["id"])
                     or receipt.get("publisher_attempt") != attempt
-                    or receipt.get("selection") != selection or receipt.get("destination") != destination
+                    or receipt.get("selection") != selection or destination not in destinations
                     or type(receipt.get("push_status")) is not int or receipt["push_status"] != 0
-                    or receipt.get("ack") != expected_ack):
+                    or receipt.get("ack") != expected_tag_ack(destination, source, version)):
                 raise ValueError("tag recovery creator artifact differs from exact native allocation/acknowledgment")
             after = _api(args.repository, endpoint)
             keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at",

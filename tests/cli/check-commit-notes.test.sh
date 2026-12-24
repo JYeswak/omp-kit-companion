@@ -167,5 +167,29 @@ git -C "$N" add scripts/a.sh
 out=$(commit "$N" -m "[test] fix a x-1")
 check "$?" "0" "no-changelog-dir-pass" "x" "x"
 
+# 9. batch guard: 60 changed fragments must not become 60 git processes. The old
+# one-process-per-fragment loop exceeds the shim count and turns this red.
+R=$(new_repo batch-guard)
+for i in $(seq 1 59); do printf '### Fixed\n\n- fragment %s\n' "$i" > "$R/changelog.d/bead-$i.md"; done
+printf '### Fixed\n\n- x\n' > "$R/changelog.d/1.md"
+printf 'echo a\n' > "$R/scripts/a.sh"
+git -C "$R" add scripts/a.sh changelog.d
+M="$TMP/batch-message"
+printf '[test] batch guard\n\nBead: x-1\n' > "$M"
+BIN="$TMP/batch-bin"
+mkdir -p "$BIN"
+COUNT="$TMP/batch-git-calls"
+: > "$COUNT"
+# shellcheck disable=SC2016
+printf '%s\n' '#!/bin/sh' 'printf x >> "$COUNT"' 'exec /usr/bin/git "$@"' > "$BIN/git"
+chmod +x "$BIN/git"
+if out=$(cd "$R" && PATH="$BIN:$PATH" COUNT="$COUNT" sh "$(dirname -- "$INSTALLER")/check-commit-notes.sh" "$M" 2>&1); then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf 'FAIL batch-60-fragments-pass: rc=%s out<<<%s>>>\n' "$?" "$out"
+fi
+calls=$(tr -d ' ' < "$COUNT" | wc -c | tr -d ' ')
+if [ "$calls" -le 20 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL batch-git-call-budget: calls=%s\n' "$calls"; fi
+
 printf 'check-commit-notes: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" = "0" ]

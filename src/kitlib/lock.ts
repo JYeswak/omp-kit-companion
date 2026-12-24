@@ -243,7 +243,7 @@ function privateDir(path: string, create: "single" | "parents"): void {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw ioError(path, error, "lstat");
 		try {
-			if (create === "parents") mkdirSync(parentPath(path), { recursive: true });
+			if (create === "parents") mkdirSync(parentPath(path), { recursive: true, mode: 0o700 });
 			mkdirSync(path, { mode: 0o700 });
 			info = lstatSync(path);
 		} catch (inner) {

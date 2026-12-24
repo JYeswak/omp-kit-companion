@@ -37,6 +37,35 @@ function fixtureRuleCopy(fileName: string, source: string): { dir: string; name:
 
 const cleanup = (dir: string) => { if (dir) rmSync(dir, { recursive: true, force: true }); };
 
+test("nested-quantifier reminder short-circuits the literal JSON near-miss before checking exclusions", () => {
+	const previous = String.raw`\((?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)[^)\n]{0,40}[+*]\)[+*{]`;
+	const pattern = loadRuleFile(join(root, "rules/kit-regex-engineering.md")).rule.condition![3]!;
+	const baseline = new RegExp(previous);
+	const candidate = new RegExp(pattern);
+	for (const input of ["(a+)+", "(a*){2}", "(a+)?", "regexploit (a+)+", "(a+)+ regex-engineering",
+		`regexploit${" ".repeat(41)}(a+)+`, `${"(".repeat(72)}(a+)+`, `(a\n+)+`]) {
+		for (const wire of [input, JSON.stringify({ path: "src/probe.ts", content: input })]) {
+			const want = baseline.exec(wire);
+			const got = candidate.exec(wire);
+			expect(got === null ? null : [got[0], got.index]).toEqual(want === null ? null : [want[0], want.index]);
+		}
+	}
+	const wire = JSON.stringify({ path: "src/rx-write-edit-probe.ts", content: "(".repeat(16_384) });
+	const cost = (re: RegExp) => {
+		const start = process.threadCpuUsage();
+		const matched = re.test(wire);
+		const spent = process.threadCpuUsage(start);
+		expect(matched).toBe(false);
+		return spent.user + spent.system;
+	};
+	const before: number[] = [], after: number[] = [];
+	for (let i = 0; i < 5; i++) {
+		if (i % 2 === 0) { before.push(cost(baseline)); after.push(cost(candidate)); }
+		else { after.push(cost(candidate)); before.push(cost(baseline)); }
+	}
+	expect(medianMs(after)).toBeLessThan(medianMs(before) / 2);
+});
+
 test("near-miss threshold requires both super-quadratic growth and absolute cost", () => {
 	expect(failsNearMissBudget([1, 2, 4])).toBe(false);
 	expect(failsNearMissBudget([1, 10, 26])).toBe(false);

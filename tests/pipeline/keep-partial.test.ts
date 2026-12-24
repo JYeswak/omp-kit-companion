@@ -87,7 +87,8 @@ if cmd == "ls":
         rows = [r for r in rows if r.get("checkout") == target]
         path = os.path.join(root, target)
         if os.path.isdir(path):
-            checkouts.append({"id": "instance-" + target, "name": target, "path": path})
+            checkouts.append({"id": "instance-" + target, "name": target, "path": path,
+                              "source": os.getcwd(), "dirty": True, "touched": "2020-01-01T00:00:00Z"})
     if os.environ.get("SNAP_LS_EMPTY") == "1":
         rows = []
     print(json.dumps({"checkouts": checkouts, "snapshots": rows}))
@@ -95,6 +96,10 @@ if cmd == "ls":
 if cmd == "rm":
     name = args[1]
     sticky = "--sticky-snapshots" in args[2:]
+    if "--if-id" in args and args[args.index("--if-id") + 1] != "instance-" + name:
+        sys.exit(4)
+    if "--if-touched" in args and args[args.index("--if-touched") + 1] != "2020-01-01T00:00:00Z":
+        sys.exit(4)
     shutil.rmtree(os.path.join(root, name), ignore_errors=True)
     if not sticky or os.environ.get("SNAP_DROP_STICKY") == "1":
         remove_snap(name)

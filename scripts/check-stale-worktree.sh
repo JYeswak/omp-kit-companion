@@ -11,8 +11,11 @@
 #       R1, always on: a hunk that re-adds the blamed commits' pre-image is
 #       a revert regardless of what else it adds — the combined pre-image
 #       (non-empty) is a sub-multiset of the hunk's added lines, compared
-#       after trimming trailing whitespace, count-aware. Only Revert: or
-#       Supersedes: admits it; an Authored-On base never does.
+#       after trimming trailing whitespace, count-aware. A hunk that adds no
+#       replacement is a pure deletion, and is a revert when the staged file
+#       blob restores a version of the path that existed before the blamed
+#       commit. A replacement with a new value is not a revert. Only Revert:
+#       or Supersedes: admits an R1 revert; an Authored-On base never does.
 #       R2, everything else: an edit to new content, or a deletion of lines
 #       a peer only added, is exempt only by provenance, not by bytes. A
 #       blamed commit already contained in the message's single
@@ -164,13 +167,33 @@ else
 	bead=$(grep -E -m1 '^[[:space:]]*[Bb]ead:[[:space:]]*[A-Za-z0-9._-]+' "$msg" 2>/dev/null | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//')
 	reverts=$(grep -E -o '^[[:space:]]*[Rr]evert:[[:space:]]*[0-9a-fA-F]{7,64}|^[[:space:]]*[Ss]upersedes:[[:space:]]*[0-9a-fA-F]{7,64}' "$msg" 2>/dev/null | sed -e 's/^[^:]*:[[:space:]]*//')
 	# R2 (STALEEXACT1 rework, ompkit-1ra0d.132): at most ONE distinct
-	# Authored-On base, and only from the message's trailer block. Any
-	# mention counts as a claim: malformed, body-only or conflicting
-	# claims grant no exemption and must not be replaced with HEAD.
+	# Authored-On base, from the message's trailer block. Any mention counts
+	# as a claim: malformed, body-only or conflicting claims grant no
+	# exemption and must not be replaced with HEAD. A trailer block written
+	# directly after body prose (no blank line) is still the author's trailer
+	# block even though Git parses none: use the contiguous trailer-shaped
+	# run at the end, where a prose line stops the run.
 	authored_on=""
 	if grep -qi 'authored-on' "$msg" 2>/dev/null; then
 		authored_claimed=1
-		authored_on=$(git interpret-trailers --parse < "$msg" 2>/dev/null | grep -E -o '^[Aa]uthored-[Oo]n:[[:space:]]*[0-9a-fA-F]{7,64}[[:space:]]*$' | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//' | sort -u)
+		authored_block=$(git interpret-trailers --parse < "$msg" 2>/dev/null)
+		case "$authored_block" in
+			*[Aa]uthored-[Oo]n:*) ;;
+			*)
+				authored_block=$(awk '
+					{ line[NR] = $0 }
+					END {
+						last = NR
+						while (last >= 1 && line[last] ~ /^[[:space:]]*$/) last--
+						start = last + 1
+						for (i = last; i >= 1; i--) {
+							if (line[i] ~ /^[A-Za-z][-A-Za-z0-9]*:[[:space:]]/) start = i
+							else break
+						}
+						for (i = start; i <= last; i++) print line[i]
+					}' "$msg" 2>/dev/null) ;;
+		esac
+		authored_on=$(printf '%s\n' "$authored_block" | grep -E -o '^[Aa]uthored-[Oo]n:[[:space:]]*[0-9a-fA-F]{7,64}[[:space:]]*$' | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//' | sort -u)
 		authored_first=$(printf '%s\n' "$authored_on" | sed -n '1p')
 		[ "$authored_first" = "$authored_on" ] || authored_on=""
 	fi
@@ -577,7 +600,7 @@ while IFS= read -r path; do
 	# multisets and first-parent depth limit before returning findings.
 	if [ -s "$hdir/fsites" ]; then
 		prove_authored_base || { printf 'stale-worktree: unreadable authoring base: %s\n' "$path" >&2; exit 1; }
-		history_helper "$hdir" "$mvhit" "$path" "$authored_base" "$HEAD" \
+		history_helper "$hdir" "$mvhit" "$path" "$authored_base" "$HEAD" "$tree" \
 			> "$hdir/findings" || exit 1
 		while IFS=' ' read -r code sha detail; do
 			if [ "$code" = STOP ]; then

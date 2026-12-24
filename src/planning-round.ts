@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { join, resolve } from "node:path";
 import { buildRoleSpawnArgv, parseRoleUsage, readSeatDefaultModel, resolveRoleModel, roleOverlayYaml } from "./bead-pipeline.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { run } from "./kitlib/run.ts";
+import { run, type RunResult } from "./kitlib/run.ts";
 import { labOf } from "./planning-labs.ts";
 import { sealPlantedMenu } from "./planning-seal.ts";
 import { runPlanningPrompt } from "./planning-prompt.ts";
@@ -27,15 +27,25 @@ export type PlanningRoundOptions = {
   /** Test-only scratch override: when set, this directory is used as the review scratch instead of a fresh owned one. */
   scratchDir?: string;
   ompBin?: string;
+  /** Bound on the pre-spawn credential probe (`omp models --json`); default 30. */
+  probeTimeoutS?: number;
 };
 
 export type PlanningRoundSpawnResult = { stdout: string; stderr: string; rc: number };
+
+export type ReviewerCredentialProbeResult = { ok: true } | { ok: false; missing: string };
+
+export type ReviewerCredentialProbe = (
+  model: string,
+  opts: { ompBin: string; cwd: string; env: Record<string, string>; timeoutS: number },
+) => Promise<ReviewerCredentialProbeResult>;
 
 export type PlanningRoundDeps = {
   spawn?: (argv: string[], opts: { cwd: string; env: Record<string, string> }) => Promise<PlanningRoundSpawnResult>;
   makeScratch?: () => { path: string; cleanup: () => void };
   promptFn?: typeof runPlanningPrompt;
   labOfFn?: typeof labOf;
+  reviewerProbe?: ReviewerCredentialProbe;
 };
 
 /**
@@ -163,6 +173,46 @@ function envRecord(): Record<string, string> {
   return out;
 }
 
+/** Trailing thinking level on a model selector (`muse-code/model:xhigh`); the catalog lists the bare selector. */
+const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max|auto|persistent)$/;
+
+/**
+ * Production reviewer credential probe: asks the reviewer's own `omp` binary
+ * which models are available (`omp models --json`, a fast local catalog read)
+ * and refuses only when the catalog positively lists no route for the model.
+ * Any probe failure (missing binary, bad JSON, empty catalog) is inconclusive
+ * and passes, preserving the historical spawn path.
+ */
+export async function defaultReviewerProbe(
+  model: string,
+  opts: { ompBin: string; cwd: string; env: Record<string, string>; timeoutS: number },
+): Promise<ReviewerCredentialProbeResult> {
+  const wanted = model.trim().replace(THINKING_SUFFIX, "");
+  const provider = wanted.includes("/") ? wanted.slice(0, wanted.indexOf("/")) : wanted;
+  let result: RunResult;
+  try {
+    result = await run([opts.ompBin, "models", "--json"], { cwd: opts.cwd, env: opts.env, deadline_s: opts.timeoutS });
+  } catch {
+    return { ok: true };
+  }
+  if ((result.rc ?? 1) !== 0) return { ok: true };
+  let selectors: string[];
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(result.stdout)) as unknown;
+    const models = Array.isArray(parsed) ? parsed : (parsed as { models?: unknown }).models;
+    if (!Array.isArray(models)) return { ok: true };
+    selectors = models
+      .map((entry) => (typeof entry === "object" && entry !== null && "selector" in entry ? entry.selector : undefined))
+      .filter((selector): selector is string => typeof selector === "string" && selector.length > 0);
+  } catch {
+    return { ok: true };
+  }
+  if (selectors.length === 0) return { ok: true };
+  if (selectors.includes(wanted)) return { ok: true };
+  if (provider.length > 0 && selectors.some((selector) => selector.split("/")[0] === provider)) return { ok: true };
+  return { ok: false, missing: `no authenticated route lists ${wanted} (provider ${provider || "unknown"}) via ${opts.ompBin}` };
+}
+
 async function realSpawn(
   argv: string[],
   opts: { cwd: string; env: Record<string, string>; timeoutS: number },
@@ -250,6 +300,39 @@ export async function runPlanningRound(
   if (typeof basePrompt !== "string" || !basePrompt.trim())
     return refusal("PROMPT_UNAVAILABLE", "The pinned refine prompt produced no text", "Reinstall the kit release; the prompts ship in its skills tree.");
 
+  // F2: pre-spawn reviewer credential check. A bare repo cannot run the
+  // automated reviewer round, so say so up front with the manual handoff
+  // instead of failing after a 10s REVIEW_SPAWN_FAILED. No scratch is created
+  // and spawn is never called on this path.
+  const ompBin = options.ompBin ?? env["PLANNING_ROUND_OMP"] ?? env["PIPELINE_OMP"] ?? "omp";
+  const probe = deps.reviewerProbe ?? defaultReviewerProbe;
+  let credential: ReviewerCredentialProbeResult;
+  try {
+    credential = await probe(model, { ompBin, cwd, env, timeoutS: options.probeTimeoutS ?? 30 });
+  } catch {
+    credential = { ok: true };
+  }
+  if (!credential.ok) {
+    const manual = `omp-kit planning prompt refine --plan ${planFlag}`;
+    return {
+      code: 2,
+      data: {
+        overall: "NOT_RUN",
+        hint: `Reviewer credentials are missing (${credential.missing}); run the refine prompt manually instead of the automated round.`,
+        text: `Reviewer credentials missing for ${model}; manual route: ${manual}.`,
+        prompt: basePrompt,
+        prompt_sha256: sha256Hex(basePrompt),
+      },
+      errors: [{
+        code: "REVIEWER_CREDENTIALS_MISSING",
+        message: `Reviewer model ${model} has no authenticated route: ${credential.missing}`,
+        remediation: `Run the round by hand: ${manual}, then paste the output to a reviewer that did not write the plan.`,
+      }],
+      commands: [manual],
+      verification: "NOT_RUN",
+    };
+  }
+
   try {
     if (!existsSync(outAbs)) mkdirSync(outAbs, { recursive: true });
     if (!statSync(outAbs).isDirectory()) throw new Error("not a directory");
@@ -271,7 +354,6 @@ export async function runPlanningRound(
   }
 
   const timeoutS = options.timeoutS ?? 300;
-  const ompBin = options.ompBin ?? env["PLANNING_ROUND_OMP"] ?? env["PIPELINE_OMP"] ?? "omp";
   const label = `${seat}-round-${round}`;
   const spawn = deps.spawn ?? ((argv: string[], opts: { cwd: string; env: Record<string, string> }) => realSpawn(argv, { ...opts, timeoutS }));
 

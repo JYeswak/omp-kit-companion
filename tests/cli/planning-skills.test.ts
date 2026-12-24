@@ -67,7 +67,7 @@ ${slugs.flatMap((slug) => proofs.map(([station, proof]) => `| ${slug} | ${statio
 `;
 }
 
-const CLI_PLAN = `# PLAN — a new command
+const CLI_PLAN = '```json\n{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-skills fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}\n```\n\n' + `# PLAN — a new command
 
 - Successor trigger: bead demo-trigger
 
@@ -172,7 +172,7 @@ const ALL_FAMILY_SKILLS: ReadonlyArray<readonly [string, string]> = [
 	["how-we-work", "two machines byte-identical reproducible build compare"],
 ];
 
-const ALL_TRAITS_PLAN = `# PLAN — all traits
+const ALL_TRAITS_PLAN = '```json\n{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-skills fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}\n```\n\n' + `# PLAN — all traits
 
 ## Surface
 
@@ -770,7 +770,7 @@ test("PLANSKILLS1-meta: nested metadata author/source and author:null are writte
 		"metadata:\n  author: ZestStream.ai\n  source: jsm:zeststream\n");
 	writeSkill(skillsRoot, "null-author-skill", "null author widget report skill", "author: null\nsource: null\n");
 	const planPath = join(dir, "PLAN_meta.md");
-	writeFileSync(planPath, `# PLAN — metadata\n\n## Nested metadata skill\n\nUse nested-meta-skill widget verbs table report.\n\n## Null author skill\n\nUse null-author-skill widget report.\n`);
+	writeFileSync(planPath, '```json\n{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-skills fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}\n```\n\n' + `# PLAN — metadata\n\n## Nested metadata skill\n\nUse nested-meta-skill widget verbs table report.\n\n## Null author skill\n\nUse null-author-skill widget report.\n`);
 	const cli = await runPlanningSkillsCli(planPath, [skillsRoot], join(dir, "cache"));
 	expect(cli.code).toBe(0);
 	const doc = readSkillsJson(planPath);

@@ -781,13 +781,13 @@
    "steps": [
     {
      "op": "write",
-     "path": "{OUT}/secret.json",
+     "path": "{ROOT}/inside.json",
      "text": "{\"s\":1}"
     },
     {
      "op": "hardlink",
      "path": "{ROOT}/h.json",
-     "target": "{OUT}/secret.json"
+     "target": "{ROOT}/inside.json"
     },
     {
      "op": "read",
@@ -818,6 +818,33 @@
       "result": {
        "text": "{\"s\":1}"
       }
+     }
+    }
+   ]
+  },
+  {
+   "id": "external-hardlink-alias-refused-by-root",
+   "steps": [
+    {
+     "op": "write",
+     "path": "{ROOT}/inside.json",
+     "text": "{\"s\":1}"
+    },
+    {
+     "op": "hardlink",
+     "path": "{OUT}/outside.json",
+     "target": "{ROOT}/inside.json"
+    },
+    {
+     "op": "read",
+     "path": "{OUT}/outside.json",
+     "options": {
+      "max_bytes": 100,
+      "hardlinks": "allow"
+     },
+     "expect": {
+      "ok": false,
+      "code": "OUTSIDE_ROOT"
      }
     }
    ]

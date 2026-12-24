@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs"; import { settleLandCheckout } from "./checkout-settle-wire.ts";
+import { basename, join, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { privateLock, type PrivateLock } from "./kitlib/lock.ts";
 import { run } from "./kitlib/run.ts";
@@ -141,7 +141,7 @@ export async function landCheckout(input: { repo: string; checkout: string; base
 			throw new LandingError("REMOTE_MOVED", "Origin main does not match the landing commit");
 		await assertAgreement(landedParent, paths, expected);
 		result.overall = "PUSHED";
-		result.text = `PUSHED ${result.commit}; landed ${result.commits.length} commit(s); main, index and working tree agree for ${paths.length} path(s)`;
+		result.text = `PUSHED ${result.commit}; landed ${result.commits.length} commit(s); main, index and working tree agree for ${paths.length} path(s)`; const settled = settleLandCheckout({ repo, name: basename(worker) }); if (settled !== null) result.text += `; ${settled.ok ? `settled ${basename(worker)} (${settled.code})` : `retained ${basename(worker)}: ${settled.code}`}`;
 	} catch (error) {
 		result.reason = error instanceof LandingError ? error.code : "LANDING_FAILED";
 		result.text = `REFUSED ${result.reason}: ${error instanceof Error ? error.message : String(error)}`;

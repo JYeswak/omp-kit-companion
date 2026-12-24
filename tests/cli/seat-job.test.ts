@@ -202,8 +202,8 @@ if [ -d "$checkout" ]; then
 	case "$1" in
 		ls)
 				if [ "$SEAT_JOB_HIDE_CHECKOUT" = 1 ] && [ ! -f "$SEAT_JOB_REVEAL" ]; then exit 2; fi
-			exec python3 -c 'import json,sys; print(json.dumps({"checkouts":[{"name":sys.argv[1],"id":"fixture-checkout-id","path":sys.argv[2]}]}))' "$2" "$checkout";;
-		rm) if [ "$SEAT_JOB_REQUIRE_ID" = 1 ] && { [ "\${3-}" != --if-id ] || [ "\${4-}" != fixture-checkout-id ]; }; then exit 9; fi;;
+			exec python3 -c 'import json,sys; print(json.dumps({"checkouts":[{"name":sys.argv[1],"id":"instance-"+sys.argv[1],"path":sys.argv[2],"source":sys.argv[3],"touched":"2020-01-01T00:00:00Z"}]}))' "$2" "$checkout" "$PWD";;
+		rm) if [ "$SEAT_JOB_REQUIRE_ID" = 1 ] && { [ "\${3-}" != --if-id ] || [ "\${4-}" != "instance-$2" ]; }; then exit 9; fi;;
 	esac
 fi
 if [ "$1" != new ]; then exec "$SEAT_JOB_OVNFS" "$@"; fi
@@ -211,6 +211,7 @@ if [ -n "$SEAT_JOB_PREPARED_CHECKOUT" ]; then
 	[ "$2" = --name ] || exit 2
 	checkout="$SEAT_JOB_CHECKOUT_ROOT/$3"
 	mv "$SEAT_JOB_PREPARED_CHECKOUT" "$checkout" || exit 2
+	git -C "$checkout" rev-parse --verify HEAD > "$checkout/.git/kit-fixture-base" || exit 2
 else
 	checkout=$("$SEAT_JOB_OVNFS" "$@") || exit $?
 fi

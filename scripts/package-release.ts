@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { run as runBounded } from "../src/kitlib/run.ts";
 import { RELEASE_BINARY_NAME, RELEASE_MANIFEST_NAME, validateReleaseManifest } from "../src/kit-release.ts";
 import type { ReleaseAsset } from "../src/kit-release.ts";
-import { RELEASE_DATA_FILES } from "../src/release-assets.ts";
+import { RELEASE_DATA_FILES, RELEASE_SERVICE_ASSETS } from "../src/release-assets.ts";
 import { authorizeSourceAct } from "../src/source-authority.ts";
 import { record } from "../src/tern/model.ts";
 import { parseMap, SHIPPED_ROOTS } from "./check-flywheel-invariants.ts";
@@ -50,7 +50,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/tern-docs-census.py", "scripts/tern-script-routes.json",
 	"docs/tern-integration.md", "docs/tern-verb-map.md", "docs/tern-coverage.tsv",
 	"scripts/context-inventory.ts", "scripts/doctor.sh", "scripts/regex-budget.ts", "scripts/e2e-live.sh", "scripts/install-extensions.sh", "scripts/install.sh",
-	"scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh", "scripts/install-pre-commit-storage-root-gate.sh", "scripts/pre-push-gate.sh", "scripts/regexploit-gate.py", "scripts/release-verdict-start.py", "scripts/kit-commit.sh", "scripts/kit-commit.py",
+	"scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh", "scripts/install-pre-commit-storage-root-gate.sh", ...RELEASE_SERVICE_ASSETS, "scripts/pre-push-gate.sh", "scripts/regexploit-gate.py", "scripts/release-verdict-start.py", "scripts/kit-commit.sh", "scripts/kit-commit.py",
 	"scripts/release-verdict.sh",
 	"scripts/check-portable-paths.sh", "scripts/portable_paths_check.py", "scripts/portable-paths-baseline.json",
 	"scripts/check-staged-wallclock.sh", "scripts/wallclock_check.py", "scripts/check-staged-embed.sh", "scripts/check-staged-module-size.sh", "scripts/module-size-check.ts",

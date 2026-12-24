@@ -10,6 +10,7 @@ import { applyKitUpdate, isUndoneCandidateReleaseDir, judgeKitPostcheck, kitPost
 import type { KitUpdatePlan, KitUpdateResult } from "../../src/kit-update.ts";
 import { kitUpdateJobOverall, pollPublishedRelease } from "../../src/kit-update-job.ts";
 import { serviceLabel } from "../../src/service.ts";
+import { RELEASE_SERVICE_ASSETS } from "../../src/release-assets.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
 import { run as runBounded } from "../../src/kitlib/run";
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -73,13 +74,13 @@ test("KITUPDATELOAD1 moved from kit-update-compiled: a journey candidate carryin
 		expect(journeyWorkload(full).ruleScenarioRows).toBeGreaterThan(JOURNEY_WORKLOAD.ruleScenarioRows);
 		expect(() => assertJourneyWorkload(full)).toThrow(/KITUPDATELOAD1: journey candidate exceeds its workload bound/);
 		await copyReleaseSource(sourceRoot, minimal, { minimal: true });
+		for (const asset of RELEASE_SERVICE_ASSETS) expect(readFileSync(join(minimal, asset))).toEqual(readFileSync(join(sourceRoot, asset)));
 		expect(() => assertJourneyWorkload(minimal)).not.toThrow();
 		expect(journeyWorkload(minimal)).toEqual(JOURNEY_WORKLOAD);
 		const scenarios = JSON.parse(readFileSync(join(minimal, "tests", "live", "scenarios.json"), "utf8")) as { id: string }[];
 		expect(scenarios.map(row => row.id)).toEqual([...MINIMAL_SCENARIOS]);
 	} finally { owned.cleanup(); }
 }, fixtureDeadlineS(120) * 1000);
-
 
 test("KITUPDATELOAD1: a candidate scenario that cannot pass names its FAIL line in postcheck_detail; a passing run has none", async () => {
 	const owned = ownedTmp("kit-update-fail-lines", { root: scratch });
@@ -146,7 +147,6 @@ test("UPDPOST1: candidate-owned postcheck preserves target failures and rejects 
 		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
 	} finally { owned.cleanup(); }
 }, fixtureDeadlineS(10) * 1000);
-
 
 test("unknown update failure preserves its code and original message", () => {
  expect(updateFailureCause(new Error("boom lower"))).toMatchObject({

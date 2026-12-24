@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { normalizeStart } from "../kitlib/proc.ts";
+import { checkoutOwnerRoot, readOwnerStamps, type CheckoutOwnerStampV1, type StampsRead } from "../checkout-owners.ts";
+import { productionSettleDeps, settleCheckout, type CheckoutOwnerStamp, type OwnWorkEntry, type SettleDeps, type SettleOutcome } from "../checkout-settle.ts";
 import { createScratch, defaultBudgetLedgerPath, defaultLiveness, defaultRunner, parseOwnerFile, readBudgetLedger, releaseScratch, resolveCheckoutRoot, type InspectDeps, type ScratchReleaseResult } from "../scratch.ts";
 
 /**
@@ -67,6 +69,87 @@ export function endSeat(seat: SeatEndSeat, pid: number, endingSession: string | 
 	if (respawnIntentActive(pid, deps.startOf(pid), path, deps.now)) return "skipped-respawn";
 	const released = deps.release(seat.dir, seat.agent, seat.session);
 	return released.ok ? "released" : `refused-${released.reason}`;
+}
+
+export interface SeatCheckoutSettlementOpts {
+	env?: Record<string, string | undefined>;
+	home?: string;
+	now?: number;
+	ownerRoot?: string;
+	readStamps?: (root: string) => StampsRead;
+	/** Test seam: overlay per-stamp settlement deps (list/diff/archive/remove/exists). */
+	settleDeps?: (stamp: CheckoutOwnerStampV1) => Partial<SettleDeps>;
+}
+
+export interface SeatCheckoutSettlement {
+	state: "settled" | "skipped-not-recorded" | "skipped-other-session" | "skipped-respawn" | "no-owned-stamps";
+	settled: SettleOutcome[];
+	kept: Array<{ name: string; instance: string; reason: string }>;
+	own_work_list: OwnWorkEntry[];
+}
+
+/**
+ * OVNFS-GUARD1: route a seat's ending session to the .4 settlement contract. Only stamps
+ * owned by this exact seat and session are settled; foreign owners stay untouched, and an
+ * active respawn intent keeps both the checkouts and the seat. Dirty, unlanded or unknown
+ * own work is retained in place by settleCheckout under OWN_WORK_RETAINED with one
+ * own_work_list entry and no archive or removal; only proven-clean checkouts are removed.
+ */
+export function settleSeatCheckouts(
+	seat: { agent: string | undefined; session: string | undefined },
+	pid: number,
+	endingSession: string | undefined,
+	deps: SeatEndDeps & SeatCheckoutSettlementOpts,
+): SeatCheckoutSettlement {
+	const skipped = (state: SeatCheckoutSettlement["state"]): SeatCheckoutSettlement => ({ state, settled: [], kept: [], own_work_list: [] });
+	if (seat.agent === undefined || seat.session === undefined) return skipped("skipped-not-recorded");
+	if (endingSession !== seat.session) return skipped("skipped-other-session");
+	const home = deps.home ?? homedir();
+	const env = deps.env ?? process.env;
+	const ownerRoot = deps.ownerRoot ?? checkoutOwnerRoot({ home, xdgStateHome: env.XDG_STATE_HOME });
+	const read = (deps.readStamps ?? readOwnerStamps)(ownerRoot);
+	const own = read.stamps.filter((stamp) => stamp.seat === seat.agent && stamp.session === seat.session);
+	if (own.length === 0) return skipped("no-owned-stamps");
+	const now = deps.now ?? Date.now();
+	const path = respawnIntentPath(pid, env, home);
+	if (respawnIntentActive(pid, deps.startOf(pid), path, now)) {
+		return { state: "skipped-respawn", settled: [], kept: own.map((stamp) => ({ name: stamp.name, instance: stamp.instance, reason: "CHECKOUT_RESPAWN_PENDING" })), own_work_list: [] };
+	}
+	const settled: SettleOutcome[] = [];
+	const kept: SeatCheckoutSettlement["kept"] = [];
+	const ownWorkList: OwnWorkEntry[] = [];
+	for (const stamp of own) {
+		const base = productionSettleDeps({ cwd: stamp.source, home, xdgStateHome: env.XDG_STATE_HOME });
+		const respawnIntent = (candidate: CheckoutOwnerStamp): boolean => {
+			const stampPid = typeof candidate.pid === "number" && candidate.pid > 1 ? candidate.pid : pid;
+			const stampStart = typeof candidate.process_start === "string" && candidate.process_start !== ""
+				? candidate.process_start : deps.startOf(stampPid);
+			return respawnIntentActive(stampPid, stampStart, respawnIntentPath(stampPid, env, home), now);
+		};
+		const ownerLive = (candidate: CheckoutOwnerStamp): boolean => {
+			if (candidate.session === seat.session && candidate.seat === seat.agent) return false;
+			return base.ownerLive?.(candidate) ?? false;
+		};
+		const ownerVerdict = (candidate: CheckoutOwnerStamp, nowMs: number) => {
+			if (candidate.session === seat.session && candidate.seat === seat.agent) return "dead" as const;
+			return base.ownerVerdict?.(candidate, nowMs) ?? "unknown" as const;
+		};
+		const settleDeps: SettleDeps = {
+			...base,
+			ownerRoot,
+			respawnIntent,
+			ownerLive,
+			ownerVerdict,
+			...(deps.settleDeps?.(stamp) ?? {}),
+		};
+		const outcome = settleCheckout({ name: stamp.name, instance: stamp.instance, result: "abandoned", session: seat.session, deps: settleDeps });
+		if (outcome.ok) settled.push(outcome);
+		else {
+			kept.push({ name: stamp.name, instance: stamp.instance, reason: outcome.code });
+			ownWorkList.push(...outcome.own_work_list);
+		}
+	}
+	return { state: "settled", settled, kept, own_work_list: ownWorkList };
 }
 
 /** Real dependencies: ps for the start string, and the kit's own release with the seat identity the extension already knows. */

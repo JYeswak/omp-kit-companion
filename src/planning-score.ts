@@ -9,6 +9,7 @@ import { PLAN_VERDICT_RECORD_REL, recordPlanVerdict } from "./plan-gate.ts";
 import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts"; import { scorePlanSkillsMetric } from "./planning-skills.ts"; import { scorePlanMustEnforcers } from "./planning-must-enforcer.ts";
 import { planSuccessorLines, scorePlanSuccessor } from "./planning-successor.ts"; import { planCoverageLines, scorePlanCoverageMatrix } from "./planning-coverage-matrix.ts";
 import { PLAN_BACKOUT_METRIC, planBackoutLines, scorePlanBackout } from "./planning-backout.ts";
+import { freshRepoText } from "./planning-score-fresh.ts";
 export type PlanningStatus = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
 export type PlanningMetric = { value: unknown; target: unknown; status: PlanningStatus; weight: number; evidence?: Record<string, unknown> };
 export type PlanningBead = Record<string, unknown>;
@@ -898,8 +899,7 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 		const versionTargets = options.fleet ? entries.map((entry) => ({ repo: expandPath(entry.path, home, kitRoot), override: entry.planConfig ?? null })) : [{ repo: resolve(options.repoPath ?? options.cwd ?? process.cwd()), override: options.planConfig ?? process.env.OMP_KIT_PLAN_CONFIG ?? null }];
 		const versionFailure = versionTargets.map((target) => planningProcessVersionFailure(target.repo, (repo) => loadPlanConfig(repo, target.override, home), (repo, planPath) => safeRead(join(repo, planPath), MAX_RECEIPT_BYTES))).find((failure) => failure !== null) ?? null;
 		if (versionFailure !== null) return versionFailure;
-		const nowEpochSeconds = Math.floor(Date.now() / 1000);
-		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, nowEpochSeconds));
+		const rows = entries.flatMap((entry) => scoreRepoEntry(entry, kitRoot, home, baseConfig.tuning, Math.floor(Date.now() / 1000)));
 		const overall = scorePlanningFleet(rows, baseConfig.tuning);
 		let recorded: { path: string; mission: string; status: PlanningStatus; plan_revision: string; graph_revision: string; scorer_id: string; process_version: string } | undefined;
 		if (options.record === true) {
@@ -919,14 +919,14 @@ export function runPlanningScore(options: PlanningScoreOptions): PresentationRes
 				plan_revision: recordValue.plan_revision, graph_revision: recordValue.graph_revision, scorer_id: recordValue.scorer_id, process_version: recordValue.process_version ?? PLANNING_PROCESS_VERSION,
 			};
 		}
+		const fresh = freshRepoText({ fleet: options.fleet === true, record: options.record === true, overall, rows, target: versionTargets[0] ?? null, loadConfig: (repo, override) => loadPlanConfig(repo, override, home) });
 		const jsonl = [...rows, overall].map(row => ({ ...row, process_version: PLANNING_PROCESS_VERSION, purpose: SCORE_PURPOSE }));
-		const text = [...rows.flatMap((row) => [row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score ?? "UNKNOWN") + ")",
+		const text = fresh ?? [...rows.flatMap((row) => [row.repo + " / " + row.mission + ": " + row.status + " (" + (row.weighted_score ?? "UNKNOWN") + ")",
 			...planSuccessorLines(row.metrics.plan_successor?.evidence), ...planCoverageLines(row.metrics.plan_coverage_matrix?.evidence), ...planBackoutLines(row.metrics[PLAN_BACKOUT_METRIC]?.evidence)]),
 			"overall: " + overall.status + " (" + (overall.weighted_score === null ? "UNKNOWN" : overall.weighted_score) + ")",
 			...(recorded === undefined ? [] : [`recorded verdict: ${recorded.path} (mission ${recorded.mission}, status ${recorded.status})`]),
 			"Planning score is diagnostic only; it cannot admit a plan."].join("\n");
-		const code = overall.status === "FAIL" ? 1 : overall.status === "UNKNOWN" ? 3 : 0;
-		return { code, data: { kind: "summary", purpose: SCORE_PURPOSE, status: overall.status, weighted_score: overall.weighted_score, process_version: PLANNING_PROCESS_VERSION, mission_count: rows.length, metrics: overall.metrics, ...(recorded === undefined ? {} : { record: recorded }), text }, jsonl,
+		return { code: fresh !== null ? 0 : overall.status === "FAIL" ? 1 : overall.status === "UNKNOWN" ? 3 : 0, data: { kind: "summary", purpose: SCORE_PURPOSE, status: fresh !== null ? "NOT_APPLICABLE" : overall.status, weighted_score: fresh !== null ? null : overall.weighted_score, process_version: PLANNING_PROCESS_VERSION, mission_count: rows.length, metrics: overall.metrics, ...(recorded === undefined ? {} : { record: recorded }), text }, jsonl,
 			commands: [options.fleet ? "omp-kit planning score --fleet" : "omp-kit planning score --repo PATH"], verification: "PERFORMED" };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);

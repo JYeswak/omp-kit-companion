@@ -1,7 +1,6 @@
 /**
  * `omp-kit verify <bead> --export <sha> [--lesson TEXT] [--actor NAME] [--project PATH] [--json] [--dry-run]`
  * (AUTOCOMPLETE1 ompkit-fp72.135.3.17 [b]; plan section 22 step 6, section 23.2 close row, section 26 W1).
- *
  * The one non-author close verb. It exports the exact commit into owned scratch, replays each distinct
  * command once, and judges every box by its own NAMED EXPECTED OUTCOME, never by exit 0 alone
  * (QuietBadger AM 68959 #1: our own examples include exit 0 with a null headline). A box with no replayable
@@ -22,7 +21,7 @@
  * closing bead's own active parent or the available constraint lane, otherwise parentless, with a `related` link back.
  * An unchecked [v][build] judgement is required evidence, not rollout debt: it stays on the parent and makes the
  * result PENDING. The closing bead keeps its original acceptance in its description and closes holding only ticked
- * boxes, so br's own close policy admits it with no --force. A bead with no executed box stays PENDING.
+ * boxes, so br's own close policy admits it with no --force. A bead whose every box is [live]/[after] has no replayable box: it is refused ACCEPTANCE_NOT_REPLAYABLE as a needs-spec refusal and labeled needs-intake, preserving its status.
  *
  * Box grammar: `- [ ] [a] [phase] `command` -> <expected>` or `... ; expect: <expected>` or `...; planted: ...`.
  * The letter is optional and the phase is one of build/landed/live/after (VERIFYBOX1
@@ -47,7 +46,7 @@ import type { RunResult } from "./kitlib/run.ts";
 import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
 import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { defaultRunner as scratchRunner } from "./scratch.ts";
+import { defaultRunner as scratchRunner } from "./scratch.ts"; import { sweepStaleVerifyScratch, VERIFY_SCRATCH_MIN_AGE_MS } from "./verify-scratch.ts"; export { sweepStaleVerifyScratch };
 import { admitRunInput, readDeclaredInputs, recheckRunInput, type AdmittedInput, type RunInputRequest } from "./verify-inputs.ts";
 import { ensureExportManifest } from "./verify-manifest.ts";
 import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.ts";
@@ -1306,9 +1305,10 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const title = row?.title || input.bead;
 	const description = row?.description ?? "";
 	const boxes = parseBoxes(acceptance);
-	const replayable = boxes.filter(b => b.letter !== "v");
-	const bad = replayable.filter(b => unreplayableReason(b) !== null);
+	const replayable = boxes.filter(b => b.letter !== "v"); const bad = replayable.filter(b => unreplayableReason(b) !== null);
 	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes"}`, acts => executeActs(acts, trackerCwd, env));
+	if (boxes.length > 0 && boxes.every(b => b.phase === "live" || b.phase === "after")) { log.push(`needs-spec: every box is [live]/[after] (${boxes.map(tag).join(" ")}); the bead has no replayable [build] box`); const intake = [["br", "update", input.bead, "--add-label", "needs-intake", "--actor", input.actor]]; let intakeActs = intake; if (!dry) { const done = await executeActs(intake, trackerCwd, env); if (done.failure !== null) log.push(`act failed: ${done.failure}`); intakeActs = done.acts; } return { ok: false, code: "ACCEPTANCE_NOT_REPLAYABLE", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts: intakeActs }; }
+	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable").join("\n"), acts };
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
 	if (bg !== undefined) {
@@ -1495,7 +1495,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// full-suite-verdict.sh). A harness-designated root keeps precedence.
 	const harnessRoot = process.env.GRADE_WAVE_SCRATCH || undefined;
 	const scratchRoot = harnessRoot ?? await canonicalScratchRoot(input.repo, env);
-	mkdirSync(scratchRoot, { recursive: true });
+	mkdirSync(scratchRoot, { recursive: true }); sweepStaleVerifyScratch(scratchRoot, { minAgeMs: VERIFY_SCRATCH_MIN_AGE_MS });
 	const scratch = ownedTmp("verify", { bead: input.bead, root: scratchRoot });
 	scratchCleanup = () => scratch.cleanup();
 	const realBr = resolveRealBr(env.PATH);

@@ -9,14 +9,15 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { qualifyPublicationCandidate } from "../../src/land.ts";
 import {
-	EXPECTED_SERVICE, SERVICE_BASE, actualParentSetup, cliPath, command, commandEnvironment, expectLandSchema, fixture, git, hunkSetup, landArgs, patchHold, registerPushCheck, remoteHead, repoRoot, responseCode, scratch, verdictPath, writeServiceLines, LAND_DEFAULT_TIMEOUT_MS, type CommandOptions,
+	EXPECTED_SERVICE, SERVICE_BASE, actualParentSetup, cliPath, command as runLand, expectLandSchema, fixture, git, hunkSetup, landArgs, patchHold, registerPushCheck, remoteHead, repoRoot, responseCode, scratch, verdictPath, writeServiceLines, LAND_DEFAULT_TIMEOUT_MS, type CommandOptions,
 } from "./private-index-land.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 setDefaultTimeout(LAND_DEFAULT_TIMEOUT_MS);
-// GATESPEED1: land defers the complete suite to the release by default; these cases assert the
-// inline suite's refusals, so this file opts in for every land command it runs.
-process.env.PRE_PUSH_FULL_SUITE = "push";
+// GATESPEED1: only these child commands opt in to inline suite refusals.
+function command(cwd: string, args: string[], holds: unknown, options: CommandOptions) {
+	return runLand(cwd, args, holds, { ...options, gitEnv: { ...options.gitEnv, PRE_PUSH_FULL_SUITE: "push" } });
+}
 // land resolves the pane owner with `am agents resolve-pane` and reads reservations with `am robot reservations`
 // before any mutation. Under the former fixed 10 s product timeout an expiry refused OWNER_UNKNOWN; the 2026-11-04
 // 676f556d verdict (load1 40-108 on 32 cores) failed the lost-publication case at 10137 ms with that code. Both
@@ -151,7 +152,11 @@ test("lost publication observability stays UNKNOWN instead of a false zero-effec
 	writeFileSync(join(work, "untouched.txt"), "foreign unstaged postimage\n");
 	const foreignWorktree = readFileSync(join(work, "untouched.txt"));
 	const before = remoteHead(work);
-	git(work, ["remote", "remove", "origin"]);
+	// Keep the real origin available for fleet-lock admission; lose the endpoint only after the save.
+	const hook = join(work, ".git", "hooks", "post-commit");
+	const unavailable = join(scratch, `unavailable-origin-${fixtureNumber}.git`);
+	writeFileSync(hook, `#!/bin/sh\nexec git remote set-url origin ${JSON.stringify(unavailable)}\n`);
+	chmodSync(hook, 0o755);
 	const hold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
 	const run = ownerResolved(work, landArgs("owned.txt"), hold, { amDir: fakeBin });
 	const runData = run.body.data as {

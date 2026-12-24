@@ -275,6 +275,7 @@ if [ "$1" = "new" ]; then
 	rm -rf "$dest"
 	git clone -q -s "$(pwd)" "$dest" 2>/dev/null || cp -r "$(pwd)" "$dest"
 	if [ -n "$rev" ]; then git -C "$dest" checkout -q "$rev" 2>/dev/null || true; fi
+	git -C "$dest" rev-parse --verify HEAD > "$dest/.git/kit-fixture-base" || exit 2
 	# ovnfs preserves the source origin; git clone normally points at the fixture worktree.
 	if [ -n "\${PIPELINE_TEST_PR_CLI:-}" ]; then
 		origin=$(git remote get-url origin) && git -C "$dest" remote set-url origin "$origin" || exit 1
@@ -282,7 +283,42 @@ if [ "$1" = "new" ]; then
 	printf '%s\\n' "$dest"
 	exit 0
 fi
-if [ "$1" = "rm" ]; then rm -rf "$ROOT/$2"; exit 0; fi
+if [ "$1" = "ls" ]; then
+	shift
+	name=""
+	for a in "$@"; do case "$a" in --json) ;; *) name="$a";; esac; done
+	if [ -n "$name" ] && [ -d "$ROOT/$name" ]; then
+		printf '{"checkouts":[{"name":"%s","id":"instance-%s","path":"%s","source":"%s","dirty":false,"created":"2020-01-01T00:00:00Z","touched":"2020-01-01T00:00:00Z","session":null}]}\\n' "$name" "$name" "$ROOT/$name" "$(pwd)"
+	else
+		printf '{"checkouts":[]}\\n'
+	fi
+	exit 0
+fi
+if [ "$1" = "diff" ]; then
+	dest="$ROOT/$2"
+	exec python3 - "$dest" <<'PYEOF'
+import json, os, subprocess, sys
+path = sys.argv[1]
+base = open(os.path.join(path, ".git", "kit-fixture-base")).read().strip()
+def git(*args):
+    return subprocess.check_output(["git", "-C", path, *args]).decode().split("\\0")
+raw = git("diff", "--name-status", "-z", "--no-renames", base, "--")
+changes = [{"status": s, "path": p} for s, p in zip(raw[::2], raw[1::2]) if p]
+changes.extend({"status": "A", "path": p} for p in git("ls-files", "--others", "--exclude-standard", "-z") if p)
+print(json.dumps({"changes": changes}))
+PYEOF
+fi
+if [ "$1" = "rm" ]; then
+	name="$2"; shift 2
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--if-id) [ "\${2-}" = "instance-$name" ] || exit 4; shift 2;;
+			--if-touched) [ "\${2-}" = "2020-01-01T00:00:00Z" ] || exit 4; shift 2;;
+			*) shift;;
+		esac
+	done
+	rm -rf "$ROOT/$name"; exit 0
+fi
 exit 0
 `));
 
@@ -443,6 +479,7 @@ exit 0
 		PIPELINE_DISK_NEED_BYTES: "1",
 		PIPELINE_FAKE_LOAD1: "0.5",
 		PIPELINE_FAKE_NCPU: "4",
+		XDG_STATE_HOME: join(dir, "xdg-state"),
 		PIPELINE_SBH_ADAPTER: "0",
 		PIPELINE_BV: "/nonexistent/bv-shim",
 		OMP_KIT_PR_CI_SCOPE: "not-applicable",

@@ -32,13 +32,13 @@ JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
     "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
     "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
-    "scripts/full-suite-remote.py", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
+    "scripts/full-suite-remote.py", "scripts/full_suite_sweep.py", "scripts/remote-run-sweep.sh", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
     "scripts/test-role.json",
     "scripts/fresh-gate-ledger.py",
     "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts", "tests/cli/kit-sdk-source.ts",
-    "src/omp-source-cache.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts",
-    "src/kitlib/lock.ts", "src/kitlib/proc.ts",
-    "scripts/kitlib_run.py", "scripts/kitlib_tmp.py",
+    "src/omp-source-cache.ts", "src/state-root.ts", "src/kitlib/run.ts", "src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts",
+    "src/kitlib/copy.ts", "src/kitlib/lock.ts", "src/kitlib/proc.ts",
+    "scripts/kitlib_run.py", "scripts/kitlib_tmp.py", "scripts/pinned_python.py",
     "scripts/fixed-env.sh",
     "scripts/pysafe.py", "scripts/kitlib-tmp.sh", "scripts/kitlib-proc.sh", "scripts/kitlib-shimpath.sh",
     # SUITESERIAL1 (ompkit-fp72.120.16.264): the suite lease the runner takes and the kitlib lock and process

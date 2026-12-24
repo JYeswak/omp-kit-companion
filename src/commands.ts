@@ -5,6 +5,7 @@ import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } 
 import { NEXT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts"; import { TOOLS_COMMAND } from "./tools-manifest.ts";
+import { CHECKOUTS_COMMAND } from "./checkout-reap-command.ts";
 import { SKILLS_COMMAND } from "./skills-cli.ts"; import { PLANNING_CLOSE_FLAGS, planningRoundModesData } from "./planning-close.ts"; import { PLANNING_SKILLS_SUBCOMMAND } from "./planning-skills-cli.ts"; import { REPRO_COMMANDS } from "./repro-check.ts"; import { planningAdoptData } from "./planning-adopt.ts"; import { GOAL_SWAP_COMMAND } from "./goal-swap-command.ts"; import { planningReviewSubcommand } from "./planning-review-record.ts";
 export type Flag = {
 	readonly aliases?: readonly string[];
@@ -435,7 +436,7 @@ const infraData: DataSchema = { type: "object", required: ["overall", "command"]
 	tool: { type: ["string", "null"] }, version: { type: ["string", "null"] },
 	status: { type: "string" }, failed_stage: { type: ["string", "null"] },
 	stages: { type: "array", items: { type: "object" } },
-	log_tail: { type: "string" },
+	log_tail: { type: "string" }, load1: { type: "number" }, ncpu: { type: "number" },
 	drift: { type: "array", items: { type: "object" } },
 	receipt_id: { type: ["string", "null"] }, drop_path: { type: ["string", "null"] },
 	detail: { type: "string" }, text: { type: "string" },
@@ -513,20 +514,6 @@ const scratchData: DataSchema = { type: "object", required: ["overall"], propert
 		by_agent: { type: "object", additionalProperties: { type: "number" } },
 		by_class: { type: "object" },
 	} },
-} };
-const checkoutData: DataSchema = { type: "object", required: ["overall"], properties: {
-	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE"] },
-	rows: { type: "array", items: { type: "object", required: ["name", "eligible", "reason"], properties: {
-		name: { type: "string" }, path: { type: "string" }, source: { type: "string" }, dirty: { type: "boolean" },
-		touched: { type: ["string", "null"] }, idleHours: { type: ["number", "null"] }, eligible: { type: "boolean" },
-		reason: { type: "string" }, diffEmpty: { type: ["boolean", "null"] }, bytes: { type: ["number", "null"] },
-	} } },
-	eligible: { type: "array", items: { type: "string" } },
-	reaped: { type: "array", items: { type: "string" } },
-	kept: { type: "array", items: { type: "object", required: ["name", "reason"], properties: { name: { type: "string" }, reason: { type: "string" } } } },
-	archives: { type: "array", items: { type: "string" } },
-	eligibleBytes: { type: "number" }, freedBytes: { type: "number" }, idleDays: { type: "number" },
-	freeBytesBefore: { type: ["number", "null"] }, freeBytesAfter: { type: ["number", "null"] }, freedBytesDf: { type: ["number", "null"] },
 } };
 const flushPendingData: DataSchema = { type: "object", required: ["overall", "applied", "panes", "stale_steer", "frozen_turn"], properties: {
 	overall: { enum: ["OK", "CHANGED", "FINDINGS", "UNAVAILABLE"] }, applied: { type: "boolean" },
@@ -1166,7 +1153,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 		], example: "omp-kit activation opt-out --item service:kit-update --reason 'host has no launchd' --json", runnable: false, mutation: true },
 	], example: "omp-kit activation opt-out --item service:kit-update --reason 'host has no launchd' --json", runnable: false, mutation: true },
 	{ name: "doctor", description: "Diagnose installed components (deeper probe needs separate consent)", usage: "doctor [--scope COMPONENT] [--project PATH --file PATH] [--profile NAME] [--sources] [--services PATH] [--staged] [--deep --yes]", flags: [
-		{ name: "--scope", value: "kit|omp|rules|policy|settings|extensions|router|profile|lsp|project-loading|work|model|sessions|load|memory|mcp|context|browsers|services|regex-tools|test-scope|mail_backend|gates|dicklesworthstone|beads|reservations|identity|flywheel|fleet|derived|layout|public-files|github|secrets|stale-worktree|ownership|plugin_release|hooks|mission|rch|land|activation|push-latency|release|release_skew|access", description: "Restrict diagnosis to a named component; model observes the journal assistant proven to originate PI_TOOL_CALL_ID, never a selected/default role; work includes the bounded captured claim/close evidence cohort; test-scope checks configured test runners for scratch exclusions; gates runs Python br admission probes against an owned fixture without writing to the live tracker; beads checks that acceptance is kept in its dedicated field; reservations reports exclusive holds past the age limit; identity checks pane identities for missing, shared and stale names; flywheel grades fleet practices from git and the tracker (set BEADS_DB to the tracker beads.db when --project is a code repo); fleet reads live tmux panes and Agent Mail for DIRECTOR_DOING_WORK and COMMUNICATION_PURGATORY; derived lists literal probe-readable facts in config files; layout reports standard repo layout deviations; public-files lists missing standard public files; github probes read-only GitHub capability rows; secrets compares file tokens against sha256 digests of every readable Infisical value (UNVERIFIED when Infisical is unreachable); ownership counts, per fleet integration point, the persisted records with no live owner and no tracked outcome (read-only; a class it cannot count is UNKNOWN, never zero); plugin_release reports the linked kit plugin version against the latest published release; hooks reports per-fleet-repo installed hook members whose digest differs from this active kit release; mission lists each repo that builds through rch and whether its gate calls omp-kit rch lease (a repo-local lease script is a finding naming the file); rch reports gc_extra_roots and worker health; land reports the land actual-parent publication guard identity (guard, publication ref, owner and actual-parent capability, decision); activation reports every kit safeguard as ON, OFF-WITH-REASON or OFF-NO-REASON (read-only; OFF-NO-REASON exits nonzero); push-latency reads per-repo pre-push hook median/max and slowest members from gate-events; release checks exact origin/main cut readiness without running qualification or signing; access opens ~/Desktop, ~/Documents and every network or removable mount with the kit's own binary under a 5 s deadline and names a blocked open TCC_CONSENT_PENDING (an unanswered macOS permission prompt) and a refused one DENIED" },
+		{ name: "--scope", value: "kit|omp|rules|policy|settings|extensions|router|profile|lsp|project-loading|work|model|sessions|load|memory|mcp|context|browsers|services|regex-tools|test-scope|mail_backend|gates|dicklesworthstone|beads|reservations|identity|flywheel|fleet|derived|layout|public-files|github|secrets|stale-worktree|ownership|plugin_release|hooks|mission|rch|land|activation|push-latency|release|release_skew|access|checkouts", description: "Restrict diagnosis to a named component; model observes the journal assistant proven to originate PI_TOOL_CALL_ID, never a selected/default role; work includes the bounded captured claim/close evidence cohort; test-scope checks configured test runners for scratch exclusions; gates runs Python br admission probes against an owned fixture without writing to the live tracker; beads checks that acceptance is kept in its dedicated field; reservations reports exclusive holds past the age limit; identity checks pane identities for missing, shared and stale names; flywheel grades fleet practices from git and the tracker (set BEADS_DB to the tracker beads.db when --project is a code repo); fleet reads live tmux panes and Agent Mail for DIRECTOR_DOING_WORK and COMMUNICATION_PURGATORY; derived lists literal probe-readable facts in config files; layout reports standard repo layout deviations; public-files lists missing standard public files; github probes read-only GitHub capability rows; secrets compares file tokens against sha256 digests of every readable Infisical value (UNVERIFIED when Infisical is unreachable); ownership counts, per fleet integration point, the persisted records with no live owner and no tracked outcome (read-only; a class it cannot count is UNKNOWN, never zero); plugin_release reports the linked kit plugin version against the latest published release; hooks reports per-fleet-repo installed hook members whose digest differs from this active kit release; mission lists each repo that builds through rch and whether its gate calls omp-kit rch lease (a repo-local lease script is a finding naming the file); rch reports gc_extra_roots and worker health; land reports the land actual-parent publication guard identity (guard, publication ref, owner and actual-parent capability, decision); activation reports every kit safeguard as ON, OFF-WITH-REASON or OFF-NO-REASON (read-only; OFF-NO-REASON exits nonzero); push-latency reads per-repo pre-push hook median/max and slowest members from gate-events; release checks exact origin/main cut readiness without running qualification or signing; access opens ~/Desktop, ~/Documents and every network or removable mount with kit binary under a 5 s deadline and names a blocked open TCC_CONSENT_PENDING (an unanswered macOS permission prompt) and a refused one DENIED" },
 		{ name: "--corpus-report", value: "ABS_FILE", description: "Rules calibration: read an F2 corpus JSON report without writing" },
 		{ name: "--labels", value: "ABS_FILE", description: "Rules calibration: read deterministic false-fire labels without writing" },
 		{ name: "--seed", value: "N", description: "Rules calibration sampling seed" },
@@ -1471,14 +1458,11 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 		{ name: "pin", description: "Show pinned toolchain versions and drift against installed", usage: "infra pin [--file PATH]", flags: [
 			{ name: "--file", value: "PATH", description: "Pin file to read (default: kit scripts/test-role.json)" },
 		], example: "omp-kit infra pin --json", runnable: false, dataSchema: infraData },
-		{ name: "check", description: "Run the ladder with a candidate binary first on PATH and name the failing stage", usage: "infra check --tool NAME --candidate VERSION --binary PATH [--prefix DIR] [--wait] [--force]", flags: [
+		{ name: "check", description: "Run the ladder with a candidate binary first on PATH and name the failing stage; load is recorded, never a gate", usage: "infra check --tool NAME --candidate VERSION --binary PATH [--prefix DIR]", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to check (bun, typescript-language-server)" },
 			{ name: "--candidate", value: "VERSION", description: "Candidate version under test" },
 			{ name: "--binary", value: "PATH", description: "Candidate binary to stage into the isolated prefix" },
 			{ name: "--prefix", value: "DIR", description: "Isolated prefix root (default: state-root infra-check)" },
-			{ name: "--wait", description: "Wait for the load to drop under 1.5x cores instead of refusing" },
-			{ name: "--wait-timeout-min", value: "N", description: "Minutes to wait for quiet with --wait (default 120)" },
-			{ name: "--force", description: "Run now above the load limit; the verdict is INCONCLUSIVE" },
 		], example: "omp-kit infra check --tool bun --candidate 1.5.0 --binary /tmp/bun-1.5.0/bun --json", runnable: false, dataSchema: infraData },
 		{ name: "promote", description: "Certify a checked candidate in an editable standalone pin file (human only)", usage: "infra promote --tool NAME --candidate VERSION --binary PATH --file PATH --human --apply --yes", flags: [
 			{ name: "--tool", value: "NAME", description: "Tool to promote" },
@@ -1555,18 +1539,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 			{ name: "--db", value: "PATH", description: "Tracker beads.db for filing gap comments (else br auto-discovers or uses BEADS_DB)" },
 		], example: "omp-kit scratch apply --apply --yes --json", runnable: false, mutation: true, dataSchema: scratchData },
 	], example: "omp-kit scratch plan --json", runnable: false, dataSchema: scratchData },
-	{ name: "checkouts",
-		description: "Inventory ovnfs checkouts fleet-wide and reap them by rule: archive the diff and untracked files first (checkout.patch plus manifest, verified by git apply --check against the recorded HEAD tree), then remove idle checkouts with an empty diff. Active checkouts are never touched; landed or empty checkouts go first. plan is read-only; reap needs --apply --yes.",
-		usage: "checkouts plan|reap [--idle-days N] [--apply --yes]", flags: [], subcommands: [
-			{ name: "plan", description: "Read-only inventory of every checkout with idle age, diff state, best-effort bytes and eligibility; changes nothing", usage: "checkouts plan [--idle-days N]", flags: [
-				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7): only checkouts untouched this long are eligible" },
-			], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
-			{ name: "reap", description: "Archive each eligible checkout (verified patch plus manifest) and remove it; re-verifies the diff and idleness at apply time and refuses anything changed, unverifiable or active", usage: "checkouts reap [--idle-days N] --apply --yes", flags: [
-				{ name: "--idle-days", value: "N", description: "Idle bar in days (default 7)" },
-				{ name: "--apply", description: "Request guarded apply" },
-				{ name: "--yes", description: "Confirm the apply in noninteractive mode" },
-			], example: "omp-kit checkouts reap --apply --yes --json", runnable: false, mutation: true, dataSchema: checkoutData },
-	], example: "omp-kit checkouts plan --json", runnable: false, dataSchema: checkoutData },
+	CHECKOUTS_COMMAND,
 	{ name: "checkout", description: "Stamped per-seat checkout creation under the managed owner cap", usage: "checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]", flags: [], subcommands: [{ name: "new", description: "Create one stamped checkout under the enrolled seat cap; a ninth refuses CHECKOUT_CAP naming the oldest instance and its existing cleanup command", usage: "checkout new --bead ID --purpose build|repro|reanchor|land|review|verify [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]", flags: [{ name: "--bead", value: "ID", description: "Bead that owns this checkout" }, { name: "--purpose", value: "P", description: "Checkout purpose: build, repro, reanchor, land, review or verify" }, { name: "--source", value: "DIR", description: "Absolute project source directory (default: cwd)" }, { name: "--rev", value: "SHA", description: "Commit SHA to start the checkout at" }, { name: "--name", value: "NAME", description: "Explicit checkout name" }, { name: "--lease", value: "DURATION", description: "Lease duration, default 8h (1 minute to 72 hours)" }], example: "omp-kit checkout new --bead ID --purpose build --json", runnable: false, mutation: true, dataSchema: checkoutOwnerData }, { name: "broker", description: "Run the optional same-user seat-enrollment helper (no dedicated OS principal or authority)", usage: "checkout broker --workspace DIR", flags: [{ name: "--workspace", value: "DIR", description: "Absolute managed workspace directory" }], example: "omp-kit checkout broker --workspace /workspace --json", runnable: false, dataSchema: checkoutOwnerData }], example: "omp-kit checkout new --bead ID --purpose build --json", runnable: false, dataSchema: checkoutOwnerData },
 	{ name: "fleet", description: "Act on the live tmux fleet", usage: "fleet flush-pending [--apply --yes]", flags: [], subcommands: [
 		{ name: "flush-pending", description: "Find idle omp panes holding a queued band or composer text, and turns showing a band for 5+ min or frozen (spinner over an unchanged screen). Plan by default; --apply only sends Alt+Up then Enter to an idle pane whose queued band sits over an empty composer; everything else, busy and frozen panes included, is reported and never sent keys", usage: "fleet flush-pending [--apply --yes]", flags: planApply, example: "omp-kit fleet flush-pending --json", runnable: false, mutation: true, dataSchema: flushPendingData },

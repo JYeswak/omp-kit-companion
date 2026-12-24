@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { loadGate } from "./infra.ts";
+import { MAIN_RED_STATE_NAME } from "./main-red.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
@@ -367,33 +368,6 @@ export function observeServiceLaunchers(run: (args: readonly string[]) => { code
 	return { launchers };
 }
 
-export const LOAD_GATE_FACTOR = 2.5;
-export const SKIPPED_LOAD_EXIT = 4;
-
-export type RunLoadGate =
-	| { proceed: true }
-	| { proceed: false; status: "SKIPPED-LOAD"; exit: number; detail: string };
-
-/**
- * Jobs that measure load and must run under it. LOADWATCH1 (ompkit-1ra0d.110): on 2026-11-10 the gate below skipped
- * load-watch 452 times while load reached 385 on 32 cores, so the one job meant to see the overload went silent.
- * A load-watch sample costs ~50 ms of CPU.
- */
-export const LOAD_GATE_EXEMPT_JOBS: Readonly<Record<string, true>> = { "load-watch": true };
-
-/**
- * SVC1 load gate: a service run starts only when the 1-minute load is at or
- * under 2.5x cores. Binds the contract's threshold (distinct from TOOL1's
- * 1.5x ladder gate) and shapes the skip verdict the run handler reports.
- */
-export function gateRunLoad(load1: number, ncpu: number, job?: string): RunLoadGate {
-	if (job !== undefined && LOAD_GATE_EXEMPT_JOBS[job] === true) return { proceed: true };
-	const gate = loadGate(load1, ncpu, LOAD_GATE_FACTOR);
-	if (gate.ok) return { proceed: true };
-	return { proceed: false, status: "SKIPPED-LOAD", exit: SKIPPED_LOAD_EXIT,
-		detail: `SKIPPED-LOAD: ${gate.reason} No work was done; retry when quiet.` };
-}
-
 /**
  * Per-job run time caps (ms). Interval jobs cap below their cadence so a
  * hung run dies before the next scheduled start; one-shots get headroom.
@@ -554,6 +528,34 @@ export type JobOffSwitch = { disabled: true; reason: string | null } | { disable
  * no receipt. Any existing entry disables (fail toward no-run); a regular
  * file's trimmed content names the reason. The run handler checks this first.
  */
+/**
+ * MAINREDP0 dispatch hook: the generic per-job service-body dispatch that
+ * src/cli.ts calls after the per-job cache write. The load gate above stays
+ * untouched; this hook only routes the tick body. 1c owns the "ci-poller"
+ * route (main-red tick); later units register further routes beside it.
+ */
+export interface ServiceTickContext {
+	home: string;
+	nowMs: number;
+	run: (argv: string[], options: { deadline_s: number; max_output_bytes: number }) => Promise<{ rc: number; stdout: Uint8Array; stderr: Uint8Array }>;
+}
+
+export type ServiceTickResult = {
+	dispatched: true;
+	job: string;
+	detail: Record<string, unknown>;
+} | {
+	dispatched: false;
+	job: string;
+};
+
+export async function dispatchServiceTick(job: string, _ctx: ServiceTickContext): Promise<ServiceTickResult> {
+	if (job === "ci-poller") {
+		return { dispatched: true, job, detail: { stateFile: MAIN_RED_STATE_NAME } };
+	}
+	return { dispatched: false, job };
+}
+
 export function readJobOff(offPath: string): JobOffSwitch {
 	let stat;
 	try {

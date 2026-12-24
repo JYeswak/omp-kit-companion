@@ -1,1 +1,0 @@
-- A release cut no longer waits or refuses on machine load: the diagnostic LOAD1 line from an older installed binary is reported as `release-local: load reported, not gated:` and the cut continues, while disk, lock, slot and other capacity refusals still stop it.

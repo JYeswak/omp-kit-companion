@@ -24,12 +24,12 @@ import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { reservationPatternCovers } from "./fleet-guard/reservations.ts";
-import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts";
+import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInheritedOvnfsRefLocks } from "./ovnfs-checkouts.ts"; import { settleLandCheckout } from "./checkout-settle-wire.ts";
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts"; import { acceptanceTrackerDetail, landAcceptanceRefusal } from "./bead-acceptance-intake.ts";
-import { previewText, scrubText } from "../extensions/secret-output-guard.ts";
+import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; import { runLandFreshGate } from "./land-receipt.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
-import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
+import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
 import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
@@ -37,7 +37,7 @@ import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { 
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
-import { probeLandQueueOwner } from "./land-guard.ts";
+import { probeLandQueueOwner } from "./land-guard.ts"; import { queueRebaseRefusal } from "./land-queue-conflict.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
@@ -971,7 +971,7 @@ export type LandGuardRefusal = {
 };
 
 type LandCommitBytes = {
-	candidate: string; base: string; paths: string[]; qualifiedBlobs: Record<string, WorktreeBlob>; message?: string;
+	candidate: string; base: string; paths: string[]; qualifiedBlobs: Record<string, WorktreeBlob>; message?: string; reservationExempt?: boolean;
 };
 type LandQualificationInput = LandCommitBytes & { owner: string; publicationRef: string };
 
@@ -1028,7 +1028,7 @@ function qualifyCandidateForPublication(repo: string, input: LandQualificationIn
 	const foreign = touched.filter((entry) => !input.paths.includes(entry));
 	if (foreign.length > 0)
 		return guardRefusal("LAND_FOREIGN_PATH_PUBLISH", `The candidate touches unreserved paths: ${foreign.join(", ")}; no candidate was qualified`, "Reserve and name each exact file separately, then re-run land; nothing was published.");
-	const current = serviceOwner !== undefined ? checkOwnerHolds(repo, input.paths, serviceOwner) : authorizedOwner(repo, input.paths, spawnEnv);
+	const current = input.reservationExempt === true ? { owner: input.owner } : serviceOwner !== undefined ? checkOwnerHolds(repo, input.paths, serviceOwner) : authorizedOwner(repo, input.paths, spawnEnv);
 	if ("error" in current)
 		return guardRefusal("LAND_CUSTODY_EXPIRED", "Live custody lapsed before publication; no candidate was qualified", "Reacquire the exact exclusive reservations and re-run land; nothing was published.");
 	if (current.owner !== input.owner)
@@ -1371,12 +1371,12 @@ function serviceOwnerUnknown(): CliResult {
 	return refused("OWNER_UNKNOWN", "No unchanged live pipeline-serve owner could be verified", "Run land from a registered pane or the installed, configured pipeline-serve service; nothing was published.");
 }
 
-function authorizedOwner(repo: string, paths: string[], _spawnEnv?: Record<string, string>): { owner: string } | { error: CliResult } {
+function authorizedOwner(repo: string, paths: string[], _spawnEnv?: Record<string, string>, skipHolds = false): { owner: string } | { error: CliResult } {
 	const selected = paneKey();
 	if ("refusal" in selected) return { error: selected.refusal };
 	const owner = process.env.AGENT_NAME ?? seatNameForPaneKey(selected.key, homedir());
 	if (!owner) return { error: refused("OWNER_UNKNOWN", "The agent name claim is required", "Set AGENT_NAME to this seat's Board identity; no files were changed.") };
-	return checkOwnerHolds(repo, paths, owner);
+	return skipHolds ? { owner } : checkOwnerHolds(repo, paths, owner);
 }
 
 function checkOwnerHolds(repo: string, paths: string[], owner: string): { owner: string } | { error: CliResult } {
@@ -2015,14 +2015,14 @@ export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: st
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[] },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
 	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input;
 	for (const member of input.chainMembers ?? [input]) {
 		const qualified = qualifyCandidateForPublication(repo, {
-			...member, owner, publicationRef: LAND_PUBLICATION_REF,
+			...member, owner, publicationRef: LAND_PUBLICATION_REF, ...(input.reservationExempt ? { reservationExempt: true } : {}),
 		}, input.spawnEnv, input.service?.witness ? input.service.owner ?? undefined : undefined);
 		if (!("refusal" in qualified)) continue;
 		const phases = landPhaseEvidence(repo, candidate, false);
@@ -2163,7 +2163,7 @@ async function publishQualifiedCandidate(
 		if (published && pushedSha !== null) {
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
 				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed.", ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}
@@ -3158,7 +3158,7 @@ export async function exactParentCandidateGate(
 		const env = { ...gitEnvironment(), OMP_KIT_LAND_GATE_ORIGIN: "land", FRESH_GATE_QUIET_WAIT_S: deadlineAt === undefined ? String(Math.max(0, Math.min(300, deadlineS - 600))) : "0", ...(parent === "absent" ? {} : { FRESH_GATE_REPO: repo }) };
 		const mode = deadlineAt === undefined ? [] : ["--admission"];
 		if (deadlineS === 0) return admissionDeadlineRefused(candidate, { step: "parent_export" });
-		run = await kitlibRun(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 });
+		run = await runLandFreshGate(["sh", "scripts/fresh-gate.sh", ...mode, "--commit", candidate, "--base", base], { cwd: parent === "absent" ? repo : parent.cwd, env, deadline_s: deadlineS, max_output_bytes: 8 * 1024 * 1024 }, candidate);
 	} catch (error) {
 		return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} could not be gated: ${error instanceof Error ? error.message : String(error)}`, "Repair scripts/fresh-gate.sh or the host and retry; nothing was created or published.");
 	} finally {
@@ -3452,7 +3452,7 @@ async function landExactParentBody(
 		retries += 1;
 		const rebased = await rebaseReviewedCandidate(repo, candidate);
 		if (rebased.kind === "refused") {
-			rebaseRefusal = rebased.refusal;
+			rebaseRefusal = request.flags.has("--queue") ? queueRebaseRefusal(rebased.refusal) : rebased.refusal;
 			break;
 		}
 		if (rebased.kind === "rebased") {
@@ -3836,15 +3836,15 @@ async function prepareExactParentAttempt(
 		const paths = candidateTouchedPaths(repo, commit);
 		if (paths === null || paths.length === 0)
 			return refused("LAND_EXACT_PARENT_PATHS_UNREADABLE", "The commit's file list is empty or could not be read", "Name a reviewed commit that changes files; nothing was created or published.");
-		members.push({ candidate: commit, base: parent, paths, qualifiedBlobs: {} });
+		const changed = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--diff-filter=AM", commit]); if (changed.code !== 0 || changed.interrupted) return refused("LAND_RUNTIME_CONTRACT_UNREADABLE", "BLOCKED:runtime-contract: the candidate's changed paths could not be read", "Repair the repository and retry; nothing was published."); const runtimeRefusal = landRuntimeRefusal(repo, changed.out.split("\n").map((line) => line.trim()).filter((line) => line.length > 0)); if (runtimeRefusal !== null) return refused(runtimeRefusal.code, runtimeRefusal.detail, runtimeRefusal.remediation); members.push({ candidate: commit, base: parent, paths, qualifiedBlobs: {} });
 		parent = commit;
 	}
 	const paths = chain === undefined ? members[0]!.paths : [...new Set(members.flatMap((member) => member.paths))];
-	let owner = await holds.acquire(paths, "land --exact-parent");
+	let owner = request.flags.has("--queue") ? authorizedOwner(repo, paths, undefined, true) : await holds.acquire(paths, "land --exact-parent"); // RESERVELITE1: queue takes no file reservation
 	if ("error" in owner && service !== undefined && owner.error.errors?.[0]?.code === "OWNER_UNKNOWN") {
 		const observed = observeServiceForLand(repo, service);
 		if (!observed) return serviceOwnerUnknown();
-		owner = await holds.acquire(paths, "land --exact-parent", undefined, { owner: observed.owner });
+		owner = request.flags.has("--queue") ? { owner: observed.owner } : await holds.acquire(paths, "land --exact-parent", undefined, { owner: observed.owner });
 	}
 	if ("error" in owner) return owner.error;
 	for (const member of members) {
@@ -3875,7 +3875,7 @@ async function prepareExactParentAttempt(
 		if (gateRefusal !== null) return gateRefusal;
 	}
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
-		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt,
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, ...(request.flags.has("--queue") ? { reservationExempt: true } : {}),
 		...(chain === undefined ? {} : { chain: { receipt: chain, members } }),
 		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}) };
 }

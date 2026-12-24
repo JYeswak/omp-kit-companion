@@ -16,6 +16,11 @@ on:
     - cron: '3-58/5 * * * *'
   workflow_dispatch:
     inputs:
+      # decision: operator can rehearse tag authentication without publication; reason: prove the protected credential before allocating a cut; who: PeachLeopard; when: 2026-12-24
+      tag_rehearsal:
+        description: Exercise protected Git receive with isolated, automatically removed rehearsal refs
+        type: boolean
+        default: false
       sha:
         description: Optional qualified main source (must be the newest qualified unreleased source)
         required: false
@@ -39,7 +44,7 @@ permissions:
 jobs:
   train:
     if: >-
-      github.event.repository.private == false &&
+      github.event.repository.private == false && !inputs.tag_rehearsal &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '') ||
        (github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main') ||
@@ -73,13 +78,8 @@ jobs:
           REQUESTED_SHA: ${{ inputs.sha }}
           VERSION_OVERRIDE: ${{ inputs.version }}
           REHEARSAL: ${{ inputs.rehearsal || 'false' }}
-          RELEASE_IDENTITY_CONFIGURED: ${{ vars.RELEASE_DEPLOY_KEY_FINGERPRINT != '' }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$RELEASE_IDENTITY_CONFIGURED" != true ]]; then
-            echo 'TRAIN=deferred REASON=release-identity-unconfigured'
-            exit 0
-          fi
           # Keep this job's lock through certification AND the independent
           # publisher's terminal outcome. No next train may reuse an in-flight V.
           git fetch origin main --tags
@@ -125,6 +125,7 @@ jobs:
     # ABRPRIVATE1 authorizes certified companion publication, not a global
     # private-repository billing exception. Artifact authority is checked below.
     if: >-
+      !inputs.tag_rehearsal &&
       (github.event.repository.private == false ||
        github.repository == 'JYeswak/omp-kit-companion') &&
       ((github.event_name == 'workflow_run' &&
@@ -146,6 +147,7 @@ jobs:
       train_attempt: ${{ steps.candidate.outputs.train_attempt }}
       base_tag: ${{ steps.candidate.outputs.base_tag }}
       producer_attempt: ${{ steps.candidate.outputs.producer_attempt }}
+      hosted_signing: ${{ steps.candidate.outputs.hosted_signing }}
     permissions:
       contents: write
       actions: write
@@ -211,8 +213,13 @@ jobs:
               mv "sboms/$platform/sbom-$platform-attempt-$attempt" "sboms/$platform/sbom-$platform.spdx.json"
             fi
           done
-          printf 'promote=true\nversion=%s\nsha=%s\nphase=%s\ntrain_id=%s\ntrain_attempt=%s\nbase_tag=%s\nproducer_attempt=%s\n' \
-            "$version" "$sha" "$phase" "$train_id" "$train_attempt" "$base_tag" "$attempt" >> "$GITHUB_OUTPUT"
+          hosted_signing=false
+          if git cat-file -e "$sha:scripts/release-signing.json"; then
+            hosted_signing="$(git show "$sha:scripts/release-signing.json" |
+              jq -er 'select(.schema_version == 1) | (.darwin_signing == "hosted-developer-id") | tostring')"
+          fi
+          printf 'promote=true\nversion=%s\nsha=%s\nphase=%s\ntrain_id=%s\ntrain_attempt=%s\nbase_tag=%s\nproducer_attempt=%s\nhosted_signing=%s\n' \
+            "$version" "$sha" "$phase" "$train_id" "$train_attempt" "$base_tag" "$attempt" "$hosted_signing" >> "$GITHUB_OUTPUT"
       - name: Dispatch the optional Intel probe without waiting for its outcome
         if: steps.candidate.outputs.promote == 'true' && steps.candidate.outputs.phase == 'qualify'
         continue-on-error: true
@@ -270,15 +277,19 @@ jobs:
     if: needs.publish.outputs.promote == 'true' && needs.publish.outputs.phase == 'sign'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: verify-published-${{ needs.publish.outputs.version }}
+      cancel-in-progress: false
     outputs:
       release_id: ${{ steps.publication.outputs.release_id }}
     permissions:
       contents: read
       attestations: read
+      statuses: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -288,17 +299,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.publish.outputs.version }}
+          SOURCE_SHA: ${{ needs.publish.outputs.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/published"
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern release-index.json --dir "$RUNNER_TEMP/published"
           verified="$(bun scripts/verify-published.ts "$GITHUB_REPOSITORY" "v$VERSION" \
-            "$RUNNER_TEMP/published/release-index.json")"
+            "$SOURCE_SHA" "$RUNNER_TEMP/published/release-index.json")"
           printf '%s\n' "$verified"
-          if [[ "$verified" =~ VERIFIED_RELEASE_ID=([1-9][0-9]*)$ ]]; then
-            printf 'release_id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT" || echo "::warning::Long tier release ID could not be recorded"
+          [[ "$verified" =~ VERIFIED_RELEASE_ID=([1-9][0-9]*)$ ]]
+          printf 'release_id=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - name: Record verified publication for the exact hosted release
+        if: vars.OMP_KIT_RELEASE_ON_GREEN == 'true' && needs.publish.outputs.hosted_signing == 'true' && steps.publication.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          SOURCE_SHA: ${{ needs.publish.outputs.sha }}
+          RELEASE_ID: ${{ steps.publication.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          target="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION"
+          description="Verified published release $RELEASE_ID"
+          endpoint="repos/$GITHUB_REPOSITORY"
+          statuses="$(gh api --paginate --slurp "$endpoint/commits/$SOURCE_SHA/statuses?per_page=100")"
+          if jq -e --arg target "$target" --arg description "$description" \
+            'any(.[][]; .context == "release-published" and .state == "success" and .target_url == $target and .description == $description)' \
+            <<< "$statuses" >/dev/null; then
+            exit 0
           fi
+          gh api --silent --method POST "$endpoint/statuses/$SOURCE_SHA" \
+            -f context=release-published -f state=success -f "target_url=$target" -f "description=$description"
 
   dispatch-long:
     name: dispatch-long release ${{ needs.verify-published.outputs.release_id }}
@@ -328,21 +360,27 @@ jobs:
             --release-id "$RELEASE_ID" --version "$VERSION" --source-sha "$SOURCE" \
             --publisher-run-id "$GITHUB_RUN_ID" --publisher-attempt "$GITHUB_RUN_ATTEMPT"
 
-  tag-qualified:
+  tag-authority:
     needs: publish
-    if: needs.publish.outputs.promote == 'true' && needs.publish.outputs.phase == 'qualify'
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.tag_rehearsal || (needs.publish.result == 'success' &&
+        needs.publish.outputs.promote == 'true' && needs.publish.outputs.phase == 'qualify'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: release-tag
-    concurrency:
-      group: release-train-tag
-      cancel-in-progress: false
     permissions:
       contents: read
       actions: write
+    outputs:
+      version: ${{ steps.authority.outputs.version }}
+      sha: ${{ steps.authority.outputs.sha }}
+      recovered: ${{ steps.authority.outputs.recovered }}
+      devid: ${{ steps.authority.outputs.devid }}
+      selection: ${{ steps.authority.outputs.selection }}
     env:
       VERSION: ${{ needs.publish.outputs.version }}
       SHA: ${{ needs.publish.outputs.sha }}
+      TAG_REHEARSAL: ${{ inputs.tag_rehearsal || 'false' }}
       TRAIN_ID: ${{ needs.publish.outputs.train_id }}
       TRAIN_ATTEMPT: ${{ needs.publish.outputs.train_attempt }}
       BASE_TAG: ${{ needs.publish.outputs.base_tag }}
@@ -364,31 +402,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch origin main --tags
+          if [[ "$TAG_REHEARSAL" == true ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+            printf 'sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch origin main --tags
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > producer-run.json
           [[ "$(jq -er .run_attempt producer-run.json)" == "$PRODUCER_ATTEMPT" ]]
           python3 scripts/release_reuse.py require-allocation --repository "$GITHUB_REPOSITORY" \
             --train-id "$TRAIN_ID" --train-attempt "$TRAIN_ATTEMPT" --qualification-id "$RUN_ID" \
             --qualification-attempt "$PRODUCER_ATTEMPT" --source-sha "$SHA" --version "$VERSION" \
             --base-tag "$BASE_TAG" --output "$RUNNER_TEMP/tag-owner-allocation.json"
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=100" \
-            | jq '{workflow_runs: [.[].workflow_runs[]]}' > source-ci.json
-          python3 scripts/release_reuse.py require-green --ci-runs source-ci.json --source-sha "$SHA"
+          sh scripts/release-preflight.sh ci "$GITHUB_REPOSITORY" "$SHA"
           python3 scripts/release_reuse.py promotion --repository "$GITHUB_REPOSITORY" --source-sha "$SHA" --version "$VERSION"
-          # VERSIONSRC1 (ompkit-fp72.135.1.14): the tagged source must state the
-          # release version in package.json (.version and .omp.version); a
-          # mismatch refuses the tag (exit 4), never a silent mislabel.
-          sh scripts/release-train.sh version-match --version "$VERSION" --sha "$SHA"
+          mode=adhoc
+          if git cat-file -e "$SHA:scripts/release-signing.json" 2>/dev/null; then
+            mode="$(git show "$SHA:scripts/release-signing.json" | jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id" or . == "hosted-developer-id")')"
+          fi
+          # Only historical cuts use source-version equality. Hosted cuts are versioned by the immutable
+          # allocation and the exact final archive/index validated in publish, never by a bump commit.
+          if [[ "$mode" != hosted-developer-id ]]; then
+            sh scripts/release-train.sh version-match --version "$VERSION" --sha "$SHA"
+          fi
           sh scripts/release-preflight.sh current_product_beads "$GITHUB_REPOSITORY" . "$SHA" "$BASE_TAG"
           python3 scripts/release_reuse.py require-attempt --repository "$GITHUB_REPOSITORY" --run producer-run.json
-          # DEVID-SIGN-V1: a source whose checked-in switch says developer-id is signed by the local Developer ID
-          # signer, which dispatches its signing run. Sources without the switch, and "adhoc", keep this dispatch.
-          if git cat-file -e "$SHA:scripts/release-signing.json" 2>/dev/null; then
-            mode="$(git show "$SHA:scripts/release-signing.json" | jq -er 'select(.schema_version == 1) | .darwin_signing | select(. == "adhoc" or . == "developer-id")')"
-            if [[ "$mode" == developer-id ]]; then echo 'devid=true' >> "$GITHUB_OUTPUT"; fi
-          fi
+          if [[ "$mode" == developer-id ]]; then echo 'devid=true' >> "$GITHUB_OUTPUT"; fi
           if git rev-parse -q --verify "refs/tags/v$VERSION"; then
             [[ "$(git rev-parse "v$VERSION^{commit}")" == "$SHA" ]]
             python3 scripts/release_reuse.py recover-tag-creation --repository "$GITHUB_REPOSITORY" \
@@ -397,95 +438,158 @@ jobs:
               --publisher-id "$GITHUB_RUN_ID" --publisher-attempt "$GITHUB_RUN_ATTEMPT"
             echo 'recovered=true' >> "$GITHUB_OUTPUT"
           fi
+          printf 'version=%s\nsha=%s\nselection=%s\n' "$VERSION" "$SHA" \
+            "$(jq -ce . "$RUNNER_TEMP/tag-owner-allocation.json/selection.json")" >> "$GITHUB_OUTPUT"
+
+  tag-qualified:
+    needs: tag-authority
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.tag-authority.result == 'success' && needs.tag-authority.outputs.recovered != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # decision: only the protected main tag job mints a contents-write token; reason: create an exact qualified tag without a standing key; who: PeachLeopard; when: 2026-12-24
+    environment: release-tag
+    concurrency:
+      group: release-train-tag
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    env:
+      VERSION: ${{ needs.tag-authority.outputs.version }}
+      SHA: ${{ needs.tag-authority.outputs.sha }}
+      TAG_REHEARSAL: ${{ inputs.tag_rehearsal || 'false' }}
+    outputs:
+      rehearsal: ${{ steps.tag.outputs.rehearsal }}
+      cleanup: ${{ steps.cleanup.outputs.result }}
+    steps:
+      - name: Fetch immutable public source and workflow tooling without credentials
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          git -c credential.helper= fetch --no-tags --depth=1 "$remote" \
+            "$GITHUB_SHA" "$SHA" refs/heads/main:refs/remotes/origin/main
+          git checkout --detach "$GITHUB_SHA"
+          # The Actions token cannot introduce a different workflow tree through a new ref.
+          workflows="$(git rev-parse "$SHA:.github/workflows")"
+          if [[ "$workflows" != "$(git rev-parse 'refs/remotes/origin/main:.github/workflows')" ]]; then
+            if [[ "$TAG_REHEARSAL" == true ]]; then
+              echo 'TAG_REHEARSAL=REFUSED the workflow tree on main changed before this run' >&2
+              exit 4
+            fi
+            branch="refs/heads/release/$VERSION"
+            if ! git -c credential.helper= fetch --no-tags --depth=1 "$remote" "$branch" ||
+                [[ "$workflows" != "$(git rev-parse 'FETCH_HEAD:.github/workflows')" ]]; then
+              echo 'TAG_AUTHORITY=REFUSED GitHub Actions cannot create a ref for a workflow tree absent from main and the matching release branch' >&2
+              exit 4
+            fi
+          fi
       - name: Create only the exact qualified tag with the admitted repository identity
-        if: steps.authority.outputs.recovered != 'true'
         id: tag
         env:
-          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
-          EXPECTED_FINGERPRINT: ${{ vars.RELEASE_DEPLOY_KEY_FINGERPRINT }}
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
-          umask 077
-          [[ -n "$RELEASE_DEPLOY_KEY" && -n "$EXPECTED_FINGERPRINT" ]] || { echo 'release tag identity unavailable' >&2; exit 4; }
-          work="$(mktemp -d "$RUNNER_TEMP/release-tag.XXXXXXXX")"
-          socket="$work/agent.sock"
-          known="$work/known_hosts"
-          public="$work/identity.pub"
-          ack="$work/push-ack.txt"
-          # Authenticated GitHub documentation, not unauthenticated ssh-keyscan.
-          # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
-          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$known"
-          env -u RELEASE_DEPLOY_KEY ssh-agent -D -a "$socket" -t 60 > "$work/agent.log" 2>&1 &
-          agent_pid=$!
-          export SSH_AUTH_SOCK="$socket"
-          cleanup() {
-            status=$?
-            trap - EXIT
-            ssh-add -D >/dev/null || status=4
-            kill "$agent_pid" || status=4
-            set +e
-            wait "$agent_pid"
-            stopped=$?
-            set -e
-            printf 'SSH_AGENT_STOPPED wait_exit=%s\n' "$stopped"
-            if [[ -S "$socket" ]]; then status=4; fi
-            exit "$status"
+          [[ "$GITHUB_REF" == refs/heads/main && "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          push() {
+            timeout --signal=TERM --kill-after=5s 45s git -c credential.helper= \
+              -c 'credential.helper=!gh auth git-credential' -c push.followTags=false push --porcelain "$remote" "$1"
           }
-          trap cleanup EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          for _ in {1..100}; do
-            [[ -S "$socket" ]] && break
-            sleep 0.1
-          done
-          [[ -S "$socket" ]] || { echo 'isolated SSH agent unavailable' >&2; exit 4; }
-          printf '%s\n' "$RELEASE_DEPLOY_KEY" | env -u RELEASE_DEPLOY_KEY ssh-add -t 60 -
-          unset RELEASE_DEPLOY_KEY
-          mapfile -t identities < <(ssh-add -L)
-          [[ "${#identities[@]}" == 1 ]] || { echo 'release identity cardinality mismatch' >&2; exit 4; }
-          printf '%s\n' "${identities[0]}" > "$public"
-          read -r _ fingerprint _ < <(ssh-keygen -lf "$public" -E sha256)
-          [[ "$fingerprint" == "$EXPECTED_FINGERPRINT" ]] || { echo 'release identity fingerprint mismatch' >&2; exit 4; }
-          printf -v GIT_SSH_COMMAND '%q ' /usr/bin/ssh -F /dev/null \
-            -o "IdentityAgent=$socket" -o "IdentityFile=$public" -o IdentitiesOnly=yes \
-            -o ForwardAgent=no -o AddKeysToAgent=no -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o "UserKnownHostsFile=$known" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 \
-            -o ConnectTimeout=15 -o ConnectionAttempts=1
-          export GIT_SSH_COMMAND
-          set +e
-          timeout --signal=TERM --kill-after=5s 45s git -c push.followTags=false push --porcelain \
-            "git@github.com:$GITHUB_REPOSITORY.git" "$SHA:refs/tags/v$VERSION" > "$ack"
-          pushed=$?
-          set -e
+          if [[ "$TAG_REHEARSAL" == true ]]; then
+            [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+            ref="refs/tags/rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            observed="$(git ls-remote --refs "$remote" "$ref")"
+            [[ -z "$observed" ]]
+            positive="$RUNNER_TEMP/tag-rehearsal-positive.ack"
+            push "$SHA:$ref" > "$positive"
+            [[ "$(cat "$positive")" == "$(printf 'To %s\n*\t%s:%s\t[new tag]\nDone' "$remote" "$SHA" "$ref")" ]]
+            [[ "$(git ls-remote --exit-code --refs "$remote" "$ref")" == "$SHA"$'\t'"$ref" ]]
+            printf 'TAG_REHEARSAL=CREATED source_sha=%s ref=%s\n' "$SHA" "$ref"
+            echo 'rehearsal=proved' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          sh scripts/release-preflight.sh ci "$GITHUB_REPOSITORY" "$SHA"
+          ack="$RUNNER_TEMP/release-tag-push-ack.txt"
+          pushed=0
+          push "$SHA:refs/tags/v$VERSION" > "$ack" || pushed=$?
           printf 'push_status=%s\nack_path=%s\n' "$pushed" "$ack" >> "$GITHUB_OUTPUT"
-      - name: Require unique creation acknowledgment before signing the certified bytes
-        if: steps.authority.outputs.recovered != 'true'
+      - name: Remove only the acknowledged rehearsal ref and prove absence
+        if: always() && inputs.tag_rehearsal
+        id: cleanup
         env:
           GH_TOKEN: ${{ github.token }}
-          PUSH_STATUS: ${{ steps.tag.outputs.push_status }}
-          PUSH_ACK: ${{ steps.tag.outputs.ack_path }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
-          python3 scripts/release_reuse.py require-created-ref --ack "$PUSH_ACK" \
-            --source-sha "$SHA" --version "$VERSION" --push-status "$PUSH_STATUS" --destination "github.com:$GITHUB_REPOSITORY.git"
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" > created-tag.json
-          [[ "$(jq -er .object.type created-tag.json)" == commit && "$(jq -er .object.sha created-tag.json)" == "$SHA" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          ref="refs/tags/rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          observed="$(git ls-remote --refs "$remote" "$ref")"
+          if [[ -n "$observed" ]]; then
+            ack="$RUNNER_TEMP/tag-rehearsal-positive.ack"
+            if [[ "$observed" != "$SHA"$'\t'"$ref" || ! -f "$ack" ||
+                  "$(cat "$ack")" != "$(printf 'To %s\n*\t%s:%s\t[new tag]\nDone' "$remote" "$SHA" "$ref")" ]]; then
+              printf 'TAG_REHEARSAL_CLEANUP=REFUSED unproven owner ref=%s\n' "$ref" >&2
+              exit 4
+            fi
+            timeout --signal=TERM --kill-after=5s 45s git -c credential.helper= \
+              -c 'credential.helper=!gh auth git-credential' push --porcelain "$remote" ":$ref"
+          fi
+          observed="$(git ls-remote --refs "$remote" "$ref")"
+          [[ -z "$observed" ]]
+          printf 'TAG_REHEARSAL_CLEANUP=ABSENT ref=%s\n' "$ref"
+          echo 'result=absent' >> "$GITHUB_OUTPUT"
+      - name: Require unique creation acknowledgment before signing the certified bytes
+        if: '!inputs.tag_rehearsal'
+        env:
+          PUSH_STATUS: ${{ steps.tag.outputs.push_status }}
+          PUSH_ACK: ${{ steps.tag.outputs.ack_path }}
+          SELECTION: ${{ needs.tag-authority.outputs.selection }}
+        run: |
+          set -euo pipefail
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          ref="refs/tags/v$VERSION"
+          [[ "$(git ls-remote --exit-code --refs "$remote" "$ref")" == "$SHA"$'\t'"$ref" ]]
+          printf '%s\n' "$SELECTION" > "$RUNNER_TEMP/tag-selection.json"
           python3 scripts/release_reuse.py tag-creation-receipt --ack "$PUSH_ACK" \
             --source-sha "$SHA" --version "$VERSION" --push-status "$PUSH_STATUS" \
-            --destination "github.com:$GITHUB_REPOSITORY.git" --repository "$GITHUB_REPOSITORY" \
-            --selection "$RUNNER_TEMP/tag-owner-allocation.json/selection.json" \
+            --destination "$remote" --repository "$GITHUB_REPOSITORY" \
+            --selection "$RUNNER_TEMP/tag-selection.json" \
             --publisher-id "$GITHUB_RUN_ID" --publisher-attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/tag-creation/tag-creation.json"
       - name: Retain native creator acknowledgment before signer dispatch
-        if: steps.authority.outputs.recovered != 'true'
+        if: '!inputs.tag_rehearsal'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tag-creation-${{ github.run_attempt }}
           path: ${{ runner.temp }}/tag-creation/tag-creation.json
           if-no-files-found: error
           retention-days: 7
+
+  dispatch-tag-signing:
+    needs: [publish, tag-authority, tag-qualified]
+    if: ${{ !inputs.tag_rehearsal && needs.tag-qualified.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: write
+    env:
+      VERSION: ${{ needs.tag-authority.outputs.version }}
+      SHA: ${{ needs.tag-authority.outputs.sha }}
+      TRAIN_ID: ${{ needs.publish.outputs.train_id }}
+      TRAIN_ATTEMPT: ${{ needs.publish.outputs.train_attempt }}
+      BASE_TAG: ${{ needs.publish.outputs.base_tag }}
+      RUN_ID: ${{ inputs.candidate_run_id || github.event.workflow_run.id }}
+    steps:
       - name: Dispatch signing after durable creation acknowledgment
-        if: steps.authority.outputs.recovered != 'true' && steps.authority.outputs.devid != 'true'
+        if: needs.tag-authority.outputs.devid != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -493,7 +597,59 @@ jobs:
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "v$VERSION" -f mode=ci-pipeline -f version="$VERSION" -f sha="$SHA" \
             -f train_run_id="$TRAIN_ID" -f train_attempt="$TRAIN_ATTEMPT" -f base_tag="$BASE_TAG" -f certified_run_id="$RUN_ID"
       - name: Leave tag-ref signing to the local Developer ID signer
-        if: steps.authority.outputs.devid == 'true'
+        if: needs.tag-authority.outputs.devid == 'true'
         run: |
           echo "SIGNING=awaiting-developer-id version=$VERSION source_sha=$SHA qualification=$RUN_ID"
           echo 'Run scripts/sign-darwin-release.sh on the signing Mac (docs/release-signing.md).'
+
+  tag-rehearsal-readonly:
+    needs: tag-authority
+    if: >-
+      !cancelled() && inputs.tag_rehearsal && github.ref == 'refs/heads/main' &&
+      needs.tag-authority.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    # decision: use a read-only job token as the planted denial; reason: distinguish GitHub receive authorization from a no-op dry-run; who: PeachLeopard; when: 2026-12-24
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.tag-authority.outputs.sha }}
+    steps:
+      - name: Refuse Git receive with a read-only workflow token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          ref="refs/tags/rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git init -q .
+          git -c credential.helper= fetch --no-tags --depth=1 "$remote" "$SHA"
+          pushed=0
+          output="$(timeout --signal=TERM --kill-after=5s 45s git -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' -c push.followTags=false push --porcelain \
+            --dry-run "$remote" "$SHA:$ref" 2>&1)" || pushed=$?
+          if [[ "$pushed" != 128 || "$output" != *"403"* ]]; then
+            printf 'Expected GitHub to deny the read-only receive attempt (403); got exit %s\n%s\n' "$pushed" "$output" >&2
+            exit 4
+          fi
+          printf 'TAG_REHEARSAL_CONTROL=REFUSED http=403 source_sha=%s ref=%s\n' "$SHA" "$ref"
+
+  tag-rehearsal-verdict:
+    needs: [tag-qualified, tag-rehearsal-readonly]
+    if: always() && inputs.tag_rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      POSITIVE: ${{ needs.tag-qualified.result }}
+      NEGATIVE: ${{ needs.tag-rehearsal-readonly.result }}
+      REHEARSAL: ${{ needs.tag-qualified.outputs.rehearsal }}
+      CLEANUP: ${{ needs.tag-qualified.outputs.cleanup }}
+    steps:
+      - name: Require both hosted authorization probes and owned-ref cleanup
+        run: |
+          set -euo pipefail
+          [[ "$POSITIVE:$NEGATIVE:$REHEARSAL:$CLEANUP" == success:success:proved:absent ]]
+          echo 'TAG_REHEARSAL=PASS provider_write=true provider_readonly_refused=true rehearsal_ref_absent=true'

@@ -51,10 +51,13 @@ interface FixtureOptions {
 	enableExits?: number[];
 	probeExit?: number;
 	previewText?: string;
+	cacheClean?: { exit?: number; restored?: string; removedCount?: number; removedBytes?: number; failedCount?: number };
 }
 
 function fixture(options: FixtureOptions) {
 	const commands: Command[] = [];
+	const cacheCleanCalls: { worker: string; base: string; deadlineS: number }[] = [];
+	const events: string[] = [];
 	let statusIndex = 0;
 	let enableIndex = 0;
 	const statuses = options.statuses;
@@ -88,7 +91,22 @@ function fixture(options: FixtureOptions) {
 			async run(args: readonly string[], deadlineS: number) {
 				const outcome = consume(args);
 				commands.push({ args, deadlineS, ok: outcome.exit === 0, exit: outcome.exit, stdout: outcome.stdout, timedOut: false });
+				events.push(`run:${args.join(" ")}`);
 				return outcome;
+			},
+			async runWorkerCacheClean(worker: string, base: string, deadlineS: number) {
+				cacheCleanCalls.push({ worker, base, deadlineS });
+				events.push(`cacheClean:${worker}`);
+				const exit = options.cacheClean?.exit ?? 0;
+				const stdout = options.cacheClean?.restored ?? JSON.stringify({
+					success: exit === 0,
+					data: {
+						removed_count: options.cacheClean?.removedCount ?? 0,
+						removed_bytes: options.cacheClean?.removedBytes ?? 0,
+						failed: Array.from({ length: options.cacheClean?.failedCount ?? 0 }, (_, i) => `failed-${i}`),
+					},
+				});
+				return { exit, ok: exit === 0, stdout, timedOut: false };
 			},
 		},
 		readState: (path: string) => state.get(path) ?? null,
@@ -99,7 +117,7 @@ function fixture(options: FixtureOptions) {
 			return { ok: true, taskId: "812" };
 		},
 	};
-	return { commands, records, pages, deps, state };
+	return { commands, cacheCleanCalls, events, records, pages, deps, state };
 }
 
 const home = join(homedir(), "synthetic-reclaim-schedule-home");
@@ -190,6 +208,63 @@ test("reclaim-plants-floor-alert: planted negative - a below-floor worker with r
 		{ id: "contabo-1", freeGb: 22.0 },
 	]);
 	expect(result.page?.posted).toBe(true);
+});
+
+test("reclaim-plants-cache-clean: a drained below-floor worker runs rch cache clean before gc and reports its removed bytes", async () => {
+	expect(schedule, importError ?? "reclaim schedule module did not load").not.toBeNull();
+	const belowFloor = statusWorker({ id: "contabo-1", pressure_build_disk_free_gb: 21.38 });
+	const drained = statusWorker({ id: "contabo-1", status: "drained", pressure_build_disk_free_gb: 21.38 });
+	const afterReclaim = statusWorker({ id: "contabo-1", pressure_build_disk_free_gb: 23.5 });
+	const fixtureContext = fixture({
+		statuses: [
+			JSON.stringify(statusResponse([belowFloor])),
+			JSON.stringify(statusResponse([drained])),
+			JSON.stringify(statusResponse([afterReclaim])),
+		],
+		preview: { id: "contabo-1", ok: true, phase: "complete", would_remove: 1, would_free_kb: 1_000, dirs: [] },
+		apply: { id: "contabo-1", ok: true, phase: "complete", removed: 1, freed_kb: 1_000 },
+		cacheClean: { removedCount: 2, removedBytes: 2_000_000_000 },
+	});
+	const result = await schedule!.runRchReclaimSchedule({ home }, fixtureContext.deps);
+	expect(fixtureContext.cacheCleanCalls).toEqual([{
+		worker: "contabo-1",
+		base: join(homedir(), "rch-build", "rch-remote"),
+		deadlineS: schedule!.RCH_RECLAIM_CACHE_CLEAN_DEADLINE_S,
+	}]);
+	const cacheIndex = fixtureContext.events.indexOf("cacheClean:contabo-1");
+	const gcIndex = fixtureContext.events.indexOf("run:gc --workers contabo-1 --json");
+	expect(cacheIndex).toBeGreaterThan(0);
+	expect(gcIndex).toBeGreaterThan(cacheIndex);
+	expect(result.status).toBe("RECLAIMED");
+	expect(result.reclaimedBytes).toBe(2_000_000_000 + 1_000 * 1024);
+	expect(result.cacheClean).toEqual({ ok: true, removedCount: 2, removedBytes: 2_000_000_000, failedCount: 0 });
+	const record = fixtureContext.records[0] as { cacheClean: unknown; reclaimedBytes: number };
+	expect(record.cacheClean).toEqual(result.cacheClean);
+	expect(record.reclaimedBytes).toBe(result.reclaimedBytes);
+});
+
+test("reclaim-plants-cache-clean-failure: cache clean failure still runs gc and re-enables the worker, reporting CACHE_CLEAN_FAILED", async () => {
+	expect(schedule, importError ?? "reclaim schedule module did not load").not.toBeNull();
+	const belowFloor = statusWorker({ id: "contabo-1", pressure_build_disk_free_gb: 21.38 });
+	const drained = statusWorker({ id: "contabo-1", status: "drained", pressure_build_disk_free_gb: 21.38 });
+	const afterReclaim = statusWorker({ id: "contabo-1", pressure_build_disk_free_gb: 31.0 });
+	const fixtureContext = fixture({
+		statuses: [
+			JSON.stringify(statusResponse([belowFloor])),
+			JSON.stringify(statusResponse([drained])),
+			JSON.stringify(statusResponse([afterReclaim])),
+		],
+		preview: { id: "contabo-1", ok: true, phase: "complete", would_remove: 0, would_free_kb: 0, dirs: [] },
+		apply: { id: "contabo-1", ok: true, phase: "complete", removed: 0, freed_kb: 0 },
+		cacheClean: { exit: 1 },
+	});
+	const result = await schedule!.runRchReclaimSchedule({ home }, fixtureContext.deps);
+	expect(result.status).toBe("CACHE_CLEAN_FAILED");
+	expect(result.overall).toBe("FINDINGS");
+	expect(result.cacheClean?.ok).toBe(false);
+	expect(result.page).toBeNull();
+	expect(fixtureContext.commands.some(row => row.args[0] === "workers" && row.args[1] === "enable")).toBe(true);
+	expect(fixtureContext.commands.some(row => row.args[0] === "workers" && row.args[1] === "probe")).toBe(true);
 });
 
 test("reclaim-plants-owner-only: planted negative - the guard classifies an owner-only project tree as OWNER-ONLY, never auto-reclaimable", () => {

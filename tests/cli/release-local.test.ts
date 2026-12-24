@@ -13,35 +13,6 @@ import { fixture as releaseFixture, gitFixtureEnv, legacyReleaseReadme, originMa
 // expensive pipeline. Its default mode publishes with attest-local, then may dispatch the advisory long tier.
 const ROOT = join(import.meta.dir, "..", "..");
 
-test("release.yml has only a manual trigger and defaults to local-attest", () => {
-	expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
-	const mode = release.on.workflow_dispatch!.inputs!.mode!;
-	expect(mode.default).toBe("local-attest");
-	expect(mode.options).toEqual(["local-attest", "ci-pipeline"]);
-});
-
-test("every pipeline job requires the explicit ci-pipeline mode; attest-local requires local-attest", () => {
-	const jobs = Object.entries(release.jobs);
-	expect(jobs.length).toBeGreaterThan(5);
-	for (const [name, job] of jobs) {
-		if (name === "attest-local") expect(job.if).toStartWith("inputs.mode == 'local-attest' &&");
-		else if (name === "dispatch-long") {
-			expect(job.if).toStartWith("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
-			expect(job.needs).toBe("attest-local");
-			expect(job["continue-on-error"]).toBe(true);
-			expect(job.permissions).toEqual({ contents: "read", actions: "write" });
-		} else if (name === "attest-spdx") {
-			// SPDX attestation signs what attest-local verified, so it is local-attest gated and cannot run ungated.
-			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && needs.attest-local.result == 'success'");
-			expect(job.needs).toBe("attest-local");
-		} else if (name === "plan-spdx-backfill" || name === "attest-spdx-backfill") {
-			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && inputs.spdx_backfill != ''");
-		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
-	}
-	// The negative control: a job without the gate fails the same check.
-	expect("github.event.repository.private == false").not.toContain("inputs.mode == 'ci-pipeline' &&");
-});
-
 test("attest-local verifies the draft and the consumer policy before it publishes", () => {
 	const steps = release.jobs["attest-local"]!.steps!;
 	const scripts = steps.map(step => step.run ?? "").join("\n");

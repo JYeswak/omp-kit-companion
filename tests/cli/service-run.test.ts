@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { acquireDaemonLock, acquireRunLock, bunCapExec, claimIncarnation, gateRunLoad, LOAD_GATE_FACTOR, OVERLAP_EXIT, readJobOff, readRunClaim, runWithCap, RUN_TIME_CAPS_MS, SKIPPED_LOAD_EXIT, type CapExec } from "../../src/service-run.ts";
+import { acquireDaemonLock, acquireRunLock, bunCapExec, claimIncarnation, OVERLAP_EXIT, readJobOff, readRunClaim, runWithCap, RUN_TIME_CAPS_MS, type CapExec } from "../../src/service-run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -276,30 +276,12 @@ test("SVC1: interval caps sit below cadence", () => {
 });
 
 
-test("SVC1 planted: a run under high load writes SKIPPED-LOAD and does no work", () => {
-	expect(LOAD_GATE_FACTOR).toBe(2.5);
-	const verdict = gateRunLoad(87, 32);
-	expect(verdict.proceed).toBe(false);
-	if (verdict.proceed) throw new Error("expected skip");
-	expect(verdict.status).toBe("SKIPPED-LOAD");
-	expect(verdict.exit).toBe(SKIPPED_LOAD_EXIT);
-	expect(verdict.detail).toContain("No work was done");
-});
-
-test("SVC1: a run under normal load proceeds", () => {
-	expect(gateRunLoad(10, 32)).toEqual({ proceed: true });
-	expect(gateRunLoad(80, 32).proceed).toBe(true);
-});
-
-test("LOADWATCH1: the load watchdog is exempt from the load gate; every other job still skips", () => {
-	expect(gateRunLoad(385, 32, "load-watch")).toEqual({ proceed: true });
-	expect(gateRunLoad(385, 32, "kit-update").proceed).toBe(false);
-	expect(gateRunLoad(385, 32).proceed).toBe(false);
-});
-
-test("LOADWATCH1 planted: under 999/1 load `service run load-watch` samples while `service run am-retain` skips", async () => {
+test("LOADWATCH1 planted: under 500/1 load `service run load-watch` samples and `service run am-retain` does its work", async () => {
 	const home = jobsDir();
-	const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), OMP_KIT_LOAD_OVERRIDE: "999/1" } as Record<string, string>;
+	const store = ownedTmp("service-run-amstore", { root: scratchRoot }).path;
+	roots.push(store);
+	const env = { ...process.env, HOME: home, XDG_STATE_HOME: join(home, ".local", "state"),
+		OMP_KIT_LOAD_OVERRIDE: "500/1", AGENT_MAIL_STORAGE_ROOT: store } as Record<string, string>;
 	const argv = (job: string) => [process.execPath, join(repoRoot, "src", "cli.ts"), "service", "run", job, "--json"];
 	const options = { cwd: repoRoot, env, deadline_s: fixtureDeadlineS(120), max_output_bytes: 8 << 20 };
 	const watched = await run(argv("load-watch"), options);
@@ -308,8 +290,12 @@ test("LOADWATCH1 planted: under 999/1 load `service run load-watch` samples whil
 	expect(watchedOut.data.status).toBeUndefined();
 	expect(["OK", "CONTENDED"]).toContain(watchedOut.data.verdict);
 	expect(existsSync(join(home, ".local", "state", "omp-kit", "load", "census.json"))).toBe(true);
-	const skipped = JSON.parse(new TextDecoder().decode((await run(argv("am-retain"), options)).stdout));
-	expect(skipped.data).toMatchObject({ job: "am-retain", status: "SKIPPED-LOAD" });
+	const workedRun = await run(argv("am-retain"), options);
+	expect(workedRun.rc, new TextDecoder().decode(workedRun.stderr)).toBe(0);
+	const worked = JSON.parse(new TextDecoder().decode(workedRun.stdout));
+	expect(worked.data.status, JSON.stringify(worked.data).slice(0, 500)).not.toBe("SKIPPED-LOAD");
+	const receipt = JSON.parse(readFileSync(join(home, ".local", "state", "omp-kit", "jobs", "am-retain.json"), "utf8"));
+	expect(receipt).toMatchObject({ status: "OK", load1: 500, ncpu: 1 });
 }, fixtureDeadlineS(240) * 1000);
 
 

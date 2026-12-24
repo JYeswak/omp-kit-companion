@@ -9,6 +9,10 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 const mod = await import(process.env.PLANNING_CONVERT_MODULE ?? "../../src/planning-convert.ts") as typeof import("../../src/planning-convert.ts");
 
 const LEGACY_PLAN = [
+	"```json",
+	'{"schema": "omp.runtime-contract.v1", "required_language": "rust", "reason": "planning-zero-items fixture: memory-safe default", "async_required": false, "required_runtime": "none", "unsafe_policy": "forbid-unsafe", "owner_waiver_ref": null, "allowed_other_languages": []}',
+	"```",
+	"",
 	"# Legacy plan",
 	"",
 	"### first-item — A legacy heading",

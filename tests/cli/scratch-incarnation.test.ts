@@ -205,7 +205,8 @@ test("SCRATCHLSOF1 retains a held inode in a large expired tree, then deletes th
 		expect(readFileSync(join(entry, "0"), "utf8")).toBe("x");
 		closeSync(held);
 		held = null;
-		expect(applyQuarantineExpiry(home, deps).find(row => row.dir === entry)?.action).toBe("DELETE");
+		const removed = applyQuarantineExpiry(home, deps).find(row => row.dir === entry);
+		expect(removed?.action, JSON.stringify(removed)).toBe("DELETE");
 		expect(existsSync(entry)).toBe(false);
 		expect(readFileSync(outside, "utf8")).toBe("x");
 	} finally {

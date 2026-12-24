@@ -33,8 +33,40 @@ the existing publisher finalizes the draft.
 
 ## The switch (dark launch)
 
-`scripts/release-signing.json` sets `darwin_signing` to `adhoc` (the shipped default) or
-`developer-id`. Every stage reads it from the cut's own source commit: `tag-qualified`,
+`hosted-developer-id` is the Studio-independent mode. The public `main` qualification job waits
+for the native suites, verifies the exact archive and index, then signs and notarizes on an
+ephemeral GitHub macOS runner. Only the protected `release-signing` environment on `main`
+can supply the dedicated credentials. Set `APPLE_DEVELOPER_ID_P12_B64`,
+`APPLE_DEVELOPER_ID_P12_PASSWORD`, and `APPLE_NOTARY_KEY` as environment secrets, and
+`APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` as environment variables. Do not put the
+Studio signing credentials in that environment.
+
+### Rehearse before enabling hosted signing
+
+Leave the source's production signing mode unchanged. After an independent review of `release.yml`
+and the signer, dispatch `release.yml` on protected `main` with `mode=signer-rehearsal`, `sha` equal
+to the approved workflow and product commit, and an unspent stable `version`. This mode requires
+green main CI for that exact commit. If the branch moves before dispatch admits the run, the SHA
+comparison refuses it without using the Apple credentials.
+
+The workflow builds a throwaway version, verifies its archive and source entitlements, and applies
+Developer ID signatures to the archive's Mach-O executables in a disposable keychain. On Apple
+acceptance, the next step verifies Gatekeeper and executes the signed `omp-kit --version` with the
+secrets gone. Inspect the same attempt's `hosted-signer-rehearsal` artifact: it records Apple's
+submission ID and `Accepted` status, plus the reviewed source, throwaway version and archive
+digest with the Gatekeeper verdict and exact executed version. The signed archive is not uploaded.
+This mode cannot tag, attest, create a draft, publish a release or trigger rollout. Ordinary unsigned
+CI rehearsal artifacts are retained by GitHub. This is the only signing path admitted while
+`OMP_KIT_RELEASE_ON_GREEN` is unset or false.
+
+The publisher requires this qualification attempt's notarized archive artifact before it tags.
+The tag-ref signing run has no Apple credentials; it independently verifies and executes the
+notarized derivation before attesting it. It uses the version in the immutable allocation and
+candidate index, not a version bump on `main`. To hold future hosted signing, remove the
+`release-signing` environment's secret access; do not change a published tag or draft asset.
+
+`scripts/release-signing.json` sets `darwin_signing` to `adhoc`, `developer-id` (local signer),
+or `hosted-developer-id`. Every stage reads it from the cut's own source commit: `tag-qualified`,
 `recover-tag-creation`, the train's watch, the signer, and `release.yml`'s `validate-tag`
 (output `developer_id`). A source without the file is `adhoc`. The file is also one of the
 train's signer inputs, so a source is only allocated when its mode equals main's. In
@@ -152,9 +184,9 @@ Nothing is public until step 5. A failure in the local signer leaves at most a d
 which is invisible to the installer, `releases/latest` and `gh release list` for anyone
 without push access. A failed signing run is terminal for its cut, as before.
 
-## Trust boundaries
+## Local signing trust boundaries
 
-- **The key never leaves the keychain.** Nothing exports it, and CI holds no Apple
+- **The local key never leaves the keychain.** Nothing exports the local identity, and its tag run holds no Apple
   credential: no certificate, p12, password or App Store Connect key. Notary
   authentication uses the profile `omp-kit-notary`, stored in the signing keychain itself
   (override with `OMP_KIT_NOTARY_PROFILE`), so it works while the screen is locked. The identity is selected by SHA-1

@@ -90,7 +90,7 @@ test("a json-stream reviewer returning 3 findings is re-run once with the oversh
     };
     const result = await mod.runPlanningRound(
       { plan: "PLAN.md", mission: "core8", reviewerModel: "anthropic/claude-test", outDir: "out", cwd: dir, kitRoot: repoRoot },
-      { spawn },
+      { spawn, reviewerProbe: async () => ({ ok: true }) },
     );
     expect(calls).toBe(2);
     expect(prompts[1]?.includes(mod.OVERSHOOT_SENTENCE)).toBe(true);
@@ -121,7 +121,7 @@ test("control: a stub reviewer returning 3 findings is re-run once with the over
     };
     const result = await mod.runPlanningRound(
       { plan: "PLAN.md", mission: "core8", reviewerModel: "anthropic/claude-test", outDir: "out", cwd: dir, kitRoot: repoRoot },
-      { spawn },
+      { spawn, reviewerProbe: async () => ({ ok: true }) },
     );
     expect(calls).toBe(2);
     expect(prompts.length).toBe(2);
@@ -164,7 +164,7 @@ test("no rerun when the first reply already holds 25 or more findings", async ()
     };
     const result = await mod.runPlanningRound(
       { plan: "PLAN.md", mission: "core8", reviewerModel: "anthropic/claude-test", outDir: "out", cwd: dir, kitRoot: repoRoot },
-      { spawn },
+      { spawn, reviewerProbe: async () => ({ ok: true }) },
     );
     expect(calls).toBe(1);
     expect(result.code).toBe(0);
@@ -200,7 +200,7 @@ test("planted: a dirty scratchDir is refused without spawning", async () => {
     };
     const result = await mod.runPlanningRound(
       { plan: "PLAN.md", mission: "core8", reviewerModel: "anthropic/claude-test", outDir: "out", cwd: dir, kitRoot: repoRoot, scratchDir: "scratch-dirty" },
-      { spawn },
+      { spawn, reviewerProbe: async () => ({ ok: true }) },
     );
     expect(calls).toBe(0);
     expect(result.code).toBe(2);
