@@ -157,21 +157,24 @@ test("SVC1 planted: an overlapping run exits SKIPPED-OVERLAP with no work", () =
 	const dir = jobsDir(home);
 	mkdirSync(join(dir, "load-watch.lock"), { recursive: true, mode: 0o700 });
 	writeFileSync(join(dir, "load-watch.lock", "pid"), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
-	const result = cli(["service", "run", "load-watch"], home, ns);
+	const result = cli(["service", "run", "load-watch"], home, ns, { OMP_KIT_LOAD_OVERRIDE: "500/1" });
 	expect(result.envelope.data.status).toBe("SKIPPED-OVERLAP");
 	expect(result.code).toBe(4);
-	expect(readReceipt(home, "load-watch")).toMatchObject({ status: "SKIPPED-OVERLAP" });
+	expect(readReceipt(home, "load-watch")).toMatchObject({ status: "SKIPPED-OVERLAP", load1: 500, ncpu: 1 });
 	expect(existsSync(join(home, ".local", "state", "omp-kit", "load"))).toBe(false);
 });
 
-// load-watch is exempt from the load gate since LOADWATCH1 (ompkit-1ra0d.110): it must sample the overload it reports.
-test("SVC1 planted: a run under high load writes SKIPPED-LOAD and does no work", () => {
+// ompkit-reaper-disk-admission-747za: no load gate on service runs — a run under high load does its
+// work instead of skipping.
+test("SVC1 planted: a run under high load does its work", () => {
 	const home = fixtureHome();
-	const result = cli(["service", "run", "am-retain"], home, namespace(), { OMP_KIT_LOAD_OVERRIDE: "87/32" });
-	expect(result.envelope.data.status).toBe("SKIPPED-LOAD");
-	expect(result.code).toBe(4);
-	expect(readReceipt(home, "am-retain")).toMatchObject({ status: "SKIPPED-LOAD" });
-	expect(existsSync(join(home, ".local", "state", "omp-kit", "jobs", "am-retain.log.jsonl"))).toBe(false);
+	const store = ownedTmp("service-fleet-amstore", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	roots.push(store);
+	const result = cli(["service", "run", "am-retain"], home, namespace(),
+		{ OMP_KIT_LOAD_OVERRIDE: "500/1", AGENT_MAIL_STORAGE_ROOT: store });
+	expect(result.code, JSON.stringify(result.envelope)).toBe(0);
+	expect(result.envelope.data.status, JSON.stringify(result.envelope)).not.toBe("SKIPPED-LOAD");
+	expect(readReceipt(home, "am-retain")).toMatchObject({ status: "OK", load1: 500, ncpu: 1 });
 });
 
 test("SVC1 planted: a slow run is killed at the cap and recorded TIMEOUT", () => {

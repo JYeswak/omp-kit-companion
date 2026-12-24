@@ -98,8 +98,8 @@ function makeHome(tag: string, historyRows: readonly unknown[], chatRows?: reado
 		OMP_KIT_IMSG_BIN: join(bin, "imsg"),
 		IMSG_STUB_STATE: state,
 		AGENT_NAME: "TestBridge",
-		// The service run path gates on host load (SKIPPED-LOAD at 2.5x cores); pin it so a busy host
-		// cannot turn IMSGRUN1's native-body assertion into a skip (IMSGLOADPIN1, 2026-12-17).
+		// Pin the load the service run path records so a busy host cannot perturb
+		// IMSGRUN1's native-body assertion (IMSGLOADPIN1, 2026-12-17).
 		OMP_KIT_LOAD_OVERRIDE: "0/8",
 		PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
 		GIT_CEILING_DIRECTORIES: home,

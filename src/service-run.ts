@@ -2,7 +2,6 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { loadGate } from "./infra.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
@@ -365,33 +364,6 @@ export function observeServiceLaunchers(run: (args: readonly string[]) => { code
 		}
 	}
 	return { launchers };
-}
-
-export const LOAD_GATE_FACTOR = 2.5;
-export const SKIPPED_LOAD_EXIT = 4;
-
-export type RunLoadGate =
-	| { proceed: true }
-	| { proceed: false; status: "SKIPPED-LOAD"; exit: number; detail: string };
-
-/**
- * Jobs that measure load and must run under it. LOADWATCH1 (ompkit-1ra0d.110): on 2026-11-10 the gate below skipped
- * load-watch 452 times while load reached 385 on 32 cores, so the one job meant to see the overload went silent.
- * A load-watch sample costs ~50 ms of CPU.
- */
-export const LOAD_GATE_EXEMPT_JOBS: Readonly<Record<string, true>> = { "load-watch": true };
-
-/**
- * SVC1 load gate: a service run starts only when the 1-minute load is at or
- * under 2.5x cores. Binds the contract's threshold (distinct from TOOL1's
- * 1.5x ladder gate) and shapes the skip verdict the run handler reports.
- */
-export function gateRunLoad(load1: number, ncpu: number, job?: string): RunLoadGate {
-	if (job !== undefined && LOAD_GATE_EXEMPT_JOBS[job] === true) return { proceed: true };
-	const gate = loadGate(load1, ncpu, LOAD_GATE_FACTOR);
-	if (gate.ok) return { proceed: true };
-	return { proceed: false, status: "SKIPPED-LOAD", exit: SKIPPED_LOAD_EXIT,
-		detail: `SKIPPED-LOAD: ${gate.reason} No work was done; retry when quiet.` };
 }
 
 /**

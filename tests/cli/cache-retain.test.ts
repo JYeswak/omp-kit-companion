@@ -359,6 +359,7 @@ test("CACHERETAIN1 the real service deadline stops its worker before an expired 
 	});
 	expect(result.rc).toBe(1);
 	expect(JSON.parse(new TextDecoder().decode(result.stdout)).data.receipt.status).toBe("TIMEOUT");
+	expect(JSON.parse(readFileSync(join(f.home, ".local", "state", "omp-kit", "jobs", "cache-retain.json"), "utf8"))).toMatchObject({ load1: 0, ncpu: 32 });
 	expect(readFileSync(old, "utf8")).toBe("not removed after timeout");
 }, 30_000);
 

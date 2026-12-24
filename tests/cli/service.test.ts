@@ -1673,14 +1673,14 @@ function runHome(exitCode: number): string {
   return home;
 }
 
-test("service run under explicit overload refuses before executing the launcher", () => {
+test("service run under explicit overload executes the launcher and records the load", () => {
   const home = runHome(0);
   const marker = join(home, "launcher-ran");
   writeFileSync(join(home, ".local", "bin", "omp-kit"), "#!/bin/sh\n: > \"$HOME/launcher-ran\"\nexit 0\n", { mode: 0o755 });
-  const result = cli(["service", "run", "omp-watch"], home, { OMP_KIT_LOAD_OVERRIDE: "1000/1" });
-  expect(result.code, JSON.stringify(result.envelope)).toBe(4);
-  expect(result.envelope.data).toMatchObject({ status: "SKIPPED-LOAD", receipt: { exit: 4, status: "SKIPPED-LOAD" } });
-  expect(existsSync(marker)).toBe(false);
+  const result = cli(["service", "run", "omp-watch"], home, { OMP_KIT_LOAD_OVERRIDE: "500/1" });
+  expect(result.envelope.data, JSON.stringify(result.envelope)).not.toMatchObject({ status: "SKIPPED-LOAD" });
+  expect(existsSync(marker)).toBe(true);
+  expect(JSON.parse(readFileSync(join(home, ".local", "state", "omp-kit", "jobs", "omp-watch.json"), "utf8"))).toMatchObject({ load1: 500, ncpu: 1 });
 });
 
 test("service run notifies on failure and stays silent on success", () => {
