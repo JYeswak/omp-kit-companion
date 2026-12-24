@@ -1,0 +1,110 @@
+name: rust-trial
+
+on:
+  push:
+    branches: ["wip/foggy/rust-trial"]
+  workflow_dispatch:
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+          components: rustfmt, clippy
+      - name: measure rust lane
+        shell: bash
+        run: |
+          set +e
+          cd rust
+          measure() {
+            name="$1"; shift
+            start=$(date +%s)
+            "$@"
+            rc=$?
+            end=$(date +%s)
+            echo "TRIAL ${{ matrix.os }} $name $((end-start))s rc=$rc"
+            return $rc
+          }
+          measure fmt-cold cargo fmt --all -- --check
+          measure fmt-warm cargo fmt --all -- --check
+          measure clippy-cold cargo clippy --workspace --all-targets -- -D warnings
+          measure clippy-warm cargo clippy --workspace --all-targets -- -D warnings
+          measure test-cold cargo test --workspace --all-targets
+          measure test-warm cargo test --workspace --all-targets
+          measure deny-install cargo install cargo-deny --locked
+          measure deny-cold cargo deny check
+          measure deny-warm cargo deny check
+
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+          targets: aarch64-apple-darwin
+      - name: cross build macOS binary
+        shell: bash
+        run: |
+          set +e
+          cd rust
+          start=$(date +%s)
+          cargo build --release --workspace --target aarch64-apple-darwin
+          rc=$?
+          end=$(date +%s)
+          echo "TRIAL ubuntu cross-build-aarch64-apple-darwin $((end-start))s rc=$rc"
+          if [ "$rc" = 0 ]; then
+            tar -C target/aarch64-apple-darwin/release -czf "$RUNNER_TEMP/omp-kit-line-macos.tar.gz" omp-kit-line
+          fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-kit-line-macos
+          path: ${{ runner.temp }}/omp-kit-line-macos.tar.gz
+          if-no-files-found: ignore
+
+  mac-check:
+    needs: cross
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: omp-kit-line-macos
+          path: ${{ runner.temp }}
+      - name: try Linux-built macOS binary
+        shell: bash
+        run: |
+          set +e
+          BIN="$RUNNER_TEMP/omp-kit-line"
+          if [ ! -f "$RUNNER_TEMP/omp-kit-line-macos.tar.gz" ]; then
+            echo "TRIAL macos linux-built-binary missing-artifact"; exit 0
+          fi
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/omp-kit-line-macos.tar.gz"
+          file "$BIN"
+          start=$(date +%s); "$BIN"; rc=$?; end=$(date +%s)
+          echo "TRIAL macos linux-built-binary $((end-start))s rc=$rc"
+
+  lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean
+          build: true
+      - name: measure lean
+        shell: bash
+        run: |
+          set +e
+          cd lean
+          start=$(date +%s); lake build; rc=$?; end=$(date +%s)
+          echo "TRIAL ubuntu lean-lake-build $((end-start))s rc=$rc"
+          exit 0
