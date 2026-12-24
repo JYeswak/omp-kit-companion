@@ -6,11 +6,13 @@ import { check as checkReservations } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
 import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
-import { createSeatScratch, endSeat, liveSeatEndDeps } from "../src/fleet-guard/seat-end.ts";
+import { createSeatScratch, endSeat, liveSeatEndDeps, settleSeatCheckouts } from "../src/fleet-guard/seat-end.ts";
 import { listExistingOvnfsCheckouts, listOvnfsCheckouts } from "../src/ovnfs-checkouts.ts";
-import { cleanupSessionCheckouts, checkoutCapDecision, checkoutCreationCommand, type CheckoutList, type CheckoutPreserver } from "../src/fleet-guard/checkout-lifecycle.ts";
+import { cleanupSessionCheckouts, checkoutCapDecision, checkoutCreationCommand, ownerCheckoutCapDecision, type CheckoutList, type CheckoutPreserver } from "../src/fleet-guard/checkout-lifecycle.ts";
+import type { CheckoutOwnerStampV1 } from "../src/checkout-owners.ts";
+import type { SettleDeps } from "../src/checkout-settle.ts";
 import { defaultPreserveCheckout, needsCheckoutCommitPreservation, recordCreatedCheckout, type ToolResultLike } from "../src/fleet-guard/checkout-hooks.ts";
-import type { SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
+import type { SeatCheckoutSettlement, SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
 import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
@@ -64,10 +66,16 @@ export interface GuardDeps {
 	preserveCheckout?: CheckoutPreserver;
 	/** OVNFSLEAK1 checkout creation cap for this session (default 8). */
 	checkoutCap?: number;
-	/** OVNFSLEAK1 test seam for listing checkout rows. */
-	listCheckouts?: () => CheckoutList;
+	/** OVNFSLEAK1 test seam for listing checkout rows, resolved for the creation's target cwd. */
+	listCheckouts?: (cwd?: string) => CheckoutList;
 	/** OVNFSLEAK1 test seam for removing a checkout. */
 	rmCheckout?: (name: string) => boolean;
+	/** OVNFS-GUARD1 test seam: owner stamp root for creation cap and shutdown settlement. */
+	ownerRoot?: string;
+	/** OVNFS-GUARD1 test seam: overlay settlement deps per stamped checkout. */
+	settlementDeps?: (stamp: CheckoutOwnerStampV1) => Partial<SettleDeps>;
+	/** OVNFS-GUARD1 test seam: observe the shutdown settlement result. */
+	observeSettlement?: (settlement: SeatCheckoutSettlement) => void;
 }
 
 /**
@@ -439,6 +447,7 @@ function repairPathsSafe(root: string, marker: string): boolean {
 export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Promise<void> {
 	const cwd = deps?.cwd ?? process.cwd();
 	const pid = deps?.pid ?? process.pid;
+	const guardEnv: Record<string, string | undefined> = deps?.env === undefined ? process.env : { ...process.env, ...deps.env };
 	// Traces can persist secrets even outside fleet-opted-in repositories.
 	pi.on("tool_result", (event) => event.toolName === "bash"
 		? redactBashTraceResult({ toolName: event.toolName, details: event.details }) : undefined);
@@ -463,7 +472,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			if (!admitted || admitted.id !== event.toolCallId) return;
 			try {
 				if (command === admitted.command && agent) recordCreatedCheckout({ command, result: event, session, seat: agent,
-					cwd: context?.cwd ?? cwd, pid, list: deps?.listCheckouts });
+					cwd: context?.cwd ?? cwd, pid, list: deps?.listCheckouts ? (dir) => deps.listCheckouts!(dir) : undefined });
 			} catch { /* native checkout metadata still identifies the session when a sidecar cannot be written */ }
 			finally { creating.delete(session); }
 		});
@@ -497,16 +506,22 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		const callingSession = context?.sessionManager?.getSessionId?.();
 		const command = initial.kind === "on" && event.toolName === "bash" ? commandFromEvent(event) : undefined;
 		const creation = command === undefined ? undefined : checkoutCreationCommand(command);
+		const creationCwd = creation && "cwd" in creation && creation.cwd ? resolve(callingCwd, creation.cwd) : callingCwd;
 		const checkoutRefusal = (why: string): FleetGuardBlock => ({ block: true, reason: `fleet-guard OVNFSLEAK1 cap: ${why}; no checkout was created.` });
 		if (creation && "refusal" in creation) return checkoutRefusal(creation.refusal);
 		const admitCheckout = (): FleetGuardBlock | undefined => {
 			if (!creation || command === undefined) return undefined;
 			if (!callingSession || !seatAgent || typeof event.toolCallId !== "string") return checkoutRefusal("cannot identify the checkout's calling session and tool call");
 			if (creating.has(callingSession)) return checkoutRefusal("another checkout creation is still in progress in this session");
-			const listed = deps?.listCheckouts ? deps.listCheckouts() : listOvnfsCheckouts(callingCwd);
+			const listed = deps?.listCheckouts ? deps.listCheckouts(creationCwd) : listOvnfsCheckouts(creationCwd);
 			if ("unavailable" in listed) return checkoutRefusal(`cannot list checkouts (${listed.unavailable})`);
 			const decision = checkoutCapDecision({ seat: seatAgent, session: callingSession, rows: listed.rows, cap: deps?.checkoutCap });
 			if (!decision.allowed) return checkoutRefusal(`${decision.reason}; land or settle the oldest checkout, or reuse an existing checkout`);
+			const ownerDecision = ownerCheckoutCapDecision({ seat: seatAgent, env: guardEnv, home: guardEnv.HOME, cap: deps?.checkoutCap, ownerRoot: deps?.ownerRoot });
+			if (!ownerDecision.allowed) {
+				const settle = ownerDecision.settleArgv ?? ["ovnfs", "rm", ownerDecision.oldest ?? "the-oldest"];
+				return checkoutRefusal(`${ownerDecision.reason}; settle the oldest instance first: ${settle.join(" ")}`);
+			}
 			if (creation.alternateStore) return checkoutRefusal("use the managed ovnfs store without --state or --mount overrides");
 			if (!creation.name) return checkoutRefusal("supply a literal checkout name with --name");
 			if (listed.rows.some((row) => row.name === creation.name)) return checkoutRefusal(`checkout ${creation.name} already exists; reuse it or choose another name`);
@@ -602,25 +617,42 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 	pi.on("session_shutdown", async (_event, context) => {
 		const ending = context?.sessionManager?.getSessionId?.();
 		const agent = hostAgentName(deps?.env);
+		const finish = deps?.seatEnd ?? liveSeatEndDeps();
+		const seatDeps: SeatEndDeps = {
+			...finish,
+			env: guardEnv,
+			...(guardEnv.HOME === undefined ? {} : { home: guardEnv.HOME }),
+		};
+		const ownerNames = new Set<string>();
 		if (initial.kind === "on" && ending && agent) {
 			creating.delete(ending);
 			try {
-				const listed = deps?.listCheckouts ? deps.listCheckouts() : await listExistingOvnfsCheckouts(context?.cwd ?? cwd);
+				const settlement = settleSeatCheckouts({ agent, session: ending }, pid, ending, {
+					...seatDeps,
+					...(deps?.ownerRoot === undefined ? {} : { ownerRoot: deps.ownerRoot }),
+					...(deps?.settlementDeps === undefined ? {} : { settleDeps: deps.settlementDeps }),
+				});
+				for (const outcome of settlement.settled) if (outcome.name !== undefined) ownerNames.add(outcome.name);
+				for (const kept of settlement.kept) ownerNames.add(kept.name);
+				deps?.observeSettlement?.(settlement);
+			} catch { /* leave unreadable or unproved checkouts intact */ }
+			try {
+				const listed = deps?.listCheckouts ? deps.listCheckouts(context?.cwd ?? cwd) : await listExistingOvnfsCheckouts(context?.cwd ?? cwd);
+				const remaining = "unavailable" in listed ? listed : { rows: listed.rows.filter((row) => !ownerNames.has(row.name)) };
 				cleanupSessionCheckouts({
-					seat: agent, session: ending, list: () => listed, rm: deps?.rmCheckout,
+					seat: agent, session: ending, list: () => remaining, rm: deps?.rmCheckout,
 					preserve: deps?.preserveCheckout ?? defaultPreserveCheckout,
 					needsPreserve: needsCheckoutCommitPreservation,
 				});
 			} catch { /* leave unreadable or unproved checkouts intact */ }
 		}
 		if (seat === null) return;
-		const finish = deps?.seatEnd ?? liveSeatEndDeps();
 		try {
-			endSeat({ dir: seat.dir, agent: seat.agent, session: seat.session }, pid, ending, finish);
+			endSeat({ dir: seat.dir, agent: seat.agent, session: seat.session }, pid, ending, seatDeps);
 		} catch { /* a failed disposal leaves the dir for the reaper, as before */ }
 		for (const dir of state.adopted) {
 			try {
-				endSeat({ dir, agent: seat.agent, session: seat.session }, pid, ending, finish);
+				endSeat({ dir, agent: seat.agent, session: seat.session }, pid, ending, seatDeps);
 			} catch { /* a failed disposal leaves the dir for the reaper, as before */ }
 		}
 	});

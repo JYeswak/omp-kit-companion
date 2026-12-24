@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wireCheckoutHooks } from "../../src/bead-pipeline.ts";
+import { recordCreatedCheckout } from "../../src/fleet-guard/checkout-hooks.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -58,6 +59,28 @@ test("CHECKOUTHOOKS1: a checkout is ungated until the wiring points it at the so
 		expect(decode(after.stdout)).toContain("GATED");
 	} finally { w.cleanup(); }
 }, fixtureDeadlineS(120) * 1000);
+
+test("CHECKOUTHOOKS1: cd creation lists the target repo", () => {
+	const w = fixture();
+	const savedState = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(w.home, "state");
+	try {
+		const row = { name: "fresh", path: w.checkout, source: w.source, dirty: false,
+			created: new Date().toISOString(), touched: new Date().toISOString(), session: null };
+		let seenCwd: string | undefined;
+		const stamp = recordCreatedCheckout({
+			command: `cd ${w.source} && ovnfs new --name fresh`,
+			result: { content: [{ type: "text", text: w.checkout }] },
+			session: "s1", seat: "FoggyTower", cwd: w.home, pid: 1,
+			list: (cwd) => { seenCwd = cwd; return { rows: [row] }; },
+		});
+		expect(stamp?.name).toBe("fresh");
+		expect(seenCwd).toBe(w.source);
+	} finally {
+		if (savedState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = savedState;
+		w.cleanup();
+	}
+}, fixtureDeadlineS(60) * 1000);
 
 test("CHECKOUTHOOKS1: a source with no installed pre-push is left alone instead of pointed at a gate that cannot run", async () => {
 	const w = fixture();

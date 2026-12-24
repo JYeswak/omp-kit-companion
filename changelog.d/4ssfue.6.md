@@ -1,0 +1,3 @@
+- Fleet guard shutdown now settles the ending seat session's stamped checkouts through the settlement contract: dirty or unlanded work is preserved before disposal, foreign owners stay untouched, and an active respawn keeps the checkout and seat.
+- Raw managed checkout creation admission now enforces the per-seat owner-stamp cap of eight and refuses a ninth with the oldest stamp and its exact cleanup command.
+- `fleet-guard` now accepts the prescribed `cd <repo> && ovnfs new --name <n>` and `env --chdir=<repo> ovnfs new --name <n>` checkout forms, judging the target repo and enforcing the real active/cap count with the exact release command; two creations in one call remain refused. Created checkouts stamp the target cwd when the creation used `cd` or `--chdir`.

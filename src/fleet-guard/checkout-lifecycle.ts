@@ -5,7 +5,9 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { runSync } from "../kitlib/run.ts";
 import { isValidCheckoutName, type OvnfsCheckoutRow } from "../ovnfs-checkouts.ts";
-import { executedShellCommands, type ShellWord } from "./git.ts";
+import { activeStampsForSeat, CHECKOUT_OWNER_CAP, checkoutOwnerRoot, checkoutSettleArgv, readOwnerStamps } from "../checkout-owners.ts";
+import type { OwnWorkEntry } from "../checkout-settle.ts";
+import { executedShellCommands, type ShellInspection, type ShellWord } from "./git.ts";
 
 export const CHECKOUT_STAMP_SCHEMA = 1;
 export const CHECKOUT_CREATION_CAP_DEFAULT = 8;
@@ -61,6 +63,7 @@ export interface CheckoutCleanupResult {
 	removed: string[];
 	kept: { name: string; reason: string }[];
 	preserved: string[];
+	own_work_list: OwnWorkEntry[];
 }
 
 export interface CheckoutCapDecision {
@@ -144,12 +147,55 @@ export function checkoutCapDecision(args: {
 		}
 	}
 	if (active < cap) return { allowed: true, active, cap };
+	const release = oldest ? checkoutSettleArgv(oldest.name).join(" ") : "ovnfs rm <oldest>";
 	return {
 		allowed: false,
-		reason: `checkout creation cap ${cap} reached for seat ${args.seat} (session ${args.session}); oldest: ${oldest?.name ?? "unknown"}`,
+		reason: `checkout creation cap ${cap} reached for seat ${args.seat} (session ${args.session}): ${active}/${cap} active; oldest: ${oldest?.name ?? "unknown"}; release it with: ${release}`,
 		oldest: oldest?.name,
 		active,
 		cap,
+	};
+}
+
+export interface OwnerCheckoutCapDecision extends CheckoutCapDecision {
+	oldestInstance?: string;
+	settleArgv?: string[];
+}
+
+/**
+ * OVNFS-GUARD1: admission for raw managed creation comes from the .1 schema-1 owner stamps,
+ * capped per enrolled seat at CHECKOUT_OWNER_CAP; the refusal names the oldest instance and
+ * its exact settle argv. Unreadable owner state refuses rather than admitting over the cap.
+ */
+export function ownerCheckoutCapDecision(args: {
+	seat: string;
+	home?: string;
+	env?: Record<string, string | undefined>;
+	cap?: number;
+	ownerRoot?: string;
+}): OwnerCheckoutCapDecision {
+	const cap = args.cap ?? CHECKOUT_OWNER_CAP;
+	let root: string;
+	try {
+		root = args.ownerRoot ?? checkoutOwnerRoot({ home: args.home ?? homedir(), xdgStateHome: args.env?.XDG_STATE_HOME });
+	} catch (error) {
+		return { allowed: false, reason: `owner stamp state unavailable (${error instanceof Error ? error.message.slice(0, 120) : "invalid home"})`, active: 0, cap };
+	}
+	const read = readOwnerStamps(root);
+	if (read.invalid.length > 0) {
+		return { allowed: false, reason: `owner stamp state unreadable: ${read.invalid.slice(0, 4).join(", ")}`, active: 0, cap };
+	}
+	const active = activeStampsForSeat(read.stamps, args.seat);
+	if (active.length < cap) return { allowed: true, active: active.length, cap };
+	const oldest = active[0]!;
+	return {
+		allowed: false,
+		reason: `checkout creation cap ${cap} reached for seat ${args.seat} via owner stamps; oldest: ${oldest.name}`,
+		oldest: oldest.name,
+		oldestInstance: oldest.instance,
+		active: active.length,
+		cap,
+		settleArgv: checkoutSettleArgv(oldest.name),
 	};
 }
 
@@ -166,28 +212,37 @@ export function cleanupSessionCheckouts(args: CheckoutLifecycleDeps & { seat: st
 	const removed: string[] = [];
 	const kept: { name: string; reason: string }[] = [];
 	const preserved: string[] = [];
-	if ("unavailable" in listed) return { removed, kept: [{ name: "*", reason: `list-${listed.unavailable}` }], preserved };
-	const archiveRoot = args.archiveRoot ?? join(stateHome(args.home ?? homedir(), args.env ?? process.env), "checkout-archive");
+	const ownWorkList: OwnWorkEntry[] = [];
+	if ("unavailable" in listed) return { removed, kept: [{ name: "*", reason: `list-${listed.unavailable}` }], preserved, own_work_list: ownWorkList };
 	for (const row of listed.rows) {
 		const stamp = currentStamp(row, args);
 		if (!ownedBySession(row, stamp, args.seat, args.session)) continue;
 		let needsPreserve: boolean;
 		try {
 			needsPreserve = row.dirty || args.needsPreserve?.(row) === true;
-			if (needsPreserve) {
-				if (args.preserve === undefined) {
-					kept.push({ name: row.name, reason: "preserve-unavailable" });
-					continue;
-				}
-				const result = args.preserve(row, { archiveRoot, sourceRepo: row.source, now, base: stamp?.base });
-				if (result.ok !== true) {
-					kept.push({ name: row.name, reason: result.reason ?? "preserve-failed" });
-					continue;
-				}
-				preserved.push(result.ref ?? result.bundle ?? result.archiveDir ?? row.name);
-			}
 		} catch {
-			kept.push({ name: row.name, reason: "preserve-failed" });
+			kept.push({ name: row.name, reason: "custody-unknown" });
+			continue;
+		}
+		if (needsPreserve) {
+			// Chief rule 32305: own work is never archived or removed at exit; retain it in place
+			// with one shared own_work_list entry. Only a proven-clean checkout may remove.
+			kept.push({ name: row.name, reason: "own-work-list" });
+			const created = Date.parse(row.created ?? "");
+			const ageHours = Number.isFinite(created) ? Math.max(0, now - created) / 3_600_000 : 0;
+			ownWorkList.push({
+				name: row.name,
+				path: row.path,
+				source: row.source,
+				age_hours: Math.round(ageHours * 100) / 100,
+				lines_not_on_main: null,
+				diff_paths: row.dirty ? 1 : 0,
+				ticket: stamp?.bead ?? null,
+				last_author_seat: stamp?.seat ?? null,
+				owner_instance: null,
+				owner_pid: stamp?.pid ?? null,
+				reason: "own-work-list",
+			});
 			continue;
 		}
 		let ok = false;
@@ -198,10 +253,10 @@ export function cleanupSessionCheckouts(args: CheckoutLifecycleDeps & { seat: st
 		}
 		removed.push(row.name);
 		if (stamp !== null) {
-			try { writeCheckoutStamp({ ...stamp, state: needsPreserve ? "preserved" : "removed" }, args); } catch { /* stamp is advisory after rm */ }
+			try { writeCheckoutStamp({ ...stamp, state: "removed" }, args); } catch { /* stamp is advisory after rm */ }
 		}
 	}
-	return { removed, kept, preserved };
+	return { removed, kept, preserved, own_work_list: ownWorkList };
 }
 
 const GLOBAL_VALUES = { "-state": true, "-mount": true, "-color": true };
@@ -234,7 +289,7 @@ function ovnfsSubcommand(argv: readonly ShellWord[]): number | undefined {
 	return undefined;
 }
 
-type CheckoutInvocation = { name: string | undefined; alternateStore: boolean };
+type CheckoutInvocation = { name: string | undefined; alternateStore: boolean; cwd?: string };
 const COMPLEX_CREATION = { refusal: "run one standalone `ovnfs new --name <name>` per Bash call" };
 const SHELL_CONTROL = /[;&|(){}<>$`\\\r\n]/;
 const CREATION_HINT = /(?:^|[\s='"`({;|&,])(?:new|--?name|-n|--?state|--?mount)(?=$|[\s='"`)};|&,])/;
@@ -267,11 +322,52 @@ function namedCreation(words: readonly string[], sub: number): CheckoutInvocatio
 	return { name: name && isValidCheckoutName(name) ? name : undefined, alternateStore };
 }
 
+function newCreation(words: readonly string[], argv: readonly ShellWord[]): CheckoutInvocation | typeof COMPLEX_CREATION | undefined {
+	if (argv.some((word) => word.expanded) || basename(words[0] ?? "") !== "ovnfs") return undefined;
+	const sub = ovnfsSubcommand(argv);
+	if (sub === undefined || words[sub] !== "new") return undefined;
+	return namedCreation(words, sub);
+}
+
+function cdCreation(parsed: ShellInspection | { refusal: string }): CheckoutInvocation | typeof COMPLEX_CREATION | undefined {
+	if ("refusal" in parsed || parsed.commands.length !== 2 || parsed.assignments.length > 0 || parsed.writes.length > 0) return undefined;
+	const [first, second] = parsed.commands;
+	if (first.words.length !== 2 || first.words[0] !== "cd" || first.argv.some((word) => word.expanded)) return undefined;
+	const cwd = first.words[1]!;
+	if (!cwd || cwd.startsWith("-")) return undefined;
+	const creation = newCreation(second.words, second.argv);
+	if (!creation || "refusal" in creation) return creation;
+	return { ...creation, cwd };
+}
+
+function envChdirCreation(parsed: ShellInspection | { refusal: string }): CheckoutInvocation | typeof COMPLEX_CREATION | undefined {
+	if ("refusal" in parsed || parsed.commands.length !== 1 || parsed.assignments.length > 0 || parsed.writes.length > 0) return undefined;
+	const command = parsed.commands[0]!;
+	if (command.argv.some((word) => word.expanded)) return undefined;
+	let words = command.words;
+	let offset: number;
+	let cwd: string | undefined;
+	if (words[0]?.startsWith("--chdir=")) {
+		cwd = words[0].slice("--chdir=".length); offset = 1;
+	} else if (words[0] === "--chdir") {
+		cwd = words[1]; offset = 2;
+	} else return undefined;
+	if (!cwd || cwd.startsWith("-")) return undefined;
+	words = words.slice(offset);
+	const creation = newCreation(words, command.argv.slice(offset));
+	if (!creation || "refusal" in creation) return creation;
+	return { ...creation, cwd };
+}
+
 export function checkoutCreationCommand(command: string): CheckoutInvocation | typeof COMPLEX_CREATION | undefined {
 	const parsed = executedShellCommands(command);
 	const hasCreationHint = CREATION_HINT.test(command);
 	const mentionsOvnfs = command.includes("ovnfs");
 	if ("refusal" in parsed) return mentionsOvnfs && hasCreationHint ? COMPLEX_CREATION : undefined;
+	const cd = cdCreation(parsed);
+	if (cd) return cd;
+	const envChdir = envChdirCreation(parsed);
+	if (envChdir) return envChdir;
 
 	const single = parsed.commands.length === 1 && parsed.assignments.length === 0 ? parsed.commands[0] : undefined;
 	if (single && !single.argv.some((word) => word.expanded)) {
