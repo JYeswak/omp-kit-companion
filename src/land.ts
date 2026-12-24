@@ -56,12 +56,19 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	return env;
 }
 
-/** FIXEDENVBUN1 (ompkit-eeh5y4): a gate's toolchain is a property of this process, not of HOME. scripts/fixed-env.sh
- * builds a PATH whose only bun entry is ${HOME}/.bun/bin, so a gate spawned under another HOME (this repository's own
- * land fixture isolates it, as a service account or container would) found no bun and refused RED without judging a
- * suite. Name the interpreter this kit runs on so the gate keeps it; the gate still owns its tool order. */
+/** FIXEDENVBUN1/FIXEDENVROLE1 (ompkit-eeh5y4): a gate's toolchain is a property of this account, not of HOME.
+ * scripts/fixed-env.sh finds both bun and the pinned test role through $HOME, so a gate spawned under another HOME
+ * (this repository's own land fixture isolates it, as a service account or container would) lost bun and then
+ * compared the host's tools with the tree's pins, refusing RED before any suite. Name the interpreter this kit runs on
+ * and the role this account provisioned - userInfo's home, never $HOME - so the gate keeps both; the gate still owns
+ * its tool order. */
 function gateEnvironment(): Record<string, string> {
-	return { ...gitEnvironment(), OMP_KIT_BUN: process.execPath };
+	const role = join(userInfo().homedir, ".local/share/omp-kit/test-role/active/bin");
+	return {
+		...gitEnvironment(),
+		OMP_KIT_BUN: process.execPath,
+		...(existsSync(role) ? { OMP_KIT_TEST_ROLE: role } : {}),
+	};
 }
 
 export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {

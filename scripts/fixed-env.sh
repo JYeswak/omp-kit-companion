@@ -5,8 +5,18 @@
 # Package-manager tools precede user shims; caller additions never enter this list.
 PATH="${HOME}/Library/Application Support/Tern/omp/bin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin:${HOME}/.bun/bin:${HOME}/.cargo/bin:${HOME}/.local/bin:${HOME}/bin"
 # Studio and Linux use the same account-local active role. Provisioning owns this link.
-if [ -d "$HOME/.local/share/omp-kit/test-role/active/bin" ]; then
-	PATH="$HOME/.local/share/omp-kit/test-role/active/bin:$PATH"
+fixed_env_role="$HOME/.local/share/omp-kit/test-role/active/bin"
+# FIXEDENVROLE1 (ompkit-eeh5y4): the role is account provisioning under $HOME, so a gate started under another HOME
+# finds no role and the Darwin role gate compares the host's tools with the tree's pins, refusing RELEASE_ROLE_DRIFT
+# before any test. When $HOME has no role, take the role directory the kit named (OMP_KIT_TEST_ROLE) in the same
+# place $HOME's would have gone; the caller's PATH is still never searched and the fixed order still wins.
+if [ ! -d "$fixed_env_role" ] && [ -n "${OMP_KIT_TEST_ROLE:-}" ] && [ -d "$OMP_KIT_TEST_ROLE" ]; then
+	fixed_env_role=$OMP_KIT_TEST_ROLE
+	OMP_KIT_FIXED_ROLE=$OMP_KIT_TEST_ROLE
+	export OMP_KIT_FIXED_ROLE
+fi
+if [ -d "$fixed_env_role" ]; then
+	PATH="$fixed_env_role:$PATH"
 fi
 # FIXEDENVBUN1 (ompkit-eeh5y4): this list's only bun entry is HOME-derived, so a gate started under another HOME
 # (a fixture, a service account, a container) found no bun and refused RED "bun is not on PATH" without running a

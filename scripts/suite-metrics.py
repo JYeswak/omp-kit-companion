@@ -100,6 +100,9 @@ def qualification_environment(*, gate: bool = False) -> dict[str, str]:
     # the caller's PATH still never reaches the tool order.
     if os.environ.get("OMP_KIT_BUN"):
         probe["OMP_KIT_BUN"] = os.environ["OMP_KIT_BUN"]
+    # FIXEDENVROLE1 (ompkit-eeh5y4): same for the account's pinned test role, which the policy also finds through $HOME.
+    if os.environ.get("OMP_KIT_TEST_ROLE"):
+        probe["OMP_KIT_TEST_ROLE"] = os.environ["OMP_KIT_TEST_ROLE"]
     result = run(["/bin/sh", "-c", '. "$1"; exec /usr/bin/env -0', "fixed-env", str(policy)],
                  env=probe, deadline_s=10)
     if result.rc != 0 or result.timed_out or result.truncated:

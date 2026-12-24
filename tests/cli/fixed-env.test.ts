@@ -218,3 +218,36 @@ test("FIXEDENVBUN1: an isolated HOME keeps the interpreter the kit named, and no
 	// Fail closed on a name that is not an executable: a stale path never becomes the tool order.
 	expect(probe({ OMP_KIT_BUN: join(scratch.path, "no-such-bun") })).toEqual({ bun: "none", pinned: "none" });
 }, fixtureDeadlineS(60) * 1_000);
+
+// FIXEDENVROLE1 (ompkit-eeh5y4): the pinned test role is account provisioning under $HOME, so a gate started under
+// another HOME sees no role and the Darwin role gate compares the host's tools with the tree's pins, refusing
+// RELEASE_ROLE_DRIFT before any test (node 26.13.0 pinned, 26.15.0 observed on ci-long's core-4). Planted: the hosted
+// layout carries no node, so only the role the kit names can supply one - the same layout without it is the negative.
+test("FIXEDENVROLE1: an isolated HOME keeps the test role the kit named, and nothing else", () => {
+	const hosted = join(scratch.path, "hosted-role-policy");
+	mkdirSync(hosted, { recursive: true });
+	const policy = readFileSync(join(kit, "scripts/fixed-env.sh"), "utf8");
+	const layout = policy.replace(/^PATH=.*$/m, `PATH="${join(scratch.path, "no-tools")}:${"${HOME}"}/.bun/bin"`);
+	expect(layout).not.toBe(policy);
+	const hostedPolicy = join(hosted, "fixed-env.sh");
+	writeFileSync(hostedPolicy, layout, { mode: 0o755 });
+	const home = join(scratch.path, "role-home");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	const role = join(scratch.path, "role-bin");
+	mkdirSync(role, { recursive: true });
+	writeFileSync(join(role, "node"), "#!/bin/sh\necho v26.13.0\n", { mode: 0o755 });
+	const node = (extra: Record<string, string> = {}) => {
+		const result = runFixture(["/bin/sh", "-c",
+			'. "$1"; n=$(command -v node || true); printf "%s\\n" "${n:-none}"', "fixture", hostedPolicy], {
+			cwd: kit, env: { HOME: home, PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C", TMPDIR: scratch.path, ...extra }, floor_s: 30,
+		});
+		expect({ rc: result.rc, err: text(result.stderr) }).toMatchObject({ rc: 0 });
+		return text(result.stdout).trim();
+	};
+	// Named by the kit: the role's own node, which is the binary the role gate compares against the tree's pins.
+	expect(node({ OMP_KIT_TEST_ROLE: role })).toBe(join(role, "node"));
+	// Planted negative: the same hosted layout without the name, which is the isolated-HOME refusal on hosted macOS.
+	expect(node()).toBe("none");
+	// A name that is not a directory is never adopted.
+	expect(node({ OMP_KIT_TEST_ROLE: join(scratch.path, "no-such-role") })).toBe("none");
+}, fixtureDeadlineS(60) * 1_000);
