@@ -1,5 +1,5 @@
-import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, symlinkSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "../../src/kitlib/tmp.ts";
@@ -72,6 +72,21 @@ export function fixtureDiskObservation(caseRoot: string): Record<string, string>
 	};
 }
 
+// TSCSHIM1: a launcher shim (pnpm global) first on PATH is not the import parser; expose the
+// first tsc whose real path has a sibling lib/typescript.js, mirroring check-commit-imports.sh.
+function fixtureTsc(): string | undefined {
+	for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+		if (!dir) continue;
+		const candidate = join(dir, "tsc");
+		if (!existsSync(candidate)) continue;
+		try {
+			const real = realpathSync(candidate);
+			if (statSync(join(dirname(real), "../lib/typescript.js")).isFile()) return real;
+		} catch { /* shim without a parser library: try the next tsc on PATH */ }
+	}
+	return undefined;
+}
+
 /** Exercise the remote-unavailable branch without hiding the real parser or disk observer. */
 export function preflightPathWithoutRch(root: string, path = "/usr/bin:/bin"): string {
 	const tools = join(root, "preflight-toolchain");
@@ -79,7 +94,7 @@ export function preflightPathWithoutRch(root: string, path = "/usr/bin:/bin"): s
 	for (const name of ["bun", "node", "tsc"]) {
 		const link = join(tools, name);
 		if (existsSync(link)) continue;
-		const executable = name === "bun" ? process.execPath : Bun.which(name);
+		const executable = name === "bun" ? process.execPath : name === "tsc" ? fixtureTsc() : Bun.which(name);
 		if (!executable) throw new Error(`commit-preflight fixture requires ${name}`);
 		symlinkSync(executable, link);
 	}
