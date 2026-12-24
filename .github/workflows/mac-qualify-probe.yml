@@ -1,0 +1,95 @@
+name: macOS qualify file probe (do not land)
+
+# Temporary probe lane: run ONLY the caller-selected test files on a real
+# macos-15 runner. Built for Mac-qualification group A; other groups reuse it
+# by dispatching with their own `files`. Dispatch-only: there is no push or
+# pull_request trigger, so nothing runs incidentally. It must NOT land and
+# must NOT be referenced from ci.yml / ci-long.yml or any required-checks list.
+#
+#   gh workflow run mac-qualify-probe.yml \
+#     --repo JYeswak/omp-kit-companion --ref <branch-with-this-file> \
+#     -f ref=<commit-to-test>
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to check out (default empty means the workflow's own sha)
+        required: false
+        default: ""
+        type: string
+      files:
+        description: Test files to run (space or comma separated)
+        required: false
+        default: "tests/cli/full-suite-remote.test.ts tests/cli/flake-quarantine.test.ts tests/cli/full-suite-verdict-flakes.test.ts tests/cli/full-suite-long-tier.test.ts tests/cli/pre-push-release-verdict.test.ts tests/cli/release-verdict-batch.test.ts"
+        type: string
+      timeout_minutes:
+        description: Job timeout in minutes
+        required: false
+        default: "45"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-qualify-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: ${{ fromJSON(github.event.inputs.timeout_minutes || '45') }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.inputs.ref || github.sha }}
+          fetch-depth: 0
+          # Group A files prove against git history and tags (same reason as
+          # cli-contracts-suites in ci.yml: a depth-1 checkout breaks tag reads).
+          fetch-tags: true
+          persist-credentials: false
+      - name: Install and verify the pinned hosted test role
+        # Same pinned provision as the macos-15 cli-contracts legs in ci.yml:
+        # bun and the toolchain come from scripts/test-role.json via this script.
+        run: |
+          set -euo pipefail
+          export OMP_VERSION="$(jq -er .certified scripts/omp-compat.json)"
+          bash scripts/hosted-test-role.sh
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Generate ignored source manifest
+        run: sh scripts/build-manifest.sh
+      - name: Run each selected file through the quarantine gate
+        env:
+          FILES: ${{ github.event.inputs.files || 'tests/cli/full-suite-remote.test.ts tests/cli/flake-quarantine.test.ts tests/cli/full-suite-verdict-flakes.test.ts tests/cli/full-suite-long-tier.test.ts tests/cli/pre-push-release-verdict.test.ts tests/cli/release-verdict-batch.test.ts' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          failures=0
+          ran=0
+          normalized="$(printf '%s' "$FILES" | tr ',' ' ')"
+          # Intentional word-split: one file per token. Failures are counted,
+          # never fail-fast, so one file still reports per-file timing.
+          for file in $normalized; do
+            ran=$((ran + 1))
+            safe="$(printf '%s' "$file" | tr '/.' '__')"
+            if bun scripts/test-quarantine.ts run \
+              --junit "$RUNNER_TEMP/test-reports/junit-$safe.xml" \
+              --report "$RUNNER_TEMP/test-reports/quarantine-$safe.json" \
+              -- bun test --timeout 120000 "$file"; then
+              printf 'PROBE PASS %s\n' "$file"
+            else
+              rc=$?
+              printf 'PROBE FAIL %s (exit %s)\n' "$file" "$rc"
+              failures=$((failures + 1))
+            fi
+          done
+          printf 'PROBE ran=%s failures=%s\n' "$ran" "$failures"
+          [[ "$ran" -gt 0 ]] && [[ "$failures" -eq 0 ]]
+      - name: Retain JUnit and quarantine reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-qualify-probe-reports-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: warn
+          retention-days: 7
