@@ -297,14 +297,14 @@ jobs:
           part=${{ matrix.part }}
           total=3
           start=$SECONDS
-          mapfile -t short_files < "$RUNNER_TEMP/short-shell-python.txt"
           ran=0
           fail=0
           index=0
           # Every leg lists the full set from the same source; each leg runs the
           # sorted files whose position falls in its third, so the parts are
-          # disjoint and together cover the list exactly once.
-          for suite in "${short_files[@]}"; do
+          # disjoint and together cover the list exactly once. The contract also
+          # executes this step with stock macOS Bash, which has no mapfile.
+          while IFS= read -r suite; do
             [ -n "$suite" ] || continue
             index=$((index + 1))
             if [ $(( (index - 1) % total )) -ne $(( part - 1 )) ]; then continue; fi
@@ -313,7 +313,7 @@ jobs:
               *.py) runner="python3" ;;
               *) echo "short-shell-python: unexpected suite $suite" >&2; fail=1; continue ;;
             esac
-            if timeout 300 "$runner" "$suite"; then
+            if python3 -B scripts/pysafe.py run --timeout 300 -- "$runner" "$suite"; then
               echo "short-shell-python: PASS $suite"
             else
               rc=$?
@@ -321,7 +321,7 @@ jobs:
               fail=$((fail + 1))
             fi
             ran=$((ran + 1))
-          done
+          done < "$RUNNER_TEMP/short-shell-python.txt"
           echo "short-shell-python: part=$part ran=$ran failed=$fail elapsed=$((SECONDS - start))s"
           if [ "$ran" -eq 0 ]; then
             echo "short-shell-python: part=$part ran no suites; every matrix part must run at least one suite" >&2
