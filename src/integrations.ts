@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, type Dirent } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { copyTreeSync } from "./kitlib/copy.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 export type IntegrationCell =
 	| "WIRED"
 	| "CONFIGURED_NOT_FIRING"
 	| "ABSENT"
 	| "LOAD_ERROR";
-
 export interface IntegrationsInput {
 	/** Release root carrying tests/live/mock-model.mjs and the mock runner. */
 	root: string;
@@ -343,7 +343,7 @@ export async function runLiveScenario(input: IntegrationsInput & { profile: stri
 		}
 	}
 	const hooksSrc = join(input.home, ".omp/profiles", input.profile, "agent/hooks");
-	if (existsSync(hooksSrc)) cpSync(hooksSrc, join(isolatedAgentDir, "hooks"), { recursive: true });
+	if (existsSync(hooksSrc)) copyTreeSync(hooksSrc, join(isolatedAgentDir, "hooks"));
 	const scenarioFile = join(runRoot, "scenario.json");
 	writeFileSync(scenarioFile, JSON.stringify({ turns: expandVars(scenario.turns, vars), chunk: 6 }));
 	evidencePaths.push(scenarioFile);

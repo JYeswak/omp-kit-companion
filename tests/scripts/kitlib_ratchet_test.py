@@ -165,6 +165,37 @@ class Fire(unittest.TestCase):
         self.assertIn("kitlib_run.run", checker.HINT[("raw-spawn", "py")])
         self.assertIn("src/kitlib/run.ts", checker.HINT[("raw-spawn", "ts")])
 
+    def test_recursive_cpsync_fires_on_planted_positive(self) -> None:
+        positives = [
+            ('import { cpSync } from "node:fs";\ncpSync("a", "b", { recursive: true });\n', 2),
+            ('import { cpSync as copy } from "node:fs";\ncopy("a", "b", {\n  recursive: true,\n});\n', 2),
+            ('import * as fs from "node:fs";\nfs.cpSync("a", "b", { recursive: true });\n', 2),
+            ('require("node:fs").cpSync("a", "b", { recursive: true });\n', 1),
+            ('const { cpSync: c } = require("fs");\nc("a", "b", { recursive });\n', 2),
+        ]
+        for source, line in positives:
+            with self.subTest(source=source):
+                report = judge("ts", source)
+                hits = [f for f in report.active() if f.rule == "recursive-cpsync"]
+                self.assertEqual(len(hits), 1, [f.as_json() for f in report.findings])
+                self.assertEqual(hits[0].line, line)
+                self.assertIn("copyTreeSync", hits[0].detail)
+                self.assertIn("src/kitlib/copy.ts", hits[0].detail)
+
+    def test_recursive_cpsync_near_misses_stay_quiet(self) -> None:
+        quiet = [
+            'import { cpSync } from "node:fs";\ncpSync("a", "b");\n',
+            'import { cpSync } from "node:fs";\ncpSync("a", "b", { recursive: false });\n',
+            'import { copyTreeSync } from "../../src/kitlib/copy.ts";\ncopyTreeSync("a", "b", { recursive: true });\n',
+            'import * as fs from "node:fs";\nfs.cpSync("a", "b", { force: true });\n',
+            '// cpSync("a", "b", { recursive: true });\n',
+            'const myCpSync = () => {};\nmyCpSync("a", "b", { recursive: true });\n',
+            'import { cpSync } from "node:fs";\nconst msg = "cpSync(a, b, { recursive: true })";\n',
+        ]
+        for source in quiet:
+            with self.subTest(source=source):
+                self.assertEqual(active("ts", source), [])
+
     def test_one_finding_per_line_naming_every_construct(self) -> None:
         report = judge("ts", 'import { spawn } from "child_process";\nspawn("a"); Bun.spawn(["b"]);\n')
         self.assertEqual(len(report.active()), 1)
@@ -406,6 +437,21 @@ class Ratchet(unittest.TestCase):
         found = self.staged()
         self.assertEqual(len(found), 1)
         self.assertIn("(1 new of 2 identical)", found[0][3])
+
+    def test_planted_recursive_cpsync_refused_and_untouched_legacy_site_passes(self) -> None:
+        self.write("legacy-copy.ts", 'import { cpSync } from "node:fs";\ncpSync("a", "b", { recursive: true });\n')
+        _git(self.repo, "add", ".")
+        _git(self.repo, "commit", "-q", "-m", "[test] legacy copy")
+        self.write("legacy-copy.ts", 'import { cpSync } from "node:fs";\ncpSync("a", "b", { recursive: true });\n// touched\n')
+        _git(self.repo, "add", ".")
+        self.assertEqual([f for report in checker.ratchet(self.repo, "HEAD", None) for f in report.active()], [])
+        self.write("planted-copy.ts", 'import { cpSync } from "node:fs";\ncpSync("a", "b", { recursive: true });\n')
+        _git(self.repo, "add", "planted-copy.ts")
+        found = [(p, line, rule) for p, line, rule, _ in self.staged()]
+        self.assertIn(("planted-copy.ts", 2, "recursive-cpsync"), found)
+        detail = [d for p, _, rule, d in self.staged() if p == "planted-copy.ts" and rule == "recursive-cpsync"][0]
+        self.assertIn("copyTreeSync", detail)
+        self.assertIn("src/kitlib/copy.ts", detail)
 
     def test_new_file_and_extensionless_script_block(self) -> None:
         self.write("src/a.py", 'import subprocess\nsubprocess.run(["x"])\n')

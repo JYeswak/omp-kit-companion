@@ -44,9 +44,10 @@
  * no open fds) like any other.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir as ownedTmpRoot } from "node:os";
 import { join } from "node:path";
+import { recursiveCopyFailureCode } from "./copy.ts";
 import { incarnationSync, safePid, type Incarnation } from "./proc.ts";
 
 // NFSSCRATCH1 (ompkit-9l7v4): scratch on a network mount makes a fixture's directory copy fail
@@ -77,12 +78,8 @@ export function copyHostile(root: string): boolean {
 	let hostile = false;
 	try {
 		mkdirSync(inner, { recursive: true });
-		try {
-			cpSync(probe, copied, { recursive: true });
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			hostile = code === "ENOTSUP" || code === "EXDEV" || code === "ENOTDIR";
-		}
+		const code = recursiveCopyFailureCode(probe, copied);
+		hostile = code === "ENOTSUP" || code === "EXDEV" || code === "ENOTDIR";
 	} catch {
 		hostile = false;
 	} finally {
