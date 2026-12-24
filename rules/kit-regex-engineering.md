@@ -6,7 +6,8 @@ condition:
   - 'new(?=\s+RegExp\s*\()(?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)\s+RegExp\s*\(\s*[A-Za-z_$]'
   - 're(?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)\.(?:compile|search|match|sub|findall|finditer|fullmatch)\s*\(\s*[A-Za-z_]'
   - 'Regex(?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)::new\s*\(\s*[A-Za-z_]'
-  - '\((?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)[^)\n]{0,40}[+*]\)[+*{]'
+  # Ordinary opening parentheses cannot match. Check the required bounded shape before scanning for exemptions.
+  - '\((?=[^)\n]{0,40}[+*]\)[+*{])(?<!regexploit[\s\S]{0,40})(?<!regex-engineering[\s\S]{0,40})(?![\s\S]{0,80}regexploit)(?![\s\S]{0,80}regex-engineering)[^)\n]{0,40}[+*]\)[+*{]'
 scope:
   - 'tool:write(**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,py,rs})'
   - 'tool:edit(**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,py,rs})'
