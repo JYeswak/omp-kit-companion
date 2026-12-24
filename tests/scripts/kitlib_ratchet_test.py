@@ -271,6 +271,7 @@ class Selection(unittest.TestCase):
         for path in ("src/kitlib-other/run.ts", "scripts/sub/kitlib_run.py", "scripts/kitlib_run.ts",
                      "scripts/pysafe_check.py", "tests/fixtures/kitlib-ratchet-other/x.py", "src/cli.ts"):
             self.assertFalse(checker.is_exempt(path), path)
+        self.assertTrue(checker.is_exempt("skills/frontend-foundations/vendor/extract-taste/measure.mjs"))
 
     def test_language_by_extension_and_shebang(self) -> None:
         self.assertEqual(checker.language("a.mjs", b""), "ts")

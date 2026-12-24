@@ -88,7 +88,7 @@ EXEMPT = (
     "tests/cli/check-staged-kitlib-reversal.test.sh",
     "tests/cli/check-staged-kitlib-replay.test.sh",
     "tests/cli/check-staged-kitlib.lib.sh",
-    "tests/fixtures/kitlib-ratchet/",
+    "tests/fixtures/kitlib-ratchet/", "skills/frontend-foundations/vendor/",  # pinned upstream bytes (NOTICE); step 4 sets TMPDIR
 )
 
 # --- raw-spawn -----------------------------------------------------------

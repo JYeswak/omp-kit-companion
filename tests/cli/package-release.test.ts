@@ -249,13 +249,13 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
 	const { plan, staged } = await (stagedArchive ??= stagePackageArchive());
 	expect(staged.files).toContain("skills/jeff-planning-enhanced/SKILL.md");
-	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md")))
-		.toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
-	expect(staged.files).toContain("config/planning-score.toml");
-	expect(readFileSync(join(staged.root, "config", "planning-score.toml")))
-		.toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
-	const shippedRule = readFileSync(join(staged.root, "rules", "kit-close-needs-evidence.md"));
-	const generatedRuleManifest = readFileSync(join(staged.root, "MANIFEST.tsv"), "utf8");
+	expect(readFileSync(join(staged.root, "skills", "jeff-planning-enhanced", "SKILL.md"))).toEqual(readFileSync(join(output, "archived-source", "skills", "jeff-planning-enhanced", "SKILL.md")));
+	const vendored = join("skills", "frontend-foundations", "vendor", "extract-taste", "measure.mjs"), vendoredStream = join("src", "kitlib", "stream.mjs");
+	for (const file of [vendored, vendoredStream]) { expect(staged.files).toContain(file); expect(readFileSync(join(staged.root, file))).toEqual(readFileSync(join(output, "archived-source", file))); }
+	const measureUsage = await runBounded([process.execPath, join(staged.root, vendored)], { cwd: staged.root, env: { HOME: output, PATH: process.env.PATH ?? "", TMPDIR: output }, deadline_s: fixtureDeadlineS(15) });
+	expect(measureUsage.rc, new TextDecoder().decode(measureUsage.stderr)).toBe(0); expect(new TextDecoder().decode(measureUsage.stdout)).toContain("node measure.mjs");
+	expect(staged.files).toContain("config/planning-score.toml"); expect(readFileSync(join(staged.root, "config", "planning-score.toml"))).toEqual(readFileSync(join(output, "archived-source", "config", "planning-score.toml")));
+	const shippedRule = readFileSync(join(staged.root, "rules", "kit-close-needs-evidence.md")), generatedRuleManifest = readFileSync(join(staged.root, "MANIFEST.tsv"), "utf8");
 	const ruleRow = generatedRuleManifest.split("\n").find(row => row.startsWith("kit-close-needs-evidence\t"));
 	expect(shippedRule).toEqual(readFileSync(join(output, "archived-source", "rules", "kit-close-needs-evidence.md")));
 	expect(ruleRow?.split("\t")[1]).toBe(createHash("sha256").update(shippedRule).digest("hex"));
@@ -358,7 +358,7 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(readdirSync(output).filter(name => name.startsWith("kit-stage."))).toHaveLength(1);
 	expect(lstatSync(staged.executable).isFile()).toBe(true);
 	expect(existsSync(join(staged.root, "reports"))).toBe(false);
-});
+}, fixtureDeadlineS(60) * 1_000); // PACKAGEWINDOW1: compiling and probing the staged binary exceeds Bun's 5 s default under host load.
 
 test("native release loads the packaged Python replay policy", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
