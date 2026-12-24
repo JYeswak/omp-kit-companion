@@ -8,6 +8,7 @@ import type { WatchedPaths, WriteFence } from "../../src/operator-snapshot.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { retainStateLedgers } from "../../src/ledger-retain.ts";
 import * as services from "../../src/service.ts";
+import { acquireRunLock } from "../../src/service-run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixtureLauncherTableBin } from "./launcher-table-fixture.ts";
 import type * as FullTestRunner from "../../src/full-test-runner.ts";
@@ -587,13 +588,25 @@ darwinTest("WRITESET1 only credits the exact named archive and source, not looka
 			PATH: `${fixtureLauncherTableBin()}:${bin}:${process.env.PATH ?? ""}`,
 		},
 	});
-	// A new keeper that skipped before starting its child must never activate
-	// the legacy gzip-only exception, even if there has been no successful run.
-	const skipped = invoke("1000/1");
-	expect(skipped.rc, new TextDecoder().decode(skipped.stdout)).toBe(4);
-	expect(services.readScratchRetentionProof(stateRoot, 0, Date.now())).toBeNull();
+	// A keeper blocked by a real live owner never starts its child and cannot
+	// authorize retention, even if there has not been a successful run yet.
+	const jobs = join(stateRoot, "jobs");
+	mkdirSync(jobs, { mode: 0o700 });
+	const owner = acquireRunLock(jobs, "scratch-reaper");
+	if (owner.status !== "ACQUIRED") throw new Error("could not acquire the isolated scratch-reaper lock");
+	try {
+		const skipped = invoke("1000/1");
+		const diagnostic = new TextDecoder().decode(skipped.stdout);
+		expect(skipped.rc, diagnostic).toBe(4);
+		expect(JSON.parse(diagnostic).data.receipt.status).toBe("SKIPPED-OVERLAP");
+		expect(readFileSync(source, "utf8")).toBe("genuine old receipt");
+		expect(existsSync(archive)).toBe(false);
+		expect(services.readScratchRetentionProof(stateRoot, 0, Date.now())).toBeNull();
+	} finally {
+		owner.lock.release();
+	}
 	const startMs = Date.now();
-	const run = invoke("0/1");
+	const run = invoke("1000/1");
 	expect(run.rc, new TextDecoder().decode(run.stdout)).toBe(0);
 	const bytes = readFileSync(archive);
 	writeFileSync(foreign, bytes, { mode: 0o600 });
@@ -623,7 +636,7 @@ darwinTest("WRITESET1 only credits the exact named archive and source, not looka
 	const replaced = snapshotWatched(paths, { trackRetainedReceipts: true });
 	expect(runner.liveProducerPaths(before, replaced, context).has(archive)).toBe(false);
 	expect(runner.liveProducerPaths(before, replaced, context).has(source)).toBe(false);
-});
+}, fixtureDeadlineS(45) * 1000);
 
 test("WRITESET1 keeper receipt reader refuses unregistered, wrong-root and stale results", async () => {
 	const { stateRoot } = operatorHome();

@@ -87,7 +87,8 @@ async function runBlock(
 	const script = join(cwd, "job-step.sh");
 	// The run step reads its matrix leg from ${{ matrix.part }}; fixtures pin one leg.
 	writeFileSync(script, block.replaceAll("${{ matrix.part }}", part) + "\n");
-	return runFixtureAsync(["bash", script], { cwd, floor_s: floorS, env: { ...process.env, ...extraEnv } });
+	const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+	return runFixtureAsync([bash, script], { cwd, floor_s: floorS, env: { ...process.env, ...extraEnv } });
 }
 
 /** Suites the job's run step reported PASS, in output order. */
@@ -218,7 +219,7 @@ test("each matrix part runs its third; a planted failure reds only its part", as
 		const greenOutputs: string[] = [];
 		for (const part of ["1", "2", "3"]) {
 			const run = await runBlock(blocks[1]!, green, { RUNNER_TEMP: green, TMPDIR: "/nonexistent-tmpdir-decoy" }, 30, part);
-			expect(run.rc, `green part ${part} must pass`).toBe(0);
+			expect(run.rc, `green part ${part} must pass:\n${text(run.stderr)}`).toBe(0);
 			greenParts.push(passedSuites(text(run.stdout)));
 			greenOutputs.push(text(run.stdout));
 		}
@@ -270,7 +271,7 @@ test("a matrix part with zero suites reds instead of passing silently", async ()
 		expect(listed.rc, text(listed.stderr)).toBe(0);
 		// Sorted [only] runs on part 1; parts 2 and 3 get no suites and must red.
 		const one = await runBlock(blocks[1]!, repo, { RUNNER_TEMP: repo }, 30, "1");
-		expect(one.rc, "the part holding the suite must pass").toBe(0);
+		expect(one.rc, `the part holding the suite must pass:\n${text(one.stderr)}`).toBe(0);
 		expect(passedSuites(text(one.stdout))).toEqual(["tests/cli/only.test.sh"]);
 		for (const part of ["2", "3"]) {
 			const empty = await runBlock(blocks[1]!, repo, { RUNNER_TEMP: repo }, 30, part);
