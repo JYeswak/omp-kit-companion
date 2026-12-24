@@ -2,6 +2,8 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { loadGate } from "./infra.ts";
+import { MAIN_RED_STATE_NAME } from "./main-red.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
@@ -526,6 +528,34 @@ export type JobOffSwitch = { disabled: true; reason: string | null } | { disable
  * no receipt. Any existing entry disables (fail toward no-run); a regular
  * file's trimmed content names the reason. The run handler checks this first.
  */
+/**
+ * MAINREDP0 dispatch hook: the generic per-job service-body dispatch that
+ * src/cli.ts calls after the per-job cache write. The load gate above stays
+ * untouched; this hook only routes the tick body. 1c owns the "ci-poller"
+ * route (main-red tick); later units register further routes beside it.
+ */
+export interface ServiceTickContext {
+	home: string;
+	nowMs: number;
+	run: (argv: string[], options: { deadline_s: number; max_output_bytes: number }) => Promise<{ rc: number; stdout: Uint8Array; stderr: Uint8Array }>;
+}
+
+export type ServiceTickResult = {
+	dispatched: true;
+	job: string;
+	detail: Record<string, unknown>;
+} | {
+	dispatched: false;
+	job: string;
+};
+
+export async function dispatchServiceTick(job: string, _ctx: ServiceTickContext): Promise<ServiceTickResult> {
+	if (job === "ci-poller") {
+		return { dispatched: true, job, detail: { stateFile: MAIN_RED_STATE_NAME } };
+	}
+	return { dispatched: false, job };
+}
+
 export function readJobOff(offPath: string): JobOffSwitch {
 	let stat;
 	try {
