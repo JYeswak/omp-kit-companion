@@ -1,0 +1,1 @@
+- Cap the hosted fast-lane provisioning step at 120s with one automatic retry and retry a Docker Hub pull once.
