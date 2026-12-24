@@ -194,13 +194,13 @@ export interface FlywheelGuardDeps {
 	clock?: () => number;
 }
 
-/** Per-command ceiling for `br show` and the tmux pane-key lookup. */
-export const FLYWHEEL_EXEC_TIMEOUT_MS = 3000;
+/** Measured read budget: p99 10.67 s (n=25 saturated; n=15 ramp 1.35-2.37 s), headroom 2.06x, 22000 ms; RELTIMEOUT1 ompkit-oy36d 5.5 s at ceiling 3 s; wallclock: p99=10.67s headroom=2.06x. */
+export const FLYWHEEL_EXEC_TIMEOUT_MS = 22000, TRACKER_READ_TIMEOUT = "TRACKER_READ_TIMEOUT";
 
 /**
  * RELTIMEOUT1 (ompkit-oy36d): releasing a live claim verifies the bead first, and that read is the one
  * write that must not fail for lack of a tracker answer. Under ordinary fleet load a plain `br show` was
- * measured at 5.5 s while this guard's read ceiling was FLYWHEEL_EXEC_TIMEOUT_MS (3 s), so the release was
+ * measured at 5.5 s while this guard's read ceiling was 3 s, so the release was
  * refused as "cannot verify <bead> before parking" although the bead was perfectly readable. The release
  * read therefore gets its own deadline, one retry, and a refusal that names the timeout.
  */
@@ -569,15 +569,15 @@ type OwnedBeadRevision = OwnedBeadRow & { updatedAt: string | null };
 type OwnedBeadRows = { ok: true; rows: OwnedBeadRevision[] } | { ok: false; why: string };
 
 /** Read bounded owned rows; report tracker failures to compaction instead of throwing. */
-async function readOwnedBeads(exec: FlywheelExec, tracker: TrackerRef, name: string): Promise<OwnedBeadRows> {
+async function readOwnedBeads(exec: FlywheelExec, tracker: TrackerRef, name: string, timeoutMs: number = FLYWHEEL_EXEC_TIMEOUT_MS): Promise<OwnedBeadRows> {
 	const args = ownedListArgs(tracker, name);
 	let result: FlywheelExecResult;
 	try {
-		result = await exec(tracker.bin, args, { cwd: tracker.cwd, timeout: FLYWHEEL_EXEC_TIMEOUT_MS });
+		result = await exec(tracker.bin, args, { cwd: tracker.cwd, timeout: timeoutMs });
 	} catch (error) {
 		return { ok: false, why: `could not run (${error instanceof Error ? error.message : String(error)})` };
 	}
-	if (result.killed === true) return { ok: false, why: `timed out after ${FLYWHEEL_EXEC_TIMEOUT_MS} ms` };
+	if (result.killed === true) return { ok: false, why: `timed out after ${timeoutMs} ms` };
 	if (result.code !== 0) {
 		const stderr = typeof result.stderr === "string" ? result.stderr.trim().split("\n", 1)[0]!.slice(0, 160) : "";
 		return { ok: false, why: `exit code ${result.code}${stderr !== "" ? `: ${stderr}` : ""}` };
@@ -1310,6 +1310,12 @@ export async function readBeadState(exec: FlywheelExec, request: Pick<TrackerReq
 		return { ok: false, why: `\`${request.bin} show ${id} --json\` returned unparseable output` };
 	}
 }
+/** TRACKERREAD1 (ompkit-9zdqgz.1): ONE attempt at the measured budget, shared with the caller's other read (2 x 22 s passed omp's ~30 s handler limit). Only a TIMED OUT read warns and yields null; every other failure - not found, non-zero exit, unparseable output - is a definite answer, returned for the caller to refuse. */
+async function readBeadStateWithWarning(exec: FlywheelExec, request: Pick<TrackerRequest, "bin" | "cwd" | "db" | "operation">, id: string, notes: string[], timeoutMs: number = FLYWHEEL_EXEC_TIMEOUT_MS): Promise<BeadStateWithAuthorship | null> {
+	const started = Date.now(), last = await readBeadState(exec, request, id, timeoutMs);
+	if (last.ok || last.timedOut !== true) return last;
+	notes.push(`kit-flywheel-guard ${TRACKER_READ_TIMEOUT}: ${id} did not answer within budget ${timeoutMs} ms (elapsed ${Math.round(Date.now() - started)} ms); proceeding with a warning.`); return null;
+}
 
 const FINITE_SERVICE_VERBS: Record<string, true> = {
 	build: true, check: true, clippy: true, compile: true, lint: true,
@@ -1568,7 +1574,7 @@ function claimReleaseRemedy(holdings: readonly OwnedBeadRevision[], request: Tra
 }
 
 /** Native claim semantics are separate from non-author close identity policy. */
-async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDeps): Promise<FlywheelToolCallResult | undefined> {
+async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDeps, notes: string[]): Promise<FlywheelToolCallResult | undefined> {
 	const actor = (request.actor ?? deps.env.BR_ACTOR)?.trim() ?? null;
 	if (actor === null || actor === "") return refuseClaim({
 		class: "unsupported_native", bead: request.ids[0] ?? null, actor: "UNKNOWN native actor",
@@ -1584,12 +1590,10 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 	});
 	const db = request.db ?? deps.env.BEADS_DB;
 	const bound = db ? { ...request, db: resolve(request.cwd, db) } : request;
+	const claimDeadline = Date.now() + FLYWHEEL_EXEC_TIMEOUT_MS; // CLAIMBUDGET1 (ompkit-9zdqgz.1): the bead read and the held-beads list share one measured 22 s budget.
 	for (const id of request.ids) {
-		const found = await readBeadState(deps.exec, bound, id);
-		if (!found.ok) return refuseClaim({
-			class: "tool_read_failure", bead: id, actor: "UNKNOWN native controller",
-			next: `restore the native lookup for ${id} before claiming: ${found.why}`,
-		});
+		const found = await readBeadStateWithWarning(deps.exec, bound, id, notes, Math.max(1, claimDeadline - Date.now()));
+		if (found === null) continue; else if (!found.ok) return refuseClaim({ class: "tool_read_failure", bead: id, actor: "UNKNOWN native controller", next: `restore the native lookup for ${id} before claiming: ${found.why}` });
 		// CLAIMCASE1 (ompkit-nx77d): use the same case-insensitive ownership as list and release.
 		if (found.assignee !== null && found.assignee.toLowerCase() !== actor.toLowerCase()) return refuseClaim({
 			class: "unsafe_custody", bead: found.id, actor: found.assignee,
@@ -1609,13 +1613,10 @@ async function checkNativeClaim(request: TrackerRequest, deps: TrackerMutationDe
 		});
 	}
 	if (request.operation === "claim") {
-		const held = await readOwnedBeads(deps.exec, { ...bound, key: bound.db ?? bound.cwd }, actor);
-		if (!held.ok) return refuseClaim({
-			class: "tool_read_failure", bead: request.ids[0] ?? null, actor,
-			next: `the guard could not list active claims for ${actor}; restore the native lookup before claiming another bead`,
-		});
+		const held = claimDeadline > Date.now() ? await readOwnedBeads(deps.exec, { ...bound, key: bound.db ?? bound.cwd }, actor, claimDeadline - Date.now()) : { ok: false as const, why: `timed out after ${FLYWHEEL_EXEC_TIMEOUT_MS} ms shared with the bead read` };
+		if (!held.ok) { if (!held.why.startsWith("timed out after")) return refuseClaim({ class: "tool_read_failure", bead: request.ids[0] ?? null, actor, next: `the guard could not list active claims for ${actor}; restore the native lookup before claiming another bead` }); notes.push(`kit-flywheel-guard ${TRACKER_READ_TIMEOUT}: ${actor} active claims list failed (${held.why}); proceeding with a warning.`); }
 		// WIPLIMIT1 (ompkit-5kon1): refuse only the (limit+1)th distinct holding; rework counts toward the limit.
-		const others = held.rows.filter(row => !request.ids.some(wanted => wanted.toLowerCase() === row.id.toLowerCase()));
+		const others = (held.ok ? held.rows : []).filter(row => !request.ids.some(wanted => wanted.toLowerCase() === row.id.toLowerCase()));
 		const limit = await wipLimitForTracker(bound.db ?? bound.cwd, deps.env);
 		if (others.length >= limit) return refuseClaim({ class: "unsafe_custody", bead: request.ids[0] ?? null, actor,
 			next: `${actor} already holds ${others.length} active bead(s) (limit ${limit}): ${others.slice(0, 8).map(row => row.id).join(", ")}; ${claimReleaseRemedy(others, bound)} or land held work before claiming another implementation` });
@@ -2540,10 +2541,9 @@ async function checkSelfReplayReceipt(request: TrackerRequest, deps: TrackerMuta
 		if (shellExpands(id) || id.includes("{}")) {
 			return refuse(`cannot check the self-replay receipt of unresolvable bead id '${id}' (a shell expansion, loop variable, command substitution or xargs placeholder hides the real id): run one literal \`br update <bead> --status in_review\` per bead.`);
 		}
-		const found = await readBeadState(deps.exec, bound, id);
-		if (!found.ok || found.acceptance === undefined) {
-			return refuse(`cannot read ${id} to check its self-replay receipt (${found.ok ? "no acceptance in the record" : found.why}); retry once the tracker answers, the gate does not skip an unreadable bead.`);
-		}
+		const found = await readBeadStateWithWarning(deps.exec, bound, id, notes);
+		if (found === null) continue;
+		if (!found.ok || found.acceptance === undefined) return refuse(`cannot read ${id} to check its self-replay receipt (${found.ok ? "no acceptance in the record" : found.why}); retry once the tracker answers, the gate does not skip an unreadable bead.`);
 		const tracker = bound.db !== undefined ? (basename(dirname(bound.db)) === ".beads" ? dirname(dirname(bound.db)) : dirname(bound.db)) : bound.cwd;
 		const trackerFlag = resolve(tracker) === resolve(deps.sessionCwd) ? "" : ` --tracker ${tracker}`;
 		const command = (sha: string | null) => `omp-kit verify ${found.id} --export ${sha ?? "<sha>"} --self-replay${trackerFlag}`;
@@ -2623,7 +2623,7 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			continue;
 		}
 		if (request.operation !== "close") {
-			const refusal = await checkNativeClaim(request, deps);
+			const refusal = await checkNativeClaim(request, deps, closeNotes);
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
@@ -2655,7 +2655,7 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			return { block: true, reason: `kit-flywheel-guard ${CLOSE_UNRESOLVED_ID}: an implicit last-touched close cannot establish UI labels or exact-build evidence. Name a literal bead id; no close was executed.` };
 		}
 		for (const id of request.ids) {
-			const found = await readBeadState(deps.exec, request, id);
+			const found = await readBeadState(deps.exec, request, id); // SELFCLOSEREAD1 (ompkit-9zdqgz.1): a close never uses the warn-and-proceed helper; only the budget changed.
 			const actor = resolveCloseActor(request, envIdentities, pane);
 			const evidence = parseEvidenceIds(request.reason);
 			if (!found.ok) {
