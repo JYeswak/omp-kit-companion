@@ -1,0 +1,1 @@
+- Agent-triggered launchers for `omp-kit` and `vb` run through `taskpolicy -a` on macOS when available and `OMP_KIT_TASKPOLICY_ACTIVE` is not already set, and stay unchanged on Linux; `scripts/install-tool-launcher.sh` generates those wrappers.
