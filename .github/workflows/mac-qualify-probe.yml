@@ -1,0 +1,112 @@
+name: macOS qualify file probe (do not land)
+
+# Temporary probe lane: the push of a branch matching wip/*/macqualify-*
+# triggers 4 parallel macos-15 jobs (matrix shard 0..3). Each job reads its
+# file list from .github/macqualify-probe.json ON THE PUSHED REF
+# (shards[matrix.shard]) and tests the requested `ref`. Groups reuse this by
+# pushing their own wip/<agent>/macqualify-<group> branch carrying both this
+# file and their JSON. It must NOT land and must NOT be referenced from
+# ci.yml / ci-long.yml or any required-checks list.
+on:
+  push:
+    branches:
+      - wip/*/macqualify-*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-qualify-probe-${{ github.ref }}-${{ matrix.shard }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      PROBE_TIMEOUT_MINUTES: '45'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Read this shard's probe request
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          [[ -f .github/macqualify-probe.json ]] || { echo 'probe request needs .github/macqualify-probe.json on the pushed ref' >&2; exit 1; }
+          req_ref="$(jq -er .ref .github/macqualify-probe.json)"
+          req_timeout="$(jq -er '.timeout_minutes // "45" | tostring' .github/macqualify-probe.json)"
+          [[ "$req_ref" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "probe ref is not a 40/64-hex sha: $req_ref" >&2; exit 1; }
+          jq -e --argjson i "$SHARD" '.shards[$i] | type == "array" and length > 0' .github/macqualify-probe.json > /dev/null \
+            || { echo "probe shards[$SHARD] is missing, not an array, or empty" >&2; exit 1; }
+          req_files="$(jq -er --argjson i "$SHARD" '.shards[$i] | join(" ")' .github/macqualify-probe.json)"
+          [[ "$req_timeout" =~ ^[0-9]+$ ]] && [[ "$req_timeout" -ge 1 ]] && [[ "$req_timeout" -le 55 ]] || { echo "probe timeout_minutes out of range 1-55: $req_timeout" >&2; exit 1; }
+          git fetch origin "$req_ref"
+          git cat-file -e "$req_ref^{commit}" || { echo "probe ref not found on origin: $req_ref" >&2; exit 1; }
+          {
+            printf 'PROBE_REF=%s\n' "$req_ref"
+            printf 'PROBE_FILES=%s\n' "$req_files"
+            printf 'PROBE_TIMEOUT_MINUTES=%s\n' "$req_timeout"
+          } >> "$GITHUB_ENV"
+          printf 'PROBE shard=%s ref=%s files=%s timeout_minutes=%s\n' "$SHARD" "$req_ref" "$req_files" "$req_timeout"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.PROBE_REF }}
+          fetch-depth: 0
+          # Target files prove against git history and tags (same reason as
+          # cli-contracts-suites in ci.yml: a depth-1 checkout breaks tag reads).
+          fetch-tags: true
+          persist-credentials: false
+      - name: Install and verify the pinned hosted test role
+        # Same pinned provision as the macos-15 cli-contracts legs in ci.yml:
+        # bun and the toolchain come from scripts/test-role.json via this script.
+        run: |
+          set -euo pipefail
+          export OMP_VERSION="$(jq -er .certified scripts/omp-compat.json)"
+          bash scripts/hosted-test-role.sh
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Generate ignored source manifest
+        run: sh scripts/build-manifest.sh
+      - name: Run this shard's files through the quarantine gate
+        timeout-minutes: ${{ fromJSON(env.PROBE_TIMEOUT_MINUTES) }}
+        env:
+          FILES: ${{ env.PROBE_FILES }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          failures=0
+          ran=0
+          normalized="$(printf '%s' "$FILES" | tr ',' ' ')"
+          # Intentional word-split: one file per token. Failures are counted,
+          # never fail-fast, so one file still reports per-file timing.
+          for file in $normalized; do
+            ran=$((ran + 1))
+            safe="$(printf '%s' "$file" | tr '/.' '__')"
+            if bun scripts/test-quarantine.ts run \
+              --junit "$RUNNER_TEMP/test-reports/junit-$safe.xml" \
+              --report "$RUNNER_TEMP/test-reports/quarantine-$safe.json" \
+              -- bun test --timeout 120000 "$file"; then
+              printf 'PROBE PASS %s\n' "$file"
+            else
+              rc=$?
+              printf 'PROBE FAIL %s (exit %s)\n' "$file" "$rc"
+              failures=$((failures + 1))
+            fi
+          done
+          printf 'PROBE ran=%s failures=%s\n' "$ran" "$failures"
+          [[ "$ran" -gt 0 ]] && [[ "$failures" -eq 0 ]]
+      - name: Retain this shard's JUnit and quarantine reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-qualify-probe-reports-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-reports/
+          if-no-files-found: warn
+          retention-days: 7
