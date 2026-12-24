@@ -19,7 +19,7 @@ import { captureMineReplay } from "../src/mine-replay.ts";
 import type { MineReplay } from "../src/mine-replay.ts";
 import { resolveCustodyScript } from "../src/custody.ts";
 import { classifyMineResult, budgetLedgerGate } from "../src/mine-cause.ts";
-import { briefHandbackRefusal, briefHasCommitPreflight, completeTaskBrief, isBuildBriefTask, isVerifyOnlyBriefTask, type BriefCompletion } from "../src/brief.ts";
+import { briefCacheDir, briefHandbackRefusal, briefHasCommitPreflight, completeTaskBrief, isBuildBriefTask, isVerifyOnlyBriefTask, type BriefCompletion } from "../src/brief.ts";
 import { parseBoxes } from "../src/verify.ts";
 import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts"; import { nonAuthorReplayRoute } from "../src/approval-binding.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
@@ -3177,7 +3177,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		let briefNotice: string | undefined;
 		if (event.toolName === "task") {
 			let completion: BriefCompletion;
-			try { completion = await completeTaskBrief(event.input, ctx.cwd, pi.exec); }
+			try { completion = await completeTaskBrief(event.input, ctx.cwd, pi.exec, { cacheDir: briefCacheDir(env, home), budgetMs: 1000 }); }
 			catch (error) {
 				// GATEDEMOTE1: a failed brief lookup no longer blocks the spawn (the act is reversible); the task
 				// proceeds with a one-line notice naming the failure.

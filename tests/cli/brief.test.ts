@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE, BRIEF_SCRATCH_STEP, BRIEF_WINDOW_MINUTES, briefCandidates, briefContract, briefRows, checkTaskBrief, completeTaskBrief, GENERIC_COMPLY, renderBrief } from "../../src/brief.ts";
 import type { BriefExec } from "../../src/brief.ts";
@@ -315,6 +315,39 @@ test("BRIEFSCOPE1 completion appends exactly the missing contracts, and the comp
 	expect(partial.repos).toEqual([realpathSync(other)]);
 	expect(await completeTaskBrief({ context: `Repo: ${repo}`, tasks: [{ task: "Read-only: count commits" }] }, repo, execute)).toEqual({ repos: [] });
 	expect((await completeTaskBrief({ context: "x".repeat(1_000_001), tasks: input.tasks }, repo, execute)).refusal).toContain("inspection limit");
+});
+
+test("LANESPAWN1 spawn uses the cached brief and labels its source SHA; a cache miss returns within the budget", async () => {
+	const repo = await fixture();
+	const cacheDir = join(scratch.path, "brief-cache");
+	const contract = await briefContract(repo, execute, { cacheDir });
+	const sha = await git(repo, "rev-parse", "HEAD");
+	const input = { context: `Repo: ${repo}`, tasks: [{ task: "# Change\nFix work.txt" }] };
+	const hanging: BriefExec = () => new Promise(() => {});
+	const cached = await completeTaskBrief(input, repo, hanging, { cacheDir, budgetMs: 100 });
+	expect(cached.repos).toEqual([realpathSync(repo)]);
+	expect(cached.context).toContain(contract.marker);
+	expect(cached.context).toContain(`contract from ${sha}`);
+	const blank = await fixture();
+	const started = performance.now();
+	const missed = await completeTaskBrief({ context: `Repo: ${blank}`, tasks: [{ task: "# Change\nFix work.txt" }] }, blank, hanging, { cacheDir, budgetMs: 100 });
+	expect(performance.now() - started).toBeLessThan(1000);
+	expect(missed).toEqual({ repos: [] });
+});
+
+test("LANESPAWN1 fresh brief sees hook changes and removes dead repository cache files", async () => {
+	const repo = await fixture();
+	const cacheDir = join(scratch.path, "brief-cache-refresh");
+	const first = await briefContract(repo, execute, { cacheDir, fresh: true });
+	const member = join(repo, ".git/hooks/hooks.d/pre-commit/51-omp-kit-staged-kitlib");
+	writeFileSync(member, `${readFileSync(member, "utf8")}\n# changed hook without commit\n`);
+	const second = await briefContract(repo, execute, { cacheDir, fresh: true });
+	expect(second.digest).not.toBe(first.digest);
+	const dead = JSON.stringify({ schema: 1, repo: "/nonexistent/dead-checkout", rev: "0".repeat(40), kit: "old", hooksPath: "/nonexistent/hooks", hooksFingerprint: "old",
+		contract: { repo: "/nonexistent/dead-checkout", installed: true, digest: "old", marker: "omp-kit-brief: /nonexistent/dead-checkout old", rules: [], members: [], kit: "old" } });
+	for (let index = 0; index < 50; index++) writeFileSync(join(cacheDir, `latest-dead-${index}.json`), dead);
+	await briefContract(repo, execute, { cacheDir, fresh: true });
+	expect(readdirSync(cacheDir).filter(name => name.startsWith("latest-dead-")).length).toBe(0);
 });
 
 test("BRIEFSCRATCHIO1 the brief [scratch] row teaches the passing spellings and no variable-path redirect", async () => {
