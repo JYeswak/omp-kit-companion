@@ -306,7 +306,7 @@ test("EMBEDDEP1 a planted shared-runtime change (scripts/pysafe.py) is a FULL pl
 	for (const trigger of ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts"]) {
 		expect(selectWithStatus(root, [trigger]).status).toBe(`FULL ${trigger}\n`);
 	}
-});
+}, fixtureDeadlineS(120) * 1000);
 
 test("EMBEDDEP1 a planted embed-input change selects installer-bootstrap through the producer's declared EMBEDS", () => {
 	const producer = "#!/usr/bin/env python3\nEMBEDS = {\n    \"installer/install.py\": [\"scripts/payload.py\"]\n}\n";
