@@ -48,6 +48,12 @@ function stagedPaths(root: string): string[] {
 	return new TextDecoder().decode(r.stdout).split("\n").map((p) => p.trim()).filter(Boolean);
 }
 
+/** RESERVELITE1: an ovnfs checkout is an isolated worker copy; a foreign hold there is a notice, not custody. */
+function isOvnfsCheckout(root: string): boolean {
+	const r = runSync(["git", "-C", root, "config", "--local", "--get", "ovnfs.checkout"], { cwd: root, deadline_s: 10 });
+	return r.rc === 0 && new TextDecoder().decode(r.stdout).trim() !== "";
+}
+
 export async function runReservation(req: ReservationRequest, board: BoardReservations = new BoardReservations()): Promise<ReservationOutcome> {
 	const holder = req.holder ?? process.env.AGENT_NAME ?? "";
 	const root = projectRoot(req.project);
@@ -74,11 +80,20 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		}
 		if (req.checkStaged) {
 			const refused: Array<{ path: string; holders: string[] }> = [];
+			const contacts = new Set<string>();
 			const paths = stagedPaths(root);
 			const verdicts = await board.checkMany(project, holder, paths);
 			for (const [index, path] of paths.entries()) {
 				const conflicts = verdicts[index]!.conflicts;
+				for (const conflict of conflicts) contacts.add(conflict.holder);
 				if (conflicts.length) refused.push({ path, holders: [...new Set(conflicts.map((h: Hold) => h.holder + (h.bead ? ` (bead ${h.bead})` : "")))] });
+			}
+			if (refused.length && isOvnfsCheckout(root)) {
+				const holders = [...contacts];
+				const who = holders.join(", ");
+				const notice = `${who} ${holders.length > 1 ? "are" : "is"} also working on it, commit proceeds: ${refused.map((row) => row.path).join(", ")}`;
+				process.stderr.write(`${notice}\n`);
+				return { code: 0, data: { overall: "OK", channel, notices: refused, notice } };
 			}
 			return { code: refused.length ? 1 : 0, data: { overall: refused.length ? "REFUSED" : "OK", channel, refused },
 				...(refused.length ? { error: { code: "RESERVED_BY_OTHER", message: refused.map((r) => `${r.path} held by ${r.holders.join(", ")}`).join("; "), remediation: "Unstage those paths or wait for the holder to release." } } : {}) };

@@ -120,6 +120,7 @@ const REFUSALS: { name: string; bead: string; text: string }[] = [
 	// CONFLICT is the reservation class' word too, which is why this row also proves the order of the branches.
 	{ name: "land's own re-parent refused on a conflict at the tip", bead: "kit-pc3", text: '{"code":"LAND_EXACT_PARENT_REBASE_CONFLICT","message":"The commit 1111111 does not rebase onto fresh origin/main 2222222: it conflicts with src/work.txt"}' },
 	{ name: "land's own re-parent refused because the patch moved", bead: "kit-pc4", text: '{"code":"LAND_EXACT_PARENT_REBASE_CHANGED","message":"Rebasing 1111111 onto fresh origin/main 2222222 changes the reviewed patch"}' },
+	{ name: "queue re-parent refused on a conflict at the tip", bead: "kit-pc5", text: '{"code":"LAND_QUEUE_REBASE_CONFLICT","message":"The commit 1111111 does not rebase onto fresh origin/main 2222222: it conflicts with src/work.txt"}' },
 ];
 
 for (const refusal of REFUSALS) {
