@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
+import { copyTreeSync as copyTreeStrictSync } from "../../src/kitlib/copy.ts";
 import { copyTreeSync } from "./fixture-copy.ts";
 import { runFixture } from "./fixture-process.ts";
 
@@ -36,6 +37,48 @@ test("copyTreeSync refuses to overwrite an existing file or directory", () => {
 	writeFileSync(join(destination, "file.txt"), "keep\n");
 	expect(() => copyTreeSync(source, destination)).toThrow(/destination exists/);
 	expect(readFileSync(join(destination, "file.txt"), "utf8")).toBe("keep\n");
+});
+
+test("copyTreeSync copies the write-protected __pycache__ structure with its real 0555/0444 modes", () => {
+	const root = ownedTmp("fixture-copy-pycache").path;
+	const source = join(root, "source"), copy = join(root, "copy");
+	const top = join(source, "scripts", "__pycache__");
+	const nested = join(source, "scripts", "skillpick", "__pycache__");
+	mkdirSync(top, { recursive: true });
+	mkdirSync(nested, { recursive: true });
+	writeFileSync(join(top, "fresh_gate.cpython-312.pyc"), Buffer.from([0, 255, 10, 13]));
+	writeFileSync(join(nested, "pick.cpython-312.pyc"), "compiled\n");
+	chmodSync(join(top, "fresh_gate.cpython-312.pyc"), 0o444);
+	chmodSync(join(nested, "pick.cpython-312.pyc"), 0o444);
+	chmodSync(top, 0o555);
+	chmodSync(nested, 0o555);
+
+	copyTreeSync(source, copy);
+
+	expect([...readFileSync(join(copy, "scripts", "__pycache__", "fresh_gate.cpython-312.pyc"))]).toEqual([0, 255, 10, 13]);
+	expect(readFileSync(join(copy, "scripts", "skillpick", "__pycache__", "pick.cpython-312.pyc"), "utf8")).toBe("compiled\n");
+	expect(lstatSync(join(copy, "scripts", "__pycache__")).mode & 0o7777).toBe(0o555);
+	expect(lstatSync(join(copy, "scripts", "skillpick", "__pycache__")).mode & 0o7777).toBe(0o555);
+	expect(lstatSync(join(copy, "scripts", "__pycache__", "fresh_gate.cpython-312.pyc")).mode & 0o7777).toBe(0o444);
+	expect(lstatSync(join(copy, "scripts", "skillpick", "__pycache__", "pick.cpython-312.pyc")).mode & 0o7777).toBe(0o444);
+});
+
+test("copyTreeSync refuses special entries by default and skips only when asked", () => {
+	const root = ownedTmp("fixture-copy-special-default").path;
+	const destination = join(root, "device");
+	expect(() => copyTreeStrictSync("/dev/null", destination)).toThrow(/\/dev\/null/);
+	expect(existsSync(destination)).toBe(false);
+
+	const warnings: string[] = [];
+	const warn = console.warn;
+	console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+	try {
+		copyTreeStrictSync("/dev/null", destination, { skipSpecial: true });
+	} finally {
+		console.warn = warn;
+	}
+	expect(existsSync(destination)).toBe(false);
+	expect(warnings).toEqual(["fixture copy: skipping /dev/null: is not a file, a directory or a symlink"]);
 });
 
 test("copyTreeSync copies nested directories, file modes and symlinks as they are", () => {
