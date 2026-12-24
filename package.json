@@ -24,6 +24,7 @@
       "extensions/kit-upgrade-notice.ts",
       "extensions/kit-goal-keepalive.ts",
       "extensions/kit-agent-mail-guard.ts",
+      "extensions/kit-agent-address.ts",
       "extensions/secret-output-guard.ts",
       "extensions/kit-composer-state.ts",
       "extensions/kit-inbox-wake.ts",

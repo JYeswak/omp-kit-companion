@@ -15,7 +15,7 @@
 [Latest release](https://github.com/JYeswak/omp-kit-companion/releases/latest)
 <!-- kit-release:end -->
 
-A tested rule pack, 17 extensions, seven skills, and a guarded CLI for an
+A tested rule pack, 18 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
 Install the newest release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+
@@ -123,7 +123,7 @@ CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/om
 
 ### Guard extensions
 
-The repo is an OMP plugin. `package.json` declares 17 extensions; guards include:
+The repo is an OMP plugin. `package.json` declares 18 extensions; guards include:
 
 | Extension | Hooks | Behavior |
 |---|---|---|
