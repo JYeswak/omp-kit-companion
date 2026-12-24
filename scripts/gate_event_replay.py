@@ -474,6 +474,17 @@ def member_deadline_override():
     return int(raw)
 
 
+def preflight_stale_worktree_deadline(large):
+    """The preflight harness's stale-worktree budget; invalid override falls back to defaults."""
+    raw = os.environ.get(MEMBER_DEADLINE_ENV, '')
+    if raw.isascii() and raw.isdigit() and 0 < len(raw) <= 9 and int(raw) > 0:
+        override = int(raw)
+        if large and override == DEFAULT_MEMBER_DEADLINE_S:
+            return max(override, STALE_WORKTREE_LARGE_DEADLINE_S)
+        return override
+    return STALE_WORKTREE_LARGE_DEADLINE_S if large else DEFAULT_MEMBER_DEADLINE_S
+
+
 def large_staged_removal():
     try:
         # Keep the inherited effective index, including Git's commit-only index.

@@ -1,0 +1,1 @@
+- `scripts/commit-preflight.py` honors `OMP_KIT_GATE_MEMBER_DEADLINE_S` as the stale-worktree member deadline (existing 30 s / 60 s defaults when unset or invalid), so a slow-but-green member passes within the configured budget while a hanging member still reports UNJUDGED.
