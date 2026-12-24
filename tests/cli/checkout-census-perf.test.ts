@@ -97,3 +97,45 @@ test("checkout-census CLI: time limit reports N of 917 measured with nonzero exi
 	expect(stderr.split("\n", 1)[0]).toBe("checkouts census: starting");
 	expect(stderr).toMatch(/\d+ of 917 measured/);
 }, fixtureDeadlineS(60) * 1000);
+
+test("checkout-census: a seat cwd above a checkout does not mark it live; a cwd inside it does", async () => {
+	const root = ownedTmp("checkout-census-seat-cwd").path;
+	const bin = join(root, "bin"), state = join(root, "state"), home = join(root, "home"), base = join(root, "repo");
+	const parentCheckout = join(base, "checkouts", "c0"), nestedCheckout = join(base, "checkouts", "c1");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(join(state, "omp-kit", "seat", "records"), { recursive: true });
+	mkdirSync(home, { recursive: true });
+	mkdirSync(parentCheckout, { recursive: true });
+	mkdirSync(nestedCheckout, { recursive: true });
+	const oid = "c".repeat(40);
+	const rows = [
+		{ name: "c0", id: "id-0", path: parentCheckout, source: base, dirty: false, touched: "2026-12-23T11:00:00.000Z", created: "2026-12-22T00:00:00.000Z", session: null },
+		{ name: "c1", id: "id-1", path: nestedCheckout, source: base, dirty: false, touched: "2026-12-23T11:00:00.000Z", created: "2026-12-22T00:00:00.000Z", session: null },
+	];
+	writeFileSync(join(root, "rows.json"), JSON.stringify({ checkouts: rows }));
+	writeFileSync(join(state, "omp-kit", "seat", "records", "parent.json"), JSON.stringify({ session_id: "parent", pid: 1, repo: base }));
+	writeFileSync(join(state, "omp-kit", "seat", "records", "nested.json"), JSON.stringify({ session_id: "nested", pid: 1, repo: join(nestedCheckout, "src") }));
+	const scripts: Record<string, string> = {
+		ovnfs: `#!/bin/sh\ncat ${JSON.stringify(join(root, "rows.json"))}\n`,
+		ps: `#!/bin/sh\nprintf '1 omp\\n'\n`,
+		git: `#!/bin/sh\ncase "$*" in\n  *rev-parse*) printf '%s\\n' ${JSON.stringify(oid)} ;;\n  *status*) printf '# branch.oid %s\\n' ${JSON.stringify(oid)} ;;\n  *) : ;;\nesac\n`,
+	};
+	for (const [name, body] of Object.entries(scripts)) {
+		const path = join(bin, name);
+		writeFileSync(path, body);
+		chmodSync(path, 0o755);
+	}
+	const oldPath = process.env.PATH;
+	process.env.PATH = `${bin}:${oldPath ?? ""}`;
+	try {
+		const result = await computeProductionCensusAsync({ home, xdgStateHome: state, source: base, cwd: base, now: Date.now(), deadlineMs: fixtureDeadlineS(60) * 1000 });
+		expect(result.ok, JSON.stringify(result)).toBe(true);
+		if (!result.ok) return;
+		const byName = new Map(result.snapshot.rows.map(row => [row.name, row]));
+		expect(byName.get("c0")?.state).not.toBe("live");
+		expect(byName.get("c1")?.state).toBe("live");
+		expect(result.snapshot.counts.live).toBe(1);
+	} finally {
+		process.env.PATH = oldPath;
+	}
+}, fixtureDeadlineS(60) * 1000);

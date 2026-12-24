@@ -3,3 +3,4 @@
 - `--write` records the UTC baseline snapshot and writes the `checkout-census.json` chief signal without mutating checkout custody; `omp-kit doctor --scope checkouts` reads the same verdict, and the chief tick timer runs the census before evaluating its signals.
 - The census snapshot has a published schema at `src/checkout-census.schema.json`; CLI refusals emit one JSON envelope with the exact next action and change no checkout.
 - The census runs from one `ovnfs ls --json` inventory and one process list plus fresh seat records, prints progress to stderr after a starting line, and bounds private-commit probes per ended row; `--sizes` opts into per-checkout byte measurement, `--timeout-ms`/`--timeout-s` bounds the run, and a timeout exits nonzero with `N of M measured`.
+- A seat's working directory marks a checkout live only when it equals or lies inside the checkout path, so a seat at a parent repository no longer makes every checkout below it read as live.

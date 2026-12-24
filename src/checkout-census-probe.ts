@@ -123,8 +123,9 @@ export function readSeatLiveness(stateRoot: string, now: number): Liveness {
 function seatLive(row: CensusListRow, stamp: CheckoutOwnerStampV1 | null, live: Liveness): boolean | null {
 	if (row.session !== undefined && row.session !== null && live.sessions.has(row.session)) return true;
 	if (stamp !== null && stamp.session !== null && live.sessions.has(stamp.session)) return true;
-	const path = resolve(row.path);
-	for (const repo of live.repos) if (path === repo || path.startsWith(repo.endsWith(sep) ? repo : repo + sep)) return true;
+	const checkout = resolve(row.path);
+	const checkoutPrefix = checkout.endsWith(sep) ? checkout : checkout + sep;
+	for (const cwd of live.repos) if (cwd === checkout || cwd.startsWith(checkoutPrefix)) return true;
 	if (live.pids === null) return null;
 	if (stamp !== null && live.pids.has(stamp.pid)) return true;
 	return false;
