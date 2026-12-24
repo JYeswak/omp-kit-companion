@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts, pathMatchesLanded } from "./ovnfs-checkouts.ts";
 import { preserveCheckout } from "./checkout-preservation.ts";
 import { checkoutArchiveRoot } from "./checkout-reap.ts";
+import { privateTipsRelativeToSource } from "./checkout-private-tips.ts";
+import type { PrivateTip } from "./checkout-private-tips.ts";
 import { runSync } from "./kitlib/run.ts";
 import {
 	checkoutOwnerStateRoot, ownerVerdictOf,
@@ -70,29 +72,34 @@ function fileInventory(rowPath: string): (CustodyFiles & { modified: string[] })
 	return { untracked, ignored, staged, modified, private_oids: [] };
 }
 
-/** Every checkout-private commit not on fresh main: non-main ref tips AND reflog-only commits
- * (e.g. a commit followed by `git reset --hard HEAD~1`). A failed reflog read is unknown. */
+/** Every checkout-private commit the source does not reach: ref tips AND reflog-only
+ * commits (e.g. a commit followed by `git reset --hard HEAD~1`), classified in one
+ * rev-list call against the source. A failed ref or reflog read is unknown. */
 export function checkoutPrivateOids(rowPath: string, source: string, tip: string | null, retainedHead?: string): string[] | null {
 	if (tip === null && retainedHead === undefined) return null;
-	const retained = (oid: string) => (tip !== null && (oid === tip || isAncestorOf(source, oid, tip))) ||
-		(retainedHead !== undefined && (oid === retainedHead || isAncestorOf(source, oid, retainedHead)));
-	const refs = gitRead(rowPath, ["for-each-ref", "--format=%(objectname) %(refname)"]);
+	const refs = gitRead(rowPath, ["for-each-ref", "--format=%(objectname)%09%(*objectname)%09%(refname)"]);
 	if (!refs.ok) return null;
-	const oids: string[] = [];
+	const tips: PrivateTip[] = [];
 	for (const line of refs.text.split("\n")) {
-		const [oid, ref] = line.trim().split(/\s+/, 2);
+		if (line.length === 0) continue;
+		const [oid, peeled, ref] = line.trim().split("\t");
 		if (!oid || !ref) continue;
-		if (ref === "refs/remotes/origin/main" || ref === "refs/remotes/origin/HEAD") continue;
-		if (!retained(oid)) oids.push(oid);
+		tips.push({ ref, oid: peeled && peeled.length > 0 ? peeled : oid });
 	}
 	const reflog = gitRead(rowPath, ["log", "-g", "--all", "--format=%H"]);
 	if (!reflog.ok) return null;
+	let index = 0;
 	for (const line of reflog.text.split("\n")) {
 		const oid = line.trim();
 		if (!/^[0-9a-f]{40}$/.test(oid)) continue;
-		if (!retained(oid)) oids.push(oid);
+		tips.push({ ref: `reflog:${index}`, oid });
+		index += 1;
 	}
-	return [...new Set(oids)];
+	const exclude: string[] = [];
+	if (tip !== null) exclude.push(tip);
+	if (retainedHead !== undefined) exclude.push(retainedHead);
+	const classified = privateTipsRelativeToSource(source, tips, exclude);
+	return [...new Set(classified.private.map((entry) => entry.oid))];
 }
 
 /** Exhaustive custody: ovnfs diff, Git status/ignored, staged-only, non-main refs and HEAD reachability.

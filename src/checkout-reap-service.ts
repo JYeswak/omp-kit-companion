@@ -20,6 +20,8 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, un
 import { dirname, join } from "node:path";
 import { preserveCheckout } from "./checkout-preservation.ts";
 import type { PreserveCheckoutResult } from "./checkout-preservation.ts";
+import { landedContentOnMain } from "./checkout-reap-landed.ts";
+import type { LandedContentOptions, LandedContentResult, LandedMainTree } from "./checkout-reap-landed.ts";
 import type { PreservedManifest } from "./checkout-reap-schema.ts";
 import * as reaperModule from "./checkout-reap.ts";
 import type { AllocatedSize, CheckoutApplyResult, CheckoutDiffInput, CheckoutListRow, CheckoutPlanDeps, CheckoutPlanRow, OwnerState, RemoveFence } from "./checkout-reap.ts";
@@ -340,6 +342,11 @@ export interface ReapServiceInput {
 	authoritativeTip?: string;
 	baseCommit?: (row: CheckoutPlanRow) => string | undefined;
 	keep?: (name: string) => string | null;
+	landedOptions?: LandedContentOptions;
+	/** Main-tip resolver for landed-content judgement; production defaults to resolveMainTip. */
+	resolveMainTip?: (row: CheckoutListRow) => string | null;
+	/** Best-effort own-work line count; production defaults to linesNotOnMain. */
+	linesNotOnMain?: (row: CheckoutListRow) => number | null;
 	log?: (event: Record<string, unknown>) => void;
 	alarm?: (message: string) => void;
 }
@@ -507,22 +514,34 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 		...(input.lastWriteMs === undefined ? {} : { lastWriteMs: input.lastWriteMs }),
 		...(input.ownerState === undefined ? {} : { ownerState: input.ownerState }),
 	});
-	// Chief 32305 automatic-run safety gate: remove ONLY an empty checkout or one whose commits are all
-	// on fresh main; every checkout with own work is listed for a verdict and never archived or removed.
+	// Chief 32305 automatic-run safety gate: remove ONLY an empty checkout whose commits are all on
+	// fresh main, or one whose complete content is already byte-identical on fresh main; every checkout
+	// with own work is listed for a verdict and never archived or removed.
 	const removableRows: CheckoutPlanRow[] = [];
 	const ownWorkRows: ReapOwnWorkRow[] = [];
+	const landedRefusals: ReapRefusal[] = [];
+	const mainTreeCache = new Map<string, LandedMainTree>();
 	for (const row of plan.eligible) {
-		const removable = !__testing.skipOwnWorkGate && row.diffEmpty === true && commitsOnMain(row);
+		const rowDiff = row.dirty ? cachedDiff(row.name) : { available: true, empty: true };
+		const landed: LandedContentResult = __testing.skipOwnWorkGate
+			? { landed: false, reason: "own-work-gate-skipped", ignored: [], untracked: [] }
+			: landedContentOnMain(row, rowDiff, {
+				...input.landedOptions,
+				mainTip: (input.resolveMainTip ?? resolveMainTip)(row),
+				mainTreeCache: input.landedOptions?.mainTreeCache ?? mainTreeCache,
+			});
+		const removable = !__testing.skipOwnWorkGate
+			&& ((row.diffEmpty === true && commitsOnMain(row)) || landed.landed);
 		if (removable) { removableRows.push(row); continue; }
 		const stamp = reaperStampForName(stamps.stamps, row.name);
-		const rowDiff = row.dirty ? diffCache.get(row.name) : { available: true, empty: true };
 		ownWorkRows.push({
 			name: row.name, path: row.path, source: row.source, age_hours: row.idleHours ?? 0,
-			lines_not_on_main: linesNotOnMain(row), diff_paths: rowDiff?.paths?.length ?? null,
+			lines_not_on_main: (input.linesNotOnMain ?? linesNotOnMain)(row), diff_paths: rowDiff?.paths?.length ?? null,
 			ticket: null, last_author_seat: null,
 			owner_instance: stamp?.instance ?? null, owner_pid: stamp?.pid ?? null,
 			reason: "own-work-list",
 		});
+		landedRefusals.push({ name: row.name, reason: landed.reason });
 	}
 	const order = [...removableRows].sort((a, b) => (a.created ?? "").localeCompare(b.created ?? "") || a.name.localeCompare(b.name)).map((row) => row.name);
 	const rowByName = new Map<string, CheckoutPlanRow>(removableRows.map((row) => [row.name, row]));
@@ -535,7 +554,7 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 	const completed = [...priorCompleted];
 	const removed: string[] = [];
 	const kept: ReapRefusal[] = ownWorkRows.map((row) => ({ name: row.name, reason: "own-work-list" }));
-	const refusals: ReapRefusal[] = [];
+	const refusals: ReapRefusal[] = landedRefusals;
 	const rowErrors: ReapRefusal[] = [];
 	const preservedOids = new Set<string>();
 	const archives: string[] = [];

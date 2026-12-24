@@ -5,15 +5,19 @@
 import { join } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import type { DataSchema } from "./commands.ts";
+import type { CheckoutDiffInput } from "./checkout-reap.ts";
 import { serviceHome } from "./service.ts";
 import { appendLog } from "./scratch.ts";
 import {
 	allocatedCheckoutBytes, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty,
 	diskFreeBytes, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes,
 } from "./checkout-reap.ts";
+import { landedPlanRow } from "./checkout-reap-landed.ts";
+import type { LandedMainTree } from "./checkout-reap-landed.ts";
 import {
-	planReaperInstall, REAP_BATCH_SIZE_DEFAULT, REAP_BATCH_SIZE_MAX, REAP_IDLE_DAYS_FLOOR, REAP_IDLE_DAYS_MAX, REAPER_LABEL,
-	reaperArgvRefusal, reapStatePath, readReapState, reaperLabelScan, runCheckoutReapService, scanInstalledReaperLabels,
+	commitsOnMain, planReaperInstall, REAP_BATCH_SIZE_DEFAULT, REAP_BATCH_SIZE_MAX, REAP_IDLE_DAYS_FLOOR, REAP_IDLE_DAYS_MAX,
+	REAPER_LABEL, reaperArgvRefusal, reapStatePath, readReapState, reaperLabelScan, resolveMainTip, runCheckoutReapService,
+	scanInstalledReaperLabels,
 } from "./checkout-reap-service.ts";
 
 export const checkoutData: DataSchema = { type: "object", required: ["overall"], properties: {
@@ -22,6 +26,11 @@ export const checkoutData: DataSchema = { type: "object", required: ["overall"],
 		name: { type: "string" }, path: { type: "string" }, source: { type: "string" }, dirty: { type: "boolean" },
 		touched: { type: ["string", "null"] }, idleHours: { type: ["number", "null"] }, eligible: { type: "boolean" },
 		reason: { type: "string" }, diffEmpty: { type: ["boolean", "null"] }, bytes: { type: ["number", "null"] },
+		removable: { type: "boolean" }, landed: { type: "boolean" }, landed_reason: { type: "string" },
+		ignored: { type: "array", items: { type: "object", required: ["path", "disposition"], properties: {
+			path: { type: "string" }, disposition: { enum: ["archived", "keep"] } } } },
+		untracked: { type: "array", items: { type: "object", required: ["path", "size", "onMain"], properties: {
+			path: { type: "string" }, size: { type: ["number", "null"] }, onMain: { type: "boolean" } } } },
 	} } },
 	eligible: { type: "array", items: { type: "string" } },
 	reaped: { type: "array", items: { type: "string" } },
@@ -59,10 +68,25 @@ export async function checkoutsCommand(request: ParsedCommand): Promise<CliResul
 			"Pass --idle-days 3..90 (72 h floor); nothing was changed.");
 	const cwd = process.cwd();
 	const list = () => listIdleEmptyCheckouts(cwd, idleDays);
-	const diff = (name: string) => diffCheckoutEmpty(name, cwd);
+	const diffCache = new Map<string, CheckoutDiffInput>();
+	const diff = (name: string): CheckoutDiffInput => {
+		const hit = diffCache.get(name);
+		if (hit !== undefined) return hit;
+		const value = diffCheckoutEmpty(name, cwd);
+		diffCache.set(name, value);
+		return value;
+	};
 	if (sub === "plan") {
 		const plan = planCheckoutReap({ idleDays, list, diff, sizeBytes: sizeCheckoutBytes });
-		return { code: 0, data: { overall: "OK", rows: plan.rows, eligible: plan.eligible.map((row) => row.name),
+		const mainTreeCache = new Map<string, LandedMainTree>();
+		const rows = plan.rows.map((row) => {
+			if (!row.eligible) return row;
+			const rowDiff = row.dirty ? diff(row.name) : { available: true, empty: true };
+			const fields = landedPlanRow(row, rowDiff, { mainTip: resolveMainTip(row), mainTreeCache },
+				row.diffEmpty === true && commitsOnMain(row));
+			return { ...row, ...fields };
+		});
+		return { code: 0, data: { overall: "OK", rows, eligible: plan.eligible.map((row) => row.name),
 			eligibleBytes: plan.eligibleBytes, unmeasuredBytes: plan.unmeasuredBytes, idleDays }, verification: "UNVERIFIED" };
 	}
 	if (sub === "reap") {
