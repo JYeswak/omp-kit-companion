@@ -517,7 +517,8 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			if ("unavailable" in listed) return checkoutRefusal(`cannot list checkouts (${listed.unavailable})`);
 			const decision = checkoutCapDecision({ seat: seatAgent, session: callingSession, rows: listed.rows, cap: deps?.checkoutCap });
 			if (!decision.allowed) return checkoutRefusal(`${decision.reason}; land or settle the oldest checkout, or reuse an existing checkout`);
-			const ownerDecision = ownerCheckoutCapDecision({ seat: seatAgent, env: guardEnv, home: guardEnv.HOME, cap: deps?.checkoutCap, ownerRoot: deps?.ownerRoot });
+			const occupied = new Set(listed.rows.map((row) => row.name));
+			const ownerDecision = ownerCheckoutCapDecision({ seat: seatAgent, env: guardEnv, home: guardEnv.HOME, cap: deps?.checkoutCap, ownerRoot: deps?.ownerRoot, occupied });
 			if (!ownerDecision.allowed) {
 				const settle = ownerDecision.settleArgv ?? ["ovnfs", "rm", ownerDecision.oldest ?? "the-oldest"];
 				return checkoutRefusal(`${ownerDecision.reason}; settle the oldest instance first: ${settle.join(" ")}`);

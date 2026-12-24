@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { OVNFS_NAME_PATTERN } from "./ovnfs-checkouts.ts";
 
@@ -221,8 +221,30 @@ export function sortOldestFirst(stamps: readonly CheckoutOwnerStampV1[]): Checko
 	return [...stamps].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.name.localeCompare(b.name) || a.instance.localeCompare(b.instance));
 }
 
-export function activeStampsForSeat(stamps: readonly CheckoutOwnerStampV1[], seat: string): CheckoutOwnerStampV1[] {
-	return sortOldestFirst(stamps.filter((stamp) => stamp.seat === seat));
+/** Active means the stamp's checkout is still present in the managed store (occupied). */
+export function activeStampsForSeat(stamps: readonly CheckoutOwnerStampV1[], seat: string, occupied?: ReadonlySet<string>): CheckoutOwnerStampV1[] {
+	return sortOldestFirst(stamps.filter((stamp) => stamp.seat === seat && (occupied === undefined || occupied.has(stamp.name))));
+}
+
+export function staleStampsForSeat(stamps: readonly CheckoutOwnerStampV1[], seat: string, occupied: ReadonlySet<string>): CheckoutOwnerStampV1[] {
+	return sortOldestFirst(stamps.filter((stamp) => stamp.seat === seat && !occupied.has(stamp.name)));
+}
+
+/** Named remedy for a stale stamp whose checkout is gone: remove only that stamp file, never a live checkout. */
+export function staleStampRemedyArgv(root: string, stamp: Pick<CheckoutOwnerStampV1, "instance">): string[] {
+	return ["rm", "-f", ownerStampPath(root, stamp.instance)];
+}
+
+export function pruneStaleOwnerStamps(root: string, occupied: ReadonlySet<string>, seat?: string): CheckoutOwnerStampV1[] {
+	const stale = sortOldestFirst(readOwnerStamps(root).stamps.filter((stamp) => (seat === undefined || stamp.seat === seat) && !occupied.has(stamp.name)));
+	const removed: CheckoutOwnerStampV1[] = [];
+	for (const stamp of stale) {
+		try {
+			unlinkSync(ownerStampPath(root, stamp.instance));
+			removed.push(stamp);
+		} catch { /* already gone or unreadable: the next read classifies it */ }
+	}
+	return removed;
 }
 
 /** The refusal names an existing cleanup command; the oldest instance is the first admitted, still active stamp. */

@@ -21,7 +21,7 @@ afterEach(() => {
 	__testing.skipStampWrite = false;
 	__testing.lsFailureAsEmpty = false;
 	cleanupAllOwnedTmp();
-});
+}, fixtureDeadlineS(30) * 1000);
 
 const REPO = resolve(import.meta.dir, "../..");
 const CLI = join(REPO, "src", "cli.ts");
@@ -117,6 +117,11 @@ function seedStamp(f: Fixture, index: number, seat = "seat-a"): CheckoutOwnerSta
 		bead: `ompkit-seed.${index}`, purpose: "build", nowMs: NOW - (100 - index) * 60_000, leaseMs: 8 * 3_600_000,
 	});
 	writeFileSync(join(ownerStampsDir(f.ownerRoot), `${stamp.instance}.json`), `${JSON.stringify(stamp)}\n`, { mode: 0o600 });
+	const rows = fakeRows(f);
+	if (!rows.some((row) => row.name === stamp.name)) {
+		rows.push({ name: stamp.name, path: join(f.root, "checkouts", stamp.name), source: f.source, dirty: false });
+		writeFileSync(f.rowsFile, JSON.stringify(rows));
+	}
 	return stamp;
 }
 
@@ -148,7 +153,7 @@ async function capControl(): Promise<boolean> {
 	const f = makeFixture();
 	for (let i = 1; i <= 7; i++) seedStamp(f, i);
 	const eighth = await create(f, "ompkit-fourth.8");
-	if (!eighth.ok || eighth.stamp.name !== eighth.name || fakeRows(f).length !== 1) return false;
+	if (!eighth.ok || eighth.stamp.name !== eighth.name || fakeRows(f).length !== 8) return false;
 	if (validateOwnerStamp(eighth.stamp).length !== 0) return false;
 	const stampText = JSON.parse(readFileSync(eighth.stamp_path, "utf8")) as unknown;
 	if (validateOwnerStamp(stampText).length !== 0) return false;
@@ -161,7 +166,14 @@ async function capControl(): Promise<boolean> {
 	if (!oldestStamp || oldest?.name !== "seed-01") return false;
 	if (JSON.stringify(oldest?.settle_argv) !== JSON.stringify(checkoutSettleArgv("seed-01"))) return false;
 	if (ninth.message.includes("seed-01") === false || ninth.remediation.includes("ovnfs rm seed-01") === false) return false;
-	if (fakeRows(f).length !== 1 || fakeCalls(f).some((argv) => argv.includes("ompkit-fourth.9"))) return false;
+	if (fakeRows(f).length !== 8 || fakeCalls(f).some((argv) => argv.includes("ompkit-fourth.9"))) return false;
+	// Acceptance: remove the oldest checkout with the named remedy; next admission is allowed and the stale stamp is pruned.
+	const remedy = runSync([f.bin, ...checkoutSettleArgv("seed-01").slice(1)], { cwd: f.source, deadline_s: fixtureDeadlineS(10), max_output_bytes: 1 << 20 });
+	if (remedy.rc !== 0) return false;
+	const tenth = await create(f, "ompkit-fourth.10");
+	if (!tenth.ok || tenth.stamp.name !== tenth.name) return false;
+	if (existsSync(join(ownerStampsDir(f.ownerRoot), `${oldestStamp.instance}.json`))) return false;
+	if (fakeRows(f).length !== 8) return false;
 	return true;
 }
 
@@ -175,7 +187,7 @@ async function concurrentControl(): Promise<boolean> {
 	if (refused[0]?.ok !== false || refused[0].code !== "CHECKOUT_CAP") return false;
 	const stamps = readOwnerStamps(f.ownerRoot).stamps;
 	if (activeStampsForSeat(stamps, "seat-a").length !== CHECKOUT_OWNER_CAP) return false;
-	return fakeRows(f).length === 1;
+	return fakeRows(f).length === 8;
 }
 
 async function unstampedControl(): Promise<boolean> {
