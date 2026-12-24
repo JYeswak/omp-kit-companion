@@ -1,0 +1,1 @@
+- Sweep abandoned `$HOME/work/run-*` suite directories before each remote run; keep running, fresh, foreign and symlinked paths.

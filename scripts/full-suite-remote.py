@@ -20,7 +20,6 @@ Subcommands:
            record's evidence.remote block.
 """
 from __future__ import annotations
-
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -1252,6 +1251,7 @@ def run_plan(args: argparse.Namespace) -> int:
     shards = plan_doc["shards"]
     admitted = plan_doc.get("admitted_workers", {shard["worker"]: shard["jobs"] for shard in shards})
     by_target = {shard["worker"]: len(shard["files"]) for shard in shards}
+    __import__("full_suite_sweep").sweep_workers(by_target, upload_ends_at, remote, say)
     say(f"shipping {wire_bytes} wire bytes for {plan_doc['commit']} to {len(shards)} workers ({run_id})")
     pilot = plan_doc.get("storage_pilot", False)
     if type(pilot) is not bool:
