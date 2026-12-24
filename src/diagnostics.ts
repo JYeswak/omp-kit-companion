@@ -25,7 +25,7 @@ import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
 import { inspectTestScope } from "./test-scope.ts";
-import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts";
+import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts"; import { inspectCheckoutCensus } from "./checkout-census.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
 import type { BoardClient } from "./board-events.ts";
@@ -2407,7 +2407,7 @@ export async function diagnose(input: DiagnoseInput): Promise<Finding[]> {
 		(mailEnv.FLEET_MAIL_BACKEND === "board" || mailEnv.BOARD_PROFILE || mailEnv.AGENT_NAME))) {
 		rows.push(inspectMailBackend(defaultMailBackend()));
 	}
-	if (input.scope === "test-scope") rows.push(inspectTestScope());
+	if (input.scope === "test-scope") rows.push(inspectTestScope()); if (input.scope === "checkouts") rows.push(inspectCheckoutCensus(input.project ?? process.cwd(), home, stateRoot));
 	if (input.scope === "access") rows.push(inspectAccess({ home, run: defaultRunner }));
 	if (input.scope === "gates") rows.push(await inspectGatePlane({ root, home }));
 	if (wants("actions-billing") && input.actionsBilling) rows.push(inspectActionsBilling(input.actionsBilling));

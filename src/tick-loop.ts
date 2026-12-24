@@ -94,13 +94,12 @@ function missingProducer(signal: string, why: string): SignalResult {
 	return { status: "UNKNOWN", reason: `no measured reading: ${why}`,
 		supplier: `TICKLOOPNATIVE1 ${TICK_LOOP_BEAD}: restore the ${signal} producer` };
 }
-function readProbe(stateDir: string, signal: string, rules: Readonly<Record<string, Rule>> = TICK_RULES): SignalResult {
-	const path = join(stateDir, "signals", `${signal}.json`);
+function readProbeFile(signal: string, path: string, rules: Readonly<Record<string, Rule>>, optional: boolean): SignalResult | null {
 	let raw: string;
 	try {
 		raw = readFileSync(path, "utf8");
 	} catch {
-		return missingProducer(signal, `producer file ${path} is absent`);
+		return optional ? null : missingProducer(signal, `producer file ${path} is absent`);
 	}
 	let parsed: unknown;
 	try {
@@ -123,6 +122,17 @@ function readProbe(stateDir: string, signal: string, rules: Readonly<Record<stri
 			supplier: typeof record.supplier === "string" ? record.supplier : undefined,
 			detail: record.detail && typeof record.detail === "object" && !Array.isArray(record.detail) ? record.detail as Record<string, unknown> : undefined };
 	return missingProducer(signal, `producer file ${path} carries no status or values`);
+}
+function readProbe(stateDir: string, signal: string, rules: Readonly<Record<string, Rule>> = TICK_RULES): SignalResult {
+	const path = join(stateDir, "signals", `${signal}.json`);
+	if (signal !== "census") return readProbeFile(signal, path, rules, false)!;
+	const primary = readProbeFile(signal, path, rules, true);
+	const checkout = readProbeFile(signal, join(stateDir, "signals", "checkout-census.json"), rules, true);
+	if (primary === null && checkout === null) return missingProducer(signal, `producer file ${path} is absent`);
+	if (primary === null) return checkout!;
+	if (checkout === null) return primary;
+	const rank: Record<Severity, number> = { GREEN: 1, UNKNOWN: 2, AMBER: 3, RED: 4 };
+	return { ...(rank[checkout.status] > rank[primary.status] ? checkout : primary), reason: `${primary.reason}; ${checkout.reason}` };
 }
 export type LearningSummary = { status: "OK" | "MISSING_LEDGER" | "LEDGER_TOO_LARGE"; measured: number; unmeasured: number;
 	malformed: number; lessonsMissing: number; level: "complete" | "partial" | "none"; convertCandidates: { date: string; title: string }[]; reason: string };

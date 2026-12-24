@@ -536,7 +536,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
 | `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine or delete scratch; index-lock reports HELD pid and orphan helpers | `omp-kit scratch plan --json` |
-| `omp-kit checkouts` | `checkouts plan\|reap\|reaper [--idle-days/--batch-size N]` | Bounded resumable reaper; settle on land | `omp-kit checkouts plan --json` |
+| `omp-kit checkouts` | `checkouts plan\|reap\|reaper\|census [--source DIR] [--write]` | Reaper and census | `omp-kit checkouts census --json` |
 | `omp-kit checkout` | `checkout new --bead ID --purpose P [--source DIR] [--rev SHA] [--name NAME] [--lease 8h]` | Stamped per-seat checkout; ninth refuses `CHECKOUT_CAP` | `omp-kit help checkout new` |
 | `omp-kit worktree` | `worktree resync --repo PATH --reason BEAD` | Restore safe paths to HEAD; keep unique edits | `omp-kit help worktree resync` |
 | `omp-kit reserve` | `reserve GLOB... --reason BEAD`, `release GLOB...\|--all [--reason BEAD]`, `reservations [--check-staged] [--stale N]` | `omp-kit release --reason BEAD`; `omp-kit reservations` | `omp-kit reserve 'src/mod/**' --reason ID --json` |
@@ -615,6 +615,7 @@ A load failure traced to a declared dependency outside the export reports
 | `--scope regex-tools` | Regex engineering tools on PATH | |
 | `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
+| `--scope checkouts` | Checkout orphans, lost commits, growth and bytes | `omp-kit doctor --scope checkouts --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
 | `--scope dicklesworthstone` | Installed agent tools (`ntm`, `br`, `caam`, ...) behind their latest release | |
 | `--scope beads` | Acceptance criteria kept in their dedicated field | `omp-kit doctor --scope beads --project PATH` |
@@ -635,10 +636,10 @@ A load failure traced to a declared dependency outside the export reports
 | `--scope push-latency` | Repo median/max pre-push span and five slowest members from gate-events; excludes transport and untimed rows; incomplete input is `PARTIAL` | `omp-kit doctor --scope push-latency --json` |
 | `--scope rch` | Worker gc roots and health | |
 | `--scope land` | Land guard identity: pane identity and reservations qualified against the publication parent | `omp-kit doctor --scope land --project PATH` |
-| `--scope activation` | ON, OFF-WITH-REASON, or OFF-NO-REASON for rule packs, extensions, profile links, kit services, and hook members; OFF-NO-REASON exits nonzero | |
+| `--scope activation` | ON, OFF-WITH-REASON or OFF-NO-REASON for rule packs, extensions, links, services and hooks; OFF-NO-REASON exits nonzero | |
 | `--scope release` | Exact origin/main cut readiness, including hosted CI for that commit; no suites or signing | `omp-kit doctor --scope release --project PATH` |
 | `--scope release_skew` | Installed release vs `origin/main`: FAIL past 24 h of unreleased commits; unreadable refs are UNVERIFIED, never OK | |
-| `--scope access` | Opens `~/Desktop`, `~/Documents` and each network or removable mount with the kit's own binary under a 5 s deadline; a blocked open is `TCC_CONSENT_PENDING` (an unanswered prompt hangs new omp starts), a refused one `DENIED` | |
+| `--scope access` | Opens Desktop, Documents and mounts under a 5 s deadline; a blocked TCC prompt is `TCC_CONSENT_PENDING`, a refusal `DENIED` | |
 `doctor` also takes rules-calibration flags (`--corpus-report`, `--labels`,
 `--seed`, `--sample-size`, `--noisy-lower-bound`) for reading an F2 corpus
 report without writing.
