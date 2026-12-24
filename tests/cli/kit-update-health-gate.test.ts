@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies } from "../../src/kit-update-job.ts";
 import { ownedTmp } from "../../src/kitlib/tmp";
@@ -22,7 +22,7 @@ function setupGateFixture(ompBody?: string): {
 } {
 	savedPath = process.env.PATH;
 	savedDeadline = process.env.OMP_KIT_START_PROBE_DEADLINE_S;
-	const root = ownedTmp("start-probe-gate", { root: process.env.TMPDIR ?? join(import.meta.dir, "../../var/agent-tmp") }).path;
+	const root = realpathSync(ownedTmp("start-probe-gate", { root: process.env.TMPDIR ?? join(import.meta.dir, "../../var/agent-tmp") }).path);
 	roots.push(root);
 	const binDir = join(root, "bin");
 	mkdirSync(binDir, { recursive: true });

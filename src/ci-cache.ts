@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { mkdirSync, watch, type FSWatcher } from "node:fs";
+import { watch, type FSWatcher } from "node:fs";
+import { ensureStateRootDir } from "./state-root.ts";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { basename, dirname } from "node:path";
@@ -464,7 +465,8 @@ export function waitForCi(path: string, options: CiWaitOptions): Promise<CiWaitD
 				finish(row.conclusion === "success" ? "PASS" : "FAIL");
 		};
 		try {
-			mkdirSync(dirname(path), { recursive: true });
+			// STATEUMASK1: a cache; missing dirs are born 0700, an existing one is used as it is.
+			ensureStateRootDir(dirname(path), { keepExisting: true });
 			watcher = watch(dirname(path), (_event, filename) => {
 				if (filename === null || filename.toString() === basename(path)) read();
 			});

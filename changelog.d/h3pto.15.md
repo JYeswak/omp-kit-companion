@@ -1,0 +1,5 @@
+- The kit state root is now always created 0700 under any umask through one shared creator, so a fresh HOME no longer births a permissive root that refuses every lock. An existing wider root keeps working for receipts, stamps, logs and caches and is never chmodded silently; locks refuse it as before, now with the exact repair command (`chmod 700 <root>` or `omp-kit repair --scope state`); scratch verdicts, the reaper result and doctor name since, reason and the one fix command.
+- Caller-supplied custom ledger and cache parents remain creation-only (missing dirs 0700, existing mode kept, never chmodded); a managed state root and every path beneath it stay strict.
+- Checkout stamps, lock parents, scratch state writers, ci-cache, send, omp-source-cache, flywheel cache and index-lock receipts now create state directories through the shared creator.
+- macOS qualification group B: non-admission fixtures use the disk observation seam, scratch lock tests isolate their XDG state, and checkout-stamp coverage proves fresh roots 0700 and wider roots refused.
+- scratch-release-now uses a private 0700 XDG state dir.

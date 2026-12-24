@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { ensureStateRootDir } from "./state-root.ts";
 import { join } from "node:path";
 import { isRecord } from "./type-guards.ts";
 
@@ -16,7 +17,7 @@ function parseRecord(value: unknown): OmpTestRecord | null {
  return { schema_version: 1, omp_version, scope, verdict, recorded_at };
 }
 export function readOmpTestRecord(stateRoot: string): OmpTestRecord | null { try { return parseRecord(JSON.parse(readFileSync(join(stateRoot, OMP_TEST_RECORD_FILE), "utf8"))); } catch { return null; } }
-export function writeOmpTestRecord(stateRoot: string, record: Omit<OmpTestRecord, "schema_version">): OmpTestRecord { const full = { schema_version: 1 as const, ...record }; mkdirSync(stateRoot, { recursive: true }); const target = join(stateRoot, OMP_TEST_RECORD_FILE); const staging = `${target}.staging-${process.pid}`; writeFileSync(staging, `${JSON.stringify(full, null, 2)}\n`, "utf8"); renameSync(staging, target); return full; }
+export function writeOmpTestRecord(stateRoot: string, record: Omit<OmpTestRecord, "schema_version">): OmpTestRecord { const full = { schema_version: 1 as const, ...record }; ensureStateRootDir(stateRoot, { keepExisting: true }); const target = join(stateRoot, OMP_TEST_RECORD_FILE); const staging = `${target}.staging-${process.pid}`; writeFileSync(staging, `${JSON.stringify(full, null, 2)}\n`, "utf8"); renameSync(staging, target); return full; }
 export function checkOmpDrift(live: string | null, record: OmpTestRecord | null): OmpDriftDecision {
  if (!live) return { status: "NOT_RUN", trigger_recert: false, live_omp_version: null, recorded_omp_version: record?.omp_version ?? null, reason: "OMP is not resolvable, so drift since the last test cannot be checked", recommended_action: "Install OMP, then run omp-kit test --record.", log_line: "omp-recert: live OMP unresolvable; recert decision deferred (NOT_RUN)" };
  if (!record) return { status: "NOT_RUN", trigger_recert: true, live_omp_version: live, recorded_omp_version: null, reason: "No kit test has been recorded against this OMP yet", recommended_action: "Run omp-kit test --record (add --full for live scenarios).", log_line: `omp-recert: no recorded test for live OMP ${live}; recert triggered (NOT_RUN)` };

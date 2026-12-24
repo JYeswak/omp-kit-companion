@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { ensureStateRootDir } from "./state-root.ts";
 import { dirname, join, resolve } from "node:path";
 import { tryPrivateLock } from "./kitlib/lock.ts";
 import { incarnationSync } from "./kitlib/proc.ts";
@@ -199,7 +200,8 @@ export function ensureOmpSource(version: string, env: Record<string, string | un
 	const hit = cachedOmpPackage(version, env);
 	if (hit) return hit;
 	if (env.OMP_KIT_OMP_SRC_FETCH === "0") throw new Error("OMP source fetch is off (OMP_KIT_OMP_SRC_FETCH=0)");
-	mkdirSync(root, { recursive: true });
+	// STATEUMASK1: env-overridable cache root; missing dirs are born 0700, an existing one is used as it is.
+	ensureStateRootDir(root, { keepExisting: true });
 	const canonicalRoot = realpathSync(root);
 	mkdirSync(join(canonicalRoot, ".staging"), { recursive: true, mode: 0o700 });
 	const stageRoot = ompSourceStagingRoot(canonicalRoot);

@@ -382,6 +382,17 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		terminal: { outcome: "reaped", producer: "reapRuntimeSandboxes on the next runIsolated, else the scratch reaper" },
 		census: null, noCensus: "one dir per live run, removed by its creator; only crash leftovers persist until the next run or the reaper", ownerBead: "ompkit-grska",
 	},
+	{
+		id: "brief-cache-refresh", title: "Brief contract cache latest-<hash>.json and transient temp files in ~/.local/state/omp-kit/brief-cache",
+		rows: [], class: "RELEASE", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/brief.ts"],
+		cancel: "writeBriefCache renames its unique <target>.<pid>.<time>.<random>.tmp into latest-<hash>.json; a completed CLI run leaves no process-owned record",
+		crash: "a crash before rename leaves an orphan .tmp file in the cache dir; nothing cleans those temp files today and cache readers ignore them (removeDeadBriefCaches removes only dead-repo latest-*.json)",
+		respawn: "each CLI run uses its current process.pid for the temp filename; the cache itself is content-addressed by repo/rev/kit and is re-read by a successor",
+		terminal: { outcome: "self-heals", producer: "src/brief.ts writeBriefCache renameSync; no terminal record is written" },
+		census: null, noCensus: "cache files are an optional read-through optimization under the per-user state dir; no doctor census reads them",
+		ownerBead: "ompkit-lanespawn1-y96sp8",
+	},
 ];
 
 /** Entries that account for an inventory row, for the coverage test and the doctor's row lookup. */

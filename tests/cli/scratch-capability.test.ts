@@ -10,7 +10,7 @@ import { run, runSync } from "../../src/kitlib/run.ts";
 import { normalizeStart, probeIncarnationSync, safePid } from "../../src/kitlib/proc.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { parseOwnerFile } from "../../src/scratch.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { worldBase } from "./scratch-world.ts";
 
@@ -312,7 +312,8 @@ exec "$EXPORTCANCEL_REAL_GIT" "$@"
 	chmodSync(shim, 0o700);
 	const extra = { PATH: `${shimDir}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
 		EXPORTCANCEL_REAL_GIT: git!, EXPORTCANCEL_READY: ready, EXPORTCANCEL_GIT_PID: archivePid, EXPORTCANCEL_MODE: "cancel",
-		OMP_KIT_SESSION_OWNERS_DIR: w.owners, LOCK: join(w.owners, `${SESSION}.lock`), BUN: process.execPath, CLI: cliPath };
+		OMP_KIT_SESSION_OWNERS_DIR: w.owners, LOCK: join(w.owners, `${SESSION}.lock`), BUN: process.execPath, CLI: cliPath,
+		...fixtureDiskObservation(w.repo) };
 	// A valid commit is required for scratch new --export to reach git archive.
 	const init = await run([git!, "init", "--quiet"], { cwd: w.repo, env: envFor(w, extra), deadline_s: fixtureDeadlineS(10) });
 	expect(init.rc).toBe(0);
@@ -416,8 +417,8 @@ exec "$EXPORTCANCEL_REAL_GIT" "$@"
 	expect((printedFailure.stderr.match(/[0-9a-f]{64}/g) ?? []).some(token => sha256(token) === digest)).toBe(false);
 
 	const completed = await seatCli(w, "AgentX", SESSION, ["scratch", "new", "--label", "archive-success", "--export",
-		new TextDecoder().decode(head.stdout).trim()]);
-	expect(completed.code).toBe(0);
+		new TextDecoder().decode(head.stdout).trim()], fixtureDiskObservation(w.repo));
+	expect(completed.code, JSON.stringify(completed.envelope)).toBe(0);
 	const completedDir = completed.envelope.data?.dir as string;
 	const completedExport = completed.envelope.data?.exportDir as string;
 	expect(readFileSync(join(completedExport, "fixture.txt"), "utf8")).toBe("fixture\n");

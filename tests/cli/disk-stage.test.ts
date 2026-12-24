@@ -562,7 +562,9 @@ test("DISKADMIT1 scratch new --export refuses with DISK_ADMISSION_REFUSED and cr
 
 test("DISKADMIT1 the free-reading hook is inert without a case root and still refused to production", () => {
 	const admitBytes = (env: Record<string, string>) => {
-		const clean: Record<string, string | undefined> = { ...baseEnv, ...env };
+		// The subject is the test-hook gate, not the host volume: zero floor and burst keep a tiny
+		// real free reading admissible while a wrongly honored test hook (free=0) still refuses.
+		const clean: Record<string, string | undefined> = { ...baseEnv, OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_DISK_BURST_BYTES: "0" };
 		delete clean.OMP_KIT_DISK_FREE_BYTES;
 		delete clean.OMP_KIT_TEST_DISK_FREE_BYTES;
 		delete clean.OMP_KIT_TEST_CASE_CWD;
