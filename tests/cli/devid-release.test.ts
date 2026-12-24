@@ -242,9 +242,10 @@ test("developer-id mode attests the darwin archive only after the derivation pro
 	expect(identity).toContain('[[ -z "$DARWIN_SHA256" ]]');
 	expect(identity).toContain('[[ "$DARWIN_SHA256" =~ ^[0-9a-f]{64}$ ]]');
 	const train = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/release-train.yml"), "utf8")) as Workflow;
-	const tag = train.jobs["tag-qualified"]!.steps!;
-	expect(tag.find(step => step.name === "Dispatch signing after durable creation acknowledgment")!.if).toContain("steps.authority.outputs.devid != 'true'");
-	expect(tag.find(step => step.name === "Leave tag-ref signing to the local Developer ID signer")!.if).toBe("steps.authority.outputs.devid == 'true'");
+	const signing = train.jobs["dispatch-tag-signing"]!;
+	expect(signing.needs).toContain("tag-qualified");
+	expect(signing.steps!.find(step => step.name === "Dispatch signing after durable creation acknowledgment")!.if).toBe("needs.tag-authority.outputs.devid != 'true'");
+	expect(signing.steps!.find(step => step.name === "Leave tag-ref signing to the local Developer ID signer")!.if).toBe("needs.tag-authority.outputs.devid == 'true'");
 });
 
 test("the checked-in switch names one known darwin signing mode", () => {
