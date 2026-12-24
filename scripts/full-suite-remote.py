@@ -1463,7 +1463,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "runtime":
             root = Path(args.root)
             policy = read_text(root / "scripts" / "fixed-env.sh")
-            observed = run(["env", "-i", f"HOME={Path.home()}", "/bin/sh", "-c", ROLE_SHELL, "ROLE_RUNTIME",
+            observed = run(["env", "-i", f"HOME={Path.home()}", *[f"{name}={os.environ[name]}" for name in ("OMP_KIT_BUN", "OMP_KIT_TEST_ROLE") if os.environ.get(name)], "/bin/sh", "-c", ROLE_SHELL, "ROLE_RUNTIME",  # FIXEDENVROLE1/FIXEDENVBUN1 (ompkit-eeh5y4): keep the two names the kit gave, which `env -i` otherwise scrubs
                             policy, ROLE_RUNTIME, json.dumps(ci_pins(root)), READY_PATH,
                             "check-role" if args.check_role else "observe"],
                            deadline_s=PROBE_DEADLINE_S, max_output_bytes=16384)

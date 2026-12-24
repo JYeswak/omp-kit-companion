@@ -94,17 +94,8 @@ def qualification_environment(*, gate: bool = False) -> dict[str, str]:
     """Construct from empty; the shell policy owns tool order, not the caller."""
     home = os.environ.get("HOME", str(Path.home()))
     policy = Path(__file__).absolute().with_name("fixed-env.sh")
-    probe = {"HOME": home}
-    # FIXEDENVBUN1 (ompkit-eeh5y4): the policy resolves bun from $HOME, so an isolated HOME left every gate without
-    # an interpreter and turned a suite into RED. Hand the policy the interpreter the kit named for its own gates;
-    # the caller's PATH still never reaches the tool order.
-    if os.environ.get("OMP_KIT_BUN"):
-        probe["OMP_KIT_BUN"] = os.environ["OMP_KIT_BUN"]
-    # FIXEDENVROLE1 (ompkit-eeh5y4): same for the account's pinned test role, which the policy also finds through $HOME.
-    if os.environ.get("OMP_KIT_TEST_ROLE"):
-        probe["OMP_KIT_TEST_ROLE"] = os.environ["OMP_KIT_TEST_ROLE"]
     result = run(["/bin/sh", "-c", '. "$1"; exec /usr/bin/env -0', "fixed-env", str(policy)],
-                 env=probe, deadline_s=10)
+                 env={"HOME": home, **{key: os.environ[key] for key in ("OMP_KIT_BUN", "OMP_KIT_TEST_ROLE") if os.environ.get(key)}}, deadline_s=10)  # FIXEDENVBUN1/ROLE1 (ompkit-eeh5y4): the kit's own interpreter and account role are named; the caller's PATH never enters.
     if result.rc != 0 or result.timed_out or result.truncated:
         raise ValueError("pinned runtime environment is unavailable")
     environment = {"HOME": home}
