@@ -1,0 +1,2 @@
+- The Studio ci-poller tick now opens one P0 bead per failing main gate check (keyed by check name, bound to the exact main SHA and trusted producer) and opens a stall P0 when main goes 40 minutes without a hosted core/qualify green; gate names live in `.github/main-gate-checks.json`.
+- The poller watches only the repo carrying that gate list; skipped/neutral conclusions are not red, cancelled is unknown, damaged state is set aside and reuses an existing check ticket, state-write failures surface, and a Bead trailer is resolved to the ticket's seat.
