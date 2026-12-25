@@ -3,5 +3,5 @@
   "repeatMode": "after-gap",
   "repeatGap": 0,
   "contextMode": "keep",
-  "disabledRules": []
+  "disabledRules": ["bash-pipe-exit", "bash-silenced-filter-pipe", "kit-commit-preflight", "kit-regex-engineering", "kit-tool-route"]
 }
