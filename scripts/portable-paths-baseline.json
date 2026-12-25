@@ -13,13 +13,12 @@
     "extensions/skill-topology-session-start.ts": 2,
     "extensions/slb-guard-fail-closed.ts": 1,
     "extensions/zestgraph-danger-gate.ts": 1,
-    "extensions/zeststream-cast-spawn-cap.ts": 1,
     "scripts/pysafe.py": 1,
     "scripts/readme-check.ts": 1,
     "src/skill-stations.ts": 2
   },
   "schema": 1,
   "totals": {
-    "portable-paths": 20
+    "portable-paths": 19
   }
 }

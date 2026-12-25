@@ -21,7 +21,6 @@
    "extensions/skill-topology-session-start.ts": 2,
    "extensions/slb-guard-fail-closed.ts": 1,
    "extensions/zestgraph-danger-gate.ts": 1,
-   "extensions/zeststream-cast-spawn-cap.ts": 2,
    "installer/install.py": 4,
    "scripts/bead_lint.py": 1,
    "scripts/br-create-lint.py": 1,
@@ -267,6 +266,6 @@
  },
  "schema": 1,
  "totals": {
-  "raw-spawn": 734
+  "raw-spawn": 732
  }
 }

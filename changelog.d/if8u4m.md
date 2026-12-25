@@ -1,0 +1,1 @@
+- `omp-kit apply extensions --fleet` no longer installs the retired `zeststream-cast-spawn-cap` gate, and a fleet list that names an extension the release does not ship is now refused by a test.

@@ -8,6 +8,7 @@
     "extensions/ee-failure-journal.test.ts",
     "extensions/ext-manifest.test.ts",
     "extensions/fleet-guard.test.ts",
+    "extensions/fleet-list.test.ts",
     "extensions/fleet-policy.test.ts",
     "extensions/gate-events.test.ts",
     "extensions/kit-agent-mail-guard.test.ts",
@@ -35,7 +36,6 @@
     "extensions/skill-topology-session-start.test.ts",
     "extensions/slb-guard-fail-closed.test.ts",
     "extensions/zestgraph-danger-gate.test.ts",
-    "extensions/zeststream-cast-spawn-cap.test.ts",
     "src/bg-supervisor.test.ts",
     "src/cc-credentials.test.ts",
     "src/cc-hermetic.test.ts",
@@ -744,6 +744,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "extensions/fleet-list.test.ts": {
+      "elapsed_s": 2.115,
+      "measured_at": "2026-12-25T18:47:02Z",
+      "tier": "tier0"
+    },
     "extensions/fleet-policy.test.ts": {
       "elapsed_s": 1.306,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -876,11 +881,6 @@
     },
     "extensions/zestgraph-danger-gate.test.ts": {
       "elapsed_s": 0.352,
-      "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "extensions/zeststream-cast-spawn-cap.test.ts": {
-      "elapsed_s": 0.293,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },

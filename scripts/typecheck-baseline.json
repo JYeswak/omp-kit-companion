@@ -23,8 +23,6 @@
   "extensions/prior-art.ts": 3,
   "extensions/skill-topology-session-start.test.ts": 4,
   "extensions/skill-topology-session-start.ts": 2,
-  "extensions/zeststream-cast-spawn-cap.test.ts": 1,
-  "extensions/zeststream-cast-spawn-cap.ts": 2,
   "scripts/context-inventory.ts": 7,
   "scripts/package-release.ts": 11,
   "scripts/release-notes.ts": 1,

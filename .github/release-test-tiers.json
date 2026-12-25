@@ -250,7 +250,6 @@
     "extensions/skill-topology-session-start.test.ts": 310,
     "extensions/slb-guard-fail-closed.test.ts": 332,
     "extensions/zestgraph-danger-gate.test.ts": 253,
-    "extensions/zeststream-cast-spawn-cap.test.ts": 232,
     "src/bg-supervisor.test.ts": 402,
     "src/cc-credentials.test.ts": 307,
     "src/cc-hermetic.test.ts": 1393,

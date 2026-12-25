@@ -57,8 +57,7 @@
       "extensions/skill-search.ts": "profile-installed via policy/extensions-fleet.json, not loaded through the plugin manifest",
       "extensions/skill-topology-session-start.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
       "extensions/slb-guard-fail-closed.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
-      "extensions/zestgraph-danger-gate.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
-      "extensions/zeststream-cast-spawn-cap.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest"
+      "extensions/zestgraph-danger-gate.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest"
     }
   }
 }
