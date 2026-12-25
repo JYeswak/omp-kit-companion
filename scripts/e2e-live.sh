@@ -453,7 +453,11 @@ run_scenario() {
   cat "$T/mock-$name.txt"
   echo "OMP producer_rc=$rc output_log=$T/out-$name.txt transcript=$LOG"
   cat "$T/out-$name.txt"
-  verdict=$(profile_step verdict "$OMP_KIT_BUN" "$LIB" verdict "$i" "$LOG" "$P" "$rc")
+  # The verdict follows policy/ttsr.json's disabledRules only when the kit policy is installed;
+  # a default-TTSR run installs none, so there every scenario keeps its fire floor.
+  policy_mode=kit
+  [ -z "${OMP_KIT_DEFAULT_TTSR:-}" ] || policy_mode=default
+  verdict=$(profile_step verdict "$OMP_KIT_BUN" "$LIB" verdict "$i" "$LOG" "$P" "$rc" "$policy_mode")
   verdict_rc=$?
   if [ "$verdict_rc" -ne 0 ] || [ -z "$verdict" ]; then
     [ "$verdict_rc" -ne 0 ] || verdict_rc=2
