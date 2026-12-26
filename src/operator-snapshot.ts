@@ -169,6 +169,8 @@ export type WatchedSnapshot = {
 	kitSpool?: FencedDirectorySnapshot; selfReplay?: FencedDirectorySnapshot;
 	wakeLedger?: WakeLedgerSnapshot; retainedReceipts?: RetentionDirectorySnapshot;
 	isolatedState?: IsolatedStateSnapshot;
+	/** Git work trees under the state root recorded by directory identity only (POSTCHECKWORKTREE1). */
+	opaqueWorkTrees?: string[];
 };
 export type WatchedComparison = {
 	unchanged: boolean; complete: boolean; watched: number;
@@ -226,11 +228,12 @@ function observeIsolatedState(state: IsolatedStateSnapshot, path: string, stat: 
 /** Compare content and mode; kit day files also pin file identity for out-of-process writer attribution. */
 export function snapshotWatched(
 	paths: readonly string[] & { owned?: readonly OwnedStatePath[]; liveState?: readonly string[]; stateRoot?: string | null },
-	options?: { trackRetainedReceipts?: boolean; trackIsolatedState?: boolean },
+	options?: { trackRetainedReceipts?: boolean; trackIsolatedState?: boolean; opaqueWorkTrees?: boolean },
 ): WatchedSnapshot {
 	const entries = new Map<string, string>();
 	const incomplete: string[] = [];
 	const liveState = new Set<string>();
+	const opaque: string[] = [];
 	const namespaces = paths.stateRoot ? fenceNamespaces(paths.stateRoot) : null;
 	const kitSpool: FencedDirectorySnapshot | undefined = namespaces
 		? { directory: namespaces.kitSpool, physical: null, identity: null, files: new Map() } : undefined;
@@ -282,6 +285,17 @@ export function snapshotWatched(
 			if (owned && (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_STATE_FILE_HASH_BYTES)) return;
 			if (++count > maxEntries) { overflow = true; incomplete.push(root); return; }
 			const mode = (stat.mode & 0o7777).toString(8);
+			// POSTCHECKWORKTREE1: a git work tree under the state root (a research repository, a gate checkout) is
+			// another program's tree: 1.6 million files and 13,000-file scratch exports in one of them overflowed the
+			// entry cap and the attribution cap on the Studio (0.2.230 update, receipt c667ebaa). The caller asks for
+			// this only when the whole state root is write-denied for the isolated test; the tree is recorded by its
+			// directory identity, and unprovenOpaqueWorkTrees fails it when that fence is not proven after the run.
+			if (relaxed && options?.opaqueWorkTrees && path !== root && stat.isDirectory() && existsSync(join(path, ".git"))) {
+				entries.set(path, `worktree:${mode}:${stat.dev}:${stat.ino}`);
+				opaque.push(path);
+				liveState.add(path);
+				return;
+			}
 			if (stat.isSymbolicLink()) { entries.set(path, `link:${readlinkSync(path)}`); return; }
 			if (stat.isFile()) {
 				if (path === wakeLedger?.path) {
@@ -346,7 +360,17 @@ export function snapshotWatched(
 	}
 	return { entries, incomplete, ...(liveState.size ? { liveState: [...liveState].sort() } : {}),
 		...(kitSpool && { kitSpool }), ...(selfReplay && { selfReplay }), ...(wakeLedger && { wakeLedger }),
-		...(retainedReceipts && { retainedReceipts }), ...(isolatedState && { isolatedState }) };
+		...(retainedReceipts && { retainedReceipts }), ...(isolatedState && { isolatedState }),
+		...(opaque.length ? { opaqueWorkTrees: opaque } : {}) };
+}
+
+/**
+ * The work trees a snapshot recorded by identity only, when the run's fence does not prove the isolated test was
+ * denied writes to the whole physical state root: their contents were never compared, so each is a failure.
+ */
+export function unprovenOpaqueWorkTrees(before: WatchedSnapshot, after: WatchedSnapshot, fence: WriteFence | null): string[] {
+	const trees = [...new Set([...(before.opaqueWorkTrees ?? []), ...(after.opaqueWorkTrees ?? [])])].sort();
+	return trees.length && provenStateRoot(before, after, fence) === null ? trees : [];
 }
 
 /** A path fence cannot explain a write through an existing hard link or redirected ancestor. */
@@ -627,10 +651,13 @@ export function compareWatched(
 	home: string,
 	skippedConcurrentWriter?: ReadonlySet<string>,
 	skippedLiveWriter?: ReadonlyMap<string, LiveWriterEvidence>,
+	fence: WriteFence | null = null,
 ): WatchedComparison {
 	const changed = changedWatchedPaths(before, after);
 	const display = (path: string) => path === home || path.startsWith(home + "/") ? `~/${relative(home, path)}` : path;
-	const incomplete = [...new Set([...before.incomplete, ...after.incomplete])].map(display).sort();
+	// A work tree recorded by identity only counts as unread unless the fence proves the test could not write it.
+	const incomplete = [...new Set([...before.incomplete, ...after.incomplete, ...unprovenOpaqueWorkTrees(before, after, fence)])]
+		.map(display).sort();
 	const concurrent = (path: string) => skippedConcurrentWriter?.has(path) === true;
 	const live = (path: string) => !concurrent(path) && skippedLiveWriter?.has(path) === true;
 	const changedPaths = changed.filter(path => !concurrent(path) && !live(path)).map(display).sort();
