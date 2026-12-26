@@ -173,6 +173,7 @@ export function ownerCheckoutCapDecision(args: {
 	env?: Record<string, string | undefined>;
 	cap?: number;
 	ownerRoot?: string;
+	occupied?: ReadonlySet<string>;
 }): OwnerCheckoutCapDecision {
 	const cap = args.cap ?? CHECKOUT_OWNER_CAP;
 	let root: string;
@@ -185,7 +186,7 @@ export function ownerCheckoutCapDecision(args: {
 	if (read.invalid.length > 0) {
 		return { allowed: false, reason: `owner stamp state unreadable: ${read.invalid.slice(0, 4).join(", ")}`, active: 0, cap };
 	}
-	const active = activeStampsForSeat(read.stamps, args.seat);
+	const active = activeStampsForSeat(read.stamps, args.seat, args.occupied);
 	if (active.length < cap) return { allowed: true, active: active.length, cap };
 	const oldest = active[0]!;
 	return {

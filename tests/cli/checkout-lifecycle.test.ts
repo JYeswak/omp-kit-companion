@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildOwnerStamp, checkoutOwnerRoot, checkoutSettleArgv, writeOwnerStamp, type CheckoutOwnerStampV1 } from "../../src/checkout-owners.ts";
+import { buildOwnerStamp, checkoutOwnerRoot, checkoutSettleArgv, pruneStaleOwnerStamps, writeOwnerStamp, type CheckoutOwnerStampV1 } from "../../src/checkout-owners.ts";
 import { listOwnWorkCheckouts, type SettleDeps } from "../../src/checkout-settle.ts";
 import { respawnIntentPath, type SeatCheckoutSettlement, type SeatEndDeps } from "../../src/fleet-guard/seat-end.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -34,6 +34,8 @@ function stampAt(root: string, source: string, input: {
 	seat?: string;
 	session?: string;
 	ageMs?: number;
+	pid?: number;
+	process_start?: string;
 }): CheckoutOwnerStampV1 {
 	const stamp = buildOwnerStamp({
 		instance: instanceFor(input.index),
@@ -42,8 +44,8 @@ function stampAt(root: string, source: string, input: {
 		base: null,
 		seat: input.seat ?? SEAT,
 		session: input.session ?? SESSION,
-		pid: PID,
-		process_start: START,
+		pid: input.pid ?? PID,
+		process_start: input.process_start ?? START,
 		bead: "ompkit-4ssfue.6",
 		purpose: "build",
 		nowMs: NOW - (input.ageMs ?? 0),
@@ -162,6 +164,7 @@ async function harness(fixture: Fixture, opts: {
 	ownerRoot?: string;
 	session?: string;
 	seatEnd?: Partial<SeatEndDeps>;
+	listCheckouts?: () => { rows: Array<{ name: string; path: string; source: string; dirty: boolean; created: string | null; touched: string | null; session: string | null }> };
 } = {}): Promise<GuardHarness> {
 	const handlers: Record<string, Array<(event: unknown, context: unknown) => unknown>> = {};
 	const pi = { setLabel() {}, on(ev: string, h: (event: unknown, context: unknown) => unknown) { (handlers[ev] ??= []).push(h); } };
@@ -186,7 +189,7 @@ async function harness(fixture: Fixture, opts: {
 		env: fixture.env,
 		seatEnd,
 		seatScratch: { ledgerPath: join(fixture.root, "scratch-ledger.json"), now: NOW },
-		listCheckouts: () => ({ rows: [] }),
+		listCheckouts: opts.listCheckouts ?? (() => ({ rows: [] })),
 		observeSettlement: (result: SeatCheckoutSettlement) => { settlements.push(result); },
 		...(opts.ownerRoot === undefined ? { ownerRoot: fixture.ownerRoot } : { ownerRoot: opts.ownerRoot }),
 		...(opts.overrides === undefined ? {} : { settlementDeps: () => opts.overrides! }),
@@ -295,19 +298,43 @@ test("source-prevention control", async () => {
 	expect(respawnGuard.settlements.at(-1)?.kept).toContainEqual({ name: respawned.name, instance: respawned.instance, reason: "CHECKOUT_RESPAWN_PENDING" });
 	expect(receipts(respawnFixture)).toEqual([]);
 
+	// Running child with inherited session keeps its clean checkout at parent shutdown.
+	const childFixture = await makeFixture();
+	const childPid = 5252;
+	const childStart = "Mon Oct 19 02:00:00 2026";
+	const child = stampAt(childFixture.ownerRoot, childFixture.repo, { index: 7, name: "own-child", pid: childPid, process_start: childStart, ageMs: 1_000 });
+	const childWorld = makeWorld(childFixture.root, { names: [child.name] });
+	const childGuard = await harness(childFixture, {
+		overrides: childWorld.overrides,
+		seatEnd: { startOf: (candidatePid) => candidatePid === childPid ? childStart : candidatePid === PID ? START : null },
+	});
+	await childGuard.run();
+	await childGuard.shutdown();
+	expect(childWorld.removed).toEqual([]);
+	expect(childWorld.existing.has(child.name)).toBe(true);
+	expect(childGuard.settlements.at(-1)?.kept).toContainEqual({ name: child.name, instance: child.instance, reason: "CHECKOUT_OWNER_ACTIVE" });
+
 	// T1 stamped admission via guard: seat 8 admits, slot 9 refuses with the oldest stamp and its exact settle argv.
+	// Acceptance: create eight, remove checkouts with the named stale-stamp remedy, ninth allowed.
 	const capFixture = await makeFixture();
 	const seeds = Array.from({ length: 8 }, (_, index) => stampAt(capFixture.ownerRoot, capFixture.repo, {
 		index: 10 + index, name: `seed-0${index}`, ageMs: (8 - index) * 1_000,
 	}));
-	const capGuard = await harness(capFixture);
+	const present = new Set(seeds.map((stamp) => stamp.name));
+	const capGuard = await harness(capFixture, {
+		listCheckouts: () => ({ rows: [...present].map((name) => ({ name, path: join(capFixture.root, "checkouts", name), source: capFixture.repo, dirty: false, created: new Date(NOW - 8_000).toISOString(), touched: new Date(NOW).toISOString(), session: null })) }),
+	});
 	await capGuard.run();
 	const atCap = await capGuard.toolCall("ovnfs new --name fresh");
 	expect(atCap?.block).toBe(true);
 	expect(atCap?.reason ?? "").toContain("checkout creation cap 8");
 	expect(atCap?.reason ?? "").toContain(`oldest: ${seeds[0]!.name}`);
 	expect(atCap?.reason ?? "").toContain(`settle the oldest instance first: ${checkoutSettleArgv(seeds[0]!.name).join(" ")}`);
-	unlinkSync(stampFile(capFixture, seeds[0]!));
+	// Remove the oldest checkout and prune its stale stamp with the named remedy; slot 9 is then admitted.
+	present.delete(seeds[0]!.name);
+	const pruned = pruneStaleOwnerStamps(capFixture.ownerRoot, present, SEAT);
+	expect(pruned.map((stamp) => stamp.name)).toContain(seeds[0]!.name);
+	expect(existsSync(stampFile(capFixture, seeds[0]!))).toBe(false);
 	const below = await capGuard.toolCall("ovnfs new --name fresh", "call-2");
 	expect(below).toBeUndefined();
 }, fixtureDeadlineS(60) * 1000);
@@ -372,7 +399,10 @@ test("source-prevention plants", async () => {
 	const seeds = Array.from({ length: 8 }, (_, index) => stampAt(capFixture.ownerRoot, capFixture.repo, {
 		index: 30 + index, name: `cap-0${index}`, ageMs: (8 - index) * 1_000,
 	}));
-	const capGuard = await harness(capFixture);
+	const present = new Set(seeds.map((stamp) => stamp.name));
+	const capGuard = await harness(capFixture, {
+		listCheckouts: () => ({ rows: [...present].map((name) => ({ name, path: join(capFixture.root, "checkouts", name), source: capFixture.repo, dirty: false, created: new Date(NOW - 8_000).toISOString(), touched: new Date(NOW).toISOString(), session: null })) }),
+	});
 	await capGuard.run();
 	const refusal = await capGuard.toolCall("ovnfs new --name over-cap");
 	expect(refusal?.block).toBe(true);

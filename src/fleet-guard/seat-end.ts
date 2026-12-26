@@ -126,12 +126,23 @@ export function settleSeatCheckouts(
 				? candidate.process_start : deps.startOf(stampPid);
 			return respawnIntentActive(stampPid, stampStart, respawnIntentPath(stampPid, env, home), now);
 		};
+		const childLiveness = (candidate: CheckoutOwnerStamp): "live" | "dead" | "unknown" => {
+			const candidatePid = typeof candidate.pid === "number" && candidate.pid > 1 ? candidate.pid : null;
+			if (candidatePid === null || candidatePid === pid) return "dead";
+			let start: string | null;
+			try { start = deps.startOf(candidatePid); } catch { start = null; }
+			if (start === null || start === "") return "unknown";
+			const expected = typeof candidate.process_start === "string" ? candidate.process_start : "";
+			if (expected === "") return "unknown";
+			return normalizeStart(start) === normalizeStart(expected) ? "live" : "dead";
+		};
+		const ownStamp = (candidate: CheckoutOwnerStamp): boolean => candidate.session === seat.session && candidate.seat === seat.agent;
 		const ownerLive = (candidate: CheckoutOwnerStamp): boolean => {
-			if (candidate.session === seat.session && candidate.seat === seat.agent) return false;
+			if (ownStamp(candidate)) return childLiveness(candidate) === "live";
 			return base.ownerLive?.(candidate) ?? false;
 		};
 		const ownerVerdict = (candidate: CheckoutOwnerStamp, nowMs: number) => {
-			if (candidate.session === seat.session && candidate.seat === seat.agent) return "dead" as const;
+			if (ownStamp(candidate)) return childLiveness(candidate);
 			return base.ownerVerdict?.(candidate, nowMs) ?? "unknown" as const;
 		};
 		const settleDeps: SettleDeps = {
