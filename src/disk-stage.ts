@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { normalizeStart, probeIncarnationSync, safePid, type Incarnation, type Probe } from "./kitlib/proc.ts";
 import { runScratchPressureTrigger, type ServiceRunner } from "./service.ts";
 
 export * from "./disk-admission.ts";
@@ -27,10 +28,14 @@ export type WriterObservation = {
 	dir: string;
 	bytes: number;
 	pid: number | null;
+	/** The writer's start time as its `.owner` file recorded it (`process_start=`); null when the file has none. */
+	start: string | null;
 	seat: string;
 	bead: string | null;
 	alive: boolean;
 	interrupted: boolean;
+	/** Why the writer was or was not signalled (DISKPID1). */
+	interruptReason: string;
 	notifyPath: string | null;
 };
 type UnmeasuredWrite = { dir: string; reason: "incomplete-read"; interrupted: true };
@@ -214,14 +219,16 @@ function readSnapshots(root: string): Snapshot[] {
 	} catch { return []; }
 }
 
-function owner(dir: string): { pid: number | null; seat: string; bead: string | null } {
+function owner(dir: string): { pid: number | null; start: string | null; seat: string; bead: string | null } {
 	try {
 		const text = readFileSync(join(dir, ".owner"), "utf8").slice(0, 4096);
 		const pidMatch = /\bpid\s*[=:]\s*([0-9]{1,7})\b/.exec(text);
+		const startLine = text.split("\n").find(line => line.startsWith("process_start="));
+		const start = startLine === undefined ? "" : normalizeStart(startLine.slice("process_start=".length));
 		const seatMatch = /\b(?:seat|agent|owner|actor)\s*[=:]\s*([A-Za-z0-9_.-]+)/.exec(text);
 		const beadMatch = /\b(ompkit-[A-Za-z0-9_.-]+)\b/.exec(text);
-		return { pid: pidMatch ? Number(pidMatch[1]) : null, seat: seatMatch?.[1]?.slice(0, 64) ?? "", bead: beadMatch?.[1] ?? null };
-	} catch { return { pid: null, seat: "", bead: null }; }
+		return { pid: pidMatch ? Number(pidMatch[1]) : null, start: start === "" ? null : start, seat: seatMatch?.[1]?.slice(0, 64) ?? "", bead: beadMatch?.[1] ?? null };
+	} catch { return { pid: null, start: null, seat: "", bead: null }; }
 }
 
 function processAlive(pid: number | null): boolean {
@@ -249,7 +256,7 @@ function measurementGaps(current: Snapshot, baseline?: Snapshot): Set<string> | 
 	return gaps;
 }
 
-function topWriter(current: Snapshot, baseline: Snapshot | undefined, gaps: Set<string> | undefined): Omit<WriterObservation, "interrupted" | "notifyPath"> | null {
+function topWriter(current: Snapshot, baseline: Snapshot | undefined, gaps: Set<string> | undefined): Omit<WriterObservation, "interrupted" | "interruptReason" | "notifyPath"> | null {
 	// With a whole root missing, no fleet-wide top writer can be measured.
 	if (!baseline || baseline.rootsUnread?.length || current.rootsUnread?.length) return null;
 	let selected: { dir: string; bytes: number } | null = null;
@@ -263,19 +270,39 @@ function topWriter(current: Snapshot, baseline: Snapshot | undefined, gaps: Set<
 	return { ...selected, ...identity, alive: processAlive(identity.pid) };
 }
 
-function interrupt(pid: number | null): boolean {
-	if (pid === null || pid <= 1 || pid === process.pid) return false;
-	try { process.kill(-pid, "SIGINT"); return true; } catch {
-		try { process.kill(pid, "SIGINT"); return true; } catch { return false; }
+/**
+ * DISKPID1 (ompkit-vh8v9b; an instance of ompkit-a0vy1): a pid in an `.owner` file is a number somebody wrote down. It names the writer
+ * only while a process with that number still runs with the start time written beside it. Measured
+ * 2026-12-26 over the 963 owner files under one scratch root: none named a living creator, 563 named a dead
+ * pid, and 3 named a pid that another process held by then; the old code would have sent SIGINT to that
+ * process's group. So: no recorded start, or anything but a live process with the same start, is never signalled.
+ */
+export function interruptDecision(identity: { pid: number | null; start: string | null }, probe: (recorded: Incarnation) => Probe = probeIncarnationSync): { signal: boolean; reason: string } {
+	const { pid, start } = identity;
+	if (pid === null || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return { signal: false, reason: "no-usable-pid" };
+	if (start === null || normalizeStart(start) === "") return { signal: false, reason: "no-recorded-start" };
+	let state: Probe["state"];
+	try { state = probe({ pid, start }).state; } catch { return { signal: false, reason: "identity-probe-failed" }; }
+	return state === "live" ? { signal: true, reason: "live-same-start" } : { signal: false, reason: `not-the-writer:${state}` };
+}
+
+function interrupt(identity: { pid: number | null; start: string | null }): { interrupted: boolean; interruptReason: string } {
+	const decision = interruptDecision(identity);
+	if (!decision.signal || identity.pid === null) return { interrupted: false, interruptReason: decision.reason };
+	const pid = identity.pid;
+	// The group first (a writer that leads its own job), then the process alone; safePid refuses 0, 1 and negatives again at the call.
+	try { process.kill(-safePid(pid), "SIGINT"); return { interrupted: true, interruptReason: decision.reason }; } catch {
+		try { process.kill(safePid(pid), "SIGINT"); return { interrupted: true, interruptReason: decision.reason }; } catch { return { interrupted: false, interruptReason: "signal-failed" }; }
 	}
 }
 
-function notify(root: string, writer: Omit<WriterObservation, "interrupted" | "notifyPath">, freePct: number): string | null {
+function notify(root: string, writer: Omit<WriterObservation, "notifyPath">, freePct: number): string | null {
 	const seat = writer.seat || "unknown-seat";
 	const path = join(root, "outbox", `seat-notify-${seat}.txt`);
 	try {
 		ensureState(root);
-		writeFileSync(path, `DISKSTAGE1 CRITICAL (${freePct.toFixed(1)}% free): pid=${writer.pid ?? "unknown"} seat=${seat} bytes=${writer.bytes} dir=${writer.dir}; top writer interrupted; reaper requested\n`, { mode: 0o600 });
+		const signalled = writer.interrupted ? "top writer interrupted" : `top writer not signalled (${writer.interruptReason})`;
+		writeFileSync(path, `DISKSTAGE1 CRITICAL (${freePct.toFixed(1)}% free): pid=${writer.pid ?? "unknown"} seat=${seat} bytes=${writer.bytes} dir=${writer.dir}; ${signalled}; reaper requested\n`, { mode: 0o600 });
 		return path;
 	} catch { return null; }
 }
@@ -307,9 +334,9 @@ export function runDiskStageTick(options: DiskTickOptions = {}): DiskTickResult 
 	const candidate = stage === "critical" ? topWriter(current, baseline, gaps) : null;
 	let writer: WriterObservation | null = null;
 	if (candidate) {
-		const interrupted = interrupt(candidate.pid);
-		const notifyPath = notify(root, candidate, freePct);
-		writer = { ...candidate, interrupted, notifyPath };
+		const signalled = interrupt(candidate);
+		const notifyPath = notify(root, { ...candidate, ...signalled }, freePct);
+		writer = { ...candidate, ...signalled, notifyPath };
 	}
 	const receiptPath = receipt(root, stage, freePct, stage === "critical" ? "interrupt-top-writer" : "stop-plus-reaper", { reaper: action, writer, ...detail });
 	return { stage, freePct, reaper: action, writer, ...detail, receiptPath };

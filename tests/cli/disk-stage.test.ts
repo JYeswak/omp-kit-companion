@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { admitDiskWork, diskStage, runDiskStageTick, WRITER_WINDOW_MS } from "../../src/disk-stage.ts";
 import { admitLargeByteWork, admitTrackedTree, importantFromSbhReport, type DiskByteProbe } from "../../src/disk-admission.ts";
+import { incarnationSync } from "../../src/kitlib/proc.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
@@ -154,7 +155,7 @@ test("DISKSTAGE-WIRE1 planted STOP/CRITICAL refusal cannot bypass real heavy or 
 }, fixtureDeadlineS(120) * 1000);
 
 
-test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => {
+test("DISKSTAGE-WIRE1 DISKPID1.wired critical tick names the top writer and interrupts it only when pid and start time match", () => {
 	const state = fixture("critical-state");
 	const watch = fixture("critical-watch");
 	const writer = Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
@@ -162,18 +163,41 @@ test("DISKSTAGE-WIRE1 critical tick names and interrupts the top writer", () => 
 		if (writer.pid === undefined) throw new Error("writer pid unavailable");
 		const writerDir = join(watch, "writer.1");
 		mkdirSync(writerDir, { mode: 0o700 });
-		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		const writerStart = incarnationSync(writer.pid)?.start;
+		if (writerStart === undefined) throw new Error("writer start time unavailable");
+		const tick = (freePct: number, nowMs: number) => runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => freePct, nowMs, platform: "linux", reaper: reaperResult });
+		// DISKPID1: first an owner file older than the process that holds its pid today (the number was reused).
+		// The tick still names the directory and asks for the reaper; it sends no signal and says why.
+		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nprocess_start=Tue Dec 15 17:45:30 2026\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
 		writeFileSync(join(writerDir, "bytes"), "x", { mode: 0o600 });
-		runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 21, nowMs: 1, platform: "linux", reaper: reaperResult });
+		tick(21, 1);
 		appendFileSync(join(writerDir, "bytes"), "xxxxxxxx", { encoding: "utf8" });
-		const result = runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => 4.7, nowMs: 1 + WRITER_WINDOW_MS + 1, platform: "linux", reaper: reaperResult });
+		const reused = tick(4.7, 1 + WRITER_WINDOW_MS + 1);
+		expect(reused.stage).toBe("critical");
+		expect(reused.writer).toMatchObject({ pid: writer.pid, start: "Tue Dec 15 17:45:30 2026", seat: "writer-seat", bytes: 8, interrupted: false, interruptReason: "not-the-writer:reused" });
+		expect(reused.writer?.notifyPath).toBeTruthy();
+		expect(readFileSync(reused.writer?.notifyPath ?? "", "utf8")).toContain("top writer not signalled (not-the-writer:reused)");
+		// A pid with no start time beside it is the same case: nothing tells the writer from a later holder.
+		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		const bare = tick(4.7, 1 + WRITER_WINDOW_MS + 2);
+		expect(bare.writer).toMatchObject({ pid: writer.pid, start: null, interrupted: false, interruptReason: "no-recorded-start" });
+		Bun.sleepSync(200);
+		expect(writer.exitCode).toBeNull();
+		// The owner file as kitlib tmp writes it, pid AND start time of the writer: now it is interrupted.
+		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nprocess_start=${writerStart}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		const result = tick(4.7, 1 + WRITER_WINDOW_MS + 3);
 		expect(result.stage).toBe("critical");
-		expect(result.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8, interrupted: true });
-		if (result.writer?.notifyPath) expect(existsSync(result.writer.notifyPath)).toBe(true);
+		expect(result.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8, interrupted: true, interruptReason: "live-same-start" });
+		expect(readFileSync(result.writer?.notifyPath ?? "", "utf8")).toContain("top writer interrupted");
 		const rows = readFileSync(join(state, "receipts.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
-		const critical = rows.find(row => row.action === "interrupt-top-writer");
-		expect(critical).toBeDefined();
-		expect(critical?.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8 });
+		const critical = rows.filter(row => row.action === "interrupt-top-writer");
+		expect(critical.length).toBe(3);
+		for (const row of critical) expect(row.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8 });
+		expect(critical.map(row => row.writer)).toMatchObject([
+			{ interrupted: false, interruptReason: "not-the-writer:reused" },
+			{ interrupted: false, interruptReason: "no-recorded-start" },
+			{ interrupted: true, interruptReason: "live-same-start" },
+		]);
 	} finally {
 		writer.kill();
 	}
