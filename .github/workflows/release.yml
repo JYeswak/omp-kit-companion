@@ -323,9 +323,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  native-candidate:
+  signer-preflight:
+    # Prove the hosted signer and notary credentials in a minute, before the long qualification starts.
     needs: validate-tag
-    if: (inputs.mode == 'ci-pipeline' || inputs.mode == 'signer-rehearsal') && github.event.repository.private == false && needs.validate-tag.outputs.artifact_run_id == '' && inputs.certified_run_id == ''
+    if: >-
+      github.repository == 'JYeswak/omp-kit-companion' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.certified_run_id == '' &&
+      ((inputs.mode == 'ci-pipeline' && !inputs.rehearsal && vars.OMP_KIT_RELEASE_ON_GREEN == 'true' &&
+        needs.validate-tag.outputs.hosted_developer_id == 'true') ||
+       (inputs.mode == 'signer-rehearsal' && inputs.sha == github.sha))
+    runs-on: macos-15
+    timeout-minutes: 10
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove the hosted signer and the notary key before qualification
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          SIGNING_MODE: ${{ inputs.mode }}
+          RELEASE_ON_GREEN: ${{ vars.OMP_KIT_RELEASE_ON_GREEN }}
+          APPROVED_SHA: ${{ inputs.sha }}
+          APPLE_DEVELOPER_ID_P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_P12_B64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: bash scripts/sign-qualified-darwin.sh --preflight
+      - name: Always remove any residual signing material
+        if: always()
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin
+        run: bash scripts/sign-qualified-darwin.sh --cleanup
+
+  native-candidate:
+    needs: [validate-tag, signer-preflight]
+    if: >-
+      !cancelled() && (inputs.mode == 'ci-pipeline' || inputs.mode == 'signer-rehearsal') &&
+      github.event.repository.private == false && needs.validate-tag.outputs.artifact_run_id == '' &&
+      inputs.certified_run_id == '' &&
+      (needs.signer-preflight.result == 'success' || needs.signer-preflight.result == 'skipped')
     uses: ./.github/workflows/ci.yml
     with:
       version: ${{ needs.validate-tag.outputs.version }}
