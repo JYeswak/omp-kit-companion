@@ -1,3 +1,4 @@
+# decision: the probe's self-signed certificate (CN "Probe Code Signing", one day) is a throwaway value created on the runner; the real hosted signer takes its identity from the p12; who: TernRestore; when: 2026-12-26
 name: signer keychain probe
 
 # Throwaway probe for the hosted signer failure at notarize-qualified in run 51892477611
@@ -49,7 +50,9 @@ jobs:
           security unlock-keychain -p "$pw" "$kc"
           security import "$work/id.p12" -k "$kc" -P probe -T /usr/bin/codesign >/dev/null
           security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
-          id=$(security find-identity -v -p codesigning "$kc" | awk '/Probe Code Signing/ { print $2; exit }')
+          echo "FIND_IDENTITY_RAW:"
+          security find-identity -p codesigning "$kc" || true
+          id=$(security find-identity -p codesigning "$kc" | awk '/Probe Code Signing/ { print $2; exit }')
           echo "IDENTITY=$id"
           [ -n "$id" ] || { echo "NO_IDENTITY"; exit 1; }
 
@@ -75,8 +78,10 @@ jobs:
           fi
           echo "LIST_WITH_KC:"
           security list-keychains -d user
+          set +e
           out_b=$(codesign --force --keychain "$kc" --sign "$id" "$work/true-copy" 2>&1)
           rc_b=$?
+          set -e
           echo "B_RC=$rc_b"
           echo "B_OUT=$out_b"
           codesign --verify --strict "$work/true-copy" && echo "B_VERIFY=ok"
