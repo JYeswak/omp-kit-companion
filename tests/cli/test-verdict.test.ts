@@ -1,17 +1,21 @@
 import { expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { diagnose } from "../../src/diagnostics.ts";
 import { join } from "node:path";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import type { Finding } from "../../src/diagnostics.ts";
-import { runKitPostcheck } from "../../src/kit-update.ts";
+import { judgeKitPostcheck, runKitPostcheck } from "../../src/kit-update.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { FastTestReport } from "../../src/test-runner.ts";
+import type { TestNotJudged, TestVerdict } from "../../src/test-verdict.ts";
 
 type TestVerdictModule = {
-	bundledTestVerdict: (report: FastTestReport | FullTestReport) => {
+	bundledTestVerdict: (report: FastTestReport | FullTestReport, options?: { postcheck?: boolean }) => {
 		overall: "PASS" | "FAIL" | "BLOCKED" | "UNVERIFIED";
 		unprovable: Array<{ component: string; status: "UNVERIFIED" | "NOT_RUN"; reason: string }>;
 		diagnostic_blockers: string[];
+		not_judged?: TestNotJudged[];
 	};
 	releaseAcceptsTestVerdict: (value: unknown) => { ok: boolean; reason?: string };
 };
@@ -137,6 +141,152 @@ test("VERDICTOVERALL1 postcheck: PASS requires matching overall PASS and known u
 		expect(await runKitPostcheck(invocation)).toEqual(report);
 		candidate({ overall: "PASS", unprovable: [{ component: "installed_rules", status: "UNVERIFIED", reason: "not inspected" }], test: report });
 		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+	} finally {
+		owned.cleanup();
+	}
+});
+
+// POSTCHECKRULES1: signed journey 51934929346 and its local replay failed 0.2.227 -> 0.2.228 with
+// KIT_POSTCHECK_REPORT_INVALID cause verdict.overall: before relink a real home holds the previous
+// release's rules (some byte-identical, some edited by the user), so installed_rules is DEGRADED,
+// overall UNVERIFIED, and the installed 0.2.227 judge refuses it. runKitPostcheck here is that judge:
+// src/kit-update.ts is byte-identical to v0.2.227, and an updater always runs its own installed copy.
+test("POSTCHECKRULES1: the 0.2.227 judge accepts a postcheck whose only finding is pre-relink rule drift, named not judged", async () => {
+	const owned = ownedTmp("verdict-postcheck-rules");
+	try {
+		const executablePath = join(owned.path, "candidate");
+		const invocation = { executablePath, home: owned.path, stateRoot: join(owned.path, "state") };
+		const serve = (verdict: TestVerdict, report: FullTestReport) => {
+			const test = { ...report, failures: report.status === "PASS" ? [] : ["manifest"],
+				fast: { ...report.fast, proofs: { G1_registration: { status: "PASS" }, G2_payload: { status: "PASS" }, G3_quiet_prefix: { status: "PASS" } } },
+				stages: { manifest: { status: report.status === "PASS" ? "PASS" : "FAIL" } }, proofs: { G4_live: { status: "PASS" } },
+				snapshots: { home: { changed_paths: [] }, project: { changed_paths: [] } }, omp_version: "1.2.3" };
+			const data = { overall: verdict.overall, unprovable: verdict.unprovable,
+				...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}),
+				...(verdict.not_judged?.length ? { not_judged: verdict.not_judged } : {}), test };
+			writeFileSync(executablePath, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ data }).replaceAll("'", "'\\''")}'\nexit ${report.exitCode}\n`);
+			chmodSync(executablePath, 0o755);
+		};
+		const drift = { ...finding("installed_rules", "DEGRADED", "Installed rule bytes differ from the release"),
+			evidence: { drifted: ["kit-no-gh-poll"], missing: ["kit-test-skip"], matching: ["bash-capped-git-status"], unsafe: [], owned: [], ownershipDrift: [], ownership: "UNVERIFIED", expected: 3 } };
+		const passing = fullReport("PASS", diagnostics({ installed_rules: drift }));
+
+		const postcheck = bundledTestVerdict(passing, { postcheck: true });
+		expect(postcheck.overall).toBe("PASS");
+		expect(postcheck.diagnostic_blockers).toEqual([]);
+		expect(postcheck.not_judged).toEqual([{ component: "installed_rules", status: "DEGRADED",
+			reason: "not judged before relink: Installed rule bytes differ from the release; the update applies the release's rules after this check and lists kept edits under manifest.skipped" }]);
+		serve(postcheck, passing);
+		expect((await runKitPostcheck(invocation)).status).toBe("PASS");
+
+		// Control, the journey's failure: outside the postcheck profile the drift still blocks, and the judge refuses it.
+		const plain = bundledTestVerdict(passing);
+		expect(plain.overall).toBe("UNVERIFIED");
+		expect(plain.diagnostic_blockers).toEqual(["installed_rules:DEGRADED"]);
+		expect(plain.not_judged).toBeUndefined();
+		serve(plain, passing);
+		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+
+		// An unsafe rule path is still judged in the postcheck and refused.
+		const unsafe = { ...drift, reason: "Installed rule path is unsafe or unreadable", evidence: { ...drift.evidence, unsafe: ["kit-no-verify"] } };
+		const unsafeVerdict = bundledTestVerdict(fullReport("PASS", diagnostics({ installed_rules: unsafe })), { postcheck: true });
+		expect(unsafeVerdict.diagnostic_blockers).toEqual(["installed_rules:DEGRADED"]);
+		serve(unsafeVerdict, fullReport("PASS", diagnostics({ installed_rules: unsafe })));
+		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+
+		// A broken release is still not accepted by the update: its FAIL report is read, then judged FAILED.
+		const broken = fullReport("FAIL", diagnostics({ installed_rules: drift }));
+		const brokenVerdict = bundledTestVerdict(broken, { postcheck: true });
+		expect(brokenVerdict.overall).toBe("FAIL");
+		serve(brokenVerdict, broken);
+		const brokenReport = await runKitPostcheck(invocation);
+		expect(judgeKitPostcheck(brokenReport, { identityKnown: true, changed: false }).status).not.toBe("PASS");
+	} finally {
+		owned.cleanup();
+	}
+});
+
+// The judge under test is selectable so the same test can run against the v0.2.227 tag's own
+// src/kit-update.ts (`KIT_UPDATE_MODULE=<export>/src/kit-update.ts`); the default is the in-tree copy.
+// Runtime-selected on purpose: a static import cannot point at the tag export.
+type KitUpdateJudge = { runKitPostcheck: typeof runKitPostcheck };
+const judgeModule = await import(process.env.KIT_UPDATE_MODULE ?? "../../src/kit-update.ts") as KitUpdateJudge;
+
+// POSTCHECKRULES1, a real-shaped home (PR 1707 review): ~/.agents/rules holds the previous release's
+// rules (one byte-identical, one stale, one edited, one new rule missing) and two OMP profiles link
+// the plugin to the previous release. Before relink the producer reports installed_rules from the
+// plugin links (source profile_plugins), every rule STALE or MISSING.
+test("POSTCHECKRULES1: a home with edited rules and two profile plugin links to the previous release passes the 0.2.227 judge", async () => {
+	const owned = ownedTmp("verdict-postcheck-home");
+	try {
+		const release = (dir: string, version: string, rules: Record<string, string>) => {
+			mkdirSync(join(dir, "rules"), { recursive: true });
+			mkdirSync(join(dir, "retired"));
+			mkdirSync(join(dir, "extensions"));
+			writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "omp-kit-companion", version }));
+			for (const [name, text] of Object.entries(rules)) writeFileSync(join(dir, "rules", `${name}.md`), text);
+			writeFileSync(join(dir, "MANIFEST.tsv"), `name\tsha256\tclass\tpack\n${Object.entries(rules).map(([name, text]) => `${name}\t${createHash("sha256").update(text).digest("hex")}\ttripwire\tabc1234`).join("\n")}\n`);
+		};
+		const previous = join(owned.path, "releases", "0.2.227");
+		const root = join(owned.path, "releases", "0.2.228");
+		release(previous, "0.2.227", { "rule-a": "# A v1\n", "rule-b": "# B\n", "rule-c": "# C v1\n" });
+		release(root, "0.2.228", { "rule-a": "# A v2\n", "rule-b": "# B\n", "rule-c": "# C v2\n", "rule-d": "# D\n" });
+		const home = join(owned.path, "home");
+		mkdirSync(join(home, ".agents", "rules"), { recursive: true });
+		writeFileSync(join(home, ".agents", "rules", "rule-a.md"), "# A v1\n");
+		writeFileSync(join(home, ".agents", "rules", "rule-b.md"), "# B\n");
+		writeFileSync(join(home, ".agents", "rules", "rule-c.md"), "# C v1, edited here\n");
+		const link = (segments: string[]) => {
+			const dir = join(home, ".omp", ...segments, "plugins", "node_modules");
+			mkdirSync(dir, { recursive: true });
+			symlinkSync(previous, join(dir, "omp-kit-companion"));
+		};
+		link([]);
+		mkdirSync(join(home, ".omp", "profiles", "claude", "agent"), { recursive: true });
+		link(["profiles", "claude"]);
+
+		const installed = (await diagnose({ root, home, scope: "installed_rules" })).find(row => row.component === "installed_rules")!;
+		expect(installed.status).toBe("DEGRADED");
+		expect(installed.evidence?.source).toBe("profile_plugins");
+		expect(installed.reason).toContain("plugin version 0.2.227 differs from release 0.2.228");
+
+		const executablePath = join(owned.path, "candidate");
+		const invocation = { executablePath, home, stateRoot: join(owned.path, "state") };
+		const serve = (verdict: TestVerdict) => {
+			const report = fullReport("PASS", diagnostics({ installed_rules: installed }));
+			const test = { ...report, failures: [], fast: { ...report.fast, proofs: { G1_registration: { status: "PASS" }, G2_payload: { status: "PASS" }, G3_quiet_prefix: { status: "PASS" } } },
+				stages: { manifest: { status: "PASS" } }, proofs: { G4_live: { status: "PASS" } },
+				snapshots: { home: { changed_paths: [] }, project: { changed_paths: [] } }, omp_version: "1.2.3" };
+			const data = { overall: verdict.overall, unprovable: verdict.unprovable,
+				...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}),
+				...(verdict.not_judged?.length ? { not_judged: verdict.not_judged } : {}), test };
+			writeFileSync(executablePath, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ data }).replaceAll("'", "'\\''")}'\nexit 0\n`);
+			chmodSync(executablePath, 0o755);
+		};
+		const report = fullReport("PASS", diagnostics({ installed_rules: installed }));
+
+		const postcheck = bundledTestVerdict(report, { postcheck: true });
+		expect(postcheck.overall).toBe("PASS");
+		expect(postcheck.not_judged?.map(row => row.component)).toEqual(["installed_rules"]);
+		serve(postcheck);
+		expect((await judgeModule.runKitPostcheck(invocation)).status).toBe("PASS");
+
+		// Control: the same home without the fold is the failure every profiled home hit.
+		serve(bundledTestVerdict(report));
+		await expect(judgeModule.runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+
+		// An unreadable plugin version stays judged: the claude profile's link loses its package.json.
+		const unreadable = join(owned.path, "releases", "unreadable");
+		release(unreadable, "0.2.227", { "rule-a": "# A v1\n", "rule-b": "# B\n", "rule-c": "# C v1\n" });
+		writeFileSync(join(unreadable, "package.json"), "{}");
+		const claudeLink = join(home, ".omp", "profiles", "claude", "plugins", "node_modules", "omp-kit-companion");
+		rmSync(claudeLink);
+		symlinkSync(unreadable, claudeLink);
+		const uncertain = (await diagnose({ root, home, scope: "installed_rules" })).find(row => row.component === "installed_rules")!;
+		expect(uncertain.status).toBe("DEGRADED");
+		const held = bundledTestVerdict(fullReport("PASS", diagnostics({ installed_rules: uncertain })), { postcheck: true });
+		expect(held.overall).toBe("UNVERIFIED");
+		expect(held.diagnostic_blockers).toEqual(["installed_rules:DEGRADED"]);
 	} finally {
 		owned.cleanup();
 	}

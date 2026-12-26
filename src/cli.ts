@@ -77,7 +77,7 @@ import { inspectProjectTrust } from "./project-trust.ts";
 import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal, projectStatus, projectStatusAll, undoProjectAdd } from "./project-add.ts";
 import { PROFILE_RECIPE_KINDS, renderRecipe } from "./profile-recipes.ts";
 import { confirmMutation, renderOutput, type PresentationResult } from "./output.ts";
-import { readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
+import { isPostcheckProfile, readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
 import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts"; import { cleanupOffNotice, ensureStateRootDir, inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
 import { graphHygieneCommand } from "./graph-hygiene.ts";
 import { runFastTest, type FastTestReport } from "./test-runner.ts";
@@ -3002,11 +3002,11 @@ async function fastTestCommand(request: ParsedCommand): Promise<CliResult> {
 		message: "The selected matcher/live proof could not complete",
 		remediation: "Check the installed release and OMP native matcher; no effective profile was certified.",
 	}], verification: "UNVERIFIED" };
-	const verdict = bundledTestVerdict(report);
+	const verdict = bundledTestVerdict(report, { postcheck: full && isPostcheckProfile() });
 	return { code: report.exitCode, data: {
 		overall: verdict.overall,
 		unprovable: verdict.unprovable,
-		...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}),
+		...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}), ...(verdict.not_judged?.length ? { not_judged: verdict.not_judged } : {}),
 		test: report, ...(recorded === undefined ? {} : { recorded }),
 	}, verification: verdict.overall === "PASS" ? "PERFORMED" : "UNVERIFIED" };
 }

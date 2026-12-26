@@ -23,7 +23,9 @@
 # TMPDIR=WORK/tmp, cwd=HOME. OMP is whatever `omp` the PATH provides (CI pins it with npm).
 #
 # Fixture: >= 50,000 files including a Library/-like tree; ~/.agents/rules holding the previous
-# release's rules, 12 byte-identical and 6 locally edited; a legacy ~/.local/state/omp-kit with mode
+# release's rules, 12 byte-identical and 6 locally edited; a second OMP profile (claude) beside the
+# default, both linked to the previous release by its own `apply plugin` (step link_plugin_previous;
+# POSTCHECKRULES1: the postcheck of a profile-linked home failed unseen); a legacy ~/.local/state/omp-kit with mode
 # 0755 holding installed.tsv and backups/. A background writer appends to an UNWATCHED file
 # (~/Library/Caches/com.example.journey-writer/heartbeat.log) every second for the whole run; a trap
 # stops it on exit.
@@ -48,9 +50,10 @@ repair_state_plan|0|action=PLAN scope=state previous_mode=0755 changes=1
 repair_state_apply|0|action=APPLIED scope=state previous_mode=0755 changes=1
 legacy_state_after_repair|0|mode=0700 installed_tsv=unchanged backups=present
 doctor_after_repair|0|ok=true state_root=OK
+link_plugin_previous|0|ok=true default=APPLIED claude=APPLIED
 test|0|ok=true status=PASS exit=0 failures=[]
 test_full|0|ok=true status=PASS exit=0 failures=[] home=unchanged,complete
-update_apply|0|ok=true action=UPDATED postcheck=PASS active=@CAND@ reason=null
+update_apply|0|ok=true action=UPDATED postcheck=PASS active=@CAND@ reason=null plugin_relink=APPLIED
 version_after_update|0|omp-kit @CAND@
 audit|0|ok=true latest_update_receipt=RECONCILED
 background_writer|0|alive=yes ticks>=10
@@ -237,6 +240,8 @@ build_fixture() {
       printf '\n<!-- local operator edit %s -->\n' "$i" >> "$h/.agents/rules/$(basename "$rule")" || return 1
     fi
   done
+  # A second OMP profile beside the default; link_plugin_previous links both to the previous release.
+  mkdir -p "$h/.omp/profiles/claude/agent" || return 1
   # Legacy state root as a pre-0700 kit left it: mode 0755, installed.tsv, backups/.
   mkdir -p "$STATE_ROOT/backups/20260924T020733Z/rules" || return 1
   awk -F '\t' 'NR == 1 { print "name\tsha256\tpack\tinstalled_utc"; next } { print $1 "\t" $2 "\t" $4 "\t2026-09-25T02:07:33Z" }' \
@@ -440,7 +445,8 @@ verdict() {
     legacy_state_after_repair|background_writer|no_leaked_processes) head -n 1 "$out" ;;
     test) envelope_verdict "$out" '"ok=\(.ok) status=\(.data.test.status) exit=\(.data.test.exitCode) failures=[\(.data.test.failures // [] | join("; "))]"' ;;
     test_full) envelope_verdict "$out" '"ok=\(.ok) status=\(.data.test.status) exit=\(.data.test.exitCode) failures=[\(.data.test.failures // [] | join("; "))] home=\(if .data.test.snapshots.home.unchanged then "unchanged" else "changed" end),\(if .data.test.snapshots.home.complete then "complete" else "incomplete" end)"' ;;
-    update_apply) envelope_verdict "$out" '"ok=\(.ok) action=\(.data.action) postcheck=\(.data.postcheck) active=\(.data.active_version) reason=\(.data.reason)"' ;;
+    link_plugin_previous) envelope_verdict "$out" '"ok=\(.ok) " + ([.data.rows[]? | "\(.profile)=\(.status)"] | join(" "))' ;;
+    update_apply) envelope_verdict "$out" '"ok=\(.ok) action=\(.data.action) postcheck=\(.data.postcheck) active=\(.data.active_version) reason=\(.data.reason) plugin_relink=\(.data.plugin_relink)"' ;;
     audit) envelope_verdict "$out" '"ok=\(.ok) latest_update_receipt=\([.data.receipts[]? | select(.kind == "update")] | if length > 0 then (sort_by(.recordedAt) | last | .status) else "none" end)"' ;;
     *) echo "no-verdict-rule" ;;
   esac
@@ -533,6 +539,8 @@ step repair_state_plan kit_env "$KIT" repair --scope state --plan --json
 step repair_state_apply kit_env "$KIT" repair --scope state --apply --yes --json
 step legacy_state_after_repair check_legacy_state
 step doctor_after_repair kit_env "$KIT" doctor --json
+# After the repair: `apply plugin` refuses a 0755 state root (STATE_ROOT_PERMISSIONS).
+step link_plugin_previous kit_env "$KIT" apply plugin --apply --yes --store "$PREFIX/releases/$PREV" --profiles all --include-default --json
 upgrade_steps_ok=1
 step update_apply kit_env "$KIT" update --apply --yes --version "$CAND" --index "$CAND_INDEX" --archive "$CAND_ARCHIVE" --json ||
   upgrade_steps_ok=0
