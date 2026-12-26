@@ -396,12 +396,11 @@ test("DCGINDET1_NO_RULE the hook's own indeterminate answer is refused and named
   expect(foreign).toEqual({ kind: "block", reason: "dcg denied the bash tool call" });
 });
 
-test("DCGINDET1_NO_RULE a deny without a rule is named only when dcg explains it as indeterminate, inside the deadline", async () => {
-  const scratch = ownedTmp("dcgindet1-runner");
-  try {
-    const executable = join(scratch.path, "dcg-fixture");
-    // "explain-hangs" is a child that really hangs: the point under test is that the runner's own deadline ends it.
-    writeFileSync(executable, `#!${process.execPath}
+// A stand-in for dcg: `hook` denies without a rule (or with one for the command "ruled"), and `explain`
+// answers by the command's name. "explain-hangs" is a child that really hangs.
+function writeIndeterminateFixture(dir: string): string {
+  const executable = join(dir, "dcg-fixture");
+  writeFileSync(executable, `#!${process.execPath}
 const args = process.argv.slice(2);
 if (args[0] === "hook") {
   const command = JSON.parse(await Bun.stdin.text()).tool_input.command;
@@ -415,13 +414,26 @@ if (command === "explain-allow") console.log(JSON.stringify({ decision: "allow" 
 else if (command === "explain-deny") console.log(JSON.stringify({ decision: "deny", match: { reason: "A policy reason", explanation: "Why it matters." } }));
 else console.log(JSON.stringify({ decision: "indeterminate" }));
 `);
-    chmodSync(executable, 0o700);
-    const runner = makeDcgRunner(executable, 3_000);
-    const reasonFor = async (command: string): Promise<string> => {
-      const decision = evaluateDcgResult(await runner(buildDcgPayload(command, scratch.path)));
-      if (decision.kind !== "block") throw new Error(`${command}: a deny was allowed`);
-      return decision.reason;
-    };
+  chmodSync(executable, 0o700);
+  return executable;
+}
+
+async function fixtureReason(executable: string, cwd: string, command: string, deadlineMs: number): Promise<string> {
+  const decision = evaluateDcgResult(await makeDcgRunner(executable, deadlineMs)(buildDcgPayload(command, cwd)));
+  if (decision.kind !== "block") throw new Error(`${command}: a deny was allowed`);
+  return decision.reason;
+}
+
+// Each case starts two child processes. On a busy machine that took the old single test past Bun's
+// five-second default (three runs at load 60 on 2026-12-26 all timed out), so the cases that must get an
+// answer use the bridge's real deadline, and both tests state their own time limit.
+const INDET_TEST_LIMIT_MS = 60_000;
+
+test("DCGINDET1_NO_RULE a deny without a rule is named only when dcg explains it as indeterminate", async () => {
+  const scratch = ownedTmp("dcgindet1-runner");
+  try {
+    const executable = writeIndeterminateFixture(scratch.path);
+    const reasonFor = (command: string) => fixtureReason(executable, scratch.path, command, 10_000);
     const named = await reasonFor("explain-indeterminate");
     expect(named.split("\n")[0]).toBe("dcg reached no verdict on the bash tool call (indeterminate: its analysis did not finish)");
     expect(named).toContain("J-2026-12-13-04");
@@ -431,15 +443,24 @@ else console.log(JSON.stringify({ decision: "indeterminate" }));
     expect(denied.split("\n")[0]).toBe("dcg denied the bash tool call");
     expect(denied).toContain("A policy reason");
     expect(denied).not.toContain("J-2026-12-13-04");
-    // Box c: explain failing or hanging -> the generic text, still refused, inside the bridge deadline.
-    expect(await reasonFor("explain-fails")).toBe("dcg denied the bash tool call");
-    const started = performance.now();
-    expect(await reasonFor("explain-hangs")).toBe("dcg denied the bash tool call");
-    expect(performance.now() - started).toBeLessThan(10_000);
     // A deny that names a rule is a policy match whatever explain says.
     expect(await reasonFor("ruled")).toBe("dcg denied the bash tool call (core.filesystem:x)");
   } finally { scratch.cleanup(); }
-});
+}, INDET_TEST_LIMIT_MS);
+
+test("DCGINDET1_NO_RULE explain failing or hanging keeps the generic text, inside the bridge deadline", async () => {
+  const scratch = ownedTmp("dcgindet1-deadline");
+  try {
+    const executable = writeIndeterminateFixture(scratch.path);
+    // Box c: explain failing -> the generic text, still refused.
+    expect(await fixtureReason(executable, scratch.path, "explain-fails", 10_000)).toBe("dcg denied the bash tool call");
+    // Box c: explain hanging -> the runner's own deadline (3 s here) ends the child; still the generic text,
+    // and the whole call stays inside the bridge's 10 s.
+    const started = performance.now();
+    expect(await fixtureReason(executable, scratch.path, "explain-hangs", 3_000)).toBe("dcg denied the bash tool call");
+    expect(performance.now() - started).toBeLessThan(10_000);
+  } finally { scratch.cleanup(); }
+}, INDET_TEST_LIMIT_MS);
 
 test("DCGINDET1_NO_RULE planted negative: a deny that names a rule keeps today's text byte for byte", () => {
   const frame = { index: 0, decision: "deny", rule_id: "core.filesystem:x", reason: "A policy reason", explanation: "Why it matters." };

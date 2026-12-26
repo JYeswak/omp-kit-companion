@@ -69,3 +69,14 @@ test("DCGNEXT1 the shipped table is plain and every entry is printed as written"
     expect(deny({ rule_id: rule }).split("\n")[1]).toBe(`Next: ${sentence}`);
   }
 });
+
+// DCGINDET1 (ompkit-vhfow). It lives in this file because this file loads the bridge at run time: the
+// bridge before 46b80e307f answers the same frame with "dcg denied the bash tool call", so
+// scripts/plant-parent.sh can show this test failing there.
+test("DCGINDET1 an unreached verdict is refused and says that it is not a denial", () => {
+  const decision = bridge.evaluateDcgResult({ exitCode: 1, stderr: "", timedOut: false, stdout: JSON.stringify({ index: 0, decision: "indeterminate" }) + "\n" });
+  if (decision.kind !== "block") throw new Error("an unreached verdict was allowed");
+  const [first, advice] = decision.reason.split("\n");
+  expect(first).toMatch(/^dcg reached no verdict on the bash tool call \(indeterminate: /);
+  expect(advice).toContain("not a denial");
+});
