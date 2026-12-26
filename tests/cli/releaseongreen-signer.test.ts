@@ -80,6 +80,8 @@ switch (tool) {
   case "openssl": console.log("f".repeat(64)); break;
   case "security":
     if (args[0] === "create-keychain") writeFileSync(args.at(-1), "disposable test keychain");
+    // The runner's existing user search list; the space proves the save and restore keep whole paths.
+    if (args[0] === "list-keychains" && !args.includes("-s")) console.log('    "/fixture/login keychain.keychain-db"');
     if (args[0] === "import" && readFileSync(args[1], "utf8") !== "fixture identity") process.exit(3);
     if (args[0] === "find-identity") console.log('  1) ' + 'b'.repeat(40) + ' "Developer ID Application: Joshua Nowak (XGL9CXRCT5)"');
     break;
@@ -102,7 +104,7 @@ switch (tool) {
 }
 `;
 
-async function signFixture(mode: string, notary: string, approved = sha) {
+async function signFixture(mode: string, notary: string, approved = sha, signerArgs: string[] = []) {
 	const work = ownedTmp("release-signer-fixture", { autoCleanup: false });
 	const dir = work.path;
 	try {
@@ -125,13 +127,13 @@ async function signFixture(mode: string, notary: string, approved = sha) {
 			APPLE_DEVELOPER_ID_P12_B64: Buffer.from("fixture identity").toString("base64"), APPLE_DEVELOPER_ID_P12_PASSWORD: "fixture export passphrase",
 			APPLE_NOTARY_KEY: "fixture notary credential", APPLE_NOTARY_KEY_ID: "fixture-id", APPLE_NOTARY_ISSUER_ID: "fixture-owner",
 		};
-		const run = await runFixtureAsync(["bash", join(root, "scripts/sign-qualified-darwin.sh")], { cwd: dir, env, floor_s: 15 });
+		const run = await runFixtureAsync(["bash", join(root, "scripts/sign-qualified-darwin.sh"), ...signerArgs], { cwd: dir, env, floor_s: 15 });
 		const argv = join(dir, "argv");
 		const calls: string[][] = existsSync(argv) ? readFileSync(argv, "utf8").trim().split("\n").map(row => JSON.parse(row)) : [];
 		const path = join(dir, "notarization-proof", "apple-notary.json");
 		const proof: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
 		return { rc: run.rc, output: output.decode(run.stderr), calls, proof, archived: existsSync(join(dir, "notarized", archive)),
-			credentialsRemain: existsSync(join(runner, "kit-developer-id-73-1")) };
+			credentialsRemain: existsSync(join(runner, "kit-developer-id-73-1")), keychain: join(runner, "kit-developer-id-73-1", "signing.keychain-db") };
 	} finally { work.cleanup(); }
 }
 
@@ -151,13 +153,47 @@ test("control signer argv preserves the approved identity, entitlements and Appl
 	expect(result.proof).toEqual({ id: "submission-fixture", status: "Accepted" });
 	expect(result.archived).toBe(true);
 	expect(result.credentialsRemain).toBe(false);
-	expect(result.calls.filter(call => call[0] === "security").map(call => call[1])).toEqual([
-		"create-keychain", "unlock-keychain", "import", "set-key-partition-list", "find-identity", "lock-keychain", "delete-keychain",
+	const security = result.calls.filter(call => call[0] === "security");
+	expect(security.map(call => call[1])).toEqual([
+		"create-keychain", "unlock-keychain", "set-keychain-settings", "list-keychains", "list-keychains", "import",
+		"set-key-partition-list", "find-identity", "list-keychains", "lock-keychain", "delete-keychain",
 	]);
+	// Release run 51892477611: codesign could not reach the private key until the keychain is on the user
+	// search list. It must be put there, ahead of the saved list, before the identity is imported or used,
+	// and the saved list (a path with a space) must come back whole before the keychain is deleted.
+	const listed = ["security", "list-keychains", "-d", "user", "-s", result.keychain, "/fixture/login keychain.keychain-db"];
+	const restored = ["security", "list-keychains", "-d", "user", "-s", "/fixture/login keychain.keychain-db"];
+	const at = (call: string[]) => result.calls.findIndex(row => JSON.stringify(row) === JSON.stringify(call));
+	expect(at(listed)).toBeGreaterThan(-1);
+	expect(at(listed)).toBeLessThan(result.calls.findIndex(call => call[0] === "security" && call[1] === "import"));
+	expect(at(restored)).toBeGreaterThan(at(listed));
+	expect(at(restored)).toBeLessThan(result.calls.findIndex(call => call[0] === "security" && call[1] === "delete-keychain"));
 	const signing = result.calls.filter(call => call[0] === "codesign" && call[1] === "--force");
 	expect(signing).toHaveLength(1);
 	expect(signing[0]).toEqual(expect.arrayContaining(["--identifier", "ai.zeststream.omp-kit", "--entitlements", "qualified/entitlements.plist", "runtime", "--timestamp"]));
 	expect(result.calls.find(call => call[0] === "xcrun")).toEqual(expect.arrayContaining(["notarytool", "submit", "--key", "--key-id", "--issuer", "--wait", "--timeout", "30m"]));
+}, fixtureDeadlineS(30) * 1000);
+
+test("signer preflight signs one copied binary and reads notary history without submitting or packaging", async () => {
+	const result = await signFixture("signer-rehearsal", "Accepted", sha, ["--preflight"]);
+	expect(result.rc, result.output).toBe(0);
+	expect(result.output).toContain("sign-qualified-darwin: preflight: sign a copied small binary and verify the signature");
+	const signing = result.calls.filter(call => call[0] === "codesign" && call[1] === "--force");
+	expect(signing).toHaveLength(1);
+	expect(signing[0]).toEqual(expect.arrayContaining(["--keychain", result.keychain, "--options", "runtime", "--timestamp"]));
+	expect(signing[0]!.at(-1)).toEndWith("/preflight-true");
+	expect(result.calls.filter(call => call[0] === "codesign" && call[1] === "--verify")).toEqual([
+		["codesign", "--verify", "--strict", signing[0]!.at(-1)!],
+	]);
+	const notary = result.calls.filter(call => call[0] === "xcrun");
+	expect(notary).toHaveLength(1);
+	expect(notary[0]).toEqual(expect.arrayContaining(["notarytool", "history", "--key", "--key-id", "fixture-id", "--issuer", "fixture-owner"]));
+	expect(notary[0]).not.toContain("submit");
+	expect(result.calls.some(call => call[0] === "python3" || call[0] === "ditto")).toBe(false);
+	expect(result.calls).toContainEqual(["security", "list-keychains", "-d", "user", "-s", "/fixture/login keychain.keychain-db"]);
+	expect(result.proof).toBeNull();
+	expect(result.archived).toBe(false);
+	expect(result.credentialsRemain).toBe(false);
 }, fixtureDeadlineS(30) * 1000);
 
 test("release.yml has only a manual trigger and defaults to local-attest", () => {
@@ -170,7 +206,7 @@ test("release.yml has only a manual trigger and defaults to local-attest", () =>
 
 test("signer rehearsal can qualify and notarize but cannot invoke publication jobs", () => {
 	const { jobs } = workflow("release.yml");
-	const rehearsalJobs = ["validate-tag", "native-candidate", "notarize-qualified"];
+	const rehearsalJobs = ["validate-tag", "signer-preflight", "native-candidate", "notarize-qualified"];
 	expect(Object.entries(jobs).filter(([, job]) => job.if?.includes("inputs.mode == 'signer-rehearsal'")).map(([name]) => name))
 		.toEqual(rehearsalJobs);
 	for (const [name, job] of Object.entries(jobs)) {
@@ -188,7 +224,7 @@ test("signer rehearsal can qualify and notarize but cannot invoke publication jo
 			expect(job.if ?? "").toContain("inputs.mode == 'local-attest' && inputs.spdx_backfill != ''");
 		} else if (rehearsalJobs.includes(name)) {
 			expect(Object.values(job.permissions ?? {})).not.toContain("write");
-			expect(job.environment).toBe(name === "notarize-qualified" ? "release-signing" : undefined);
+			expect(job.environment).toBe(name === "notarize-qualified" || name === "signer-preflight" ? "release-signing" : undefined);
 		} else expect(job.if ?? "").toContain("inputs.mode == 'ci-pipeline' &&");
 	}
 	const signer = jobs["notarize-qualified"]!;
@@ -204,7 +240,7 @@ test("signer rehearsal can qualify and notarize but cannot invoke publication jo
 
 test("attestation tag ref keeps Apple access separate from tag signing and attestation", () => {
 	const jobs = workflow("release.yml").jobs;
-	expect(Object.entries(jobs).filter(([, job]) => job.environment === "release-signing").map(([name]) => name)).toEqual(["notarize-qualified"]);
+	expect(Object.entries(jobs).filter(([, job]) => job.environment === "release-signing").map(([name]) => name)).toEqual(["signer-preflight", "notarize-qualified"]);
 	expect(jobs["validate-tag"]?.steps?.find(step => step.name?.includes("execution authority"))?.run).toContain('"$GITHUB_REF" == "refs/tags/v$VERSION" && "$GITHUB_SHA" == "$SOURCE_SHA"');
 	expect(jobs["attest-local"]?.if).toStartWith("inputs.mode == 'local-attest' &&");
 	for (const name of ["attest", "attest-index"]) {
@@ -218,9 +254,23 @@ test("control attestation verifier admits only the exact rehearsal and never upl
 	const signer = release.jobs["notarize-qualified"]!;
 	expect(release["run-name"]).toContain("inputs.mode == 'signer-rehearsal' && 'signer-rehearsal'");
 	expect(Object.entries(release.jobs).filter(([, job]) => job.if?.includes("inputs.mode == 'signer-rehearsal'")).map(([name]) => name)).toEqual([
-		"validate-tag", "native-candidate", "notarize-qualified",
+		"validate-tag", "signer-preflight", "native-candidate", "notarize-qualified",
 	]);
 	expect(signer.needs).toEqual(["validate-tag", "native-candidate"]);
+	// The preflight holds Apple credentials under the same main-only gate, uploads nothing, always cleans up,
+	// and the long qualification waits for it whenever it runs.
+	const preflight = release.jobs["signer-preflight"]!;
+	expect(preflight.needs).toBe("validate-tag");
+	expect(preflight.if).toBe(signer.if);
+	expect(preflight.steps!.some(step => step.uses?.startsWith("actions/upload-artifact@"))).toBe(false);
+	const check = preflight.steps!.find(step => step.run === "bash scripts/sign-qualified-darwin.sh --preflight")!;
+	expect(Object.values(check.env!).filter(value => value.includes("secrets.")).sort()).toEqual([
+		"${{ secrets.APPLE_DEVELOPER_ID_P12_B64 }}", "${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}", "${{ secrets.APPLE_NOTARY_KEY }}",
+	]);
+	expect(preflight.steps!.find(step => step.run?.endsWith("--cleanup"))?.if).toBe("always()");
+	const candidate = release.jobs["native-candidate"]!;
+	expect(candidate.needs).toEqual(["validate-tag", "signer-preflight"]);
+	expect(candidate.if).toContain("needs.signer-preflight.result == 'success' || needs.signer-preflight.result == 'skipped'");
 	expect(signer.if).toContain("github.ref_protected");
 	expect(signer.if).toContain("inputs.sha == github.sha");
 	const sign = signer.steps!.find(step => step.name?.startsWith("Sign and notarize"))!;

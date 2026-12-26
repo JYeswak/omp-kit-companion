@@ -4,3 +4,4 @@
 - Fixed hosted macOS qualification on stock Bash and made the scratch-reaper and artifact tests independent of load and hard-link alias selection. The existing time limits, path protections, and release checks still apply.
 - Fixed packaged SDK startup, rejected invalid checkout owners before claiming work, and kept per-file CI retries from invalidating complete shard coverage. The nested-quantifier reminder now skips exemption checks for inputs that cannot match.
 - macOS releases use the protected GitHub runner for Developer ID signing and Apple notarization, so cutting a release no longer requires the Studio.
+- Hosted signing adds its temporary keychain to the user search list and restores it, and a one-minute signer preflight checks the certificate and notary key before qualification, so a keychain or credential fault fails in minutes instead of after the long qualification (ompkit-x9msas.116).

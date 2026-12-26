@@ -1005,7 +1005,7 @@ test("legacy release CLI records original owners and quarantines only released t
 		if (index !== 0) mkdirSync(dir);
 		writeFileSync(join(dir, ".owner"), owner);
 		const { result, output } = await f.cli(["release", dir, "--legacy-owner", "--reason", reason, "--yes"]);
-		expect(result.rc).toBe(0);
+		expect(result.rc, JSON.stringify(output)).toBe(0);
 		expect(output.data.action).toBe("RELEASED");
 		const marker = readFileSync(join(dir, ".omp-kit-release"), "utf8");
 		expect(marker).toContain(`legacy_owner_b64=${Buffer.from(owner).toString("base64")}\n`);
