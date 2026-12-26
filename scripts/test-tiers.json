@@ -4,6 +4,7 @@
     "extensions/commit-autocomplete.test.ts",
     "extensions/dcg-tool-bridge.test.ts",
     "extensions/delete-effect-admission.test.ts",
+    "extensions/deploy-guard.test.ts",
     "extensions/ee-ambient-session-start.test.ts",
     "extensions/ee-failure-journal.test.ts",
     "extensions/ext-manifest.test.ts",
@@ -17,13 +18,16 @@
     "extensions/kit-flywheel-guard-closeauth.test.ts",
     "extensions/kit-flywheel-guard-priorart.test.ts",
     "extensions/kit-flywheel-guard.receipt.test.ts",
+    "extensions/kit-flywheel-guard.test.ts",
     "extensions/kit-goal-keepalive.test.ts",
     "extensions/kit-goal-state.test.ts",
+    "extensions/kit-grill-ready.test.ts",
     "extensions/kit-guard-optin.test.ts",
     "extensions/kit-inbox-wake.test.ts",
     "extensions/kit-loop-guard.test.ts",
     "extensions/kit-mail-wake.test.ts",
     "extensions/kit-save-guard-board.test.ts",
+    "extensions/kit-save-guard.test.ts",
     "extensions/kit-seat-identity.test.ts",
     "extensions/kit-upgrade-notice-subagent.test.ts",
     "extensions/kit-upgrade-notice.test.ts",
@@ -63,6 +67,8 @@
     "tests/cli/actuator-admission.test.ts",
     "tests/cli/admission-concurrency.test.ts",
     "tests/cli/admit-deadlock.test.ts",
+    "tests/cli/advance-race.test.ts",
+    "tests/cli/affected-tests.test.ts",
     "tests/cli/agent-chrome.test.ts",
     "tests/cli/agent-fix-beads.test.ts",
     "tests/cli/agent-mail-guard-soft.test.ts",
@@ -70,24 +76,40 @@
     "tests/cli/agent-spawn-env.test.sh",
     "tests/cli/agent-trailer.test.sh",
     "tests/cli/am-retain.test.ts",
+    "tests/cli/annus-local-build.test.ts",
+    "tests/cli/annus-local-serve.test.ts",
+    "tests/cli/annus-parity-compare.test.ts",
+    "tests/cli/annus-wave1-integration.test.ts",
     "tests/cli/apply-extensions.test.ts",
     "tests/cli/apply-plugin.test.ts",
+    "tests/cli/apply-policy-drift.test.ts",
     "tests/cli/apply-policy-fp72.135.1.23.test.ts",
+    "tests/cli/apply-policy.test.ts",
     "tests/cli/apply-rules-fleet.test.ts",
     "tests/cli/apply.test.ts",
+    "tests/cli/approval-command.test.ts",
+    "tests/cli/approval-large-diff.test.ts",
     "tests/cli/archive-compile.test.ts",
     "tests/cli/audit.test.ts",
+    "tests/cli/author-verify.test.ts",
     "tests/cli/autocut-advance-autoland.test.sh",
     "tests/cli/autocut-advance-heal.test.sh",
     "tests/cli/autocut-advance-identity.test.sh",
+    "tests/cli/autocut-preflight-bound.test.ts",
     "tests/cli/autocut-stale-draft.test.ts",
+    "tests/cli/autocut.test.sh",
     "tests/cli/autocut.test.ts",
     "tests/cli/autorelease.test.ts",
     "tests/cli/backend-foundations.test.ts",
     "tests/cli/base-red.test.ts",
+    "tests/cli/bead-acceptance-intake.test.ts",
     "tests/cli/bead-lint.test.ts",
     "tests/cli/bead-oracle.test.ts",
     "tests/cli/bead-pipeline.test.ts",
+    "tests/cli/bead-read-nolock.test.ts",
+    "tests/cli/bead-replayable.test.ts",
+    "tests/cli/beads-migrate.test.ts",
+    "tests/cli/beads-policy.test.ts",
     "tests/cli/board-findings-audit.test.ts",
     "tests/cli/board-live-s2.test.ts",
     "tests/cli/board-reservations-channel.test.ts",
@@ -103,17 +125,32 @@
     "tests/cli/br-shim-db-literal.test.ts",
     "tests/cli/br-shim-parent-block.test.ts",
     "tests/cli/br-shim-separator.test.sh",
+    "tests/cli/br-shim.test.sh",
+    "tests/cli/br-shim.test.ts",
     "tests/cli/brief.test.ts",
     "tests/cli/browser-doctor.test.ts",
+    "tests/cli/build-manifest-archive.test.sh",
     "tests/cli/cache-retain.test.ts",
+    "tests/cli/callback-native.test.ts",
     "tests/cli/candidate-failure.test.sh",
     "tests/cli/cass-freshness.test.ts",
     "tests/cli/cc-codes.test.ts",
     "tests/cli/cc-retain-job.test.ts",
     "tests/cli/check-commit-notes.test.sh",
+    "tests/cli/check-pushed-beads.test.sh",
     "tests/cli/check-pushed-on-main.test.sh",
+    "tests/cli/check-staged-br-init.test.sh",
     "tests/cli/check-staged-fragments.test.sh",
+    "tests/cli/check-staged-imports.test.sh",
+    "tests/cli/check-staged-kitlib-replay.test.sh",
+    "tests/cli/check-staged-kitlib-reversal.test.sh",
+    "tests/cli/check-staged-kitlib.test.sh",
+    "tests/cli/check-staged-module-size.test.sh",
+    "tests/cli/check-staged-pysafe.test.sh",
+    "tests/cli/check-staged-regexploit.test.sh",
+    "tests/cli/check-staged-tempsafe.test.sh",
     "tests/cli/check-tap-owner.test.sh",
+    "tests/cli/checkout-hooks.test.ts",
     "tests/cli/checkout-reap.test.ts",
     "tests/cli/checkout-storage-lifecycle.test.ts",
     "tests/cli/child-thread-caps.test.ts",
@@ -130,31 +167,51 @@
     "tests/cli/close-flag-order.test.ts",
     "tests/cli/close-guard.test.sh",
     "tests/cli/close-guard.test.ts",
+    "tests/cli/commands.test.ts",
     "tests/cli/commit-bead-checkout.test.ts",
     "tests/cli/commit-gate-lock.test.ts",
+    "tests/cli/commit-gate.test.sh",
+    "tests/cli/commit-gate.test.ts",
+    "tests/cli/commit-imports.test.sh",
     "tests/cli/commit-msg-bead.test.sh",
+    "tests/cli/commit-preflight-export.test.ts",
     "tests/cli/commit-preflight-load.test.py",
+    "tests/cli/commit-preflight.test.sh",
+    "tests/cli/composer-state-nonrepo.test.ts",
+    "tests/cli/context.test.ts",
     "tests/cli/converge-preflight.test.ts",
+    "tests/cli/converge-yes.test.ts",
+    "tests/cli/converge.test.ts",
+    "tests/cli/conveyor-oracle-lane.test.ts",
     "tests/cli/conveyor-stopgaps.test.sh",
     "tests/cli/coordinator-observation.test.ts",
     "tests/cli/corpus.test.ts",
+    "tests/cli/credits-derived.test.ts",
+    "tests/cli/credits-readme.test.ts",
+    "tests/cli/credits.test.ts",
     "tests/cli/deadline-auto.test.ts",
     "tests/cli/declared-affected-gate-gitdir.test.ts",
     "tests/cli/default-extensions-portable.test.ts",
+    "tests/cli/deploy-step.test.sh",
     "tests/cli/derived-check.test.sh",
     "tests/cli/derived-check.test.ts",
     "tests/cli/devid-release.test.ts",
+    "tests/cli/diagnostics.test.ts",
     "tests/cli/disk-admission.test.py",
     "tests/cli/disk-stage.test.ts",
     "tests/cli/dispatch-check.test.sh",
     "tests/cli/doc-drift.test.sh",
     "tests/cli/doc-status.test.sh",
+    "tests/cli/docs.test.ts",
     "tests/cli/doctor-access.test.ts",
     "tests/cli/doctor-mission.test.ts",
     "tests/cli/doctor-skew.test.ts",
     "tests/cli/drain-liveness.test.ts",
     "tests/cli/drain-project.test.ts",
     "tests/cli/drain.test.ts",
+    "tests/cli/e2e-provider.test.ts",
+    "tests/cli/e2e-signal.test.ts",
+    "tests/cli/e2e-ttsr-retry.test.ts",
     "tests/cli/echo-literal-rules.test.ts",
     "tests/cli/ee-orient-budget.test.ts",
     "tests/cli/entrypoint-refusal.test.ts",
@@ -165,6 +222,7 @@
     "tests/cli/ergo1-r-006.test.ts",
     "tests/cli/ergo1-r-007.test.ts",
     "tests/cli/ergo1-r-008.test.ts",
+    "tests/cli/ergo1-r-011.test.ts",
     "tests/cli/ergo1-r-013.test.ts",
     "tests/cli/ergo1-r-015.test.ts",
     "tests/cli/ergo2-refusals.test.ts",
@@ -173,17 +231,22 @@
     "tests/cli/explain.test.ts",
     "tests/cli/export-closure.test.ts",
     "tests/cli/extensions.test.ts",
+    "tests/cli/external-live.test.ts",
+    "tests/cli/false-fire.test.ts",
     "tests/cli/file-modes.test.sh",
     "tests/cli/file-plan-beads.test.ts",
     "tests/cli/first-failure.test.ts",
+    "tests/cli/fixed-env.test.ts",
     "tests/cli/fixture-copy.test.ts",
     "tests/cli/fixture-deadline-cold.test.ts",
     "tests/cli/fixture-long-path.test.ts",
     "tests/cli/fixture-process.test.ts",
     "tests/cli/fixture-pycache.test.ts",
+    "tests/cli/flake-quarantine.test.ts",
     "tests/cli/fleet-flywheel-doctor.test.ts",
     "tests/cli/fleet-guard-applicability.test.ts",
     "tests/cli/fleet-guard-repair.test.ts",
+    "tests/cli/fleet-lessons.test.ts",
     "tests/cli/fleet-liveset.test.ts",
     "tests/cli/fleet-respawn.test.ts",
     "tests/cli/fleet-round.test.ts",
@@ -194,30 +257,52 @@
     "tests/cli/flush-admission.test.ts",
     "tests/cli/flywheel-invariants.test.ts",
     "tests/cli/flywheel-score.test.ts",
+    "tests/cli/fresh-gate-admission.test.ts",
     "tests/cli/fresh-gate-base.test.ts",
     "tests/cli/fresh-gate-cli-boot.test.ts",
+    "tests/cli/fresh-gate-deadline.test.ts",
+    "tests/cli/fresh-gate-dispatch.test.ts",
     "tests/cli/fresh-gate-full-reuse.test.ts",
     "tests/cli/fresh-gate-judge-root.test.ts",
     "tests/cli/fresh-gate-ledger.test.ts",
+    "tests/cli/fresh-gate-load.test.ts",
     "tests/cli/fresh-gate-manifest.test.ts",
     "tests/cli/fresh-gate-quiet-retry.test.sh",
     "tests/cli/fresh-gate-remote-load.test.ts",
+    "tests/cli/fresh-gate-remote.test.sh",
     "tests/cli/fresh-gate-shimpath.test.sh",
     "tests/cli/fresh-gate-staged.test.ts",
     "tests/cli/fresh-gate-unjudged.test.ts",
     "tests/cli/fresh-gate.test.ts",
+    "tests/cli/frontend-gate.test.ts",
+    "tests/cli/frontend-headline.test.ts",
+    "tests/cli/frontend-needs-env.test.ts",
+    "tests/cli/frontend-story.test.ts",
+    "tests/cli/full-suite-complement.test.sh",
     "tests/cli/full-suite-long-tier.test.ts",
+    "tests/cli/full-suite-remote.test.ts",
+    "tests/cli/full-suite-verdict-flakes.test.ts",
+    "tests/cli/full-suite-verdict-guards.test.sh",
+    "tests/cli/full-suite-verdict-incomplete.test.sh",
+    "tests/cli/full-suite-verdict-repo-path.test.sh",
+    "tests/cli/full-suite-verdict-rerun.test.sh",
+    "tests/cli/full-suite-verdict-roots.test.sh",
+    "tests/cli/full-suite-verdict-sbh.test.ts",
     "tests/cli/full-suite-verdict-shim-path.test.ts",
     "tests/cli/full-suite-verdict-tree-first.test.sh",
     "tests/cli/full-test-runner-live-writers.test.ts",
     "tests/cli/full-test-runner.test.ts",
     "tests/cli/gate-capsule.test.sh",
+    "tests/cli/gate-events.test.sh",
     "tests/cli/gate-finding-channel.test.sh",
+    "tests/cli/gate-plane.test.ts",
+    "tests/cli/gate-wiring.test.sh",
     "tests/cli/get-sh.test.ts",
     "tests/cli/gh-doctor.test.ts",
     "tests/cli/git-commit-serial.test.ts",
     "tests/cli/git-env-fixture.test.ts",
     "tests/cli/git-env-isolation.test.ts",
+    "tests/cli/goal-state-retire.test.ts",
     "tests/cli/grader-next-sources/cc-gaps.test.ts",
     "tests/cli/grader-next-sources/gradable.test.ts",
     "tests/cli/grader-next.test.ts",
@@ -229,9 +314,20 @@
     "tests/cli/heavy-priority.test.ts",
     "tests/cli/heavy-remote-lane.test.ts",
     "tests/cli/heavy-statfs.test.ts",
+    "tests/cli/heavy.test.ts",
     "tests/cli/holder-liveness.test.ts",
+    "tests/cli/hook-chain-migrate.test.sh",
     "tests/cli/hook-git-env.test.sh",
+    "tests/cli/hook-helper-missing.test.ts",
+    "tests/cli/hook-refresh.test.ts",
+    "tests/cli/hook-retirement-c-citation.test.ts",
+    "tests/cli/hook-retirement-c-gap.test.ts",
+    "tests/cli/hook-retirement-h-citation.test.ts",
+    "tests/cli/hook-retirement-h-gap.test.ts",
+    "tests/cli/hook-retirement-k-citation.test.ts",
+    "tests/cli/hook-retirement-k-gap.test.ts",
     "tests/cli/hook-retirement-owner.test.ts",
+    "tests/cli/hook-retirement-shipped.test.ts",
     "tests/cli/hook-runner-mode.test.sh",
     "tests/cli/hookchain-provision.test.sh",
     "tests/cli/hot-cap.test.ts",
@@ -239,22 +335,50 @@
     "tests/cli/imessage-bridge.test.ts",
     "tests/cli/imessage-restore-notice.test.ts",
     "tests/cli/inbox-wake-child.test.ts",
+    "tests/cli/index-lock.test.ts",
     "tests/cli/infra.test.ts",
     "tests/cli/install-ancestor-prefix.test.ts",
     "tests/cli/install-block.test.sh",
+    "tests/cli/install-commit-msg-bead-integration.test.sh",
+    "tests/cli/install-commit-msg-bead-repair.test.sh",
+    "tests/cli/install-commit-msg-bead.test.sh",
     "tests/cli/install-flags.test.sh",
+    "tests/cli/install-gate-bootstrap.test.ts",
+    "tests/cli/install-hook-exclude.test.sh",
+    "tests/cli/install-hook-helper.test.sh",
+    "tests/cli/install-hook-retire-shipped.test.sh",
+    "tests/cli/install-hooks.test.ts",
     "tests/cli/install-sync-check.test.sh",
+    "tests/cli/install-verify.test.sh",
+    "tests/cli/installer-bootstrap.test.ts",
+    "tests/cli/installer.test.sh",
     "tests/cli/intake-prior-dir.test.ts",
     "tests/cli/integration-extension-paths.test.ts",
     "tests/cli/integrations-workdir.test.ts",
+    "tests/cli/integrations.test.ts",
     "tests/cli/intel-probe-serialize.test.sh",
     "tests/cli/jev-memory-filter.test.ts",
+    "tests/cli/kit-commit.test.ts",
+    "tests/cli/kit-flywheel-guard-runtime.test.ts",
     "tests/cli/kit-postcheck-detail.test.ts",
     "tests/cli/kit-release.test.ts",
+    "tests/cli/kit-sdk-lifecycle.test.ts",
+    "tests/cli/kit-sdk-pty.test.ts",
+    "tests/cli/kit-seat-child-pause.test.ts",
+    "tests/cli/kit-seat-drain.test.ts",
+    "tests/cli/kit-seat-lifecycle.test.ts",
+    "tests/cli/kit-seat-receipt.test.ts",
+    "tests/cli/kit-seat.test.ts",
     "tests/cli/kit-update-copy.test.ts",
     "tests/cli/kit-update-health-gate.test.ts",
+    "tests/cli/kit-update-hold-horizon.test.ts",
+    "tests/cli/kit-update-job-deferred-live.test.ts",
+    "tests/cli/kit-update-job-hook-evidence.test.ts",
+    "tests/cli/kit-update-job.test.ts",
     "tests/cli/kit-update-mldsa.test.ts",
+    "tests/cli/kit-update-nplus-two.test.ts",
     "tests/cli/kit-update-reconcile.test.ts",
+    "tests/cli/kit-update.test.ts",
     "tests/cli/kitlib-artifact.test.ts",
     "tests/cli/kitlib-io.test.ts",
     "tests/cli/kitlib-jsonl.test.ts",
@@ -263,11 +387,24 @@
     "tests/cli/kitlib-proc.test.ts",
     "tests/cli/kitlib-run-file-sink.test.ts",
     "tests/cli/kitlib-run-options.test.ts",
+    "tests/cli/kitlib-run.test.ts",
+    "tests/cli/kitlib-tmp-realroot.test.ts",
     "tests/cli/kitlib-tmp.test.ts",
     "tests/cli/ladder-disk.test.ts",
+    "tests/cli/land-2.test.ts",
+    "tests/cli/land-3.test.ts",
+    "tests/cli/land-4.test.ts",
+    "tests/cli/land-5.test.ts",
+    "tests/cli/land-6.test.ts",
     "tests/cli/land-7.test.ts",
     "tests/cli/land-8.test.ts",
+    "tests/cli/land-authored-on.test.ts",
+    "tests/cli/land-board-reservations.test.ts",
+    "tests/cli/land-chain.test.ts",
+    "tests/cli/land-checkout-detail.test.ts",
     "tests/cli/land-checkroot.test.ts",
+    "tests/cli/land-close.test.ts",
+    "tests/cli/land-custody-stranded.test.ts",
     "tests/cli/land-exact-parent-release.test.ts",
     "tests/cli/land-exact-symlink.test.ts",
     "tests/cli/land-gate-diagnostic.test.ts",
@@ -280,23 +417,34 @@
     "tests/cli/land-hookchain-provision.test.ts",
     "tests/cli/land-index-lock.test.ts",
     "tests/cli/land-kit-commit-path.test.ts",
+    "tests/cli/land-lock.test.ts",
     "tests/cli/land-message-trailers.test.ts",
     "tests/cli/land-notes-base.test.ts",
     "tests/cli/land-ovnfs-cwd.test.ts",
     "tests/cli/land-pipe.test.ts",
+    "tests/cli/land-pubenv.test.ts",
     "tests/cli/land-push-check-diag.test.ts",
     "tests/cli/land-push-check-gitlink.test.ts",
     "tests/cli/land-queue-live.test.sh",
     "tests/cli/land-queue.test.ts",
     "tests/cli/land-rebase.test.ts",
+    "tests/cli/land-release-probes.test.ts",
     "tests/cli/land-release-qualification.test.ts",
     "tests/cli/land-release.test.ts",
+    "tests/cli/land-review-deadline.test.ts",
     "tests/cli/land-service-owner.test.ts",
     "tests/cli/land-tip-events.test.ts",
     "tests/cli/land-tip-lock.test.ts",
+    "tests/cli/land-tracker-move.test.ts",
     "tests/cli/land-verdict.test.ts",
     "tests/cli/land-worktree.test.ts",
+    "tests/cli/land.test.ts",
     "tests/cli/launcher-table-fixture.test.ts",
+    "tests/cli/learnloop-doctor.test.ts",
+    "tests/cli/learnloop-fleet.test.ts",
+    "tests/cli/learnloop-hindsight.test.ts",
+    "tests/cli/learnloop-rows.test.ts",
+    "tests/cli/learnloop-schema.test.ts",
     "tests/cli/ledger-cap.test.ts",
     "tests/cli/legacy-fixture-freshness.test.sh",
     "tests/cli/lessons-doctor-cli.test.ts",
@@ -307,15 +455,22 @@
     "tests/cli/load-admission.test.ts",
     "tests/cli/load-doctor.test.ts",
     "tests/cli/lockreason-wording.test.ts",
+    "tests/cli/long-tier-coverage.test.sh",
+    "tests/cli/loop-close-br.test.ts",
+    "tests/cli/loop-close.test.ts",
+    "tests/cli/lsp-readiness.test.ts",
     "tests/cli/lsp-rpc-receipt.test.ts",
     "tests/cli/managed-dispatcher-source.test.ts",
     "tests/cli/mcp-apply.test.ts",
+    "tests/cli/mcp-probe.test.ts",
     "tests/cli/mcp-readiness.test.ts",
     "tests/cli/mcp-sources.test.ts",
+    "tests/cli/mechanical-admission.test.ts",
     "tests/cli/memory-audit.test.ts",
     "tests/cli/memory-readiness.test.ts",
     "tests/cli/metamorphic.test.ts",
     "tests/cli/migrate-history.test.ts",
+    "tests/cli/migrate.test.ts",
     "tests/cli/milestone-launch.test.ts",
     "tests/cli/milestone.test.ts",
     "tests/cli/minds1-s1.test.ts",
@@ -323,17 +478,30 @@
     "tests/cli/mine-history.test.ts",
     "tests/cli/mine-ledger.test.ts",
     "tests/cli/mine-replay.test.ts",
+    "tests/cli/mine-resume.test.ts",
     "tests/cli/mine-transcripts.test.ts",
+    "tests/cli/mine.test.ts",
     "tests/cli/mission-anchor.test.ts",
     "tests/cli/mission-doctor.test.ts",
     "tests/cli/mission.test.ts",
     "tests/cli/mlpl-digests.test.ts",
+    "tests/cli/model-ledger.test.ts",
+    "tests/cli/module-ceiling-packet.test.ts",
+    "tests/cli/mountpoint-guard.test.ts",
     "tests/cli/mutants.test.ts",
     "tests/cli/mutations.test.ts",
+    "tests/cli/native-br-preserve.test.py",
     "tests/cli/native-close.test.ts",
+    "tests/cli/native-guide.test.ts",
+    "tests/cli/native-modes.test.ts",
     "tests/cli/native-scenario-count.test.ts",
+    "tests/cli/native-send-brguard.test.ts",
+    "tests/cli/native-send-bridge.test.ts",
+    "tests/cli/native-send-projectadd.test.ts",
+    "tests/cli/native-send.test.ts",
     "tests/cli/native_candidate_test.py",
     "tests/cli/negative-evidence.test.ts",
+    "tests/cli/next-selfdrive.test.ts",
     "tests/cli/next.test.ts",
     "tests/cli/no-agent-mail-restart.test.ts",
     "tests/cli/notice-subagent-readback.test.ts",
@@ -344,15 +512,24 @@
     "tests/cli/omp-compatibility.test.ts",
     "tests/cli/omp-recert.test.ts",
     "tests/cli/omp-source-cache.test.ts",
+    "tests/cli/openscale-lab.test.ts",
     "tests/cli/operator-snapshot.test.ts",
     "tests/cli/oracle-hermetic.test.ts",
+    "tests/cli/output-ids.test.ts",
     "tests/cli/output.test.ts",
+    "tests/cli/outsider-bundle-release.test.ts",
     "tests/cli/outsider-first-check.test.ts",
     "tests/cli/outsider-guide.test.ts",
+    "tests/cli/ovnfs-land.test.ts",
     "tests/cli/ovnfs-shim.test.sh",
     "tests/cli/ownership-doctor.test.ts",
     "tests/cli/ownership-registry.test.ts",
     "tests/cli/ownership-scope.test.ts",
+    "tests/cli/package-release-bundle-map.test.ts",
+    "tests/cli/package-release-fixture.test.ts",
+    "tests/cli/package-release-installer-closure.test.ts",
+    "tests/cli/package-release-live.test.ts",
+    "tests/cli/package-release.test.ts",
     "tests/cli/passfallback-replay.test.ts",
     "tests/cli/pidguard.test.ts",
     "tests/cli/pipeline-candidate-fetch.test.ts",
@@ -360,116 +537,218 @@
     "tests/cli/pipeline-gate-order.test.ts",
     "tests/cli/pipeline-land-rework.test.ts",
     "tests/cli/pipeline-new-attempt.test.ts",
+    "tests/cli/pipeline-output-schema-argv.test.ts",
+    "tests/cli/pipeline-output-schema.test.ts",
     "tests/cli/pipeline-replay-log.test.ts",
     "tests/cli/plan-admission.test.ts",
     "tests/cli/plane-tern-bigid.test.ts",
+    "tests/cli/plane-tern-claude-foreground.test.ts",
     "tests/cli/plane-tern.test.ts",
+    "tests/cli/planning-admission.test.ts",
+    "tests/cli/planning-adopt.test.ts",
+    "tests/cli/planning-backout.test.ts",
+    "tests/cli/planning-cite-target.test.ts",
+    "tests/cli/planning-cite.test.ts",
+    "tests/cli/planning-close.test.ts",
+    "tests/cli/planning-convert-shapes.test.ts",
+    "tests/cli/planning-convert.test.ts",
+    "tests/cli/planning-coverage-matrix.test.ts",
+    "tests/cli/planning-depends-empty.test.ts",
+    "tests/cli/planning-end-state.test.ts",
     "tests/cli/planning-kickoff.test.ts",
     "tests/cli/planning-labs.test.ts",
+    "tests/cli/planning-must-enforcer.test.ts",
     "tests/cli/planning-prompts.test.ts",
     "tests/cli/planning-reviews.test.ts",
+    "tests/cli/planning-round.test.ts",
     "tests/cli/planning-score.test.ts",
+    "tests/cli/planning-seal.test.ts",
     "tests/cli/planning-share-name.test.ts",
+    "tests/cli/planning-skill-bar.test.ts",
+    "tests/cli/planning-skills.test.ts",
+    "tests/cli/planning-stations.test.ts",
+    "tests/cli/planning-successor.test.ts",
+    "tests/cli/planning-tests.test.ts",
+    "tests/cli/planning-unknowns.test.ts",
+    "tests/cli/planning-version.test.ts",
+    "tests/cli/planning-width.test.ts",
+    "tests/cli/planning-zero-items.test.ts",
     "tests/cli/plans-doc.test.ts",
     "tests/cli/plugin-invoke-cwd.test.ts",
     "tests/cli/plugin-release.test.ts",
+    "tests/cli/portable-paths.test.ts",
     "tests/cli/pr-ci-gate.test.ts",
     "tests/cli/pr-hookgate.test.ts",
     "tests/cli/pr-number-planted.test.ts",
     "tests/cli/pr-push-deadline.test.ts",
     "tests/cli/pr.test.ts",
     "tests/cli/pre-push-gate-debounce.test.ts",
+    "tests/cli/pre-push-gate-routing.test.sh",
+    "tests/cli/pre-push-gate-scratch.test.sh",
+    "tests/cli/pre-push-gate-tags.test.sh",
+    "tests/cli/pre-push-gate-verdict.test.sh",
+    "tests/cli/pre-push-gate.test.sh",
+    "tests/cli/pre-push-release-verdict.test.ts",
     "tests/cli/preflight-descope.test.ts",
     "tests/cli/preflight-legacy-fixture.test.ts",
+    "tests/cli/preflight-ovnfs.test.ts",
     "tests/cli/preflight-untick.test.ts",
+    "tests/cli/preflight.test.ts",
     "tests/cli/preload-shim-race.test.sh",
+    "tests/cli/private-index-land-2.test.ts",
+    "tests/cli/private-index-land-2b.test.ts",
     "tests/cli/private-index-land-2c.test.ts",
+    "tests/cli/private-index-land-3b.test.ts",
+    "tests/cli/private-index-land-3c.test.ts",
+    "tests/cli/private-index-land-3d.test.ts",
+    "tests/cli/private-index-land.test.ts",
     "tests/cli/probe.test.ts",
     "tests/cli/profile-align.test.ts",
     "tests/cli/profile-recipes.test.ts",
+    "tests/cli/profile-rules.test.ts",
+    "tests/cli/project-add-liveness.test.ts",
+    "tests/cli/project-add-workforce-live.test.sh",
+    "tests/cli/project-add.test.ts",
+    "tests/cli/project-goal-big-session.test.ts",
+    "tests/cli/project-goal-park.test.ts",
+    "tests/cli/project-goal.test.ts",
     "tests/cli/project-status-all.test.ts",
     "tests/cli/project-trust.test.ts",
     "tests/cli/public-files.test.sh",
+    "tests/cli/public-user-receipt.test.ts",
     "tests/cli/publishability.test.sh",
     "tests/cli/published-commit-gate.test.ts",
+    "tests/cli/push-check-export.test.ts",
     "tests/cli/push-identity-startup.test.ts",
     "tests/cli/push-latency.test.ts",
+    "tests/cli/pwdi-handoff.test.ts",
+    "tests/cli/pysafe-inline.test.ts",
+    "tests/cli/rch-cycle.test.ts",
+    "tests/cli/rch-reclaim-schedule.test.ts",
     "tests/cli/readme-check.test.ts",
     "tests/cli/readme-extensions.test.ts",
     "tests/cli/real_home_journey_signed_test.py",
+    "tests/cli/receipt-package.test.ts",
+    "tests/cli/red-main-land.test.ts",
+    "tests/cli/reducer.test.ts",
+    "tests/cli/ref-txn-bead.test.sh",
+    "tests/cli/regex-budget-reference.test.ts",
+    "tests/cli/regex-budget.test.ts",
     "tests/cli/regexploit-range-repo.test.sh",
     "tests/cli/release-advance-auto.test.ts",
     "tests/cli/release-advance-reparent.test.sh",
     "tests/cli/release-advance-reserve.test.ts",
+    "tests/cli/release-advance.test.ts",
     "tests/cli/release-cutter-lock.test.sh",
     "tests/cli/release-local-advance-installers.test.ts",
     "tests/cli/release-local-chain.test.ts",
+    "tests/cli/release-local-deadline.test.ts",
     "tests/cli/release-local-fixture.test.ts",
     "tests/cli/release-local-install.test.ts",
     "tests/cli/release-local-resume.test.ts",
+    "tests/cli/release-local.test.ts",
     "tests/cli/release-mldsa.test.ts",
+    "tests/cli/release-next-version.test.ts",
     "tests/cli/release-notes-exempt.test.ts",
     "tests/cli/release-notes.test.ts",
+    "tests/cli/release-pack-loop.test.ts",
     "tests/cli/release-private-paths.test.ts",
+    "tests/cli/release-ready.test.ts",
     "tests/cli/release-retain.test.ts",
     "tests/cli/release-shipped.test.ts",
+    "tests/cli/release-suite-lease.test.ts",
     "tests/cli/release-train-auth.test.ts",
     "tests/cli/release-train-concurrency.test.ts",
+    "tests/cli/release-train.test.sh",
     "tests/cli/release-validate-tag.test.sh",
+    "tests/cli/release-verdict-batch.test.ts",
+    "tests/cli/release-verdict-reuse.test.sh",
     "tests/cli/release-verdict-selfcopy.test.sh",
     "tests/cli/release-verdict-start-env.test.ts",
     "tests/cli/release-verdict.test.sh",
     "tests/cli/repair-skills.test.ts",
+    "tests/cli/repair.test.ts",
     "tests/cli/repeat-stats.test.ts",
     "tests/cli/repo-index-repair.test.ts",
     "tests/cli/repo-layout.test.sh",
     "tests/cli/repo-writer.test.ts",
     "tests/cli/report-inject-job.test.ts",
+    "tests/cli/repro-check.test.ts",
     "tests/cli/reservation-age.test.ts",
+    "tests/cli/reservations-reslease1.test.ts",
     "tests/cli/restart-lifecycle.test.ts",
     "tests/cli/retention-proof-partial.test.ts",
     "tests/cli/retention.test.ts",
+    "tests/cli/review-route.test.ts",
+    "tests/cli/review-state-refuse.test.ts",
+    "tests/cli/review-state-seam.test.ts",
+    "tests/cli/review-state.test.ts",
+    "tests/cli/ripsend-sweep.test.ts",
     "tests/cli/route-distinct-family.test.ts",
     "tests/cli/rule-calibration.test.ts",
     "tests/cli/rule-class-source.test.ts",
     "tests/cli/rule-retirement.test.ts",
+    "tests/cli/rule-review-cli.test.ts",
     "tests/cli/rule-review.test.ts",
+    "tests/cli/runtime.test.ts",
     "tests/cli/rx2-rules.test.ts",
+    "tests/cli/save.test.ts",
+    "tests/cli/savefirst-pre-push.test.sh",
     "tests/cli/sbom.test.ts",
+    "tests/cli/scene-license.test.ts",
     "tests/cli/scope-admission.test.ts",
     "tests/cli/scope-gate.test.ts",
+    "tests/cli/scratch-apply-report.test.ts",
     "tests/cli/scratch-bins.test.ts",
     "tests/cli/scratch-budget.test.ts",
+    "tests/cli/scratch-capability.test.ts",
     "tests/cli/scratch-durability-facts.test.ts",
+    "tests/cli/scratch-durability.test.ts",
     "tests/cli/scratch-gap.test.ts",
     "tests/cli/scratch-gates.test.ts",
     "tests/cli/scratch-held-scan.test.ts",
+    "tests/cli/scratch-incarnation.test.ts",
     "tests/cli/scratch-lsof-load.test.ts",
     "tests/cli/scratch-mine.test.ts",
     "tests/cli/scratch-mount-admit.test.ts",
     "tests/cli/scratch-nested.test.ts",
     "tests/cli/scratch-network-mount.test.ts",
     "tests/cli/scratch-off-mount.test.sh",
+    "tests/cli/scratch-orphan-reap-signals.test.ts",
+    "tests/cli/scratch-orphan-reap.test.ts",
     "tests/cli/scratch-owner-pid.test.ts",
     "tests/cli/scratch-owner-root.test.ts",
     "tests/cli/scratch-plan-bounds.test.ts",
+    "tests/cli/scratch-plan-budget.test.ts",
     "tests/cli/scratch-reaper-batch.test.ts",
     "tests/cli/scratch-reaper-scan-record.test.ts",
+    "tests/cli/scratch-reaper-symlink.test.ts",
     "tests/cli/scratch-reaperfix.test.ts",
     "tests/cli/scratch-reaperread.test.ts",
+    "tests/cli/scratch-release-now.test.ts",
     "tests/cli/scratch-release-rehomed.test.ts",
     "tests/cli/scratch-ro.test.ts",
+    "tests/cli/scratch-roots.test.ts",
     "tests/cli/scratch-seat-budget.test.ts",
     "tests/cli/scratch-seat-identity.test.ts",
+    "tests/cli/scratch-seat-owner.test.ts",
     "tests/cli/scratch-starve.test.ts",
     "tests/cli/scratch-unreadable-root.test.ts",
     "tests/cli/scratch-users.test.ts",
     "tests/cli/scratch-world.test.ts",
+    "tests/cli/scratch.test.ts",
     "tests/cli/sdlc-bead-lint.test.ts",
     "tests/cli/sdlc-frontier-brief.test.ts",
+    "tests/cli/sdlc-tick-loop.test.ts",
     "tests/cli/seat-identity-eval.test.ts",
+    "tests/cli/seat-job-list.test.ts",
+    "tests/cli/seat-job.test.ts",
+    "tests/cli/seat-state.test.ts",
     "tests/cli/seat-tmpdir.test.ts",
     "tests/cli/secrets-doctor.test.ts",
+    "tests/cli/selfdrive-dispatch.test.ts",
+    "tests/cli/selfdrive-live.test.sh",
+    "tests/cli/selfdrive-release-asset.test.ts",
     "tests/cli/send-admission.test.ts",
     "tests/cli/send-completion.test.ts",
     "tests/cli/send-consumed.test.ts",
@@ -491,6 +770,7 @@
     "tests/cli/service-load-watch-env.test.ts",
     "tests/cli/service-run-admission.test.ts",
     "tests/cli/service-run.test.ts",
+    "tests/cli/service.test.ts",
     "tests/cli/services.test.ts",
     "tests/cli/session-doctor.test.ts",
     "tests/cli/session-registry.test.ts",
@@ -498,38 +778,62 @@
     "tests/cli/setup-tools.test.ts",
     "tests/cli/sha.test.ts",
     "tests/cli/shipped-config-portability.test.ts",
+    "tests/cli/shipsignal.test.ts",
     "tests/cli/site-catalog.test.ts",
+    "tests/cli/site-gap-status.test.ts",
+    "tests/cli/site-new-story.test.ts",
     "tests/cli/site-new.test.ts",
+    "tests/cli/site-publish.test.ts",
     "tests/cli/site-remote-asset.test.ts",
+    "tests/cli/site-render-visuals.test.ts",
+    "tests/cli/site-render.test.ts",
+    "tests/cli/site-repro-cli.test.ts",
     "tests/cli/site-review.test.ts",
     "tests/cli/site-score.test.ts",
     "tests/cli/site-visuals.test.ts",
     "tests/cli/skill-canary.test.ts",
+    "tests/cli/skill-discover-default.test.ts",
+    "tests/cli/skill-discover.test.ts",
     "tests/cli/skill-embed.test.ts",
     "tests/cli/skill-find.test.ts",
+    "tests/cli/skill-index-cli.test.ts",
+    "tests/cli/skill-index-search.test.ts",
+    "tests/cli/skill-manual.test.ts",
     "tests/cli/skill-mine-cass-timeout.test.ts",
     "tests/cli/skill-mine-coverage.test.ts",
     "tests/cli/skill-mine-owner.test.ts",
     "tests/cli/skill-mine-page.test.ts",
     "tests/cli/skill-mine-scope.test.ts",
     "tests/cli/skill-mine-status.test.ts",
+    "tests/cli/skill-mine.test.ts",
     "tests/cli/skill-refs.test.ts",
+    "tests/cli/skill-set.test.ts",
     "tests/cli/skill-stations.test.ts",
     "tests/cli/skills-sections.test.ts",
     "tests/cli/slice-verify-docker.test.ts",
+    "tests/cli/sloppy-track.test.ts",
+    "tests/cli/snapshot-publication.test.py",
     "tests/cli/source-authority.test.ts",
+    "tests/cli/spawn-smoke.test.ts",
+    "tests/cli/staged-gates-jsm.test.sh",
     "tests/cli/staged-readme.test.sh",
+    "tests/cli/stale-worktree-boundaries.test.sh",
     "tests/cli/stale-worktree-doctor.test.ts",
     "tests/cli/stale-worktree-speed.test.ts",
+    "tests/cli/stale-worktree.test.sh",
     "tests/cli/stash-janitor.test.ts",
     "tests/cli/state-root.test.ts",
     "tests/cli/state.test.ts",
+    "tests/cli/stock-process-capabilities.test.ts",
     "tests/cli/storage-root-gate.test.sh",
     "tests/cli/suite-lease-owner.test.sh",
     "tests/cli/suite-runtime.test.sh",
     "tests/cli/sync-check.test.sh",
+    "tests/cli/tag-after-green.test.sh",
     "tests/cli/tag-sweep.test.sh",
+    "tests/cli/tern-daemon-doctor.test.ts",
     "tests/cli/tern-docs-census.test.ts",
+    "tests/cli/tern-events.test.ts",
     "tests/cli/tern-sdk.test.ts",
     "tests/cli/tern-surface.test.ts",
     "tests/cli/test-budget.test.ts",
@@ -537,17 +841,23 @@
     "tests/cli/test-preload.test.ts",
     "tests/cli/test-quarantine.test.ts",
     "tests/cli/test-runner-scratch.test.ts",
+    "tests/cli/test-runner.test.ts",
     "tests/cli/test-scope-doctor.test.ts",
+    "tests/cli/test-tiers.test.ts",
+    "tests/cli/test-verdict.test.ts",
     "tests/cli/tmp-redirect.test.ts",
+    "tests/cli/tmux-cutover.test.ts",
     "tests/cli/tool-gating.test.ts",
     "tests/cli/tool-update-managed-tern.test.ts",
     "tests/cli/tool-update.test.ts",
+    "tests/cli/toolbox-atlas-wiring.test.ts",
     "tests/cli/toolcall-corpus.test.ts",
     "tests/cli/toolchain-contract.test.ts",
     "tests/cli/tools-catalog.test.ts",
     "tests/cli/tools-gaps.test.ts",
     "tests/cli/tools-manifest.test.ts",
     "tests/cli/tracker-recovery.test.ts",
+    "tests/cli/ttsr-harness.test.ts",
     "tests/cli/turn-save.test.ts",
     "tests/cli/typecheck.test.ts",
     "tests/cli/ubs-single-file-verdict.test.ts",
@@ -559,6 +869,7 @@
     "tests/cli/verify-count-newline.test.ts",
     "tests/cli/verify-cross-repo.test.ts",
     "tests/cli/verify-deps.test.ts",
+    "tests/cli/verify-depswalk.test.ts",
     "tests/cli/verify-expect-head.test.ts",
     "tests/cli/verify-export-adapter.test.ts",
     "tests/cli/verify-export-binds-bead.test.ts",
@@ -566,8 +877,11 @@
     "tests/cli/verify-export.test.ts",
     "tests/cli/verify-failures-head.test.ts",
     "tests/cli/verify-landed-blocked.test.ts",
+    "tests/cli/verify-lane-portability.test.ts",
+    "tests/cli/verify-ledger-rebind.test.ts",
     "tests/cli/verify-ledger.test.ts",
     "tests/cli/verify-lesson-class.test.ts",
+    "tests/cli/verify-lessons.test.ts",
     "tests/cli/verify-livelesson.test.ts",
     "tests/cli/verify-mail-probe.test.ts",
     "tests/cli/verify-migration-count.test.ts",
@@ -576,19 +890,27 @@
     "tests/cli/verify-plant-parent.test.ts",
     "tests/cli/verify-published.test.ts",
     "tests/cli/verify-readback-predicate.test.ts",
+    "tests/cli/verify-refusal-acts.test.ts",
     "tests/cli/verify-replay-env.test.ts",
+    "tests/cli/verify-selector-match.test.ts",
     "tests/cli/verify-self-replay-gate.test.ts",
     "tests/cli/verify-self-replay.test.ts",
     "tests/cli/verify-shape.test.ts",
     "tests/cli/verify-vacuous.test.ts",
+    "tests/cli/verify.test.ts",
+    "tests/cli/wallclock-check.test.sh",
     "tests/cli/watch-actuator.test.ts",
     "tests/cli/watchtop.test.ts",
+    "tests/cli/wip-limit.test.ts",
     "tests/cli/wipclaim.test.ts",
     "tests/cli/work-doctor-stranded.test.ts",
     "tests/cli/work-doctor.test.ts",
     "tests/cli/work-projection.test.ts",
     "tests/cli/workrootleak1.test.ts",
+    "tests/cli/worktree-resync.test.sh",
     "tests/fleet-guard/flywheel-reclaim.test.ts",
+    "tests/fleet-guard/git.test.ts",
+    "tests/fleet-guard/kit-flywheel-bead-lint.test.ts",
     "tests/fleet-guard/kit-flywheel-native.test.ts",
     "tests/fleet-guard/plutil.test.ts",
     "tests/fleet-guard/prbranch-planted.test.ts",
@@ -596,6 +918,10 @@
     "tests/fleet-guard/reservations.live.test.ts",
     "tests/fleet-guard/reservations.test.ts",
     "tests/fleet-guard/trace-redaction.test.ts",
+    "tests/fleet-guard/write-own.test.ts",
+    "tests/kit-gate/affected_gate_test.py",
+    "tests/pipeline/acceptance-grammar.test.ts",
+    "tests/pipeline/admit-defer.test.ts",
     "tests/pipeline/admit-disk-volume.test.ts",
     "tests/pipeline/admit-mount.test.ts",
     "tests/pipeline/admit-paths.test.ts",
@@ -606,25 +932,30 @@
     "tests/pipeline/andon.test.ts",
     "tests/pipeline/builder-evidence.test.ts",
     "tests/pipeline/cancel.test.ts",
+    "tests/pipeline/candidate-prepush.test.ts",
     "tests/pipeline/claim-release-labels.test.ts",
     "tests/pipeline/commit-format.test.ts",
     "tests/pipeline/conveyor-metric.test.ts",
     "tests/pipeline/custody-holder.test.ts",
     "tests/pipeline/default-budget.test.ts",
+    "tests/pipeline/effect-key.test.ts",
     "tests/pipeline/fragment-owned.test.ts",
     "tests/pipeline/fresh-gate-names.test.ts",
     "tests/pipeline/gate-approval.test.ts",
     "tests/pipeline/harness-mode.test.ts",
     "tests/pipeline/identity-fill.test.ts",
+    "tests/pipeline/intent-journal.test.ts",
     "tests/pipeline/keep-partial.test.ts",
     "tests/pipeline/label-prefill.test.ts",
     "tests/pipeline/labels.test.ts",
+    "tests/pipeline/land-ab.test.ts",
     "tests/pipeline/land-classify.test.ts",
     "tests/pipeline/land-fresh-gate-unjudged.test.ts",
     "tests/pipeline/land-lease.test.ts",
     "tests/pipeline/land-parent-changed.test.ts",
     "tests/pipeline/land-pr-route.test.ts",
     "tests/pipeline/land-reparent-publication.test.ts",
+    "tests/pipeline/land-reparent.test.ts",
     "tests/pipeline/live-station.test.ts",
     "tests/pipeline/misc.test.ts",
     "tests/pipeline/negatives.test.ts",
@@ -635,10 +966,15 @@
     "tests/pipeline/packet-budget.test.ts",
     "tests/pipeline/packet.test.ts",
     "tests/pipeline/paths-extend.test.ts",
+    "tests/pipeline/plan-bunfs.test.ts",
     "tests/pipeline/pre-review-gate.test.ts",
+    "tests/pipeline/pre-review-ratchet.test.ts",
     "tests/pipeline/provider-refusal.test.ts",
     "tests/pipeline/release-defer.test.ts",
+    "tests/pipeline/release-repro-receipt.test.ts",
+    "tests/pipeline/reparent.test.ts",
     "tests/pipeline/replay-env.test.ts",
+    "tests/pipeline/reservation-defer.test.ts",
     "tests/pipeline/resume-models.test.ts",
     "tests/pipeline/reuse-candidate.test.ts",
     "tests/pipeline/review-bind.test.ts",
@@ -648,16 +984,21 @@
     "tests/pipeline/role-deadline.test.ts",
     "tests/pipeline/role-defaults.test.ts",
     "tests/pipeline/role-diagnostics.test.ts",
+    "tests/pipeline/role-exit-late.test.ts",
     "tests/pipeline/role-failed-reason.test.ts",
     "tests/pipeline/role-fallback-refusal.test.ts",
     "tests/pipeline/role-fallback.test.ts",
+    "tests/pipeline/role-input-boundary.test.ts",
     "tests/pipeline/role-ttsr.test.ts",
     "tests/pipeline/role-usage.test.ts",
+    "tests/pipeline/round-cap.test.ts",
     "tests/pipeline/run.test.ts",
     "tests/pipeline/second-review.test.ts",
+    "tests/pipeline/serve-pool.test.ts",
     "tests/pipeline/serve-spend.test.ts",
     "tests/pipeline/serve.test.ts",
     "tests/pipeline/spawn-race.test.ts",
+    "tests/pipeline/spec-preview.test.ts",
     "tests/pipeline/stats.test.ts",
     "tests/pipeline/streak.test.ts",
     "tests/pipeline/terminal-release.test.ts",
@@ -672,6 +1013,10 @@
     "tests/scripts/bead_paths_census_test.py",
     "tests/scripts/beads_place_test.py",
     "tests/scripts/br_init_check_test.py",
+    "tests/scripts/br_update_lint_repair_test.py",
+    "tests/scripts/check-plan-register_test.py",
+    "tests/scripts/checker_contract_lists_test.py",
+    "tests/scripts/ci_only_coverage_test.py",
     "tests/scripts/ci_shard_coverage_test.py",
     "tests/scripts/declared_suite_test.py",
     "tests/scripts/fresh_gate_ledger_test.py",
@@ -685,15 +1030,20 @@
     "tests/scripts/kitlib_lock_test.py",
     "tests/scripts/kitlib_poll_test.py",
     "tests/scripts/kitlib_proc_test.py",
+    "tests/scripts/kitlib_ratchet_test.py",
+    "tests/scripts/kitlib_run_test.py",
     "tests/scripts/kitlib_tmp_signal_test.py",
     "tests/scripts/kitlib_tmp_test.py",
     "tests/scripts/kitlib_tools_test.py",
     "tests/scripts/mission_pillar_plan_test.py",
     "tests/scripts/omp_update_verdict_test.py",
     "tests/scripts/pysafe_check_test.py",
+    "tests/scripts/pysafe_test.py",
     "tests/scripts/regexploit-gate_test.py",
+    "tests/scripts/release_reuse_test.py",
     "tests/scripts/sources_test.py",
     "tests/scripts/suite_hermetic_env_test.py",
+    "tests/scripts/suite_metrics_test.py",
     "tests/scripts/suite_worker_lease_test.py",
     "tests/scripts/tempsafe_check_test.py",
     "tests/scripts/writewatch_census_test.py",
@@ -722,6 +1072,11 @@
     "extensions/delete-effect-admission.test.ts": {
       "elapsed_s": 0.437,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "extensions/deploy-guard.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "extensions/ee-ambient-session-start.test.ts": {
@@ -789,6 +1144,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "extensions/kit-flywheel-guard.test.ts": {
+      "elapsed_s": 10.521,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "extensions/kit-goal-keepalive.test.ts": {
       "elapsed_s": 0.389,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -797,6 +1157,11 @@
     "extensions/kit-goal-state.test.ts": {
       "elapsed_s": 0.846,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "extensions/kit-grill-ready.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "extensions/kit-guard-optin.test.ts": {
@@ -823,6 +1188,11 @@
       "elapsed_s": 1.299,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "extensions/kit-save-guard.test.ts": {
+      "elapsed_s": 21.494,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "extensions/kit-seat-identity.test.ts": {
       "elapsed_s": 0.634,
@@ -1019,6 +1389,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/advance-race.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/affected-tests.test.ts": {
+      "elapsed_s": 25.57,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/agent-chrome.test.ts": {
       "elapsed_s": 0.988,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1054,6 +1434,26 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/annus-local-build.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/annus-local-serve.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/annus-parity-compare.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/annus-wave1-integration.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/apply-extensions.test.ts": {
       "elapsed_s": 6.813,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1064,10 +1464,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/apply-policy-drift.test.ts": {
+      "elapsed_s": 23.734,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/apply-policy-fp72.135.1.23.test.ts": {
       "elapsed_s": 2.704,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/apply-policy.test.ts": {
+      "elapsed_s": 130.193,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
     },
     "tests/cli/apply-rules-fleet.test.ts": {
       "elapsed_s": 2.839,
@@ -1079,6 +1489,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/approval-command.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/approval-large-diff.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/archive-compile.test.ts": {
       "elapsed_s": 8.287,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1087,6 +1507,11 @@
     "tests/cli/audit.test.ts": {
       "elapsed_s": 6.62,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/author-verify.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/autocut-advance-autoland.test.sh": {
@@ -1104,10 +1529,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/autocut-preflight-bound.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/autocut-stale-draft.test.ts": {
       "elapsed_s": 1.593,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/autocut.test.sh": {
+      "elapsed_s": 84.969,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/autocut.test.ts": {
       "elapsed_s": 1.303,
@@ -1129,6 +1564,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/bead-acceptance-intake.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/bead-lint.test.ts": {
       "elapsed_s": 7.559,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1143,6 +1583,26 @@
       "elapsed_s": 0.694,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/bead-read-nolock.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/bead-replayable.test.ts": {
+      "elapsed_s": 32.34,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/beads-migrate.test.ts": {
+      "elapsed_s": 14.673,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/beads-policy.test.ts": {
+      "elapsed_s": 13.428,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/board-findings-audit.test.ts": {
       "elapsed_s": 0.59,
@@ -1219,6 +1679,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/br-shim.test.sh": {
+      "elapsed_s": 55.408,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/br-shim.test.ts": {
+      "elapsed_s": 52.698,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/brief.test.ts": {
       "elapsed_s": 7.051,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1229,9 +1699,19 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/build-manifest-archive.test.sh": {
+      "elapsed_s": 18.519,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/cache-retain.test.ts": {
       "elapsed_s": 3.825,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/callback-native.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/candidate-failure.test.sh": {
@@ -1259,19 +1739,74 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/check-pushed-beads.test.sh": {
+      "elapsed_s": 42.29,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/check-pushed-on-main.test.sh": {
       "elapsed_s": 0.637,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/check-staged-br-init.test.sh": {
+      "elapsed_s": 21.159,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/check-staged-fragments.test.sh": {
       "elapsed_s": 12.898,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/check-staged-imports.test.sh": {
+      "elapsed_s": 62.363,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-kitlib-replay.test.sh": {
+      "elapsed_s": 70.756,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-kitlib-reversal.test.sh": {
+      "elapsed_s": 30.192,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-kitlib.test.sh": {
+      "elapsed_s": 75.097,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-module-size.test.sh": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/check-staged-pysafe.test.sh": {
+      "elapsed_s": 17.895,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-regexploit.test.sh": {
+      "elapsed_s": 12.071,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/check-staged-tempsafe.test.sh": {
+      "elapsed_s": 11.418,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/check-tap-owner.test.sh": {
       "elapsed_s": 0.485,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/checkout-hooks.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/checkout-reap.test.ts": {
@@ -1354,6 +1889,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/commands.test.ts": {
+      "elapsed_s": 24.916,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/commit-bead-checkout.test.ts": {
       "elapsed_s": 2.926,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1364,19 +1904,69 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/commit-gate.test.sh": {
+      "elapsed_s": 10.927,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/commit-gate.test.ts": {
+      "elapsed_s": 13.66,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/commit-imports.test.sh": {
+      "elapsed_s": 39.168,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/commit-msg-bead.test.sh": {
       "elapsed_s": 1.906,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/commit-preflight-export.test.ts": {
+      "elapsed_s": 51.822,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/commit-preflight-load.test.py": {
       "elapsed_s": 0.533,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/commit-preflight.test.sh": {
+      "elapsed_s": 67.759,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/composer-state-nonrepo.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/context.test.ts": {
+      "elapsed_s": 24.456,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/converge-preflight.test.ts": {
       "elapsed_s": 0.984,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/converge-yes.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/converge.test.ts": {
+      "elapsed_s": 30.996,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/conveyor-oracle-lane.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/conveyor-stopgaps.test.sh": {
@@ -1394,6 +1984,21 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/credits-derived.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/credits-readme.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/credits.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/deadline-auto.test.ts": {
       "elapsed_s": 0.515,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1409,6 +2014,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/deploy-step.test.sh": {
+      "elapsed_s": 18.021,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/derived-check.test.sh": {
       "elapsed_s": 0.493,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1423,6 +2033,11 @@
       "elapsed_s": 5.652,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/diagnostics.test.ts": {
+      "elapsed_s": 11.635,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/disk-admission.test.py": {
       "elapsed_s": 2.286,
@@ -1448,6 +2063,11 @@
       "elapsed_s": 2.069,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/docs.test.ts": {
+      "elapsed_s": 95.787,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/doctor-access.test.ts": {
       "elapsed_s": 0.897,
@@ -1478,6 +2098,21 @@
       "elapsed_s": 0.607,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/e2e-provider.test.ts": {
+      "elapsed_s": 59.796,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/e2e-signal.test.ts": {
+      "elapsed_s": 125.818,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
+    "tests/cli/e2e-ttsr-retry.test.ts": {
+      "elapsed_s": 52.879,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/echo-literal-rules.test.ts": {
       "elapsed_s": 0.55,
@@ -1529,6 +2164,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/ergo1-r-011.test.ts": {
+      "elapsed_s": 15.628,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/ergo1-r-013.test.ts": {
       "elapsed_s": 1.782,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1569,6 +2209,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/external-live.test.ts": {
+      "elapsed_s": 70.229,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/false-fire.test.ts": {
+      "elapsed_s": 17.432,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/file-modes.test.sh": {
       "elapsed_s": 0.401,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1583,6 +2233,11 @@
       "elapsed_s": 0.639,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/fixed-env.test.ts": {
+      "elapsed_s": 46.23,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/fixture-copy.test.ts": {
       "elapsed_s": 0.832,
@@ -1609,6 +2264,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/flake-quarantine.test.ts": {
+      "elapsed_s": 138.085,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
     "tests/cli/fleet-flywheel-doctor.test.ts": {
       "elapsed_s": 4.424,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1623,6 +2283,11 @@
       "elapsed_s": 1.211,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/fleet-lessons.test.ts": {
+      "elapsed_s": 15.076,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/fleet-liveset.test.ts": {
       "elapsed_s": 4.987,
@@ -1674,6 +2339,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/fresh-gate-admission.test.ts": {
+      "elapsed_s": 20.529,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/fresh-gate-base.test.ts": {
       "elapsed_s": 1.378,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1683,6 +2353,16 @@
       "elapsed_s": 2.629,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/fresh-gate-deadline.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/fresh-gate-dispatch.test.ts": {
+      "elapsed_s": 29.219,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/fresh-gate-full-reuse.test.ts": {
       "elapsed_s": 21.859,
@@ -1699,6 +2379,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/fresh-gate-load.test.ts": {
+      "elapsed_s": 22.907,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/fresh-gate-manifest.test.ts": {
       "elapsed_s": 12.722,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1712,6 +2397,11 @@
     "tests/cli/fresh-gate-remote-load.test.ts": {
       "elapsed_s": 12.676,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/fresh-gate-remote.test.sh": {
+      "elapsed_s": 57.376,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/fresh-gate-shimpath.test.sh": {
@@ -1734,9 +2424,74 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/frontend-gate.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/frontend-headline.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/frontend-needs-env.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/frontend-story.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/full-suite-complement.test.sh": {
+      "elapsed_s": 171.381,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
     "tests/cli/full-suite-long-tier.test.ts": {
       "elapsed_s": 39.545,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-remote.test.ts": {
+      "elapsed_s": 190.523,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
+    "tests/cli/full-suite-verdict-flakes.test.ts": {
+      "elapsed_s": 78.878,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-guards.test.sh": {
+      "elapsed_s": 19.684,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-incomplete.test.sh": {
+      "elapsed_s": 108.818,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-repo-path.test.sh": {
+      "elapsed_s": 18.828,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-rerun.test.sh": {
+      "elapsed_s": 71.666,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-roots.test.sh": {
+      "elapsed_s": 39.896,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/full-suite-verdict-sbh.test.ts": {
+      "elapsed_s": 26.068,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/full-suite-verdict-shim-path.test.ts": {
@@ -1764,10 +2519,25 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/gate-events.test.sh": {
+      "elapsed_s": 10.802,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/gate-finding-channel.test.sh": {
       "elapsed_s": 0.477,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/gate-plane.test.ts": {
+      "elapsed_s": 18.872,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/gate-wiring.test.sh": {
+      "elapsed_s": 20.23,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/get-sh.test.ts": {
       "elapsed_s": 1.572,
@@ -1794,6 +2564,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/goal-state-retire.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/grader-next-sources/cc-gaps.test.ts": {
       "elapsed_s": 0.336,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1807,6 +2582,16 @@
     "tests/cli/grader-next.test.ts": {
       "elapsed_s": 0.789,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/graph-hygiene-repair.test.ts": {
+      "elapsed_s": 0.08,
+      "measured_at": "2026-12-19T06:50:00Z",
+      "tier": "tier0"
+    },
+    "tests/cli/graph-hygiene.test.ts": {
+      "elapsed_s": 0.08,
+      "measured_at": "2026-12-19T06:50:00Z",
       "tier": "tier0"
     },
     "tests/cli/guides.test.ts": {
@@ -1839,19 +2624,74 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/heavy.test.ts": {
+      "elapsed_s": 14.724,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/holder-liveness.test.ts": {
       "elapsed_s": 0.765,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/hook-chain-migrate.test.sh": {
+      "elapsed_s": 45.371,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/hook-git-env.test.sh": {
       "elapsed_s": 2.57,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/hook-helper-missing.test.ts": {
+      "elapsed_s": 19.627,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-refresh.test.ts": {
+      "elapsed_s": 84.036,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-c-citation.test.ts": {
+      "elapsed_s": 26.14,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-c-gap.test.ts": {
+      "elapsed_s": 22.972,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-h-citation.test.ts": {
+      "elapsed_s": 17.642,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-h-gap.test.ts": {
+      "elapsed_s": 19.461,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-k-citation.test.ts": {
+      "elapsed_s": 31.619,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-k-gap.test.ts": {
+      "elapsed_s": 18.112,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/hook-retirement-owner.test.ts": {
       "elapsed_s": 12.257,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/hook-retirement-shipped.test.ts": {
+      "elapsed_s": 21.319,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/hook-runner-mode.test.sh": {
@@ -1889,6 +2729,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/index-lock.test.ts": {
+      "elapsed_s": 11.091,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/infra.test.ts": {
       "elapsed_s": 0.342,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1904,15 +2749,70 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/install-commit-msg-bead-integration.test.sh": {
+      "elapsed_s": 29.037,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/install-commit-msg-bead-repair.test.sh": {
+      "elapsed_s": 53.246,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/install-commit-msg-bead.test.sh": {
+      "elapsed_s": 55.105,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/install-flags.test.sh": {
       "elapsed_s": 0.937,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/install-gate-bootstrap.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/install-hook-exclude.test.sh": {
+      "elapsed_s": 65.461,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/install-hook-helper.test.sh": {
+      "elapsed_s": 15.666,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/install-hook-retire-shipped.test.sh": {
+      "elapsed_s": 28.738,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/install-hooks.test.ts": {
+      "elapsed_s": 30.575,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/install-sync-check.test.sh": {
       "elapsed_s": 0.694,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/install-verify.test.sh": {
+      "elapsed_s": 17.041,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/installer-bootstrap.test.ts": {
+      "elapsed_s": 23.987,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/installer.test.sh": {
+      "elapsed_s": 77.909,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/intake-prior-dir.test.ts": {
       "elapsed_s": 0.89,
@@ -1929,6 +2829,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/integrations.test.ts": {
+      "elapsed_s": 100.089,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/intel-probe-serialize.test.sh": {
       "elapsed_s": 0.864,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1939,6 +2844,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/kit-commit.test.ts": {
+      "elapsed_s": 71.039,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kit-flywheel-guard-runtime.test.ts": {
+      "elapsed_s": 53.343,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/kit-postcheck-detail.test.ts": {
       "elapsed_s": 0.404,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -1947,6 +2862,41 @@
     "tests/cli/kit-release.test.ts": {
       "elapsed_s": 2.723,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-sdk-lifecycle.test.ts": {
+      "elapsed_s": 23.765,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kit-sdk-pty.test.ts": {
+      "elapsed_s": 14.094,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kit-seat-child-pause.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-seat-drain.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-seat-lifecycle.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-seat-receipt.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-seat.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/kit-update-copy.test.ts": {
@@ -1959,15 +2909,45 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/kit-update-hold-horizon.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/kit-update-job-deferred-live.test.ts": {
+      "elapsed_s": 39.551,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kit-update-job-hook-evidence.test.ts": {
+      "elapsed_s": 65.628,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kit-update-job.test.ts": {
+      "elapsed_s": 77.465,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/kit-update-mldsa.test.ts": {
       "elapsed_s": 1.751,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/kit-update-nplus-two.test.ts": {
+      "elapsed_s": 396.321,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
     "tests/cli/kit-update-reconcile.test.ts": {
       "elapsed_s": 2.269,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/kit-update.test.ts": {
+      "elapsed_s": 548.519,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
     },
     "tests/cli/kitlib-artifact.test.ts": {
       "elapsed_s": 1.43,
@@ -2009,6 +2989,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/kitlib-run.test.ts": {
+      "elapsed_s": 24.164,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/kitlib-tmp-realroot.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/kitlib-tmp.test.ts": {
       "elapsed_s": 7.62,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2018,6 +3008,31 @@
       "elapsed_s": 5.042,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/land-2.test.ts": {
+      "elapsed_s": 34.857,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-3.test.ts": {
+      "elapsed_s": 30.924,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-4.test.ts": {
+      "elapsed_s": 26.19,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-5.test.ts": {
+      "elapsed_s": 39.58,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-6.test.ts": {
+      "elapsed_s": 21.174,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/land-7.test.ts": {
       "elapsed_s": 17.295,
@@ -2029,9 +3044,39 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/land-authored-on.test.ts": {
+      "elapsed_s": 41.141,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-board-reservations.test.ts": {
+      "elapsed_s": 12.657,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-chain.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/land-checkout-detail.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/land-checkroot.test.ts": {
       "elapsed_s": 10.53,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/land-close.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/land-custody-stranded.test.ts": {
+      "elapsed_s": 10.731,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/land-exact-parent-release.test.ts": {
@@ -2094,6 +3139,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/land-lock.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/land-message-trailers.test.ts": {
       "elapsed_s": 5.808,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2113,6 +3163,11 @@
       "elapsed_s": 16.542,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
+    },
+    "tests/cli/land-pubenv.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
     },
     "tests/cli/land-push-check-diag.test.ts": {
       "elapsed_s": 6.769,
@@ -2139,6 +3194,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/land-release-probes.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/land-release-qualification.test.ts": {
       "elapsed_s": 0.645,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2147,6 +3207,11 @@
     "tests/cli/land-release.test.ts": {
       "elapsed_s": 6.831,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/land-review-deadline.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/land-service-owner.test.ts": {
@@ -2164,6 +3229,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/land-tracker-move.test.ts": {
+      "elapsed_s": 12.133,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/land-verdict.test.ts": {
       "elapsed_s": 0.433,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2174,9 +3244,39 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/land.test.ts": {
+      "elapsed_s": 47.538,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/launcher-table-fixture.test.ts": {
       "elapsed_s": 1.488,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/learnloop-doctor.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/learnloop-fleet.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/learnloop-hindsight.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/learnloop-rows.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/learnloop-schema.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/ledger-cap.test.ts": {
@@ -2229,6 +3329,26 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/long-tier-coverage.test.sh": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/loop-close-br.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/loop-close.test.ts": {
+      "elapsed_s": 14.644,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/lsp-readiness.test.ts": {
+      "elapsed_s": 116.321,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/lsp-rpc-receipt.test.ts": {
       "elapsed_s": 0.297,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2244,6 +3364,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/mcp-probe.test.ts": {
+      "elapsed_s": 67.983,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/mcp-readiness.test.ts": {
       "elapsed_s": 1.758,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2253,6 +3378,11 @@
       "elapsed_s": 0.44,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/mechanical-admission.test.ts": {
+      "elapsed_s": 36.689,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/memory-audit.test.ts": {
       "elapsed_s": 0.237,
@@ -2273,6 +3403,11 @@
       "elapsed_s": 0.547,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/migrate.test.ts": {
+      "elapsed_s": 62.988,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/milestone-launch.test.ts": {
       "elapsed_s": 0.747,
@@ -2309,10 +3444,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/mine-resume.test.ts": {
+      "elapsed_s": 22.636,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/mine-transcripts.test.ts": {
       "elapsed_s": 0.983,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/mine.test.ts": {
+      "elapsed_s": 17.113,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/mission-anchor.test.ts": {
       "elapsed_s": 0.346,
@@ -2334,6 +3479,21 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/model-ledger.test.ts": {
+      "elapsed_s": 63.177,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/module-ceiling-packet.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/mountpoint-guard.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/mutants.test.ts": {
       "elapsed_s": 4.069,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2344,14 +3504,49 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/native-br-preserve.test.py": {
+      "elapsed_s": 38.861,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/native-close.test.ts": {
       "elapsed_s": 0.552,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/native-guide.test.ts": {
+      "elapsed_s": 10.444,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/native-modes.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/native-scenario-count.test.ts": {
       "elapsed_s": 1.044,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/native-send-brguard.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/native-send-bridge.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/native-send-projectadd.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/native-send.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/native_candidate_test.py": {
@@ -2362,6 +3557,11 @@
     "tests/cli/negative-evidence.test.ts": {
       "elapsed_s": 0.539,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/next-selfdrive.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/next.test.ts": {
@@ -2414,6 +3614,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/openscale-lab.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/operator-snapshot.test.ts": {
       "elapsed_s": 6.864,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2424,10 +3629,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/output-ids.test.ts": {
+      "elapsed_s": 22.086,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/output.test.ts": {
       "elapsed_s": 0.296,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/outsider-bundle-release.test.ts": {
+      "elapsed_s": 11.22,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/outsider-first-check.test.ts": {
       "elapsed_s": 11.028,
@@ -2438,6 +3653,11 @@
       "elapsed_s": 0.35,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/ovnfs-land.test.ts": {
+      "elapsed_s": 13.557,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/ovnfs-shim.test.sh": {
       "elapsed_s": 1.173,
@@ -2458,6 +3678,31 @@
       "elapsed_s": 1.26,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/package-release-bundle-map.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/package-release-fixture.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/package-release-installer-closure.test.ts": {
+      "elapsed_s": 14.457,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/package-release-live.test.ts": {
+      "elapsed_s": 1299.976,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
+    "tests/cli/package-release.test.ts": {
+      "elapsed_s": 77.351,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/passfallback-replay.test.ts": {
       "elapsed_s": 0.28,
@@ -2494,6 +3739,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/pipeline-output-schema-argv.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/pipeline-output-schema.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/pipeline-replay-log.test.ts": {
       "elapsed_s": 5.101,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2509,9 +3764,69 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/plane-tern-claude-foreground.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/plane-tern.test.ts": {
       "elapsed_s": 6.939,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-admission.test.ts": {
+      "elapsed_s": 44.444,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/planning-adopt.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-backout.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-cite-target.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-cite.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-close.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-convert-shapes.test.ts": {
+      "elapsed_s": 14.296,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/planning-convert.test.ts": {
+      "elapsed_s": 36.017,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/planning-coverage-matrix.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-depends-empty.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-end-state.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/planning-kickoff.test.ts": {
@@ -2524,6 +3839,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/planning-must-enforcer.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/planning-prompts.test.ts": {
       "elapsed_s": 9.393,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2534,15 +3854,70 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/planning-round.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/planning-score.test.ts": {
       "elapsed_s": 12.034,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/planning-seal.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/planning-share-name.test.ts": {
       "elapsed_s": 12.803,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
+    },
+    "tests/cli/planning-skill-bar.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-skills.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-stations.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-successor.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-tests.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-unknowns.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-version.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-width.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/planning-zero-items.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
     },
     "tests/cli/plans-doc.test.ts": {
       "elapsed_s": 0.367,
@@ -2558,6 +3933,11 @@
       "elapsed_s": 2.983,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/portable-paths.test.ts": {
+      "elapsed_s": 15.397,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/pr-ci-gate.test.ts": {
       "elapsed_s": 25.406,
@@ -2589,6 +3969,36 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/pre-push-gate-routing.test.sh": {
+      "elapsed_s": 30.978,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/pre-push-gate-scratch.test.sh": {
+      "elapsed_s": 36.189,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/pre-push-gate-tags.test.sh": {
+      "elapsed_s": 64.863,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/pre-push-gate-verdict.test.sh": {
+      "elapsed_s": 310.357,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
+    "tests/cli/pre-push-gate.test.sh": {
+      "elapsed_s": 108.07,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/pre-push-release-verdict.test.ts": {
+      "elapsed_s": 130.784,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
     "tests/cli/preflight-descope.test.ts": {
       "elapsed_s": 1.001,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2599,19 +4009,59 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/preflight-ovnfs.test.ts": {
+      "elapsed_s": 46.659,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/preflight-untick.test.ts": {
       "elapsed_s": 3.338,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/preflight.test.ts": {
+      "elapsed_s": 25.701,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/preload-shim-race.test.sh": {
       "elapsed_s": 0.706,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/private-index-land-2.test.ts": {
+      "elapsed_s": 14.405,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/private-index-land-2b.test.ts": {
+      "elapsed_s": 13.377,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/private-index-land-2c.test.ts": {
       "elapsed_s": 14.74,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/private-index-land-3b.test.ts": {
+      "elapsed_s": 29.928,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/private-index-land-3c.test.ts": {
+      "elapsed_s": 54.368,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/private-index-land-3d.test.ts": {
+      "elapsed_s": 18.761,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/private-index-land.test.ts": {
+      "elapsed_s": 79.146,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/probe.test.ts": {
@@ -2629,6 +4079,41 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/profile-rules.test.ts": {
+      "elapsed_s": 14.483,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/project-add-liveness.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/project-add-workforce-live.test.sh": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/project-add.test.ts": {
+      "elapsed_s": 58.158,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/project-goal-big-session.test.ts": {
+      "elapsed_s": 45.597,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/project-goal-park.test.ts": {
+      "elapsed_s": 56.45,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/project-goal.test.ts": {
+      "elapsed_s": 67.418,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/project-status-all.test.ts": {
       "elapsed_s": 6.877,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2644,6 +4129,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/public-user-receipt.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/publishability.test.sh": {
       "elapsed_s": 3.783,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2654,6 +4144,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/push-check-export.test.ts": {
+      "elapsed_s": 16.841,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/push-identity-startup.test.ts": {
       "elapsed_s": 1.556,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2662,6 +4157,26 @@
     "tests/cli/push-latency.test.ts": {
       "elapsed_s": 0.786,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/pwdi-handoff.test.ts": {
+      "elapsed_s": 36.408,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/pysafe-inline.test.ts": {
+      "elapsed_s": 14.595,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/rch-cycle.test.ts": {
+      "elapsed_s": 30.381,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/rch-reclaim-schedule.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/readme-check.test.ts": {
@@ -2678,6 +4193,36 @@
       "elapsed_s": 0.912,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/receipt-package.test.ts": {
+      "elapsed_s": 12.612,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/red-main-land.test.ts": {
+      "elapsed_s": 21.707,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/reducer.test.ts": {
+      "elapsed_s": 13.984,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/ref-txn-bead.test.sh": {
+      "elapsed_s": 180.056,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
+    },
+    "tests/cli/regex-budget-reference.test.ts": {
+      "elapsed_s": 33.48,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/regex-budget.test.ts": {
+      "elapsed_s": 23.205,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/regexploit-range-repo.test.sh": {
       "elapsed_s": 7.324,
@@ -2699,6 +4244,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/release-advance.test.ts": {
+      "elapsed_s": 13.087,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/release-cutter-lock.test.sh": {
       "elapsed_s": 0.477,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2713,6 +4263,11 @@
       "elapsed_s": 25.665,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
+    },
+    "tests/cli/release-local-deadline.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
     },
     "tests/cli/release-local-fixture.test.ts": {
       "elapsed_s": 0.234,
@@ -2729,10 +4284,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/release-local.test.ts": {
+      "elapsed_s": 104.106,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/release-mldsa.test.ts": {
       "elapsed_s": 0.757,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/release-next-version.test.ts": {
+      "elapsed_s": 141.861,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier2"
     },
     "tests/cli/release-notes-exempt.test.ts": {
       "elapsed_s": 2.178,
@@ -2744,10 +4309,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/release-pack-loop.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/release-private-paths.test.ts": {
       "elapsed_s": 0.445,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/release-ready.test.ts": {
+      "elapsed_s": 45.063,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/release-retain.test.ts": {
       "elapsed_s": 1.522,
@@ -2759,6 +4334,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/release-suite-lease.test.ts": {
+      "elapsed_s": 104.769,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/release-train-auth.test.ts": {
       "elapsed_s": 0.494,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2769,10 +4349,25 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/release-train.test.sh": {
+      "elapsed_s": 14.186,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/release-validate-tag.test.sh": {
       "elapsed_s": 1.185,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/release-verdict-batch.test.ts": {
+      "elapsed_s": 19.461,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/release-verdict-reuse.test.sh": {
+      "elapsed_s": 112.217,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/release-verdict-selfcopy.test.sh": {
       "elapsed_s": 1.924,
@@ -2793,6 +4388,11 @@
       "elapsed_s": 0.994,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/repair.test.ts": {
+      "elapsed_s": 34.054,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/repeat-stats.test.ts": {
       "elapsed_s": 0.525,
@@ -2819,9 +4419,19 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/repro-check.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/reservation-age.test.ts": {
       "elapsed_s": 0.385,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/reservations-reslease1.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/restart-lifecycle.test.ts": {
@@ -2837,6 +4447,31 @@
     "tests/cli/retention.test.ts": {
       "elapsed_s": 0.839,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/review-route.test.ts": {
+      "elapsed_s": 18.123,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/review-state-refuse.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/review-state-seam.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/review-state.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/ripsend-sweep.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/route-distinct-family.test.ts": {
@@ -2859,19 +4494,44 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/cli/rule-review-cli.test.ts": {
+      "elapsed_s": 43.382,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/rule-review.test.ts": {
       "elapsed_s": 0.385,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/runtime.test.ts": {
+      "elapsed_s": 55.654,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/rx2-rules.test.ts": {
       "elapsed_s": 1.619,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/save.test.ts": {
+      "elapsed_s": 10.858,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/savefirst-pre-push.test.sh": {
+      "elapsed_s": 28.665,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/sbom.test.ts": {
       "elapsed_s": 0.539,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/scene-license.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/scope-admission.test.ts": {
@@ -2884,6 +4544,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-apply-report.test.ts": {
+      "elapsed_s": 10.854,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/scratch-bins.test.ts": {
       "elapsed_s": 5.025,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2894,10 +4559,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-capability.test.ts": {
+      "elapsed_s": 24.561,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/scratch-durability-facts.test.ts": {
       "elapsed_s": 2.185,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/scratch-durability.test.ts": {
+      "elapsed_s": 15.515,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/scratch-gap.test.ts": {
       "elapsed_s": 0.763,
@@ -2913,6 +4588,11 @@
       "elapsed_s": 0.436,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/scratch-incarnation.test.ts": {
+      "elapsed_s": 23.713,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/scratch-lsof-load.test.ts": {
       "elapsed_s": 3.508,
@@ -2944,6 +4624,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-orphan-reap-signals.test.ts": {
+      "elapsed_s": 96.744,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/scratch-orphan-reap.test.ts": {
+      "elapsed_s": 10.229,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/scratch-owner-pid.test.ts": {
       "elapsed_s": 0.429,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2959,6 +4649,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-plan-budget.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/scratch-reaper-batch.test.ts": {
       "elapsed_s": 0.575,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2967,6 +4662,11 @@
     "tests/cli/scratch-reaper-scan-record.test.ts": {
       "elapsed_s": 2.181,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/scratch-reaper-symlink.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/scratch-reaperfix.test.ts": {
@@ -2979,6 +4679,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-release-now.test.ts": {
+      "elapsed_s": 15.465,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/scratch-release-rehomed.test.ts": {
       "elapsed_s": 0.557,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2989,6 +4694,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch-roots.test.ts": {
+      "elapsed_s": 28.754,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/scratch-seat-budget.test.ts": {
       "elapsed_s": 4.194,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -2998,6 +4708,11 @@
       "elapsed_s": 0.418,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/scratch-seat-owner.test.ts": {
+      "elapsed_s": 17.78,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/scratch-starve.test.ts": {
       "elapsed_s": 1.553,
@@ -3019,6 +4734,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/scratch.test.ts": {
+      "elapsed_s": 23.189,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/sdlc-bead-lint.test.ts": {
       "elapsed_s": 7.679,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3029,9 +4749,29 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/sdlc-tick-loop.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/seat-identity-eval.test.ts": {
       "elapsed_s": 1.149,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/seat-job-list.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/seat-job.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/seat-state.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/seat-tmpdir.test.ts": {
@@ -3042,6 +4782,21 @@
     "tests/cli/secrets-doctor.test.ts": {
       "elapsed_s": 4.32,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/selfdrive-dispatch.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/selfdrive-live.test.sh": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/selfdrive-release-asset.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/send-admission.test.ts": {
@@ -3149,6 +4904,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/service.test.ts": {
+      "elapsed_s": 32.943,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/services.test.ts": {
       "elapsed_s": 6.732,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3184,9 +4944,24 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/shipsignal.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/site-catalog.test.ts": {
       "elapsed_s": 0.571,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/site-gap-status.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/site-new-story.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/site-new.test.ts": {
@@ -3194,9 +4969,29 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/site-publish.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/site-remote-asset.test.ts": {
       "elapsed_s": 0.354,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/site-render-visuals.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/site-render.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/site-repro-cli.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/site-review.test.ts": {
@@ -3219,6 +5014,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/skill-discover-default.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/skill-discover.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/skill-embed.test.ts": {
       "elapsed_s": 1.259,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3228,6 +5033,21 @@
       "elapsed_s": 5.504,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/skill-index-cli.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/skill-index-search.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/skill-manual.test.ts": {
+      "elapsed_s": 14.718,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/skill-mine-cass-timeout.test.ts": {
       "elapsed_s": 0.416,
@@ -3259,10 +5079,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/skill-mine.test.ts": {
+      "elapsed_s": 23.792,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/skill-refs.test.ts": {
       "elapsed_s": 0.415,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/skill-set.test.ts": {
+      "elapsed_s": 34.062,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/skill-stations.test.ts": {
       "elapsed_s": 0.564,
@@ -3279,14 +5109,39 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/sloppy-track.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/snapshot-publication.test.py": {
+      "elapsed_s": 58.872,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/source-authority.test.ts": {
       "elapsed_s": 0.925,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/spawn-smoke.test.ts": {
+      "elapsed_s": 16.61,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/staged-gates-jsm.test.sh": {
+      "elapsed_s": 26.003,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/staged-readme.test.sh": {
       "elapsed_s": 15.331,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier1"
+    },
+    "tests/cli/stale-worktree-boundaries.test.sh": {
+      "elapsed_s": 10.694,
+      "measured_at": "2026-12-11T06:25:29Z",
       "tier": "tier1"
     },
     "tests/cli/stale-worktree-doctor.test.ts": {
@@ -3298,6 +5153,11 @@
       "elapsed_s": 4.756,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/stale-worktree.test.sh": {
+      "elapsed_s": 51.427,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/stash-janitor.test.ts": {
       "elapsed_s": 3.141,
@@ -3313,6 +5173,11 @@
       "elapsed_s": 1.365,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/stock-process-capabilities.test.ts": {
+      "elapsed_s": 56.328,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/storage-root-gate.test.sh": {
       "elapsed_s": 9.275,
@@ -3334,14 +5199,29 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/tag-after-green.test.sh": {
+      "elapsed_s": 16.247,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/tag-sweep.test.sh": {
       "elapsed_s": 1.551,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/tern-daemon-doctor.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/tern-docs-census.test.ts": {
       "elapsed_s": 3.793,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/tern-events.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/tern-sdk.test.ts": {
@@ -3379,14 +5259,34 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/test-runner.test.ts": {
+      "elapsed_s": 56.134,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/test-scope-doctor.test.ts": {
       "elapsed_s": 0.391,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/test-tiers.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/cli/test-verdict.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/tmp-redirect.test.ts": {
       "elapsed_s": 1.101,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/tmux-cutover.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/tool-gating.test.ts": {
@@ -3403,6 +5303,11 @@
       "elapsed_s": 8.064,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/toolbox-atlas-wiring.test.ts": {
+      "elapsed_s": 23.586,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/toolcall-corpus.test.ts": {
       "elapsed_s": 1.418,
@@ -3433,6 +5338,11 @@
       "elapsed_s": 0.384,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/ttsr-harness.test.ts": {
+      "elapsed_s": 12.664,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/turn-save.test.ts": {
       "elapsed_s": 3.935,
@@ -3489,6 +5399,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/verify-depswalk.test.ts": {
+      "elapsed_s": 14.452,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/verify-expect-head.test.ts": {
       "elapsed_s": 0.378,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3524,6 +5439,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/verify-lane-portability.test.ts": {
+      "elapsed_s": 45.196,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/verify-ledger-rebind.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/verify-ledger.test.ts": {
       "elapsed_s": 4.091,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3533,6 +5458,11 @@
       "elapsed_s": 3.597,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/cli/verify-lessons.test.ts": {
+      "elapsed_s": 19.923,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/cli/verify-livelesson.test.ts": {
       "elapsed_s": 1.116,
@@ -3574,9 +5504,19 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/verify-refusal-acts.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/cli/verify-replay-env.test.ts": {
       "elapsed_s": 1.62,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/verify-selector-match.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/verify-self-replay-gate.test.ts": {
@@ -3599,6 +5539,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/verify.test.ts": {
+      "elapsed_s": 27.488,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/cli/wallclock-check.test.sh": {
+      "elapsed_s": 11.08,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/cli/watch-actuator.test.ts": {
       "elapsed_s": 0.392,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3607,6 +5557,11 @@
     "tests/cli/watchtop.test.ts": {
       "elapsed_s": 2.305,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/wip-limit.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/cli/wipclaim.test.ts": {
@@ -3634,10 +5589,25 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/cli/worktree-resync.test.sh": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/fleet-guard/flywheel-reclaim.test.ts": {
       "elapsed_s": 3.871,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/fleet-guard/git.test.ts": {
+      "elapsed_s": 10.075,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/fleet-guard/kit-flywheel-bead-lint.test.ts": {
+      "elapsed_s": 20.933,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/fleet-guard/kit-flywheel-native.test.ts": {
       "elapsed_s": 9.701,
@@ -3673,6 +5643,26 @@
       "elapsed_s": 0.522,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/fleet-guard/write-own.test.ts": {
+      "elapsed_s": 32.286,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/kit-gate/affected_gate_test.py": {
+      "elapsed_s": 31.769,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/pipeline/acceptance-grammar.test.ts": {
+      "elapsed_s": 17.078,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/pipeline/admit-defer.test.ts": {
+      "elapsed_s": 18.85,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/pipeline/admit-disk-volume.test.ts": {
       "elapsed_s": 3.208,
@@ -3724,6 +5714,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/pipeline/candidate-prepush.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/pipeline/claim-release-labels.test.ts": {
       "elapsed_s": 0.342,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3747,6 +5742,11 @@
     "tests/pipeline/default-budget.test.ts": {
       "elapsed_s": 0.378,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/pipeline/effect-key.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/pipeline/fragment-owned.test.ts": {
@@ -3774,6 +5774,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/pipeline/intent-journal.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/pipeline/keep-partial.test.ts": {
       "elapsed_s": 8.735,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3788,6 +5793,11 @@
       "elapsed_s": 4.387,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/pipeline/land-ab.test.ts": {
+      "elapsed_s": 17.077,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/pipeline/land-classify.test.ts": {
       "elapsed_s": 5.109,
@@ -3818,6 +5828,11 @@
       "elapsed_s": 13.211,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
+    },
+    "tests/pipeline/land-reparent.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
     },
     "tests/pipeline/live-station.test.ts": {
       "elapsed_s": 4.191,
@@ -3869,10 +5884,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/pipeline/plan-bunfs.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/pipeline/pre-review-gate.test.ts": {
       "elapsed_s": 8.414,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/pipeline/pre-review-ratchet.test.ts": {
+      "elapsed_s": 16.016,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/pipeline/provider-refusal.test.ts": {
       "elapsed_s": 8.192,
@@ -3884,10 +5909,25 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/pipeline/release-repro-receipt.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/pipeline/reparent.test.ts": {
+      "elapsed_s": 15.594,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/pipeline/replay-env.test.ts": {
       "elapsed_s": 7.786,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/pipeline/reservation-defer.test.ts": {
+      "elapsed_s": 11.562,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/pipeline/resume-models.test.ts": {
       "elapsed_s": 4.083,
@@ -3934,6 +5974,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/pipeline/role-exit-late.test.ts": {
+      "elapsed_s": 19.521,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/pipeline/role-failed-reason.test.ts": {
       "elapsed_s": 3.401,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3949,6 +5994,11 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier1"
     },
+    "tests/pipeline/role-input-boundary.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
     "tests/pipeline/role-ttsr.test.ts": {
       "elapsed_s": 0.499,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -3957,6 +6007,11 @@
     "tests/pipeline/role-usage.test.ts": {
       "elapsed_s": 0.38,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/pipeline/round-cap.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/pipeline/run.test.ts": {
@@ -3968,6 +6023,11 @@
       "elapsed_s": 5.34,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/pipeline/serve-pool.test.ts": {
+      "elapsed_s": 10.416,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/pipeline/serve-spend.test.ts": {
       "elapsed_s": 8.742,
@@ -3982,6 +6042,11 @@
     "tests/pipeline/spawn-race.test.ts": {
       "elapsed_s": 4.752,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/pipeline/spec-preview.test.ts": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
       "tier": "tier0"
     },
     "tests/pipeline/stats.test.ts": {
@@ -4054,6 +6119,26 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/scripts/br_update_lint_repair_test.py": {
+      "elapsed_s": 12.558,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/scripts/check-plan-register_test.py": {
+      "elapsed_s": 0,
+      "measured_at": "unmeasured",
+      "tier": "tier0"
+    },
+    "tests/scripts/checker_contract_lists_test.py": {
+      "elapsed_s": 34.214,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/scripts/ci_only_coverage_test.py": {
+      "elapsed_s": 34.237,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/scripts/ci_shard_coverage_test.py": {
       "elapsed_s": 0.917,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -4119,6 +6204,16 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/scripts/kitlib_ratchet_test.py": {
+      "elapsed_s": 19.952,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
+    "tests/scripts/kitlib_run_test.py": {
+      "elapsed_s": 13.101,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/scripts/kitlib_tmp_signal_test.py": {
       "elapsed_s": 7.307,
       "measured_at": "2026-12-18T11:18:49Z",
@@ -4149,10 +6244,20 @@
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
     },
+    "tests/scripts/pysafe_test.py": {
+      "elapsed_s": 21.559,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
+    },
     "tests/scripts/regexploit-gate_test.py": {
       "elapsed_s": 3.158,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/scripts/release_reuse_test.py": {
+      "elapsed_s": 25.088,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/scripts/sources_test.py": {
       "elapsed_s": 2.105,
@@ -4163,6 +6268,11 @@
       "elapsed_s": 2.699,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"
+    },
+    "tests/scripts/suite_metrics_test.py": {
+      "elapsed_s": 43.036,
+      "measured_at": "2026-12-11T06:25:29Z",
+      "tier": "tier1"
     },
     "tests/scripts/suite_worker_lease_test.py": {
       "elapsed_s": 6.2,
@@ -4202,16 +6312,6 @@
     "tests/scripts/writewatch_unlinked_test.py": {
       "elapsed_s": 0.456,
       "measured_at": "2026-12-18T11:18:49Z",
-      "tier": "tier0"
-    },
-    "tests/cli/graph-hygiene.test.ts": {
-      "elapsed_s": 0.08,
-      "measured_at": "2026-12-19T06:50:00Z",
-      "tier": "tier0"
-    },
-    "tests/cli/graph-hygiene-repair.test.ts": {
-      "elapsed_s": 0.08,
-      "measured_at": "2026-12-19T06:50:00Z",
       "tier": "tier0"
     }
   },
