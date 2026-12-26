@@ -1,0 +1,2 @@
+- When dcg does not finish its analysis of a bash call, the refusal now says so: `dcg reached no verdict on the bash tool call (indeterminate: ...)`, with the note that no rule matched, that this is not a denial of the command, and that the same effect may be sent again as plain text (J-2026-12-13-04). The call is still refused. Before, it read `dcg denied the bash tool call` with no rule, the same words as a policy denial. A denial that names a rule is unchanged.
+- `omp-kit` counts these refusals apart from denials, as `guard-friction:dcg-no-verdict`.

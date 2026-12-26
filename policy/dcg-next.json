@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "about": "DCGNEXT1: the house's next step for a dcg rule, printed as `Next:` under the first line of a denial by extensions/dcg-tool-bridge.ts. One sentence per rule, 300 characters at most, plain text. It names what an agent can do itself; it never names an approval, an exception or a way around the rule. Add a rule only with its measured refusal count.",
+  "next": {
+    "core.filesystem:redirect-truncate-dynamic-path": "Put the literal path in the redirect (no variable or substitution in the target), or write the file with the write tool or from Python. Not /tmp: scratch is the directory `omp-kit scratch new` printed.",
+    "core.filesystem:redirect-truncate-root-home": "For a new file: `<producer> | dcg create-new <path>` or the write tool. To change an existing file: the edit tool.",
+    "core.filesystem:rm-rf-general": "Owned scratch: `omp-kit scratch release <dir> --bin throwaway --now --capability <token>`. An ovnfs checkout: `ovnfs rm <name>`. Anything else: leave it and name it in your report.",
+    "zeststream.fleet_hazards:env-dump-env": "Names only: `python3 -c 'import os; print(*sorted(os.environ), sep=chr(10))'`. One variable: `[ -n \"${NAME+x}\" ] && echo NAME set`.",
+    "core.git:checkout-discard": "Look first with `git diff -- <path>`; save your own lines with `git commit --only -- <path>`; for a risky change work in `ovnfs new --name <name>`.",
+    "core.filesystem:mv-sensitive-source-root-home": "Copy and verify instead (`cp -p` or `rsync --checksum`, then `shasum`). To remove a file you created: `mv <path> ~/.Trash/` with a literal target."
+  }
+}

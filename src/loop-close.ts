@@ -17,7 +17,7 @@ const BARE_NON_REFUSAL_GATES = ["kit-flywheel-guard", "kit-flywheel-guard:"];
 const GF_PREFIX = "guard-friction:";
 const CR_PREFIX = "commit-refusal:";
 // dcg and SLB are separate safety tools kept on purpose: each counts as one code.
-const SAFETY_TOOL_CODES: Record<string, string> = { "dcg-denied": "dcg", "slb-caution": "slb", "slb-dangerous": "slb" };
+const SAFETY_TOOL_CODES: Record<string, string> = { "dcg-denied": "dcg", "dcg-no-verdict": "dcg", "slb-caution": "slb", "slb-dangerous": "slb" };
 
 export function isNonRefusalGate(gate: unknown): boolean {
 	if (typeof gate !== "string") return false;

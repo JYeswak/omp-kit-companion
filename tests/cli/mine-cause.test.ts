@@ -109,6 +109,8 @@ test("LEDGERCLASS1: guard-shaped error text names the gate, never tool-error:unc
 		["bash", "dcg denied the bash tool call (core.filesystem:redirect-truncate-dynamic-path)", "guard-friction:core.filesystem-redirect-truncate-dynamic-path"],
 		["bash", "dcg denied the bash tool call", "guard-friction:dcg-denied"],
 		["bash", "Error: dcg denied the bash tool call", "guard-friction:dcg-denied"],
+		["bash", "dcg reached no verdict on the bash tool call (indeterminate: its analysis did not finish)\nNo rule matched and this is not a denial of the command.", "guard-friction:dcg-no-verdict"],
+		["bash", "Error: dcg reached no verdict on the bash tool call (indeterminate: Safety evaluation did not complete within the analysis budget)", "guard-friction:dcg-no-verdict"],
 		["bash", "BRIEF_CONTRACT_REFUSED: build task lacks the current contract", "guard-friction:BRIEF_CONTRACT_REFUSED"],
 		["bash", "Error: BRIEF_CONTRACT_REFUSED: build task lacks the current contract", "guard-friction:BRIEF_CONTRACT_REFUSED"],
 		["bash", "verify OK ev_1 SCRATCH_RELEASE_REFUSED: Scratch release refused: ref-transfer-unproven", "guard-friction:SCRATCH_RELEASE_REFUSED"],

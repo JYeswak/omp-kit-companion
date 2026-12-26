@@ -364,3 +364,91 @@ test("ERGO2 guidance rejects overlong rule-id prefixes and bounds long regex nea
   expect(result.reason).toContain("[dcg guidance truncated]");
   expect(performance.now() - started).toBeLessThan(1000);
 });
+
+// DCGINDET1 (ompkit-vhfow): an unreached verdict is refused like a denial and says what it is.
+const INDETERMINATE_FRAME: DcgRunResult = {
+  exitCode: 1, stderr: "", timedOut: false,
+  stdout: JSON.stringify({ index: 0, decision: "indeterminate", error: "Safety evaluation did not complete within the analysis budget" }) + "\n",
+};
+
+test("DCGINDET1_NO_RULE the hook's own indeterminate answer is refused and named for bash and user_bash", async () => {
+  for (const frame of [INDETERMINATE_FRAME, { ...INDETERMINATE_FRAME, exitCode: 0 },
+    { ...INDETERMINATE_FRAME, stdout: '{"index":0,"decision":"indeterminate"}\n' }]) {
+    const decision = evaluateDcgResult(frame);
+    if (decision.kind !== "block") throw new Error("an unreached verdict was allowed");
+    const [first, advice] = decision.reason.split("\n");
+    expect(first).toMatch(/^dcg reached no verdict on the bash tool call \(indeterminate: /);
+    expect(first!.startsWith("dcg denied the bash tool call")).toBe(false);
+    expect(advice).toContain("J-2026-12-13-04");
+    expect(advice).toContain("not a denial");
+    expect(decision.reason).not.toMatch(/allow.once|allowlist|DCG_BYPASS/i);
+    expect(classifyMineResult({ tool: "bash", result: { isError: true, content: decision.reason } })?.class_id).toBe("guard-friction:dcg-no-verdict");
+  }
+  expect(evaluateDcgResult(INDETERMINATE_FRAME)).toMatchObject({ reason: expect.stringContaining("Safety evaluation did not complete within the analysis budget") });
+  const tool = await createDcgToolBridge(async () => INDETERMINATE_FRAME)
+    .handle({ type: "tool_call", toolName: "bash", toolCallId: "indet", input: { command: "git status" } });
+  expect(tool?.block).toBe(true);
+  const user = await createDcgUserBashBridge(async () => INDETERMINATE_FRAME).handle({ type: "user_bash", command: "git status", cwd: process.cwd() });
+  expect(user?.result.exitCode).toBe(126);
+  expect(user?.result.output).toContain("indeterminate");
+  // Another index is not this command's answer: generic refusal, no advice to send it again.
+  const foreign = evaluateDcgResult({ ...INDETERMINATE_FRAME, stdout: '{"index":1,"decision":"indeterminate"}\n' });
+  expect(foreign).toEqual({ kind: "block", reason: "dcg denied the bash tool call" });
+});
+
+test("DCGINDET1_NO_RULE a deny without a rule is named only when dcg explains it as indeterminate, inside the deadline", async () => {
+  const scratch = ownedTmp("dcgindet1-runner");
+  try {
+    const executable = join(scratch.path, "dcg-fixture");
+    // "explain-hangs" is a child that really hangs: the point under test is that the runner's own deadline ends it.
+    writeFileSync(executable, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "hook") {
+  const command = JSON.parse(await Bun.stdin.text()).tool_input.command;
+  console.log(JSON.stringify(command === "ruled" ? { index: 0, decision: "deny", rule_id: "core.filesystem:x" } : { index: 0, decision: "deny" }));
+  process.exit(1);
+}
+const command = args[args.length - 1];
+if (command === "explain-fails") process.exit(2);
+if (command === "explain-hangs") await Bun.sleep(60_000);
+if (command === "explain-allow") console.log(JSON.stringify({ decision: "allow" }));
+else if (command === "explain-deny") console.log(JSON.stringify({ decision: "deny", match: { reason: "A policy reason", explanation: "Why it matters." } }));
+else console.log(JSON.stringify({ decision: "indeterminate" }));
+`);
+    chmodSync(executable, 0o700);
+    const runner = makeDcgRunner(executable, 3_000);
+    const reasonFor = async (command: string): Promise<string> => {
+      const decision = evaluateDcgResult(await runner(buildDcgPayload(command, scratch.path)));
+      if (decision.kind !== "block") throw new Error(`${command}: a deny was allowed`);
+      return decision.reason;
+    };
+    const named = await reasonFor("explain-indeterminate");
+    expect(named.split("\n")[0]).toBe("dcg reached no verdict on the bash tool call (indeterminate: its analysis did not finish)");
+    expect(named).toContain("J-2026-12-13-04");
+    // Box e: explain says deny or allow -> the generic text, no advice to send it again.
+    expect(await reasonFor("explain-allow")).toBe("dcg denied the bash tool call");
+    const denied = await reasonFor("explain-deny");
+    expect(denied.split("\n")[0]).toBe("dcg denied the bash tool call");
+    expect(denied).toContain("A policy reason");
+    expect(denied).not.toContain("J-2026-12-13-04");
+    // Box c: explain failing or hanging -> the generic text, still refused, inside the bridge deadline.
+    expect(await reasonFor("explain-fails")).toBe("dcg denied the bash tool call");
+    const started = performance.now();
+    expect(await reasonFor("explain-hangs")).toBe("dcg denied the bash tool call");
+    expect(performance.now() - started).toBeLessThan(10_000);
+    // A deny that names a rule is a policy match whatever explain says.
+    expect(await reasonFor("ruled")).toBe("dcg denied the bash tool call (core.filesystem:x)");
+  } finally { scratch.cleanup(); }
+});
+
+test("DCGINDET1_NO_RULE planted negative: a deny that names a rule keeps today's text byte for byte", () => {
+  const frame = { index: 0, decision: "deny", rule_id: "core.filesystem:x", reason: "A policy reason", explanation: "Why it matters." };
+  const today = "dcg denied the bash tool call (core.filesystem:x)\nReason:\nA policy reason\nExplanation:\nWhy it matters.";
+  expect(evaluateDcgResult({ exitCode: 1, stderr: "", timedOut: false, stdout: JSON.stringify(frame) + "\n" })).toEqual({ kind: "block", reason: today });
+  // The marker alone never turns a named rule, or a rule named in a fleet reason, into "no verdict".
+  expect(evaluateDcgResult({ exitCode: 1, stderr: "", timedOut: false, stdout: JSON.stringify({ ...frame, unreached_verdict: "indeterminate" }) + "\n" }))
+    .toEqual({ kind: "block", reason: today });
+  const fleet = evaluateDcgResult({ exitCode: 1, stderr: "", timedOut: false,
+    stdout: JSON.stringify({ index: 0, decision: "deny", unreached_verdict: "indeterminate", reason: "core.git:reset-hard (fleet): Use an isolated checkout." }) + "\n" });
+  expect(fleet).toMatchObject({ reason: expect.stringMatching(/^dcg denied the bash tool call \(core\.git:reset-hard\)\n/) });
+});

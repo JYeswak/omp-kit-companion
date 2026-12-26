@@ -382,6 +382,7 @@ test("LOOPCLOSE1: refusal-code canonicalisation matches turnline", () => {
 	expect(canonicalCode("guard-friction:WRITE_OWN_LOOKUP_UNAVAILABLE")).toBe("WRITE_OWN_LOOKUP_UNAVAILABLE");
 	expect(canonicalCode("commit-refusal:RESERVATION_REQUIRED")).toBe("RESERVATION_REQUIRED");
 	expect(canonicalCode("dcg-denied")).toBe("dcg");
+	expect(canonicalCode("guard-friction:dcg-no-verdict")).toBe("dcg");
 	expect(canonicalCode("core.filesystem.rm-rf-general")).toBe("dcg");
 	expect(canonicalCode("slb-caution")).toBe("slb");
 	expect(canonicalCode("slb-dangerous")).toBe("slb");

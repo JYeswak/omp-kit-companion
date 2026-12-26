@@ -126,6 +126,8 @@ export function classifyMineResult(input: MineResultInput): { class_id: string; 
 			const name = codeName(match[1]!);
 			return name ? `guard-friction:${name}` : null;
 		}],
+		// DCGINDET1: dcg reached no verdict (its analysis did not finish). Counted apart from a denial.
+		[/^(?:Error: )?dcg reached no verdict\b/, () => "guard-friction:dcg-no-verdict"],
 		[/^(?:Error: )?dcg denied\b(.*)$/, match => {
 			const rule = /\(([A-Za-z0-9_.-]+\.[A-Za-z0-9_.:+-]{1,95})\)/.exec(match[1]!)
 				?? FLEET_DCG_RULE.exec(lines.join("\n"));

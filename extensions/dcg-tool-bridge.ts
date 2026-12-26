@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { isAbsolute, resolve } from "node:path";
 import { run } from "../src/kitlib/run.ts";
+import dcgNextPolicy from "../policy/dcg-next.json";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -69,20 +70,54 @@ function safeGuidance(value: unknown): string {
     .join("\n").trim();
 }
 
-function denialReason(parsed: JsonRecord, includeGuidance: boolean): string {
-  const reason = includeGuidance ? safeGuidance(parsed.reason) : "";
+/**
+ * DCGNEXT1: the house's next step for a rule (policy/dcg-next.json), printed under the first line of a denial.
+ * Text only: it passes the same filter as dcg's guidance and can never change a decision. A malformed table,
+ * an unknown rule or an entry the filter empties yields no line.
+ */
+export function houseNextTable(policy: unknown): ReadonlyMap<string, string> {
+  const table = new Map<string, string>();
+  for (const [rule, value] of Object.entries(object(object(policy)?.next) ?? {})) {
+    if (typeof value !== "string" || value.length > 300 || !/^[A-Za-z0-9_.:+-]{1,128}$/u.test(rule)) continue;
+    const line = safeGuidance(value).split("\n").map(part => part.trim()).filter(Boolean).join(" ");
+    if (line) table.set(rule, line);
+  }
+  return table;
+}
+
+const HOUSE_NEXT = houseNextTable(dcgNextPolicy);
+
+function denialRule(parsed: JsonRecord, reason: string): string | undefined {
   const inferred = /^(?:Error: )?([A-Za-z0-9_.-]{1,95}:[A-Za-z0-9_.+-]{1,95}) \(fleet\):/m.exec(reason)?.[1];
   const candidate = text(parsed.rule_id) ?? inferred;
-  const rule = candidate && /^[A-Za-z0-9_.:+-]{1,128}$/u.test(candidate)
+  return candidate && /^[A-Za-z0-9_.:+-]{1,128}$/u.test(candidate)
     && !/allow[\s_-]*once|allow[\s_-]*list|bypass/i.test(candidate) ? candidate : undefined;
+}
+
+function denialReason(parsed: JsonRecord, includeGuidance: boolean): string {
+  const reason = includeGuidance ? safeGuidance(parsed.reason) : "";
+  const rule = denialRule(parsed, reason);
   const first = rule ? `dcg denied the bash tool call (${rule})` : "dcg denied the bash tool call";
   if (!includeGuidance) return first;
+  const next = rule ? HOUSE_NEXT.get(rule) : undefined;
   const alternative = safeGuidance(parsed.safe_alternative);
   const explanation = safeGuidance(parsed.explanation);
-  const full = [first, reason ? `Reason:\n${reason}` : "", alternative ? `Safe alternative: ${alternative}` : "",
+  const full = [first, next ? `Next: ${next}` : "", reason ? `Reason:\n${reason}` : "",
+    alternative ? `Safe alternative: ${alternative}` : "",
     explanation ? `Explanation:\n${explanation}` : ""].filter(Boolean).join("\n");
   const marker = "\n[dcg guidance truncated]";
   return full.length <= 1200 ? full : full.slice(0, 1200 - marker.length) + marker;
+}
+
+/**
+ * DCGINDET1: dcg did not finish its analysis, so there is no verdict. The call is refused exactly like a denial;
+ * only the text differs, so that nobody has to prove by hand that no rule matched (J-2026-12-13-04).
+ */
+function noVerdictReason(detail: unknown): string {
+  const why = safeGuidance(detail).split("\n")[0]?.trim().slice(0, 200) || "its analysis did not finish";
+  return `dcg reached no verdict on the bash tool call (indeterminate: ${why})\n`
+    + "No rule matched and this is not a denial of the command. J-2026-12-13-04: you may send the same effect again "
+    + "as plain text: the same command once more, or shorter plain commands. A refusal that names a rule still stands.";
 }
 
 export function evaluateDcgResult(result: DcgRunResult):
@@ -114,6 +149,10 @@ export function evaluateDcgResult(result: DcgRunResult):
   }
 
   if (parsed.index !== 0 || parsed.decision !== "allow" || result.exitCode !== 0) {
+    const unreached = parsed.index === 0 && (parsed.decision === "indeterminate"
+      || (parsed.decision === "deny" && result.exitCode === 1 && parsed.unreached_verdict === "indeterminate"
+        && denialRule(parsed, safeGuidance(parsed.reason)) === undefined));
+    if (unreached) return { kind: "block", reason: noVerdictReason(parsed.error) };
     return {
       kind: "block",
       reason: denialReason(parsed, parsed.index === 0 && parsed.decision === "deny" && result.exitCode === 1),
@@ -161,6 +200,10 @@ export function makeDcgRunner(
       const explained = await invoke(["explain", "--format", "json", "--robot", "--dialect", "posix", "--", payload.tool_input.command]);
       if (explained.exitCode !== 0 || explained.timedOut || explained.stderr.trim()) return result;
       const details = object(JSON.parse(explained.stdout));
+      // DCGINDET1: a deny that names no rule and that dcg itself explains as indeterminate is an unreached verdict.
+      if (text(decision.rule_id) === undefined && details?.decision === "indeterminate") {
+        return { ...result, stdout: JSON.stringify({ ...decision, unreached_verdict: "indeterminate" }) + "\n" };
+      }
       const match = object(details?.match);
       if (details?.decision !== "deny" || !match || (text(match.rule_id) ?? null) !== (text(decision.rule_id) ?? null)) return result;
       return { ...result, stdout: JSON.stringify({ ...decision, reason: match.reason, explanation: match.explanation }) + "\n" };
