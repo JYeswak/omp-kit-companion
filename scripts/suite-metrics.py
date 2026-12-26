@@ -31,7 +31,7 @@ import pysafe
 JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
     "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
-    "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
+    "scripts/fresh-gate.sh", "scripts/fresh-gate-phase-log.sh", "scripts/suite-metrics.py",
     "scripts/full-suite-remote.py", "scripts/full_suite_sweep.py", "scripts/remote-run-sweep.sh", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
     "scripts/test-role.json",
     "scripts/fresh-gate-ledger.py",

@@ -3044,7 +3044,7 @@ function landGateVerdictKey(repo: string, candidate: string, base: string): Gate
 	const changed = git(repo, ["diff", "--name-only", base, candidate]);
 	const affected = git(repo, ["rev-parse", "--verify", `${base}:scripts/affected-tests.ts`]);
 	const manifest = git(repo, ["rev-parse", "--verify", `${candidate}:scripts/gate-ci-only.tsv`]);
-	const closure = ["scripts/fresh-gate.sh", "scripts/suite-metrics.py", "scripts/test-budget.ts",
+	const closure = ["scripts/fresh-gate.sh", "scripts/fresh-gate-phase-log.sh", "scripts/suite-metrics.py", "scripts/test-budget.ts",
 		"scripts/full-suite-verdict-store.py"].map((path) => {
 		const read = git(repo, ["rev-parse", "--verify", `${base}:${path}`]);
 		return read.code === 0 ? { path, sha: read.out.trim() } : null;

@@ -15,7 +15,16 @@ tree=$(git write-tree) || { printf 'staged-imports: cannot write the staged tree
 probe=$(printf 'staged-imports probe\n' | GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@invalid \
 	git commit-tree "$tree" -p HEAD) || { printf 'staged-imports: cannot write the probe commit\n' >&2; exit 1; }
 if out=$(sh "$here/check-commit-imports.sh" --repo "$root" --base HEAD --tip "$probe" 2>&1); then
-	exit 0
+	:
+else
+	printf 'staged-imports: REFUSED: a staged file imports a path that is not staged or committed\n%s\n' "$out" >&2
+	exit 1
 fi
-printf 'staged-imports: REFUSED: a staged file imports a path that is not staged or committed\n%s\n' "$out" >&2
-exit 1
+if git -C "$root" cat-file -e "$probe:scripts/suite-metrics.py" >/dev/null 2>&1; then
+	if out=$(CDPATH='' cd -- "$here" && python3 -B check-list-closure.py --repo "$root" --tree "$probe" --list scripts/suite-metrics.py --var JUDGING_FILES 2>&1); then
+		exit 0
+	fi
+	printf 'staged-imports: REFUSED: the staged judging list does not close over its local references\n%s\n' "$out" >&2
+	exit 1
+fi
+exit 0
