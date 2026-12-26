@@ -736,8 +736,10 @@ class Allowlist(unittest.TestCase):
         # fleet-watch-preassign test's allowance (ompkit-1ra0d.112) and the two entries deleted with
         # the dead tracker-recovery code (ompkit-1ra0d.123), independent of Git history:
         # commit-gate archives have no HEAD. A shrink moves this pin; nothing else may.
+        # ompkit-if8u4m then removed the retired zeststream-cast spawn-cap gate: its two raw-spawn
+        # sites left with the extension, so the allowlist went 734 -> 732 and the pin moved with it.
         self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                         "b60d6021a43d6be51c8ae5fa7b19256a9edea6b929eccad50105c8301a6f2d83")
+                         "57ccd3f1432df0caa7cf1942a03d421ccdd51bb979a09ef0539a1408decdef5b")
         self.assertEqual(set(json.loads(raw)["counts"]), {"raw-spawn"})
 
 

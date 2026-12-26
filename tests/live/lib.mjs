@@ -4,7 +4,9 @@
 //   bun lib.mjs select full|plant|postcheck   scenario indices to run, one per line
 //   bun lib.mjs name <i>                     scenario id
 //   bun lib.mjs prep <i> <outFile>           write the mock's {turns, chunk} file
-//   bun lib.mjs verdict <i> <log> <proj> <ompExit>   print "ok" or "FAIL: ..."
+//   bun lib.mjs verdict <i> <log> <proj> <ompExit> [kit|default]
+//                                            print "ok" or "FAIL: ..."; kit (the default) follows
+//                                            policy/ttsr.json's disabledRules, default does not
 //   bun lib.mjs failure-tail <log> <output>  bounded mock-only failure evidence on stderr
 //   bun lib.mjs probe <i> <log>              print PROBE omp-late-interrupt: continued|aborted (never fails)
 //   bun lib.mjs config <policy.json> <out>   isolated-HOME config.yml
@@ -18,6 +20,22 @@ import { isDeepStrictEqual } from "node:util";
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const scenarios = JSON.parse(fs.readFileSync(path.join(HERE, "scenarios.json"), "utf8"));
 const [cmd, ...args] = process.argv.slice(2);
+
+// The kit's shipped policy is the one place that says which rules are switched off;
+// scripts/e2e-live.sh writes this same file into the isolated omp config. A scenario of a
+// switched-off rule then proves the rule stays SILENT: it is neither deleted nor skipped.
+// A run under omp's own defaults (OMP_KIT_DEFAULT_TTSR=1) installs no kit policy, so there
+// the shipped list does not apply and every scenario keeps its fire floor.
+const POLICY = path.join(HERE, "..", "..", "policy", "ttsr.json");
+function shippedDisabledRules(policyMode) {
+	if (policyMode === "default") return new Set();
+	const policy = JSON.parse(fs.readFileSync(POLICY, "utf8"));
+	const list = policy.disabledRules ?? [];
+	if (!Array.isArray(list) || list.some(name => typeof name !== "string" || name === "")) {
+		throw new Error(`${POLICY}: disabledRules must be a list of rule names`);
+	}
+	return new Set(list);
+}
 
 // The pre-fix condition that fired on the streamed prefix `{"command":"br close` of an evidenced close.
 const BASELINE_CLOSE = String.raw`'\b(br|bd)\s+close\b(?![^\n]*(--reason|-r)\s)'`;
@@ -367,7 +385,7 @@ function executedToolFailures(project, scenario) {
 	return [];
 }
 
-function verdict(i, log, proj, ompExit) {
+function verdict(i, log, proj, ompExit, policyMode = "kit") {
 	const s = scenarios[i];
 	const e = s.expect;
 	const errs = [];
@@ -396,12 +414,15 @@ function verdict(i, log, proj, ompExit) {
 	const transcript = strings(reqs.at(-1).body.messages.filter(m => !isSystem(m))).join("\n");
 	const named = {};
 	for (const m of transcript.matchAll(/rule="([^"]+)"/g)) named[m[1]] = (named[m[1]] ?? 0) + 1;
+	const disabled = shippedDisabledRules(policyMode);
 	const want = e.rules ?? {};
 	for (const [r, min] of Object.entries(want)) {
-		if ((named[r] ?? 0) < min) errs.push(`rule ${r} named ${named[r] ?? 0}x, want >=${min}`);
+		const floor = disabled.has(r) ? 0 : min;
+		if ((named[r] ?? 0) < floor) errs.push(`rule ${r} named ${named[r] ?? 0}x, want >=${floor}`);
 	}
 	for (const [r, c] of Object.entries(named)) {
-		if (!(r in want)) errs.push(`unexpected rule ${r} named ${c}x`);
+		if (disabled.has(r)) errs.push(`rule ${r} is switched off in policy/ttsr.json but named ${c}x`);
+		else if (!(r in want)) errs.push(`unexpected rule ${r} named ${c}x`);
 	}
 	for (const t of e.transcript_contains ?? []) {
 		if (!transcript.includes(t)) errs.push(`transcript lacks ${JSON.stringify(t)}`);
@@ -469,7 +490,7 @@ switch (cmd) {
 		break;
 	}
 	case "verdict":
-		verdict(Number(args[0]), args[1], args[2], args[3]);
+		verdict(Number(args[0]), args[1], args[2], args[3], args[4]);
 		break;
 	case "probe": {
 		// Report-only OMP race probe: continued iff the scenario rule was named in the
