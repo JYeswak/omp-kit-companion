@@ -1,0 +1,127 @@
+name: signer keychain probe
+
+# Throwaway probe for the hosted signer failure at notarize-qualified in run 51892477611
+# (sign-qualified-darwin.sh: codesign "The specified item could not be found in the keychain").
+# Creates a self-signed code-signing identity on the runner — no Apple secret, no protected environment.
+# (a) codesign with --keychain only (today's script) must fail with that message;
+# (b) after the keychain is added to the user search list, codesign and codesign --verify must pass.
+# Also checks the save/restore of the user search list for a path with spaces and for an empty list.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: probe keychain search list for codesign
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/signer-probe"
+          mkdir -p "$work"
+          echo "OS: $(sw_vers -productVersion) $(uname -m)"
+          echo "INITIAL_LIST:"
+          security list-keychains -d user
+
+          cat > "$work/req.cnf" <<'EOF'
+          [req]
+          distinguished_name=dn
+          x509_extensions=ext
+          prompt=no
+          [dn]
+          CN=Probe Code Signing
+          [ext]
+          keyUsage=digitalSignature
+          extendedKeyUsage=codeSigning
+          basicConstraints=CA:FALSE
+          EOF
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -days 1 -config "$work/req.cnf" 2>"$work/req.err"
+          openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" -out "$work/id.p12" -passout pass:probe
+
+          pw=$(openssl rand -hex 16)
+          kc="$work/probe.keychain-db"
+          security create-keychain -p "$pw" "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$work/id.p12" -k "$kc" -P probe -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          id=$(security find-identity -v -p codesigning "$kc" | awk '/Probe Code Signing/ { print $2; exit }')
+          echo "IDENTITY=$id"
+          [ -n "$id" ] || { echo "NO_IDENTITY"; exit 1; }
+
+          cp /usr/bin/true "$work/true-copy"
+
+          set +e
+          out_a=$(codesign --force --keychain "$kc" --sign "$id" "$work/true-copy" 2>&1)
+          rc_a=$?
+          set -e
+          echo "A_RC=$rc_a"
+          echo "A_OUT=$out_a"
+          if [ "$rc_a" = 0 ]; then echo "A_UNEXPECTED_SUCCESS"; else echo "A_FAILED_AS_EXPECTED"; fi
+
+          # (b) save the list, add the keychain plus the old entries, sign again
+          old=()
+          security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' > "$work/prev"
+          while IFS= read -r l; do [ -z "$l" ] || old+=("$l"); done < "$work/prev"
+          echo "SAVED_COUNT=${#old[@]}"
+          if [ "${#old[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "$kc" "${old[@]}"
+          else
+            security list-keychains -d user -s "$kc"
+          fi
+          echo "LIST_WITH_KC:"
+          security list-keychains -d user
+          out_b=$(codesign --force --keychain "$kc" --sign "$id" "$work/true-copy" 2>&1)
+          rc_b=$?
+          echo "B_RC=$rc_b"
+          echo "B_OUT=$out_b"
+          codesign --verify --strict "$work/true-copy" && echo "B_VERIFY=ok"
+          # restore
+          if [ "${#old[@]}" -gt 0 ]; then security list-keychains -d user -s "${old[@]}"; else security list-keychains -d user -s; fi
+          echo "RESTORED_LIST:"
+          security list-keychains -d user
+
+          # paths with spaces: a keychain in a directory whose name has a space
+          sp="$work/dir with space"
+          mkdir -p "$sp"
+          kcs="$sp/probe space.keychain-db"
+          pw2=$(openssl rand -hex 16)
+          security create-keychain -p "$pw2" "$kcs"
+          security unlock-keychain -p "$pw2" "$kcs"
+          if [ "${#old[@]}" -gt 0 ]; then security list-keychains -d user -s "$kcs" "${old[@]}"; else security list-keychains -d user -s "$kcs"; fi
+          saved=()
+          security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' > "$work/prev-sp"
+          while IFS= read -r l; do [ -z "$l" ] || saved+=("$l"); done < "$work/prev-sp"
+          found=0
+          for p in "${saved[@]}"; do [ "$p" = "$kcs" ] && found=1; done
+          echo "SPACES_SAVED_COUNT=${#saved[@]}"
+          echo "SPACES_PATH_KEPT=$found"
+          if [ "${#old[@]}" -gt 0 ]; then security list-keychains -d user -s "${old[@]}"; else security list-keychains -d user -s; fi
+          security delete-keychain "$kcs" || true
+
+          # empty previous list: save an empty list, add the keychain, restore to empty
+          security list-keychains -d user -s
+          empty_saved=()
+          security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' > "$work/prev-empty"
+          while IFS= read -r l; do [ -z "$l" ] || empty_saved+=("$l"); done < "$work/prev-empty"
+          echo "EMPTY_SAVED_COUNT=${#empty_saved[@]}"
+          if [ "${#empty_saved[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "$kc" "${empty_saved[@]}"
+          else
+            security list-keychains -d user -s "$kc"
+          fi
+          # the script's cleanup: restore non-empty via -s entries, empty via -s with no entries
+          if [ "${#empty_saved[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "${empty_saved[@]}"
+          else
+            security list-keychains -d user -s
+          fi
+          echo "EMPTY_RESTORED_LIST:"
+          security list-keychains -d user
+          echo "EMPTY_RESTORED_COUNT=$(security list-keychains -d user | grep -c . || true)"
+          security delete-keychain "$kc" || true
+          echo "PROBE_DONE"
