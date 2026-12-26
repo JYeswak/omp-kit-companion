@@ -27,7 +27,7 @@ import { admissionCorrection, checkPipelineSpec, packetBlock, packetPreview, pre
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
-import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts";
+import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts"; import { builderPitfalls } from "./packet-skill-line.ts";
 import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage, writeRoleSchemaFile, type RoleSpawnSpec } from "./role-output-schema.ts";
 export { buildRoleSpawnArgv, type RoleSpawnSpec };
 import type { ParsedCommand } from "./cli.ts";
@@ -2588,7 +2588,7 @@ const HEX64_WORST_CASE = "0".repeat(64);
 const OWNED_PATHS_READONLY_MAX_BYTES = 600;
 type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
 
-function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = []): RolePacketInput {
+export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = [], skillInstalled?: boolean): RolePacketInput {
 	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
 	return {
 		bead: ledger.bead,
@@ -2600,7 +2600,7 @@ function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, re
 		passingControl: acceptance.passingControl, plantedFailure: acceptance.plantedFailure,
 		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; `
 			+ `commit preflight is staged-checks only (--tests is voluntary and remote-only via Contabo/rch, never the Studio); tests come from GitHub CI or an on-purpose remote run; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command is what rework is made of${rework}`,
-		pitfalls: acceptance.pitfalls,
+		pitfalls: builderPitfalls(acceptance.pitfalls, [acceptance.what, acceptance.why, acceptance.fix, acceptance.scope, ...acceptance.commands, ...packetPaths(ledger)], skillInstalled),
 		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
 		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },

@@ -1,0 +1,1 @@
+- The conveyor's builder packet now names the skill `process-identity-and-stop` when the bead's text, acceptance commands or owned paths carry a process code word (pid, pidfile, SIGTERM, `kill(` and eight more), and only when that skill is installed (PROCLINE1).
