@@ -65,8 +65,8 @@ const testData: DataSchema = { type: "object", required: ["overall"], properties
 	unprovable: { type: "array", items: { type: "object", required: ["component", "status", "reason"], properties: {
 		component: { type: "string" }, status: { enum: ["UNVERIFIED", "NOT_RUN"] }, reason: { type: "string" },
 	} } },
-	diagnostic_blockers: { type: "array", items: { type: "string" } },
-	recorded: { type: "boolean" },
+	diagnostic_blockers: { type: "array", items: { type: "string" } }, recorded: { type: "boolean" },
+	not_judged: { type: "array", items: { type: "object", required: ["component", "status", "reason"], properties: { component: { type: "string" }, status: { type: "string" }, reason: { type: "string" } } } },
 	test: { type: "object", required: ["status"], properties: {
 		status: { enum: ["PASS", "FAIL", "BLOCKED"] },
 		scope: { enum: ["EXTERNAL_G1_G3", "CAPABILITY_CHECK"] },

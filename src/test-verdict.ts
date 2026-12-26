@@ -20,11 +20,33 @@ export type TestUnprovable = {
 
 export type TestVerdictOverall = "PASS" | "FAIL" | "BLOCKED" | "UNVERIFIED";
 
+/** A finding the kit-update postcheck reports but does not judge, with the words saying why. */
+export type TestNotJudged = {
+	component: string;
+	status: Finding["status"];
+	reason: string;
+};
+
 export type TestVerdict = {
 	overall: TestVerdictOverall;
 	unprovable: TestUnprovable[];
 	diagnostic_blockers: string[];
+	/** Postcheck profile only; absent otherwise. Installed releases ignore this field. */
+	not_judged?: TestNotJudged[];
 };
+
+/**
+ * POSTCHECKRULES1: the kit-update postcheck runs the new release before `update` applies its rules
+ * (applyActivationManifest), so the installed rule bytes still belong to the previous release or to
+ * the user. Their drift is reported, not judged; a failed rule apply after it fails the update, and
+ * `omp-kit test` and `doctor` judge the rules. An unsafe or unreadable rule path, or an unsafe
+ * ownership record, still blocks the postcheck.
+ */
+function isPreApplyRuleDrift(component: string, finding: Finding): boolean {
+	if (component !== "installed_rules" || finding.status !== "DEGRADED") return false;
+	const unsafe = finding.evidence?.unsafe;
+	return Array.isArray(unsafe) && unsafe.length === 0 && finding.evidence?.ownership !== "UNSAFE_RECORD";
+}
 
 type BundledTestReport = FastTestReport | FullTestReport;
 
@@ -41,9 +63,11 @@ function isDeclaredUnprovable(component: string, finding: Finding): boolean {
  * only declared unprovable diagnostics are listed separately and cannot block
  * a PASS on their own.
  */
-export function bundledTestVerdict(report: BundledTestReport): TestVerdict {
+export function bundledTestVerdict(report: BundledTestReport, options: { postcheck?: boolean } = {}): TestVerdict {
 	const diagnostics = "fast" in report ? report.fast.diagnostics : report.diagnostics;
-	const entries = Object.entries(diagnostics);
+	const all = Object.entries(diagnostics);
+	const notJudged = options.postcheck ? all.filter(([component, finding]) => isPreApplyRuleDrift(component, finding)) : [];
+	const entries = all.filter(([component]) => !notJudged.some(([skipped]) => skipped === component));
 	const unprovable = entries
 		.filter(([component, finding]) => isDeclaredUnprovable(component, finding))
 		.map(([component, finding]) => ({
@@ -63,7 +87,13 @@ export function bundledTestVerdict(report: BundledTestReport): TestVerdict {
 	else if (report.status !== "PASS" || blockers.length > 0) overall = "UNVERIFIED";
 	else overall = "PASS";
 
-	return { overall, unprovable, diagnostic_blockers: blockers };
+	if (!options.postcheck) return { overall, unprovable, diagnostic_blockers: blockers };
+	const not_judged = notJudged.map(([component, finding]) => ({
+		component,
+		status: finding.status,
+		reason: `not judged before relink: ${finding.reason}; the update applies the release's rules after this check and lists kept edits under manifest.skipped`,
+	}));
+	return { overall, unprovable, diagnostic_blockers: blockers, not_judged };
 }
 
 /**

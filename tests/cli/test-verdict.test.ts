@@ -3,15 +3,17 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
 import type { Finding } from "../../src/diagnostics.ts";
-import { runKitPostcheck } from "../../src/kit-update.ts";
+import { judgeKitPostcheck, runKitPostcheck } from "../../src/kit-update.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { FastTestReport } from "../../src/test-runner.ts";
+import type { TestNotJudged, TestVerdict } from "../../src/test-verdict.ts";
 
 type TestVerdictModule = {
-	bundledTestVerdict: (report: FastTestReport | FullTestReport) => {
+	bundledTestVerdict: (report: FastTestReport | FullTestReport, options?: { postcheck?: boolean }) => {
 		overall: "PASS" | "FAIL" | "BLOCKED" | "UNVERIFIED";
 		unprovable: Array<{ component: string; status: "UNVERIFIED" | "NOT_RUN"; reason: string }>;
 		diagnostic_blockers: string[];
+		not_judged?: TestNotJudged[];
 	};
 	releaseAcceptsTestVerdict: (value: unknown) => { ok: boolean; reason?: string };
 };
@@ -137,6 +139,66 @@ test("VERDICTOVERALL1 postcheck: PASS requires matching overall PASS and known u
 		expect(await runKitPostcheck(invocation)).toEqual(report);
 		candidate({ overall: "PASS", unprovable: [{ component: "installed_rules", status: "UNVERIFIED", reason: "not inspected" }], test: report });
 		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+	} finally {
+		owned.cleanup();
+	}
+});
+
+// POSTCHECKRULES1: signed journey 51934929346 and its local replay failed 0.2.227 -> 0.2.228 with
+// KIT_POSTCHECK_REPORT_INVALID cause verdict.overall: before relink a real home holds the previous
+// release's rules (some byte-identical, some edited by the user), so installed_rules is DEGRADED,
+// overall UNVERIFIED, and the installed 0.2.227 judge refuses it. runKitPostcheck here is that judge:
+// src/kit-update.ts is byte-identical to v0.2.227, and an updater always runs its own installed copy.
+test("POSTCHECKRULES1: the 0.2.227 judge accepts a postcheck whose only finding is pre-relink rule drift, named not judged", async () => {
+	const owned = ownedTmp("verdict-postcheck-rules");
+	try {
+		const executablePath = join(owned.path, "candidate");
+		const invocation = { executablePath, home: owned.path, stateRoot: join(owned.path, "state") };
+		const serve = (verdict: TestVerdict, report: FullTestReport) => {
+			const test = { ...report, failures: report.status === "PASS" ? [] : ["manifest"],
+				fast: { ...report.fast, proofs: { G1_registration: { status: "PASS" }, G2_payload: { status: "PASS" }, G3_quiet_prefix: { status: "PASS" } } },
+				stages: { manifest: { status: report.status === "PASS" ? "PASS" : "FAIL" } }, proofs: { G4_live: { status: "PASS" } },
+				snapshots: { home: { changed_paths: [] }, project: { changed_paths: [] } }, omp_version: "1.2.3" };
+			const data = { overall: verdict.overall, unprovable: verdict.unprovable,
+				...(verdict.diagnostic_blockers.length ? { diagnostic_blockers: verdict.diagnostic_blockers } : {}),
+				...(verdict.not_judged?.length ? { not_judged: verdict.not_judged } : {}), test };
+			writeFileSync(executablePath, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ data }).replaceAll("'", "'\\''")}'\nexit ${report.exitCode}\n`);
+			chmodSync(executablePath, 0o755);
+		};
+		const drift = { ...finding("installed_rules", "DEGRADED", "Installed rule bytes differ from the release"),
+			evidence: { drifted: ["kit-no-gh-poll"], missing: ["kit-test-skip"], matching: ["bash-capped-git-status"], unsafe: [], owned: [], ownershipDrift: [], ownership: "UNVERIFIED", expected: 3 } };
+		const passing = fullReport("PASS", diagnostics({ installed_rules: drift }));
+
+		const postcheck = bundledTestVerdict(passing, { postcheck: true });
+		expect(postcheck.overall).toBe("PASS");
+		expect(postcheck.diagnostic_blockers).toEqual([]);
+		expect(postcheck.not_judged).toEqual([{ component: "installed_rules", status: "DEGRADED",
+			reason: "not judged before relink: Installed rule bytes differ from the release; the update applies the release's rules after this check and lists kept edits under manifest.skipped" }]);
+		serve(postcheck, passing);
+		expect((await runKitPostcheck(invocation)).status).toBe("PASS");
+
+		// Control, the journey's failure: outside the postcheck profile the drift still blocks, and the judge refuses it.
+		const plain = bundledTestVerdict(passing);
+		expect(plain.overall).toBe("UNVERIFIED");
+		expect(plain.diagnostic_blockers).toEqual(["installed_rules:DEGRADED"]);
+		expect(plain.not_judged).toBeUndefined();
+		serve(plain, passing);
+		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+
+		// An unsafe rule path is still judged in the postcheck and refused.
+		const unsafe = { ...drift, reason: "Installed rule path is unsafe or unreadable", evidence: { ...drift.evidence, unsafe: ["kit-no-verify"] } };
+		const unsafeVerdict = bundledTestVerdict(fullReport("PASS", diagnostics({ installed_rules: unsafe })), { postcheck: true });
+		expect(unsafeVerdict.diagnostic_blockers).toEqual(["installed_rules:DEGRADED"]);
+		serve(unsafeVerdict, fullReport("PASS", diagnostics({ installed_rules: unsafe })));
+		await expect(runKitPostcheck(invocation)).rejects.toThrow("KIT_POSTCHECK_REPORT_INVALID");
+
+		// A broken release is still not accepted by the update: its FAIL report is read, then judged FAILED.
+		const broken = fullReport("FAIL", diagnostics({ installed_rules: drift }));
+		const brokenVerdict = bundledTestVerdict(broken, { postcheck: true });
+		expect(brokenVerdict.overall).toBe("FAIL");
+		serve(brokenVerdict, broken);
+		const brokenReport = await runKitPostcheck(invocation);
+		expect(judgeKitPostcheck(brokenReport, { identityKnown: true, changed: false }).status).not.toBe("PASS");
 	} finally {
 		owned.cleanup();
 	}
