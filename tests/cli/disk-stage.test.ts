@@ -166,9 +166,18 @@ test("DISKSTAGE-WIRE1 DISKPID1.wired critical tick names the top writer and inte
 		const writerStart = incarnationSync(writer.pid)?.start;
 		if (writerStart === undefined) throw new Error("writer start time unavailable");
 		const tick = (freePct: number, nowMs: number) => runDiskStageTick({ stateDir: state, path: root, watchRoots: [watch], readFreePct: () => freePct, nowMs, platform: "linux", reaper: reaperResult });
+		// The tick measures the directory's bytes, the owner file included, and names a writer only when the
+		// directory grew. So the three owner files below have one length: a shorter one would shrink the
+		// directory by more than the 8 bytes written and no writer would be named.
+		const OWNER_BYTES = 240;
+		const writeOwner = (lines: readonly string[]) => {
+			const text = `${lines.join("\n")}\n`;
+			if (text.length >= OWNER_BYTES) throw new Error(`owner text is ${text.length} bytes, the fixture pads to ${OWNER_BYTES}`);
+			writeFileSync(join(writerDir, ".owner"), `${text}${"#".repeat(OWNER_BYTES - 1 - text.length)}\n`, { mode: 0o600 });
+		};
 		// DISKPID1: first an owner file older than the process that holds its pid today (the number was reused).
 		// The tick still names the directory and asks for the reaper; it sends no signal and says why.
-		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nprocess_start=Tue Dec 15 17:45:30 2026\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		writeOwner([`pid=${writer.pid}`, "process_start=Tue Dec 15 17:45:30 2026", "seat=writer-seat", "bead=ompkit-774u.9.8.1"]);
 		writeFileSync(join(writerDir, "bytes"), "x", { mode: 0o600 });
 		tick(21, 1);
 		appendFileSync(join(writerDir, "bytes"), "xxxxxxxx", { encoding: "utf8" });
@@ -178,13 +187,13 @@ test("DISKSTAGE-WIRE1 DISKPID1.wired critical tick names the top writer and inte
 		expect(reused.writer?.notifyPath).toBeTruthy();
 		expect(readFileSync(reused.writer?.notifyPath ?? "", "utf8")).toContain("top writer not signalled (not-the-writer:reused)");
 		// A pid with no start time beside it is the same case: nothing tells the writer from a later holder.
-		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		writeOwner([`pid=${writer.pid}`, "seat=writer-seat", "bead=ompkit-774u.9.8.1"]);
 		const bare = tick(4.7, 1 + WRITER_WINDOW_MS + 2);
-		expect(bare.writer).toMatchObject({ pid: writer.pid, start: null, interrupted: false, interruptReason: "no-recorded-start" });
+		expect(bare.writer).toMatchObject({ pid: writer.pid, start: null, bytes: 8, interrupted: false, interruptReason: "no-recorded-start" });
 		Bun.sleepSync(200);
 		expect(writer.exitCode).toBeNull();
 		// The owner file as kitlib tmp writes it, pid AND start time of the writer: now it is interrupted.
-		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nprocess_start=${writerStart}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
+		writeOwner([`pid=${writer.pid}`, `process_start=${writerStart}`, "seat=writer-seat", "bead=ompkit-774u.9.8.1"]);
 		const result = tick(4.7, 1 + WRITER_WINDOW_MS + 3);
 		expect(result.stage).toBe("critical");
 		// The writer here is a plain child of the test, not a group leader: the process alone is signalled.
