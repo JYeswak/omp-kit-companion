@@ -667,7 +667,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, WORKTREE_COMM
 				{ name: "--check", value: "PATH", description: "In selftest only, replay an alternate Node checker" },
 				{ name: "--sealer", value: "PATH", description: "In selftest only, use a separate Node checker to seal fixture inputs" },
 				{ name: "--build-reference", value: "PATH", description: "In selftest only, replay an alternate Node renderer" },
-				{ name: "--approval-decisions-only", description: "In selftest only, replay just the two exact-approval negative controls" },
+				{ name: "--approval-decisions-only", description: "In selftest only, replay just the two exact-approval negative controls" }, { name: "--copy-only", description: "In selftest only, replay only the copy budget fixtures" },
 			], example: "omp-kit frontend check --require-approval --approval frontend.approval.json", runnable: false,
 				dataSchema: { type: "object", required: ["overall", "text"], properties: { overall: { enum: ["VERIFIED", "SELFTEST_PASS", "REFUSED"] }, text: { type: "string" } } } },
 		] },

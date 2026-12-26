@@ -40,7 +40,7 @@ Never invent data. Light, calm, one accent
 | F15 | Devices | What does it look like on every screen? | Desktop 1440, laptop 1280, tablet 768, phone 390, wall/TV, print stylesheet | Playwright widths + print snapshot (wall/TV: UNVERIFIED) |
 | F16 | Performance | How fast does it feel? | LCP <2.5 s, INP <200 ms, CLS <0.1; no chart lib, no canvas hero by default | Lighthouse budget (CI blocks) |
 | F17 | Formatting and locale | How do numbers, dates, units read? | en-US default; UTC stamps + local in tooltip; relative time <24 h; ICU plurals | Rendered checker (format spot-check) |
-| F18 | Voice and copy | How does it sound? | Verdict-first, short sentences; banned-word + claims gate; empty/error copy specified | Voice scorer (CI) |
+| F18 | Voice and copy | How does it sound? | Verdict-first, short sentences; banned-word + claims gate; empty/error copy specified | copy-check.mjs against copy.budget.json (CI) |
 | F19 | Trust, privacy, security | Is data separated and secret-free? | Auth + roles; client data separated per tenant; CSP; no secrets in page/bundle | Token/secret lint + CSP check |
 | F20 | Personalization | What can the user keep their way? | Saved views + filters + pinned items; device-local by default; never silently | Settings round-trip test |
 | F21 | Share, export, print | How does this leave the screen? | Copy-link with full state; CSV export; print stylesheet; screenshot-safe | Playwright share/export test |
@@ -247,8 +247,8 @@ Q14 is enforced, not just asked: `omp-kit site render` and `omp-kit site check -
 ## F18 — Voice and copy
 - **Decides:** how the surface sounds.
 - **Questions:** Tone? Label rules? Microcopy? Empty/error copy? Jargon rules? Claim rules?
-- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss.
-- **Verifies:** voice score gate (banned words + approved claims, CI).
+- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."). Short sentences. Fragments where scanning wins. Banned words and approved claims enforced. Empty states name the cause. Error states name the next step. No jargon without a first-use gloss. Reader budgets come from `copy.budget.json`. General reader: 1,500 open words per page, 220 per section, 20 per sentence, 12 median and 45 per paragraph. No sentence of six or more words repeats. General prose carries no semicolons, slashes, arrows, parenthetical asides, or em dashes. Technical reader: 3,500 open words per page, 700 per section, 30 per sentence, 18 median and 80 per paragraph. No sentence of six or more words repeats. Technical prose carries no em dashes. Both readers use one number style and typographic quotes and apostrophes. A budget can forbid the ASCII forms. The same sentence, punctuation and phrase rules apply inside folds, whose words do not count as open.
+- **Verifies:** the project declares `node <skill>/scripts/copy-check.mjs --budget copy.budget.json` as F18's verifier, so the gate fails the build when it exits nonzero. Start from `references/copy.budget.example.json`. It fails on any budget breach, banned phrase, repeated sentence of six or more words, or forbidden punctuation. Every `<section>` has a budget. One without an id is named by its label or position. With `--baseline`, it also fails when a page's open words grew since the last published report. It fails when that report lacks a budget page. A site that needs a different budget sets it in its own `copy.budget.json` and says why there.
 - **Reference:** GOV.UK voice/content: https://www.gov.uk/guidance/content-design ; Shopify Polaris voice: https://polaris.shopify.com/content/voice-and-tone
 - **Layer:** doctrine (voice).
 
@@ -287,8 +287,8 @@ Q14 is enforced, not just asked: `omp-kit site render` and `omp-kit site check -
 ## F23 — Quality gates and verification
 - **Decides:** what stops bad work from shipping.
 - **Questions:** Rendered checks? Visual regression? Glance test? Critic bar? a11y audit? Perf budget? Real devices? Owner accept?
-- **Default:** rendered screenshot review (never words-about-design) → critic ≥7.0 with no criterion <6.0 → owner accept/reject naming criteria; frontend quality gate `--strict` blocks deploys; the rejected-screen calibration set must always score below the bar.
-- **Verifies:** self-enforcing — the gate script + critic calibration fixtures.
+- **Default:** rendered screenshot review (never words-about-design) → critic ≥7.0 with no criterion <6.0 → cold-reader panel → owner accept/reject naming criteria; frontend quality gate `--strict` blocks deploys; the rejected-screen calibration set must always score below the bar. The panel: at least three readers from different model families read the rendered page screen by screen. Each marks where they would stop, with a quoted reason. The bar is that the median reader reaches the end. The control is a bloated page, such as the previous build or the copy doubled. It must score worse, or the panel is void.
+- **Verifies:** self-enforcing — the gate script + critic calibration fixtures. The cold-reader panel stays a judge item until its runner ships (see the gaps). Its log must name each reader's model family and each stop point with its quoted reason. It also records the median reach and the control comparison.
 - **A verifier that always raises is a note, not a gate** (2026-12-14). A real 30-foundation run reported nine
   verifier failures; every one was an assertion pinned to a layout or a feature that had since changed — a
   limitation moved onto the claim card, a calculator removed, "unknown" printed as "no data", and three probes
@@ -372,6 +372,7 @@ Honest list — foundations with no default or verifier yet:
 1. **F22 — event pipeline.** Event schema, windows (live / 1 h / 24 h / 7 d) and timeline are named, but no collector exists in the static-host stack. Nothing measures use today. Needs: an event sink (e.g. host analytics) + F27 retention tiers enforced.
 2. **F27 — measured sizes.** The store map shape is specified, but no surface has measured bytes/day yet. First measurement lands with the event pipeline; until then sizes are estimates and say so.
 3. **F15 — wall/TV and print device proof.** Widths and print snapshots are scripted; no wall/TV device is in the review loop, so the 3 m glance test is judgment, not evidence. Needs: a named TV/wall target or a photo-proof step.
+4. **F23 — cold-reader panel.** The panel is a process run by agents today, not yet a shipped script. Needs: a scripted runner that seats three model families, records stop points with reasons, and scores the bloated control.
 
 Everything else has both a default and a named verifier. Error reporting rides host logs; if that proves too thin on the first incident, it joins this list.
 

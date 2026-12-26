@@ -654,7 +654,7 @@ async function frontendCheckCommand({ flags }: ParsedCommand): Promise<CliResult
 	const root = kitIdentity().release.root;
 	if (!root) return refusal("RELEASE_ROOT_UNAVAILABLE", "Could not locate frontend foundations.", "Use the installed Kit binary or run the source CLI.");
 	const selftest = flags.has("--selftest");
-	if (!selftest && ["--check", "--sealer", "--build-reference", "--approval-decisions-only"].some(flag => flags.has(flag))) {
+	if (!selftest && ["--check", "--sealer", "--build-reference", "--approval-decisions-only", "--copy-only"].some(flag => flags.has(flag))) {
 		return refusal("SELFTEST_REQUIRED", "Fixture overrides require --selftest.", "For project verification, use only the project and evidence flags.");
 	}
 	const skill = join(root, "skills", "frontend-foundations");
