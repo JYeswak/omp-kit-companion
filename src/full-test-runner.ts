@@ -856,7 +856,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
  const fence = postcheckProfile ? postcheckWriteFence(stateRoot) : kitProducerFence(stateRoot);
  const writeFence = fence ? { profile: fence.profile, profile_sha256: fence.profile_sha256 } : null;
  const useRetentionProof = postcheckProfile && fence !== null;
- const snapshotOptions = useRetentionProof ? { trackRetainedReceipts: true, trackIsolatedState: true } : undefined;
+ const snapshotOptions = useRetentionProof ? { trackRetainedReceipts: true, trackIsolatedState: true, opaqueWorkTrees: true } : undefined;
  const startMs = useRetentionProof ? Date.now() : 0;
  const hadRetentionReceipt = useRetentionProof && readScratchRetentionProof(stateRoot, 0, startMs) !== undefined;
  const afterSnapshots = () => {
@@ -882,7 +882,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
    activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
   ]);
   const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters)),
+   home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters), fence),
    project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
   const failures = [...fast.failures];
   if (!snapshots.release.complete) failures.push("Release snapshot was incomplete");
@@ -926,7 +926,7 @@ export async function runFullTest(input: FullTestInput, expectedCounts?: FastTes
   activeConcurrentWriterPaths(before.home, after.home), activeConcurrentWriterPaths(before.project, after.project),
  ]);
  const snapshots = { release: compareReleaseSnapshots(before.release, after.release),
-  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters)),
+  home: compareWatched(before.home, after.home, input.home, homeWriters, liveWriterAttribution(before.home, after.home, after.liveWriter, homeWriters), fence),
   project: compareWatched(before.project, after.project, input.home, projectWriters), write_fence: writeFence };
  const redact = (text: string) => redactFullTestText(text, privateRoots);
  const producer = describeFullTestProducer(result, { source_revision: sourceRevision, references, roots: privateRoots,
