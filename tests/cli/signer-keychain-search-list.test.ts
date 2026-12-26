@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { release as osRelease } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 
@@ -97,6 +97,7 @@ describe.skipIf(!isMac)("hosted signer: codesign needs the temporary keychain on
 
       // the script saves the quoted list and restores it: a path with spaces must survive both ways
       const spaced = join(work, "dir with space", "probe keychain.keychain-db");
+      mkdirSync(dirname(spaced), { recursive: true });
       expect(run("security", ["create-keychain", "-p", "spaced-password", spaced]).rc).toBe(0);
       try {
         run("security", ["list-keychains", "-d", "user", "-s", spaced, ...original]);
