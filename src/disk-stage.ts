@@ -276,6 +276,10 @@ function topWriter(current: Snapshot, baseline: Snapshot | undefined, gaps: Set<
  * 2026-12-26 over the 963 owner files under one scratch root: none named a living creator, 563 named a dead
  * pid, and 3 named a pid that another process held by then; the old code would have sent SIGINT to that
  * process's group. So: no recorded start, or anything but a live process with the same start, is never signalled.
+ *
+ * What this costs: the interrupt now fires rarely. On that day no owner file named a living creator with a
+ * start time, and the JSON owner form of `omp-kit scratch new` names the creating command, which has exited.
+ * Disk protection at critical pressure rests on the reaper request and the seat notice, not on this signal.
  */
 export function interruptDecision(identity: { pid: number | null; start: string | null }, probe: (recorded: Incarnation) => Probe = probeIncarnationSync): { signal: boolean; reason: string } {
 	const { pid, start } = identity;
@@ -286,13 +290,22 @@ export function interruptDecision(identity: { pid: number | null; start: string 
 	return state === "live" ? { signal: true, reason: "live-same-start" } : { signal: false, reason: `not-the-writer:${state}` };
 }
 
-function interrupt(identity: { pid: number | null; start: string | null }): { interrupted: boolean; interruptReason: string } {
-	const decision = interruptDecision(identity);
+/** Test seam. Production callers pass nothing. */
+export type InterruptSeam = { probe?: (recorded: Incarnation) => Probe; signalGroup?: (pid: number) => void; signalProcess?: (pid: number) => void };
+
+/**
+ * Sends SIGINT to the verified writer and to nothing else: to the process group it leads when there is one
+ * (a group with the writer's own pid as its id exists only while the writer leads it), otherwise to the
+ * process alone. The reason says which. safePid refuses 0, 1 and negatives once more at each call.
+ */
+export function interruptWriter(identity: { pid: number | null; start: string | null }, seam: InterruptSeam = {}): { interrupted: boolean; interruptReason: string } {
+	const decision = interruptDecision(identity, seam.probe);
 	if (!decision.signal || identity.pid === null) return { interrupted: false, interruptReason: decision.reason };
 	const pid = identity.pid;
-	// The group first (a writer that leads its own job), then the process alone; safePid refuses 0, 1 and negatives again at the call.
-	try { process.kill(-safePid(pid), "SIGINT"); return { interrupted: true, interruptReason: decision.reason }; } catch {
-		try { process.kill(safePid(pid), "SIGINT"); return { interrupted: true, interruptReason: decision.reason }; } catch { return { interrupted: false, interruptReason: "signal-failed" }; }
+	const signalGroup = seam.signalGroup ?? ((target: number) => { process.kill(-safePid(target), "SIGINT"); });
+	const signalProcess = seam.signalProcess ?? ((target: number) => { process.kill(safePid(target), "SIGINT"); });
+	try { signalGroup(pid); return { interrupted: true, interruptReason: `${decision.reason}:group` }; } catch {
+		try { signalProcess(pid); return { interrupted: true, interruptReason: `${decision.reason}:process` }; } catch { return { interrupted: false, interruptReason: "signal-failed" }; }
 	}
 }
 
@@ -334,7 +347,7 @@ export function runDiskStageTick(options: DiskTickOptions = {}): DiskTickResult 
 	const candidate = stage === "critical" ? topWriter(current, baseline, gaps) : null;
 	let writer: WriterObservation | null = null;
 	if (candidate) {
-		const signalled = interrupt(candidate);
+		const signalled = interruptWriter(candidate);
 		const notifyPath = notify(root, { ...candidate, ...signalled }, freePct);
 		writer = { ...candidate, ...signalled, notifyPath };
 	}

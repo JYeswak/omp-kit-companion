@@ -187,7 +187,8 @@ test("DISKSTAGE-WIRE1 DISKPID1.wired critical tick names the top writer and inte
 		writeFileSync(join(writerDir, ".owner"), `pid=${writer.pid}\nprocess_start=${writerStart}\nseat=writer-seat\nbead=ompkit-774u.9.8.1\n`, { mode: 0o600 });
 		const result = tick(4.7, 1 + WRITER_WINDOW_MS + 3);
 		expect(result.stage).toBe("critical");
-		expect(result.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8, interrupted: true, interruptReason: "live-same-start" });
+		// The writer here is a plain child of the test, not a group leader: the process alone is signalled.
+		expect(result.writer).toMatchObject({ pid: writer.pid, seat: "writer-seat", bytes: 8, interrupted: true, interruptReason: "live-same-start:process" });
 		expect(readFileSync(result.writer?.notifyPath ?? "", "utf8")).toContain("top writer interrupted");
 		const rows = readFileSync(join(state, "receipts.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
 		const critical = rows.filter(row => row.action === "interrupt-top-writer");
@@ -196,7 +197,7 @@ test("DISKSTAGE-WIRE1 DISKPID1.wired critical tick names the top writer and inte
 		expect(critical.map(row => row.writer)).toMatchObject([
 			{ interrupted: false, interruptReason: "not-the-writer:reused" },
 			{ interrupted: false, interruptReason: "no-recorded-start" },
-			{ interrupted: true, interruptReason: "live-same-start" },
+			{ interrupted: true, interruptReason: "live-same-start:process" },
 		]);
 	} finally {
 		writer.kill();

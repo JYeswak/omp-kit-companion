@@ -43,6 +43,29 @@ test("DISKPID1.decision an owner file without a start time, or with no usable pi
 	expect(stage.interruptDecision({ pid: PID, start: RECORDED }, () => { throw new Error("ps unavailable"); })).toEqual({ signal: false, reason: "identity-probe-failed" });
 });
 
+test("DISKPID1.signal right pid and right start signal exactly that process, its group only when it leads one; a wrong start signals nothing", () => {
+	const sent: [string, number][] = [];
+	const esrch = () => Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+	const leads = { probe: probeWith(listed(RECORDED)), signalGroup: (pid: number) => { sent.push(["group", pid]); }, signalProcess: (pid: number) => { sent.push(["process", pid]); } };
+	const member = { ...leads, signalGroup: (pid: number) => { sent.push(["group", pid]); throw esrch(); } };
+	// Right pid, WRONG start time: neither signal is attempted.
+	expect(stage.interruptWriter({ pid: PID, start: RECORDED }, { ...leads, probe: probeWith(listed(OTHER)) })).toEqual({ interrupted: false, interruptReason: "not-the-writer:reused" });
+	expect(stage.interruptWriter({ pid: PID, start: null }, leads)).toEqual({ interrupted: false, interruptReason: "no-recorded-start" });
+	expect(sent).toEqual([]);
+	// Right pid, right start, and the writer leads a group: the group gets the signal and nothing follows.
+	expect(stage.interruptWriter({ pid: PID, start: RECORDED }, leads)).toEqual({ interrupted: true, interruptReason: "live-same-start:group" });
+	expect(sent).toEqual([["group", PID]]);
+	// Right pid, right start, no group of its own: the group signal finds nothing, the process alone is signalled.
+	sent.length = 0;
+	expect(stage.interruptWriter({ pid: PID, start: RECORDED }, member)).toEqual({ interrupted: true, interruptReason: "live-same-start:process" });
+	expect(sent).toEqual([["group", PID], ["process", PID]]);
+	// Both refused (the process went away in between): reported as not interrupted.
+	sent.length = 0;
+	expect(stage.interruptWriter({ pid: PID, start: RECORDED }, { ...member, signalProcess: (pid: number) => { sent.push(["process", pid]); throw esrch(); } })).toEqual({ interrupted: false, interruptReason: "signal-failed" });
+	// No call ever names a pid other than the verified one.
+	expect(sent.every(([, pid]) => pid === PID)).toBe(true);
+});
+
 test("DISKPID1.planted with reuse detection switched off the same decision signals the stranger", () => {
 	// The kit's classifier has a planted-negative switch. With it off, a pid that runs with ANOTHER start time
 	// is taken for the writer, which is the old behaviour (any running pid was signalled). The decision above
