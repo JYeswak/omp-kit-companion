@@ -40,12 +40,22 @@ export type TestVerdict = {
  * (applyActivationManifest), so the installed rule bytes still belong to the previous release or to
  * the user. Their drift is reported, not judged; a failed rule apply after it fails the update, and
  * `omp-kit test` and `doctor` judge the rules. An unsafe or unreadable rule path, or an unsafe
- * ownership record, still blocks the postcheck.
+ * ownership record, still blocks the postcheck. In a home with profile plugin links the finding
+ * comes from the links instead (source profile_plugins): before relink they still point at the
+ * previous release, so its rules are STALE or MISSING; an unreadable link, rule or inventory stays
+ * judged.
  */
 function isPreApplyRuleDrift(component: string, finding: Finding): boolean {
 	if (component !== "installed_rules" || finding.status !== "DEGRADED") return false;
-	const unsafe = finding.evidence?.unsafe;
-	return Array.isArray(unsafe) && unsafe.length === 0 && finding.evidence?.ownership !== "UNSAFE_RECORD";
+	const evidence = finding.evidence;
+	if (evidence?.source === "profile_plugins") {
+		const profiles = evidence.profiles;
+		return (evidence.inventory_issue ?? null) === null && Array.isArray(profiles)
+			&& profiles.every(row => row !== null && typeof row === "object" && "status" in row
+				&& (row.status === "ON" || row.status === "STALE" || row.status === "MISSING"));
+	}
+	const unsafe = evidence?.unsafe;
+	return Array.isArray(unsafe) && unsafe.length === 0 && evidence?.ownership !== "UNSAFE_RECORD";
 }
 
 type BundledTestReport = FastTestReport | FullTestReport;
