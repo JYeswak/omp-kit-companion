@@ -38,6 +38,39 @@ function memoryStore(initial: Record<string, string> = {}): StateStore & { write
   };
 }
 
+async function emittedArgvs(env: Record<string, string | undefined>): Promise<string[][]> {
+  const argvs: string[][] = [];
+  const adapter = createEeAmbientSessionStartAdapter({
+    env,
+    runEe: async argv => {
+      argvs.push(argv);
+      return healthy('{"orient":"ok"}');
+    },
+    stateStore: memoryStore(),
+  });
+  await adapter.handle({ type: "session_start" }, context);
+  await adapter.handleTask({ type: "before_agent_start", prompt: "fix the store" }, context);
+  return argvs;
+}
+
+test("EE_WORKSPACE set leaves --workspace out of both argvs", async () => {
+  const argvs = await emittedArgvs({ EE_WORKSPACE: "shared-store" });
+  assert.deepEqual(argvs.map(argv => argv.slice(1)), [
+    ["--max-output-tokens", "12000", "orient", "session start", "--include-primer", "--fast", "--json"],
+    ["--max-output-tokens", "4000", "pack", "fix the store", "--max-tokens", "600", "--read-only", "--compact", "--json"],
+  ]);
+});
+
+test("unset or blank EE_WORKSPACE keeps --workspace . in both argvs", async () => {
+  for (const env of [{}, { EE_WORKSPACE: "" }, { EE_WORKSPACE: "  \t " }]) {
+    const argvs = await emittedArgvs(env);
+    assert.deepEqual(argvs.map(argv => argv.slice(1)), [
+      ["--max-output-tokens", "12000", "orient", "session start", "--workspace", ".", "--include-primer", "--fast", "--json"],
+      ["--max-output-tokens", "4000", "pack", "fix the store", "--workspace", ".", "--max-tokens", "600", "--read-only", "--compact", "--json"],
+    ]);
+  }
+});
+
 test("delivers normal advisory output and invokes exact ee argv", async () => {
   const calls: Array<{ argv: string[]; cwd: string }> = [];
   const messages: string[] = [];

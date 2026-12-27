@@ -1,0 +1,1 @@
+- The ee session-start extension leaves the store choice to `EE_WORKSPACE` when it is set, so seats in repos and checkouts without their own store read the shared one.
