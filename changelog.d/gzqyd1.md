@@ -1,0 +1,2 @@
+- The ee session-start extension leaves the store choice to `EE_WORKSPACE` when it is set, so seats in repos and checkouts without their own store read the shared one.
+- The per-task ee pack is no longer withheld: its output budget rises from 4000 to 12000, since ee returned no items when the response envelope alone exceeded the budget. Only the memory text is injected, as before.

@@ -38,6 +38,8 @@ export type AmbientSettings = {
   enabled: boolean;
   verbosity: AmbientVerbosity;
   budget: 1_200 | 1_600;
+  /** EE_WORKSPACE is set: ee resolves the store from it, so no --workspace is passed. */
+  workspaceFromEnv?: boolean;
 };
 
 export type EeRunResult = {
@@ -90,7 +92,7 @@ const DEFAULT_BUDGET = 12_000;
 const VERBOSE_BUDGET = 16_000;
 const EE_TIMEOUT_MS = 10_000;
 const DISABLED_VALUES = new Set(["0", "false", "off", "no", "disable", "disabled"]);
-const COMMAND_ARGS = ["orient", "--workspace", ".", "--include-primer", "--fast", "--json"] as const;
+const COMMAND_ARGS = ["orient", "--include-primer", "--fast", "--json"] as const;
 
 function object(value: unknown): JsonObject | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -119,7 +121,13 @@ export function resolveAmbientSettings(env: Record<string, string | undefined>):
     budget: explicitBudget(env.EE_AMBIENT_CONTEXT_BUDGET) ?? (verbosity === "verbose" ? VERBOSE_BUDGET : DEFAULT_BUDGET),
     enabled,
     verbosity,
+    ...(text(env.EE_WORKSPACE) ? { workspaceFromEnv: true } : {}),
   };
+}
+
+// ee's --workspace flag overrides EE_WORKSPACE, so the flag is left out when the variable is set.
+function workspaceArgs(settings: AmbientSettings): string[] {
+  return settings.workspaceFromEnv ? [] : ["--workspace", "."];
 }
 
 function defaultStateStore(): StateStore {
@@ -227,6 +235,7 @@ export function buildEeAmbientArgv(settings: AmbientSettings, task = "session st
     String(settings.budget),
     ...COMMAND_ARGS.slice(0, 1),
     task.slice(0, 240),
+    ...workspaceArgs(settings),
     ...COMMAND_ARGS.slice(1),
   ];
 }
@@ -235,10 +244,12 @@ export function buildAmbientHeader(settings: AmbientSettings): string {
   return `<!-- ee ambient_context schema=ee.ambient_context.v1 surface=${SURFACE} budgetTokens=${settings.budget} verbosity=${settings.verbosity} provenance=ee:ee.ambient_context.v1 -->`;
 }
 
-function taskPackArgv(query: string): string[] {
+// ee withholds the whole payload when its envelope exceeds --max-output-tokens: at 4000 a 600-token pack with
+// seven items estimated 4731 and returned no items (ee 0.17.0, 2026-12-27). Only item text is injected, not the envelope.
+function taskPackArgv(settings: AmbientSettings, query: string): string[] {
   return [
-    EE_BIN, "--max-output-tokens", "4000", "pack", query.slice(0, 240),
-    "--workspace", ".", "--max-tokens", "600", "--read-only", "--compact", "--json",
+    EE_BIN, "--max-output-tokens", "12000", "pack", query.slice(0, 240),
+    ...workspaceArgs(settings), "--max-tokens", "600", "--read-only", "--compact", "--json",
   ];
 }
 
@@ -310,7 +321,7 @@ export function createEeAmbientSessionStartAdapter(options: AdapterOptions = {})
       const query = text(event.prompt);
       if (!query) return undefined;
       const cwd = text(ctx?.cwd) ?? ".";
-      const result = await runEe(taskPackArgv(query), cwd).catch(() => ({
+      const result = await runEe(taskPackArgv(settings, query), cwd).catch(() => ({
         exitCode: 1, stdout: "", stderr: "", timedOut: false,
       }));
       if (result.exitCode !== 0 || result.timedOut) return undefined;
@@ -364,6 +375,14 @@ async function selftest(): Promise<boolean> {
   };
   const tests: TestCase[] = [
     named,
+    {
+      id: "omp-ee-ambient-session-start.env-workspace",
+      run: () => {
+        const argv = buildEeAmbientArgv(resolveAmbientSettings({ EE_WORKSPACE: "shared" }));
+        assert(argv[3] === "orient" && argv[4] === "session start", "task argv drifted");
+        assert(!argv.includes("--workspace"), "--workspace would override EE_WORKSPACE");
+      },
+    },
     {
       id: "omp-ee-ambient-session-start.healthy",
       run: async () => {
