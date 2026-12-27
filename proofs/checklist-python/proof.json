@@ -1,0 +1,11 @@
+{
+  "claim": "The Python scripts number the acceptance items exactly as br and verify do.",
+  "source": "scripts/ac_phase.py",
+  "theorems": ["Rule.item_exactly", "Rule.numbered", "Rule.claim"],
+  "run": ["python3", "-B", "{here}/driver.py"],
+  "plants": [
+    ["Rule.lean", "some ⟨next, ticked, text⟩ :: scan none (next + 1) rest", "some ⟨next, ticked, text⟩ :: scan none next rest"],
+    ["scripts/ac_phase.py", "[-*+][", "[-]["],
+    ["scripts/ac_phase.py", "mark.group(1).startswith(fence)", "mark.group(1)[0] == fence[0]"]
+  ]
+}

@@ -91,10 +91,11 @@
   },
   {
     "name": "non-item-lines-ignored",
-    "ac_text": "Acceptance:\n* [ ] [build] star bullet is not an item\n1. [ ] [build] numbered is not an item\n- [-] [build] dash box is not an item\n- [] [build] empty box is not an item\n  - [ ] [landed] indented item counts\n-[ ] [live] no space after dash counts\n\nTrailing prose with [build] inside.",
+    "ac_text": "Acceptance:\n* [ ] [build] star bullet counts\n1. [ ] [build] numbered is not an item\n- [-] [build] dash box is not an item\n- [] [build] empty box is not an item\n  - [ ] [landed] indented item counts\n-[ ] [live] no space after dash counts\n\nTrailing prose with [build] inside.",
     "expect": [
-      {"index": 0, "checked": false, "phase": "landed", "window": null, "multi": false, "text": "indented item counts"},
-      {"index": 1, "checked": false, "phase": "live", "window": null, "multi": false, "text": "no space after dash counts"}
+      {"index": 0, "checked": false, "phase": "build", "window": null, "multi": false, "text": "star bullet counts"},
+      {"index": 1, "checked": false, "phase": "landed", "window": null, "multi": false, "text": "indented item counts"},
+      {"index": 2, "checked": false, "phase": "live", "window": null, "multi": false, "text": "no space after dash counts"}
     ]
   },
   {

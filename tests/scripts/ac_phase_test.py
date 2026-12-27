@@ -290,6 +290,26 @@ class CheckL(unittest.TestCase):
         self.assertEqual(report["l-ac-phase"], ["l-enf", "l-multi"])
         self.assertEqual(report["l-ac-phase-legacy"], ["l-old"])
 
+    def test_items_are_the_lines_br_numbers(self) -> None:
+        text = ("```\n- [x] [a] [build] example\n```\n* [ ] [b] [build] star\n\u00a0+ [\t] [c] [landed] plus\n"
+                "- [x] [d] [build] dash\n\ufeff- [ ] [e] [build] no item")
+        self.assertEqual([(item["index"], item["checked"], item["phase"]) for item in ac_phase.parse(text)],
+                         [(0, False, "build"), (1, False, "landed"), (2, True, "build")])
+        refused = ac_phase.in_review_admission(base_bead(acceptance_criteria=text))["refusals"]
+        self.assertEqual([code for code, _ in refused], ["AC_UNTICKED_BUILD_LANDED"])
+        ticked = text.replace("* [ ]", "* [x]").replace("[\t]", "[x]")
+        self.assertEqual(ac_phase.ac_sha256(ticked), ac_phase.ac_sha256(text))
+        self.assertNotEqual(ac_phase.ac_sha256(text.replace("- [x] [a]", "- [ ] [a]")), ac_phase.ac_sha256(text))
+
+    def test_bead_lint_reads_the_same_items(self) -> None:
+        prose = "`true` -> rc 0 and all is well"
+        self.assertEqual(len(bead_lint.outcome_prose_boxes(f"* [ ] [a] [build] {prose}")), 1)
+        self.assertEqual(bead_lint.outcome_prose_boxes(f"* [ ] [v] [build] {prose}"), [])
+        self.assertEqual(bead_lint.outcome_prose_boxes(f"```\n- [ ] [a] [build] {prose}\n```"), [])
+        described = {"id": "b", "description": "WHAT: x\nWHY: y"}
+        self.assertEqual(bead_lint.check_b([{**described, "acceptance_criteria": "* [ ] [a] [build] x"}]), [])
+        self.assertEqual(bead_lint.check_b([{**described, "acceptance_criteria": "```\n- [ ] [a] [build] x\n```"}]), ["b"])
+
     def test_selftest_bites_when_check_l_is_muted(self) -> None:
         ok, report = bead_lint.run_selftest()
         self.assertTrue(ok, report.get("failures"))

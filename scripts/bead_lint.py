@@ -65,7 +65,6 @@ import ac_phase  # noqa: E402  (ACPHASE1 phase grammar and cutover; sibling in e
 KIT_BEAD_LINT_VERSION = "bead-lint.kit/v1"
 STALE_DAYS = 14
 
-CHECKBOX_RE = re.compile(r"^\s*-\s*\[[ xX]\]", re.M)
 WHAT_RE = re.compile(r"\bWHAT\s*:")
 WHY_RE = re.compile(r"\bWHY\s*:")
 NEGATIVE_RE = re.compile(
@@ -123,17 +122,15 @@ def check_b(beads: list[dict]) -> list[str]:
         acc = b.get("acceptance_criteria") or ""
         if not has_what_why(desc):
             bad.append(b["id"])
-        elif not acc.strip() or not CHECKBOX_RE.search(acc) or re.search(r"^\s*-\s*\[(?![ xX]\])[^\]]+\]", acc, re.M):
+        # The second search is narrower than br on purpose: a dash bullet with anything but ` `, `x` or `X` is a typo.
+        elif not iter_box_lines(acc) or re.search(r"^\s*-\s*\[(?![ xX]\])[^\]]+\]", acc, re.M):
             bad.append(b["id"])
     return bad
 
 
 def iter_box_lines(acc: str) -> list[str]:
-    return [
-        line
-        for line in (acc or "").splitlines()
-        if re.match(r"^\s*-\s*\[[ xX]\]", line)
-    ]
+    lines = (acc or "").split("\n")
+    return [line for line, item in zip(lines, ac_phase.checklist_lines(acc)) if item is not None]
 
 
 # LIVEREADBACKLINT1: `omp-kit verify` moves a closed bead's [live]/[after] boxes word for word into a child labelled
@@ -226,7 +223,8 @@ REPLAYABLE_CHECK = "r-verify-replayable"
 # run fails verify on text it never printed (J-2026-12-09, ompkit-ipctz.2). The outcome clause ends where
 # src/verify.ts's EXPECTED_CLAUSE ends: at a `;` or at a `.` followed by whitespace or the line end.
 OUTCOME_CHECK = "r-outcome-grammar"
-_BOX_FIRST_TAG = re.compile(r"^\s*-\s*\[[ xX]\]\s*\[([^\]]+)\]")
+# Over a line iter_box_lines returned: its first bracket is the checkbox. regex-engineering: `[^\[]*` ends at the bracket.
+_BOX_FIRST_TAG = re.compile(r"[^\[]*\[.\]\s*\[([^\]]+)\]", re.S)
 _OUTCOME_RC_TAIL = re.compile(
     r"`[^`]+`\s*(?:->|expect(?:ed)?:)\s*(?:rc|exit)\s+\d+"
     r"(?P<tail>(?:[^;.]|\.(?![\s;]|$))*)",
@@ -877,6 +875,7 @@ _ELAPSED_ACCEPTANCE_RE = re.compile(
 )
 
 
+# Wider than br on purpose: this classifies obligations in prose, numbered lists and bare `[ ]` lines too, and numbers none.
 _AC_CHECKBOX_ITEM_RE = re.compile(r"^\s*(?:[-*+]\s*)?\[([ xX])\]\s*")
 _AC_NUMBERED_ITEM_RE = re.compile(r"^\s*\d+[.)]\s+")
 _AC_BULLET_ITEM_RE = re.compile(r"^\s*[-*+]\s+")

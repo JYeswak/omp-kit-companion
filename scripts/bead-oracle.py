@@ -30,9 +30,9 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ac_phase import checklist_lines  # noqa: E402  (the acceptance items as br numbers them)
 from kitlib_run import run as kit_run  # noqa: E402  (kitlib owns process spawning)
 
-BOX = re.compile(r"^\s*-\s*\[[ xX]\]\s*(.*)$")
 TICK = re.compile(r"`([^`]+)`")
 SHAISH = re.compile(r"\b([0-9a-f]{7,40})\b")
 PATHISH = re.compile(r"^(tests|scripts|src|extensions|config|docs|skills|\.githooks)/")
@@ -92,12 +92,11 @@ def audit(repo: str, rev: str, statuses: list[str]) -> dict:
         acceptance = bead.get("acceptance_criteria") or ""
         boxes = []
         current: str | None = None
-        for line in acceptance.splitlines():
-            match = BOX.match(line)
-            if match is not None:
+        for line, box in zip(acceptance.split("\n"), checklist_lines(acceptance)):
+            if box is not None:
                 if current is not None:
                     boxes.append(current)
-                current = match.group(1)
+                current = box.text.strip()
                 continue
             # A box may wrap: keep the continuation lines with it until the next box or a
             # blank line. Without this a box whose `-> rc 0` sits on its second line reads as
@@ -191,9 +190,9 @@ def selftest() -> int:
     good = "- [ ] [a] [build] control: x `bun test ./tests/cli/x.test.ts` -> rc 0"
     prose = "AC1 control: bun test tests/cli/x.test.ts -> rc 0"
     noexpect = "- [ ] [a] [build] control: x `bun test ./tests/cli/x.test.ts`"
-    assert BOX.match(good) is not None and BOX.match(prose) is None
-    assert ("->" in BOX.match(good).group(1)) is True  # type: ignore[union-attr]
-    assert ("->" in BOX.match(noexpect).group(1)) is False  # type: ignore[union-attr]
+    boxes = checklist_lines("\n".join([good, prose, noexpect, "```", good, "```", "*" + good[1:]]))
+    assert [box is not None and "->" in box.text for box in boxes] == [True, False, False, False, False, False, True]
+    assert [box is not None for box in boxes] == [True, False, True, False, False, False, True]
     assert PATHISH.match("tests/cli/x.test.ts") is not None
     assert GLOBISH.search("tests/pipeline/*.test.ts") is not None
     print("bead-oracle selftest: ok")

@@ -13,6 +13,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { checklistLines } from "./acceptance-checklist.ts";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
 import { wipLimit } from "./kitlib/wip-limit.ts";
 import type { Envelope, Finding, PreflightAct } from "./kitlib/findings.ts";
@@ -172,7 +173,7 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	return envelope("commit", null, snapshot, findings);
 }
 
-interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: { index: number; checked: boolean; text: string }[]; labels: string[]; reworkFeedback: string | null;
+interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: AcceptanceItem[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
 	acceptanceText: string; description: string; commentTexts: string[];
 	/** CLOSECHILD1: ids of direct parent-child dependents whose status is not terminal (closed/tombstone). */
@@ -254,25 +255,23 @@ function acPhaseScript(repo: string): string | null {
 	}
 }
 
-const CHECKLIST_LINE = /^- \[[ xX]\]/;
-const boxLetter = (line: string) => /^- \[[ xX]\]\s*\[([a-z])\]/.exec(line)?.[1] ?? null;
-/** A box's identity across a write: its text without the checkbox state. */
-const boxBody = (line: string) => line.replace(/^- \[[ xX]\]\s*/, "").trim();
+/** One checklist item with the number br gives it; `text` is what follows the checkbox, so ticking keeps it. */
+interface AcceptanceItem { index: number; checked: boolean; text: string }
+const acceptanceItems = (acceptance: string): AcceptanceItem[] =>
+	checklistLines(acceptance).filter(item => item !== null).map((item, i) => ({ index: i + 1, ...item }));
+const boxLetter = (text: string) => /^\[([a-z])\]/.exec(text)?.[1] ?? null;
 
 /**
  * The acceptance recorded before a scope change: the first `## Original acceptance` section of the description
  * (written by `omp-kit verify` when it moves boxes out), or null when the bead records none.
  */
-function recordedOriginalAcceptance(description: string): { index: number; checked: boolean; text: string }[] | null {
+function recordedOriginalAcceptance(description: string): AcceptanceItem[] | null {
 	const lines = description.split("\n");
 	const start = lines.findIndex(l => /^##\s+Original acceptance\b/.test(l.trim()));
 	if (start < 0) return null;
-	const boxes: { index: number; checked: boolean; text: string }[] = [];
-	for (const raw of lines.slice(start + 1)) {
-		if (/^##\s/.test(raw.trim())) break;
-		const line = raw.trim();
-		if (CHECKLIST_LINE.test(line)) boxes.push({ index: boxes.length + 1, checked: /^- \[[xX]\]/.test(line), text: line });
-	}
+	const section = lines.slice(start + 1);
+	const end = section.findIndex(l => /^##\s/.test(l.trim()));
+	const boxes = acceptanceItems((end < 0 ? section : section.slice(0, end)).join("\n"));
 	return boxes.length ? boxes : null;
 }
 
@@ -296,7 +295,7 @@ function descopedBoxes(bead: BeadView): string[] {
 	for (const box of original) {
 		const letter = boxLetter(box.text);
 		if ((letter !== null && named.has(letter)) || named.has(String(box.index))) continue;
-		const same = bead.acceptance.find(c => boxBody(c.text) === boxBody(box.text));
+		const same = bead.acceptance.find(c => c.text === box.text);
 		const label = letter !== null ? `[${letter}]` : `#${box.index}`;
 		if (same) {
 			if (box.checked && !same.checked) out.push(`${label} unticked`);
@@ -340,7 +339,7 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 	if (!row || typeof row !== "object" || !("id" in row) || row.id !== id) return unjudged("br", null, "br show printed no matching bead");
 	const b = row as Record<string, unknown>;
 	const acText = typeof b.acceptance_criteria === "string" ? b.acceptance_criteria : "";
-	const acceptance = acText.split("\n").filter(l => /^- \[[ xX]\]/.test(l)).map((l, i) => ({ index: i + 1, checked: /^- \[[xX]\]/.test(l), text: l }));
+	const acceptance = acceptanceItems(acText);
 	let reworkFeedback: string | null = null;
 	let feedbackTime = -Infinity;
 	for (const comment of Array.isArray(b.comments) ? b.comments : []) {

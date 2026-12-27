@@ -36,6 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { checklistLines } from "./acceptance-checklist.ts";
 import { run } from "./kitlib/run.ts";
 import { parseBeadRow, readFailed, runTrackerRead } from "./verify-showlock.ts";
 import type { BeadRow } from "./verify-showlock.ts";
@@ -84,8 +85,6 @@ const FIELD_INTEGER = new RegExp(String.raw`^[ \t]*(\d+)(?:$|[\r\n]|[ \t]+(?:$|[
 const JSON_PATH_PREDICATE = /^([A-Za-z_][\w-]*(?:\.[\w-]+)+)(?:\s*(?:==|=|:)\s*|\s+)(\S.*)$/;
 const TAG = /^\[([^\][\[]+)\]/;
 const LETTER = /^[a-z]$/;
-/** One `- [ ]` checklist line (trimmed); br numbers these for --check-acceptance, tagged or not. */
-const CHECKLIST_ITEM = /^- \[([ xX])\] +(.+)$/;
 /** CLOSEPASS1: the label on a LIVEREADBACK child, and the placeholder for its id in acts before br creates it. */
 export const LIVE_READBACK_LABEL = "live-readback";
 /** PRIORART1 (ompkit-dpbsq): the readback child verify files is a bead like any other, and the guard refuses a create without the five lines. */
@@ -188,7 +187,7 @@ export function validateBackgroundVerifierAuthor(v: { label: string; parent: str
 
 /**
  * One acceptance box; `line` is the trimmed source line, so a lint can name it and tell a new box from an unchanged one.
- * `item` is its 1-based position among all `- [ ]` checklist lines, tagged or not: the number br's --check-acceptance takes.
+ * `item` is its 1-based position among all checklist lines (acceptance-checklist.ts), tagged or not: the number br's --check-acceptance takes.
  */
 export interface Box { index: number; item: number; letter: string | null; checked: boolean; phase: string | null; body: string; line: string }
 export interface BoxReplay {
@@ -285,12 +284,11 @@ function classifyAttempt(replays: readonly BoxReplay[]): { outcome: VerifyAttemp
 export function parseBoxes(acceptance: string): Box[] {
 	const out: Box[] = [];
 	let item = 0;
-	for (const raw of acceptance.split("\n")) {
-		const line = raw.trim();
-		const head = CHECKLIST_ITEM.exec(line);
-		if (!head) continue;
+	const lines = acceptance.split("\n");
+	for (const [at, entry] of checklistLines(acceptance).entries()) {
+		if (entry === null) continue;
 		item += 1;
-		let rest = head[2]!.trim();
+		let rest = entry.text;
 		const tags: string[] = [];
 		let tm: RegExpExecArray | null;
 		while ((tm = TAG.exec(rest)) !== null) { tags.push(tm[1]!); rest = rest.slice(tm[0].length).trimStart(); }
@@ -304,7 +302,7 @@ export function parseBoxes(acceptance: string): Box[] {
 		} else {
 			phase = [first, second, ...extra].filter((tag): tag is string => tag !== undefined).join(" ");
 		}
-		out.push({ index: out.length + 1, item, letter, checked: head[1] !== " ", phase, body: rest, line });
+		out.push({ index: out.length + 1, item, letter, checked: entry.checked, phase, body: rest, line: lines[at]!.trim() });
 	}
 	return out;
 }
@@ -1970,7 +1968,8 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (deferred.length > 0) {
 		const moved = new Set(deferred.map(b => b.item));
 		let item = 0;
-		const remaining = acceptance.split("\n").filter(raw => !CHECKLIST_ITEM.test(raw.trim()) || !moved.has(++item)).join("\n");
+		const items = checklistLines(acceptance);
+		const remaining = acceptance.split("\n").filter((_, at) => items[at] === null || !moved.has(++item)).join("\n");
 		if (reuse === undefined) acts.push(["br", "create", `LIVEREADBACK: ${readbackKey}`, "-t", "task", "-l", LIVE_READBACK_LABEL,
 			...(home ? ["--parent", home] : []), "--deps", `related:${row.id}`, "--external-ref", readbackRef,
 			"--description", childDescription, "--acceptance-criteria", deferredAcceptance, "--json", "--actor", input.actor]);
@@ -2032,8 +2031,9 @@ function acceptanceAfterAct(acceptance: string, argv: string[]): string {
 	if (tick < 0) return value;
 	const selected = new Set((argv[tick + 1] ?? "").split(",").map(Number));
 	let item = 0;
-	value = value.split("\n").map(raw => {
-		if (!CHECKLIST_ITEM.test(raw.trim()) || !selected.has(++item)) return raw;
+	const items = checklistLines(value);
+	value = value.split("\n").map((raw, at) => {
+		if (items[at] === null || !selected.has(++item)) return raw;
 		const bracket = raw.indexOf("[");
 		return raw.slice(0, bracket + 1) + "x" + raw.slice(bracket + 2);
 	}).join("\n");

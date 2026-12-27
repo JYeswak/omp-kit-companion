@@ -1,0 +1,4 @@
+- Fix: `omp-kit verify` and `omp-kit preflight` count acceptance boxes exactly as `br` does. A box written with `*` or `+`, or with unusual spacing, is now run and judged; before, it could be skipped and still be ticked, and the bead closed.
+- Fix: a `- [ ]` line inside a code fence is an example. It is no longer run, and no longer blocks a close.
+- Fix: the `br update --check-acceptance` command that `omp-kit preflight close` prints now names the right boxes.
+- Changed: the in_review check and bead lint read the same boxes, so an unticked or untagged `*` or `+` box is now refused there too.

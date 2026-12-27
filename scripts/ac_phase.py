@@ -5,8 +5,13 @@ ACPHASE1 (ompkit-9e9w6). One home for the
 shared contract that bead_lint.py (check l), br_create_guard_core.py (create
 admission) and br-update-lint.py (`--status in_review` admission) apply.
 
-Phase grammar. An acceptance item is a line matching ``^\\s*-\\s*\\[( |x|X)\\]``
-(lines split on "\\n"). Its phase tag is the first bracketed token after the
+Checklist grammar. ``checklist_lines`` finds the acceptance items as br numbers
+them; bead_lint.py and bead-oracle.py read items through it too. It is the twin
+of src/acceptance-checklist.ts, and proofs/checklist-python holds it against the
+same rule. It lives here, not in a module of its own, because preflight runs
+this file alone (``python3 -I``), also from a repository that has no other.
+
+Phase grammar. An item's phase tag is the first bracketed token after the
 checkbox: ``[build]`` (provable in the candidate repo state), ``[landed]``
 (provable at the landing ref), ``[live]`` (needs a release, install or live
 run) or ``[after <window>]`` with window ``\\d+[mhd]`` or
@@ -20,7 +25,7 @@ beads are LEGACY (reported, never refused). A missing or unreadable
 created_at is ENFORCED: the gate never guesses a bead into the exemption.
 
 Digest. ac_sha256 is the sha256 of the UTF-8 acceptance text with every
-item's ``[x]``/``[X]`` checkbox replaced by ``[ ]``, so ticking keeps it.
+item's checkbox replaced by ``[ ]``, so ticking keeps it.
 
 in_review admission of an ENFORCED bead requires every build/landed item ticked.
 
@@ -31,12 +36,17 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 AC_PHASE_CUTOVER = "2026-10-24T00:00:00Z"
 PHASES = ("build", "landed", "live", "after")
 TAG_HELP = "[build] | [landed] | [live] | [after <window>]"
 
-ITEM_RE = re.compile(r"^\s*-\s*\[( |x|X)\]")
+# What br trims: Unicode White_Space. Python's \s also takes \x1c-\x1f, which br does not.
+_WHITE = "\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+_ITEM_RE = re.compile(f"[{_WHITE}]*[-*+][{_WHITE}]*\\[([{_WHITE}xX])\\]")
+_FENCE_RE = re.compile(f"[{_WHITE}]*(`{{3,}}|~{{3,}})(.*)", re.S)
+_BLANK_RE = re.compile(f"[{_WHITE}]*")
 # One token of the leading run of bracketed tokens after the checkbox.
 RUN_TOKEN_RE = re.compile(r"\s*\[([^\[\]]*)\]")
 # Phase-shaped token text, valid window or not: two of these in the run are
@@ -45,7 +55,6 @@ PHASE_SHAPED_RE = re.compile(r"(?:build|landed|live|after(?: [^\]]*)?)")
 PHASE_TAG_RE = re.compile(
     r"(?:(build|landed|live)|after (\d+[mhd]|>=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z))"
 )
-BOX_RE = re.compile(r"^(\s*-\s*\[)[xX](\])")
 TS_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?"
     r"(Z|[+-]\d{2}:?\d{2})?$"
@@ -76,6 +85,31 @@ def parse_ts(value: object) -> datetime | None:
 CUTOVER_AT = parse_ts(AC_PHASE_CUTOVER)
 
 
+class ChecklistItem(NamedTuple):
+    checked: bool
+    text: str  # what follows the checkbox
+    mark: int  # position of the character between the brackets
+
+
+def checklist_lines(ac_text: str | None) -> list[ChecklistItem | None]:
+    """One entry per line of the acceptance: its item, or None for a line br does not number."""
+    out: list[ChecklistItem | None] = []
+    fence = ""
+    for line in (ac_text or "").split("\n"):
+        mark = _FENCE_RE.match(line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and _BLANK_RE.fullmatch(mark.group(2)):
+                fence = ""
+            out.append(None)
+        elif mark and not (mark.group(1)[0] == "`" and "`" in mark.group(2)):
+            fence = mark.group(1)
+            out.append(None)
+        else:
+            item = _ITEM_RE.match(line)
+            out.append(item and ChecklistItem(item.group(1) in ("x", "X"), line[item.end():], item.start(1)))
+    return out
+
+
 def parse(ac_text: str | None) -> list[dict]:
     """Acceptance items of `ac_text` with their phase (contract section 1).
 
@@ -85,11 +119,10 @@ def parse(ac_text: str | None) -> list[dict]:
     two or more set `multi` (AC_PHASE_MULTI) and leave phase None.
     """
     items: list[dict] = []
-    for line in (ac_text or "").split("\n"):
-        m = ITEM_RE.match(line)
-        if not m:
+    for line, item in zip((ac_text or "").split("\n"), checklist_lines(ac_text)):
+        if item is None:
             continue
-        rest = line[m.end():]
+        rest = item.text
         tokens: list[str] = []
         pos = 0
         # Each token consumes at least "[]", so the run ends within len(rest).
@@ -113,7 +146,7 @@ def parse(ac_text: str | None) -> list[dict]:
             phase = "build"
         items.append({
             "index": len(items),
-            "checked": m.group(1) in ("x", "X"),
+            "checked": item.checked,
             "phase": phase,
             "window": window,
             "multi": len(shaped) >= 2,
@@ -126,7 +159,8 @@ def parse(ac_text: str | None) -> list[dict]:
 def ac_sha256(ac_text: str | None) -> str:
     """Digest of the acceptance text, invariant under ticking (section 3)."""
     lines = (ac_text or "").split("\n")
-    unticked = "\n".join(BOX_RE.sub(r"\1 \2", line) for line in lines)
+    unticked = "\n".join(line if item is None else f"{line[:item.mark]} {line[item.mark + 1:]}"
+                         for line, item in zip(lines, checklist_lines(ac_text)))
     return hashlib.sha256(unticked.encode("utf-8")).hexdigest()
 
 

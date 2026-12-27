@@ -19,6 +19,7 @@ import type { MineReplay } from "../src/mine-replay.ts";
 import { resolveCustodyScript } from "../src/custody.ts";
 import { classifyMineResult, budgetLedgerGate } from "../src/mine-cause.ts";
 import { briefCacheDir, briefHandbackRefusal, briefHasCommitPreflight, completeTaskBrief, isBuildBriefTask, isVerifyOnlyBriefTask, type BriefCompletion } from "../src/brief.ts";
+import { checklistLines } from "../src/acceptance-checklist.ts";
 import { parseBoxes } from "../src/verify.ts";
 import { doneBinding, selfReplayCheck } from "../src/self-replay-receipt.ts"; import { nonAuthorReplayRoute } from "../src/approval-binding.ts";
 import { mintNativeSpawn, nativeIdentity, type NativeContext } from "./native-identity.ts";
@@ -2372,7 +2373,6 @@ function readReadinessRule() {
 }
 /** `by [lowercase descriptors] <Name>`: an agent name starts uppercase, so "by the lead" names no one. */
 const VERIFY_RECORD_BY = /\bby[ \t]+(?:[a-z][a-z-]{0,31}[ \t]+){0,3}([A-Z][A-Za-z0-9_-]{0,63})/g;
-const ACCEPTANCE_CHECKLIST_LINE = /^- \[[ xX]\] +\S/;
 
 /**
  * AGENTCLOSE1: the newest verification-shaped comment decides. Shaped means a PASS/VERIFIED/`CLOSED <id> by` head,
@@ -2387,7 +2387,7 @@ function verifierRecord(authorship: NonNullable<BeadStateWithAuthorship["authors
 	closers: readonly string[]): { ok: true; author: string; verifier: string; sha: string; at: number; screenshot: string | null; look?: string } | { ok: false; why: string } {
 	const acceptance = authorship.acceptance ?? "";
 	const boxes = parseBoxes(acceptance);
-	const checklist = acceptance.split("\n").filter(line => ACCEPTANCE_CHECKLIST_LINE.test(line.trim())).length;
+	const checklist = checklistLines(acceptance).filter(item => item !== null).length;
 	// Every checklist line must carry a box tag the record can name; an untagged line cannot be shown passed.
 	if (boxes.length === 0 || boxes.length !== checklist) return { ok: false, why: "Its acceptance has untagged or no checklist boxes, so no record can name every box." };
 	const tags = boxes.map(box => `[${box.letter ?? box.index}]`);

@@ -1,0 +1,12 @@
+{
+  "claim": "verify numbers the acceptance boxes exactly as br does, so br ticks exactly the boxes verify ran.",
+  "source": "src/verify.ts",
+  "theorems": ["Rule.item_exactly", "Rule.numbered", "Rule.claim"],
+  "run": ["bun", "{here}/driver.ts"],
+  "plants": [
+    ["Rule.lean", "some ⟨next, ticked, text⟩ :: scan none (next + 1) rest", "some ⟨next, ticked, text⟩ :: scan none next rest"],
+    ["src/verify.ts", "item += 1;", "if (!entry.checked) item += 1;"],
+    ["src/acceptance-checklist.ts", "[-*+][", "[-]["],
+    ["src/acceptance-checklist.ts", "fence[1]!.startsWith(open)", "fence[1]![0] === open[0]"]
+  ]
+}
