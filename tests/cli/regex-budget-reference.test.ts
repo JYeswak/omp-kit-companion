@@ -338,3 +338,27 @@ test("MANAGERTRACK1 scaled manager tracks only compatible calibration", async ()
 	// sweep-baseline + 2 red ratios). Do not lower this floor to "save" CI
 	// minutes without cutting scenarios first.
 }, fixtureDeadlineS(300) * 1000);
+
+// LEGACYTIMING1 (ompkit-52zf7i): only a timing-only verdict from the pre-19.1 stream model is advisory.
+test("legacy timing advisory covers timing-only prefix-sweep reports and nothing else", async () => {
+	const { legacyTimingAdvisory } = await import("../../scripts/regex-budget-ladder.ts");
+	const measured = (codes: string[]) => ({ status: "MEASURED", failures: codes.map(code => ({ code })) });
+	const base = {
+		status: "FAIL", engine: { bun: "x", omp_source: "x", stream_model: "prefix-sweep" }, reference: { status: "OK" },
+		stream: { complete: true }, write_edit: { complete: true }, lint_violations: [], rules_loaded: 2,
+		measurements: [measured([]), measured(["NEAR_MISS_SUPERQUADRATIC"])],
+	};
+	const judge = (change: Record<string, unknown>) => legacyTimingAdvisory({ ...base, ...change } as never);
+	expect(judge({})).toBe(true);
+	expect(judge({ status: "INCONCLUSIVE" })).toBe(true);
+	expect(judge({ status: "PASS" })).toBe(false);
+	expect(judge({ engine: { ...base.engine, stream_model: "omp-manager" } })).toBe(false);
+	expect(judge({ lint_violations: [{}] })).toBe(false);
+	expect(judge({ rules_loaded: 0 })).toBe(false);
+	expect(judge({ reference: { status: "FAIL" } })).toBe(false);
+	expect(judge({ stream: { complete: false } })).toBe(false);
+	expect(judge({ write_edit: { complete: false } })).toBe(false);
+	expect(judge({ measurements: [measured(["REGEX_COMPILE_ERROR"])] })).toBe(false);
+	expect(judge({ measurements: [measured(["NO_REQUIRED_LITERAL_PROBE"])] })).toBe(false);
+	expect(judge({ measurements: [{ status: "TIMEOUT", failures: [] }] })).toBe(false);
+});

@@ -403,7 +403,7 @@ while IFS= read -r gate_path; do
 		scripts/ref-txn-witness.py|scripts/portable_paths_check.py|scripts/portable-paths-baseline.json|\
 		scripts/build-manifest.sh|scripts/runtime-adapter.sh|scripts/rule-class.ts|\
 		scripts/ttsr-harness.ts|scripts/test-budget.ts|scripts/affected-tests.ts|\
-		scripts/gate-disk-floor.ts|scripts/regex-budget.ts|scripts/readme-check.ts|\
+		scripts/gate-disk-floor.ts|scripts/regex-budget.ts|scripts/regex-budget-ladder.ts|scripts/readme-check.ts|\
 		scripts/release-notes.sh|scripts/release-notes.ts|scripts/release_reuse.py|\
 		scripts/gate-ci-only.tsv|.github/test-budget.json|.github/core-test-timings.json|.github/release-test-tiers.json)
 			base_gate_changed=1

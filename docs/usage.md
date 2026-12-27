@@ -395,6 +395,11 @@ bun "$KIT_SOURCE/src/cli.ts" apply plugin --apply --yes --store "$KIT_RELEASE" \
   --regex-budget-report "$REPORT" --profiles all --include-default --json
 ```
 
+The test ladder runs the script through `scripts/regex-budget-ladder.ts`: when
+the OMP source is older than 19.1 and the only findings are timing ones, the
+wrapper adds `REGEX-BUDGET-LEGACY-TIMING: ADVISORY` and exits 0. The script's
+own output and exit code are unchanged, and timing on OMP 19.1 and later still fails.
+
 The receipt binds the selected RX2 exclusions to the report hash and stores a
 private copy of the report. Exclusions are added only to named profiles, unioned
 with their existing `ttsr.disabledRules`; the default profile's policy is never changed.

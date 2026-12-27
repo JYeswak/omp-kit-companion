@@ -199,7 +199,8 @@ fi
 # realistic live stream (RX1). Red names the rule, shape and encoding. The script
 # always takes five interleaved samples and scales the stream budget by a
 # same-moment reference (REGEXREF1), so it takes no run-count or load arguments.
-step regex-budget "$OMP_KIT_BUN" "$HERE/scripts/regex-budget.ts"
+# decision: rule timing measured on omp before 19.1 is reported, not judged; reason: that model is a backtracking prefix sweep no current session runs (505 ms where 19.8.15 measures 155 ms), and it stopped releases 0.2.232 and 0.2.233; who: Joshua ("we dont need to test on old versions"), TernRestore; when: 2026-12-27; bead: ompkit-52zf7i
+step regex-budget "$OMP_KIT_BUN" "$HERE/scripts/regex-budget-ladder.ts"
 step claim-selftest /bin/sh checkers/check-claim-discipline.sh --selftest
 # The harness imports omp's matcher; after an omp upgrade this proves it still agrees with the CLI.
 step cli-crosscheck "$OMP_KIT_BUN" "$HERE/scripts/ttsr-harness.ts" --cli-crosscheck --jobs 8

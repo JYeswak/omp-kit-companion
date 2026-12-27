@@ -686,7 +686,7 @@ type StreamSection = {
 };
 /** Budget scaling evidence; sample_ref_ms[i] is the mean of every reference sweep in gate sample i. */
 type ReferenceSection = ReferenceVerdict & { file: string; wire_bytes: number | null; sample_ref_ms: Array<number | null>; load_error?: string };
-type GateReport = {
+export type GateReport = {
 	status: "PASS" | "FAIL" | "INCONCLUSIVE";
 	timing_samples: number;
 	engine: { bun: string; omp_source: string; stream_model: StreamModel };
@@ -1194,7 +1194,7 @@ function formatMs(value: number | undefined): string {
 	return typeof value === "number" ? value.toFixed(1) : "TIMEOUT";
 }
 
-function printReport(report: GateReport): void {
+export function printReport(report: GateReport): void {
 	console.log(verdictLine(report));
 	console.log("Bun=" + report.engine.bun + " OMP_SRC=" + report.engine.omp_source);
 	console.log("stream model: " + report.engine.stream_model + (report.engine.stream_model === "omp-manager" ? " (" + report.measurements.filter(measurement => measurement.stream_mode === "manager").length + " bash stream conditions timed through omp's TtsrManager: partial check per 16-byte delta, final check at the end)" : " (every condition tested on every 16-byte prefix)"));
