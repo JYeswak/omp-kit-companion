@@ -47,7 +47,7 @@ test("orient advisory is delivered within the raised budget", async () => {
 		env: {},
 		runEe: async (argv): Promise<EeRunResult> => {
 			seen.push(argv);
-			return { exitCode: 0, stdout: '{"orient":"ok"}', stderr: "", timedOut: false };
+			return { exitCode: 0, stdout: '{"success":true,"data":{"ambientContext":{"text":"orientation"}}}', stderr: "", timedOut: false };
 		},
 		sink: (message) => messages.push(message),
 		stateStore: store(),
