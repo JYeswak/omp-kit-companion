@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -393,7 +393,7 @@ test("GATEMODELRATE1: native refusal retains its causal assistant model, never t
 	expect(refused.model).not.toBe("registration-default");
 });
 
-test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and restoration", async () => {
+test("NATIVEATTEMPT1: a native lifecycle keeps its verdicts, results and gate ledger and writes no attempt store", async () => {
 	const cwd = stockRepo();
 	const state = freshDir(base, "native-attempts-");
 	const sessionFile = join(state, "session.jsonl");
@@ -455,7 +455,7 @@ test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and 
 
 		const startEvent = { toolCallId: attempt.id, toolName: "bash" };
 		const originalStart = JSON.stringify(startEvent);
-		expect(await h.emit("tool_execution_start", startEvent, ctx)).toEqual([undefined]);
+		expect(await h.emit("tool_execution_start", startEvent, ctx)).toEqual([]);
 		expect(JSON.stringify(startEvent)).toBe(originalStart);
 		const result = Object.freeze({
 			stdout: attempt.isError ? "" : "closed",
@@ -473,28 +473,7 @@ test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and 
 		expect(JSON.stringify(verdict)).toBe(originalVerdict);
 	}
 
-	type NativeAttemptsFile = {
-		windows: Array<{
-			start: string;
-			coverage: { status: string; reasons: string[] };
-			attempts: Array<Record<string, unknown>>;
-			buckets: Array<Record<string, unknown>>;
-		}>;
-	};
 	const attemptsPath = join(state, "omp-kit", "native-tool-attempts.json");
-	let counter = JSON.parse(readFileSync(attemptsPath, "utf8")) as NativeAttemptsFile;
-	expect(counter).toMatchObject({ scope: "observed-native-tool-lifecycle", rate_scope: "own-kit-guard-observed-admissions" });
-	let window = counter.windows.at(-1)!;
-	const nativeModel = window.buckets.find(bucket => bucket.model === "native-served" && bucket.provider === "native-provider")!;
-	expect(window.coverage.status).toBe("COMPLETE");
-	expect(nativeModel).toMatchObject({
-		seat: "BlueFox", tool: "bash", attempted: 3, own_guard_observed: 3, own_guard_refused: 1,
-		native_error_results: 1, own_guard_refusal_rate: 1 / 3, all_guard_refusal_rate: null,
-	});
-	const nextModel = window.buckets.find(bucket => bucket.model === "native-served-next" && bucket.provider === "native-provider-next")!;
-	expect(nextModel).toMatchObject({ attempted: 1, own_guard_observed: 1, own_guard_refused: 0, own_guard_refusal_rate: 0, all_guard_refusal_rate: null });
-	const refusedAttempt = window.attempts.find(record => record.tool_call_id === "native-refused")!;
-	expect(refusedAttempt).toMatchObject({ model: "native-served", provider: "native-provider", own_guard: "REFUSED" });
 	const gatePath = join(state, "omp-kit", "gate-events.jsonl");
 	const gateRows = readFileSync(gatePath, "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
 	const rawRefusal = gateRows.find(row => row.kind === "refuse" && row.event_id === "native-refused")!;
@@ -502,18 +481,13 @@ test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and 
 
 	const duplicateEvent = { toolCallId: "native-next-turn", toolName: "bash", input: { command: attempts[3]!.command } };
 	expect(await h.emit("tool_call", duplicateEvent, ctx)).toEqual([undefined]);
-	expect(await h.emit("tool_execution_start", { toolCallId: "native-next-turn", toolName: "bash" }, ctx)).toEqual([undefined]);
+	expect(await h.emit("tool_execution_start", { toolCallId: "native-next-turn", toolName: "bash" }, ctx)).toEqual([]);
 	expect(await h.emit("tool_execution_end", {
 		toolCallId: "native-next-turn", toolName: "bash", isError: false,
 		result: { stdout: "closed again", stderr: "", code: 0 },
 	}, ctx)).toEqual([undefined]);
 	const duplicateGateRows = readFileSync(gatePath, "utf8").trim().split("\n");
 	expect(JSON.parse(duplicateGateRows.at(-1)!)).toMatchObject({ event_id: "native-next-turn", kind: "pass", model: "native-served-next" });
-	counter = JSON.parse(readFileSync(attemptsPath, "utf8")) as NativeAttemptsFile;
-	window = counter.windows.at(-1)!;
-	expect(window.coverage.status).toBe("COMPLETE");
-	expect(window.buckets.find(bucket => bucket.model === "native-served")?.attempted).toBe(3);
-	expect(window.buckets.find(bucket => bucket.model === "native-served-next")?.attempted).toBe(1);
 
 	const restored = await createFlywheelHost(base, {
 		env: { BR_ACTOR: "BlueFox", XDG_STATE_HOME: state, OMP_MODEL: "registration-default" },
@@ -521,23 +495,19 @@ test("GATEMODELRATE1: native lifecycle deduplicates verdicts, starts, ends, and 
 	});
 	const restoredCtx = Object.assign(restored.ctx(cwd), { sessionManager });
 	expect(await restored.emit("tool_call", duplicateEvent, restoredCtx)).toEqual([undefined]);
-	expect(await restored.emit("tool_execution_start", { toolCallId: "native-next-turn", toolName: "bash" }, restoredCtx)).toEqual([undefined]);
+	expect(await restored.emit("tool_execution_start", { toolCallId: "native-next-turn", toolName: "bash" }, restoredCtx)).toEqual([]);
 	expect(await restored.emit("tool_execution_end", {
 		toolCallId: "native-next-turn", toolName: "bash", isError: false,
 		result: { stdout: "closed after restore", stderr: "", code: 0 },
 	}, restoredCtx)).toEqual([undefined]);
-	counter = JSON.parse(readFileSync(attemptsPath, "utf8")) as NativeAttemptsFile;
-	window = counter.windows.at(-1)!;
-	expect(window.coverage.status).toBe("INCOMPLETE");
-	expect(window.buckets.find(bucket => bucket.model === "native-served")?.attempted).toBe(3);
-	expect(window.buckets.find(bucket => bucket.model === "native-served")?.own_guard_refusal_rate).toBeNull();
-	expect(window.buckets.find(bucket => bucket.model === "native-served-next")?.attempted).toBe(1);
-	expect(window.buckets.find(bucket => bucket.model === "native-served-next")?.own_guard_refusal_rate).toBeNull();
-	expect(window.buckets.every(bucket => bucket.all_guard_refusal_rate === null)).toBe(true);
 	expect(readFileSync(gatePath, "utf8")).toContain(JSON.stringify(rawRefusal));
+	// NATIVEATTEMPT1 (ompkit-8ig11): the guard keeps no per-call attempt store. Refused, passed and failed
+	// lifecycles, a duplicate and a restored host leave the gate ledger above and no native-tool-attempts.json.
+	expect(existsSync(attemptsPath)).toBe(false);
+	expect([...h.notices, ...restored.notices].filter(notice => notice.includes("NATIVE_TOOL_COVERAGE_UNKNOWN"))).toEqual([]);
 });
 
-test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never falls back to defaults", async () => {
+test("NATIVEATTEMPT1: missing, replaced, and mixed-turn source evidence keeps the native verdict and writes no attempt store", async () => {
 	const cwd = stockRepo();
 	const state = freshDir(base, "native-attempts-unknown-");
 	const sessionFile = join(state, "session.jsonl");
@@ -560,14 +530,8 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		getEntry: (id: string) => entries.get(id),
 		getEntries: () => [...entries.values()],
 	};
-	// GATEMODELRATE1 boundary defect: the source timestamp came from the live wall clock (floor(now/600s)+1s)
-	// while unbound calls bucket by the observed clock. When the suite crossed a 600 s boundary between the
-	// two, the unbound attempt landed in the next window and the unknown bucket split (attempted=1/observed=1
-	// instead of null/3). Freeze the input clock through the guard's clock seam so both clocks share one bucket.
-	const frozenNow = Date.UTC(2026, 0, 2, 3, 10, 0);
 	const h = await createFlywheelHost(base, {
 		env: { XDG_STATE_HOME: state, OMP_MODEL: "registration-default" },
-		clock: () => frozenNow,
 	});
 	const cases = [
 		{ id: "unknown-unbound", scenario: "unbound" },
@@ -575,7 +539,7 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		{ id: "unknown-replaced", scenario: "replaced" },
 		{ id: "unknown-mixed", scenario: "mixed" },
 	];
-	const sourceTimestamp = new Date(Math.floor(frozenNow / 600_000) * 600_000 + 1_000).toISOString();
+	const sourceTimestamp = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 1_000).toISOString();
 	for (const attempt of cases) {
 		scenario = attempt.scenario;
 		finalized = false;
@@ -602,52 +566,15 @@ test("GATEMODELRATE1: missing, replaced, and mixed-turn source evidence never fa
 		previousLeaf = auxiliaryId;
 		finalized = true;
 		const result = Object.freeze({ stdout: "ok", stderr: "", code: 0 });
-		expect(await h.emit("tool_execution_start", { toolCallId: attempt.id, toolName: "bash" }, ctx)).toEqual([undefined]);
+		expect(await h.emit("tool_execution_start", { toolCallId: attempt.id, toolName: "bash" }, ctx)).toEqual([]);
 		expect(await h.emit("tool_execution_end", { toolCallId: attempt.id, toolName: "bash", isError: false, result }, ctx)).toEqual([undefined]);
 	}
-	type NativeAttemptsFile = {
-		windows: Array<{
-			start: string;
-			coverage: { status: string; reasons: string[] };
-			attempts: Array<Record<string, unknown>>;
-			buckets: Array<Record<string, unknown>>;
-		}>;
-	};
-	const counter = JSON.parse(readFileSync(join(state, "omp-kit", "native-tool-attempts.json"), "utf8")) as NativeAttemptsFile;
-	// GATEMODELRATE1: the clock is frozen for the whole fixture, so all four attempts share one window. This
-	// asserts that sole window by cardinality (length 1) and by its timestamp, instead of `.at(-1)`: a
-	// regression that splits the cohort across a 600 s boundary must fail here as a second window, never
-	// silently pass by reading the newest bucket of a split. (TurquoisePuma reproduced exactly that split:
-	// old window observed 2, newest attempted=1/1.)
-	// The window is also pinned by its timestamp, so `windows[0]` is not merely "the only one": it must be the
-	// 600 s bucket that contains the frozen clock.
-	expect(counter.windows).toHaveLength(1);
-	const expectedWindowStart = new Date(Math.floor(frozenNow / 600_000) * 600_000).toISOString();
-	expect(counter.windows[0]!.start).toBe(expectedWindowStart);
-	const window = counter.windows[0]!;
-	const unknownBucket = window.buckets.find(bucket => bucket.model === null && bucket.provider === null)!;
-	expect(window.coverage.status).toBe("INCOMPLETE");
-	expect(unknownBucket).toMatchObject({
-		attempted: null, own_guard_observed: 3, model: null, provider: null,
-		own_guard_refusal_rate: null, all_guard_refusal_rate: null,
-	});
-	// Per-ID: every attempt is present in this one window with its unknown attribution intact. This proves
-	// PRESENCE, not the absence of duplicates: the unbound call may persist both its start and end rows by
-	// design, so the duplicate guard is the bucket total (attempted=null/observed=3 above), not a count here.
-	const seen = new Map<string, number>();
-	for (const record of window.attempts) {
-		const id = String(record.tool_call_id);
-		seen.set(id, (seen.get(id) ?? 0) + 1);
-	}
-	for (const id of ["unknown-unbound", "unknown-unpersisted", "unknown-replaced", "unknown-mixed"]) {
-		expect(seen.get(id) ?? 0).toBeGreaterThan(0);
-		const attempt = window.attempts.find(record => record.tool_call_id === id)!;
-		expect(attempt).toMatchObject({ model: null, provider: null });
-		expect(String(attempt.attribution_reason).startsWith("NATIVE_")).toBe(true);
-	}
+	// NATIVEATTEMPT1 (ompkit-8ig11): unknown source evidence leaves no attempt store and no coverage warning.
+	expect(existsSync(join(state, "omp-kit", "native-tool-attempts.json"))).toBe(false);
+	expect(h.notices.filter(notice => notice.includes("NATIVE_TOOL_COVERAGE_UNKNOWN"))).toEqual([]);
 });
 
-test("GATEMODELRATE1: unwritable attempt metadata warns without refusing the native call", async () => {
+test("NATIVEATTEMPT1: an unwritable state dir raises no attempt-coverage warning and does not refuse the native call", async () => {
 	const cwd = stockRepo();
 	const state = freshDir(base, "native-attempts-unwritable-");
 	const stateFile = join(state, "not-a-directory");
@@ -663,11 +590,11 @@ test("GATEMODELRATE1: unwritable attempt metadata warns without refusing the nat
 	expect(JSON.stringify(callEvent)).toBe(originalCall);
 	const result = Object.freeze({ stdout: "ok", stderr: "", code: 0 });
 	const originalResult = JSON.stringify(result);
-	expect(await h.emit("tool_execution_start", { toolCallId: "native-unwritable", toolName: "bash" }, ctx)).toEqual([undefined]);
+	expect(await h.emit("tool_execution_start", { toolCallId: "native-unwritable", toolName: "bash" }, ctx)).toEqual([]);
 	const endEvent = { toolCallId: "native-unwritable", toolName: "bash", isError: false, result };
 	const originalEnd = JSON.stringify(endEvent);
 	expect(await h.emit("tool_execution_end", endEvent, ctx)).toEqual([undefined]);
 	expect(JSON.stringify(endEvent)).toBe(originalEnd);
 	expect(JSON.stringify(result)).toBe(originalResult);
-	expect(h.notices.length).toBeGreaterThan(0);
+	expect(h.notices.filter(notice => notice.includes("NATIVE_TOOL_COVERAGE_UNKNOWN"))).toEqual([]);
 });

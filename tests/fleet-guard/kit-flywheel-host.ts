@@ -39,7 +39,7 @@ type AssistantEvent = { message: { content: { type: string; text?: string }[] } 
 type AssistantHandler = (event: AssistantEvent, ctx: FlywheelContext) => unknown;
 type HostRegistration = ["session_start", SessionStartHandler] | ["session_compact", CompactHandler] | ["tool_call", ToolHandler] | ["tool_execution_start", EndHandler] | ["tool_execution_end", EndHandler] | ["tool_result", ResultHandler] | ["session_switch", SwitchHandler] | ["assistant_message", AssistantHandler];
 /** Fake omp host: records handlers, sent messages and every exec the guard makes. */
-export async function createFlywheelHost(base: string, opts: { env?: Record<string, string | undefined>; home?: string; respond?: Responder; clock?: () => number; activeTools?: string[] } = {}): Promise<FakeHost> {
+export async function createFlywheelHost(base: string, opts: { env?: Record<string, string | undefined>; home?: string; respond?: Responder; activeTools?: string[] } = {}): Promise<FakeHost> {
 	const starts: SessionStartHandler[] = [];
 	const compacts: CompactHandler[] = [];
 	const tools: ToolHandler[] = [];
@@ -96,8 +96,7 @@ export async function createFlywheelHost(base: string, opts: { env?: Record<stri
 			return respond(call);
 		},
 	};
-	await kitFlywheelGuard(pi, { env: opts.env ?? {}, home: opts.home ?? join(base, "no-home"),
-		...(opts.clock === undefined ? {} : { clock: opts.clock }) });
+	await kitFlywheelGuard(pi, { env: opts.env ?? {}, home: opts.home ?? join(base, "no-home") });
 	const emit = async (type: string, event: Record<string, unknown>, ctx: FlywheelContext): Promise<unknown[]> => {
 		const results: unknown[] = [];
 		if (type === "session_start") {
