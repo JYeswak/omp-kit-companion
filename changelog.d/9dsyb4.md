@@ -1,0 +1,3 @@
+- The ee session-start extension now injects only ee's bounded orientation text under its header, not the whole JSON envelope. A response without that text injects nothing.
+- Task-time recall no longer injects stub items that read only `Memory mem_<id>`; when nothing else is left, nothing is injected.
+- An ee older than 0.15, which does not know `--format hook`, injects nothing at session start.
