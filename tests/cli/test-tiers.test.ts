@@ -37,23 +37,80 @@ function writeLines(directory: string, name: string, paths: string[]): string {
 	return path;
 }
 
-test("every declared file is assigned exactly one tier and a missing assignment fails the gate", () => {
+const SUITE_TS_ROOTS = ["tests/cli/", "tests/fleet-guard/", "tests/pipeline/", "extensions/", "src/"];
+const SUITE_PY_ROOTS = ["tests/cli/", "tests/scripts/", "tests/kit-gate/"];
+
+function isTrackedSuiteFile(path: string): boolean {
+	if (path.includes("var/agent-tmp/")) return false;
+	if (SUITE_TS_ROOTS.some((root) => path.startsWith(root)) && path.endsWith(".test.ts")) return true;
+	if (path.startsWith("tests/cli/") && !path.slice("tests/cli/".length).includes("/") && path.endsWith(".test.sh")) {
+		return true;
+	}
+	return SUITE_PY_ROOTS.some(
+		(root) =>
+			path.startsWith(root) &&
+			!path.slice(root.length).includes("/") &&
+			(path.endsWith("_test.py") || path.endsWith(".test.py")),
+	);
+}
+
+function trackedSuiteFiles(): string[] {
+	const tracked = runSync(["git", "ls-files", "-z"], { cwd: REPO_ROOT, deadline_s: fixtureDeadlineS(30) });
+	expect(tracked.rc).toBe(0);
+	let listed = text(tracked.stdout);
+	// The preflight export is a fresh git init holding the judged tree in the working directory, so
+	// `git ls-files` is empty there; the same tree's files are listed as untracked files.
+	if (listed.length === 0) {
+		const exported = runSync(["git", "ls-files", "--others", "--exclude-standard", "-z"], {
+			cwd: REPO_ROOT,
+			deadline_s: fixtureDeadlineS(30),
+		});
+		expect(exported.rc).toBe(0);
+		listed = text(exported.stdout);
+	}
+	return listed
+		.split("\0")
+		.filter((path) => path.length > 0 && isTrackedSuiteFile(path))
+		.sort();
+}
+
+test("every tracked test file is assigned exactly one tier and a missing assignment fails the gate", () => {
 	const table = tiers.loadTable(TABLE);
-	expect(table.declared.length).toBeGreaterThan(100);
-	// The table must cover its own declaration exactly: no file silently unrun, no tier without a file.
-	expect(tiers.checkAssignments(table.declared, table)).toEqual({ extra: [], missing: [] });
-	// A declared file with no tier is a named failure, not a skip.
+	const tracked = trackedSuiteFiles();
+	expect(tracked.length).toBeGreaterThan(100);
+	// The table must cover the repository's real tracked suite: no file silently unrun, no tier without a file.
+	expect(tiers.checkAssignments(tracked, table)).toEqual({ extra: [], missing: [] });
+	// Control: the real tracked list passes the existing checker.
 	const scratch = ownedTmp("test-tiers-check", { root: scratchRoot }).path;
-	const phantom = "tests/cli/phantom-not-in-table.test.ts";
-	expect(tiers.checkAssignments([...table.declared, phantom], table).missing).toEqual([phantom]);
-	const declared = writeLines(scratch, "declared", [...table.declared, phantom]);
-	const refused = runSync(["bun", CLI, "check", "--declared", declared, "--table", TABLE], { cwd: REPO_ROOT, deadline_s: fixtureDeadlineS(30) });
-	expect(refused.rc).toBe(1);
-	expect(text(refused.stderr)).toContain(`MISSING_TIER ${phantom}`);
-	// Control: the real declaration passes the same command.
-	const clean = writeLines(scratch, "declared-clean", table.declared);
-	const admitted = runSync(["bun", CLI, "check", "--declared", clean, "--table", TABLE], { cwd: REPO_ROOT, deadline_s: fixtureDeadlineS(30) });
+	const declared = writeLines(scratch, "tracked-tests", tracked);
+	const admitted = runSync(["bun", CLI, "check", "--declared", declared, "--table", TABLE], { cwd: REPO_ROOT, deadline_s: fixtureDeadlineS(30) });
 	expect(admitted.rc).toBe(0);
+	expect(text(admitted.stdout)).toContain(`test-tiers: ok ${tracked.length} declared file(s) hold exactly one tier`);
+});
+
+test("planted short table rejects a tracked test", () => {
+	const table = tiers.loadTable(TABLE);
+	const tracked = trackedSuiteFiles();
+	const removed = "tests/cli/test-tiers.test.ts";
+	expect(tracked).toContain(removed);
+	expect(table.files[removed]).toBeDefined();
+	const planted = {
+		...table,
+		declared: table.declared.filter((path) => path !== removed),
+		files: { ...table.files },
+	};
+	delete (planted.files as Record<string, unknown>)[removed];
+	expect(tiers.checkAssignments(tracked, tiers.parseTable(planted)).missing).toEqual([removed]);
+	const scratch = ownedTmp("test-tiers-planted", { root: scratchRoot }).path;
+	const tablePath = join(scratch, "short-table.json");
+	writeFileSync(tablePath, `${JSON.stringify(planted, null, 2)}\n`);
+	const declared = writeLines(scratch, "tracked-tests", tracked);
+	const refused = runSync(["bun", CLI, "check", "--declared", declared, "--table", tablePath], {
+		cwd: REPO_ROOT,
+		deadline_s: fixtureDeadlineS(30),
+	});
+	expect(refused.rc).toBe(1);
+	expect(text(refused.stderr)).toContain(`MISSING_TIER ${removed}`);
 });
 
 test("local gate runs tier0 plus the changed file and does not run an untouched tier2 file, naming the batch it queued", () => {
