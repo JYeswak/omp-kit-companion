@@ -51,6 +51,8 @@ gate_run() { # $1 = gate script to install
 	mkdir -p "$repo/scripts" "$TMP/archive.$2"
 	cp "$1" "$repo/scripts/fresh-gate.sh"
 	cp "$KITREPO/scripts/kitlib-shimpath.sh" "$repo/scripts/"
+	# PHASELOG1: the gate sources its phase-log sibling beside itself, so the fixture carries it too.
+	cp "$KITREPO/scripts/fresh-gate-phase-log.sh" "$repo/scripts/"
 	# FIXEDENV1: the gate re-execs itself in the constructed environment its sibling policy defines.
 	for dep in fixed-env.sh suite-metrics.py kitlib_run.py kitlib_tmp.py pysafe.py kitlib-proc.sh; do cp "$KITREPO/scripts/$dep" "$repo/scripts/"; done
 	HOME=$home PATH=$planted sh "$repo/scripts/fresh-gate.sh" --archive-dir "$TMP/archive.$2" 2>&1

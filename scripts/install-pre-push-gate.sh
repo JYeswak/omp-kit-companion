@@ -41,7 +41,7 @@ case "$MODE" in
 	install|check-compatible)
 		# The fresh gate runs these from the target's Git archive, not from
 		# the installer or the target worktree. The Board member uses omp-kit.
-		for dependency in scripts/fresh-gate.sh scripts/regexploit-gate.py scripts/suite-metrics.py scripts/pysafe.py; do
+		for dependency in scripts/fresh-gate.sh scripts/fresh-gate-phase-log.sh scripts/regexploit-gate.py scripts/suite-metrics.py scripts/pysafe.py; do
 			if [ "$(git -C "$TARGET" cat-file -t "HEAD:$dependency" 2>/dev/null)" != blob ]; then
 				missing="${missing}${missing:+, }$dependency"
 			fi

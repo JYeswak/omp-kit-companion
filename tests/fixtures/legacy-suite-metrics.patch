@@ -11,7 +11,7 @@
      "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
 -    "scripts/fresh-gate.sh", "scripts/suite-metrics.py", "scripts/fixed-env.sh",
 -    "scripts/kitlib_run.py", "scripts/pysafe.py", "scripts/kitlib-tmp.sh", "scripts/test-budget.ts",
-+    "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
++    "scripts/fresh-gate.sh", "scripts/fresh-gate-phase-log.sh", "scripts/suite-metrics.py",
 +    "scripts/full-suite-remote.py", "scripts/full_suite_sweep.py", "scripts/remote-run-sweep.sh", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
 +    "scripts/test-role.json",
 +    "scripts/fresh-gate-ledger.py",

@@ -110,6 +110,7 @@ set -eu
 SCRIPT_DIR=$2
 WORK=$3
 CHANGED=$4
+FAST_ONLY=0
 COMMIT=fixture
 BASE=fixture-base
 disk_pressure_flag() { :; }
@@ -126,6 +127,7 @@ gate_notes() { echo notes >>"$WORK/calls"; }
 gate_readme() { echo readme >>"$WORK/calls"; }
 gate_staged() { echo staged >>"$WORK/calls"; }
 gate_focused() { echo focused >>"$WORK/calls"; }
+failed_phase_terminal() { :; }
 run_gate
 EOF
 dispatch() {

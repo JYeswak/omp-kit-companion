@@ -28,6 +28,8 @@ if [ "${BEADS_DB+x}" = x ]; then echo "FRESH-GATE: REFUSED caller BEADS_DB is se
 SCRIPT_DIR=$(CDPATH='' cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
 # shellcheck source=scripts/fixed-env.sh
 . "$SCRIPT_DIR/fixed-env.sh"
+# shellcheck source=scripts/fresh-gate-phase-log.sh
+. "$SCRIPT_DIR/fresh-gate-phase-log.sh"
 
 # Installed publishers through .177 supply FRESH_GATE_REPO and these four
 # arguments but no origin marker. Pre-push supplies --archive-dir and a
@@ -2408,11 +2410,9 @@ run_gate() {
 	gate_rc=0
 	for phase in manifest:gate_manifest file-budget-policy:gate_file_budget_policy cli-compile:gate_cli_compile cli-boot:gate_cli_boot \
 		harness-gate:gate_harness notes:gate_notes readme:gate_readme staged:gate_staged focused:gate_focused; do
-		case "${phase%%:*}:$FAST_ONLY" in harness-gate:1|focused:1) echo "SKIP ${phase%%:*}: fast-only mode leaves test tiers to CI"; continue;; esac; if ! phase_needed "${phase%%:*}"; then
-			echo "SKIP ${phase%%:*}: no changed input paths"
-			continue
-		fi
-		run_step "${phase%%:*}" "${phase#*:}" || { gate_rc=$?; break; }
+		case "${phase%%:*}:$FAST_ONLY" in harness-gate:1|focused:1) echo "SKIP ${phase%%:*}: fast-only mode leaves test tiers to CI"; continue;; esac
+		if ! phase_needed "${phase%%:*}"; then echo "SKIP ${phase%%:*}: no changed input paths"; continue; fi
+		phase_rc=0; run_step "${phase%%:*}" "${phase#*:}" || phase_rc=$?; if [ "$phase_rc" -ne 0 ]; then failed_phase_terminal "${phase%%:*}" "$phase_rc" "$WORK/${phase%%:*}.log"; gate_rc=$phase_rc; break; fi
 	done
 	elapsed=$(($(date +%s) - started))
 	# The affected tests' own run time is reported, not judged against the 180 s machinery budget.

@@ -1,7 +1,7 @@
 /**
- * candidate-prepush: `pr open` proves the exact HEAD through scripts/fresh-gate.sh before it
- * pushes or asks for review. The parent has no exact-HEAD proof, so the over-cap fixture with a
- * green shell pre-push hook publishes there; P_U28 names that visible failure.
+ * candidate-prepush (PUSHCHECK1 ompkit-huwrf): a wip branch is a review candidate, not a landing.
+ * A failed or missing local fast gate is recorded as a PR note and never stops the push; hosted CI
+ * on the exact commit is the pre-land gate.
  */
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type * as PrModule from "../../src/pr.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 
-const { prOpenCommand, candidatePrepushVerdict } = (await import(
+const { prOpenCommand } = (await import(
 	process.env["CONVEYOR_PARENT_MODULE"] ?? "../../src/pr.ts"
 )) as Partial<typeof PrModule> & Pick<typeof PrModule, "prOpenCommand">;
 
@@ -20,7 +20,6 @@ const ENV_KEYS = [
 	"HOME", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
 ];
 const decoder = new TextDecoder();
-const classify = candidatePrepushVerdict as typeof PrModule.candidatePrepushVerdict;
 
 type Fixture = {
 	work: string;
@@ -141,77 +140,56 @@ function wipRefs(bare: string): string {
 }
 
 test("conveyor candidate_prepush CONTROL", async () => {
-	const sha = "a".repeat(40);
-	expect(classify(`FRESH-GATE: GREEN commit=${sha}\n`, sha, 0, true)).toEqual({ kind: "pass" });
-	expect(classify(`FRESH-GATE: RED commit=${sha}: over-cap\n`, sha, 1, true).kind).toBe("red");
-	expect(classify("gate finished without a verdict\n", sha, 0, true).kind).toBe("unjudged");
-	expect(classify("FRESH-GATE: RED: archive is missing the gate scripts\n", sha, 1, true)).toEqual({ kind: "missing-module" });
-	expect(classify(`FRESH-GATE: GREEN commit=${"b".repeat(40)}\n`, sha, 0, true).kind).toBe("malformed");
-	expect(classify("", sha, 2, true).kind).toBe("unavailable");
-	expect(classify(`FRESH-GATE: GREEN commit=${sha}\n`, sha, 0, false).kind).toBe("unavailable");
 	await withRepo("overcap", 801, async ({ work, bare, ghLog }) => {
 		const result = await open(work);
-		expect(result.code).toBe(2);
-		expect(result.errors?.[0]?.code).toBe("PR_CANDIDATE_GATE_RED");
-		expect(wipRefs(bare)).toBe("");
-		expect(existsSync(ghLog)).toBe(false);
-	});
-	await withRepo("green", 801, async ({ work, bare, hookLog }) => {
-		const result = await open(work);
-		expect(result.code).toBe(0);
-		expect(readFileSync(hookLog, "utf8")).toContain("hook");
+		expect(result.code, JSON.stringify(result)).toBe(0);
 		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(existsSync(ghLog)).toBe(true);
+		expect(readFileSync(ghLog, "utf8")).toContain("fast gate");
+	});
+	await withRepo("green", 801, async ({ work, bare, ghLog }) => {
+		const result = await open(work);
+		expect(result.code, JSON.stringify(result)).toBe(0);
+		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(existsSync(ghLog)).toBe(true);
 	});
 }, fixtureDeadlineS(90) * 1000);
 
 test("conveyor candidate_prepush P_U13", async () => {
-	const sha = "a".repeat(40);
-	expect(classify("gate finished without a verdict\n", sha, 0, true)).toMatchObject({ kind: "unjudged" });
 	await withRepo("noverdict", 801, async ({ work, bare, ghLog }) => {
 		const result = await open(work);
-		expect(result.code).toBe(2);
-		expect(result.errors?.[0]?.code).toBe("PR_CANDIDATE_GATE_UNJUDGED");
-		expect(wipRefs(bare)).toBe("");
-		expect(existsSync(ghLog)).toBe(false);
+		expect(result.code, JSON.stringify(result)).toBe(0);
+		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(readFileSync(ghLog, "utf8")).toContain("Notes:");
 	});
 }, fixtureDeadlineS(90) * 1000);
 
-test("conveyor candidate_prepush PRGATEMULTI two RED terminal lines are red", () => {
-	const sha = "a".repeat(40);
-	const load = "FRESH-GATE: RED: LOADGATE1 file=tests/cli/land-queue.test.ts concurrency=6 load1=13.71 ceiling=80.0 env=allowlisted; native failing case output above";
-	const summary = "FRESH-GATE: RED: affected tests did not pass (exit 1); the push is refused; step=load-tests file=tests/cli/land-queue.test.ts";
-	expect(classify(`${load}\n${summary}\n`, sha, 1, true)).toMatchObject({ kind: "red", detail: expect.stringContaining("LOADGATE1") });
-	expect(classify(`${load}\nFRESH-GATE: GREEN commit=${sha}\n`, sha, 1, true).kind).toBe("malformed");
-});
+test("conveyor candidate_prepush PRGATEMULTI a failed fast gate is a note, not a refusal", async () => {
+	await withRepo("overcap", 801, async ({ work, ghLog }) => {
+		const result = await open(work);
+		expect(result.code, JSON.stringify(result)).toBe(0);
+		expect(readFileSync(ghLog, "utf8")).toContain("fast gate");
+	});
+}, fixtureDeadlineS(90) * 1000);
 
 test("conveyor candidate_prepush P_U25", async () => {
-	const sha = "a".repeat(40);
-	expect(classify("FRESH-GATE: GREEN\n", sha, 0, true).kind).toBe("malformed");
-	expect(classify(`FRESH-GATE: GREEN commit=${sha}\nFRESH-GATE: GREEN commit=${sha}\n`, sha, 0, true).kind).toBe("malformed");
 	await withRepo("malformed", 801, async ({ work, bare, ghLog }) => {
 		const result = await open(work);
-		expect(result.code).toBe(2);
-		expect(result.errors?.[0]?.code).toBe("PR_CANDIDATE_GATE_MALFORMED");
-		expect(wipRefs(bare)).toBe("");
-		expect(existsSync(ghLog)).toBe(false);
+		expect(result.code, JSON.stringify(result)).toBe(0);
+		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(readFileSync(ghLog, "utf8")).toContain("Notes:");
 	});
 }, fixtureDeadlineS(90) * 1000);
 
 test("conveyor candidate_prepush P_U28", async () => {
-	if (typeof classify !== "function") {
-		process.stderr.write("not ok P_U28\n");
-		throw new Error("the exact-HEAD pre-push proof is absent");
-	}
-	await withRepo("overcap", 801, async ({ work, bare, ghLog, hookLog }) => {
+	await withRepo("overcap", 801, async ({ work, bare, ghLog }) => {
 		const result = await open(work);
-		if (result.code === 0 || wipRefs(bare) !== "" || existsSync(ghLog)) {
+		if (result.code !== 0 || wipRefs(bare) === "" || !existsSync(ghLog)) {
 			process.stderr.write("not ok P_U28\n");
-			throw new Error("a newly over-cap file was pushed past a green shell pre-push hook");
+			throw new Error("a candidate with a failing fast gate was not published to its wip branch");
 		}
-		expect(result.code).toBe(2);
-		expect(result.errors?.[0]?.code).toBe("PR_CANDIDATE_GATE_RED");
-		expect(wipRefs(bare)).toBe("");
-		expect(existsSync(ghLog)).toBe(false);
-		expect(existsSync(hookLog)).toBe(false);
+		expect(result.code).toBe(0);
+		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(existsSync(ghLog)).toBe(true);
 	});
 }, fixtureDeadlineS(90) * 1000);

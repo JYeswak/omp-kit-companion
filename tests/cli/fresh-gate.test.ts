@@ -75,6 +75,57 @@ if [ "$ADMISSION" = 1 ]; then run_admission; else run_step staged gate_staged; f
 	}
 }, fixtureDeadlineS(15) * 1_000);
 
+test("PUSHCHECK1 a failed fast phase prints its terminal line with the phase and a durable log path, and the log exists", () => {
+	const scratch = ownedTmp("pushcheck-gate", { root: scratchRoot });
+	try {
+		const source = readFileSync(join(root, "scripts/fresh-gate.sh"), "utf8");
+		const helper = gateFunctions(readFileSync(join(root, "scripts/fresh-gate-phase-log.sh"), "utf8"), ["retain_phase_log", "failed_phase_terminal"]);
+		const probe = join(scratch.path, "probe.sh");
+		const logs = join(scratch.path, "logs");
+		const work = join(scratch.path, "work");
+		writeFileSync(probe, `set -eu
+${helper}${gateFunctions(source, ["run_gate"])}
+SCRIPT_DIR=$1
+WORK=$2
+mkdir -p "$WORK" "$SCRIPT_DIR/scripts"
+printf 'print("{}")\\n' > "$SCRIPT_DIR/suite-metrics.py"
+COMMIT=0123456789abcdef
+FAST_ONLY=1
+gate_judge_id=stub
+disk_pressure_flag() { :; }
+phase_needed() { [ "$1" = staged ]; }
+run_step() { label=$1; printf 'phase %s failed without verdict\\n' "$label" > "$WORK/$label.log"; return 2; }
+judge_budget() { :; }
+record_run() { :; }
+gate_manifest() { :; }
+gate_file_budget_policy() { :; }
+gate_cli_compile() { :; }
+gate_cli_boot() { :; }
+gate_harness() { :; }
+gate_notes() { :; }
+gate_readme() { :; }
+gate_staged() { :; }
+gate_focused() { :; }
+rc=0
+run_gate || rc=$?
+exit "$rc"
+`);
+		const result = runSync(["/bin/sh", probe, scratch.path, work], { env: {
+			...process.env, ROOT: scratch.path, FRESH_GATE_REPO: scratch.path, FRESH_GATE_LOG_DIR: logs,
+		}, deadline_s: fixtureDeadlineS(15) });
+		const out = Buffer.from(result.stdout).toString() + Buffer.from(result.stderr).toString();
+		expect(result.rc, out).toBe(2);
+		const line = out.split("\n").find((row) => row.startsWith("FRESH-GATE: RED: phase=staged "));
+		expect(line, out).toBeDefined();
+		const logPath = /log=(\S+)/.exec(line ?? "")?.[1];
+		expect(logPath, out).toBeDefined();
+		expect(existsSync(logPath ?? ""), `log missing: ${logPath ?? ""}\n${out}`).toBe(true);
+		expect(readFileSync(logPath ?? "", "utf8")).toContain("phase staged failed without verdict");
+	} finally {
+		scratch.cleanup();
+	}
+}, fixtureDeadlineS(20) * 1000);
+
 // Manifest tests isolate manifest behavior from compile/harness work.
 // The test-local Bun shim supplies fixture classifications, then stops at the
 // first downstream Bun command; regex-budget.test.ts exercises RX1 by default.
@@ -344,6 +395,7 @@ test("fresh gate selftest refuses a deleted CLI boot check", () => {
 		expect(deleted).not.toBe(source);
 		writeFileSync(mutant, deleted);
 		copyTreeSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
+		copyTreeSync(join(root, "scripts/fresh-gate-phase-log.sh"), join(dir, "scripts/fresh-gate-phase-log.sh")); // PHASELOG1: the gate sources its phase-log sibling too
 		chmodSync(mutant, 0o755);
 		const result = run(mutant, ["--selftest"]);
 		const output = result.stdout.toString() + result.stderr.toString();
@@ -363,6 +415,7 @@ test("fresh gate selftest refuses a deleted gate function", () => {
 		expect(deleted).not.toBe(source);
 		writeFileSync(mutant, deleted);
 		copyTreeSync(join(root, "scripts/fixed-env.sh"), join(dir, "scripts/fixed-env.sh")); // FIXEDENV1: the gate sources its sibling policy
+		copyTreeSync(join(root, "scripts/fresh-gate-phase-log.sh"), join(dir, "scripts/fresh-gate-phase-log.sh")); // PHASELOG1: the gate sources its phase-log sibling too
 		chmodSync(mutant, 0o755);
 		const result = run(mutant, ["--selftest"]);
 		const output = result.stdout.toString() + result.stderr.toString();
