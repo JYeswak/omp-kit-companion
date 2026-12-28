@@ -160,6 +160,8 @@ hand edit) is left alone, and a symbolic link at a destination is skipped by
 name. The plan's `extensions` list gives each file's state (`absent`, `current`,
 `refresh`, `unmanaged`, `symlink`) with the installed and release digests.
 
+The `ee-ambient-session-start.ts` extension adds optional OMP hooks that recall matching `ee` memories on session start, incoming agent messages, first edits and errors, show each memory at most once, and offer a one-time reminder to record whether a shown memory helped. `EE_AMBIENT_CONTEXT=off` disables the hooks; per-hook switches are `EE_AMBIENT_HOOK_AGENT_MESSAGE=off`, `EE_AMBIENT_HOOK_FIRST_EDIT=off`, `EE_AMBIENT_HOOK_AFTER_ERROR=off` and `EE_AMBIENT_HOOK_WRITE_REMINDER=off`, and the agent-message recall interval is `EE_AMBIENT_HOOK_AGENT_INTERVAL_MS` (default 60 s, minimum 15 s).
+
 Legacy `~/.agents/rules` copies from before the plugin route move with
 `migrate --plan`: each file is listed with its plugin equivalent and byte
 diff. Copies identical to the installed plugin are removed on
