@@ -23,22 +23,33 @@ function spawnEe(argv: string[], options: Parameters<typeof Bun.spawn>[1]): Spaw
   return Bun.spawn(argv, options) as unknown as SpawnedChild;
 }
 
+type GroupChild = SpawnedChild & { pid?: number; kill: (signal?: string) => void };
+
 export function makeEeRunner(
   spawn: SpawnProcess = spawnEe,
   timeoutMs = EE_TIMEOUT_MS,
 ): EeRunner {
   return async (argv, cwd, overrideTimeoutMs) => {
     const budgetMs = overrideTimeoutMs && overrideTimeoutMs > 0 ? overrideTimeoutMs : timeoutMs;
-    let child: SpawnedChild;
+    let child: GroupChild;
     try {
-      child = spawn(argv, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const spawnOptions = { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdin: "ignore" as const, stdout: "pipe" as const, stderr: "pipe" as const, detached: process.platform !== "win32" };
+      // Bun's Subprocess exposes pid and kill(signal); the narrow core type only declares kill().
+      child = spawn(argv, spawnOptions) as GroupChild;
     } catch {
       return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
     }
     let timedOut = false;
+    const killGroup = (signal: "SIGTERM" | "SIGKILL") => {
+      const pid = typeof child.pid === "number" ? child.pid : 0;
+      if (pid > 1 && process.platform !== "win32") {
+        try { process.kill(-pid, signal); return; } catch { /* fall through to direct child kill */ }
+      }
+      try { child.kill(signal); } catch { /* fail-open */ }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill(); } catch { /* fail-open */ }
+      killGroup("SIGKILL");
     }, budgetMs);
     try {
       const [stdout, stderr, exitCode] = await Promise.all([
