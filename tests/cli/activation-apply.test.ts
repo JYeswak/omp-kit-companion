@@ -31,7 +31,9 @@ function fixtureDirs(tag: string): { root: string; home: string; stateRoot: stri
 	writeFileSync(join(root, "MANIFEST.tsv"), `name\tsha256\tclass\tpack\nfoo\t${sha(rule)}\ttripwire\t1234567\n`);
 	writeFileSync(join(root, "rules-fleet", "bar.md"), fleetRule);
 	writeFileSync(join(root, "MANIFEST.fleet.tsv"), `name\tsha256\tclass\tpack\nbar\t${sha(fleetRule)}\ttripwire\t1234567\n`);
-	writeFileSync(join(root, "package.json"), JSON.stringify({ version: "9.9.9", omp: { extensions: ["extensions/hello.ts"], notLoadedExtensions: {} } }));
+	// EXTONLY1: omp.extensions names what the kit plugin manifest loads (skipped by apply extensions); an extension
+	// the activation step must install is profile-installed, so it is declared under notLoadedExtensions instead.
+	writeFileSync(join(root, "package.json"), JSON.stringify({ version: "9.9.9", omp: { extensions: [], notLoadedExtensions: { "extensions/hello.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest" } } }));
 	return { root, home, stateRoot: join(home, ".local", "state", "omp-kit") };
 }
 // The real `omp-kit service install <job> --apply --yes --json` output (captured from the 0.2.140 update): the envelope has no
@@ -113,7 +115,10 @@ test("opt-out keeps shared support dependencies untouched", async () => {
 	for (const name of ["hello.ts", "other.ts"]) writeFileSync(join(root, "extensions", name), entry);
 	writeFileSync(join(root, "src", "helper.ts"), newHelper);
 	writeFileSync(join(root, "policy", "extensions.json"), JSON.stringify({ extensions: ["hello.ts", "other.ts"], skipProfiles: [] }));
-	writeFileSync(join(root, "package.json"), JSON.stringify({ version: "9.9.9", omp: { extensions, notLoadedExtensions: {} } }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ version: "9.9.9", omp: { extensions: [], notLoadedExtensions: {
+		"extensions/hello.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
+		"extensions/other.ts": "profile-installed via policy/extensions.json, not loaded through the plugin manifest",
+	} } }));
 	mkdirSync(join(home, ".omp", "omp-extensions"), { recursive: true });
 	for (const name of ["hello.ts", "other.ts"]) writeFileSync(join(home, ".omp", "omp-extensions", name), entry);
 	recordOptOut(home, "extension:extensions/other.ts", "retain installed extension");

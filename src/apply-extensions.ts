@@ -6,11 +6,11 @@ import { applyMutation, inspectPendingMutations, planMutation, undoMutation, typ
 import { relativePathWithinRoot } from "./paths.ts";
 import { checkExtensionImports, extractImportSpecifiers } from "./extensions.ts";
 import { matchesBounded } from "./regex-guards.ts";
-export type ExtensionInput = { root: string; home: string; stateRoot: string; project?: string; profiles?: "all" | readonly string[]; includeDefault?: boolean; fleet?: boolean };
+export type ExtensionInput = { root: string; home: string; stateRoot: string; project?: string; profiles?: "all" | readonly string[]; includeDefault?: boolean; fleet?: boolean; only?: readonly string[] };
 export type ExtensionStep = { kind: "extension" | "support" | "profile"; path: string; profile?: string; owners?: readonly string[]; beforeSha256: string | null; afterSha256: string; refreshedFrom?: string };
 /** Per selected extension: how the installed copy relates to this release. `refresh` means the installed bytes are the file an
  * installed release shipped (`shippedIn`), so replacing them loses no local edit; `unmanaged` bytes match no installed release. */
-export type ExtensionState = "absent" | "current" | "refresh" | "unmanaged" | "symlink";
+export type ExtensionState = "absent" | "current" | "refresh" | "unmanaged" | "symlink" | "plugin";
 export type ExtensionReport = { name: string; state: ExtensionState; installedSha256: string | null; releaseSha256: string; shippedIn: string | null };
 export type ExtensionPlan = {
 	readonly destination: string;
@@ -163,13 +163,16 @@ function planExtensionDependencies(root: string, name: string, destinationDir: s
 	return { files, steps };
 }
 
-function planOneExtension(root: string, home: string, name: string, state: ExtensionPlanState, declaredExtensions: ReadonlySet<string>): SingleExtensionPlan {
+function planOneExtension(root: string, home: string, name: string, state: ExtensionPlanState, declaredExtensions: ReadonlySet<string>, pluginLoaded: ReadonlySet<string>): SingleExtensionPlan {
 	const source = required(join(root, "extensions", name));
 	const destinationDir = join(home, ".omp", "omp-extensions");
 	inspectDirectory(destinationDir, true);
 	const destination = join(destinationDir, name);
 	const report = (state_: ExtensionState, installedSha256: string | null, shippedIn: string | null): ExtensionReport =>
 		({ name, state: state_, installedSha256, releaseSha256: source.image.sha256, shippedIn });
+	if (pluginLoaded.has(name))
+		return { files: [], steps: [], installableName: null, report: report("plugin", null, null),
+			skippedReason: { name, reason: `SKIPPED_PLUGIN_LOADED: the kit plugin already loads ${name} in every seat` } };
 	// A link at the destination belongs to whoever made it: never follow or replace it, and do not let it stop the other files.
 	if (isSymbolicLink(destination))
 		return { files: [], steps: [], installableName: null, report: report("symlink", null, null),
@@ -201,12 +204,36 @@ function planOneExtension(root: string, home: string, name: string, state: Exten
 	return { ...dependencies, installableName: name, skippedReason: null, report: report(state_, existing?.image.sha256 ?? null, refreshedFrom) };
 }
 
+/** Extension file names the release's plugin manifest already declares as loaded in every seat.
+ * `omp.extensions` is the OMP plugin manifest list; a top-level `extensions` list is accepted too.
+ * A missing or unreadable package.json means no names are plugin-loaded: the plan proceeds without plugin skips. */
+function pluginLoadedExtensions(root: string): Set<string> {
+	const loaded = new Set<string>();
+	let manifest: unknown;
+	try {
+		const source = readOptional(join(root, "package.json"));
+		if (!source) return loaded;
+		manifest = JSON.parse(source.bytes.toString("utf8"));
+	} catch { return loaded; }
+	if (!record(manifest)) return loaded;
+	const omp = record(manifest.omp) ? manifest.omp : null;
+	for (const list of [manifest.extensions, omp?.extensions]) {
+		if (!stringArray(list)) continue;
+		for (const entry of list) {
+			const name = entry.startsWith("extensions/") ? entry.slice("extensions/".length) : entry;
+			if (matchesBounded(name, 256, validName)) loaded.add(name);
+		}
+	}
+	return loaded;
+}
+
 function planInstalledExtensions(root: string, home: string, names: readonly string[]): InstalledExtensionsPlan {
 	const result: InstalledExtensionsPlan = { files: [], steps: [], installableNames: [], skippedReasons: [], reports: [] };
 	const declaredExtensions = new Set(names);
+	const pluginLoaded = pluginLoadedExtensions(root);
 	const state: ExtensionPlanState = { seen: new Set<string>(), dependencyOwners: new Map(), shipped: null };
 	for (const name of names) {
-		const planned = planOneExtension(root, home, name, state, declaredExtensions);
+		const planned = planOneExtension(root, home, name, state, declaredExtensions, pluginLoaded);
 		result.reports.push(planned.report);
 		result.files.push(...planned.files);
 		result.steps.push(...planned.steps);
@@ -326,8 +353,16 @@ export function planExtensions(input: ExtensionInput): ExtensionPlan {
 	try { manifest = JSON.parse(policy.bytes.toString("utf8")); } catch { stop("INVALID_EXTENSION_POLICY"); }
 	if (!record(manifest) || !stringArray(manifest.extensions) || !stringArray(manifest.skipProfiles) ||
 		Object.keys(manifest).length !== 2 || manifest.extensions.length < 1 || !manifest.extensions.every(name => matchesBounded(name, 256, validName)) || !manifest.skipProfiles.every(name => name === "default" || matchesBounded(name, 128, validProfile))) stop("INVALID_EXTENSION_POLICY");
-	const names = [...new Set(manifest.extensions)];
+	let names = [...new Set(manifest.extensions)];
 	if (names.length !== manifest.extensions.length) stop("INVALID_EXTENSION_POLICY");
+	if (input.only !== undefined) {
+		if (!Array.isArray(input.only) || !input.only.length || input.only.some(name => !matchesBounded(name, 256, validName)))
+			stop("INVALID_EXTENSION_SELECTION: --only requires extension file names");
+		const unknown = input.only.filter(name => !names.includes(name));
+		if (unknown.length) stop(`INVALID_EXTENSION_SELECTION: unknown extension name(s): ${unknown.join(", ")}`);
+		const requested = new Set(input.only);
+		names = names.filter(name => requested.has(name));
+	}
 	const { selected, skipped } = profiles(home, manifest.skipProfiles, input.profiles, input.includeDefault);
 	const installed = planInstalledExtensions(root, home, names);
 	const steps = installed.steps, files = installed.files, installableNames = installed.installableNames;

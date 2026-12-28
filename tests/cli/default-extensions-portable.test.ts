@@ -79,17 +79,27 @@ test("a planted fleet-only extension fails the same stock-HOME load and event ch
 	expect(result.stderr.toString()).toContain("default extension needs an external process or service");
 }));
 
-test("fleet selection is explicit, applies only its pack and leaves default observers installed", () => fixture((home, stateRoot) => {
+test("fleet selection is explicit, applies only its pack and skips plugin-loaded extensions", () => fixture((home, stateRoot) => {
 	const input = { root, home, stateRoot, includeDefault: true };
 	applyExtensions(planExtensions(input));
 	const configPath = join(home, ".omp/agent/config.yml");
 	const defaults = YAML.parse(readFileSync(configPath, "utf8")).extensions;
 	const fleetPolicy = JSON.parse(readFileSync(join(root, "policy/extensions-fleet.json"), "utf8"));
+	// EXTONLY1: an extension the kit plugin manifest (package.json omp.extensions) already loads is skipped as
+	// SKIPPED_PLUGIN_LOADED and never written or listed; the rest of the fleet pack still installs.
+	const pluginLoaded = new Set<string>(
+		(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).omp.extensions as string[])
+			.map(entry => entry.replace(/^extensions\//, "")),
+	);
+	const expectedFleet = fleetPolicy.extensions.filter((name: string) => !pluginLoaded.has(name));
+	const expectedSkipped = fleetPolicy.extensions.filter((name: string) => pluginLoaded.has(name));
 	const fleetPlan = planExtensions({ ...input, fleet: true });
 	expect(fleetPlan.steps.filter(step => step.kind === "extension").map(step => step.path))
-		.toEqual(fleetPolicy.extensions.map((name: string) => join(home, ".omp/omp-extensions", name)));
+		.toEqual(expectedFleet.map((name: string) => join(home, ".omp/omp-extensions", name)));
+	expect(fleetPlan.skippedReasons.filter(entry => entry.reason.startsWith("SKIPPED_PLUGIN_LOADED")).map(entry => entry.name).sort())
+		.toEqual(expectedSkipped.sort());
 	applyExtensions(fleetPlan);
 	expect(YAML.parse(readFileSync(configPath, "utf8")).extensions)
-		.toEqual([...defaults, ...fleetPolicy.extensions.map((name: string) => join(home, ".omp/omp-extensions", name))]);
+		.toEqual([...defaults, ...expectedFleet.map((name: string) => join(home, ".omp/omp-extensions", name))]);
 	expect(planExtensions({ ...input, fleet: true }).steps).toEqual([]);
 }));
