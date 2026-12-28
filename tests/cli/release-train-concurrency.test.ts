@@ -161,7 +161,9 @@ printf 'python3 %s\\n' "\$*" >> "\${INTEL_LOG:-/dev/null}"
 exit 0
 `, { mode: 0o700 });
 		writeFileSync(join(scratch, "producer-run.json"), JSON.stringify({ run_attempt: 2 }));
-		const run = (extra: Record<string, string>) => Bun.spawnSync(["bash", "-c", body], {
+		const step = join(scratch, "step.sh");
+		writeFileSync(step, body, { mode: 0o700 });
+		const run = (extra: Record<string, string>) => Bun.spawnSync(["bash", step], {
 			cwd: scratch, stdout: "pipe", stderr: "pipe",
 			env: { ...process.env, PATH: `${join(scratch, "bin")}:${process.env.PATH}`,
 				GITHUB_REPOSITORY: "fixture/not-a-live-release", ...extra },
