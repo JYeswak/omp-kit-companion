@@ -513,8 +513,12 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			if (!creation || command === undefined) return undefined;
 			if (!callingSession || !seatAgent || typeof event.toolCallId !== "string") return checkoutRefusal("cannot identify the checkout's calling session and tool call");
 			if (creating.has(callingSession)) return checkoutRefusal("another checkout creation is still in progress in this session");
-			const listed = deps?.listCheckouts ? deps.listCheckouts(creationCwd) : listOvnfsCheckouts(creationCwd);
-			if ("unavailable" in listed) return checkoutRefusal(`cannot list checkouts (${listed.unavailable})`);
+			const listed = deps?.listCheckouts ? deps.listCheckouts(creationCwd) : listOvnfsCheckouts(creationCwd, [creationCwd]);
+			if ("unavailable" in listed) {
+				const measured = typeof listed.elapsed_ms === "number" ? ` (${(listed.elapsed_ms / 1000).toFixed(1)}s)` : "";
+				const why = `${listed.unavailable}${listed.detail ? `: ${listed.detail}` : ""}${measured}`;
+				return checkoutRefusal(`cannot list checkouts ${why}; next: run \`ovnfs ls ${creationCwd}\``);
+			}
 			const decision = checkoutCapDecision({ seat: seatAgent, session: callingSession, rows: listed.rows, cap: deps?.checkoutCap });
 			if (!decision.allowed) return checkoutRefusal(`${decision.reason}; land or settle the oldest checkout, or reuse an existing checkout`);
 			const ownerDecision = ownerCheckoutCapDecision({ seat: seatAgent, env: guardEnv, home: guardEnv.HOME, cap: deps?.checkoutCap, ownerRoot: deps?.ownerRoot });

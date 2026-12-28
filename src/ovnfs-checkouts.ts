@@ -47,7 +47,7 @@ export type ReapResult = {
 };
 
 export type OvnfsListOk = { rows: OvnfsCheckoutRow[] };
-export type OvnfsListUnavailable = { unavailable: string };
+export type OvnfsListUnavailable = { unavailable: string; elapsed_ms?: number; detail?: string };
 export type OvnfsDiffChange = { path: string; status: string };
 export type OvnfsDiffOk = { changes: OvnfsDiffChange[] };
 export type OvnfsDiffUnavailable = { unavailable: true };
@@ -234,20 +234,30 @@ function isAbsentError(message: string): boolean {
 }
 
 export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = []): OvnfsListOk | OvnfsListUnavailable {
+  const started = Date.now();
+  const elapsed = () => Math.max(0, Date.now() - started);
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES });
+    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES, env: { ...process.env } });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { unavailable: isAbsentError(message) ? "absent" : "unavailable" };
+    if (isAbsentError(message)) return { unavailable: "absent", elapsed_ms: elapsed(), detail: "ovnfs not found" };
+    return { unavailable: "unavailable", elapsed_ms: elapsed(), detail: message.split("\n")[0]!.slice(0, 120) };
   }
   if (run.timed_out || run.killed || run.truncated || run.rc !== 0) {
-    const stderr = new TextDecoder().decode(run.stderr);
-    if (isAbsentError(stderr)) return { unavailable: "absent" };
-    return { unavailable: "unavailable" };
+    const stderr = new TextDecoder().decode(run.stderr).trim();
+    if (isAbsentError(stderr)) return { unavailable: "absent", elapsed_ms: elapsed(), detail: "ovnfs not found" };
+    const detail = run.timed_out
+      ? "timed out"
+      : run.killed
+        ? "killed"
+        : run.truncated
+          ? `output over ${MAX_OUTPUT_BYTES} bytes`
+          : `exit ${run.rc}${stderr ? `: ${stderr.split("\n")[0]!.slice(0, 100)}` : ""}`;
+    return { unavailable: "unavailable", elapsed_ms: elapsed(), detail };
   }
   const parsed = parseLsJson(new TextDecoder().decode(run.stdout));
-  if ("error" in parsed) return { unavailable: "unavailable" };
+  if ("error" in parsed) return { unavailable: "unavailable", elapsed_ms: elapsed(), detail: "unparseable list" };
   return { rows: parsed.rows };
 }
 
