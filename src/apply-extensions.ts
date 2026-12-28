@@ -7,7 +7,11 @@ import { relativePathWithinRoot } from "./paths.ts";
 import { checkExtensionImports, extractImportSpecifiers } from "./extensions.ts";
 import { matchesBounded } from "./regex-guards.ts";
 export type ExtensionInput = { root: string; home: string; stateRoot: string; project?: string; profiles?: "all" | readonly string[]; includeDefault?: boolean; fleet?: boolean };
-export type ExtensionStep = { kind: "extension" | "support" | "profile"; path: string; profile?: string; owners?: readonly string[]; beforeSha256: string | null; afterSha256: string };
+export type ExtensionStep = { kind: "extension" | "support" | "profile"; path: string; profile?: string; owners?: readonly string[]; beforeSha256: string | null; afterSha256: string; refreshedFrom?: string };
+/** Per selected extension: how the installed copy relates to this release. `refresh` means the installed bytes are the file an
+ * installed release shipped (`shippedIn`), so replacing them loses no local edit; `unmanaged` bytes match no installed release. */
+export type ExtensionState = "absent" | "current" | "refresh" | "unmanaged" | "symlink";
+export type ExtensionReport = { name: string; state: ExtensionState; installedSha256: string | null; releaseSha256: string; shippedIn: string | null };
 export type ExtensionPlan = {
 	readonly destination: string;
 	readonly stateRoot: string;
@@ -15,6 +19,7 @@ export type ExtensionPlan = {
 	readonly skippedReasons: readonly ProfileSkip[];
 	readonly skippedProfiles: readonly string[];
 	readonly alreadyListedProfiles: readonly string[];
+	readonly extensions: readonly ExtensionReport[];
 	readonly guard: GuardInspection;
 	readonly mutation: MutationPlan | null;
 };
@@ -93,9 +98,40 @@ function localImportClosure(root: string, entry: string): { relativePath: string
 	return [...files.entries()].filter(([path]) => path !== entryPath).map(([, file]) => file);
 }
 type ExtensionFiles = { files: FileMutation[]; steps: ExtensionStep[] };
-type SingleExtensionPlan = ExtensionFiles & { installableName: string | null; skippedReason: ProfileSkip | null };
-type InstalledExtensionsPlan = ExtensionFiles & { installableNames: string[]; skippedReasons: ProfileSkip[] };
-type ExtensionPlanState = { seen: Set<string>; dependencyOwners: Map<string, Set<string>> };
+type SingleExtensionPlan = ExtensionFiles & { installableName: string | null; skippedReason: ProfileSkip | null; report: ExtensionReport };
+type InstalledExtensionsPlan = ExtensionFiles & { installableNames: string[]; skippedReasons: ProfileSkip[]; reports: ExtensionReport[] };
+type ExtensionPlanState = { seen: Set<string>; dependencyOwners: Map<string, Set<string>>; shipped: Map<string, Map<string, string>> | null };
+
+const releaseVersion = /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/;
+/** sha256 -> version for every `extensions/<name>` file recorded in the release-manifest.json of an installed release beside
+ * `root` (`<releases>/<version>/release-manifest.json` whose `version` equals its directory). Unreadable entries are ignored:
+ * they can only make a file look unmanaged, which keeps it untouched. */
+function shippedExtensionHashes(root: string): Map<string, Map<string, string>> {
+	const byName = new Map<string, Map<string, string>>();
+	const releases = resolve(root, "..");
+	let entries: string[];
+	try { entries = readdirSync(releases).filter(entry => matchesBounded(entry, 20, releaseVersion)).sort(); } catch { return byName; }
+	for (const version of entries.slice(-64)) {
+		let manifest: unknown;
+		try { manifest = JSON.parse((readOptional(join(releases, version, "release-manifest.json"))?.bytes ?? Buffer.from("null")).toString("utf8")); }
+		catch { continue; }
+		if (!record(manifest) || manifest.version !== version || !Array.isArray(manifest.files)) continue;
+		for (const file of manifest.files) {
+			if (!record(file) || typeof file.path !== "string" || typeof file.sha256 !== "string" || !file.path.startsWith("extensions/")) continue;
+			const name = file.path.slice("extensions/".length);
+			if (!byName.has(name)) byName.set(name, new Map());
+			byName.get(name)!.set(file.sha256, version);
+		}
+	}
+	return byName;
+}
+function isSymbolicLink(path: string): boolean {
+	try { return lstatSync(path).isSymbolicLink(); }
+	catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		return stop("UNSAFE_PATH");
+	}
+}
 
 function planExtensionDependencies(root: string, name: string, destinationDir: string, state: ExtensionPlanState, declaredExtensions: ReadonlySet<string>): ExtensionFiles {
 	const files: FileMutation[] = [], steps: ExtensionStep[] = [];
@@ -132,9 +168,21 @@ function planOneExtension(root: string, home: string, name: string, state: Exten
 	const destinationDir = join(home, ".omp", "omp-extensions");
 	inspectDirectory(destinationDir, true);
 	const destination = join(destinationDir, name);
+	const report = (state_: ExtensionState, installedSha256: string | null, shippedIn: string | null): ExtensionReport =>
+		({ name, state: state_, installedSha256, releaseSha256: source.image.sha256, shippedIn });
+	// A link at the destination belongs to whoever made it: never follow or replace it, and do not let it stop the other files.
+	if (isSymbolicLink(destination))
+		return { files: [], steps: [], installableName: null, report: report("symlink", null, null),
+			skippedReason: { name, reason: `SKIPPED_SYMLINK: ${destination} is a symbolic link; left untouched` } };
 	const existing = readOptional(destination);
-	if (existing && !existing.bytes.equals(source.bytes))
-		return { files: [], steps: [], installableName: null, skippedReason: { name, reason: "SKIPPED_UNMANAGED" } };
+	let refreshedFrom: string | null = null;
+	if (existing && !existing.bytes.equals(source.bytes)) {
+		state.shipped ??= shippedExtensionHashes(root);
+		refreshedFrom = state.shipped.get(name)?.get(existing.image.sha256) ?? null;
+		if (refreshedFrom === null)
+			return { files: [], steps: [], installableName: null, report: report("unmanaged", existing.image.sha256, null),
+				skippedReason: { name, reason: "SKIPPED_UNMANAGED" } };
+	}
 	const dependencies = planExtensionDependencies(root, name, destinationDir, state, declaredExtensions);
 	if (state.seen.has(destination)) stop("INVALID_EXTENSION_POLICY");
 	state.seen.add(destination);
@@ -142,16 +190,24 @@ function planOneExtension(root: string, home: string, name: string, state: Exten
 		dependencies.files.push({ root: "extensions", relativePath: name, expectedBefore: null,
 			after: { bytes: source.bytes, mode: source.image.mode } });
 		dependencies.steps.push({ kind: "extension", path: destination, beforeSha256: null, afterSha256: source.image.sha256 });
+	} else if (refreshedFrom !== null) {
+		// The receipt keeps the replaced bytes as a private backup with their digest; `omp-kit undo <receipt>` restores them.
+		dependencies.files.push({ root: "extensions", relativePath: name, expectedBefore: existing.image,
+			after: { bytes: source.bytes, mode: source.image.mode } });
+		dependencies.steps.push({ kind: "extension", path: destination, beforeSha256: existing.image.sha256,
+			afterSha256: source.image.sha256, refreshedFrom });
 	}
-	return { ...dependencies, installableName: name, skippedReason: null };
+	const state_: ExtensionState = !existing ? "absent" : refreshedFrom !== null ? "refresh" : "current";
+	return { ...dependencies, installableName: name, skippedReason: null, report: report(state_, existing?.image.sha256 ?? null, refreshedFrom) };
 }
 
 function planInstalledExtensions(root: string, home: string, names: readonly string[]): InstalledExtensionsPlan {
-	const result: InstalledExtensionsPlan = { files: [], steps: [], installableNames: [], skippedReasons: [] };
+	const result: InstalledExtensionsPlan = { files: [], steps: [], installableNames: [], skippedReasons: [], reports: [] };
 	const declaredExtensions = new Set(names);
-	const state: ExtensionPlanState = { seen: new Set<string>(), dependencyOwners: new Map() };
+	const state: ExtensionPlanState = { seen: new Set<string>(), dependencyOwners: new Map(), shipped: null };
 	for (const name of names) {
 		const planned = planOneExtension(root, home, name, state, declaredExtensions);
+		result.reports.push(planned.report);
 		result.files.push(...planned.files);
 		result.steps.push(...planned.steps);
 		if (planned.skippedReason) result.skippedReasons.push(planned.skippedReason);
@@ -303,7 +359,8 @@ export function planExtensions(input: ExtensionInput): ExtensionPlan {
 			after: { bytes: next, mode: profile.source?.image.mode ?? 0o600, ...(profile.source ? { uid: profile.source.image.uid, gid: profile.source.image.gid } : {}) } });
 		steps.push({ kind: "profile", path: profile.path, profile: profile.name, owners: addedExtensions, beforeSha256: profile.source?.image.sha256 ?? null, afterSha256: hash(next) });
 	}
-	return { destination: destinations[0] ?? join(home, ".omp", "omp-extensions"), stateRoot, steps, skippedProfiles, skippedReasons, alreadyListedProfiles, guard: inspectExtensionGuard(input),
+	return { destination: destinations[0] ?? join(home, ".omp", "omp-extensions"), stateRoot, steps, skippedProfiles, skippedReasons, alreadyListedProfiles,
+		extensions: installed.reports, guard: inspectExtensionGuard(input),
 		mutation: files.length ? planMutation({ stateRoot, roots, files }) : null };
 }
 

@@ -6,6 +6,15 @@ import { writeProfileConfig } from "./profile-fixture.ts";
 import { applyExtensions, inspectExtensionGuard, planExtensions } from "../../src/apply-extensions.ts";
 import { planNamedApply } from "../../src/apply.ts";
 import { checkExtensionImports } from "../../src/extensions.ts";
+import { undoMutation } from "../../src/mutations.ts";
+import { createHash } from "node:crypto";
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+/** An installed release beside the fixture's release that shipped `files` (path -> bytes). */
+function shippedRelease(workspace: string, version: string, files: Record<string, string>, manifestVersion = version) {
+	mkdirSync(join(workspace, version));
+	writeFileSync(join(workspace, version, "release-manifest.json"), JSON.stringify({ schema_version: 1, version: manifestVersion,
+		files: Object.entries(files).map(([path, bytes]) => ({ path, sha256: sha256(bytes) })) }));
+}
 const fixtures: string[] = [];
 function fixture() {
 	const base = join(import.meta.dir, "../../var/agent-tmp");
@@ -38,6 +47,57 @@ test("an unmanaged kit guard collision is skipped while fleet-guard still instal
 	applyExtensions(plan);
 	expect(readFileSync(fleetDestination, "utf8")).toBe("export default function fleet() {}\n");
 	expect(readFileSync(config, "utf8")).toContain(fleetDestination);
+});
+
+test("EXTREFRESH1: an installed copy an earlier release shipped is refreshed, backed up in the receipt and undoable", () => {
+	const f = fixture(); f.profile("default", [f.destination]);
+	const old = "export default function guard() { /* 0.2.1 */ }\n";
+	writeFileSync(f.destination, old);
+	shippedRelease(f.workspace, "0.2.1", { "extensions/kit-guard-optin.ts": old });
+	const plan = planExtensions(f.input);
+	expect(plan.skippedReasons).toEqual([]);
+	expect(plan.extensions).toEqual([{ name: "kit-guard-optin.ts", state: "refresh", installedSha256: sha256(old),
+		releaseSha256: sha256("export default function guard() {}\n"), shippedIn: "0.2.1" }]);
+	expect(plan.steps).toEqual([{ kind: "extension", path: f.destination, beforeSha256: sha256(old),
+		afterSha256: sha256("export default function guard() {}\n"), refreshedFrom: "0.2.1" }]);
+	const applied = applyExtensions(plan);
+	expect(readFileSync(f.destination, "utf8")).toBe("export default function guard() {}\n");
+	expect(planExtensions(f.input).extensions[0]?.state).toBe("current");
+	undoMutation(f.stateRoot, applied.receiptId!, { confirmed: true });
+	expect(readFileSync(f.destination, "utf8")).toBe(old);
+});
+
+test("EXTREFRESH1: a hand-edited copy matching no installed release stays untouched and is reported unmanaged", () => {
+	const f = fixture(); f.profile("default", [f.destination]);
+	writeFileSync(f.destination, "hand edit\n");
+	shippedRelease(f.workspace, "0.2.1", { "extensions/kit-guard-optin.ts": "export default function guard() { /* 0.2.1 */ }\n" });
+	// A manifest whose version is not its directory proves nothing.
+	shippedRelease(f.workspace, "0.2.3", { "extensions/kit-guard-optin.ts": "hand edit\n" }, "0.2.9");
+	const plan = planExtensions(f.input);
+	expect(plan.skippedReasons).toContainEqual({ name: "kit-guard-optin.ts", reason: "SKIPPED_UNMANAGED" });
+	expect(plan.extensions).toEqual([{ name: "kit-guard-optin.ts", state: "unmanaged", installedSha256: sha256("hand edit\n"),
+		releaseSha256: sha256("export default function guard() {}\n"), shippedIn: null }]);
+	expect(plan.mutation).toBeNull();
+	expect(readFileSync(f.destination, "utf8")).toBe("hand edit\n");
+});
+
+test("EXTREFRESH1: a symlinked destination is skipped by name while the other extensions still plan", () => {
+	const f = fixture(), config = f.profile("default");
+	writeFileSync(join(f.release, "policy", "extensions.json"), JSON.stringify({ extensions: ["kit-guard-optin.ts", "fleet-guard.ts"], skipProfiles: [] }));
+	writeFileSync(join(f.release, "extensions", "fleet-guard.ts"), "export default function fleet() {}\n");
+	const target = join(f.workspace, "someone-elses-guard.ts");
+	writeFileSync(target, "their file\n");
+	symlinkSync(target, f.destination);
+	const fleetDestination = join(f.home, ".omp", "omp-extensions", "fleet-guard.ts");
+	const plan = planExtensions(f.input);
+	expect(plan.skippedReasons).toContainEqual({ name: "kit-guard-optin.ts", reason: `SKIPPED_SYMLINK: ${f.destination} is a symbolic link; left untouched` });
+	expect(plan.extensions.map(entry => [entry.name, entry.state])).toEqual([["kit-guard-optin.ts", "symlink"], ["fleet-guard.ts", "absent"]]);
+	applyExtensions(plan);
+	expect(readFileSync(fleetDestination, "utf8")).toBe("export default function fleet() {}\n");
+	expect(readFileSync(config, "utf8")).toContain(fleetDestination);
+	expect(readFileSync(config, "utf8")).not.toContain(f.destination);
+	expect(realpathSync(f.destination)).toBe(realpathSync(target));
+	expect(readFileSync(target, "utf8")).toBe("their file\n");
 });
 
 test("unresolvable fleet-guard import refuses and rolls back the complete receipt", () => {
