@@ -46,7 +46,7 @@ export interface CheckoutPreserveContext {
 }
 
 export type CheckoutPreserver = (row: OvnfsCheckoutRow, ctx: CheckoutPreserveContext) => CheckoutPreserveResult;
-export type CheckoutList = { rows: OvnfsCheckoutRow[] } | { unavailable: string };
+export type CheckoutList = { rows: OvnfsCheckoutRow[] } | { unavailable: string; elapsed_ms?: number; detail?: string };
 
 interface CheckoutLifecycleDeps {
 	home?: string;
