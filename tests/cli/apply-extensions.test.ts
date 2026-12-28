@@ -441,3 +441,57 @@ test("named extension plans expose HOME-relative destinations", () => {
 	const plan = planNamedApply({ ...f.input, scope: "extensions" });
 	expect(plan.steps.map(step => step.path)).toEqual([relative(f.home, f.destination), relative(f.home, config)]);
 });
+
+test("EXTONLY1: --only restricts planning, install and profile edits to the named policy extension", () => {
+	const f = fixture(), config = f.profile("default");
+	writeFileSync(join(f.release, "policy", "extensions.json"), JSON.stringify({ extensions: ["kit-guard-optin.ts", "fleet-guard.ts"], skipProfiles: [] }));
+	writeFileSync(join(f.release, "extensions", "fleet-guard.ts"), "export default function fleet() {}\n");
+	const fleetDestination = join(f.home, ".omp", "omp-extensions", "fleet-guard.ts");
+	const plan = planExtensions({ ...f.input, only: ["fleet-guard.ts"] });
+	expect(plan.skippedReasons).toEqual([]);
+	expect(plan.steps.filter(step => step.kind === "extension").map(step => step.path)).toEqual([fleetDestination]);
+	expect(plan.extensions.map(entry => [entry.name, entry.state])).toEqual([["fleet-guard.ts", "absent"]]);
+	applyExtensions(plan);
+	expect(existsSync(f.destination)).toBe(false);
+	expect(readFileSync(fleetDestination, "utf8")).toBe("export default function fleet() {}\n");
+	expect(readFileSync(config, "utf8")).toContain(fleetDestination);
+	expect(readFileSync(config, "utf8")).not.toContain(f.destination);
+});
+
+test("EXTONLY1: --only with an unknown name refuses INVALID_EXTENSION_SELECTION and plans nothing", () => {
+	const f = fixture(), config = f.profile("default");
+	const before = readFileSync(config);
+	expect(() => planExtensions({ ...f.input, only: ["missing-guard.ts"] })).toThrow(/INVALID_EXTENSION_SELECTION.*missing-guard\.ts/);
+	expect(existsSync(f.destination)).toBe(false);
+	expect(readFileSync(config)).toEqual(before);
+});
+
+test("EXTONLY1: a plugin-loaded extension is skipped as SKIPPED_PLUGIN_LOADED while another still installs", () => {
+	const f = fixture(), config = f.profile("default");
+	writeFileSync(join(f.release, "policy", "extensions.json"), JSON.stringify({ extensions: ["kit-guard-optin.ts", "fleet-guard.ts"], skipProfiles: [] }));
+	writeFileSync(join(f.release, "extensions", "fleet-guard.ts"), "export default function fleet() {}\n");
+	writeFileSync(join(f.release, "package.json"), JSON.stringify({ extensions: ["extensions/fleet-guard.ts"] }));
+	const fleetDestination = join(f.home, ".omp", "omp-extensions", "fleet-guard.ts");
+	const plan = planExtensions(f.input);
+	expect(plan.skippedReasons).toEqual([{ name: "fleet-guard.ts", reason: "SKIPPED_PLUGIN_LOADED: the kit plugin already loads fleet-guard.ts in every seat" }]);
+	expect(plan.extensions.map(entry => [entry.name, entry.state])).toEqual([["kit-guard-optin.ts", "absent"], ["fleet-guard.ts", "plugin"]]);
+	applyExtensions(plan);
+	expect(readFileSync(f.destination, "utf8")).toBe("export default function guard() {}\n");
+	expect(existsSync(fleetDestination)).toBe(false);
+	expect(readFileSync(config, "utf8")).toContain(f.destination);
+	expect(readFileSync(config, "utf8")).not.toContain(fleetDestination);
+});
+
+test("EXTONLY1: no package.json means nothing is skipped as plugin-loaded", () => {
+	const f = fixture(), config = f.profile("default");
+	writeFileSync(join(f.release, "policy", "extensions.json"), JSON.stringify({ extensions: ["kit-guard-optin.ts", "fleet-guard.ts"], skipProfiles: [] }));
+	writeFileSync(join(f.release, "extensions", "fleet-guard.ts"), "export default function fleet() {}\n");
+	const fleetDestination = join(f.home, ".omp", "omp-extensions", "fleet-guard.ts");
+	expect(existsSync(join(f.release, "package.json"))).toBe(false);
+	const plan = planExtensions(f.input);
+	expect(plan.skippedReasons.filter(entry => entry.reason.startsWith("SKIPPED_PLUGIN_LOADED"))).toEqual([]);
+	expect(plan.extensions.map(entry => [entry.name, entry.state])).toEqual([["kit-guard-optin.ts", "absent"], ["fleet-guard.ts", "absent"]]);
+	applyExtensions(plan);
+	expect(readFileSync(fleetDestination, "utf8")).toBe("export default function fleet() {}\n");
+	expect(readFileSync(config, "utf8")).toContain(fleetDestination);
+});
