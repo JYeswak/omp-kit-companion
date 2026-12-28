@@ -31,7 +31,7 @@ jobs:
       producer_attempt: ${{ steps.candidate.outputs.producer_attempt }}
       run_id: ${{ steps.producer.outputs.run_id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -103,7 +103,7 @@ jobs:
       TARGET: darwin-x64-none
       OMP_TRACK: ${{ matrix.track }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs['resolve-candidate'].outputs.source_sha }}
           persist-credentials: false

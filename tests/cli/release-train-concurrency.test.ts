@@ -134,3 +134,62 @@ test("current-attempt containers normalize without admitting stale snapshots or 
 		rmSync(scratch, { recursive: true, force: true });
 	}
 });
+
+test("Intel probe dispatch skips only known disabled workflow states", () => {
+	const repo = join(import.meta.dir, "../..");
+	const scratch = ownedTmp("intel-probe-state", { root: process.env.TMPDIR ?? join(repo, "var/agent-tmp") }).path;
+	try {
+		const doc = YAML.parse(readFileSync(WORKFLOW, "utf8"));
+		const body = doc.jobs.publish.steps.find((step: { name?: string }) =>
+			step.name === "Dispatch the optional Intel probe without waiting for its outcome").run;
+		mkdirSync(join(scratch, "bin"), { recursive: true });
+		const stub = join(scratch, "bin/gh");
+		writeFileSync(stub, `#!/bin/sh
+if [ "\${1:-}" = api ]; then
+  if [ "\${INTEL_API_FAIL:-0}" = 1 ]; then exit 1; fi
+  printf '%s\\n' "\${INTEL_STATE-null}"
+  exit 0
+fi
+if [ "\${1:-}" = workflow ]; then
+  printf '%s\\n' "\$*" >> "\${INTEL_LOG:-/dev/null}"
+  exit 0
+fi
+exit 1
+`, { mode: 0o700 });
+		writeFileSync(join(scratch, "bin/python3"), `#!/bin/sh
+printf 'python3 %s\\n' "\$*" >> "\${INTEL_LOG:-/dev/null}"
+exit 0
+`, { mode: 0o700 });
+		writeFileSync(join(scratch, "producer-run.json"), JSON.stringify({ run_attempt: 2 }));
+		const step = join(scratch, "step.sh");
+		writeFileSync(step, body, { mode: 0o700 });
+		const run = (extra: Record<string, string>) => Bun.spawnSync(["bash", step], {
+			cwd: scratch, stdout: "pipe", stderr: "pipe",
+			env: { ...process.env, PATH: `${join(scratch, "bin")}:${process.env.PATH}`,
+				GITHUB_REPOSITORY: "fixture/not-a-live-release", ...extra },
+		});
+		for (const state of ["disabled_manually", "disabled_inactivity", "disabled_fork"]) {
+			const skipped = run({ INTEL_STATE: state });
+			expect(skipped.exitCode, new TextDecoder().decode(skipped.stderr)).toBe(0);
+			expect(skipped.stdout.toString()).toContain(`Intel probe not dispatched: release-intel-probe.yml is ${state}`);
+		}
+		for (const state of ["null", "", "paused", "deleted"]) {
+			const planted = run({ INTEL_STATE: state });
+			expect(planted.exitCode, `state ${state}`).not.toBe(0);
+			expect(planted.stderr.toString()).toContain("state is missing or unknown");
+		}
+		const apiError = run({ INTEL_API_FAIL: "1" });
+		expect(apiError.exitCode).not.toBe(0);
+		expect(apiError.stdout.toString()).not.toContain("not dispatched");
+		const log = join(scratch, "actions.log");
+		const active = run({ INTEL_STATE: "active", INTEL_LOG: log, RUN_ID: "fixture-run" });
+		expect(active.exitCode, new TextDecoder().decode(active.stderr)).toBe(0);
+		const calls = readFileSync(log, "utf8");
+		expect(calls).toContain("python3 scripts/release_reuse.py require-attempt");
+		expect(calls).toContain("workflow run release-intel-probe.yml");
+		expect(calls).toContain("candidate_run_id=fixture-run");
+		expect(calls).toContain("candidate_run_attempt=2");
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+});

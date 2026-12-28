@@ -63,7 +63,7 @@ jobs:
       suite_excludes: ${{ steps.suites.outputs.suite_excludes }}
       suite_includes: ${{ steps.suites.outputs.suite_includes }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -85,7 +85,7 @@ jobs:
               --publisher-run-id "$PUBLISHER" --publisher-attempt "$ATTEMPT")"
           fi
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: github.event_name == 'workflow_dispatch'
         with:
           ref: ${{ steps.source.outputs.sha }}
@@ -161,7 +161,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
@@ -238,7 +238,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
@@ -284,7 +284,7 @@ jobs:
     # measured, so no speedup is claimed. Every check still runs; the cap is unchanged.
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           fetch-depth: ${{ (matrix.suite == 'core' || matrix.suite == 'core-1') && '0' || '1' }}
@@ -520,7 +520,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           fetch-depth: 0
@@ -599,7 +599,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve-omp-versions.outputs.source }}
           persist-credentials: false
