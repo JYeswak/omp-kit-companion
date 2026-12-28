@@ -20,6 +20,68 @@ from kitlib_run import run
 
 LIMIT = 32768
 FIELDS = ('tool', 'arguments', 'cwd', 'staged_paths', 'diff_sha256', 'message', 'custody')
+SEAT_NAME_RE = re.compile(r'^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$')
+SEAT_SESSION_KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+SEAT_NAME_MAX_BYTES = 4096
+SESSION_HEAD_MAX_BYTES = 64 * 1024
+
+
+def _bounded_regular_read(path: Path, cap: int) -> bytes | None:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > cap:
+        return None
+    try:
+        with open(path, 'rb') as handle:
+            return handle.read(cap)
+    except OSError:
+        return None
+
+
+def stored_session_seat_name(env: dict[str, str]) -> str:
+    """The seat-identity extension's stored name for this session, when env carries no AGENT_NAME."""
+    session_id = env.get('PI_SESSION_ID', '').strip()
+    if not session_id:
+        session_file = env.get('PI_SESSION_FILE', '').strip()
+        if session_file:
+            head = _bounded_regular_read(Path(session_file), SESSION_HEAD_MAX_BYTES)
+            if head is not None:
+                for line in head.decode('utf-8', errors='replace').splitlines()[:24]:
+                    if not line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        break
+                    if isinstance(record, dict) and record.get('type') == 'session':
+                        raw_id = record.get('id')
+                        if isinstance(raw_id, str) and raw_id.strip():
+                            session_id = raw_id.strip()
+                        break
+    if not session_id:
+        return ''
+    home = env.get('HOME', '').strip()
+    if not home:
+        return ''
+    xdg = env.get('XDG_STATE_HOME', '').strip()
+    state_root = Path(xdg) / 'omp-kit' if xdg.startswith('/') else Path(home) / '.local' / 'state' / 'omp-kit'
+    key = session_id if SEAT_SESSION_KEY_RE.fullmatch(session_id) else hashlib.sha256(session_id.encode('utf-8')).hexdigest()
+    raw = _bounded_regular_read(state_root / 'seat-names' / f'{key}.json', SEAT_NAME_MAX_BYTES)
+    if raw is None:
+        return ''
+    try:
+        record = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeError):
+        return ''
+    name = record.get('name') if isinstance(record, dict) else None
+    if not isinstance(name, str):
+        return ''
+    name = name.strip()
+    if len(name) > 64 or not SEAT_NAME_RE.fullmatch(name):
+        return ''
+    return name
 
 
 class ScrubPolicy:
@@ -534,14 +596,19 @@ def run_chain(here, kind, argv, *, member_deadline_s=None):
         member_deadline_s = (DEFAULT_MEMBER_DEADLINE_S if override_deadline is None
                              else override_deadline)
     member_env = {}
+    effective_seat = (os.environ.get('BR_ACTOR') or os.environ.get('BR_AGENT_NAME') or
+                      os.environ.get('AGENT_NAME', ''))
+    if not effective_seat:
+        effective_seat = stored_session_seat_name(dict(os.environ))
+        if effective_seat:
+            member_env['AGENT_NAME'] = effective_seat
     if override_deadline is not None and KITLIB_GATE_TIMEOUT_ENV not in os.environ:
         member_env[KITLIB_GATE_TIMEOUT_ENV] = str(max(override_deadline, KITLIB_GATE_TIMEOUT_DEFAULT_S))
     # Git prints "HEAD" on the first commit even as it reports an unborn revision on stderr.
     target, _lost = observe_git(os.getcwd(), ['rev-parse', '--abbrev-ref', 'HEAD'], keep_failed_stdout=True)
     env = dict(os.environ, GATE_EVENT_ACT=act, OMP_KIT_GATE_EVENT_HOOK=kind,
                GATE_EVENT_TARGET=target.decode('utf-8', errors='replace').strip() if target else '',
-               GATE_EVENT_SEAT=(os.environ.get('BR_ACTOR') or os.environ.get('BR_AGENT_NAME') or
-                                os.environ.get('AGENT_NAME', '')),
+               GATE_EVENT_SEAT=effective_seat,
                GATE_EVENT_ATTEMPT=f'git-{os.getppid()}',
                OMP_KIT_GATE_EVENT_MESSAGE_FILE=argv[0] if argv and kind in ('commit-msg', 'prepare-commit-msg') else '')
     if kind == 'pre-push':
