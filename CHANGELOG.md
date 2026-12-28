@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- omp seats get matching ee memories in ambient hooks, and the ee hook runner kills timed-out searches so a slow or signal-ignoring ee process never delays hook calls. (PR #1732)
+
 <!-- New notes go in changelog.d/<bead>.md (optional first line `### Added|Changed|Fixed|Removed|Breaking Changes`); the release train folds them here. -->
 
 ## [0.2.227] - 2026-12-23
