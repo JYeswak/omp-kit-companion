@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { incarnationSync, isDead, probeIncarnationSync } from "../src/kitlib/proc.ts";
+import { incarnationSync, isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 import {
   buildEeAmbientArgv,
   createEeAmbientSessionStartAdapter,
@@ -680,7 +680,7 @@ wait
     const runs: Array<Promise<EeRunResult>> = [];
     const slowRunEe = async (_argv: string[], cwd: string, timeoutMs?: number): Promise<EeRunResult> => {
       const id = ++seq;
-      const running = runner(["/bin/sh", script, String(id)], cwd, timeoutMs ?? 500);
+      const running = runner(["/bin/sh", script, String(id)], cwd, timeoutMs ?? 1000);
       runs.push(running);
       return running;
     };
@@ -703,6 +703,37 @@ wait
     started = performance.now();
     slowAdapter.handleToolCall({ type: "tool_call", toolName: "edit", input: { path: "src/retry.ts" } }, slowContext);
     assert.ok(performance.now() - started < 300);
+    const waitPid = async (name: string) => {
+      for (let i = 0; i < 80; i++) {
+        const raw = await readFile(join(root, name), "utf8").catch(() => "");
+        if (raw.trim()) {
+          const pid = Number(raw.trim());
+          if (Number.isInteger(pid) && pid > 1) return pid;
+        }
+        await Bun.sleep(10);
+      }
+      return 0;
+    };
+    const waitDead = async (record: Incarnation) => {
+      for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
+      const state = probeIncarnationSync(record).state;
+      assert.ok(isDead(state), `process ${record.pid} was left behind (state=${state})`);
+    };
+    const stopRecorded = async (record: Incarnation) => {
+      if (isDead(probeIncarnationSync(record))) return;
+      try { process.kill(record.pid, "SIGKILL"); } catch { /* already gone */ }
+      for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
+    };
+    const recorded: Array<{ name: string; record: Incarnation }> = [];
+    for (let id = 1; id <= seq; id++) {
+      for (const name of [`ee-${id}.pid`, `ee-${id}-kid.pid`]) {
+        const pid = await waitPid(name);
+        assert.ok(pid > 1, `${name} was not written`);
+        const record = incarnationSync(pid);
+        assert.ok(record, `${name} pid ${pid} had no live incarnation before kill`);
+        recorded.push({ name, record });
+      }
+    }
     const finished = await Promise.race([
       Promise.all(runs).then((outcomes) => ({ ok: true as const, outcomes })),
       Bun.sleep(3000).then(() => ({ ok: false as const, outcomes: [] as EeRunResult[] })),
@@ -710,46 +741,36 @@ wait
     assert.ok(finished.ok, "slow ee runs did not settle after their timeout");
     assert.ok(runs.length >= 1, "slow hooks never launched the fake ee");
     assert.ok(finished.outcomes.every((outcome) => outcome.timedOut), `slow ee was not timed out: ${JSON.stringify(finished.outcomes)}`);
-    const dead = (pid: number) => {
-      const record = incarnationSync(pid);
-      if (!record) return true;
-      return isDead(probeIncarnationSync(record));
-    };
-    for (let id = 1; id <= seq; id++) {
-      for (const name of [`ee-${id}.pid`, `ee-${id}-kid.pid`]) {
-        let pid = 0;
-        for (let i = 0; i < 50 && pid <= 1; i++) {
-          const raw = await readFile(join(root, name), "utf8").catch(() => "");
-          if (raw.trim()) pid = Number(raw.trim());
-          if (pid <= 1) await Bun.sleep(10);
-        }
-        assert.ok(Number.isInteger(pid) && pid > 1, `${name} was not written`);
-        for (let i = 0; i < 100 && !dead(pid); i++) await Bun.sleep(10);
-        assert.ok(dead(pid), `slow ee process ${pid} was left behind`);
-      }
-    }
+    for (const item of recorded) await waitDead(item.record);
 
     const exitScript = join(root, "exit-leader.sh");
     await writeFile(exitScript, `#!/bin/sh
 trap '' TERM
-sleep 0.4 &
+sleep 5 &
 echo $! > '${root}'/exit-kid.pid
 exit 0
 `, { mode: 0o700 });
-    const exitStarted = performance.now();
-    const exitedLeader = await runner(["/bin/sh", exitScript], root, 100);
-    const exitElapsed = performance.now() - exitStarted;
-    assert.equal(exitedLeader.timedOut, true, "already-exited leader was not bounded by timeout");
-    assert.ok(exitElapsed < 1000, `already-exited leader held runner for ${exitElapsed}ms`);
-    let kidPid = 0;
-    for (let i = 0; i < 50 && kidPid <= 1; i++) {
-      const raw = await readFile(join(root, "exit-kid.pid"), "utf8").catch(() => "");
-      if (raw.trim()) kidPid = Number(raw.trim());
-      if (kidPid <= 1) await Bun.sleep(10);
+    let exitKid: Incarnation | null = null;
+    try {
+      const exitStarted = performance.now();
+      const exitRace = await Promise.race([
+        runner(["/bin/sh", exitScript], root, 100).then((result) => ({ done: true as const, result })),
+        Bun.sleep(1500).then(() => ({ done: false as const, result: null })),
+      ]);
+      const exitElapsed = performance.now() - exitStarted;
+      const kidPid = await waitPid("exit-kid.pid");
+      assert.ok(kidPid > 1, "exit leader grandchild pid was not written");
+      const kidRecord = incarnationSync(kidPid);
+      assert.ok(kidRecord, "exit-leader grandchild had no live incarnation");
+      exitKid = kidRecord;
+      assert.ok(exitRace.done, "runner waited for the naturally exiting grandchild instead of its bound");
+      assert.ok(exitElapsed < 1000, `already-exited leader held runner for ${exitElapsed}ms`);
+      assert.ok(exitRace.result?.timedOut, "already-exited leader was not bounded by timeout");
+      assert.equal(probeIncarnationSync(kidRecord).state, "live", "grandchild should still be alive when runner returns");
+    } finally {
+      if (exitKid) await stopRecorded(exitKid);
     }
-    assert.ok(Number.isInteger(kidPid) && kidPid > 1, "exit leader grandchild pid was not written");
-    for (let i = 0; i < 100 && !dead(kidPid); i++) await Bun.sleep(10);
-    assert.ok(dead(kidPid), `exit-leader grandchild ${kidPid} was left behind`);
+    if (exitKid) assert.ok(isDead(probeIncarnationSync(exitKid)), "exit-leader grandchild cleanup did not end recorded process");
 
     let missingCalls = 0;
     const missingAdapter = createEeAmbientSessionStartAdapter({
