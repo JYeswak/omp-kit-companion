@@ -717,7 +717,7 @@ def native_failure_log() -> None:
         # Preserve the real preceding stages: their long output must not hide this verdict.
         # Sleep only in the failing child so heavy can establish its process identity.
         nice.write_text(
-            "#!/bin/sh\nfor arg do\nif [ \"${arg##*/}\" = regex-budget.ts ]; then\n"
+            "#!/bin/sh\nfor arg do\nif [ \"${arg##*/}\" = regex-budget-ladder.ts ]; then\n"
             "/bin/sleep 1\nprintf '%s\\n' " + repr(head) + " " + repr("x" * 8000) + " " + repr(tail)
             + "\nprintf '%s\\n' " + repr(error) + " >&2\nexit 1\nfi\ndone\n"
             "exec /usr/bin/nice \"$@\"\n", encoding="utf-8")
