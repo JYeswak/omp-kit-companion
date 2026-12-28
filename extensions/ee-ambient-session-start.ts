@@ -20,6 +20,10 @@ import {
 } from "./ee-ambient-core.ts";
 import { incarnationSync, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 
+function canonicalMemoryId(value: unknown): string | undefined {
+  return typeof value === "string" && /^mem_[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value) ? value : undefined;
+}
+
 function spawnEe(argv: string[], options: Parameters<typeof Bun.spawn>[1]): SpawnedChild {
   return Bun.spawn(argv, options) as unknown as SpawnedChild;
 }
@@ -161,10 +165,12 @@ export function createEeAmbientSessionStartAdapter(options: AdapterOptions = {})
     sessionId: string,
     extraLines: string[] = [],
   ): Promise<void> {
-    if (items.length === 0 && extraLines.length === 0) return;
+    const validItems = items.filter((item) => canonicalMemoryId(item.memoryId) !== undefined);
+    if (validItems.length === 0 && extraLines.length === 0) return;
     const path = sessionHookStatePath(cwd, env, sessionId);
     const current = await readHookState(path, store);
-    const fresh = items.filter((item) => !current.shown_memories.includes(item.memoryId));
+    const shownIds = new Set(current.shown_memories.filter((id) => canonicalMemoryId(id) !== undefined));
+    const fresh = validItems.filter((item) => !shownIds.has(item.memoryId));
     const built = buildHookMemoryBlock(surface, fresh, extraLines);
     if (!built.block) return;
     const accepted = await updateHookState(path, store, (state) => {
@@ -300,13 +306,16 @@ export function createEeAmbientSessionStartAdapter(options: AdapterOptions = {})
     if (!textValue) return;
     const path = sessionHookStatePath(cwd, env, sessionId);
     const hits = await updateHookState(path, store, (state) => {
-      const found = state.shown_memories.filter((id) => !state.outcome_reminded.includes(id) && textValue.includes(id));
+      const found = state.shown_memories.filter((id) => canonicalMemoryId(id) !== undefined && !state.outcome_reminded.includes(id) && textValue.includes(id));
       for (const id of found) state.outcome_reminded.push(id);
       state.used += found.length;
       return found;
     });
     for (const id of hits) {
-      try { await sink(`Memory ${id} was shown and used. Grade it once: \`ee outcome ${id} --signal helpful\`.`, { deliverAs: "aside" }); } catch { /* open advisory */ }
+      const safeId = canonicalMemoryId(id);
+      if (!safeId) continue;
+      const message = `Tool reminder (not a retrieved memory): ee memory id \`${safeId}\` was shown earlier and appears in recent text. If it helped, grade it once: \`ee outcome ${safeId} --signal helpful\`.`;
+      try { await sink(message, { deliverAs: "aside" }); } catch { /* open advisory */ }
     }
   }
 
