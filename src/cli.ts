@@ -2159,7 +2159,7 @@ function extensionCommand(request: ParsedCommand): CliResult {
 	const stateRoot = join(xdgState, "omp-kit");
 	try {
 		const plan = planExtensions({ root, home, stateRoot, project: process.cwd(), profiles,
-			includeDefault: request.flags.has("--include-default"), fleet: request.flags.has("--fleet") });
+			includeDefault: request.flags.has("--include-default"), fleet: request.flags.has("--fleet"), ...(typeof request.flags.get("--only") === "string" ? { only: (request.flags.get("--only") as string).split(",") } : {}) });
 		const steps = plan.steps.map(step => ({ kind: step.kind, ...(step.profile ? { profile: step.profile } : {}) }));
 		const guard = plan.guard;
 		if (!request.flags.has("--apply"))
@@ -2185,9 +2185,9 @@ function extensionCommand(request: ParsedCommand): CliResult {
 		const safe = ["UNMANAGED_EXTENSION_COLLISION", "MISSING_PROFILE", "UNRECOGNIZED_PROFILE",
 			"UNRECOGNIZED_PROFILE_CONFIG", "INVALID_EXTENSION_POLICY", "MISSING_EXTENSION_INPUT",
 			"UNSAFE_PATH", "UNSAFE_PROJECT", "FRESH_PLAN", "INVALID_PLAN", "STATE_UNSAFE", "LOCK_BUSY"];
-		return refusal(safe.includes(code) ? code : "EXTENSION_PLAN_FAILED",
-			"Extension plan or apply refused without claiming a completed mutation",
-			"Inspect the selected profile, extension destination, and private pending receipts, then replan.");
+		return refusal(code.startsWith("INVALID_EXTENSION_SELECTION") ? "INVALID_EXTENSION_SELECTION" : safe.includes(code) ? code : "EXTENSION_PLAN_FAILED",
+			code.startsWith("INVALID_EXTENSION_SELECTION") ? code.slice("INVALID_EXTENSION_SELECTION".length).replace(/^: */, "") || "Extension selection is invalid" : "Extension plan or apply refused without claiming a completed mutation",
+			code.startsWith("INVALID_EXTENSION_SELECTION") ? "Pass --only NAME[,NAME] using names from the selected policy." : "Inspect the selected profile, extension destination, and private pending receipts, then replan.");
 	}
 }
 
