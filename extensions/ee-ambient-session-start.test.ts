@@ -671,7 +671,7 @@ test("slow child, garbage output, missing binary, and hung store never delay hoo
     await writeFile(script, `#!/bin/sh
 trap '' TERM
 echo $$ > '${root}'/ee-$1.pid
-sleep 30 &
+/bin/sleep 30 &
 echo $! > '${root}'/ee-$1-kid.pid
 wait
 `, { mode: 0o700 });
@@ -748,7 +748,7 @@ wait
     const exitScript = join(root, "exit-leader.sh");
     await writeFile(exitScript, `#!/bin/sh
 trap '' TERM
-sleep 5 &
+/bin/sleep 5 &
 echo $! > '${root}'/exit-kid.pid
 exit 0
 `, { mode: 0o700 });
