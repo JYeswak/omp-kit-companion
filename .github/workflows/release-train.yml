@@ -228,9 +228,16 @@ jobs:
           RUN_ID: ${{ inputs.candidate_run_id || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          # PROBEQUIET1: a disabled probe is a decision, not a failure; say so instead of printing a red exit 1.
+          # PROBEQUIET1: only recognized disabled states are a quiet decision; missing/unknown states stay red.
           state="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-intel-probe.yml" --jq .state)"
-          if [[ "$state" != active ]]; then echo "Intel probe not dispatched: release-intel-probe.yml is $state"; exit 0; fi
+          case "$state" in
+            active) ;;
+            disabled_manually|disabled_inactivity|disabled_fork)
+              echo "Intel probe not dispatched: release-intel-probe.yml is $state"; exit 0 ;;
+            *)
+              echo "Intel probe dispatch failed: release-intel-probe.yml state is missing or unknown (got '${state:-<empty>}'); only recognized disabled states skip quietly" >&2
+              exit 1 ;;
+          esac
           python3 scripts/release_reuse.py require-attempt --repository "$GITHUB_REPOSITORY" --run producer-run.json
           attempt="$(jq -er '.run_attempt | select(type == "number" and . >= 1)' producer-run.json)"
           timeout 60s gh workflow run release-intel-probe.yml --repo "$GITHUB_REPOSITORY" --ref main \
