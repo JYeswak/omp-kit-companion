@@ -52,6 +52,7 @@ jobs:
       minimum: ${{ steps.resolve.outputs.minimum }}
       certified: ${{ steps.resolve.outputs.certified }}
       matrix: ${{ steps.resolve.outputs.matrix }}
+      ladder_matrix: ${{ steps.resolve.outputs.ladder_matrix }}
       suites: ${{ steps.suites.outputs.suites }}
       core_shards: ${{ steps.suites.outputs.core_shards }}
       sharded_os: ${{ steps.suites.outputs.sharded_os }}
@@ -64,6 +65,8 @@ jobs:
       - name: Read minimum and certified OMP versions from scripts/omp-compat.json
         id: resolve
         shell: bash
+        env:
+          RELEASE: ${{ inputs.version != '' }}
         run: |
           set -euo pipefail
           package="@oh-my-pi/pi-coding-agent"
@@ -83,20 +86,26 @@ jobs:
             exit 1
           fi
           matrix="$(jq -cn --arg minimum "$minimum" --arg certified "$certified" '[{track:"minimum",version:$minimum},{track:"certified",version:$certified}]')"
+          # RELEASEFAST1: release qualification runs the source ladder on the certified track only. Both tracks
+          # still certify every native archive, and that certification runs the same ladder in the built kit.
+          ladder_matrix="$matrix"
+          if [[ "${RELEASE:-false}" == "true" ]]; then ladder_matrix="$(jq -c '[.[] | select(.track == "certified")]' <<< "$matrix")"; fi
           {
             printf 'minimum=%s\n' "$minimum"
             printf 'certified=%s\n' "$certified"
             printf 'matrix=%s\n' "$matrix"
+            printf 'ladder_matrix=%s\n' "$ladder_matrix"
           } >> "$GITHUB_OUTPUT"
       - name: Plan cli-contracts suite legs
         id: suites
         shell: bash
         env:
           SHARDED: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && !inputs.reuse_fast_ci }}
-          # The unsharded macOS release core repeatedly used the full 40-minute job budget
-          # (e.g. 50632861057). Shard it without raising the per-job or concurrency limit.
-          # Unversioned certification keeps its existing Ubuntu-only split.
-          SHARD_OS: ${{ github.event_name != 'push' && github.event_name != 'pull_request' && (inputs.version != '' && 'macos-15' || !inputs.reuse_fast_ci && 'ubuntu-24.04') || '' }}
+          # Unversioned certification keeps its Ubuntu-only core split.
+          SHARD_OS: ${{ github.event_name != 'push' && github.event_name != 'pull_request' && inputs.version == '' && !inputs.reuse_fast_ci && 'ubuntu-24.04' || '' }}
+          # RELEASEFAST1: release qualification runs no core suite. Main CI and ci-long.yml run core on the
+          # same commit; repeating it on macOS two legs at a time took about 55 of qualification's 65 minutes.
+          RELEASE: ${{ inputs.version != '' }}
         run: |
           set -euo pipefail
           shards=1
@@ -108,6 +117,7 @@ jobs:
             sharded_os=ubuntu-24.04
           fi
           suites="$(jq -cn --argjson n "$shards" '(if $n > 1 then [range(1; $n + 1) | "core-\(.)"] else ["core"] end) + ["package-release", "kit-update"]')"
+          if [[ "${RELEASE:-false}" == "true" ]]; then suites='["package-release","kit-update"]'; fi
           if [[ -n "${SHARD_OS:-}" ]]; then
             shards=4
             excludes="$(jq -cn --arg os "$sharded_os" '[{os: $os, suite: "core"}]')"
@@ -475,7 +485,7 @@ jobs:
       # The live package journey took 486 s of the slowest core test step's
       # 1,296 s on run 45900797593. Each unsharded core keeps it.
       - name: Exercise the installed package journey outside the core shards
-        if: matrix.suite == 'package-release' && matrix.os == needs.resolve-omp-versions.outputs.sharded_os
+        if: matrix.suite == 'package-release' && (matrix.os == needs.resolve-omp-versions.outputs.sharded_os || (inputs.version != '' && matrix.os == 'macos-15'))
         env:
           OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
         run: |
@@ -686,7 +696,7 @@ jobs:
       max-parallel: ${{ inputs.version != '' && 1 || 256 }}
       matrix:
         os: ${{ inputs.reuse_fast_ci && fromJSON('["macos-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
-        omp: ${{ fromJSON(needs.resolve-omp-versions.outputs.matrix) }}
+        omp: ${{ fromJSON(needs.resolve-omp-versions.outputs.ladder_matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

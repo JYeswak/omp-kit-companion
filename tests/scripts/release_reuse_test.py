@@ -692,15 +692,15 @@ class RollingReleaseTest(unittest.TestCase):
         a, b, c = "a" * 40, "b" * 40, "c" * 40
         rows = [green_ci_runs(sha, path)["workflow_runs"][0] for sha in (a, b, c)
                 for path in (".github/workflows/ci.yml", ".github/workflows/ci-long.yml")]
-        for b_gate, c_gate in ((2, 5), (3, 4)):
-            for change in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
-                           {"conclusion": "cancelled"}, {"event": "pull_request"}, {"head_sha": "d" * 40}):
-                with self.subTest(path=rows[b_gate]["path"], change=change):
-                    case = rows.copy()
-                    case[b_gate] = dict(rows[b_gate], **change)
-                    case[c_gate] = dict(rows[c_gate], conclusion="failure")
-                    self.assertEqual(release_reuse.select_source({"workflow_runs": case}, [c, b, a]), a)
-        self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:-1]}, [c, b, a]), b)
+        for change in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
+                       {"conclusion": "cancelled"}, {"event": "pull_request"}, {"head_sha": "d" * 40}):
+            with self.subTest(change=change):
+                case = rows[:2] + [dict(rows[2], **change), rows[3], dict(rows[4], conclusion="failure"), rows[5]]
+                self.assertEqual(release_reuse.select_source({"workflow_runs": case}, [c, b, a]), a)
+                # RELEASEFAST1: ci-long.yml is advisory; its state never moves the selection.
+                advisory = rows[:5] + [dict(rows[5], **change)]
+                self.assertEqual(release_reuse.select_source({"workflow_runs": advisory}, [c, b, a]), c)
+        self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:-1]}, [c, b, a]), c)
         self.assertEqual(release_reuse.select_source({"workflow_runs": list(reversed(rows))}, [c, b, a]), c)
         with self.assertRaisesRegex(ValueError, "superseded"):
             release_reuse.select_source({"workflow_runs": rows}, [c, b, a], a)

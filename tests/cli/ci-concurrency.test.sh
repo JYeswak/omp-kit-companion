@@ -36,6 +36,7 @@ const outputs = Object.fromEntries(readFileSync(output, "utf8").trim().split("\n
 }));
 const versions = JSON.parse(readFileSync(join(root, "scripts/omp-compat.json"), "utf8"));
 outputs.matrix = JSON.stringify(["minimum", "certified"].map(track => ({ track, version: versions[track] })));
+outputs.ladder_matrix = outputs.matrix;
 const parents = job => typeof job.needs === "string" ? [job.needs] : job.needs ?? [];
 function evaluate(value, context) {
   if (typeof value !== "string") return value;
@@ -197,7 +198,7 @@ function suiteLegs(planned, event, inputs = { version: "", reuse_fast_ci: false 
   for (const os of Object.keys(legs)) legs[os].sort();
   return legs;
 }
-check("MACQUALSHARD1: versioned qualification runs four timed macOS shards with coverage, without increasing concurrency", () => {
+check("RELEASEFAST1: versioned qualification runs no core suite and one ladder track, without increasing concurrency", () => {
   const suites = ci.jobs["cli-contracts-suites"];
   const joinSteps = ci.jobs["cli-contracts"].steps;
   const coverageIndex = joinSteps.findIndex(step => step.name === "Require the core shards together to run every core test file exactly once");
@@ -211,18 +212,26 @@ check("MACQUALSHARD1: versioned qualification runs four timed macOS shards with 
     const github = { event_name: "workflow_dispatch", event: { repository: { private: false } } };
     const env = Object.fromEntries(Object.entries(planner.env).map(([name, expression]) =>
       [name, String(evaluate(expression, { inputs, github }))]));
-    const resolved = { ...outputs, ...plannedOutputs(env) };
+    const resolver = ci.jobs["resolve-omp-versions"].steps.find(step => step.id === "resolve");
+    assert.equal(String(evaluate(resolver.env.RELEASE, { inputs, github })), "true");
+    assert.ok(resolver.run.includes(`select(.track == "certified")`) && resolver.run.includes("ladder_matrix=%s"),
+      "release must narrow the source ladder to the certified track");
+    assert.ok(ci.jobs.ladder.strategy.matrix.omp.includes("outputs.ladder_matrix"));
+    const resolved = { ...outputs, ...plannedOutputs(env),
+      ladder_matrix: JSON.stringify(JSON.parse(outputs.matrix).filter(row => row.track === "certified")) };
     const legs = suiteLegs(resolved, github.event_name, inputs);
     assert.deepEqual(legs, {
-      ...(reuse_fast_ci ? {} : { "ubuntu-24.04": ["core", "kit-update", "package-release"] }),
-      "macos-15": ["core-1", "core-2", "core-3", "core-4", "kit-update", "package-release"],
+      ...(reuse_fast_ci ? {} : { "ubuntu-24.04": ["kit-update", "package-release"] }),
+      "macos-15": ["kit-update", "package-release"],
     });
-    assert.equal(resolved.core_shards, "4");
+    assert.equal(resolved.core_shards, "1");
+    assert.equal(resolved.sharded_os, "");
     const needs = { "resolve-omp-versions": { outputs: resolved } };
     for (const [os, rows] of Object.entries(legs)) {
       const context = { inputs, github, needs, cancelled: () => false };
+      // No core leg ran, so the exactly-once core coverage check has nothing to judge on any runner.
       for (const step of coverage)
-        assert.equal(evaluate(step.if, { ...context, matrix: { os } }), os === "macos-15", os);
+        assert.equal(Boolean(evaluate(step.if, { ...context, matrix: { os } })), false, os);
       assert.deepEqual(rows.filter(suite => evaluate(packageJourney.if, { ...context, matrix: { os, suite } })),
         os === "macos-15" ? ["package-release"] : []);
     }
