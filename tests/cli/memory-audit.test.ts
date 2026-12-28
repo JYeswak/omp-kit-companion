@@ -12,7 +12,8 @@ afterAll(cleanupAllOwnedTmp);
 // Fixtures call the actual installed initBeam, not a hand-written imitation.
 // Runtime-selected installation: a static import would bind the contributor's
 // source tree instead of the supported OMP package under inspection.
-const REVIEWED_SCHEMA_SHA256 = "95490e3c2b7e4325cde97fadf3572d76f11e28491e24574b27ff885171058ed0";
+// beam/schema.ts of the reviewed tuples in src/memory-audit.ts: 18.x, then 19.8.15 (ompkit-52vsdu).
+const REVIEWED_SCHEMA_SHA256: Record<string, true> = { "95490e3c2b7e4325cde97fadf3572d76f11e28491e24574b27ff885171058ed0": true, "8718ae3c6840d3150a722724018c7f0be84d3c7d3a9fb3a777076c758694947d": true };
 const AUDIT_SOURCE_FILES = [
 	["agent", "src/mnemopi/config.ts"],
 	["agent", "src/mnemopi/state.ts"],
@@ -40,7 +41,7 @@ if (installed) {
 		const schema = join(mnemopi, "src/core/beam/schema.ts");
 		if (metadata.name === "@oh-my-pi/pi-coding-agent" && engine.name === "@oh-my-pi/pi-mnemopi" &&
 			typeof metadata.version === "string" && metadata.version.length > 0 &&
-			createHash("sha256").update(readFileSync(schema)).digest("hex") === REVIEWED_SCHEMA_SHA256) {
+			REVIEWED_SCHEMA_SHA256[createHash("sha256").update(readFileSync(schema)).digest("hex")]) {
 			({ initBeam } = await import(schema));
 			installedVersion = metadata.version;
 			installedAgentRoot = agent;
@@ -88,7 +89,10 @@ function seedReviewedOmp(root: string, version: string, changedSource?: string):
 	for (const [packageName, relativePath] of AUDIT_SOURCE_FILES) {
 		const sourceRoot = packageName === "agent" ? installedAgentRoot : installedMnemopiRoot;
 		const packageRoot = packageName === "agent" ? agent : mnemopi;
-		const bytes = readFileSync(join(sourceRoot, relativePath));
+		// OMP 19 no longer ships cost-log.ts; the reviewed tuple pins it as absent, so the copy leaves it out too.
+		const absent = lstatSync(join(sourceRoot, relativePath), { throwIfNoEntry: false }) === undefined;
+		if (absent && changedSource !== packageName + "/" + relativePath) continue;
+		const bytes = absent ? Buffer.alloc(0) : readFileSync(join(sourceRoot, relativePath));
 		const target = join(packageRoot, relativePath);
 		mkdirSync(dirname(target), { recursive: true });
 		writeFileSync(target, changedSource === packageName + "/" + relativePath ? Buffer.concat([bytes, Buffer.from("x")]) : bytes);
@@ -223,6 +227,11 @@ supportedTest("reviewed audit source bytes ignore release version, but a byte ch
 	expect(refused.status).toBe("UNVERIFIED");
 	expect(refused.reason).toBe("UNSUPPORTED_SOURCE");
 	expect(refused.coverage).toBeNull();
+
+	// A file pinned as absent (OMP 19 cost-log.ts) must not be satisfied by a planted one; on OMP 18 this is a byte change.
+	const planted = fixture(); planted.bank();
+	const plantedOmp = seedReviewedOmp(join(planted.root, "omp-planted"), "101.0.0", "mnemopi/src/core/cost-log.ts");
+	expect((await auditMemoryAtRest({ ...planted.args, ompPath: plantedOmp })).reason).toBe("UNSUPPORTED_SOURCE");
 });
 
 supportedTest("compiled private audit requires separate consent and exposes only covered counts without mutating the selected HOME", () => {

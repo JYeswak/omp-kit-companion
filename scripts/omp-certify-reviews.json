@@ -12,6 +12,60 @@
       "verdict": "not-affected",
       "evidence": "OMP 18.11.3 changes extension ui.approve() to answer once|session|deny instead of a boolean. The kit never calls ui.approve: extensions/kit-flywheel-guard.ts types ui as { notify(message, type?) } and only calls ctx.ui?.notify (lines 868, 872, 889). notify keeps the signature notify(message: string, type?: info|warning|error): void in 18.11.3 (src/extensibility/extensions/types.ts:318), same as 18.9.2 (:295).",
       "reviewer": "PeachLeopard (ompkit-3zhf)"
+    },
+    {
+      "hash": "9484eaaaee74f66a",
+      "verdict": "not-affected",
+      "evidence": "OMP 18.18.9: Removes the /mcp smithery-search, smithery-login and smithery-logout slash commands. `git grep -i smithery` over src, extensions, scripts, rules, checkers, bin and installer returns nothing. The hit is the bare term /mcp in src/mcp-apply.ts, which writes MCP server config and calls none of the removed subcommands.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "fd7bbceb2e36f8e1",
+      "verdict": "not-affected",
+      "evidence": "OMP 18.20.3: Adds the opt-in setting mnemopi.recallRelevance, default off. The kit reads the mnemopi settings group only in src/memory-readiness.ts: invalidConfig requires the group to be an object, and the report validates autoRetain, autoRecall, noEmbeddings, scoping, llmMode, dbPath, embeddingModel and embeddingApiUrl by name. An unknown extra key is not rejected, and no kit profile recipe sets recallRelevance.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "c9e1173232a670d4",
+      "verdict": "not-affected",
+      "evidence": "OMP 18.21.0: Changes AgentSession's internal run lifecycle and replaces hasPendingAsyncWork, settleAsyncWork and suppressAutoResumeUntilPrompt; the kit references none of them (git grep empty). The entry says extension streams keep per-loop agent_end, and OMP 19.8.15 npm pack shows it: src/extensibility/extensions/lifecycle-mirror.ts maps agent_pause to an extension agent_end with willContinue: true (plus awaitingAsyncWork), and a terminal agent_end to one without. The kit's handlers read only messages and willContinue (extensions/kit-callback.ts:81,94; extensions/kit-goal-keepalive.ts:251) and both return early on willContinue, so a run paused on background work sends no DONE/IDLE callback and arms no keepalive until the terminal event. src/mcp-probe.ts reads agent_end from RPC, which the entry also leaves per-loop.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "7107d781e60e32a7",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.2.0: Removes ctx.ui.setEditorComponent and getEditorComponent, changes registerComposerShape, and replaces describeCall/describeResult with renderCall/renderResult. `git grep -E 'setEditorComponent|getEditorComponent|registerComposerShape|describeCall|describeResult|renderCall|renderResult'` over the kit returns nothing. The hit is the bare word ui in extensions/kit-agent-mail-guard.ts.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "b30eb45ef5713d5a",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.2.0: --no-tools now also disables MCP, extension, custom and memory tools and cannot be combined with -e/--hook/--trusted-extension. The kit never passes --no-tools: `git grep no-tools -- src scripts extensions` matches only test directory names. src/lsp-probe.ts:697 passes --tools, which keeps its meaning.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "a23efa923405bd19",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.3.0: Removes unused exports from @oh-my-pi/pi-mnemopi/config. The kit imports nothing from @oh-my-pi/pi-mnemopi (`git grep -E 'pi-mnemopi/config|from \"@oh-my-pi/pi-mnemopi'` empty); src/memory-audit.ts only hashes pinned source files of the package, and the 19.8.15 tuple is recorded there.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "3a4fee7ad68f3e4a",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.4.2: RPC switch_session takes sessionId instead of sessionPath. The kit sends one RPC command type, prompt (src/mcp-probe.ts:290), and never switch_session (`git grep switch_session` empty). The hit is the bare term id.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "e6f64a07df97b24c",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.4.10: Extension widgets and onTerminalInput listeners are now scoped to a conversation and must be registered again in session_switch. The kit registers neither: `git grep -E 'setWidget|onTerminalInput|registerWidget'` over extensions is empty. Its session_switch handlers (extensions/kit-flywheel-guard.ts, kit-composer-state.ts) reset their own in-memory state only.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
+    },
+    {
+      "hash": "cb8aadf714c112d3",
+      "verdict": "not-affected",
+      "evidence": "OMP 19.8.13: Eval tool results rename hasError to isError. The kit reads hasError nowhere (`git grep hasError` empty). Its isError hits are the MCP tool-result field in extensions/adapter.ts:142 and src/mcp-probe.ts:322, which this entry does not change.",
+      "reviewer": "TernRestore (ompkit-52vsdu)"
     }
   ]
 }
