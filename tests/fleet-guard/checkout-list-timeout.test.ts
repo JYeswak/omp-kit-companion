@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import fleetGuard from "../../extensions/fleet-guard.ts";
+import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 
 // OVNFSLEAK1 listing fix: (1) list only the calling folder's checkouts so the cap count no longer
@@ -15,7 +15,7 @@ afterAll(() => base.cleanup());
 
 const SESSION = "01a15012-af9e-7628-bee6-496084668412";
 
-function fixtureFolder(suffix: string): { cwd: string; bin: string; log: string } {
+async function fixtureFolder(suffix: string): Promise<{ cwd: string; bin: string; log: string }> {
 	const dir = mkdtempSync(join(base.path, `${suffix}-`));
 	const cwd = join(dir, "repo");
 	const bin = join(dir, "bin");
@@ -23,7 +23,11 @@ function fixtureFolder(suffix: string): { cwd: string; bin: string; log: string 
 	mkdirSync(bin, { recursive: true });
 	writeFileSync(join(cwd, ".omp", "fleet.json"), '{"enabled":true}\n');
 	writeFileSync(join(cwd, "fleet.txt"), "x\n");
-	execFileSync("git", ["init", "-q"], { cwd, env: { ...process.env, GIT_CEILING_DIRECTORIES: base.path } });
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+	env.GIT_CEILING_DIRECTORIES = base.path;
+	const init = await run(["git", "init", "-q"], { cwd, env, deadline_s: 30, max_output_bytes: 1 << 16 });
+	if (init.rc !== 0) throw new Error(`git init failed: ${new TextDecoder().decode(init.stderr)}`);
 	const log = join(dir, "ovnfs-argv.log");
 	return { cwd, bin, log };
 }
@@ -42,7 +46,7 @@ function guardHarness(cwd: string) {
 }
 
 test("OVNFSLEAK1 creation lists only the calling folder's checkouts", async () => {
-	const { cwd, bin, log } = fixtureFolder("scoped");
+	const { cwd, bin, log } = await fixtureFolder("scoped");
 	installFakeOvnfs(bin, log);
 	const savedPath = process.env.PATH ?? "";
 	process.env.PATH = `${bin}:${savedPath}`;
@@ -66,7 +70,7 @@ test("OVNFSLEAK1 creation lists only the calling folder's checkouts", async () =
 });
 
 test("OVNFSLEAK1 listing timeout refusal names the measured time and the next command", async () => {
-	const { cwd, bin, log } = fixtureFolder("slow");
+	const { cwd, bin, log } = await fixtureFolder("slow");
 	installFakeOvnfs(bin, log, 5);
 	const savedPath = process.env.PATH ?? "";
 	process.env.PATH = `${bin}:${savedPath}`;
