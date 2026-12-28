@@ -9,7 +9,7 @@ import {
   readHookState, updateHookState, contentText, uniqueStrings, isClientRepo, errorType, isSubstantiveAgentMessage,
   writeTargetPaths, findRepoRoot, repoRelativePath, directoryOfFile, hookWorkspaceArgs, buildHookHeader,
   packItems, recallItems, searchItems, cassSearchItems, cassArchiveMissing, utf8Encoder, utf8Bytes, truncateUtf8,
-  buildHookMemoryBlock, shellQuote, learningReminder, resolveAmbientSettings, resolveHookSettings,
+  buildHookMemoryBlock, learningReminder, resolveAmbientSettings, resolveHookSettings,
   buildEeAmbientArgv, buildAmbientHeader, redactSensitive, hasSecretResidue, cleanForSearch, sanitizeAgentMessage,
   errorCore, buildHookPackArgv, buildHookRecallArgv, buildHookSearchArgv, buildCassSearchArgv, defaultCassArchive,
   type JsonObject, type BeforeAgentStartEvent, type SpawnedChild, type SpawnProcess, type AdapterOptions,

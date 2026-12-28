@@ -722,16 +722,8 @@ function buildHookMemoryBlock(surface: string, items: MemoryItem[], extraLines: 
   return lines.length === 0 ? { block: "", ids: [] } : { block: `${base}\n${lines.join("\n")}`, ids };
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-function learningReminder(command: string, failures: number): string {
-  const shown = redactSensitive(command).replace(/`/g, "'").replace(/\s+/g, " ").trim().slice(0, 180);
-  const message = failures > 0
-    ? `Fixed after ${failures} failed tries${shown ? `: ${shown}` : ""}`
-    : `Closed${shown ? `: ${shown}` : ""}`;
-  return `Run \`ee remember ${shellQuote(message)}\` to save what you just learned.`;
+function learningReminder(_command: string, _failures: number): string {
+  return `Run \`ee remember "<your rule>"\` to save what you just learned.`;
 }
 
 export type { JsonObject, BeforeAgentStartEvent, SpawnedChild, SpawnProcess, AdapterOptions, OmpExtensionApi, HookState, MemoryItem, BuiltBlock };
@@ -744,6 +736,6 @@ export {
   readHookState, updateHookState, contentText, uniqueStrings, isClientRepo, errorType, isSubstantiveAgentMessage,
   writeTargetPaths, findRepoRoot, repoRelativePath, directoryOfFile, hookWorkspaceArgs, buildHookHeader,
   packItems, recallItems, searchItems, cassSearchItems, cassArchiveMissing, utf8Encoder, utf8Bytes, truncateUtf8,
-  buildHookMemoryBlock, shellQuote, learningReminder,
+  buildHookMemoryBlock, learningReminder,
 };
 

@@ -235,7 +235,7 @@ test("hanging ee warns once per session", async () => {
   assert.ok(warnings[0]?.includes("ee timed out"));
 });
 
-test("learning reminder shell-quotes commands and removes secrets", async () => {
+test("learning reminder uses a placeholder and never inserts the command", async () => {
   const messages: string[] = [];
   const adapter = createEeAmbientSessionStartAdapter({
     env: {},
@@ -249,10 +249,9 @@ test("learning reminder shell-quotes commands and removes secrets", async () => 
   await adapter.flush();
   assert.equal(messages.length, 1);
   const line = messages[0] ?? "";
-  assert.ok(line.includes("ee remember 'Fixed after 2 failed tries:"));
-  assert.ok(line.includes('"hi"') && line.includes("$(whoami)"));
+  assert.ok(line.includes('ee remember "<your rule>"'));
   assert.ok(!line.includes("sk-live-secret123456"));
-  assert.ok(!line.includes("`id`"));
+  assert.ok(!line.includes("$(whoami)") && !line.includes("`id`"));
 });
 
 test("client repos search only error type and skip message text; interval floors at 15s", async () => {
@@ -334,8 +333,8 @@ test("write reminder fires once for a red-to-green check, stays quiet after ee r
   bash("bun test extensions/retry.test.ts", false);
   await adapter.flush();
   assert.equal(messages.length, 1);
-  assert.ok(messages[0]?.includes("ee remember"));
-  assert.ok(messages[0]?.includes("bun test extensions/retry.test.ts"));
+  assert.ok(messages[0]?.includes('ee remember "<your rule>"'));
+  assert.ok(!messages[0]?.includes("bun test extensions/retry.test.ts"));
   const state = JSON.parse(store.writes.at(-1)?.content ?? "{}") as { saved: number };
   assert.equal(state.saved, 0);
 
@@ -367,7 +366,8 @@ test("write reminder fires once for a red-to-green check, stays quiet after ee r
   await closer.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "br close ompkit-1 --reason done" }, isError: false, content: [] }, context);
   await closer.flush();
   assert.equal(closed.length, 1);
-  assert.ok(closed[0]?.includes("br close ompkit-1"));
+  assert.ok(closed[0]?.includes('ee remember "<your rule>"'));
+  assert.ok(!closed[0]?.includes("br close ompkit-1"));
   assert.equal(resolveHookSettings({ EE_AMBIENT_HOOK_WRITE_REMINDER: "off" }).writeReminder, false);
 });
 
