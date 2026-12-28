@@ -151,6 +151,11 @@ Fleet integrations (external guards, CASS, EE, RCH, Jev/Clef and skill topology)
 are opt-in: `omp-kit apply extensions --fleet --plan` selects
 `policy/extensions-fleet.json` instead; `--apply --yes` installs it.
 Existing profile entries are preserved; use their original receipt to undo them.
+An installed extension whose bytes are the file an installed kit release shipped
+is refreshed to this release; the receipt keeps the old bytes for `omp-kit undo`.
+A copy that matches no release (a hand edit) is left alone, and a symbolic link at
+the destination is skipped by name; the plan's `extensions` list shows each file's
+state (`absent`, `current`, `refresh`, `unmanaged`, `symlink`) with both digests.
 
 The `ee-ambient-session-start.ts` extension adds optional OMP hooks that recall matching `ee` memories on session start, incoming agent messages, first edits and errors, show each memory at most once, and offer a one-time reminder to record whether a shown memory helped. `EE_AMBIENT_CONTEXT=off` disables the hooks; per-hook switches are `EE_AMBIENT_HOOK_AGENT_MESSAGE=off`, `EE_AMBIENT_HOOK_FIRST_EDIT=off`, `EE_AMBIENT_HOOK_AFTER_ERROR=off` and `EE_AMBIENT_HOOK_WRITE_REMINDER=off`, and the agent-message recall interval is `EE_AMBIENT_HOOK_AGENT_INTERVAL_MS` (default 60 s, minimum 15 s).
 

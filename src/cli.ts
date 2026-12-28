@@ -2166,12 +2166,12 @@ function extensionCommand(request: ParsedCommand): CliResult {
 			return { code: guard.status === "FAIL" ? 1 : 0,
 				data: { overall: guard.status === "FAIL" ? "FAIL" : "UNVERIFIED", action: "PLAN", guard,
 					steps, skipped_profiles: plan.skippedProfiles, skipped_reasons: plan.skippedReasons, already_listed_profiles: plan.alreadyListedProfiles,
-					receipt_id: null }, verification: "UNVERIFIED" };
+					extensions: plan.extensions, receipt_id: null }, verification: "UNVERIFIED" };
 		const applied = applyExtensions(plan);
 		return { code: guard.status === "FAIL" ? 1 : 0,
 			data: { overall: guard.status === "FAIL" ? "FAIL" : "UNVERIFIED", action: applied.receiptId ? "APPLIED" : "NO_CHANGE",
 				guard, steps, skipped_profiles: plan.skippedProfiles, skipped_reasons: plan.skippedReasons, already_listed_profiles: plan.alreadyListedProfiles,
-				receipt_id: applied.receiptId }, verification: "UNVERIFIED" };
+				extensions: plan.extensions, receipt_id: applied.receiptId }, verification: "UNVERIFIED" };
 	} catch (error) {
 		const code = error instanceof Error ? error.message : "";
 		if (["PENDING_RECOVERY", "MUTATION_FAILED"].includes(code)) {
