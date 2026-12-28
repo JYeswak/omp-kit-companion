@@ -720,7 +720,9 @@ wait
       assert.ok(isDead(state), `process ${record.pid} was left behind (state=${state})`);
     };
     const stopRecorded = async (record: Incarnation) => {
-      if (isDead(probeIncarnationSync(record))) return;
+      const probe = probeIncarnationSync(record);
+      if (isDead(probe)) return;
+      assert.equal(probe.state, "live", `cleanup probe for ${record.pid} reported ${probe.state}; refusing to signal`);
       try { process.kill(record.pid, "SIGKILL"); } catch { /* already gone */ }
       for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
     };
