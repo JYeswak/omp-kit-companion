@@ -4,3 +4,5 @@
 - Shown ee memory ids are validated to a canonical safe id before any outcome reminder, and outcome reminders say they are tool notices rather than retrieved memories.
 
 - README documents the ee ambient hook extension and its environment switches.
+
+- The ee ambient session-start runner and its hook timeout test now validate the recorded leader pid with kitlib safePid before sending SIGKILL.

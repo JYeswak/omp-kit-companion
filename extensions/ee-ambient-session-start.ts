@@ -18,7 +18,7 @@ import {
   type AssistantMessageEvent, type EeRunResult, type CassArchive, type AdvisoryOptions, type StateStore,
   type AmbientSettings, type EeRunner,
 } from "./ee-ambient-core.ts";
-import { incarnationSync, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
+import { incarnationSync, probeIncarnationSync, safePid, type Incarnation } from "../src/kitlib/proc.ts";
 
 function canonicalMemoryId(value: unknown): string | undefined {
   return typeof value === "string" && /^mem_[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value) ? value : undefined;
@@ -97,7 +97,7 @@ export function makeEeRunner(
       try { groupState = probeIncarnationSync(leader).state; } catch { groupState = "unknown"; }
     }
     if (leader && (groupState === "live" || groupState === "zombie")) {
-      try { process.kill(-leader.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* fail-open */ } }
+      try { process.kill(-safePid(leader.pid), "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* fail-open */ } }
     } else {
       try { child.kill("SIGKILL"); } catch { /* fail-open */ }
     }

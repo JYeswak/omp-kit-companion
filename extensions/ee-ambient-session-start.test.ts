@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { incarnationSync, isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
+import { incarnationSync, isDead, probeIncarnationSync, safePid, type Incarnation } from "../src/kitlib/proc.ts";
 import {
   buildEeAmbientArgv,
   createEeAmbientSessionStartAdapter,
@@ -723,7 +723,7 @@ wait
       const probe = probeIncarnationSync(record);
       if (isDead(probe)) return;
       assert.equal(probe.state, "live", `cleanup probe for ${record.pid} reported ${probe.state}; refusing to signal`);
-      try { process.kill(record.pid, "SIGKILL"); } catch { /* already gone */ }
+      try { process.kill(safePid(record.pid), "SIGKILL"); } catch { /* already gone */ }
       for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
     };
     const recorded: Array<{ name: string; record: Incarnation }> = [];
