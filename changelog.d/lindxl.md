@@ -1,0 +1,2 @@
+- An agent now sees a short aside when an ee memory matches an incoming agent message, the file it is about to edit, an error it just hit, or a command that finally succeeded after failures, and can mark whether that memory helped.
+- Each hook can be turned off independently with `EE_AMBIENT_HOOK_AGENT_MESSAGE=off`, `EE_AMBIENT_HOOK_FIRST_EDIT=off`, `EE_AMBIENT_HOOK_AFTER_ERROR=off` and `EE_AMBIENT_HOOK_WRITE_REMINDER=off`; all four with `EE_AMBIENT_CONTEXT=off`, and the shared recall interval is `EE_AMBIENT_HOOK_AGENT_INTERVAL_MS` (default 60 s, minimum 15 s).

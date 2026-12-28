@@ -37,6 +37,7 @@ test("forcing the old 1200 budget reproduces the withheld payload", async () => 
 		stateStore: store(),
 	});
 	await adapter.handle({ type: "session_start" }, context);
+	await adapter.flush();
 	expect(messages).toEqual([]);
 });
 
@@ -53,6 +54,7 @@ test("orient advisory is delivered within the raised budget", async () => {
 		stateStore: store(),
 	});
 	await adapter.handle({ type: "session_start" }, context);
+	await adapter.flush();
 	expect(messages.length).toBe(1);
 	expect(messages[0]).toContain("ee ambient_context");
 	expect(messages[0]).toContain(`budgetTokens=${resolveAmbientSettings({}).budget}`);

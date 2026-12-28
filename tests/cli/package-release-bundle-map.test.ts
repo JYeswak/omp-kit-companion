@@ -8,6 +8,9 @@ describe("package release bundle map", () => {
 	test("kit-seat is bundled so the load gate resolves src", () => {
 		expect(BUNDLE_ERRORS["extensions/kit-seat.ts"]).toBe("KIT_SEAT_BUNDLE_FAILED");
 	});
+	test("ee ambient extension is bundled with its local helper modules", () => {
+		expect(BUNDLE_ERRORS["extensions/ee-ambient-session-start.ts"]).toBe("EE_AMBIENT_BUNDLE_FAILED");
+	});
 	test("unrelated extensions keep their existing bundle contract", () => {
 		expect(BUNDLE_ERRORS["extensions/kit-seat.ts"]).toBe("KIT_SEAT_BUNDLE_FAILED");
 		expect(BUNDLE_ERRORS["extensions/nonexistent-extension.ts"]).toBeUndefined();
