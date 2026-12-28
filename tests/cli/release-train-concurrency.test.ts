@@ -145,9 +145,22 @@ test("Intel probe dispatch skips only known disabled workflow states", () => {
 		mkdirSync(join(scratch, "bin"), { recursive: true });
 		const stub = join(scratch, "bin/gh");
 		writeFileSync(stub, `#!/bin/sh
-if [ "\${INTEL_API_FAIL:-0}" = 1 ]; then exit 1; fi
-printf '%s\\n' "\${INTEL_STATE:-null}"
+if [ "\${1:-}" = api ]; then
+  if [ "\${INTEL_API_FAIL:-0}" = 1 ]; then exit 1; fi
+  printf '%s\\n' "\${INTEL_STATE-null}"
+  exit 0
+fi
+if [ "\${1:-}" = workflow ]; then
+  printf '%s\\n' "\$*" >> "\${INTEL_LOG:-/dev/null}"
+  exit 0
+fi
+exit 1
 `, { mode: 0o700 });
+		writeFileSync(join(scratch, "bin/python3"), `#!/bin/sh
+printf 'python3 %s\\n' "\$*" >> "\${INTEL_LOG:-/dev/null}"
+exit 0
+`, { mode: 0o700 });
+		writeFileSync(join(scratch, "producer-run.json"), JSON.stringify({ run_attempt: 2 }));
 		const run = (extra: Record<string, string>) => Bun.spawnSync(["bash", "-c", body], {
 			cwd: scratch, stdout: "pipe", stderr: "pipe",
 			env: { ...process.env, PATH: `${join(scratch, "bin")}:${process.env.PATH}`,
@@ -166,6 +179,14 @@ printf '%s\\n' "\${INTEL_STATE:-null}"
 		const apiError = run({ INTEL_API_FAIL: "1" });
 		expect(apiError.exitCode).not.toBe(0);
 		expect(apiError.stdout.toString()).not.toContain("not dispatched");
+		const log = join(scratch, "actions.log");
+		const active = run({ INTEL_STATE: "active", INTEL_LOG: log, RUN_ID: "fixture-run" });
+		expect(active.exitCode, new TextDecoder().decode(active.stderr)).toBe(0);
+		const calls = readFileSync(log, "utf8");
+		expect(calls).toContain("python3 scripts/release_reuse.py require-attempt");
+		expect(calls).toContain("workflow run release-intel-probe.yml");
+		expect(calls).toContain("candidate_run_id=fixture-run");
+		expect(calls).toContain("candidate_run_attempt=2");
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
