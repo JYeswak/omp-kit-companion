@@ -18,10 +18,40 @@ import {
   type AssistantMessageEvent, type EeRunResult, type CassArchive, type AdvisoryOptions, type StateStore,
   type AmbientSettings, type EeRunner,
 } from "./ee-ambient-core.ts";
+import { incarnationSync, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 
 function spawnEe(argv: string[], options: Parameters<typeof Bun.spawn>[1]): SpawnedChild {
   return Bun.spawn(argv, options) as unknown as SpawnedChild;
 }
+
+type GroupChild = SpawnedChild & { pid?: number; kill: (signal?: string) => void };
+
+function readStream(stream: ReadableStream<Uint8Array>): { promise: Promise<void>; text: () => string; cancel: () => void } {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let body = "";
+  const promise = (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) body += decoder.decode(value, { stream: true });
+      }
+      body += decoder.decode();
+    } catch { /* closed or cancelled */ } finally {
+      try { reader.releaseLock(); } catch { /* already released */ }
+    }
+  })();
+  return {
+    promise,
+    text: () => body,
+    cancel: () => {
+      try { void reader.cancel().catch(() => undefined); } catch { /* already closed */ }
+    },
+  };
+}
+
+const KILL_DRAIN_MS = 200;
 
 export function makeEeRunner(
   spawn: SpawnProcess = spawnEe,
@@ -29,29 +59,54 @@ export function makeEeRunner(
 ): EeRunner {
   return async (argv, cwd, overrideTimeoutMs) => {
     const budgetMs = overrideTimeoutMs && overrideTimeoutMs > 0 ? overrideTimeoutMs : timeoutMs;
-    let child: SpawnedChild;
+    let child: GroupChild;
     try {
-      child = spawn(argv, { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const spawnOptions = { cwd, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdin: "ignore" as const, stdout: "pipe" as const, stderr: "pipe" as const, detached: process.platform !== "win32" };
+      // Bun's Subprocess exposes pid and kill(signal); the narrow core type only declares kill().
+      child = spawn(argv, spawnOptions) as GroupChild;
     } catch {
       return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
     }
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill(); } catch { /* fail-open */ }
-    }, budgetMs);
-    try {
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      return { exitCode, stdout, stderr, timedOut };
-    } catch {
-      return { exitCode: 1, stdout: "", stderr: "", timedOut };
-    } finally {
-      clearTimeout(timer);
+    const pid = typeof child.pid === "number" && child.pid > 1 ? child.pid : 0;
+    let leader: Incarnation | null = null;
+    if (pid > 1 && process.platform !== "win32") {
+      try { leader = incarnationSync(pid); } catch { leader = null; }
     }
+    const stdout = readStream(child.stdout);
+    const stderr = readStream(child.stderr);
+    let exitCode = 1;
+    const finished = Promise.all([
+      stdout.promise,
+      stderr.promise,
+      child.exited.then((code) => { exitCode = code; }).catch(() => undefined),
+    ]).then(() => true);
+    const timeout = Promise.withResolvers<false>();
+    const timer = setTimeout(() => timeout.resolve(false), budgetMs);
+    const completed = await Promise.race([finished, timeout.promise]);
+    clearTimeout(timer);
+    if (completed) {
+      return { exitCode, stdout: stdout.text(), stderr: stderr.text(), timedOut: false };
+    }
+    // Timeout: only signal the process group when the recorded leader still exists with the same start identity.
+    let groupState = "unknown";
+    if (leader) {
+      try { groupState = probeIncarnationSync(leader).state; } catch { groupState = "unknown"; }
+    }
+    if (leader && (groupState === "live" || groupState === "zombie")) {
+      try { process.kill(-leader.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* fail-open */ } }
+    } else {
+      try { child.kill("SIGKILL"); } catch { /* fail-open */ }
+    }
+    const drain = Promise.withResolvers<false>();
+    const drainTimer = setTimeout(() => drain.resolve(false), KILL_DRAIN_MS);
+    const drained = await Promise.race([finished, drain.promise]);
+    clearTimeout(drainTimer);
+    if (!drained) {
+      stdout.cancel();
+      stderr.cancel();
+      try { child.kill("SIGKILL"); } catch { /* fail-open */ }
+    }
+    return { exitCode, stdout: stdout.text(), stderr: stderr.text(), timedOut: true };
   };
 }
 export function createEeAmbientSessionStartAdapter(options: AdapterOptions = {}) {

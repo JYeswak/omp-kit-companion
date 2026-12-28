@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { incarnationSync, isDead, probeIncarnationSync, type Incarnation } from "../src/kitlib/proc.ts";
 import {
   buildEeAmbientArgv,
   createEeAmbientSessionStartAdapter,
@@ -657,5 +658,164 @@ test("agent message and bash command secrets never reach argv or hook state", as
   assert.ok(!persisted.includes("/Users/josh/secret"));
   assert.ok(!persisted.includes("echo sk-live"));
   assert.ok(messages.every((message) => !message.includes("sk-live-secret123456")));
+});
+
+// Integration test: real child processes that ignore SIGTERM and hold stdout open need the real wall-clock timeout and process-group kill; fake timers cannot exercise OS signals or pipe closure.
+test("slow child, garbage output, missing binary, and hung store never delay hook calls", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ee-hooks-slow-")); // tempsafe: owned temp fixture removed in finally
+  try {
+    await mkdir(join(root, ".git"));
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "retry.ts"), "x\n");
+    const script = join(root, "slow-ee.sh");
+    await writeFile(script, `#!/bin/sh
+trap '' TERM
+echo $$ > '${root}'/ee-$1.pid
+/bin/sleep 30 &
+echo $! > '${root}'/ee-$1-kid.pid
+wait
+`, { mode: 0o700 });
+    const runner = makeEeRunner();
+    let seq = 0;
+    const runs: Array<Promise<EeRunResult>> = [];
+    const slowRunEe = async (_argv: string[], cwd: string, timeoutMs?: number): Promise<EeRunResult> => {
+      const id = ++seq;
+      const running = runner(["/bin/sh", script, String(id)], cwd, timeoutMs ?? 1000);
+      runs.push(running);
+      return running;
+    };
+    const slowContext: SessionStartContext = { cwd: root, sessionManager: { getSessionId: () => "slow-hooks" } };
+    const slowAdapter = createEeAmbientSessionStartAdapter({
+      env: {},
+      runEe: slowRunEe,
+      sink: () => {},
+      stateStore: memoryStore(),
+    });
+    let started = performance.now();
+    slowAdapter.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "run" }, isError: true, content: "TypeError: slow" }, slowContext);
+    assert.ok(performance.now() - started < 300);
+    started = performance.now();
+    await slowAdapter.handle({ type: "session_start" }, slowContext);
+    assert.ok(performance.now() - started < 300);
+    started = performance.now();
+    slowAdapter.handleTask({ type: "before_agent_start", prompt: "fix slow" }, slowContext);
+    assert.ok(performance.now() - started < 300);
+    started = performance.now();
+    slowAdapter.handleToolCall({ type: "tool_call", toolName: "edit", input: { path: "src/retry.ts" } }, slowContext);
+    assert.ok(performance.now() - started < 300);
+    const waitPid = async (name: string) => {
+      for (let i = 0; i < 80; i++) {
+        const raw = await readFile(join(root, name), "utf8").catch(() => "");
+        if (raw.trim()) {
+          const pid = Number(raw.trim());
+          if (Number.isInteger(pid) && pid > 1) return pid;
+        }
+        await Bun.sleep(10);
+      }
+      return 0;
+    };
+    const waitDead = async (record: Incarnation) => {
+      for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
+      const state = probeIncarnationSync(record).state;
+      assert.ok(isDead(state), `process ${record.pid} was left behind (state=${state})`);
+    };
+    const stopRecorded = async (record: Incarnation) => {
+      const probe = probeIncarnationSync(record);
+      if (isDead(probe)) return;
+      assert.equal(probe.state, "live", `cleanup probe for ${record.pid} reported ${probe.state}; refusing to signal`);
+      try { process.kill(record.pid, "SIGKILL"); } catch { /* already gone */ }
+      for (let i = 0; i < 100 && !isDead(probeIncarnationSync(record)); i++) await Bun.sleep(10);
+    };
+    const recorded: Array<{ name: string; record: Incarnation }> = [];
+    for (let id = 1; id <= seq; id++) {
+      for (const name of [`ee-${id}.pid`, `ee-${id}-kid.pid`]) {
+        const pid = await waitPid(name);
+        assert.ok(pid > 1, `${name} was not written`);
+        const record = incarnationSync(pid);
+        assert.ok(record, `${name} pid ${pid} had no live incarnation before kill`);
+        recorded.push({ name, record });
+      }
+    }
+    const finished = await Promise.race([
+      Promise.all(runs).then((outcomes) => ({ ok: true as const, outcomes })),
+      Bun.sleep(3000).then(() => ({ ok: false as const, outcomes: [] as EeRunResult[] })),
+    ]);
+    assert.ok(finished.ok, "slow ee runs did not settle after their timeout");
+    assert.ok(runs.length >= 1, "slow hooks never launched the fake ee");
+    assert.ok(finished.outcomes.every((outcome) => outcome.timedOut), `slow ee was not timed out: ${JSON.stringify(finished.outcomes)}`);
+    for (const item of recorded) await waitDead(item.record);
+
+    const exitScript = join(root, "exit-leader.sh");
+    await writeFile(exitScript, `#!/bin/sh
+trap '' TERM
+/bin/sleep 5 &
+echo $! > '${root}'/exit-kid.pid
+exit 0
+`, { mode: 0o700 });
+    let exitKid: Incarnation | null = null;
+    try {
+      const exitStarted = performance.now();
+      const exitRace = await Promise.race([
+        runner(["/bin/sh", exitScript], root, 100).then((result) => ({ done: true as const, result })),
+        Bun.sleep(1500).then(() => ({ done: false as const, result: null })),
+      ]);
+      const exitElapsed = performance.now() - exitStarted;
+      const kidPid = await waitPid("exit-kid.pid");
+      assert.ok(kidPid > 1, "exit leader grandchild pid was not written");
+      const kidRecord = incarnationSync(kidPid);
+      assert.ok(kidRecord, "exit-leader grandchild had no live incarnation");
+      exitKid = kidRecord;
+      assert.ok(exitRace.done, "runner waited for the naturally exiting grandchild instead of its bound");
+      assert.ok(exitElapsed < 1000, `already-exited leader held runner for ${exitElapsed}ms`);
+      assert.ok(exitRace.result?.timedOut, "already-exited leader was not bounded by timeout");
+      assert.equal(probeIncarnationSync(kidRecord).state, "live", "grandchild should still be alive when runner returns");
+    } finally {
+      if (exitKid) await stopRecorded(exitKid);
+    }
+    if (exitKid) assert.ok(isDead(probeIncarnationSync(exitKid)), "exit-leader grandchild cleanup did not end recorded process");
+
+    let missingCalls = 0;
+    const missingAdapter = createEeAmbientSessionStartAdapter({
+      env: {},
+      runEe: async (_argv, cwd, timeoutMs) => {
+        missingCalls += 1;
+        return runner([join(root, "no-such-ee-binary")], cwd, timeoutMs ?? 200);
+      },
+      sink: () => {},
+      stateStore: memoryStore(),
+    });
+    started = performance.now();
+    missingAdapter.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "run" }, isError: true, content: "TypeError: missing" }, slowContext);
+    assert.ok(performance.now() - started < 300);
+    await missingAdapter.flush();
+    assert.equal(missingCalls, 1);
+
+    let garbageCalls = 0;
+    const garbageMessages: string[] = [];
+    const garbageAdapter = createEeAmbientSessionStartAdapter({
+      env: {},
+      runEe: async () => { garbageCalls += 1; return healthy("not-json-at-all"); },
+      sink: (message) => garbageMessages.push(message),
+      stateStore: memoryStore(),
+    });
+    garbageAdapter.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "run" }, isError: true, content: "TypeError: garbage" }, slowContext);
+    await garbageAdapter.flush();
+    assert.equal(garbageCalls, 1);
+    assert.deepEqual(garbageMessages, []);
+
+    const endless = new Promise<string | undefined>(() => {});
+    const hungStore: StateStore = { read: () => endless, write: async () => { await endless; } };
+    const hungAdapter = createEeAmbientSessionStartAdapter({
+      env: {},
+      runEe: async () => healthy(recallResponse([{ memoryId: "mem_hung", contentPreview: "never" }])),
+      sink: () => {},
+      stateStore: hungStore,
+    });
+    started = performance.now();
+    hungAdapter.handleToolCall({ type: "tool_call", toolName: "edit", input: { path: "src/retry.ts" } }, slowContext);
+    assert.ok(performance.now() - started < 300);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 

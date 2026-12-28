@@ -7,7 +7,6 @@ import {
   buildEeAmbientArgv,
   createEeAmbientSessionStartAdapter,
   errorCore,
-  makeEeRunner,
   resolveAmbientSettings,
   resolveHookSettings,
   sanitizeAgentMessage,
@@ -143,75 +142,6 @@ test("task context clamps to four memories and 600 UTF-8 bytes", async () => {
   assert.ok(block.split("\n").filter((line) => line.startsWith("- mem_")).length <= 4);
 });
 
-test("slow child, garbage output, missing binary, and hung store never delay hook calls", async () => {
-  const slowRunner = makeEeRunner();
-  const slowAdapter = createEeAmbientSessionStartAdapter({
-    env: {},
-    runEe: async (argv, cwd, timeoutMs) => slowRunner(["/bin/sleep", "30"], cwd, timeoutMs ?? 100),
-    sink: () => {},
-    stateStore: memoryStore(),
-  });
-  let started = performance.now();
-  slowAdapter.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "run" }, isError: true, content: "TypeError: slow" }, context);
-  assert.ok(performance.now() - started < 300);
-  started = performance.now();
-  await slowAdapter.handle({ type: "session_start" }, context);
-  assert.ok(performance.now() - started < 300);
-  started = performance.now();
-  slowAdapter.handleTask({ type: "before_agent_start", prompt: "fix slow" }, context);
-  assert.ok(performance.now() - started < 300);
-
-  const editRoot = await mkdtemp(join(tmpdir(), "ee-hooks-slow-edit-")); // tempsafe: owned temp fixture removed in finally
-  await mkdir(join(editRoot, ".git"));
-  await mkdir(join(editRoot, "src"));
-  await writeFile(join(editRoot, "src", "retry.ts"), "x\n");
-  const slowEditAdapter = createEeAmbientSessionStartAdapter({
-    env: {},
-    runEe: async (argv, cwd, timeoutMs) => slowRunner(["/bin/sleep", "30"], cwd, timeoutMs ?? 100),
-    sink: () => {},
-    stateStore: memoryStore(),
-  });
-  started = performance.now();
-  slowEditAdapter.handleToolCall({ type: "tool_call", toolName: "edit", input: { path: "src/retry.ts" } }, { cwd: editRoot, sessionManager: { getSessionId: () => "slow-edit" } });
-  assert.ok(performance.now() - started < 300);
-  await rm(editRoot, { recursive: true, force: true });
-
-  const missing = await slowRunner(["/nonexistent/ee-binary-87390"], process.cwd(), 100);
-  assert.notEqual(missing.exitCode, 0);
-
-  let garbageCalls = 0;
-  const garbageMessages: string[] = [];
-  const garbageAdapter = createEeAmbientSessionStartAdapter({
-    env: {},
-    runEe: async () => { garbageCalls += 1; return healthy("not-json-at-all"); },
-    sink: (message) => garbageMessages.push(message),
-    stateStore: memoryStore(),
-  });
-  garbageAdapter.handleToolResult({ type: "tool_result", toolName: "bash", input: { command: "run" }, isError: true, content: "TypeError: garbage" }, context);
-  await garbageAdapter.flush();
-  assert.equal(garbageCalls, 1);
-  assert.deepEqual(garbageMessages, []);
-
-  const endless = new Promise<string | undefined>(() => {});
-  const hungStore: StateStore = { read: () => endless, write: async () => { await endless; } };
-  const hungAdapter = createEeAmbientSessionStartAdapter({
-    env: {},
-    runEe: async () => healthy(recallResponse([{ memoryId: "mem_hung", contentPreview: "never" }])),
-    sink: () => {},
-    stateStore: hungStore,
-  });
-  const root = await mkdtemp(join(tmpdir(), "ee-hooks-hang-")); // tempsafe: owned temp fixture removed in finally
-  try {
-    await mkdir(join(root, ".git"));
-    await mkdir(join(root, "src"));
-    await writeFile(join(root, "src", "retry.ts"), "x\n");
-    started = performance.now();
-    hungAdapter.handleToolCall({ type: "tool_call", toolName: "edit", input: { path: "src/retry.ts" } }, { cwd: root, sessionManager: { getSessionId: () => "hang" } });
-    assert.ok(performance.now() - started < 300);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("hanging ee warns once per session", async () => {
   let clock = 0;
