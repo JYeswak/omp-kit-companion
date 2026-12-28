@@ -608,12 +608,12 @@ def native(args):
                 stage_env = {**env, "OMP_KIT_NATIVE_STAGE_PROGRESS": "1"} if name == "full" else env
                 try:
                     child = run_scoped([str(binary), *flags], cwd=root, env=stage_env,
-                                       timeout=900 if name == "full" else 120)
+                                       timeout=1500 if name == "full" else 120)
                     finished_at_ms = round(time.time() * 1000) if name == "full" else None
                 except subprocess.TimeoutExpired as error:
                     if name != "full":
                         raise
-                    timeout = 900
+                    timeout = 1500  # NATIVECAP1: 900 s cut a healthy macOS minimum-track ladder at 894 s (run 52208320651)
                     detail = timeout_detail(name, error, timeout)
                     receipt["refusal_detail"] = detail
                     current = detail.get("current_stage")
