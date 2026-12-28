@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { incarnationSync, isDead, probeIncarnationSync } from "../src/kitlib/proc.ts";
 import {
   buildEeAmbientArgv,
   createEeAmbientSessionStartAdapter,
@@ -710,7 +711,9 @@ wait
     assert.ok(runs.length >= 1, "slow hooks never launched the fake ee");
     assert.ok(finished.outcomes.every((outcome) => outcome.timedOut), `slow ee was not timed out: ${JSON.stringify(finished.outcomes)}`);
     const dead = (pid: number) => {
-      try { process.kill(pid, 0); return false; } catch { return true; }
+      const record = incarnationSync(pid);
+      if (!record) return true;
+      return isDead(probeIncarnationSync(record));
     };
     for (let id = 1; id <= seq; id++) {
       for (const name of [`ee-${id}.pid`, `ee-${id}-kid.pid`]) {
@@ -725,6 +728,28 @@ wait
         assert.ok(dead(pid), `slow ee process ${pid} was left behind`);
       }
     }
+
+    const exitScript = join(root, "exit-leader.sh");
+    await writeFile(exitScript, `#!/bin/sh
+trap '' TERM
+sleep 0.4 &
+echo $! > '${root}'/exit-kid.pid
+exit 0
+`, { mode: 0o700 });
+    const exitStarted = performance.now();
+    const exitedLeader = await runner(["/bin/sh", exitScript], root, 100);
+    const exitElapsed = performance.now() - exitStarted;
+    assert.equal(exitedLeader.timedOut, true, "already-exited leader was not bounded by timeout");
+    assert.ok(exitElapsed < 1000, `already-exited leader held runner for ${exitElapsed}ms`);
+    let kidPid = 0;
+    for (let i = 0; i < 50 && kidPid <= 1; i++) {
+      const raw = await readFile(join(root, "exit-kid.pid"), "utf8").catch(() => "");
+      if (raw.trim()) kidPid = Number(raw.trim());
+      if (kidPid <= 1) await Bun.sleep(10);
+    }
+    assert.ok(Number.isInteger(kidPid) && kidPid > 1, "exit leader grandchild pid was not written");
+    for (let i = 0; i < 100 && !dead(kidPid); i++) await Bun.sleep(10);
+    assert.ok(dead(kidPid), `exit-leader grandchild ${kidPid} was left behind`);
 
     let missingCalls = 0;
     const missingAdapter = createEeAmbientSessionStartAdapter({
