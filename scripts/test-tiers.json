@@ -5,6 +5,7 @@
     "extensions/dcg-tool-bridge.test.ts",
     "extensions/delete-effect-admission.test.ts",
     "extensions/ee-ambient-session-start.test.ts",
+    "extensions/ee-ambient-hooks.test.ts",
     "extensions/ee-failure-journal.test.ts",
     "extensions/ext-manifest.test.ts",
     "extensions/fleet-guard.test.ts",
@@ -725,6 +726,11 @@
       "tier": "tier0"
     },
     "extensions/ee-ambient-session-start.test.ts": {
+      "elapsed_s": 0.415,
+      "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "extensions/ee-ambient-hooks.test.ts": {
       "elapsed_s": 0.415,
       "measured_at": "2026-12-18T11:18:49Z",
       "tier": "tier0"

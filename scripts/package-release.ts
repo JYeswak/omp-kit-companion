@@ -82,7 +82,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 ];
 export const RELEASE_DIRECTORIES = [...roots].sort(), PACKAGE_FILES = files;
 export const BUNDLE_ERRORS: Record<string, string | undefined> = {
-	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED",
+	"extensions/fleet-guard.ts": "FLEET_GUARD_BUNDLE_FAILED", "extensions/ee-ambient-session-start.ts": "EE_AMBIENT_BUNDLE_FAILED",
 	"extensions/dcg-tool-bridge.ts": "DCG_TOOL_BRIDGE_BUNDLE_FAILED",
 	"extensions/install-ancestor-prefix.ts": "INSTALL_ANCESTOR_PREFIX_BUNDLE_FAILED",
 	// GATEEVENTS1: the ledger library imports src/kitlib; shipped raw it would resolve outside the package.
