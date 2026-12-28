@@ -294,6 +294,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one small record per seat session; samples every 5 s and at turn boundaries, writes on change or every 10 s as a heartbeat", ownerBead: "ompkit-hznvg",
 	},
 	{
+		id: "seat-name-store", title: "Per-session seat name <state-root>/seat-names/<session-key>.json and its <record>.<pid>.<6 hex>.tmp",
+		rows: [], class: "REHOME", ownerKey: "agent+session", scope: "seat", survivesRespawn: true,
+		writers: ["extensions/kit-seat-identity.ts"],
+		cancel: "the extension keeps the stored name for the session; a corrupt or unreadable store is replaced by a new name at the next write",
+		crash: "a crash between writeFileSync and renameSync leaves .<key>.<pid>.<6 hex>.tmp in seat-names; readers ignore dot files and the next write for that session replaces the final name atomically",
+		respawn: "the name is keyed by the OMP session id (continuations inherit it), not pid; a new session id gets its own stored name",
+		terminal: { outcome: "self-heals", producer: "extensions/kit-seat-identity.ts writeStoredName atomic rename on resolve" },
+		census: null, noCensus: "one small JSON file per OMP session id, read at session start; the ownership doctor has no collector for it", ownerBead: "ompkit-8eljnn",
+	},
+	{
 		id: "native-seat-state", title: "Native seat records and agent identity sidecars under the kit-seat state directory",
 		rows: [], class: "REHOME", ownerKey: "agent+session", scope: "seat", survivesRespawn: true,
 		writers: ["extensions/kit-seat.ts"],
