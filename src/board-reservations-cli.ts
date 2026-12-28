@@ -5,6 +5,7 @@ import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } fr
 import { beadOfReason } from "./fleet-guard/bead-holds.ts";
 import type { Hold } from "./fleet-guard/board-reservations.ts";
 import { staleHolds, type EndedHold } from "./fleet-guard/reservation-owner.ts";
+import { storedSessionSeatName } from "../extensions/kit-seat-identity.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -55,7 +56,7 @@ function isOvnfsCheckout(root: string): boolean {
 }
 
 export async function runReservation(req: ReservationRequest, board: BoardReservations = new BoardReservations()): Promise<ReservationOutcome> {
-	const holder = req.holder ?? process.env.AGENT_NAME ?? "";
+	const holder = req.holder ?? (process.env.AGENT_NAME?.trim() || storedSessionSeatName(process.env) || "");
 	const root = projectRoot(req.project);
 	const needHolder = req.verb !== "reservations" || req.checkStaged;
 	if (needHolder && !holder) {

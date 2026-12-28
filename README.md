@@ -127,7 +127,7 @@ The repo is an OMP plugin. `package.json` declares 18 extensions; guards include
 
 | Extension | Hooks | Behavior |
 |---|---|---|
-| `kit-seat-identity.ts` | load | Sets unset `AGENT_NAME` from its pane identity |
+| `kit-seat-identity.ts` | load, session start | Every session gets a readable seat name. Legacy names import once; corrupt stores get a new name. |
 | `kit-guard-optin.ts` | `tool_call` | Loads the guard from `KIT_GUARD_SRC` for repos with `.omp/kit-guard.json`; a missing guard blocks every tool call |
 | `fleet-guard.ts` | `tool_call` | Always refuses in-place `plutil` and system-temp writes. Opt-in: home writes, source copies, branches/worktrees, writes without exclusive reservations, mail-guard bypasses and overlong reservations |
 | `kit-save-guard.ts` | session and tool hooks | Opt-in only: tracks session writes, reprompts at most twice for unsaved work, then warns. Never commits, stashes or pushes |
