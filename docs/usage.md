@@ -153,6 +153,13 @@ without one. Applying needs `--apply` plus interactive confirmation or
 authorizes a write. `undo RUN_ID --yes` restores one verified receipt;
 `why RUN_ID` explains it.
 
+`apply extensions` refreshes an installed extension whose bytes are the file an
+installed kit release shipped (its `release-manifest.json` records the digest);
+the receipt keeps the old bytes for `undo`. A copy that matches no release (a
+hand edit) is left alone, and a symbolic link at a destination is skipped by
+name. The plan's `extensions` list gives each file's state (`absent`, `current`,
+`refresh`, `unmanaged`, `symlink`) with the installed and release digests.
+
 Legacy `~/.agents/rules` copies from before the plugin route move with
 `migrate --plan`: each file is listed with its plugin equivalent and byte
 diff. Copies identical to the installed plugin are removed on
