@@ -379,6 +379,26 @@ function suiteNamedTargets(test: string, files: ReadonlySet<string>): string[] {
 	const stem = file.slice(0, -suffix.length);
 	return ["scripts", "src", "extensions"].flatMap((dir) => [".sh", ".py", ".ts"].map((ext) => `${dir}/${stem}${ext}`)).filter((candidate) => files.has(candidate));
 }
+// SIBLINGTEST1 (ompkit-8rteu): a changed code path selects a test beside it with the same
+// stem (extensions/foo.ts -> extensions/foo.test.ts, scripts/bar.sh -> scripts/bar.test.sh),
+// even when that suite reaches the code only through a runtime path no static edge shows.
+function siblingTests(path: string, files: ReadonlySet<string>): string[] {
+	if (isTestFile(path) || path.startsWith(FIXTURE_DIR)) return [];
+	if (!SCANNED_EXT.some((ext) => path.endsWith(ext))) return [];
+	const slash = path.lastIndexOf("/");
+	const dir = slash === -1 ? "" : path.slice(0, slash);
+	const name = path.slice(slash + 1);
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0) return [];
+	const stem = name.slice(0, dot);
+	const prefix = dir ? `${dir}/` : "";
+	return TEST_SUFFIX.map((suffix) => `${prefix}${stem}${suffix}`).filter((test) => files.has(test));
+}
+
+// A covering suite not named after its stem is an explicit fallback pair.
+const SCRIPT_TEST_PAIRS: Record<string, readonly string[]> = {
+	"scripts/check-push-identity.sh": ["tests/cli/push-identity-startup.test.ts"],
+};
 
 export function selectAffected(root: string, changed: readonly string[]): Selection {
 	const all = walk(root);
@@ -488,6 +508,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 	const callers = [...ruleTexts].filter(([, text]) => [...loaderNames].some((name) => text.includes(`${name}(`)));
 	for (const start of changed) {
 		reach(start, start, 0);
+		for (const test of [...siblingTests(start, files), ...(SCRIPT_TEST_PAIRS[start] ?? [])]) select(test, start, 1);
 		// A generated output changes with its input, so every test reaching the output is affected.
 		for (const output of embedOutputs.get(start) ?? []) reach(output, start, 1);
 		// EXTLOADGATE1 (ompkit-1ra0d.107): shipped extensions load unbundled in the package with src/
