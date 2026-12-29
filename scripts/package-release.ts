@@ -338,7 +338,7 @@ export function flywheelProofFiles(sourceRoot: string): Set<string> {
 	return proofs;
 }
 export function releaseExcluded(path: string, requiredProofs: ReadonlySet<string> = new Set()): boolean {
-	return TEST_FILE_SUFFIXES.some(suffix => path.endsWith(suffix)) && !requiredProofs.has(path);
+	return ["extensions/zestgraph-danger-gate.ts", "extensions/zeststream-cast-spawn-cap.ts", "skills/frontend-foundations/overlays/zeststream.json"].includes(path) || (TEST_FILE_SUFFIXES.some(suffix => path.endsWith(suffix)) && !requiredProofs.has(path));
 }
 /** The package members the exclusion rule forbids (a root walk, a judging file or an installer reference may each have added one). */
 export function checkPackagedPrivatePaths(names: Iterable<string>, requiredProofs: ReadonlySet<string>): string[] {

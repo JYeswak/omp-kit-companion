@@ -10,8 +10,9 @@ import { checkPackagedPrivatePaths, flywheelProofFiles, releaseExcluded } from "
 const root = resolve(import.meta.dir, "../..");
 const proofs = flywheelProofFiles(root);
 
-test("PRIVATELEAK1: every test-file spelling is excluded and a shipped extension is not", () => {
-	for (const path of ["extensions/fleet-guard.test.ts", "skills/x/scripts/probe.test.sh", "a/b.test.py", "c.test.mjs", "d.test.js", "e.test.tsx"])
+test("PRIVATELEAK1: every test-file spelling and fleet-private path is excluded and a shipped extension is not", () => {
+	for (const path of ["extensions/fleet-guard.test.ts", "skills/x/scripts/probe.test.sh", "a/b.test.py", "c.test.mjs", "d.test.js", "e.test.tsx",
+		"extensions/zestgraph-danger-gate.ts", "extensions/zeststream-cast-spawn-cap.ts", "skills/frontend-foundations/overlays/zeststream.json"])
 		expect(releaseExcluded(path, proofs), path).toBe(true);
 	for (const path of ["extensions/fleet-guard.ts", "extensions/test-helper.ts", "docs/how.test.md", "scripts/attest.sh", "rules/kit-test-first.md"])
 		expect(releaseExcluded(path, proofs), path).toBe(false);
@@ -24,10 +25,14 @@ test("PRIVATELEAK1: the proofs the shipped registry names under a shipped root a
 	expect(releaseExcluded("extensions/kit-flywheel-guard.test.ts", new Set())).toBe(true);
 });
 
-test("PRIVATELEAK1 planted: a package list with one forbidden test file is refused with that path named", () => {
+test("PRIVATELEAK1 planted: a package list with one forbidden test or fleet-private file is refused with that path named", () => {
 	const clean = ["bin/omp-kit", "extensions/fleet-guard.ts", "extensions/kit-flywheel-guard.test.ts", "rules/kit-close-needs-evidence.md"];
 	expect(checkPackagedPrivatePaths(clean, proofs)).toEqual([]);
 	expect(checkPackagedPrivatePaths([...clean, "extensions/fleet-guard.test.ts"], proofs)).toEqual(["extensions/fleet-guard.test.ts"]);
+	expect(checkPackagedPrivatePaths([...clean, "extensions/zestgraph-danger-gate.ts"], proofs)).toEqual(["extensions/zestgraph-danger-gate.ts"]);
+	expect(checkPackagedPrivatePaths([...clean, "skills/frontend-foundations/overlays/zeststream.json"], new Set([
+		...proofs, "skills/frontend-foundations/overlays/zeststream.json",
+	]))).toEqual(["skills/frontend-foundations/overlays/zeststream.json"]);
 	expect(checkPackagedPrivatePaths(new Set([...clean, "z.test.ts", "extensions/a.test.ts"]), proofs)).toEqual(["extensions/a.test.ts", "z.test.ts"]);
 });
 
