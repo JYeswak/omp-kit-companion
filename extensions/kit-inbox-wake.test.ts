@@ -269,6 +269,82 @@ describe("kit-inbox-wake", () => {
 		expect(h2.sent.length).toBe(1);
 	});
 
+	test("planted MAILWAKEACK1: a durably acknowledged event emits no wake and the unread event still wakes", async () => {
+		const f = fixture([
+			{ events: [], next_cursor: 100, tail_cursor: 100 },
+			{ events: [{ ...event(69631, 101), ack_ts: 1767225600 }, event(69632, 102)], next_cursor: 102, tail_cursor: 102 },
+			{ events: [{ ...event(69631, 101), ack_ts: 1767225600 }], next_cursor: 102, tail_cursor: 102 },
+		]);
+		const h = harness(f.deps);
+		await h.start();
+		await h.tick();
+		expect(h.sent).toHaveLength(1);
+		expect(h.sent[0]!.content).toContain("#69632 from RusticPine");
+		expect(h.sent[0]!.content).not.toContain("#69631");
+		const cursor = JSON.parse(readFileSync(cursorPath(f.dir, "PeachLeopard", "/repo"), "utf8"));
+		expect(cursor.cursor).toBe(102);
+		await h.tick();
+		expect(f.calls).toEqual([null, 100, 102]);
+		expect(h.sent).toHaveLength(1);
+	});
+
+	test.each([undefined, null, 0, "", "not-a-time"])("planted MAILWAKEACK1: missing or malformed ack_ts %p still wakes once", async ack => {
+		const f = fixture([
+			{ events: [], next_cursor: 100, tail_cursor: 100 },
+			{ events: [{ ...event(69633, 101), ...(ack === undefined ? {} : { ack_ts: ack }) }], next_cursor: 101, tail_cursor: 101 },
+		]);
+		const h = harness(f.deps);
+		await h.start();
+		await h.tick();
+		expect(h.sent).toHaveLength(1);
+		expect(h.sent[0]!.content).toContain("#69633 from RusticPine");
+	});
+
+	test("planted MAILWAKEACK1: prior durable message-bound wakes suppress replay after rebuild while scoped-out and unknown mail wake", async () => {
+		const f = fixture([
+			{ events: [], next_cursor: 100, tail_cursor: 100 },
+			{ events: [event(69641, 101), event(69642, 102), event(69643, 103), event(69644, 104), event(69645, 105), event(69646, 106)],
+				next_cursor: 106, tail_cursor: 106 },
+		]);
+		const h = harness(f.deps);
+		await h.start();
+		const ledger = join(f.dir, ".local/state/omp-kit/mail-wake.jsonl");
+		mkdirSync(join(ledger, ".."), { recursive: true });
+		writeFileSync(ledger, [
+			{ message_id: 69641, project_key: "/repo", recipient: "PeachLeopard", status: "WOKEN_INPROCESS" },
+			{ message_id: 69642, project_key: "/repo", recipient: "PeachLeopard", status: "WAKE_DELIVERED" },
+			{ message_id: 69643, project_key: "/repo", recipient: "PeachLeopard", status: "WAKE_FAILED" },
+			{ message_id: 69644, project_key: "/other", recipient: "PeachLeopard", status: "WOKEN_INPROCESS" },
+			{ message_id: 69645, project_key: "/repo", recipient: "OtherAgent", status: "WOKEN_INPROCESS" },
+		].map(row => JSON.stringify(row)).join("\n") + "\n");
+		await h.tick();
+		expect(h.sent).toHaveLength(1);
+		const lines = h.sent[0]!.content.split("\n");
+		expect(lines[1]).toContain("#69643 from RusticPine");
+		expect(lines[2]).toContain("#69644 from RusticPine");
+		expect(lines[3]).toContain("#69645 from RusticPine");
+		expect(lines[4]).toContain("#69646 from RusticPine");
+		expect(h.sent[0]!.content).not.toContain("#69641");
+		expect(h.sent[0]!.content).not.toContain("#69642");
+		expect(f.calls).toEqual([null, 100]);
+	});
+
+	test("planted MAILWAKEACK1: a regenerated feed cursor never moves the stored cursor backwards", async () => {
+		const f = fixture([
+			{ events: [], next_cursor: 100, tail_cursor: 100 },
+			{ events: [event(69651, 105)], next_cursor: 105, tail_cursor: 105 },
+			{ events: [event(69651, 101)], next_cursor: 90, tail_cursor: 90 },
+		]);
+		const h = harness(f.deps);
+		await h.start();
+		await h.tick();
+		await h.tick();
+		expect(h.sent).toHaveLength(1);
+		const cursor = JSON.parse(readFileSync(cursorPath(f.dir, "PeachLeopard", "/repo"), "utf8"));
+		expect(cursor.cursor).toBe(105);
+		expect(f.calls).toEqual([null, 100, 105]);
+	});
+
 	test("WAKEMENTION1 a delivered Board mention never wakes on redelivery under a fresh cursor after restart", async () => {
 		const agent = "PeachLeopard";
 		const actor = "local:user:josh+peachleopard";

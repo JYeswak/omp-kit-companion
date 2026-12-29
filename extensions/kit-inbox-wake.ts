@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,6 +58,8 @@ export interface InboxEvent {
 	from: string;
 	importance?: string;
 	ack_required?: boolean;
+	/** Durable acknowledgement timestamp; missing or malformed is not evidence of an ack. */
+	ack_ts?: number | string | null;
 }
 
 export interface InboxRead {
@@ -162,6 +164,51 @@ function readCursor(path: string): number | null {
 
 /** Message ids already woken, so a server re-emission never wakes twice. Bounded; oldest evicted first. */
 const MAX_DELIVERED = 200;
+/** Bounded tail of the durable ledger read as message-bound local proof of a prior wake. */
+const DURABLE_WAKES_TAIL_BYTES = 1_048_576;
+
+/** A positive timestamp is durable ack evidence; 0, null, missing or malformed values are not. */
+function durablyAcked(value: unknown): boolean {
+	if (typeof value === "number") return Number.isFinite(value) && value > 0;
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (trimmed === "" || trimmed === "0") return false;
+		const numeric = Number(trimmed);
+		return Number.isFinite(numeric) ? numeric > 0 : Number.isFinite(Date.parse(trimmed));
+	}
+	return false;
+}
+
+/** Message ids this recipient already woke for this project, from the bounded tail of mail-wake.jsonl. */
+function durableWokenIds(home: string, agent: string, project: string): Set<number> {
+	const out = new Set<number>();
+	const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");
+	let fd: number | null = null;
+	try {
+		fd = openSync(ledger, "r");
+		const size = fstatSync(fd).size;
+		const start = Math.max(0, size - DURABLE_WAKES_TAIL_BYTES);
+		const buf = Buffer.alloc(size - start);
+		const n = readSync(fd, buf, 0, buf.length, start);
+		let text = buf.subarray(0, n).toString("utf8");
+		if (start > 0) text = text.slice(text.indexOf("\n") + 1);
+		for (const line of text.split("\n")) {
+			if (line === "") continue;
+			try {
+				const row = JSON.parse(line);
+				if (row?.recipient !== agent || row?.project_key !== project) continue;
+				if (!Number.isSafeInteger(row?.message_id)) continue;
+				if (row?.status !== "WOKEN_INPROCESS" && row?.status !== "WAKE_DELIVERED") continue;
+				out.add(row.message_id);
+			} catch { /* an unreadable row is not evidence of a prior wake */ }
+		}
+	} catch {
+		return out;
+	} finally {
+		if (fd !== null) try { closeSync(fd); } catch { /* already closed */ }
+	}
+	return out;
+}
 
 function readDelivered(path: string): number[] {
 	try {
@@ -665,9 +712,13 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			// below the cursor would re-wake. Judge freshness by position AND prior delivery, never by
 			// position alone. A crash between sendMessage and the write below still replays once
 			// (at-least-once delivery is kept); the steady-state replay class is closed.
+			// MAILWAKEACK1: after a rebuild a regenerated cursor can replay old events, so also skip
+			// durable feed acknowledgements and message-bound prior wakes from the local ledger tail.
 			const delivered = new Set(readDelivered(path));
+			const durableWoken = durableWokenIds(home, agent!, project);
 			const fresh = got.events.filter(e => e.from !== agent && (e.kind === "to" || e.kind === "cc")
-				&& e.cursor > after && !delivered.has(e.message_id));
+				&& e.cursor > after && !delivered.has(e.message_id) && !durableWoken.has(e.message_id)
+				&& !durablyAcked(e.ack_ts));
 			if (fresh.length > 0) {
 				if (!wakeAllowed()) return; // Keep the cursor so a newly authorized seat can consume the event.
 				// RESTARTIDLE1: while this seat's self-restart hold is live, keep the cursor (and the
@@ -687,8 +738,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 					delivered.add(e.message_id);
 				}
 			}
-			if (got.next_cursor !== after || fresh.length > 0) {
-				writeCursor(path, agent!, project, got.next_cursor, [...delivered], now());
+			const nextCursor = Math.max(after, got.next_cursor);
+			if (nextCursor !== after || fresh.length > 0) {
+				writeCursor(path, agent!, project, nextCursor, [...delivered], now());
 			}
 		} catch {
 			// A failed poll keeps the cursor, so the same messages are delivered on the next one.
