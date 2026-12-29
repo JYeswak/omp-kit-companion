@@ -1,0 +1,1 @@
+- Seat launch and respawn environments now export `BD_ACTOR` and `BEADS_ACTOR` equal to the seat's `AGENT_NAME`, so `br` writes without explicit author flags record the seat instead of the OS user; a launch without an `AGENT_NAME` is refused. `scripts/agent-spawn-env.sh --seat-env` renders only those seat identity exports.

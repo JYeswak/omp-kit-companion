@@ -3,6 +3,10 @@
 # Registration belongs to the native owner; this helper never registers,
 # adopts aliases, rewrites identities or changes leases.
 #   projection=$(scripts/agent-spawn-env.sh --agent NAME) && eval "$projection"
+# The projection always exports AGENT_NAME, BD_ACTOR and BEADS_ACTOR as the seat
+# name, so br writes without --author/--actor record the seat instead of the OS
+# user. --seat-env prints only those exports, with no pane proof: the seat's own
+# name is still required.
 # With FLEET_MAIL_BACKEND=board the projection also exports BOARD_URL (config
 # key [board] url in the fleet overlay, default http://127.0.0.1:4178/api/board)
 # and BOARD_PROFILE (the seat's Agent Mail name) for the Board CLI; unset or am
@@ -24,6 +28,7 @@ KIT_ROOT=""
 AGENT=""
 PROJECT=""
 BOARD_ONLY=0
+SEAT_ONLY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--agent|--kit-root|--project)
@@ -35,8 +40,9 @@ while [ $# -gt 0 ]; do
 			esac
 			shift 2 ;;
 		--board-env) BOARD_ONLY=1; shift ;;
+		--seat-env) SEAT_ONLY=1; shift ;;
 		--) shift; break ;;
-		*) fail "usage: agent-spawn-env.sh --agent NAME [--project REPO] [--kit-root DIR] [--board-env]" ;;
+		*) fail "usage: agent-spawn-env.sh --agent NAME [--project REPO] [--kit-root DIR] [--board-env] [--seat-env]" ;;
 	esac
 done
 if [ -z "$AGENT" ]; then
@@ -47,6 +53,21 @@ nl='
 case "$AGENT" in
 	*"$nl"*) fail "AGENT_NAME must be one line" ;;
 esac
+actor_projection() {
+	command -v python3 >/dev/null 2>&1 || fail "ACTOR_SOURCE_UNAVAILABLE python3 is required"
+	python3 - "$1" <<'PY'
+import shlex
+import sys
+
+agent = sys.argv[1]
+if not agent or "\n" in agent:
+    print("agent-spawn-env: a pane identity is required (--agent NAME from Agent Mail registration)", file=sys.stderr)
+    sys.exit(4)
+print(f"export AGENT_NAME={shlex.quote(agent)}")
+print(f"export BD_ACTOR={shlex.quote(agent)}")
+print(f"export BEADS_ACTOR={shlex.quote(agent)}")
+PY
+}
 board_projection() {
 	case "${FLEET_MAIL_BACKEND:-}" in
 		""|am) return 0 ;;
@@ -100,6 +121,10 @@ PY
 }
 if [ "$BOARD_ONLY" = 1 ]; then
 	board_projection || exit 4
+	exit 0
+fi
+if [ "$SEAT_ONLY" = 1 ]; then
+	actor_projection "$AGENT" || exit 4
 	exit 0
 fi
 BOARD_EXPORTS=$(board_projection) || exit 4
@@ -245,11 +270,11 @@ provenance = {
 }
 # Preserve native evidence strength: the seconds marker is not a claim of
 # microsecond PID-reuse protection or of an authenticated alias transition.
-print(f"export AGENT_NAME={shlex.quote(agent)}")
 print(f'export PATH={shlex.quote(bindir)}:"$PATH"')
 print("# native actor source: " + json.dumps(provenance, ensure_ascii=True, sort_keys=True))
 PY
 ) || exit 4
+ACTOR_EXPORTS=$(actor_projection "$AGENT") || exit 4
 mkdir -p "$BINDIR" || fail "cannot create $BINDIR"
 ln -sf "$SHIM" "$BINDIR/br" || fail "cannot link the br shim"
 if [ ! -x "$BINDIR/br" ]; then
@@ -278,5 +303,6 @@ if [ -f "$OVNFS_SHIM" ] && [ -n "$REAL_OVNFS" ]; then
 else
 	rm -f "$BINDIR/ovnfs"
 fi
+printf '%s\n' "$ACTOR_EXPORTS"
 printf '%s\n' "$projection"
 [ -z "$BOARD_EXPORTS" ] || printf '%s\n' "$BOARD_EXPORTS"

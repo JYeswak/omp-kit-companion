@@ -182,6 +182,17 @@ export function shellQuote(value: string): string {
 	return `'${value.split("'").join("'\\''")}'`;
 }
 
+/**
+ * SEATACTOR1 (ompkit-ke51v): a relaunched seat shell carries its br author identity, because br falls back to the
+ * OS user when neither --author/--actor nor BD_ACTOR/BEADS_ACTOR is set. A missing seat name refuses the launch
+ * rather than rendering an environment that would attribute the seat's writes to the OS user.
+ */
+export function renderSeatLaunchCommand(agent: string | null, argv: readonly string[]): string | null {
+	const name = agent?.trim() ?? "";
+	if (name === "" || name.includes("\n")) return null;
+	return `export AGENT_NAME=${shellQuote(name)} BD_ACTOR=${shellQuote(name)} BEADS_ACTOR=${shellQuote(name)}; ${argv.map(shellQuote).join(" ")}`;
+}
+
 function parsePanes(text: string): Pane[] {
 	const panes: Pane[] = [];
 	for (const line of text.split("\n")) {
@@ -467,6 +478,11 @@ export function respawnPanes(
 			outcomes.push({ pane, id: target.id, result: "FAILED", reason: "launch argv unparseable or session file missing; refusing" });
 			continue;
 		}
+		const launchCommand = renderSeatLaunchCommand(row.agent, argv);
+		if (launchCommand === null) {
+			outcomes.push({ pane, id: target.id, result: "FAILED", reason: "seat agent identity missing; refusing a launch env without AGENT_NAME" });
+			continue;
+		}
 		const policy = io.liveset?.();
 		if (policy) {
 			const project = livesetProject(target.cwd);
@@ -476,7 +492,7 @@ export function respawnPanes(
 				continue;
 			}
 		}
-		const relaunched = io.tmux(["respawn-pane", "-k", "-t", target.id, "-c", target.cwd, "zsh", "-lc", argv.map(shellQuote).join(" ")]);
+		const relaunched = io.tmux(["respawn-pane", "-k", "-t", target.id, "-c", target.cwd, "zsh", "-lc", launchCommand]);
 		const rest = (reason: string): void => {
 			for (const later of selection.slice(selection.indexOf(pane) + 1)) {
 				const restTarget = byLabel.get(later);
