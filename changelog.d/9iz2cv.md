@@ -1,0 +1,1 @@
+- Planning admission now honors the `## Rule enforcement table`: a paragraph citing `Rule: R<n>` counts as covered only when that stable row names a real enforcer or planted test and is not held by nobody; dangling, duplicate or unheld citations stay findings. A valid `Planning-Review:` line with `delivery.kind` independent is no longer scanned as prose.

@@ -122,3 +122,66 @@ test("PLANMUST1 judgment: judgment words need an operational definition or named
 	const judged = "The review should be independent. Judge: a reviewer differing from the author.\n";
 	expect(api.checkPlanMustEnforcers(judged)).toMatchObject({ status: "PASS", findings: [] });
 }, fixtureDeadlineS(60) * 1000);
+
+const RULE_TABLE_HEAD = [
+	"## Rule enforcement table",
+	"",
+	"| Rule ID | Who refuses a violation (program plus test with path), which box builds it, or held by nobody until |",
+	"|---|---|",
+	"| R1 | Program: `omp-kit planning convert --dry-run` in `omp-kit-companion/src/planning-cite.ts`; negative test: unresolved citation in `tests/cli/planning-cite.test.ts`. |",
+	"| R2 | Held by nobody until the owner signs; box: none yet; evidence `docs/events/x.md`. |",
+	"| R3 | Reach it by review someday; box: none yet. |",
+	"| R4 | Box: `[a]`-`[d]` build `proof check proofs/mutation-admission`; negative test: planted proof mutant. |",
+	"| R4 | Box: `[a]`-`[d]` build `proof check proofs/other`; negative test: planted proof mutant. |",
+	"",
+].join("\n");
+
+test("PLANMUST1 rule table: a paragraph citing an enforced row passes; planted gaps fail", async () => {
+	const api = await enforcerApi();
+	if (!api) return;
+	const rows = RULE_TABLE_HEAD.slice(0, RULE_TABLE_HEAD.indexOf("| R2 |")) + "\n";
+	// Control: real enforcer row cited by exact stable id.
+	const ok = api.checkPlanMustEnforcers("# Plan\n\nEvery planning claim must resolve. Rule: R1.\n\n" + rows);
+	expect(ok).toMatchObject({ status: "PASS", normative_sentences: 1, findings: [] });
+	// Box plus proof path row is also enforceable.
+	expect(api.checkPlanMustEnforcers("# Plan\n\nEvery proof must run. Rule: R4.\n\n" + RULE_TABLE_HEAD.split("| R4 |")[0] + "| R4 |" + RULE_TABLE_HEAD.split("| R4 |")[1]! + "\n").status).toBe("PASS");
+	// Planted: dangling id names no row.
+	const dangling = api.checkPlanMustEnforcers("# Plan\n\nEvery planning claim must resolve. Rule: R9.\n\n" + RULE_TABLE_HEAD);
+	expect(dangling.status).toBe("FAIL");
+	expect(dangling.findings[0]).toMatchObject({ code: "MUST_ENFORCER_MISSING" });
+	expect(dangling.findings[0]?.message).toContain("R9 names no row");
+	// Planted: explicitly unheld row never counts as enforced.
+	const unheld = api.checkPlanMustEnforcers("# Plan\n\nEvery owner must sign. Rule: R2.\n\n" + RULE_TABLE_HEAD);
+	expect(unheld.status).toBe("FAIL");
+	expect(unheld.findings[0]?.message).toContain("R2 is held by nobody");
+	// Planted: row without a real enforcer/negative test.
+	const weak = api.checkPlanMustEnforcers("# Plan\n\nEvery review must happen. Rule: R3.\n\n" + RULE_TABLE_HEAD);
+	expect(weak.status).toBe("FAIL");
+	expect(weak.findings[0]?.message).toContain("R3 is not bound to a real enforcer");
+	// Planted: duplicate id is never a stable binding.
+	const dup = api.checkPlanMustEnforcers("# Plan\n\nEvery proof must run. Rule: R4.\n\n" + RULE_TABLE_HEAD);
+	expect(dup.status).toBe("FAIL");
+	expect(dup.findings[0]?.message).toContain("R4 is a duplicate Rule ID");
+	// Planted: a row of another table (not under Rule enforcement table) does not bind.
+	const otherSection = "# Plan\n\nEvery rule must hold. Rule: R1.\n\n## Other table\n\n| Rule ID | Who refuses |\n|---|---|\n| R1 | Program: `src/x.ts`; negative test. |\n";
+	const missing = api.checkPlanMustEnforcers(otherSection);
+	expect(missing.status).toBe("FAIL");
+	expect(missing.findings[0]?.message).toContain("R1 names no row");
+}, fixtureDeadlineS(60) * 1000);
+
+test("PLANMUST1 Planning-Review metadata: valid independent delivery is excluded; invalid metadata is still prose", async () => {
+	const api = await enforcerApi();
+	if (!api) return;
+	const valid = "Planning-Review: " + JSON.stringify({
+		reviewer: "independent reviewer", evidence: "review.md", elapsed_minutes: 1, budget_minutes: 4,
+		open_objections: [], marginal_value: "approved", delivery: { kind: "independent" },
+	});
+	expect(api.checkPlanMustEnforcers("# Plan\n\n" + valid + "\n")).toMatchObject({ status: "PASS", findings: [] });
+	const invalid = "Planning-Review: " + JSON.stringify({
+		reviewer: "independent reviewer", evidence: "review.md", elapsed_minutes: 1, budget_minutes: 4,
+		open_objections: [], marginal_value: "approved", delivery: { kind: "release" },
+	});
+	const bad = api.checkPlanMustEnforcers("# Plan\n\n" + invalid + "\n");
+	expect(bad.status).toBe("FAIL");
+	expect(bad.findings.some((entry: { code: string }) => entry.code === "JUDGMENT_UNDEFINED")).toBe(true);
+}, fixtureDeadlineS(60) * 1000);
