@@ -465,12 +465,16 @@ run_scenario() {
   fi
   # RELFLAKE1 (ompkit-1ra0d.109): a tripwire scenario whose rule fires and aborts the turn must continue to a second model request.
   # omp (18.11.3 on hosted CI, 19.0.1 on the Studio) sometimes exits 1 right after "TTSR matched rule" with one request, under load only
-  # (hosted ladder 2026-11-21, the 0.2.144 updater postcheck 13:25Z; 0 failures in 80 idle runs). Exactly that signature is rerun once
-  # on a fresh home, project and mock and printed as FLAKY_OMP_TTSR_ABORT so it stays counted; any other failure, or a second failure,
-  # is the verdict. OMP_KIT_E2E_TTSR_RETRY=0 turns the rerun off.
-  if [ "$verdict" != ok ] && [ "$attempt" = 1 ] && [ "$rc" = 1 ] && [ "${OMP_KIT_E2E_TTSR_RETRY:-1}" = 1 ] \
-    && grep -q 'TTSR matched rule' "$T/out-$name.txt" && case "$verdict" in *"model request(s), want >="*) true ;; *) false ;; esac; then
-    echo "FLAKY_OMP_TTSR_ABORT scenario=$name: omp exited 1 after a TTSR abort with too few model requests; rerunning once (first verdict: $verdict)"
+  # (hosted ladder 2026-11-21, the 0.2.144 updater postcheck 13:25Z; 0 failures in 80 idle runs). Only that signature, proven by
+  # stdout or the native trigger/stop event and with no failed tool expectation, is rerun once on a fresh home, project and mock.
+  # The visible FLAKY line names the signature so retries stay counted; any other failure, or a second failure, is the verdict.
+  # OMP_KIT_E2E_TTSR_RETRY=0 turns the rerun off.
+  signature=""
+  if [ "$verdict" != ok ] && [ "$attempt" = 1 ] && [ "$rc" = 1 ] && [ "${OMP_KIT_E2E_TTSR_RETRY:-1}" = 1 ]; then
+    signature=$("$OMP_KIT_BUN" "$LIB" retry-signature "$i" "$P" "$T/out-$name.txt" "$verdict" "$policy_mode" 2>/dev/null) || signature=""
+  fi
+  if [ -n "$signature" ]; then
+    echo "FLAKY_OMP_TTSR_ABORT scenario=$name: retry used, signature $signature; omp exited 1 after a TTSR abort with too few model requests; rerunning once (first verdict: $verdict)"
     for moved in "home-$i" "proj-$name" "log-$name.jsonl" "scen-$name.json" "port-$name" "mock-$name.txt" "out-$name.txt"; do
       mv "$T/$moved" "$T/$moved.first" || { KEEP_WORK=1; echo "cannot set aside $T/$moved for the TTSR-abort rerun" >&2; exit 2; }
     done
@@ -499,6 +503,15 @@ keep_failure_evidence() { # LIVEEVAL1: this run's own EVIDENCE_DIR child, made a
   for evidence_file in "log-$1.jsonl" "out-$1.txt" "mock-$1.txt"; do
     [ ! -f "$T/$evidence_file" ] || cp "$T/$evidence_file" "$EVIDENCE_RUN/$evidence_file" || { echo "cannot keep $T/$evidence_file" >&2; return 2; }
   done
+  if [ -f "$T/proj-$1/.omp-kit-tool-events.jsonl" ]; then
+    cp "$T/proj-$1/.omp-kit-tool-events.jsonl" "$EVIDENCE_RUN/events-$1.jsonl" || { echo "cannot keep $T/proj-$1/.omp-kit-tool-events.jsonl" >&2; return 2; }
+  fi
+  for evidence_file in "log-$1.jsonl" "out-$1.txt" "mock-$1.txt"; do
+    [ ! -f "$T/$evidence_file.first" ] || cp "$T/$evidence_file.first" "$EVIDENCE_RUN/$evidence_file.first" || { echo "cannot keep $T/$evidence_file.first" >&2; return 2; }
+  done
+  if [ -f "$T/proj-$1.first/.omp-kit-tool-events.jsonl" ]; then
+    cp "$T/proj-$1.first/.omp-kit-tool-events.jsonl" "$EVIDENCE_RUN/events-$1.jsonl.first" || { echo "cannot keep first attempt event file for $1" >&2; return 2; }
+  fi
 }
 # A bounded work-conserving pool: a slow scenario never holds every other slot
 # idle. Only the parent reports cases, preserving order and the end counter.

@@ -466,9 +466,9 @@ switch (cmd) {
 		break;
 	case "prep": {
 		const s = scenarios[Number(args[0])];
+		if (args[2]) fs.writeFileSync(path.join(args[2], ".omp-kit-tool-events.jsonl"), "");
 		if (s.expect.tool_not_executed !== undefined || s.expect.tool_executed !== undefined) {
 			if (!args[2]) throw new Error("tool capture fixture requires the actual project root");
-			fs.writeFileSync(path.join(args[2], ".omp-kit-tool-events.jsonl"), "");
 		}
 		if (s.backend === "admission") {
 			const project = args[2];
@@ -492,6 +492,39 @@ switch (cmd) {
 	case "verdict":
 		verdict(Number(args[0]), args[1], args[2], args[3], args[4]);
 		break;
+	case "retry-signature": {
+		const s = scenarios[Number(args[0])];
+		const project = args[1], output = args[2], verdictText = args[3], policyMode = args[4] ?? "kit";
+		if (!s || typeof s.rule !== "string" || !verdictText.startsWith("FAIL: ")) process.exit(1);
+		const errors = verdictText.slice("FAIL: ".length).split("; ");
+		const requestError = errors.find(error => /^\d+ model request\(s\), want >=\d+$/.test(error));
+		if (!requestError) process.exit(1);
+		const allowed = new Set([requestError]);
+		const disabled = shippedDisabledRules(policyMode);
+		for (const [rule, min] of Object.entries(s.expect.rules ?? {})) {
+			const floor = disabled.has(rule) ? 0 : min;
+			if (floor > 0) allowed.add(`rule ${rule} named 0x, want >=${floor}`);
+		}
+		// A tool that executed (or any other failed expectation) is never retried,
+		// even if a TTSR trigger row exists for the same run.
+		if (errors.some(error => !allowed.has(error))) process.exit(1);
+		let signature = "";
+		try { if (fs.readFileSync(output, "utf8").includes("TTSR matched rule")) signature = "stdout"; } catch {}
+		if (!signature) {
+			try {
+				const rows = fs.readFileSync(path.join(project, ".omp-kit-tool-events.jsonl"), "utf8")
+					.trim().split("\n").filter(Boolean).map(row => JSON.parse(row));
+				if (rows.some(row => row.event === "trigger" && Array.isArray(row.rules) && row.rules.includes(s.rule)))
+					signature = "native-event:trigger";
+				else if (rows.some(row => row.event === "stop" && typeof row.error === "string" &&
+					row.error.startsWith(`TTSR matched rule: ${s.rule}`)))
+					signature = "native-event:stop";
+			} catch {}
+		}
+		if (!signature) process.exit(1);
+		console.log(signature);
+		break;
+	}
 	case "probe": {
 		// Report-only OMP race probe: continued iff the scenario rule was named in the
 		// last transcript. Never fails: unreadable input is an aborted observation, not a gate failure.

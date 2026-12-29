@@ -272,7 +272,8 @@ test("LIVEEVAL1: a failing scenario's transcript is copied into OMP_KIT_E2E_EVID
 		rmSync(kept![2]!, { recursive: true, force: true });
 		expect(readFileSync(copy)).toEqual(original);
 		expect(original.toString()).toContain("LIVEEVAL1 planted transcript");
-		expect(readdirSync(runDir!).sort()).toEqual(["log-glob-silenced-near.jsonl", "mock-glob-silenced-near.txt", "out-glob-silenced-near.txt"]);
+		expect(readdirSync(runDir!).sort()).toEqual(["events-glob-silenced-near.jsonl", "log-glob-silenced-near.jsonl", "mock-glob-silenced-near.txt", "out-glob-silenced-near.txt"]);
+		expect(readFileSync(join(runDir!, "events-glob-silenced-near.jsonl"), "utf8")).toBe("");
 	} finally { fixture.cleanup(); }
 }, fixtureDeadlineS(180) * 1000);
 

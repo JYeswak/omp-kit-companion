@@ -159,7 +159,7 @@ FIXTURE_HOME="$WORK/home"
 [ ! -e "$FIXTURE_HOME" ] || { echo "journey: $FIXTURE_HOME already exists; use a fresh work dir" >&2; exit 2; }
 LOG="$WORK/log"
 JSONL="$LOG/steps.jsonl"
-mkdir -p "$LOG" "$WORK/tmp" "$WORK/release" || exit 2
+mkdir -p "$LOG" "$WORK/tmp" "$WORK/release" "$WORK/evidence" || exit 2
 : > "$JSONL" || exit 2
 EXPECTED=$(printf '%s\n' "$EXPECTED" | sed -e "s/@PREV@/$PREV/g" -e "s/@CAND@/$CAND/g")
 PREFIX="$FIXTURE_HOME/.local/opt/omp-kit"
@@ -305,7 +305,8 @@ kit_env() {
     unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
     # Case scopes must resolve against the repository, not the fixture under var/agent-tmp.
     HOME=$FIXTURE_HOME TMPDIR=$WORK/tmp OMP_KIT_CASE_CWD=$ROOT
-    export HOME TMPDIR OMP_KIT_CASE_CWD
+    OMP_KIT_E2E_EVIDENCE_DIR=$WORK/evidence
+    export HOME TMPDIR OMP_KIT_CASE_CWD OMP_KIT_E2E_EVIDENCE_DIR
     exec "$@"
   )
 }
