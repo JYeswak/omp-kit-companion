@@ -195,7 +195,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	"writewatch": { name: "writewatch", label: "com.omp-kit.writewatch", kind: "daemon", intervalSeconds: 0, runAtLoad: true,
 		restart: "always", commandConfigKey: "writewatch", qos: "background",
 		ownedState: home => [{ path: writewatchStateDir(home) }] },
-	"rch-reclaim-schedule": { name: "rch-reclaim-schedule", label: "com.omp-kit.rch-reclaim-schedule", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "rch-reclaim-schedule.json") }] },
+	"rch-reclaim-schedule": { name: "rch-reclaim-schedule", label: "com.omp-kit.rch-reclaim-schedule", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "rch-reclaim-schedule.json") }] }, "watcher-health": { name: "watcher-health", label: "com.omp-kit.watcher-health", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "watcher-health.json") }] },
 };
 
 /**

@@ -1,0 +1,2 @@
+### Added
+- A scheduled hourly `omp-kit service run watcher-health` probe reports each research watcher green, or files one durable keyed tracker bead naming the failing class and updates that same bead on later failures; its 23 h silence window plus the hourly cadence pins the maximum observation delay to 24 h, and the boundary check uses `>=` so a feed silent for exactly 24 h fails as stale instead of passing quietly (`ompkit-v4bvp`).

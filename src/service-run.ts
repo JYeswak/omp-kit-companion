@@ -390,6 +390,7 @@ export const RUN_TIME_CAPS_MS: Record<string, number> = {
 	// LOOPCLOSE1: daily, like skill-mine; 30 min for live readback and tracker work
 	// on service incidents or lifecycle gaps, far below the 24 h cadence.
 	"loop-close": 1_800_000,
+	"watcher-health": 300_000,
 };
 
 export interface SpawnHandle {
