@@ -18,10 +18,9 @@
 A tested rule pack, 18 extensions, seven skills, and a guarded CLI for an
 existing OMP install.
 
-Install the newest release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+
-(installed, not logged in). The first rule check also needs `omp` and `bun`
-on PATH; if Bun is missing, [install it](https://bun.sh/docs/installation) and
-check `bun --version` in a new shell. See [Installation](#installation).
+Install a release with `curl`, Python 3.9+, Git and GitHub CLI 2.69+.
+The first rule check needs `omp` and `bun` on PATH; if Bun is missing,
+[install it](https://bun.sh/docs/installation). See [Installation](#installation).
 
 ```sh
 sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
