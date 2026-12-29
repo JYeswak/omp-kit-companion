@@ -1778,7 +1778,7 @@ export function sameSeatIdentity(left: string, right: string): boolean {
 	return base !== "" && base === seatIdentityBase(right);
 }
 
-function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration; reviewer: string; author: string | null } | AdmissionDiagnostic {
+export function parseAdmissionReview(lines: string[]): { evidence: string; delivery: DeliveryDeclaration; reviewer: string; author: string | null } | AdmissionDiagnostic {
 	const invalid = { code: "REVIEW_INVALID", message: "Provide one Planning-Review record with reviewer, evidence, elapsed_minutes, budget_minutes, open_objections, marginal_value and delivery" };
 	if (lines.length !== 1) return invalid;
 	let value: unknown;
