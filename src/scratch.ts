@@ -4670,7 +4670,7 @@ export function parsePlistXml(text: string): unknown {
 	};
 	const decode = (raw: string): string => raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
 	const readValue = (tag: Tag): unknown => {
-		if (tag.closing) throw new Error("plist:close-where-value");
+		if (tag.closing) throw new Error("plist:close-where-value"); if (tag.self) return tag.name === "dict" ? {} : tag.name === "array" ? [] : tag.name === "string" || tag.name === "key" ? "" : tag.name === "true" ? true : tag.name === "false" ? false : /^(?:date|data)$/.test(tag.name) ? null : (() => { throw new Error(`plist:empty-${tag.name}`); })();
 		switch (tag.name) {
 			case "dict": {
 				const obj: Record<string, unknown> = {};
@@ -4678,7 +4678,7 @@ export function parsePlistXml(text: string): unknown {
 					const keyTag = readTag();
 					if (keyTag.closing && keyTag.name === "dict") return obj;
 					if (keyTag.name !== "key") throw new Error("plist:key-expected");
-					const key = decode(readTextUntilClose("key"));
+					const key = keyTag.self ? "" : decode(readTextUntilClose("key"));
 					obj[key] = readValue(readTag());
 				}
 			}

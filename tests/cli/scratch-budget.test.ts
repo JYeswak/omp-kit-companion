@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { apfsContainerUuidForDevice, auditScratchBudgets, pathBytesConsumed, sharedPoolFor } from "../../src/scratch.ts";
+import { apfsContainerUuidForDevice, auditScratchBudgets, parsePlistXml, pathBytesConsumed, sharedPoolFor } from "../../src/scratch.ts";
 
 const owned: OwnedTmp[] = [];
 afterEach(() => {
@@ -119,6 +119,33 @@ const APFS_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
 <dict><key>DeviceIdentifier</key><string>disk8s2</string></dict>
 </array></dict>
 </array></dict></plist>`;
+
+// The live Studio shape (diskutil apfs list -plist, 2026-12-28): ZestWork disk7s1 carries an empty Roles
+// <array/> and <false/>/<true/> flags, after a container whose volume also has <array/>. Before the
+// self-closing fix the reader read past each <array/>, failed, and every pool on the host was UNKNOWN.
+const APFS_EMPTY_ELEMENTS_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Containers</key><array>
+<dict><key>APFSContainerUUID</key><string>UUID-DISK3</string><key>Volumes</key><array>
+<dict><key>DeviceIdentifier</key><string>disk3s5</string><key>Roles</key><array><string>Data</string></array></dict>
+<dict><key>DeviceIdentifier</key><string>disk3s6</string><key>Roles</key><array/><key>Name</key><string/></dict>
+</array></dict>
+<dict><key>APFSContainerUUID</key><string>UUID-DISK7</string><key>PhysicalStores</key><array>
+<dict><key>DeviceIdentifier</key><string>disk6s2</string></dict></array><key>Extra</key><dict/><key>Volumes</key><array>
+<dict><key>CryptoMigrationOn</key><false/><key>DeviceIdentifier</key><string>disk7s1</string><key>Encryption</key><true/>
+<key>Name</key><string>ZestWork</string><key>Roles</key><array/></dict>
+</array></dict>
+</array></dict></plist>`;
+
+test("WRITERBUDGET1 empty <array/>, <dict/> and <string/> parse as empty values; the real target resolves and a missing one does not", () => {
+	expect(apfsContainerUuidForDevice(APFS_EMPTY_ELEMENTS_FIXTURE, "disk7s1")).toBe("UUID-DISK7");
+	expect(apfsContainerUuidForDevice(APFS_EMPTY_ELEMENTS_FIXTURE, "disk3s6")).toBe("UUID-DISK3");
+	expect(apfsContainerUuidForDevice(APFS_EMPTY_ELEMENTS_FIXTURE, "disk7s9")).toBeNull();
+	expect(apfsContainerUuidForDevice(APFS_EMPTY_ELEMENTS_FIXTURE, "disk17s1")).toBeNull();
+	expect(parsePlistXml("<plist><dict><key>a</key><array/><key>b</key><dict/><key>c</key><string/></dict></plist>"))
+		.toEqual({ a: [], b: {}, c: "" });
+	// A self-closing element that must have a body is still refused, not read as zero.
+	expect(() => parsePlistXml("<plist><dict><key>n</key><integer/></dict></plist>")).toThrow("plist:empty-integer");
+});
 
 test("WRITERBUDGET1 siblings join one APFS container UUID; a distinct container and a snapshot stay correct", () => {
 	// The exact host shape: Data disk3s5 and VM disk3s6 are one pool; ZestData disk8s2 is another.

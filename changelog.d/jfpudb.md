@@ -1,0 +1,1 @@
+- Scratch write budgets resolve APFS pools again on hosts whose `diskutil apfs list -plist` contains an empty `<array/>`; before this, every APFS pool there was refused as `SCRATCH_POOL_BUDGET_UNKNOWN`.
