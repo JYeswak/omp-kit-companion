@@ -1,0 +1,1 @@
+- Planning admission now resolves existing absolute file paths with hyphenated directory segments and still refuses missing files; relative paths keep repository-root containment.

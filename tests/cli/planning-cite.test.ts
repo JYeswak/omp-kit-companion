@@ -232,6 +232,27 @@ test("PLANCITE1 case: committed symlinks resolve and escaping symlinks are refus
 	expect(escape.findings[0]?.message).toContain("path escapes the repository root");
 });
 
+test("PLANCITE1 planted: absolute hyphenated path with a line resolves only when the file exists", () => {
+	const directory = join(f.scratch, "cite-absolute", "system-map", "lanes");
+	mkdirSync(directory, { recursive: true });
+	const existing = join(directory, "trio.md");
+	writeFileSync(existing, "line one\nline two\n");
+	const present = checkPlanCitations(`The trio report \`${existing}\` is a draft map, not authority.`, { root: repoRoot });
+	expect(present.status).toBe("PASS");
+	expect(present.findings).toEqual([]);
+	const pinned = checkPlanCitations(`FACT: The trio report is defined at \`${existing}:1-2\`.`, { root: repoRoot });
+	expect(pinned.status).toBe("PASS");
+	expect(pinned.findings).toEqual([]);
+	const missing = join(directory, "missing-hyphen-report.md");
+	const absent = checkPlanCitations(`FACT: The trio report is defined at \`${missing}:1\`.`, { root: repoRoot });
+	expect(absent.status).toBe("FAIL");
+	expect(absent.findings).toEqual([expect.objectContaining({ code: "CITATION_UNRESOLVED", artifact: missing })]);
+	expect(absent.findings[0]?.message).toContain("file does not exist");
+	const absentBare = checkPlanCitations(`The trio report \`${missing}\` is a draft map, not authority.`, { root: repoRoot });
+	expect(absentBare.status).toBe("FAIL");
+	expect(absentBare.findings).toEqual([expect.objectContaining({ code: "CITATION_UNRESOLVED", artifact: missing })]);
+});
+
 test("PLANCITE1 case: flag operands and version prose are not file citations", () => {
 	const flag = checkPlanCitations("FACT: The `omp-kit site check --content payload.json` command is defined at `package.json:1`.", { root: repoRoot });
 	expect(flag.status).toBe("PASS");

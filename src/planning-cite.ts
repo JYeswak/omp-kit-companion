@@ -13,9 +13,10 @@
  * - A `FACT:` sentence with a future marker fails TARGET_MARKED_FACT.
  *
  * A citation resolves if it is one of:
- * - path:line or path:start-end with an existing regular file inside the repository root and
- *   the line range within the file (pinned by the repository revision); committed symlinks are
- *   followed, then containment is re-asserted against the real root and real target;
+ * - path:line or path:start-end with an existing regular file and the line range within the
+ *   file (pinned by the repository revision); relative paths must be inside the repository root
+ *   and committed symlinks are followed, then containment is re-asserted against the real root
+ *   and real target; an absolute path resolves only when the named regular file exists;
  * - a commit sha (commit/sha/revision <7-40 hex> or bare 40-hex) resolvable with git when the
  *   root is a git checkout (`<root>/.git`), otherwise a 7-40 hex commit/hash shape;
  * - a tracker id (ompkit-*, br-*, J-YYYY-MM-DD-N, bead:/issue:/br: id, Board/PR #N) or tracker link;
@@ -53,9 +54,9 @@ export function emptyPlanCitationReport(): PlanCitationReport {
 	return { status: "NOT_APPLICABLE", findings: [], lines_scanned: 0, load_bearing_claims: 0, target_statements: 0, resolved_citations: 0 };
 }
 
-const PATH_TOKEN_RE = /(?<![\w:/])((?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|jsonl|toml|md|mdx|py|rs|go|rb|sh|bash|yml|yaml|c|h|cc|cpp|hpp|java|swift|kt|css|scss|html|sql|lock|txt|cfg|ini|plist))(?![:\w])/g;
+const PATH_TOKEN_RE = /(?<![\w:./-])(\/?(?:[\w.-]+\/)*[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|jsonl|toml|md|mdx|py|rs|go|rb|sh|bash|yml|yaml|c|h|cc|cpp|hpp|java|swift|kt|css|scss|html|sql|lock|txt|cfg|ini|plist))(?![:\w])/g;
 const COMMAND_RE = /^(?:omp-kit|bun|git|br|npm|pnpm|yarn|sh|bash|node|python3?|cargo|go|gh|curl|rg)\b/;
-const PATH_LINE_RE = /(?<![\w:/])((?:[\w.-]+\/)*[\w.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?(?::\d+)?/g;
+const PATH_LINE_RE = /(?<![\w:./-])(\/?(?:[\w.-]+\/)*[\w.-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?(?::\d+)?/g;
 const VERSION_RE = /\b\d+\.\d+\.\d+\b/;
 const URL_RE = /https?:\/\/[^\s)]+/g;
 const FUTURE_RE = /\b(?:will|shall|going to|plans? to|eventually)\b/i;
@@ -113,19 +114,23 @@ function splitSentences(line: string): string[] {
 }
 type PathResolution = { ok: boolean; reason?: string };
 function resolvePathRange(root: string, pathText: string, start: number, end: number | null): PathResolution {
-	if (isAbsolute(pathText)) return { ok: false, reason: "absolute path is outside the repository" };
-	const absolute = resolve(root, pathText);
-	const rel = relative(root, absolute);
-	if (!rel || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return { ok: false, reason: "path escapes the repository root" };
+	const external = isAbsolute(pathText);
+	const absolute = external ? resolve(pathText) : resolve(root, pathText);
+	if (!external) {
+		const rel = relative(root, absolute);
+		if (!rel || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return { ok: false, reason: "path escapes the repository root" };
+	}
 	let stat;
 	try { stat = statSync(absolute); } catch { return { ok: false, reason: "file does not exist" }; }
 	if (!stat.isFile()) return { ok: false, reason: "path is not a regular file" };
-	let realRoot: string;
-	try { realRoot = realpathSync(root); } catch { realRoot = root; }
-	let realAbsolute: string;
-	try { realAbsolute = realpathSync(absolute); } catch { return { ok: false, reason: "file does not exist" }; }
-	const realRel = relative(realRoot, realAbsolute);
-	if (!realRel || realRel === ".." || realRel.startsWith(".." + sep) || isAbsolute(realRel)) return { ok: false, reason: "path escapes the repository root" };
+	if (!external) {
+		let realRoot: string;
+		try { realRoot = realpathSync(root); } catch { realRoot = root; }
+		let realAbsolute: string;
+		try { realAbsolute = realpathSync(absolute); } catch { return { ok: false, reason: "file does not exist" }; }
+		const realRel = relative(realRoot, realAbsolute);
+		if (!realRel || realRel === ".." || realRel.startsWith(".." + sep) || isAbsolute(realRel)) return { ok: false, reason: "path escapes the repository root" };
+	}
 	if (end === null && start === 1) return { ok: true };
 	let text: string;
 	try { text = readFileSync(absolute, "utf8"); } catch { return { ok: false, reason: "file is unreadable" }; }
@@ -210,7 +215,10 @@ function checkSentence(sentence: string, lineNumber: number, root: string, gitCa
 		if (!pathText || pathLinePaths.has(pathText) || citedPaths.has(pathText) || unresolvedPaths.has(pathText)) continue;
 		if (flagOperands.has(pathText) || VERSION_RE.test(pathText)) continue;
 		const existence = resolvePathRange(root, pathText, 1, null);
-		if (existence.ok) continue;
+		if (existence.ok) {
+			if (isAbsolute(pathText) && !citedPaths.has(pathText)) { citedPaths.add(pathText); resolvedCount++; }
+			continue;
+		}
 		unresolvedPaths.add(pathText);
 		report.findings.push({ code: "CITATION_UNRESOLVED", line: lineNumber, claim: sentence, artifact: pathText,
 			message: "referenced file " + pathText + " is unresolved: " + (existence.reason ?? "missing") + "; claim: " + sentence });
