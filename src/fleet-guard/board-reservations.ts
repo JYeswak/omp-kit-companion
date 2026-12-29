@@ -887,19 +887,19 @@ export class BoardReservations {
 		return this.listOpen(project, ended);
 	}
 
-	private verdict(holds: readonly Hold[], holder: string, path: string, bead = "") {
-		const conflicts = beadConflictsFor(holds, holder, path, bead, false, (a, b) => this.overlaps(a, b));
-		const covered = conflicts.length === 0 && holds.some((h) => h.holder === holder && h.exclusive && reservationPatternCovers(h.path, path));
+	private verdict(holds: readonly Hold[], holder: string | readonly string[], path: string, bead = "") {
+		const own = (h: Hold) => typeof holder === "string" ? h.holder === holder : holder.includes(h.holder);
+		const conflicts = holds.filter((h) => h.exclusive && this.overlaps(h.path, path) && (!own(h) || (bead !== "" && holdBead(h) !== "" && holdBead(h) !== bead)));
+		const covered = conflicts.length === 0 && holds.some((h) => own(h) && h.exclusive && reservationPatternCovers(h.path, path));
 		return { covered, conflicts };
 	}
-
 	/** Only hook checks may use complete, unexpired last-good evidence. */
-	async check(project: ReservationProject, holder: string, path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
+	async check(project: ReservationProject, holder: string | readonly string[], path: string): Promise<{ covered: boolean; conflicts: Hold[] }> {
 		return (await this.checkMany(project, holder, [path]))[0]!;
 	}
 
 	/** Judge all paths in one staged transaction against the same complete inventory. */
-	async checkMany(project: ReservationProject, holder: string, paths: readonly string[]): Promise<{ covered: boolean; conflicts: Hold[] }[]> {
+	async checkMany(project: ReservationProject, holder: string | readonly string[], paths: readonly string[]): Promise<{ covered: boolean; conflicts: Hold[] }[]> {
 		if (paths.length === 0) return [];
 		let scope: BoardScope;
 		try { scope = await resolveBoardScope(project); }

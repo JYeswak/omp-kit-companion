@@ -1,0 +1,1 @@
+- A task subagent that runs `omp-kit release --all` now releases only its own Board holds: `PI_SUBAGENT` or the task's `PI_SESSION_FILE` lineage gives it `<seat>/<task>` instead of the parent seat's name, so the parent seat's reservations remain and releasing them needs the parent itself.

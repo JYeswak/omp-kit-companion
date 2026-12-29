@@ -1,5 +1,6 @@
 // Seat-facing reservation verbs on the Board adapter (bead ompkit-tnqyr.3).
-import { realpathSync } from "node:fs";
+import { closeSync, constants, openSync, readSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import { BoardReservations, ReservationReleaseUnverified, resolveBoardScope } from "./fleet-guard/board-reservations.ts";
 import { beadOfReason } from "./fleet-guard/bead-holds.ts";
@@ -17,6 +18,79 @@ export interface ReservationRequest {
 	holder?: string;
 	/** `--stale MINUTES`: also list every open hold older than this. `true` is the flag with no value. */
 	stale?: string | true;
+	/** Environment to read the acting identity from; defaults to this process. */
+	env?: Record<string, string | undefined>;
+}
+
+interface SessionHead { id: string | null; parentSession: string | null; continuationOf: string | null }
+const SESSION_HEAD_BYTES = 8192;
+const TIMESTAMP_SESSION_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[A-Za-z0-9._-]+\.jsonl$/;
+const BOOLEAN_SUBAGENT = /^(?:1|true|yes|on)$/i;
+const OFF_SUBAGENT = /^(?:0|false|no|off)$/i;
+
+/** The session file's `type: session` header fields, from a bounded head read; null when absent or unreadable. */
+function readSessionHead(path: string | undefined): SessionHead | null {
+	if (!path || !isAbsolute(path)) return null;
+	let fd: number | null = null;
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+		const bytes = Buffer.alloc(SESSION_HEAD_BYTES);
+		const text = bytes.subarray(0, readSync(fd, bytes, 0, bytes.length, 0)).toString("utf8");
+		for (const line of text.split("\n")) {
+			if (!line) continue;
+			let record: unknown;
+			try { record = JSON.parse(line); } catch { continue; }
+			if (typeof record !== "object" || record === null) continue;
+			const row = record as Record<string, unknown>;
+			if (row.type !== "session") continue;
+			const field = (key: string) => typeof row[key] === "string" && (row[key] as string).trim() !== "" ? (row[key] as string).trim() : null;
+			return { id: field("id"), parentSession: field("parentSession"), continuationOf: field("continuationOf") };
+		}
+	} catch { /* unreadable session file carries no lineage marker */ }
+	finally {
+		if (fd !== null) { try { closeSync(fd); } catch { /* already closed */ } }
+	}
+	return null;
+}
+
+function safeTaskName(raw: string | null | undefined): string | null {
+	if (!raw) return null;
+	const name = raw.trim().slice(0, 64).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+	return name === "" ? null : name;
+}
+
+function storedSeatNameOf(env: Record<string, string | undefined>, sessionFile: string): string {
+	const head = readSessionHead(sessionFile);
+	return storedSessionSeatName({ ...env, PI_SESSION_FILE: sessionFile, PI_SESSION_ID: head?.id ?? "" }) ?? "";
+}
+
+export interface SubagentActor { parent: string; task: string; holder: string }
+
+/**
+ * SUBAGENTIDENT1: an OMP task subagent runs in-process under its parent seat's inherited AGENT_NAME, so the CLI
+ * gives it its own `<parent>/<task>` identity. A caller is marked by `PI_SUBAGENT` or by the task-session lineage
+ * omp writes: PI_SESSION_FILE's header names the parent session file, and the task transcript sits in the parent's
+ * artifacts directory (or is not a timestamped seat session file). The parent seat's own holds stay its own.
+ */
+export function subagentActor(env: Record<string, string | undefined> = process.env): SubagentActor | null {
+	const marker = env.PI_SUBAGENT?.trim() ?? "";
+	const marked = marker !== "" && !OFF_SUBAGENT.test(marker);
+	const sessionFile = env.PI_SESSION_FILE?.trim();
+	const file = sessionFile && isAbsolute(sessionFile) ? sessionFile : undefined;
+	const head = readSessionHead(file);
+	const lineageParent = head?.parentSession && isAbsolute(head.parentSession) && head.parentSession.endsWith(".jsonl") ? head.parentSession : null;
+	const lineage = head !== null && head.continuationOf === null && lineageParent !== null && file !== undefined
+		&& (resolve(dirname(file)) === resolve(lineageParent.slice(0, -".jsonl".length)) || !TIMESTAMP_SESSION_FILE.test(basename(file)));
+	if (!marked && !lineage) return null;
+	let parent = env.AGENT_NAME?.trim() ?? "";
+	if (!parent && lineageParent !== null) parent = storedSeatNameOf(env, lineageParent);
+	if (!parent && lineageParent === null) parent = storedSessionSeatName(env) ?? "";
+	let task = marked && !BOOLEAN_SUBAGENT.test(marker) ? safeTaskName(marker) : null;
+	if (task === null && file) task = safeTaskName(basename(file).replace(/\.jsonl$/, ""));
+	if (task === null && head?.id) task = safeTaskName(head.id);
+	if (task === null && env.PI_SESSION_ID) task = safeTaskName(env.PI_SESSION_ID);
+	if (task === null) task = "subagent";
+	return parent === "" ? { parent, task, holder: "" } : { parent, task, holder: `${parent}/${task}` };
 }
 
 /** A `--stale` limit: undefined when absent, null when it is not a whole number of minutes, else the limit. */
@@ -56,9 +130,23 @@ function isOvnfsCheckout(root: string): boolean {
 }
 
 export async function runReservation(req: ReservationRequest, board: BoardReservations = new BoardReservations()): Promise<ReservationOutcome> {
-	const holder = req.holder ?? (process.env.AGENT_NAME?.trim() || storedSessionSeatName(process.env) || "");
-	const root = projectRoot(req.project);
+	const env = req.env ?? process.env;
+	const actor = subagentActor(env);
 	const needHolder = req.verb !== "reservations" || req.checkStaged;
+	let holder: string;
+	if (actor) {
+		if (needHolder && !actor.holder) {
+			return { code: 1, data: { overall: "REFUSED" }, error: { code: "SUBAGENT_PARENT_UNKNOWN", message: "A task subagent is marked but its parent seat name cannot be read", remediation: "Run from a seat with AGENT_NAME set; nothing was changed." } };
+		}
+		const requested = req.holder?.trim();
+		if (needHolder && requested !== undefined && requested.toLowerCase() !== actor.holder.toLowerCase()) {
+			return { code: 1, data: { overall: "REFUSED" }, error: { code: "SUBAGENT_HOLDER_REFUSED", message: `A task subagent acts only as ${actor.holder}, never as ${requested}`, remediation: `Let the parent seat ${actor.parent} run the command itself, or act as ${actor.holder}; nothing was changed.` } };
+		}
+		holder = actor.holder;
+	} else {
+		holder = req.holder ?? (env.AGENT_NAME?.trim() || storedSessionSeatName(env) || "");
+	}
+	const root = projectRoot(req.project);
 	if (needHolder && !holder) {
 		return { code: 1, data: { overall: "REFUSED" }, error: { code: "AGENT_NAME_REQUIRED", message: "AGENT_NAME names the holder", remediation: "Run from a seat with AGENT_NAME set; nothing was changed." } };
 	}
@@ -83,7 +171,7 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 			const refused: Array<{ path: string; holders: string[] }> = [];
 			const contacts = new Set<string>();
 			const paths = stagedPaths(root);
-			const verdicts = await board.checkMany(project, holder, paths);
+			const verdicts = await board.checkMany(project, actor ? [holder, actor.parent] : holder, paths);
 			for (const [index, path] of paths.entries()) {
 				const conflicts = verdicts[index]!.conflicts;
 				for (const conflict of conflicts) contacts.add(conflict.holder);
