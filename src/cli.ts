@@ -4161,7 +4161,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					message: `${result.summary}; findings: ${result.findings.slice(0, 3).join("; ")}`,
 					remediation: "Read the summary row and findings; rerun after repairing the named input." }] };
 		}
-		if (job.name === "rch-reclaim-schedule") return import("./rch/reclaim-schedule.ts").then(m => m.runRchReclaimService(home, recordJobReceipt, runLoad)).finally(() => lock.release());
+		if (job.name === "rch-reclaim-schedule") return import("./rch/reclaim-schedule.ts").then(m => m.runRchReclaimService(home, recordJobReceipt, runLoad)).finally(() => lock.release()); if (job.name === "watcher-health") return import("./watcher-health-service.ts").then(m => m.runWatcherHealthService(home, recordJobReceipt, runLoad)).finally(() => lock.release());
 		const launcher = stableLauncher(home);
 		if (!executableFile(launcher)) {
 			lock.release();

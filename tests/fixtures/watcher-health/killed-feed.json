@@ -1,0 +1,5 @@
+{
+  "readings": [
+    { "name": "discovery-watcher", "status": "ok", "consecutiveFailures": 0, "lastRunAt": "2026-11-18T20:00:00Z" }
+  ]
+}

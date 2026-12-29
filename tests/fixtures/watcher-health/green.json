@@ -1,0 +1,7 @@
+{
+  "readings": [
+    { "name": "discovery-watcher", "status": "ok", "consecutiveFailures": 0, "lastRunAt": "2026-11-19T23:00:00Z" },
+    { "name": "upstream-watch", "status": "ok", "consecutiveFailures": 1, "lastRunAt": "2026-11-19T22:00:00Z" },
+    { "name": "skill-mine", "status": "paused", "consecutiveFailures": null, "lastRunAt": "2026-11-18T03:17:00Z" }
+  ]
+}
