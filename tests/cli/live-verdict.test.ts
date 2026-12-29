@@ -126,6 +126,7 @@ test("an advisory tool fire requires native execution and result for its exact c
 test("GOCONTINUE1: two scripted tool turns cannot substitute for the interruption follow-up", () => {
 	const goIndex = scenarios.findIndex((s: { id: string }) => s.id === "test-skip-go-edit-fire");
 	expect(goIndex).toBeGreaterThanOrEqual(0);
+	expect(scenarios[goIndex].expect.min_requests).toBe(3);
 	const { path, content } = scenarios[goIndex].turns[0].tool.args;
 	mkdirSync(join(project, "pkg"), { recursive: true });
 	writeFileSync(join(project, path), content);

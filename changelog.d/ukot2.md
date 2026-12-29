@@ -1,0 +1,1 @@
+- The Go edit tripwire fixture now records its three required main-model requests (initial write, interrupted edit, continuation echo), so a trace that stops after two tool turns fails live verification with the too-few-requests evidence.
