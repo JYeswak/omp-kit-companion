@@ -1,0 +1,6 @@
+{
+  "readings": [
+    { "name": "discovery-watcher", "status": "failing", "consecutiveFailures": 147, "failingSource": "skills.sh-hot", "lastRunAt": "2026-11-19T23:30:00Z" },
+    { "name": "skill-mine", "status": "failing", "consecutiveFailures": 4, "lastRunAt": "2026-11-19T03:17:00Z" }
+  ]
+}

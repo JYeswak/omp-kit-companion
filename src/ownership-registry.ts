@@ -414,6 +414,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one cursor per state root, rewritten in place; each run's receipt is a separate record", ownerBead: "ompkit-4ssfue.3",
 	},
 	{
+		id: "watcher-health-state", title: "Watcher health dedup state $XDG_STATE_HOME/omp-kit/watcher-health.json (watcher to bead id, failing class, updated time) written through <record>.tmp-<pid>",
+		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
+		writers: ["src/watcher-health-service.ts"],
+		cancel: "no cancel: the hourly probe rewrites watcher-health.json in place; deleting it only loses dedup and the stable watcher-health:<name> label adopts the open bead",
+		crash: "a crash between writeFileSync and renameSync leaves watcher-health.json.tmp-<pid>; the durable file keeps its last renamed value and the next run writes its own tmp name",
+		respawn: "the state is keyed by the state-root path, not pid or session, so the next hourly run resumes the same watcher-to-bead mapping; the pid names only the atomic-write temp",
+		terminal: { outcome: "self-heals", producer: "src/watcher-health-service.ts saveState on every filing or update plus the service job receipt" },
+		census: null, noCensus: "one small dedup map per state root, rewritten in place; nothing accumulates to count", ownerBead: "ompkit-v4bvp",
+	},
+	{
 		id: "ovnfs-census-state", title: "OVNFS checkout census state $XDG_STATE_HOME/omp-kit/ovnfs-census.json (scoped baselines) and chief signal checkout-census.json",
 		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
 		writers: ["src/checkout-census.ts"],
