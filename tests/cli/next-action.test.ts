@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildWakePacket, runNextActionSelftest, scriptTargets } from "../../src/next-action.ts";
+import { buildWakePacket, collectWakePacket, formatWakePacket, runNextActionSelftest, scriptTargets, type PacketConstraint } from "../../src/next-action.ts";
+import type { Adapters } from "../../src/next.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import kitGoalKeepalive, { GOAL_CONTINUE } from "../../extensions/kit-goal-keepalive.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 
 const root = join(import.meta.dir, "..", "..");
 const now = "2026-12-30T12:00:00Z";
-const constraint = { stage: "build", wip: 6, ageSeconds: 7200 };
+const constraint: PacketConstraint = { stage: "build", wip: 6, ageSeconds: 7200 };
 const OK_BOX = "- [ ] [a] [build] control: wake packet holds `bun test ./tests/cli/next-action.test.ts` -> rc 0";
 const row = (id: string, fields: Record<string, unknown> = {}) => ({
 	id, title: id, status: "open", assignee: null, labels: ["mission:demo"], priority: 2,
@@ -21,20 +23,53 @@ test("wake packet ranks own owed P0 first across reversed input and caps actions
 		row("own-p0", { assignee: "PLANT", status: "in_progress", labels: ["mission:demo", "pod:alpha"], priority: 0 }),
 		row("pod-p2", { labels: ["mission:demo", "pod:alpha"], priority: 2 }),
 	];
-	const packet = buildWakePacket({ seat: "PLANT", pod: "alpha", rows, constraint, now });
+	const packet = buildWakePacket({ seat: "PLANT", pod: "alpha", wipLimit: 10, rows, constraint, now });
 	expect(packet.actions.map(action => action.id)).toEqual(["own-p0", "pod-p1", "pod-p2"]);
 	expect(packet.actions[0]?.priority).toBe(0);
 	expect(packet.actions[0]?.valueClass).toBe("unblock-own");
 	expect(packet.reason).toBeNull();
 	expect(packet.constraint).toEqual(constraint);
-	const unranked = buildWakePacket({ seat: "PLANT", pod: "alpha", rows, constraint, now, disableRanking: true });
+	const unranked = buildWakePacket({ seat: "PLANT", pod: "alpha", wipLimit: 10, rows, constraint, now, disableRanking: true });
 	expect(unranked.actions[0]?.id).toBe("constraint");
 	expect(runNextActionSelftest().ok).toBe(true);
 }, fixtureDeadlineS() * 1000);
 
+test("claim requires resolved seat pod == row pod and current WIP strictly below the limit", () => {
+	const shapeRows = [
+		row("alpha-owed", { labels: ["mission:demo", "pod:alpha", "stage:build"], priority: 0 }),
+		row("beta-ready", { labels: ["mission:demo", "pod:beta", "stage:build"], priority: 1 }),
+		row("own-blocked", { assignee: "Beta", status: "blocked", labels: ["mission:demo", "pod:beta"], priority: 2 }),
+	];
+	const control = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: shapeRows, constraint, now });
+	expect(control.actions.find(action => action.id === "beta-ready")).toMatchObject({ station: "claim", valueClass: "pod-ready" });
+	expect(control.actions.find(action => action.id === "own-blocked")).toMatchObject({ station: "research", valueClass: "unblock-own" });
+	const foreign = control.actions.find(action => action.id === "alpha-owed");
+	expect(foreign?.station).not.toBe("claim");
+	expect(foreign).toMatchObject({ station: "research", valueClass: "relieve-constraint" });
+
+	const atLimitRows = [
+		row("beta-active", { status: "in_progress", assignee: "OtherSeat", labels: ["mission:demo", "pod:beta"], priority: 1 }),
+		row("beta-ready", { labels: ["mission:demo", "pod:beta", "stage:build"], priority: 0 }),
+	];
+	const atLimit = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: atLimitRows, constraint, now });
+	expect(atLimit.actions.find(action => action.id === "beta-ready")?.station).not.toBe("claim");
+	const saturated = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: atLimitRows, constraint: { ...constraint, stage: "review" }, now });
+	expect(saturated.actions).toEqual([]);
+	expect(saturated.reason).toContain("at WIP limit");
+
+	for (const packet of [
+		buildWakePacket({ seat: "Beta", pod: null, wipLimit: 1, rows: [shapeRows[1]!], constraint, now }),
+		buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: null, rows: [shapeRows[1]!], constraint, now }),
+	]) {
+		const action = packet.actions.find(item => item.id === "beta-ready");
+		expect(action?.station).not.toBe("claim");
+		expect(action?.valueClass).toBe("relieve-constraint");
+	}
+}, fixtureDeadlineS() * 1000);
+
 test("wake packet drops research older than 24 h and findings outside the seat pod or task", () => {
 	const packet = buildWakePacket({
-		seat: "PLANT", pod: "alpha", now, rows: [row("own-p0", { assignee: "PLANT", status: "in_progress", priority: 0 })],
+		seat: "PLANT", pod: "alpha", wipLimit: 10, now, rows: [row("own-p0", { assignee: "PLANT", status: "in_progress", priority: 0 })],
 		findings: [
 			{ title: "fresh", source: "https://example.invalid/fresh", date: "2026-12-30T10:00:00Z", pods: ["alpha"] },
 			{ title: "stale", source: "https://example.invalid/stale", date: "2026-12-29T10:00:00Z", pods: ["alpha"] },
@@ -47,7 +82,7 @@ test("wake packet drops research older than 24 h and findings outside the seat p
 
 test("no admissible work names every skip reason instead of a bare empty action", () => {
 	const packet = buildWakePacket({
-		seat: "CONTROL", pod: "alpha", now, constraint,
+		seat: "CONTROL", pod: "alpha", wipLimit: 10, now, constraint,
 		rows: [
 			row("other", { assignee: "OtherSeat" }),
 			row("closed", { status: "closed" }),
@@ -68,12 +103,12 @@ test("a command naming a missing script target is not executable eligible work",
 		const script = join(tmp.path, "check_sg_goal.py");
 		writeFileSync(script, "print('S1')\n");
 		const present = buildWakePacket({
-			seat: "PLANT", pod: "alpha", now, constraint,
+			seat: "PLANT", pod: "alpha", wipLimit: 10, now, constraint,
 			rows: [row("bound", { assignee: "PLANT", status: "in_progress", priority: 0, command: `python3 -B ${script} S1` })],
 		});
 		expect(present.actions[0]?.id).toBe("bound");
 		const missing = buildWakePacket({
-			seat: "PLANT", pod: "alpha", now, constraint,
+			seat: "PLANT", pod: "alpha", wipLimit: 10, now, constraint,
 			rows: [row("missing-s1", { assignee: "PLANT", status: "in_progress", priority: 0, command: `python3 -B ${join(tmp.path, "missing_sg_goal.py")} S1` })],
 		});
 		expect(missing.actions).toEqual([]);
@@ -82,6 +117,94 @@ test("a command naming a missing script target is not executable eligible work",
 	} finally {
 		tmp.cleanup();
 	}
+}, fixtureDeadlineS() * 1000);
+
+test("collectWakePacket provenance resolves OMP_KIT_POD and policy WIP limit without touching live state", async () => {
+	const tmp = ownedTmp("next-action-collector");
+	try {
+		mkdirSync(join(tmp.path, ".beads"), { recursive: true });
+		mkdirSync(join(tmp.path, ".omp"), { recursive: true });
+		writeFileSync(join(tmp.path, ".beads", "policy.yaml"), "wip_limit: 2\n");
+		writeFileSync(join(tmp.path, ".omp", "frontier-intake.json"), JSON.stringify({
+			items: [{ title: "beta delta", url: "https://example.invalid/beta", published_at: "2026-12-30T10:00:00Z", pods: ["beta"] }],
+		}));
+		const rows = [
+			row("beta-active", { status: "in_progress", assignee: "OtherSeat", labels: ["mission:demo", "pod:beta"], priority: 1 }),
+			row("beta-ready", { labels: ["mission:demo", "pod:beta"], priority: 0 }),
+		];
+		const adapters = { issues: async () => ({ status: "KNOWN" as const, source: "fixture issues", value: rows }) } as unknown as Adapters;
+		const collected = await collectWakePacket({ repo: tmp.path, seat: "Beta", env: { OMP_KIT_POD: "beta" },
+			adapters, now: Date.parse("2026-12-30T12:00:00Z") });
+		expect(collected.ok).toBe(true);
+		if (!collected.ok) throw Error(collected.reason);
+		expect(collected.packet.provenance).toMatchObject({
+			tracker: "fixture issues",
+			pod: { value: "beta", source: "OMP_KIT_POD" },
+			wipLimit: { value: 2 },
+			research: { items: 1 },
+		});
+		expect(collected.packet.findings.map(finding => finding.title)).toEqual(["beta delta"]);
+		expect(collected.packet.actions.find(action => action.id === "beta-ready")).toMatchObject({ station: "claim", valueClass: "pod-ready" });
+	} finally {
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS() * 1000);
+
+test("keepalive wake consumer carries the actual packet with the pod/WIP discriminator", async () => {
+	const rows = [
+		row("alpha-owed", { labels: ["mission:demo", "pod:alpha", "stage:build"], priority: 0 }),
+		row("beta-ready", { labels: ["mission:demo", "pod:beta"], priority: 1 }),
+	];
+	const packet = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows, constraint, now });
+	const handlers = new Map<string, (event: never, ctx: unknown) => unknown>();
+	const sent: { customType: string; content: string }[] = [];
+	await kitGoalKeepalive({
+		on(name, handler) { handlers.set(name, handler as (event: never, ctx: unknown) => unknown); },
+		sendMessage(message) { sent.push(message); },
+	}, {
+		env: { AGENT_NAME: "Beta" },
+		repo: "/fixture/repo",
+		next: async () => ({ code: 0, data: { next_action: null }, commands: [], verification: "UNVERIFIED", warnings: [] }),
+		wakePacket: () => formatWakePacket(packet),
+	} as never);
+	const ctx = { cwd: "/fixture/repo", isIdle: () => true, setTimeout: () => null, clearTimer: () => {} };
+	await handlers.get("goal_updated")?.({ goal: { id: "goal-1", status: "active" }, state: { enabled: true } } as never, ctx);
+	await handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: [{ type: "text", text: "ended" }] }] } as never, ctx);
+	const continuation = sent.find(message => message.customType === GOAL_CONTINUE);
+	expect(continuation?.content).toContain("NEXT-ACTION 1: beta-ready P1 [claim/pod-ready]");
+	expect(continuation?.content).toContain("alpha-owed");
+	expect(continuation?.content).not.toContain("NEXT-ACTION 1: alpha-owed");
+	expect(continuation?.content).not.toContain("[claim/pod-ready] alpha-owed");
+	expect(sent.some(message => message.customType === GOAL_CONTINUE)).toBe(true);
+}, fixtureDeadlineS() * 1000);
+
+test("keepalive periodic heartbeat wake also carries the packet", async () => {
+	const rows = [
+		row("alpha-owed", { labels: ["mission:demo", "pod:alpha", "stage:build"], priority: 0 }),
+		row("beta-ready", { labels: ["mission:demo", "pod:beta"], priority: 1 }),
+	];
+	const packet = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows, constraint, now });
+	const handlers = new Map<string, (event: never, ctx: unknown) => unknown>();
+	const sent: { customType: string; content: string }[] = [];
+	const armed: (() => void)[] = [];
+	await kitGoalKeepalive({
+		on(name, handler) { handlers.set(name, handler as (event: never, ctx: unknown) => unknown); },
+		sendMessage(message) { sent.push(message); },
+	}, {
+		env: { AGENT_NAME: "Beta" },
+		repo: "/fixture/repo",
+		next: async () => ({ code: 0, data: { next_action: null }, commands: [], verification: "UNVERIFIED", warnings: [] }),
+		wakePacket: () => formatWakePacket(packet),
+	} as never);
+	const ctx = { cwd: "/fixture/repo", isIdle: () => true, setTimeout(fn: () => void) { armed.push(fn); return fn; }, clearTimer() {} };
+	await handlers.get("goal_updated")?.({ goal: { id: "goal-1", status: "active" }, state: { enabled: true } } as never, ctx);
+	await handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: [{ type: "text", text: "ended" }] }] } as never, ctx);
+	expect(armed).toHaveLength(1);
+	armed[0]!();
+	for (let i = 0; i < 8; i++) await Promise.resolve();
+	const heartbeat = sent.find(message => message.customType === "kit-goal-keepalive");
+	expect(heartbeat?.content).toContain("NEXT-ACTION 1: beta-ready P1 [claim/pod-ready]");
+	expect(heartbeat?.content).toContain("alpha-owed");
 }, fixtureDeadlineS() * 1000);
 
 test("CLI pipeline next-action --selftest prints the planted PLANT/CONTROL/REMOVING checks and exits 0", async () => {
@@ -105,6 +228,9 @@ test("CLI pipeline next-action --selftest prints the planted PLANT/CONTROL/REMOV
 		expect(stdout).toContain("PLANT stale research delta older than 24 h excluded");
 		expect(stdout).toContain("CONTROL seat with no admissible work names reason");
 		expect(stdout).toContain("REMOVING the ranking fails the selftest");
+		expect(stdout).toContain("same-pod under limit is claim/pod-ready");
+		expect(stdout).toContain("unknown pod or unknown WIP limit is never a claim");
+		expect(existsSync(join(tmp, "unexpected"))).toBe(false);
 	} finally {
 		scratch.cleanup();
 	}

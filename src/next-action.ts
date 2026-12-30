@@ -9,19 +9,25 @@
  * that touch the seat's pod or task, each with source and date. Findings older
  * than 24 h are excluded. No admissible work must name the exact reason.
  *
- * A recommended action must be executable: a command that names a script path
- * which does not exist is not offered as eligible work; the row is skipped with
- * the missing target named. The selftest (pipeline next-action --selftest) runs
- * planted fixtures against this exact builder and proves the ranking is
- * load-bearing (removing it fails the packet check).
+ * A claim recommendation is authorized only when the resolved seat pod equals
+ * the resolved row pod AND the resolved pod WIP is strictly below the resolved
+ * limit. Missing pod or missing limit is never unlimited capacity: such a row
+ * can only be a non-claim constraint-relief recommendation when its stage is
+ * the measured constraint. A command naming a missing script target is never
+ * offered as eligible work.
+ *
+ * The selftest (pipeline next-action --selftest) runs planted fixtures against
+ * this exact builder, including the seat/pod/WIP discriminator and the
+ * ranking-removal control, without reading live state.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { sameSeatIdentity } from "./planning-convert.ts";
-import { realNextAdapters, type Observation } from "./next.ts";
+import { realNextAdapters, type Adapters, type Observation } from "./next.ts";
 import { acceptance, hasLabel, replayable } from "./next-action-settlement.ts";
 import { isRow, shell, type Row } from "./next-stage.ts";
+import { wipLimit } from "./kitlib/wip-limit.ts";
 import { isRecord } from "./type-guards.ts";
 
 const GATE_LABELS = ["human-gate", "owner-decision", "kind:process"] as const;
@@ -36,6 +42,12 @@ const SKIP = "no admissible ready work";
 export type PacketFinding = { title: string; source: string; date: string; pods?: readonly string[]; taskIds?: readonly string[] };
 export type PacketConstraint = { stage: string; wip: number; ageSeconds: number };
 export type ValueClass = "unblock-own" | "pod-ready" | "relieve-constraint";
+export type PacketProvenance = {
+	tracker: string;
+	pod: { value: string | null; source: string };
+	wipLimit: { value: number | null; source: string };
+	research: { path: string | null; items: number };
+};
 export type WakePacketAction = { id: string; title: string; priority: number; station: string; valueClass: ValueClass; why: string; command: string | null };
 export type WakePacketInput = {
 	seat: string;
@@ -50,6 +62,7 @@ export type WakePacketInput = {
 	repo?: string;
 	commandBase?: string;
 	commandExists?: (target: string) => boolean;
+	provenance?: PacketProvenance;
 	/** Mutation control for the selftest: an unranked packet must fail the ranking assertion. */
 	disableRanking?: boolean;
 };
@@ -61,6 +74,7 @@ export type WakePacket = {
 	findings: PacketFinding[];
 	reason: string | null;
 	skipped: { id: string; reason: string }[];
+	provenance?: PacketProvenance;
 };
 
 const CLASS_RANK: Record<ValueClass, number> = { "unblock-own": 0, "pod-ready": 1, "relieve-constraint": 2 };
@@ -132,11 +146,17 @@ function normalizeFindings(raw: readonly PacketFinding[] | undefined, seatPod: s
 	return kept;
 }
 
-/** Pure wake-packet builder shared by the CLI and the planted selftest. */
+const normalizedLimit = (value: number | null | undefined): number | null => {
+	const limit = Number(value);
+	return value != null && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : null;
+};
+
+/** Pure wake-packet builder shared by the CLI, consumers and the planted selftest. */
 export function buildWakePacket(input: WakePacketInput): WakePacket {
 	const nowMs = typeof input.now === "string" ? Date.parse(input.now) : typeof input.now === "number" ? input.now : Date.now();
 	const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
-	const seatPod = input.pod ?? null;
+	const seatPod = typeof input.pod === "string" && input.pod.trim() ? input.pod.trim() : null;
+	const limit = normalizedLimit(input.wipLimit);
 	const seatTaskIds = new Set<string>([...(input.taskIds ?? [])]);
 	for (const row of input.rows) if (seatMatches(row.assignee, input.seat)) seatTaskIds.add(row.id);
 	const constraint = input.constraint ?? deriveConstraint(input.rows, effectiveNow);
@@ -148,6 +168,7 @@ export function buildWakePacket(input: WakePacketInput): WakePacket {
 	}
 	const exists = input.commandExists ?? ((target: string) => existsSync(target));
 	const base = input.commandBase ?? process.cwd();
+	const inspect = (id: string): string | null => input.repo ? shell(["br", "show", id, "--db", join(input.repo, ".beads", "beads.db"), "--json"]) : null;
 	const skipped: WakePacket["skipped"] = [];
 	const candidates: WakePacketAction[] = [];
 	for (const row of input.rows) {
@@ -161,7 +182,7 @@ export function buildWakePacket(input: WakePacketInput): WakePacket {
 		if (gate) { skip(`label ${gate} needs an owner/human decision, not a worker claim`); continue; }
 		if (assignee && !seatMatches(assignee, input.seat)) { skip(`assigned to ${assignee}; owned work is never taken`); continue; }
 		if (!acceptance(row).trim() || !replayable(row)) { skip("missing or unreplayable acceptance criteria"); continue; }
-		const native = input.repo ? shell(["br", "show", id, "--db", join(input.repo, ".beads", "beads.db"), "--json"]) : null;
+		const native = inspect(id);
 		const command = commandOf(row, input) ?? native;
 		if (command) {
 			const missing = scriptTargets(command).find(token => {
@@ -172,37 +193,50 @@ export function buildWakePacket(input: WakePacketInput): WakePacket {
 		}
 		const own = assignee !== null && seatMatches(assignee, input.seat);
 		const rework = status === "rework" || hasLabel(row, "rework");
+		const title = typeof row.title === "string" ? row.title : id;
+		const priority = priorityOf(row);
 		if (status === "blocked") {
 			if (!own) { skip("status blocked is not claimable"); continue; }
-			candidates.push({ id, title: typeof row.title === "string" ? row.title : id, priority: priorityOf(row), station: "research", valueClass: "unblock-own", why: `unblock its own work on ${id}`, command });
+			candidates.push({ id, title, priority, station: "research", valueClass: "unblock-own", why: `unblock its own work on ${id}`, command });
 			continue;
 		}
 		if (status === "in_progress" || rework) {
 			if (!own) { skip(rework && !assignee ? "in rework; the owning seat must apply the requested rework first" : `status ${status} is not claimable`); continue; }
-			candidates.push({ id, title: typeof row.title === "string" ? row.title : id, priority: priorityOf(row), station: rework ? "rework" : "finish", valueClass: "unblock-own", why: `unblock its own work on ${id}`, command });
+			candidates.push({ id, title, priority, station: rework ? "rework" : "finish", valueClass: "unblock-own", why: `unblock its own work on ${id}`, command });
 			continue;
 		}
 		if (!["open", "ready"].includes(status)) { skip(`status ${status} is not claimable`); continue; }
+		const rowPod = podOf(row);
+		const podMatches = seatPod !== null && rowPod !== null && seatPod === rowPod;
+		const currentWip = rowPod !== null ? podWip.get(rowPod) ?? 0 : 0;
+		const belowLimit = limit !== null && currentWip < limit;
+		const claimAuthorized = podMatches && belowLimit;
 		if (own) {
-			candidates.push({ id, title: typeof row.title === "string" ? row.title : id, priority: priorityOf(row), station: "claim", valueClass: "unblock-own", why: `unblock its own owed work on ${id}`, command });
+			candidates.push({ id, title, priority, station: claimAuthorized ? "claim" : "research", valueClass: "unblock-own",
+				why: claimAuthorized ? `unblock its own owed work on ${id}`
+					: `unblock its own owed work on ${id}; claim not authorized (pod ${rowPod ?? "unknown"} vs seat pod ${seatPod ?? "unknown"}, WIP ${currentWip}/${limit ?? "unknown"})`,
+				command: claimAuthorized ? command : inspect(id) });
 			continue;
 		}
-		const rowPod = podOf(row);
-		const podEligible = seatPod === null || rowPod === null || rowPod === seatPod;
-		const currentWip = rowPod !== null ? podWip.get(rowPod) ?? 0 : 0;
-		const atWipLimit = input.wipLimit != null && rowPod !== null && currentWip >= input.wipLimit;
 		const stageMatch = constraint !== null && stageOf(row) === constraint.stage;
-		if (podEligible && !atWipLimit) {
-			candidates.push({ id, title: typeof row.title === "string" ? row.title : id, priority: priorityOf(row), station: "claim", valueClass: "pod-ready", why: `take the top ready item in pod ${rowPod ?? "unknown"}`, command });
+		if (claimAuthorized) {
+			candidates.push({ id, title, priority, station: "claim", valueClass: "pod-ready",
+				why: `take the top ready item in pod ${rowPod}`, command });
 			continue;
 		}
 		if (stageMatch && constraint) {
-			candidates.push({ id, title: typeof row.title === "string" ? row.title : id, priority: priorityOf(row), station: "claim", valueClass: "relieve-constraint", why: `relieve the measured conveyor constraint at ${constraint.stage}`, command });
+			candidates.push({ id, title, priority, station: "research", valueClass: "relieve-constraint",
+				why: `relieve the measured conveyor constraint at ${constraint.stage} on ${id} (no claim: pod ${rowPod ?? "unknown"} vs seat pod ${seatPod ?? "unknown"}, WIP ${currentWip}/${limit ?? "unknown"})`,
+				command: inspect(id) });
 			continue;
 		}
-		if (!podEligible) { skip(`belongs to pod ${rowPod}, not seat pod ${seatPod}`); continue; }
-		if (atWipLimit) { skip(`pod ${rowPod} at WIP limit ${currentWip}/${String(input.wipLimit)}`); continue; }
-		skip(`does not relieve the measured conveyor constraint at ${constraint?.stage ?? "none"}`);
+		if (!podMatches) {
+			skip(seatPod === null ? `seat pod unresolved; no claim authorized for row pod ${rowPod ?? "unknown"}` : `belongs to pod ${rowPod ?? "unknown"}, not seat pod ${seatPod}; no claim authorized`);
+		} else if (limit === null) {
+			skip(`WIP limit unresolved for pod ${rowPod ?? "unknown"}; no claim authorized`);
+		} else if (!belowLimit) {
+			skip(`pod ${rowPod} at WIP limit ${currentWip}/${limit}; no claim authorized`);
+		}
 	}
 	const ranked = input.disableRanking
 		? [...candidates]
@@ -214,7 +248,8 @@ export function buildWakePacket(input: WakePacketInput): WakePacket {
 		: skipped.length
 			? `${SKIP}: ${skipped.slice(0, MAX_SKIP_REASONS).map(line => `${line.id}: ${line.reason}`).join("; ")}`
 			: `${SKIP}: tracker returned 0 rows and named no refused row`;
-	return { seat: input.seat, now: new Date(effectiveNow).toISOString(), actions, constraint, findings, reason, skipped };
+	return { seat: input.seat, now: new Date(effectiveNow).toISOString(), actions, constraint, findings, reason, skipped,
+		...(input.provenance ? { provenance: input.provenance } : {}) };
 }
 
 export function formatWakePacket(packet: WakePacket): string {
@@ -223,6 +258,7 @@ export function formatWakePacket(packet: WakePacket): string {
 	for (const [index, action] of packet.actions.entries())
 		lines.push(`NEXT-ACTION ${index + 1}: ${action.id} P${action.priority} [${action.station}/${action.valueClass}] ${action.why}${action.command ? ` -> ${action.command}` : ""}`);
 	if (packet.constraint) lines.push(`CONSTRAINT ${packet.constraint.stage}: wip=${packet.constraint.wip} age=${packet.constraint.ageSeconds}s`);
+	if (packet.provenance) lines.push(`PROVENANCE tracker=${packet.provenance.tracker} pod=${packet.provenance.pod.value ?? "unresolved"}(${packet.provenance.pod.source}) wipLimit=${packet.provenance.wipLimit.value ?? "unresolved"}(${packet.provenance.wipLimit.source}) research=${packet.provenance.research.path ?? "none"}:${packet.provenance.research.items}`);
 	for (const finding of packet.findings) lines.push(`RESEARCH ${finding.date} ${finding.title} [${finding.source}]`);
 	return lines.join("\n");
 }
@@ -233,7 +269,7 @@ function fixtureRow(id: string, fields: Record<string, unknown> = {}): Row {
 		acceptance_criteria: OK_BOX, updated_at: "2026-12-30T11:00:00Z", ...fields } as Row;
 }
 
-/** Planted fixtures and the mutation control; pure, deterministic, no live state. */
+/** Planted fixtures and the mutation controls; pure, deterministic, no live state. */
 export function runNextActionSelftest(): { ok: boolean; lines: string[]; failures: string[] } {
 	const now = "2026-12-30T12:00:00Z";
 	const lines: string[] = [];
@@ -250,7 +286,7 @@ export function runNextActionSelftest(): { ok: boolean; lines: string[]; failure
 		fixtureRow("plant-p0", { assignee: "PLANT", status: "in_progress", labels: ["mission:demo", "pod:alpha"], priority: 0 }),
 		fixtureRow("plant-pod-p2", { labels: ["mission:demo", "pod:alpha"], priority: 2 }),
 	];
-	const plantInput: WakePacketInput = { seat: "PLANT", pod: "alpha", rows: plantRows, constraint, now };
+	const plantInput: WakePacketInput = { seat: "PLANT", pod: "alpha", wipLimit: 10, rows: plantRows, constraint, now };
 	const plant = buildWakePacket(plantInput);
 	check(plant.actions.length === MAX_ACTIONS && plant.actions[0]?.id === "plant-p0" && plant.actions[0]?.priority === 0,
 		`PLANT turn ended with P0 owed yields packet with top P0: ${plant.actions[0]?.id ?? "none"} P${String(plant.actions[0]?.priority ?? "?")} (top ${plant.actions.length} of ${plantRows.length} admissible actions)`,
@@ -261,7 +297,7 @@ export function runNextActionSelftest(): { ok: boolean; lines: string[]; failure
 		{ title: "stale frontier delta", source: "https://example.invalid/stale", date: "2026-12-29T10:00:00Z", pods: ["alpha"] },
 		{ title: "other pod delta", source: "https://example.invalid/other", date: "2026-12-30T10:00:00Z", pods: ["gamma"] },
 	];
-	const research = buildWakePacket({ seat: "PLANT", pod: "alpha", rows: staleRows, constraint, findings, now });
+	const research = buildWakePacket({ seat: "PLANT", pod: "alpha", wipLimit: 10, rows: staleRows, constraint, findings, now });
 	const keptTitles = research.findings.map(finding => finding.title);
 	const freshKept = research.findings.some(finding => finding.title === "fresh frontier delta" && finding.source === "https://example.invalid/fresh" && finding.date === "2026-12-30T10:00:00Z");
 	const staleDropped = !keptTitles.includes("stale frontier delta") && !keptTitles.includes("other pod delta");
@@ -274,7 +310,7 @@ export function runNextActionSelftest(): { ok: boolean; lines: string[]; failure
 		fixtureRow("control-gate", { labels: ["mission:demo", "owner-decision"] }),
 		fixtureRow("control-empty", { acceptance_criteria: "" }),
 	];
-	const control = buildWakePacket({ seat: "CONTROL", pod: "alpha", rows: controlRows, constraint, now });
+	const control = buildWakePacket({ seat: "CONTROL", pod: "alpha", wipLimit: 10, rows: controlRows, constraint, now });
 	const reasonNames = control.reason !== null && control.reason.startsWith(`${SKIP}:`)
 		&& control.reason.includes("assigned to OtherSeat") && control.reason.includes("status closed")
 		&& control.reason.includes("missing or unreplayable acceptance criteria");
@@ -282,7 +318,7 @@ export function runNextActionSelftest(): { ok: boolean; lines: string[]; failure
 		`CONTROL seat with no admissible work names reason: ${control.reason ?? "none"}`,
 		`CONTROL seat with no admissible work did not name the exact reason: ${control.reason ?? "none"}`);
 	const missingCommand = buildWakePacket({
-		seat: "PLANT", pod: "alpha", now, constraint,
+		seat: "PLANT", pod: "alpha", wipLimit: 10, now, constraint,
 		rows: [fixtureRow("sg-s1", { assignee: "PLANT", priority: 0, command: "python3 -B fixtures-missing/check_sg_goal.py S1" })],
 		commandExists: () => false,
 	});
@@ -290,6 +326,40 @@ export function runNextActionSelftest(): { ok: boolean; lines: string[]; failure
 	check(boundSkipped,
 		`PLANT missing command target is not executable eligible work: ${missingCommand.skipped[0]?.reason ?? "none"}`,
 		"PLANT missing command target was still offered as an eligible action");
+	const shapeRows: Row[] = [
+		fixtureRow("alpha-owed", { labels: ["mission:demo", "pod:alpha", "stage:build"], priority: 0 }),
+		fixtureRow("beta-ready", { labels: ["mission:demo", "pod:beta"], priority: 1 }),
+		fixtureRow("own-blocked", { assignee: "Beta", status: "blocked", labels: ["mission:demo", "pod:beta"], priority: 2 }),
+	];
+	const shape = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: shapeRows, constraint, now });
+	const alphaAction = shape.actions.find(action => action.id === "alpha-owed");
+	const betaAction = shape.actions.find(action => action.id === "beta-ready");
+	const ownAction = shape.actions.find(action => action.id === "own-blocked");
+	const crossNonClaim = alphaAction === undefined || (alphaAction.station !== "claim" && alphaAction.valueClass === "relieve-constraint");
+	const samePodControl = betaAction?.station === "claim" && betaAction?.valueClass === "pod-ready" && ownAction?.valueClass === "unblock-own";
+	check(crossNonClaim && samePodControl,
+		`CONTROL same-pod under limit is claim/pod-ready and own blocked work is unblock-own; cross-pod row is relief-only (${alphaAction ? `${alphaAction.station}/${alphaAction.valueClass}` : "absent"})`,
+		`seat/pod discriminator failed: alpha=${alphaAction?.station ?? "absent"}/${alphaAction?.valueClass ?? "-"} beta=${betaAction?.station ?? "absent"}/${betaAction?.valueClass ?? "-"} own=${ownAction?.station ?? "absent"}/${ownAction?.valueClass ?? "-"}`);
+	const atLimitRows: Row[] = [
+		fixtureRow("beta-active", { status: "in_progress", assignee: "OtherSeat", labels: ["mission:demo", "pod:beta"], priority: 1 }),
+		fixtureRow("beta-ready", { labels: ["mission:demo", "pod:beta", "stage:build"], priority: 0 }),
+	];
+	const atLimit = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: atLimitRows, constraint, now });
+	const atLimitAction = atLimit.actions.find(action => action.id === "beta-ready");
+	const atLimitOk = atLimitAction === undefined || (atLimitAction.station !== "claim" && atLimitAction.valueClass === "relieve-constraint");
+	const saturated = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows: atLimitRows, constraint: { ...constraint, stage: "review" }, now });
+	check(atLimitOk && saturated.actions.length === 0,
+		`PLANT at-limit ready row is never a claim (${atLimitAction ? `${atLimitAction.station}/${atLimitAction.valueClass}` : "absent"}); saturated no-constraint row yields no action`,
+		`at-limit discriminator failed: action=${atLimitAction?.station ?? "absent"}/${atLimitAction?.valueClass ?? "-"} saturated=${saturated.actions.length}`);
+	const unknownPod = buildWakePacket({ seat: "Beta", pod: null, wipLimit: 1, rows: [fixtureRow("beta-ready", { labels: ["mission:demo", "pod:beta", "stage:build"], priority: 0 })], constraint, now });
+	const unknownLimit = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: null, rows: [fixtureRow("beta-ready", { labels: ["mission:demo", "pod:beta", "stage:build"], priority: 0 })], constraint, now });
+	const unknownOk = [unknownPod, unknownLimit].every(packet => {
+		const action = packet.actions.find(item => item.id === "beta-ready");
+		return action === undefined || (action.station !== "claim" && action.valueClass === "relieve-constraint");
+	});
+	check(unknownOk,
+		"PLANT unknown pod or unknown WIP limit is never a claim; only a matching-stage relief recommendation remains",
+		`unknown authority accepted: pod=${unknownPod.actions[0]?.station ?? "absent"}/${unknownPod.actions[0]?.valueClass ?? "-"} limit=${unknownLimit.actions[0]?.station ?? "absent"}/${unknownLimit.actions[0]?.valueClass ?? "-"}`);
 	const unranked = buildWakePacket({ ...plantInput, disableRanking: true });
 	const unrankedTop = unranked.actions[0];
 	const rankingRemovedFails = unrankedTop?.id !== "plant-p0" || unrankedTop?.priority !== 0;
@@ -328,6 +398,59 @@ function readResearchInput(path: string): { items?: PacketFinding[]; error?: str
 	}
 }
 
+export type WakeCollectOptions = {
+	repo: string;
+	seat: string;
+	env?: Record<string, string | undefined>;
+	pod?: string | null;
+	wipLimit?: number | null;
+	researchPath?: string | null;
+	adapters?: Adapters;
+	now?: number;
+};
+export type WakeCollectResult = { ok: true; packet: WakePacket } | { ok: false; reason: string };
+
+/** Read-only live inputs for a wake packet: bounded tracker read, resolved pod/limit, optional frontier file. */
+export async function collectWakePacket(options: WakeCollectOptions): Promise<WakeCollectResult> {
+	const env = options.env ?? process.env;
+	const repo = resolve(options.repo);
+	const adapters = options.adapters ?? realNextAdapters();
+	let fact: Observation;
+	try { fact = await adapters.issues({ repo, agent: options.seat }); }
+	catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
+	if (fact.status === "UNKNOWN") return { ok: false, reason: fact.reason };
+	if (!Array.isArray(fact.value) || !fact.value.every(isRow)) return { ok: false, reason: "malformed tracker rows" };
+	const envPod = typeof env.OMP_KIT_POD === "string" && env.OMP_KIT_POD.trim() ? env.OMP_KIT_POD.trim() : null;
+	const pod = options.pod !== undefined ? (options.pod?.trim() || null) : envPod;
+	const podSource = options.pod !== undefined ? "--pod" : envPod ? "OMP_KIT_POD" : "unresolved";
+	let limit = normalizedLimit(options.wipLimit);
+	let limitSource = "--wip-limit";
+	if (limit === null) {
+		limit = await wipLimit(repo, env);
+		limitSource = typeof env.OMP_KIT_WIP_LIMIT === "string" && env.OMP_KIT_WIP_LIMIT !== "" ? "OMP_KIT_WIP_LIMIT" : ".beads/policy.yaml or default";
+	}
+	const researchPath = options.researchPath !== undefined
+		? (options.researchPath && options.researchPath.trim() ? options.researchPath : null)
+		: (typeof env.OMP_KIT_RESEARCH_DELTA === "string" && env.OMP_KIT_RESEARCH_DELTA.trim() ? env.OMP_KIT_RESEARCH_DELTA
+			: existsSync(join(repo, ".omp", "frontier-intake.json")) ? join(repo, ".omp", "frontier-intake.json") : null);
+	let findings: PacketFinding[] = [];
+	let researchUsed: string | null = null;
+	if (researchPath !== null) {
+		const read = readResearchInput(researchPath);
+		if (!read.error) { findings = read.items ?? []; researchUsed = researchPath; }
+	}
+	const packet = buildWakePacket({ seat: options.seat, rows: fact.value, findings, repo, commandBase: repo, pod, wipLimit: limit,
+		now: options.now ?? Date.now(),
+		provenance: { tracker: fact.source, pod: { value: pod, source: podSource }, wipLimit: { value: limit, source: limitSource },
+			research: { path: researchUsed, items: findings.length } } });
+	return { ok: true, packet };
+}
+
+export async function collectWakePacketText(options: WakeCollectOptions): Promise<string | null> {
+	const result = await collectWakePacket(options);
+	return result.ok ? formatWakePacket(result.packet) : null;
+}
+
 export async function nextActionCommand(request: ParsedCommand): Promise<CliResult> {
 	if (request.flags.has("--selftest")) {
 		const result = runNextActionSelftest();
@@ -335,7 +458,7 @@ export async function nextActionCommand(request: ParsedCommand): Promise<CliResu
 		if (!result.ok)
 			return { code: 1, data: { overall: "SELFTEST_FAIL", text },
 				errors: [{ code: "NEXT_ACTION_SELFTEST_FAILED", message: result.failures.join("\n") || "wake-packet selftest failed",
-					remediation: "Fix the wake-packet ranking, stale-delta filter, executable binding or no-work reason; nothing was changed." }], verification: "PERFORMED" };
+					remediation: "Fix the wake-packet ranking, pod/WIP discriminator, stale-delta filter, executable binding or no-work reason; nothing was changed." }], verification: "PERFORMED" };
 		return { code: 0, data: { overall: "SELFTEST_PASS", text }, verification: "PERFORMED" };
 	}
 	const seatFlag = request.flags.get("--seat");
@@ -345,31 +468,24 @@ export async function nextActionCommand(request: ParsedCommand): Promise<CliResu
 			errors: [{ code: "MISSING_SEAT", message: "pipeline next-action needs a seat", remediation: "Pass --seat NAME or set AGENT_NAME; the packet is built for one seat." }], verification: "NOT_RUN" };
 	const repoFlag = request.flags.get("--repo");
 	const repo = resolve(typeof repoFlag === "string" && repoFlag ? repoFlag : process.cwd());
-	let rows: Row[];
-	try {
-		const fact: Observation = await realNextAdapters().issues({ repo, agent: seat });
-		if (fact.status === "UNKNOWN")
-			return { code: 1, data: { overall: "UNKNOWN", reason: fact.reason, text: `UNKNOWN: tracker unavailable — ${fact.reason}` },
-				errors: [{ code: "TRACKER_UNKNOWN", message: fact.reason, remediation: "Restore the repository tracker, then rerun; no eligible-work claim was made." }], verification: "UNVERIFIED" };
-		if (!Array.isArray(fact.value) || !fact.value.every(isRow))
-			return { code: 1, data: { overall: "UNKNOWN", reason: "malformed tracker rows", text: "UNKNOWN: malformed tracker rows" },
-				errors: [{ code: "TRACKER_MALFORMED", message: "malformed tracker rows", remediation: "Repair the tracker read; no eligible-work claim was made." }], verification: "UNVERIFIED" };
-		rows = fact.value;
-	} catch (error) {
-		const reason = error instanceof Error ? error.message : String(error);
-		return { code: 1, data: { overall: "UNKNOWN", reason, text: `UNKNOWN: tracker unavailable — ${reason}` },
-			errors: [{ code: "TRACKER_UNKNOWN", message: reason, remediation: "Restore the repository tracker, then rerun; no eligible-work claim was made." }], verification: "UNVERIFIED" };
+	const podFlag = request.flags.get("--pod");
+	const pod = typeof podFlag === "string" ? podFlag.trim() : undefined;
+	const limitFlag = request.flags.get("--wip-limit");
+	let limit: number | undefined;
+	if (limitFlag !== undefined) {
+		const parsed = typeof limitFlag === "string" ? Number(limitFlag) : Number.NaN;
+		if (!Number.isFinite(parsed) || parsed <= 0)
+			return { code: 2, data: { overall: "NOT_RUN" },
+				errors: [{ code: "INVALID_WIP_LIMIT", message: "--wip-limit must be a positive integer", remediation: "Pass --wip-limit N with N >= 1; no packet was built." }], verification: "NOT_RUN" };
+		limit = Math.floor(parsed);
 	}
-	const warnings: string[] = [];
-	let findings: PacketFinding[] = [];
 	const researchFlag = request.flags.get("--research");
-	if (typeof researchFlag === "string" && researchFlag.trim()) {
-		const researchPath = isAbsolute(researchFlag) ? researchFlag : resolve(repo, researchFlag);
-		const read = readResearchInput(researchPath);
-		if (read.error) warnings.push(`research: ${read.error}; ranking continues without research findings`);
-		else findings = read.items ?? [];
-	}
-	const packet = buildWakePacket({ seat, rows, findings, repo, commandBase: repo, now: Date.now() });
+	const researchPath = typeof researchFlag === "string" && researchFlag.trim() ? (isAbsolute(researchFlag) ? researchFlag : resolve(repo, researchFlag)) : undefined;
+	const collected = await collectWakePacket({ repo, seat, env: process.env, ...(pod !== undefined ? { pod } : {}), ...(limit !== undefined ? { wipLimit: limit } : {}), ...(researchPath !== undefined ? { researchPath } : {}) });
+	if (!collected.ok)
+		return { code: 1, data: { overall: "UNKNOWN", reason: collected.reason, text: `UNKNOWN: tracker unavailable — ${collected.reason}` },
+			errors: [{ code: "TRACKER_UNKNOWN", message: collected.reason, remediation: "Restore the repository tracker, then rerun; no eligible-work claim was made." }], verification: "UNVERIFIED" };
+	const packet = collected.packet;
 	const text = formatWakePacket(packet);
-	return { code: 0, data: { overall: packet.actions.length ? "OK" : "NO_ELIGIBLE_WORK", seat, repo, packet, text }, warnings, verification: "UNVERIFIED" };
+	return { code: 0, data: { overall: packet.actions.length ? "OK" : "NO_ELIGIBLE_WORK", seat, repo, packet, text }, warnings: [], verification: "UNVERIFIED" };
 }
