@@ -1,0 +1,8 @@
+name = "ompkit_wave1"
+version = "0.1.0"
+defaultTargets = ["OmpKit"]
+
+[[lean_lib]]
+name = "OmpKit"
+globs = ["OmpKit", "OmpKit.Decision", "OmpKit.Evidence", "OmpKit.Planning", "OmpKit.Currency", "OmpKit.Cases", "OmpKit.OracleSupport", "OmpKit.Spec.+", "OmpKit.Oracle.+"]
+leanOptions = { warningAsError = true }
