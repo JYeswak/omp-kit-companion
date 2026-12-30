@@ -98,7 +98,7 @@ OWN_WORK=0
 ADMISSION=0; FAST_ONLY=${FRESH_GATE_FAST_ONLY:-0}; [ "${OMP_KIT_LAND_GATE_ORIGIN:-}" = land ] && FAST_ONLY=1
 
 usage() {
-	echo "usage: fresh-gate.sh --selftest | --test-workers | [--fast-only] [--admission] --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2
+	echo "usage: fresh-gate.sh --selftest | --test-workers | [--fast-only] [--admission] --commit SHA [--base SHA] [--changed-file PATH ...] | --archive-dir DIR [--changed-file PATH ...]" >&2; echo "runner tree: the gate runs its selected tests in the exact-commit archive (--archive-dir DIR, or a private work archive under the local gate-work root for --commit); the gate prints 'FRESH-GATE: runner tree=<path>' before focused tests so an inherited-red refusal is distinguishable from a change-caused one." >&2
 }
 
 fail() {
@@ -1683,7 +1683,7 @@ gate_staged() {
 }
 
 gate_focused() {
-	expand_changed_with_importers || return $?
+	[ -z "${ARCHIVE_DIR:-}" ] || [ "${FRESH_GATE_RUNNER_TREE_NAMED:-0}" = 1 ] || { echo "FRESH-GATE: runner tree=${ARCHIVE_DIR:-}"; FRESH_GATE_RUNNER_TREE_NAMED=1; }; expand_changed_with_importers || return $?
 	focus_tests=
 	needs_shell=0
 	needs_actionlint=0
@@ -2393,7 +2393,7 @@ run_admission() {
 }
 
 run_gate() {
-	gate_started_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	[ -z "${ARCHIVE_DIR:-}" ] || [ "${FRESH_GATE_RUNNER_TREE_NAMED:-0}" = 1 ] || { echo "FRESH-GATE: runner tree=${ARCHIVE_DIR:-}"; FRESH_GATE_RUNNER_TREE_NAMED=1; }; gate_started_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
 	gate_load_start=$(python3 -c 'import os,json; print(json.dumps(os.getloadavg()))')
 	gate_judge_id=$(python3 "$SCRIPT_DIR/suite-metrics.py" identity --root "$SCRIPT_DIR/.." --scope focused) || return 1
 	gate_defer_record=1
