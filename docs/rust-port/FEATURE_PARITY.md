@@ -4,7 +4,7 @@ status: draft
 
 # Conveyor Feature-Parity Matrix
 
-**Reference boundary.** This matrix inventories behavior in `docs/rust-port/EXISTING_CONVEYOR_STRUCTURE.md` §§3–8, against the current `tests/pipeline/` suite. `TS test` names are exact test titles, but those tests use a synthetic `ParsedCommand` and call `pipelineCommand` directly (`tests/pipeline/harness.ts:398-417`); they do **not** establish public CLI parser/envelope coverage. `NONE` means no test in the assigned `tests/pipeline/` suite covers that behavior. Rows explicitly marked *unlanded* describe the `cancel-76zaf` proposal, not current `origin/main` behavior.
+**Reference boundary.** This matrix inventories behavior in `docs/rust-port/EXISTING_CONVEYOR_STRUCTURE.md` §§3–8, against the current `tests/pipeline/` suite. `TS test` names are exact test titles, but those tests use a synthetic `ParsedCommand` and call `pipelineCommand` directly (`tests/pipeline/harness.ts:398-417`); they do **not** establish public CLI parser/envelope coverage. `NONE` means no test in the assigned `tests/pipeline/` suite covers that behavior. Rows explicitly marked *pending* describe the `src` proposal, not current `origin/main` behavior.
 In table citations, `…:L-L` is shorthand for `EXISTING_CONVEYOR_STRUCTURE.md:L-L` in that same `docs/rust-port/` directory.
 
 
@@ -14,7 +14,7 @@ In table citations, `…:L-L` is shorthand for `EXISTING_CONVEYOR_STRUCTURE.md:L
 
 | Behavior | Spec section | TS test that covers it today | Rust status | Conformance method |
 |---|---|---|---|---|
-| State families and terminal predicate: station states, `DEFERRED:*`, `CLOSED`, `BLOCKED:*`, `PARKED:*`; `CANCELLED:*` is unlanded | §3.1, §4.1–4.2 (`EXISTING_CONVEYOR_STRUCTURE.md:158-173,335-342`) | `run.test.ts:happy path drives all six stations with zero real model calls`; `terminal-release.test.ts:BLOCKED after claim parks the bead blocked with no assignee, recorded in the ledger` (no CANCELLED test) | not started | Golden JSON + differential driver |
+| State families and terminal predicate: station states, `DEFERRED:*`, `CLOSED`, `BLOCKED:*`, `PARKED:*`; `CANCELLED:*` is pending | §3.1, §4.1–4.2 (`EXISTING_CONVEYOR_STRUCTURE.md:158-173,335-342`) | `run.test.ts:happy path drives all six stations with zero real model calls`; `terminal-release.test.ts:BLOCKED after claim parks the bead blocked with no assignee, recorded in the ledger` (no CANCELLED test) | not started | Golden JSON + differential driver |
 | No ledger → v1 ledger in `ADMITTED` | §3.2 (`…:175-180`) | `run.test.ts:happy path drives all six stations with zero real model calls` | not started | Golden JSON + differential driver |
 | `ADMITTED` preflight failure → `BLOCKED:needs-spec` | §3.2 (`…:180`) | `admit-defer.test.ts:admit gates (load, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal`; `negatives.test.ts:planted: bead without control is needs-spec with no Board wake` | not started | Planted negative + differential driver |
 | `ADMITTED` transient gate/operation refusal → `DEFERRED:*`; terminal refusal → `BLOCKED:*` | §3.2–3.3 (`…:181,215-241`) | `admit-defer.test.ts:admit gates (load, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal`; `admit-mount.test.ts:a dead checkout mount defers the run with the probe output, creates nothing, and the next tick proceeds once it is back` | not started | Planted negative + differential driver |
@@ -34,7 +34,7 @@ In table citations, `…:L-L` is shorthand for `EXISTING_CONVEYOR_STRUCTURE.md:L
 | Installed live replay/tick fails → `BLOCKED:live-replay-fail` or `BLOCKED:live-tick` | §3.2 (`…:195`) | `live-station.test.ts:a live box that fails on the installed CLI blocks the bead and closes nothing` | not started | Planted negative |
 | Deferred explicit resume/serve tick uses `deferredFrom`, fallback `ADMITTED`, clears deferral fields before station resumes | §3.2–3.3 (`…:196,201-219`) | `admit-defer.test.ts:admit gates (load, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal`; `replay-env.test.ts:a box that misses at the candidate and at the parent defers DEFERRED:replay-env, keeps the candidate, and resume re-runs the replay` | not started | Golden ledger + differential driver |
 | Existing terminal ledger short-circuits roles; `--new-attempt` archives eligible non-closed terminal state | §3.2, §3.4 (`…:197,243-249`) | `terminal-release.test.ts:PARKED run is parked blocked too, and a plain rerun is refused naming --new-attempt`; **NONE for archive/new-attempt transition** | not started | Golden JSON + differential driver |
-| Operator cancel cleanup → terminal `CANCELLED:operator` (unlanded); cancelled ledger is immutable to normal run/resume | §3.2, §3.4 (`…:198-199,249`) | **NONE** (unlanded cancel tests live outside current `tests/pipeline/`) | not started | Lab interleaving + differential driver |
+| Operator cancel cleanup → terminal `CANCELLED:operator` (landed); cancelled ledger is immutable to normal run/resume | §3.2, §3.4 (`…:198-199,249`) | **NONE** (pending cancel tests live outside current `tests/pipeline/`) | not started | Lab interleaving + differential driver |
 | `DEFER_RESUME_STATE` mapping: ADMITTED→ADMITTED; RESERVING→REVIEWING; LANDING→LANDING; VERIFYING→VERIFYING; REPLAYING→REVIEWING | §3.2 (`…:201-213`) | Tests cover selected deferred cases above; **NONE** for exhaustive map table | not started | Golden ledger + differential driver |
 | Deferral ticks increment only for same station, retain series `since`, suppress duplicate event for repeated same code, replace reason on changed code, terminate only at `ticks > maxTicks` | §3.3 (`…:215-219`) | `admit-unresolved.test.ts:past PIPELINE_DEFER_MAX_TICKS the unconfirmed reservation ends BLOCKED:reservation with the tick count and one Board mention`; `admit-defer.test.ts:land-converge-busy: a land refused for the converge lock defers, retries only the land, and ends BLOCKED:land-1 past the tick limit` | not started | Golden ledger + planted negative |
 | `admit:concurrency` defer and tick-limit block | §3.3 (`…:223-226`) | `admit-defer.test.ts:admit gates (load, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal`; `admit-defer.test.ts:six-deferred beads are admitted in cap-sized batches, none refused admit:concurrency by another's deferred ledger` | not started | Planted negative |
@@ -143,7 +143,7 @@ In table citations, `…:L-L` is shorthand for `EXISTING_CONVEYOR_STRUCTURE.md:L
 | Atomic ledger write: update timestamp, pretty JSON + newline, temp UUID then rename | §5.1, §6.2 (`…:345-349,442-443`) | **NONE** for exact serialization/atomicity | not started | Golden JSON |
 | Attempt archive naming/collision; preserve builder ref and dirty-work snapshot; no role results copied | §3.4, §5.2 (`…:243-247,351-355`) | `keep-partial.test.ts:a blocked run snapshots a builder checkout holding untracked work, records the id, then removes it`; **NONE** for `--new-attempt` archive/collision | not started | Golden JSON + differential driver |
 | Land-lease path/shape/mode/exclusive create and owner-specific PID+start release | §5.3, §6.16 (`…:357-365,457`) | `land-lease.test.ts:two runs reach land together: the lease makes the second wait, qualify against the first tip, and land on its first try`; **NONE** for exact file format/mode/reused PID | not started | Differential driver + planted negative |
-| `.cancel` request schema, attempt matching, defaults, stale request ignore and delete-after-success (unlanded) | §5.4, §6.18 (`…:367-377,459`) | **NONE** | not started | Golden JSON + Lab interleaving |
+| `.cancel` request schema, attempt matching, defaults, stale request ignore and delete-after-success (landed) | §5.4, §6.18 (`…:367-377,459`) | **NONE** | not started | Golden JSON + Lab interleaving |
 | Role result JSON shape, stale result unlink, result validation against bead/role/attempt/parent/model/identity/verdict | §5.5, §6.15 (`…:379-411,456`) | `identity-fill.test.ts:every identity field the driver controls is filled for builder, reviewer and verifier, one event each`; `identity-fill.test.ts:a present agent that differs from the driver's label is still refused, for every role, with nothing landed`; `role-exit-late.test.ts:a reviewer that wrote a valid result and then lingered past its deadline is accepted and the run closes` | not started | Golden JSON + planted negative |
 | `.serve-spend.json` exact record, finite numeric read, best-effort non-atomic write | §5.6 (`…:413-428`) | `serve-spend.test.ts:unreadable usage starts nothing and records UNKNOWN`; **NONE** for serialization/reset-detection recovery | not started | Golden JSON + differential driver |
 | No dedicated Andon file; land output markers classify red-main; break-glass JSONL skips malformed/torn rows and keeps seven days | §5.7 (`…:430-434`) | `admit-defer.test.ts:a red main at land defers as DEFERRED:land-red-main and a landed-green main lets the same candidate land`; **NONE** for break-glass input parsing/age window | not started | Differential driver + planted negative |
@@ -165,7 +165,7 @@ In table citations, `…:L-L` is shorthand for `EXISTING_CONVEYOR_STRUCTURE.md:L
 | Invariant 15: role files are attempt-scoped; stale result removed before spawn and fresh result validated | §6 (`…:456`) | `provider-refusal.test.ts:a result file left by an earlier attempt does not excuse a limit error`; `identity-fill.test.ts:a result with no verdict is refused for every role, never filled`; **NONE** for full field matrix | not started | Golden JSON + planted negative |
 | Invariant 16: land lease release requires matching PID and process-start token | §6 (`…:457`) | **NONE** for PID-reuse negative | not started | Planted negative + Lab interleaving |
 | Invariant 17: Andon is output classification, not separate persisted state | §6 (`…:458`) | `admit-defer.test.ts:a red main at land defers as DEFERRED:land-red-main and a landed-green main lets the same candidate land` | not started | Differential driver |
-| Invariant 18: cancellation terminal cannot be overwritten/resumed; request removed only after cleanup; preserve unique commit (unlanded) | §6 (`…:459`) | **NONE** | not started | Lab interleaving + planted negative |
+| Invariant 18: cancellation terminal cannot be overwritten/resumed; request removed only after cleanup; preserve unique commit (landed) | §6 (`…:459`) | **NONE** | not started | Lab interleaving + planted negative |
 
 ## §7 — CLI commands, flags, refusal codes and envelopes
 
@@ -228,14 +228,14 @@ All public-surface rows require exercising the real parser/CLI, not only `pipeli
 | `pipeline stats` | §7.1 (`…:467-476,545-551`) | `stats.test.ts:pipeline stats --result-root fixtures --json reports per-model rows` (handler only; parser **NONE**) | not started | Golden JSON + differential driver |
 | `stats --result-root` | §7.1 (`…:549`) | `stats.test.ts:pipeline stats --result-root fixtures --json reports per-model rows` (handler only) | not started | Golden JSON |
 | `stats --result-dir` alias to result-root | §7.1 (`…:550`) | **NONE** | not started | Differential driver |
-| `pipeline cancel` public grammar and required argument contract (unlanded) | §7.1 (`…:474,552-563`) | **NONE** | not started | Golden JSON + Lab interleaving |
-| `cancel --bead` (unlanded) | §7.1 (`…:556`) | **NONE** | not started | Planted negative |
-| `cancel --result-dir` (unlanded) | §7.1 (`…:557`) | **NONE** | not started | Planted negative |
-| `cancel --reason` blank/required handling (unlanded) | §7.1 (`…:558`) | **NONE** | not started | Planted negative |
-| `cancel --actor` default from `AGENT_NAME` then `unknown` (unlanded) | §7.1 (`…:559`) | **NONE** | not started | Differential driver |
-| `cancel --repo` ledger default and absolute-path requirement (unlanded) | §7.1 (`…:560`) | **NONE** | not started | Planted negative |
-| `cancel --roles-gone` retry confirmation (unlanded) | §7.1 (`…:561`) | **NONE** | not started | Planted negative + Lab interleaving |
-| `cancel --timeout-s` finite positive/default (unlanded) | §7.1 (`…:562`) | **NONE** | not started | Planted negative |
+| `pipeline cancel` public grammar and required argument contract (landed) | §7.1 (`…:474,552-563`) | **NONE** | not started | Golden JSON + Lab interleaving |
+| `cancel --bead` (landed) | §7.1 (`…:556`) | **NONE** | not started | Planted negative |
+| `cancel --result-dir` (landed) | §7.1 (`…:557`) | **NONE** | not started | Planted negative |
+| `cancel --reason` blank/required handling (landed) | §7.1 (`…:558`) | **NONE** | not started | Planted negative |
+| `cancel --actor` default from `AGENT_NAME` then `unknown` (landed) | §7.1 (`…:559`) | **NONE** | not started | Differential driver |
+| `cancel --repo` ledger default and absolute-path requirement (landed) | §7.1 (`…:560`) | **NONE** | not started | Planted negative |
+| `cancel --roles-gone` retry confirmation (landed) | §7.1 (`…:561`) | **NONE** | not started | Planted negative + Lab interleaving |
+| `cancel --timeout-s` finite positive/default (landed) | §7.1 (`…:562`) | **NONE** | not started | Planted negative |
 | Global `--json` chooses machine result envelope | §7.1, §7.3 (`…:465,606-612`) | **NONE** (tests bypass output renderer/parser) | not started | Golden JSON + differential driver |
 | Global `--robot` selects same result envelope without interaction | §7.1, §7.3 (`…:465,606-612`) | **NONE** | not started | Golden JSON + differential driver |
 | Global `--no-color` | §7.1 (`…:465`) | **NONE** | not started | Golden JSON |
@@ -289,21 +289,21 @@ All public-surface rows require exercising the real parser/CLI, not only `pipeli
 | Resume passthrough refusal | §7.4 (`…:665`) | **NONE** | not started | Differential driver + golden JSON |
 | Resume `NOT_AWAITING_INSTALL` | §7.4 (`…:666`) | `live-station.test.ts:a live bead parks after build, stays parked on an older release, and closes once an installed release contains the landed sha` (refusal **NONE**) | not started | Planted negative + golden JSON |
 | Stats `MISSING_FLAG` result-root | §7.4 (`…:667`) | **NONE** | not started | Planted negative + golden JSON |
-| Unlanded cancel `MISSING_FLAG` bead/reason | §7.4 (`…:668`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `INVALID_BEAD` | §7.4 (`…:669-670`) | **NONE** | not started | Planted negative + golden JSON |
-| Unlanded cancel `CANCEL_NOT_FOUND` | §7.4 (`…:671`) | **NONE** | not started | Planted negative |
-| Unlanded cancel `ALREADY_TERMINAL` | §7.4 (`…:672`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_DRIVER_UNKNOWN` | §7.4 (`…:673`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_SHARED_DRIVER` | §7.4 (`…:674`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_REPO_RELATIVE` | §7.4 (`…:675`) | **NONE** | not started | Planted negative |
-| Unlanded cancel `CANCEL_ROLES_UNCONFIRMED` | §7.4 (`…:676`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `RUN_ENDED_FIRST` | §7.4 (`…:677`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_DRIVER_ALIVE` | §7.4 (`…:678`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_DRIVER_KILLED` | §7.4 (`…:679`) | **NONE** | not started | Planted negative + Lab interleaving |
-| Unlanded cancel `CANCEL_INCOMPLETE` and code-2/INCOMPLETE envelope | §7.4 (`…:680`) | **NONE** | not started | Planted negative + golden JSON |
+| Pending cancel `MISSING_FLAG` bead/reason | §7.4 (`…:668`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `INVALID_BEAD` | §7.4 (`…:669-670`) | **NONE** | not started | Planted negative + golden JSON |
+| Pending cancel `CANCEL_NOT_FOUND` | §7.4 (`…:671`) | **NONE** | not started | Planted negative |
+| Pending cancel `ALREADY_TERMINAL` | §7.4 (`…:672`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_DRIVER_UNKNOWN` | §7.4 (`…:673`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_SHARED_DRIVER` | §7.4 (`…:674`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_REPO_RELATIVE` | §7.4 (`…:675`) | **NONE** | not started | Planted negative |
+| Pending cancel `CANCEL_ROLES_UNCONFIRMED` | §7.4 (`…:676`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `RUN_ENDED_FIRST` | §7.4 (`…:677`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_DRIVER_ALIVE` | §7.4 (`…:678`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_DRIVER_KILLED` | §7.4 (`…:679`) | **NONE** | not started | Planted negative + Lab interleaving |
+| Pending cancel `CANCEL_INCOMPLETE` and code-2/INCOMPLETE envelope | §7.4 (`…:680`) | **NONE** | not started | Planted negative + golden JSON |
 | Unreachable `BATCH_REMOVED` branch | §7.4 (`…:682`) | **NONE** | not started | Planted negative + golden JSON |
 | Unreachable pipeline-handler fallback | §7.4 (`…:682`) | **NONE** | not started | Planted negative + golden JSON |
-| Unlanded serve-first-round `SERVE_CANDIDATES` refusal | §7.4 (`…:682`) | **NONE** | not started | Planted negative + golden JSON |
+| Pending serve-first-round `SERVE_CANDIDATES` refusal | §7.4 (`…:682`) | **NONE** | not started | Planted negative + golden JSON |
 | Uncaught exception → `HANDLER_FAILED`, diagnostic remediation and code 1 | §7.4 (`…:684`) | **NONE** | not started | Planted negative + golden JSON |
 | Human output: `data.text` vs pretty data; newline; error/warning stderr routing | §7.5 (`…:686-699`) | **NONE** | not started | Golden JSON |
 | Human digest: header, first 40 lines, empty/unreadable text | §7.5 (`…:690-699`) | **NONE** | not started | Golden JSON |
@@ -337,7 +337,7 @@ All public-surface rows require exercising the real parser/CLI, not only `pipeli
 | Verifier scratch/export and retained failed evidence; tracker close may outlive outer ledger checkpoint | §8.3 (`…:751`) | `live-station.test.ts:a live box that fails on the installed CLI blocks the bead and closes nothing`; **NONE** for close ack lost after external success | not started | Lab interleaving + differential driver |
 | `.serve-spend.json` direct write failure/corruption drops reset detection only | §8.3 (`…:752`) | **NONE** for corrupt/missing prior spend file | not started | Golden JSON + planted negative |
 | Attempt ref, dirty snapshot, cleanup/reopen/archive as separate effects; archive-rename crash window | §8.3 (`…:753`) | `keep-partial.test.ts:a blocked run snapshots a builder checkout holding untracked work, records the id, then removes it`; **NONE** for attempt archive/recovery | not started | Lab interleaving + golden JSON |
-| `.cancel` request retained until full cleanup (unlanded) | §8.3 (`…:754`) | **NONE** | not started | Lab interleaving + planted negative |
+| `.cancel` request retained until full cleanup (landed) | §8.3 (`…:754`) | **NONE** | not started | Lab interleaving + planted negative |
 | Acceptance/fresh-gate arbitrary commands may mutate outside declared driver paths | §8.3 (`…:755`) | **NONE** for outside-path side-effect boundary | not started | Planted negative + differential driver |
 | Obligation: tracker claim acquire settles as owned release or successful close, never releases another owner | §8.4 (`…:757-761`) | `terminal-release.test.ts:a bead held by someone else is never released by a blocked run`; `terminal-release.test.ts:CLOSED run keeps its assignee and is never reopened` | not started | Lab interleaving + planted negative |
 | Obligation: reservation acquire settles exact holder/path set; no Drop/release while child may write | §8.4 (`…:762`) | `custody-holder.test.ts:declared paths: the builder holds them during the build, the seat holds them at land, nothing is left`; **NONE** for cancel-vs-child lifetime | not started | Lab interleaving + differential driver |
@@ -345,9 +345,9 @@ All public-surface rows require exercising the real parser/CLI, not only `pipeli
 | Obligation: role process group/temp workspace joined, reaped and cleaned (SIGKILL residue recoverable) | §8.4 (`…:764`) | `orphan-holds.test.ts:a SIGTERM'd run releases its hold before it exits`; **NONE** for child-group join/descendant quiescence | not started | Lab interleaving + native process test |
 | Obligation: land lease released normally or stale PID/start proven dead before reclaim | §8.4 (`…:765`) | `land-lease.test.ts:two runs reach land together: the lease makes the second wait, qualify against the first tip, and land on its first try`; **NONE** for stale reclaim | not started | Lab interleaving + native process test |
 | Obligation: reservation journal resolves one confirmed hold/absence, keeps retry identity on unknown outcome | §8.4 (`…:766`) | `admit-unresolved.test.ts:an unconfirmed admit reservation defers DEFERRED:board-unavailable, keeps the hold unreleased, and the next tick settles it by reserving again`; **NONE** for process restart | not started | Lab interleaving + differential driver |
-| Obligation: cancel request removed only after driver/roles/hold/claim/custody settled (unlanded) | §8.4 (`…:767`) | **NONE** | not started | Lab interleaving + planted negative |
+| Obligation: cancel request removed only after driver/roles/hold/claim/custody settled (landed) | §8.4 (`…:767`) | **NONE** | not started | Lab interleaving + planted negative |
 | Race: signal during role/child; reservation release may precede proven quiescence | §8.5 (`…:769-776`) | `orphan-holds.test.ts:a SIGTERM'd run releases its hold before it exits` (does not assert child quiescence) | not started | Lab interleaving + native process test |
-| Race: startup-gap cancellation before PID/start identity persisted | §8.5 (`…:776`) | **NONE** in current suite (unlanded cancel test is outside `tests/pipeline/`) | not started | Lab interleaving |
+| Race: startup-gap cancellation before PID/start identity persisted | §8.5 (`…:776`) | **NONE** in current suite (pending cancel test is outside `tests/pipeline/`) | not started | Lab interleaving |
 | Race: check-then-rename stale writer overwrites terminal cancel state | §8.5 (`…:777`) | **NONE** | not started | Lab interleaving + planted negative |
 | Race: cancel cleanup overlaps `--new-attempt`; stale cleanup mutates new attempt | §8.5 (`…:778`) | **NONE** | not started | Lab interleaving + planted negative |
 | Race: late checkout create returns after cancellation sweep; unregistered effect | §8.5 (`…:779`) | `spawn-race.test.ts:a checkout that appears 1s after `ovnfs new` returns is waited for, and the role spawns in it` (visibility delay only; cancellation race **NONE**) | not started | Lab interleaving + native process test |
@@ -367,7 +367,7 @@ All public-surface rows require exercising the real parser/CLI, not only `pipeli
 | Crash replay: `omp-kit verify`/`br close` completes before ledger `CLOSED` checkpoint | §8.6 (`…:802`) | **NONE** | not started | Lab interleaving + differential driver |
 | Crash replay: terminal ledger persists before comment/post/release; terminal short-circuit may skip missing effect | §8.6 (`…:803`) | **NONE** for interrupted terminal sequence | not started | Lab interleaving + differential driver |
 | Crash replay: `--new-attempt` partially applies refs/snapshot/cleanup/reopen/archive; archive rename gap | §8.6 (`…:804`) | **NONE** | not started | Lab interleaving + differential driver |
-| Crash replay: current signals vs unlanded cancel request; signal is not cancellation receipt | §8.6 (`…:805`) | `orphan-holds.test.ts:a SIGTERM'd run releases its hold before it exits` (reservation only; full replay **NONE**) | not started | Lab interleaving + native process test |
+| Crash replay: current signals vs pending cancel request; signal is not cancellation receipt | §8.6 (`…:805`) | `orphan-holds.test.ts:a SIGTERM'd run releases its hold before it exits` (reservation only; full replay **NONE**) | not started | Lab interleaving + native process test |
 | Architecture: cancellation is structured join, not signal side effect | §8.7 (`…:807-809`) | **NONE** for joined-child proof | not started | Lab interleaving + native process test |
 | Architecture: every external effect has durable identity and replay rule | §8.7 (`…:810`) | **NONE** for complete effect identity inventory | not started | Differential driver + argv-log comparison |
 | Architecture: versioned effect ledger `(bead, attempt, epoch)` and intent/confirmed/unknown outcomes | §8.7 (`…:811`) | **NONE** | not started | Lab interleaving + golden JSON |
