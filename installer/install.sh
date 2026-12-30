@@ -6,7 +6,7 @@ usage() {
 Usage: install.sh --version X.Y.Z --index FILE_OR_URL [--offline ARCHIVE] [--prefix ABSOLUTE_DIR] [--dry-run] [--no-color] [--help]
 The index supplies integrity hashes; GitHub CLI verifies required Sigstore/SLSA provenance before activation.
 An online index must use HTTPS (or loopback HTTP for a local fixture); no network request occurs without --index.
-Python 3 and GitHub CLI (gh) are required. Online installs need curl; releases with an attached .sigstore.json use Git for anonymous tag lookup.
+Python 3 is required. When GitHub CLI (gh) is absent, a pinned checksummed copy is downloaded and used. Online installs need curl; releases with an attached .sigstore.json use Git for anonymous tag lookup.
 Offline archives require a sibling .sigstore.json bundle and online tag authority.
 USAGE
 }
@@ -38,7 +38,6 @@ if [ -z "$prefix" ]; then
   prefix="$HOME/.local/opt/omp-kit"
 fi
 command -v python3 >/dev/null 2>&1 || { echo 'installer: Python 3 is required' >&2; exit 2; }
-command -v gh >/dev/null 2>&1 || { echo 'installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: install GitHub CLI 2.69 or newer from https://cli.github.com; no login is needed' >&2; exit 2; }
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64) platform=darwin-arm64-none ;;
@@ -57,18 +56,80 @@ case "$platform" in
 esac
 case "$prefix" in /*) ;; *) echo 'installer: --prefix must be absolute' >&2; exit 2 ;; esac
 work=
-cleanup() { [ -z "$work" ] || rm -rf -- "$work"; }
+gh_dir=
+cleanup() { [ -z "$work" ] || rm -rf -- "$work"; [ -z "$gh_dir" ] || rm -rf -- "$gh_dir"; }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+temp_root=${TMPDIR:-/tmp} # tempsafe: standalone installer has no kitlib; normalizes the root for the private mktemp dirs below
+case "$temp_root" in /*) ;; *) temp_root="$PWD/$temp_root" ;; esac
+gh_hint='install GitHub CLI 2.69 or newer from https://cli.github.com or check the network; no login is needed'
+bootstrap_gh() {
+  gh_version=2.108.0
+  case "$platform" in
+    darwin-arm64-none) gh_asset="gh_${gh_version}_macOS_arm64.zip"; gh_sha=1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509 ;;
+    linux-arm64-gnu) gh_asset="gh_${gh_version}_linux_arm64.tar.gz"; gh_sha=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;;
+    linux-x64-gnu) gh_asset="gh_${gh_version}_linux_amd64.tar.gz"; gh_sha=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;;
+  esac
+  gh_base=${OMP_KIT_GH_RELEASES_URL:-https://github.com/cli/cli/releases/download}
+  gh_base=${gh_base%/}
+  gh_proto='=https'
+  if [ "$gh_base" != 'https://github.com/cli/cli/releases/download' ]; then
+    gh_rest=${gh_base#http://}
+    [ "$gh_rest" != "$gh_base" ] || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: OMP_KIT_GH_RELEASES_URL must be https or a loopback http fixture; $gh_hint" >&2; exit 2; }
+    case "$gh_rest" in
+      127.0.0.1:*|localhost:*|\[::1\]:*) ;;
+      *) echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: OMP_KIT_GH_RELEASES_URL must be https or a loopback http fixture; $gh_hint" >&2; exit 2 ;;
+    esac
+    gh_hostport=${gh_rest%%/*}
+    gh_port=${gh_hostport##*:}
+    case "$gh_port" in ''|*[!0-9]*) echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: invalid loopback bootstrap port; $gh_hint" >&2; exit 2 ;; esac
+    gh_proto='=https,http'
+    if [ -n "${OMP_KIT_GH_FIXTURE_SHA256:-}" ]; then
+      case "$OMP_KIT_GH_FIXTURE_SHA256" in *[!0-9a-f]*|'') echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: invalid fixture checksum; $gh_hint" >&2; exit 2 ;; esac
+      [ "${#OMP_KIT_GH_FIXTURE_SHA256}" -eq 64 ] || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: invalid fixture checksum; $gh_hint" >&2; exit 2; }
+      gh_sha=$OMP_KIT_GH_FIXTURE_SHA256
+    fi
+  fi
+  command -v curl >/dev/null 2>&1 || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: curl is required to bootstrap pinned GitHub CLI $gh_version; $gh_hint" >&2; exit 2; }
+  gh_dir=$(mktemp -d "$temp_root/omp-kit-gh.XXXXXXXX") # tempsafe: standalone installer has no kitlib-tmp.sh; cleanup owns only this private directory
+  chmod 700 "$gh_dir"
+  gh_asset_file=$gh_dir/$gh_asset
+  curl -q --fail --location --silent --show-error --proto "$gh_proto" --proto-redir "$gh_proto" \
+    --connect-timeout 10 --max-time 120 --max-filesize 67108864 --output "$gh_asset_file" "$gh_base/v$gh_version/$gh_asset" ||
+    { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: could not download pinned GitHub CLI $gh_version; $gh_hint" >&2; exit 2; }
+  if command -v shasum >/dev/null 2>&1; then gh_actual=$(shasum -a 256 "$gh_asset_file")
+  elif command -v sha256sum >/dev/null 2>&1; then gh_actual=$(sha256sum "$gh_asset_file")
+  else echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: no SHA-256 tool for pinned GitHub CLI; $gh_hint" >&2; exit 2; fi
+  gh_actual=${gh_actual%% *}
+  [ "$gh_actual" = "$gh_sha" ] || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: pinned GitHub CLI $gh_version checksum mismatch; $gh_hint" >&2; exit 2; }
+  mkdir -p "$gh_dir/unpack"
+  case "$gh_asset" in
+    *.zip)
+      command -v unzip >/dev/null 2>&1 || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: unzip is required for pinned GitHub CLI; $gh_hint" >&2; exit 2; }
+      unzip -q "$gh_asset_file" -d "$gh_dir/unpack" || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: could not extract pinned GitHub CLI $gh_version; $gh_hint" >&2; exit 2; } ;;
+    *)
+      command -v tar >/dev/null 2>&1 || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: tar is required for pinned GitHub CLI; $gh_hint" >&2; exit 2; }
+      tar -xzf "$gh_asset_file" -C "$gh_dir/unpack" || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: could not extract pinned GitHub CLI $gh_version; $gh_hint" >&2; exit 2; } ;;
+  esac
+  gh_bin=
+  for candidate in "$gh_dir"/unpack/*/bin/gh; do
+    [ -f "$candidate" ] || continue
+    gh_bin=$candidate
+    break
+  done
+  [ -n "$gh_bin" ] || { echo "installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: pinned GitHub CLI archive has no bin/gh; $gh_hint" >&2; exit 2; }
+  chmod 700 "$gh_bin"
+  PATH=${gh_bin%/gh}:$PATH
+  export PATH
+}
+if ! command -v gh >/dev/null 2>&1; then bootstrap_gh; fi
 protocols='=https'
 case "$index" in
   https://*|http://127.0.0.1:*/*|http://localhost:*/*|http://\[::1\]:*/*)
     case "$index" in http://*) protocols='=https,http' ;; esac
     command -v curl >/dev/null 2>&1 || { echo 'installer: curl is required for online install' >&2; exit 2; }
-    temp_root=${TMPDIR:-/tmp} # tempsafe: standalone installer has no kitlib; only normalizes the root for the private mktemp below
-    case "$temp_root" in /*) ;; *) temp_root="$PWD/$temp_root" ;; esac
     work=$(mktemp -d "$temp_root/omp-kit-installer.XXXXXXXX") # tempsafe: standalone installer ships without kitlib-tmp.sh; cleanup owns only this private directory
     chmod 700 "$work"
     curl -q --fail --location --silent --show-error --proto "$protocols" --proto-redir "$protocols" \

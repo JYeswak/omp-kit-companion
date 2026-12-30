@@ -109,20 +109,19 @@ rm -f "$ARCHIVE.sigstore.json"
 # 4. missing bundle must refuse, even if historical weakening variables are set.
 expect_refuse no-bundle-refused env OMP_KIT_ATTEST_OWNER=attacker GH_BIN=/usr/bin/true HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx4" --dry-run
 grep -q 'KIT_ATTESTATION_BUNDLE_MISSING' "$WORK/err.log" || { cat "$WORK/err.log" >&2; exit 1; }
-# 5. no verifier must refuse an otherwise accepted bundle.
+# 5. no verifier and a failing pinned GitHub CLI bootstrap must refuse an otherwise accepted bundle.
 printf '{"fixture":true}' > "$ARCHIVE.sigstore.json"
 mkdir -m 700 "$WORK/no-verifier-bin"
 for utility in python3 dirname uname getconf; do
   ln -s "$(command -v "$utility")" "$WORK/no-verifier-bin/$utility"
 done
-expect_refuse absent-verifier-refused env PATH="$WORK/no-verifier-bin" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx5" --dry-run
+gh_loopback=http://127.0.0.1:1/gh
+gh_zero=0000000000000000000000000000000000000000000000000000000000000000
+expect_refuse absent-verifier-refused env PATH="$WORK/no-verifier-bin" OMP_KIT_GH_RELEASES_URL="$gh_loopback" OMP_KIT_GH_FIXTURE_SHA256="$gh_zero" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx5" --dry-run
 grep -q 'KIT_ATTESTATION_VERIFIER_UNAVAILABLE' "$WORK/err.log" || { cat "$WORK/err.log" >&2; exit 1; }
-# No platform utilities: verifier availability is still the first refusal and
-# the installer must not try to inspect the index or create the prefix.
-mkdir -m 700 "$WORK/python-only"
-ln -s "$(command -v python3)" "$WORK/python-only/python3"
-expect_refuse absent-verifier-before-platform env PATH="$WORK/python-only" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx6" --dry-run
-if [ "$(cat "$WORK/err.log")" != 'installer: KIT_ATTESTATION_VERIFIER_UNAVAILABLE: install GitHub CLI 2.69 or newer from https://cli.github.com; no login is needed' ] || [ -e "$WORK/pfx6" ]; then
+# The failed bootstrap writes no prefix.
+expect_refuse absent-verifier-no-prefix env PATH="$WORK/no-verifier-bin" OMP_KIT_GH_RELEASES_URL="$gh_loopback" OMP_KIT_GH_FIXTURE_SHA256="$gh_zero" HOME="$WORK/home" "$INSTALL" --offline "$ARCHIVE" --index "$WORK/assets/release-index.json" --version 1.2.3 --prefix "$WORK/pfx6" --dry-run
+if [ -e "$WORK/pfx6" ]; then
   cat "$WORK/err.log" >&2
   exit 1
 fi

@@ -1,0 +1,1 @@
+- The public install command now pins an explicit release tag, and the installer downloads and checks GitHub CLI 2.108.0 when `gh` is not already on PATH, so a clean machine can verify and install a release without pre-installing `gh`.

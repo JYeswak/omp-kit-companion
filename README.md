@@ -23,7 +23,7 @@ The first rule check needs `omp` and `bun` on PATH; if Bun is missing,
 [install it](https://bun.sh/docs/installation). See [Installation](#installation).
 
 ```sh
-sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; tag=$(curl -fsSI -o /dev/null -w "%{redirect_url}" https://github.com/JYeswak/omp-kit-companion/releases/latest); bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$tag" && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh -s -- "${tag##*/}"'
 ```
 
 ## TL;DR
@@ -274,10 +274,9 @@ Moved to [docs/comparison.md](docs/comparison.md).
 
 ## Installation
 
-- **To install:** `curl`, Python 3.9+, Git and GitHub CLI (`gh` 2.69+; the
-  Ubuntu 24.04 distro package is too old). Check `curl --version`,
-  `python3 --version`, `git --version` and `gh --version`. `gh` must be
-  installed, not logged in. Linux builds need GNU libc.
+- **To install:** `curl`, Python 3.9+ and Git; the installer adds `gh` 2.69+
+  when absent. Check `curl --version`, `python3 --version`, `git --version` and
+  `gh --version`; `gh` is installed, not logged in. Linux builds need GNU libc.
 - **For your first rule check:** an existing OMP (`omp --version`) and Bun
   (`bun --version`) on PATH. If Bun is missing, [install Bun](https://bun.sh/docs/installation),
   open a new shell (or add `$HOME/.bun/bin` to PATH) and check `bun --version`
@@ -288,20 +287,16 @@ GitHub Actions issuer and this repository's release workflow, for the
 selected tag's exact source commit. There is no hash-only activation.
 Tool list with install and verify commands: [docs/setup.md](docs/setup.md).
 
-### 1. Latest release installer (recommended)
+### 1. Pinned release installer (recommended)
 
 ```sh
-sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; tag=$(curl -fsSI -o /dev/null -w "%{redirect_url}" https://github.com/JYeswak/omp-kit-companion/releases/latest); bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$tag" && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh -s -- "${tag##*/}"'
 ```
 
-[`get.sh`](installer/get.sh) runs only after a full download and fetches the
-selected tag's installer, not `main`'s. See
-[manual install](docs/setup.md#manual-install) to pin or inspect it.
+[`get.sh`](installer/get.sh) fetches the selected tag's installer, not
+`main`'s; `sh -s --` pins the tag. See [manual install](docs/setup.md#manual-install).
 
-Attached `.sigstore.json` bundles use an anonymous `git ls-remote` tag lookup.
-Only a missing attachment permits legacy REST; invalid signatures never do.
-Offline archives still need a sibling bundle and online tag authority.
-Archive, manifest, USTAR and provenance checks precede launcher changes.
+Attached bundles use anonymous tag lookup; invalid signatures refuse.
 
 #### First rule check
 

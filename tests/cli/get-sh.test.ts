@@ -115,11 +115,19 @@ for (const [name, env] of [
 	});
 }
 
-test("OUTSIDERONE1: get.sh takes no arguments", async () => {
-	const o = await runGet(realGetSh, {}, {}, ["--dry-run"]);
+test("OUTSIDERONE1: get.sh takes at most one explicit release tag", async () => {
+	const o = await runGet(realGetSh, {}, {}, ["v1.2.3", "v1.2.4"]);
 	expect(o.rc).toBe(2);
-	expect(o.stderr).toContain("takes no arguments");
+	expect(o.stderr).toContain("takes at most one argument");
 	expect(o.requests).toEqual([]);
+});
+
+test("OUTSIDERONE1: an explicit vX.Y.Z argument pins that tag without resolving latest", async () => {
+	const o = await runGet(realGetSh, { tag: "v9.9.9" }, {}, ["v7.8.9"]);
+	expect(o.rc, o.stderr).toBe(0);
+	expect(o.requests.some(r => r.includes("/releases/latest"))).toBe(false);
+	expect(o.args).toMatch(new RegExp(`^--version 7\\.8\\.9 --index ${base}/releases/download/v7\\.8\\.9/release-index\\.json --prefix \\S+/home/\\.local/opt/omp-kit$`));
+	expect(rawRequests(o)).toEqual(["GET /raw/v7.8.9/installer/install.sh", "GET /raw/v7.8.9/installer/install.py"]);
 });
 
 test("OUTSIDERONE1 mutants: with the tag check or the override check removed the refusals above are not produced", async () => {

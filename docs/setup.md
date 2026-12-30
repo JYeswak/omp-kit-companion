@@ -30,7 +30,7 @@ is never reported behind.
 | `omp` | required for OMP-facing verbs | Matcher and OMP status, not the standalone installer | Bring your own OMP install with `omp` on PATH | Bring your own OMP install with `omp` on PATH | `omp --version` | The first rule check refuses; the installer does not install OMP |
 | `bun` | required for the first rule check and contributor tests | Runs the OMP matcher and can fetch the matching OMP source package | [Install Bun](https://bun.sh/docs/installation) | [Install Bun](https://bun.sh/docs/installation) | `bun --version` | Open a new shell or add `$HOME/.bun/bin` to PATH, then retry the first rule check; the standalone installer does not require Bun |
 | `git` | required for the attached release bundle route | Anonymous exact tag lookup, version control and archive exports | Xcode Command Line Tools or `brew install git` | Distro package (`apt`, `dnf`, `pacman`) | `git --version` | The attached bundle route refuses `KIT_ATTESTATION_SOURCE_UNVERIFIED` without changing the launcher |
-| `gh` | required | Attestation verification from a local bundle; no login needed | `brew install gh` | The GitHub CLI apt/dnf repository from cli.github.com (Ubuntu 24.04's distro package is too old) | `gh --version` (2.69+) | Verification refuses `KIT_ATTESTATION_VERIFIER_UNAVAILABLE`; nothing installs |
+| `gh` | bootstrapped when absent | Attestation verification from a local bundle; no login needed | `brew install gh` or let the installer download its pinned checksummed copy | The GitHub CLI apt/dnf repository from cli.github.com (Ubuntu 24.04's distro package is too old) or the pinned copy | `gh --version` (2.69+) | The installer downloads and checks GitHub CLI 2.108.0 itself; only a failed bootstrap refuses `KIT_ATTESTATION_VERIFIER_UNAVAILABLE` |
 | `python3` | required | Installer (`get.sh` runs `install.sh`, which runs `install.py`), `.py` gate members | Xcode CLT or `brew install python` | Distro package | `python3 --version` (3.9+, 3.11+ for the regexploit gate) | Python-based gates refuse with named errors instead of running |
 | `curl` | required | Installer downloads | Ships with macOS | Distro package | `curl --version` | The installer fails before downloading anything |
 | `docker` | optional | Contributors' pinned shellcheck container | `brew install --cask docker` | See docker.com and the distro docs | `docker --version` | Container-backed lint reports the missing runner instead of passing (slice-verify: `SHELLCHECK_UNAVAILABLE`) |
@@ -71,10 +71,11 @@ is never reported behind.
 
 ## Manual install
 
-`get.sh` is the documented install command. To pin a version, read the installer
-before it runs, or avoid the pipe, do by hand what it does (`X.Y.Z` is the release
-without its `v`; every step before the last two writes only to the temporary
-directory):
+`get.sh` is the documented install command. It takes one optional explicit
+release tag (`sh -s -- vX.Y.Z`) to pin the version; without one it resolves the
+newest published tag. To inspect every step, read the installer before it runs,
+or avoid the pipe and do by hand what it does (`X.Y.Z` is the release without
+its `v`; every step before the last two writes only to the temporary directory):
 
 ```sh
 KIT_VERSION=X.Y.Z
@@ -119,6 +120,6 @@ Nothing is written to the prefix until every check passes. A refusal names its c
 - `install: could not resolve the latest omp-kit release`: github.com is unreachable. Check the network and retry.
 - `installer: unsupported platform`: only darwin-arm64, linux-arm64-gnu and linux-x64-gnu are published. Build from source or use a supported host.
 - `installer: GNU libc not detected; refusing a GNU build`: a musl Linux host. Use a glibc host.
-- `KIT_ATTESTATION_VERIFIER_UNAVAILABLE`: `gh` is not installed, or it is too old to have `gh attestation verify --source-digest` (the message then names `unknown command` or `unknown flag`). It need not be logged in; install GitHub CLI 2.69 or newer (`brew install gh`, or the apt/dnf repository on cli.github.com: the Ubuntu 24.04 distro package is 2.45).
+- `KIT_ATTESTATION_VERIFIER_UNAVAILABLE`: the pinned GitHub CLI bootstrap could not download, checksum or extract GitHub CLI 2.108.0, or the `gh` on PATH is too old to have `gh attestation verify --source-digest` (the message then names `unknown command` or `unknown flag`). It need not be logged in; check the network, or install GitHub CLI 2.69 or newer (`brew install gh`, or the apt/dnf repository on cli.github.com: the Ubuntu 24.04 distro package is 2.45).
 - `KIT_ATTESTATION_SOURCE_UNVERIFIED`: install Git, verify `git --version` and check that `github.com` is reachable. For a legacy release without an attached bundle, the public GitHub API may be rate limited; wait for the limit to reset or use a newer release.
 - `KIT_ATTESTATION_UNVERIFIED`, `KIT_ATTESTATION_SOURCE_UNVERIFIED`, `KIT_ATTESTATION_BUNDLE_*`: the archive does not match its signed provenance. Do not install it; report the release.

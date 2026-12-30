@@ -1,11 +1,12 @@
 #!/bin/sh
 # get.sh: the documented newcomer command (OUTSIDERONE1, J-2026-11-20-15):
-#   sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
-# This file is the only bootstrap trusted on `main`, so it is deliberately small. It resolves the newest published
-# release tag, fetches THAT TAG's installer (install.sh and install.py, never main's) and runs it. It verifies, extracts and
-# writes nothing itself: install.py checks the index, archive and manifest hashes, USTAR safety and the Sigstore/SLSA
-# attestation (`gh attestation verify`: issuer, workflow, and the tag's authoritative source commit) before anything is
-# installed, and fails closed (KIT_ATTESTATION_*). It takes no arguments.
+#   sh -c '... printf "%s\n" "$bootstrap" | sh -s -- vX.Y.Z'
+# This file is the only bootstrap trusted on `main`, so it is deliberately small. Pass one explicit vX.Y.Z tag to pin the
+# release; with no argument it resolves the newest published tag. It fetches THAT TAG's installer (install.sh and install.py,
+# never main's) and runs it. It verifies, extracts and writes nothing itself: install.py checks the index, archive and
+# manifest hashes, USTAR safety and the Sigstore/SLSA attestation (`gh attestation verify`: issuer, workflow, and the tag's
+# authoritative source commit) before anything is installed, and fails closed (KIT_ATTESTATION_*). It takes at most one
+# argument, an explicit vX.Y.Z release tag.
 # Overrides, for a local fixture or a prefix of your own (HTTPS, or loopback HTTP for a fixture):
 #   KIT_RELEASES_URL  default https://github.com/JYeswak/omp-kit-companion/releases
 #   KIT_RAW_URL       default https://raw.githubusercontent.com/JYeswak/omp-kit-companion
@@ -13,7 +14,8 @@
 set -eu
 say() { printf 'install: %s\n' "$1" >&2; }
 die() { say "$1"; say 'nothing was installed.'; exit 1; }
-[ "$#" -eq 0 ] || { say 'get.sh takes no arguments; to choose a version, use the manual recipe in docs/setup.md.'; exit 2; }
+[ "$#" -le 1 ] || { say 'get.sh takes at most one argument: an explicit vX.Y.Z release tag.'; exit 2; }
+pinned=${1:-}
 command -v curl >/dev/null 2>&1 || die 'curl is required.'
 releases=${KIT_RELEASES_URL:-https://github.com/JYeswak/omp-kit-companion/releases}
 raw=${KIT_RAW_URL:-https://raw.githubusercontent.com/JYeswak/omp-kit-companion}
@@ -30,9 +32,13 @@ for url in "$releases" "$raw"; do
     *) die "refusing an override that is neither HTTPS nor loopback: $url" ;;
   esac
 done
-final=$(curl -fsSLI --proto "$proto" --proto-redir "$redir" --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "$releases/latest") ||
-  die 'could not resolve the latest omp-kit release (is github.com reachable?).'
-tag=${final##*/}
+if [ -n "$pinned" ]; then
+  tag=$pinned
+else
+  final=$(curl -fsSLI --proto "$proto" --proto-redir "$redir" --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "$releases/latest") ||
+    die 'could not resolve the latest omp-kit release (is github.com reachable?).'
+  tag=${final##*/}
+fi
 badtag() { die "the latest release tag is not a plain vX.Y.Z version: $tag"; }
 case $tag in
   v[0-9]*.[0-9]*.[0-9]*) ;;

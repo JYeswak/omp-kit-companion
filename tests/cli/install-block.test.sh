@@ -21,7 +21,7 @@ ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
 
 IFS= read -r ONE <<'EOF'
-sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh'
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; tag=$(curl -fsSI -o /dev/null -w "%{redirect_url}" https://github.com/JYeswak/omp-kit-companion/releases/latest); bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$tag" && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh -s -- "${tag##*/}"'
 EOF
 
 # 1. Extract the ```sh blocks that run get.sh: there are two, and each is exactly the one documented command.
@@ -41,6 +41,10 @@ if [ "$#" -ne 0 ]; then
   ln -s /bin/sh "$TMP/bin/sh"
   cat >"$TMP/curl-fixture" <<'EOF'
 #!/bin/sh
+if [ "$*" = '-fsSI -o /dev/null -w %{redirect_url} https://github.com/JYeswak/omp-kit-companion/releases/latest' ]; then
+  printf '%s\n' 'https://github.com/JYeswak/omp-kit-companion/releases/tag/v9.9.9'
+  exit 0
+fi
 [ "$*" = '-fsSL --proto =https --proto-redir =https --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh' ] || exit 42
 printf '%s\n' 'printf "%s\n" "fixture bootstrap executed" >>"$HOME/executions"' 'exit "$INSTALLER_RC"'
 exit "$CURL_RC"
