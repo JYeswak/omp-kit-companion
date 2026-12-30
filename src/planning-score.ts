@@ -1,5 +1,4 @@
-import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { record } from "./mcp-sources.ts";
 import { lineCount, median, numberValue, positiveInteger, positiveRound, scoreEndStateMetrics, stableJson, stringValue, type EndStatePut as MetricWriter } from "./planning-end-state.ts";
@@ -7,6 +6,7 @@ import { readUserFleetRepos } from "./fleet-user-config.ts";
 import { PLANNING_PROCESS_VERSION, planningProcessVersionFailure } from "./planning-version.ts";
 import { PLAN_TRACKER_ISSUES_REL, planVerdictPath, readPlanRegistry, recordPlanVerdict, type PlanConfigEntry } from "./plan-gate.ts";
 import { parseTrackerRows, readBoundPlan, readScopedPlanGraph, type PlanSnapshot } from "./plan-verdict.ts";
+import { runSync } from "./kitlib/run.ts";
 import { planSliceDigests } from "./planning-convert.ts";
 import type { PresentationResult } from "./output.ts"; import { scoreClaimCitations } from "./planning-cite.ts"; import { scorePlanSkillsMetric } from "./planning-skills.ts"; import { scorePlanMustEnforcers } from "./planning-must-enforcer.ts";
 import { planSuccessorLines, scorePlanSuccessor } from "./planning-successor.ts"; import { planCoverageLines, scorePlanCoverageMatrix } from "./planning-coverage-matrix.ts";
@@ -108,7 +108,6 @@ export type MissionScore = {
 	weighted_score: number | null;
 	metrics: Record<string, PlanningMetric>;
 };
-
 type TaggedSubject = { mission: string; action: string };
 type FleetRepo = { name: string; path: string; tracker?: string; planConfig?: string };
 /** Review rounds read from a plan config's review dir (round<label>-*.md files and findings.jsonl `round`). */
@@ -135,6 +134,7 @@ type RepositoryScoreContext = {
 const SECONDS_PER_DAY = 86_400;
 const MAX_TOML_BYTES = 1_048_576;
 const MAX_TRACKER_BYTES = 64 * 1_048_576;
+const MAX_TRACKER_HISTORY_BYTES = 512 * 1_048_576;
 const MAX_RECEIPT_BYTES = 1_048_576;
 const ROUND_FILE = /^round[_-]?(\d{1,4}[a-z]?)[-_.]/i;
 const SCORE_METRIC_NAMES = ["plan_present","plan_rounds","plan_last_diff","converted_once","coverage_checks","polish_rounds","polish_last_changed","bead_self_contained","bead_breadth","plan_to_code_hours","plan_ship_ratio_7d","main_green","plan_end_state","plan_end_state_visual","claim_citations","plan_skills","plan_successor","plan_coverage_matrix","plan_must_enforcer",PLAN_BACKOUT_METRIC] as const;
@@ -151,22 +151,19 @@ function safePathStat(path: string): "missing" | "file" | "directory" | "unsafe"
 		if (stat.isFile() && !stat.isSymbolicLink()) return "file";
 		if (stat.isDirectory() && !stat.isSymbolicLink()) return "directory";
 		return "unsafe";
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
-	}
+	} catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe"; }
 }
 function safeRead(path: string, maxBytes: number): string | null {
 	try {
-		const stat = lstatSync(path);
-		if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return null;
+		const stat = lstatSync(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return null;
 		return readFileSync(path, "utf8");
 	} catch { return null; }
 }
-function gitText(cwd: string, args: readonly string[], timeout = 30_000): string | null {
+function gitText(cwd: string, args: readonly string[], timeout = 30_000, maxBuffer = 64 * 1_048_576): string | null {
 	try {
-		const result = spawnSync("git", [...args], { cwd, encoding: "utf8", timeout, maxBuffer: 64 * 1_048_576 });
-		if (result.error || result.status !== 0) return null;
-		return result.stdout ?? "";
+		const result = runSync(["git", ...args], { cwd, deadline_s: timeout / 1000, max_output_bytes: maxBuffer });
+		if (result.rc !== 0 || result.truncated) return null;
+		return new TextDecoder("utf-8").decode(result.stdout);
 	} catch { return null; }
 }
 function parseTag(subject: string, kind: "plan" | "beads"): TaggedSubject | null {
@@ -300,7 +297,6 @@ function collectBreadthPathTokens(text: string, files: Set<string>): void {
 		start = end + 1;
 	}
 }
-
 function explicitAcceptanceFiles(acceptance: string): string[] | null {
 	const files = new Set<string>();
 	let cursor = 0;
@@ -331,7 +327,6 @@ function contractBreadthFiles(bead: PlanningBead, acceptanceFiles: string[] | nu
 	}
 	return [...files].sort();
 }
-
 function canonicalScopePaths(entries: readonly unknown[], field: string): Set<string> | string {
 	const paths = new Set<string>();
 	for (const entry of entries) {
@@ -342,7 +337,6 @@ function canonicalScopePaths(entries: readonly unknown[], field: string): Set<st
 	}
 	return paths;
 }
-
 /** Membership is machine-checked; functional cohesion still needs non-author source review. */
 function componentOwnership(entries: readonly unknown[], files: readonly string[]): DeclaredScopeComponent[] | string {
 	const remaining = new Set<string>();
@@ -370,7 +364,6 @@ function componentOwnership(entries: readonly unknown[], files: readonly string[
 	if (remaining.size) return `Source-Scope component ownership omits planned product files: ${[...remaining].sort().join(", ")}`;
 	return components.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
 }
-
 function resolveBeadBreadthScope(bead: PlanningBead): BeadScopeResolution {
 	const legacy = explicitAcceptanceFiles(stringValue(bead.acceptance_criteria) ?? "");
 	const declarations = (stringValue(bead.notes) ?? "").split("\n")
@@ -382,11 +375,7 @@ function resolveBeadBreadthScope(bead: PlanningBead): BeadScopeResolution {
 	if (declarations.length !== 1) return invalid("multiple Source-Scope declarations");
 	if (files === null) return invalid("unparseable acceptance scope; metadata cannot erase it");
 	let value: unknown;
-	try {
-		value = JSON.parse(declarations[0]!.slice("Source-Scope:".length).trim());
-	} catch {
-		return invalid("malformed Source-Scope JSON");
-	}
+	try { value = JSON.parse(declarations[0]!.slice("Source-Scope:".length).trim()); } catch { return invalid("malformed Source-Scope JSON"); }
 	if (!record(value) || Object.keys(value).length !== 4 + Number(value.read_only !== undefined) + Number(value.components !== undefined) ||
 		value.version !== 1 || (value.kind !== "code" && value.kind !== "operational") || !Array.isArray(value.files) ||
 		(value.read_only !== undefined && !Array.isArray(value.read_only)) ||
@@ -398,9 +387,7 @@ function resolveBeadBreadthScope(bead: PlanningBead): BeadScopeResolution {
 	if (typeof declared === "string") return invalid(declared);
 	const readOnly = value.read_only === undefined ? null : canonicalScopePaths(value.read_only, "read_only");
 	if (typeof readOnly === "string") return invalid(readOnly);
-	if (readOnly) for (const path of readOnly) {
-		if (declared.has(path)) return invalid(`Source-Scope path is both planned and read-only: ${path}`);
-	}
+	if (readOnly) for (const path of readOnly) if (declared.has(path)) return invalid(`Source-Scope path is both planned and read-only: ${path}`);
 	if (value.kind === "code" && !declared.size) return invalid("code Source-Scope cannot declare zero files");
 	const missing = files.filter(path => !declared.has(path) && !readOnly?.has(path));
 	if (missing.length) return invalid(`Source-Scope omits known contract files: ${missing.join(", ")}`);
@@ -416,7 +403,6 @@ function resolveBeadBreadthScope(bead: PlanningBead): BeadScopeResolution {
 	}
 	return { kind: "declared", files: declaration.files, declaration };
 }
-
 function breadthComponent(path: string): string {
 	const parts = path.split("/");
 	const filename = parts.at(-1)!;
@@ -426,13 +412,11 @@ function breadthComponent(path: string): string {
 	if (parts.length === 2) return parts[0]! + "/" + stem;
 	return parts.slice(0, 2).join("/");
 }
-
 /** Required release/status bookkeeping still counts toward the all-file limit. */
 function isBreadthBookkeeping(path: string): boolean {
 	return path === "ROADMAP.md" || (path.startsWith("changelog.d/") &&
 		path.endsWith(".md") && path.lastIndexOf("/") === "changelog.d".length);
 }
-
 function breadthSplitSuggestion(id: string, groups: ReadonlyMap<string, readonly string[]>, limits: BeadBreadthLimits): string {
 	const children: string[] = [];
 	for (const component of [...groups.keys()].sort()) {
@@ -442,7 +426,6 @@ function breadthSplitSuggestion(id: string, groups: ReadonlyMap<string, readonly
 	}
 	return `Plan genuine product slices for ${id}, with at most ${limits.maxFiles} changed files each, including required release/status documentation. Do not split implementation from its tests or bookkeeping. Current product footprints: ${children.join("; ")}. Keep cross-component integration acceptance in the parent.`;
 }
-
 /** Explicit notes scope supplements legacy acceptance paths; metadata cannot erase known contract files. */
 export function analyzeBeadBreadth(beads: readonly PlanningBead[], limits: BeadBreadthLimits): BeadBreadthAnalysis {
 	const active = beads.filter((bead) => {
@@ -466,10 +449,7 @@ export function analyzeBeadBreadth(beads: readonly PlanningBead[], limits: BeadB
 		} else if (scope.kind === "declared") {
 			declaredScopes.push({ id, ...scope.declaration });
 		}
-		if (files === null || (!files.length && scope.kind !== "declared")) {
-			unknownIds.add(id);
-			continue;
-		}
+		if (files === null || (!files.length && scope.kind !== "declared")) { unknownIds.add(id); continue; }
 		const groups = new Map<string, string[]>();
 		if (scope.kind === "declared" && scope.declaration.components !== undefined) {
 			for (const component of scope.declaration.components) groups.set(component.name, component.files);
@@ -505,9 +485,7 @@ export function polishChangedShare(previous: readonly PlanningBead[] | null, cur
 	const ids = new Set([...before.keys(), ...after.keys()]);
 	if (!ids.size) return null;
 	let changed = 0;
-	for (const id of ids) {
-		if (!before.has(id) || !after.has(id) || stableJson(before.get(id)) !== stableJson(after.get(id))) changed++;
-	}
+	for (const id of ids) if (!before.has(id) || !after.has(id) || stableJson(before.get(id)) !== stableJson(after.get(id))) changed++;
 	return changed / ids.size;
 }
 function safeMissionBeads(beads: readonly PlanningBead[] | null, mission: string, planPath: string | null): PlanningBead[] | null {
@@ -660,7 +638,6 @@ function scoreBeadQuality(snapshot: PlanningScoreSnapshot, target: (name: string
 		scope: "acceptance presence and description length only; not semantic acceptance or DAG validity",
 	});
 }
-
 function scoreBeadBreadth(snapshot: PlanningScoreSnapshot, target: (name: string, fallback: number | boolean) => number | boolean, put: MetricWriter): void {
 	const maxFiles = target("bead_breadth_max_files", 5);
 	const maxComponents = target("bead_breadth_max_components", 3);
@@ -773,7 +750,6 @@ function planShipRatio(snapshot: PlanningScoreSnapshot, tuning: PlanningScoreTun
 	const limit = numberValue(tuning.targets.plan_ship_ratio_7d) ?? 2;
 	return { value, status: value <= limit ? "PASS" : "FAIL", evidence: { planning_commits: tagged.length, code_commits: code.length } };
 }
-
 // PLANSCORETRACKER1 (ompkit-60ts4): a fleet row names its tracker three ways — the repository that
 // holds it, its `.beads` directory, or the beads database file (the shape the fleet-lessons overlay
 // writes, `trackerDatabase` in fleet-lessons.ts). History and issues are read from the repository,
@@ -949,7 +925,6 @@ function targetForMetric(name: string, tuning: PlanningScoreTuning): unknown {
 	};
 	return tuning.targets[name] ?? null;
 }
-
 function unknownScore(repo: string, repoPath: string, mission: string, tuning: PlanningScoreTuning, reason: string): MissionScore {
 	const metrics: Record<string, PlanningMetric> = {};
 	for (const name of SCORE_METRIC_NAMES) metrics[name] = metric(null, targetForMetric(name, tuning), "UNKNOWN", numberValue(tuning.weights[name]) ?? 1, { reason });
@@ -989,7 +964,6 @@ function aggregateScores(rows: readonly MissionScore[], tuning: PlanningScoreTun
 export function scorePlanningFleet(rows: readonly MissionScore[], tuning: PlanningScoreTuning): MissionScore {
 	return aggregateScores(rows, tuning);
 }
-
 function usageFailure(message: string): PresentationResult {
 	const row = { kind: "overall", purpose: SCORE_PURPOSE, status: "FAIL", weighted_score: 0, metrics: {} };
 	return { code: 2, data: { ...row, text: message }, jsonl: [row],
@@ -1032,14 +1006,39 @@ function readGitLog(root: string): PlanningCommit[] | null {
 	if (current) commits.push(current);
 	return commits.sort((left, right) => left.timestamp - right.timestamp || left.sha.localeCompare(right.sha));
 }
-function readIssues(root: string): PlanningBead[] | null {
-	const path = join(root, ".beads", "issues.jsonl");
-	if (safePathStat(path) !== "file") return null;
-	const text = safeRead(path, MAX_TRACKER_BYTES);
-	return text === null ? null : parseIssues(text);
+function readTrackerFd(fd: number): PlanningBead[] | null {
+	const rows: PlanningBead[] = [], chunk = Buffer.allocUnsafe(64 * 1024);
+	let pending: Buffer[] = [], pendingBytes = 0;
+	const flush = (tail: Buffer | null): boolean => {
+		if (pendingBytes + (tail?.length ?? 0) > MAX_TRACKER_BYTES) return false;
+		if (tail?.length) pending.push(tail);
+		const line = pending.length === 1 ? pending[0]! : Buffer.concat(pending); pending = []; pendingBytes = 0;
+		for (const row of parseTrackerRows(line.toString("utf8"))) rows.push(row);
+		return true;
+	};
+	try {
+		for (;;) {
+			const count = readSync(fd, chunk, 0, chunk.length, null); if (count === 0) return flush(null) ? rows : null;
+			const view = chunk.subarray(0, count); let start = 0;
+			for (let end = view.indexOf(0x0a); end >= 0; start = end + 1, end = view.indexOf(0x0a, start)) if (!flush(view.subarray(start, end))) return null;
+			if (start < count) { const rest = Buffer.from(view.subarray(start)); pending.push(rest); pendingBytes += rest.length; if (pendingBytes > MAX_TRACKER_BYTES) return null; }
+		}
+	} catch { return null; }
 }
-function readIssuesAtCommit(root: string, sha: string): PlanningBead[] | null {
-	const text = gitText(root, ["show", sha + ":.beads/issues.jsonl"]);
+function readIssuesFile(path: string): PlanningBead[] | null {
+	let fd: number | undefined;
+	try {
+		if (safePathStat(path) !== "file") return null;
+		fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+		return fstatSync(fd).isFile() ? readTrackerFd(fd) : null;
+	} catch { return null; } finally { if (fd !== undefined) try { closeSync(fd); } catch {} }
+}
+export function readIssues(root: string): PlanningBead[] | null {
+	const path = join(root, ".beads", "issues.jsonl"); return safePathStat(path) === "file" ? readIssuesFile(path) : null;
+}
+export function readIssuesAtCommit(root: string, sha: string): PlanningBead[] | null {
+	if (!sha || sha.startsWith("-")) return null;
+	const text = gitText(root, ["show", sha + ":.beads/issues.jsonl"], 60_000, MAX_TRACKER_HISTORY_BYTES);
 	return text === null ? null : parseIssues(text);
 }
 function parseIssues(text: string): PlanningBead[] | null {
@@ -1164,8 +1163,8 @@ function isHostedRun(run: unknown): run is PlanningHostedRun {
 }
 function ghJson(repo: string, args: readonly string[]): unknown {
 	try {
-		const result = spawnSync("gh", args, { cwd: repo, encoding: "utf8", timeout: 15_000, maxBuffer: 2 * 1_048_576 });
-		return result.error || result.status !== 0 ? null : JSON.parse(result.stdout ?? "");
+		const result = runSync(["gh", ...args], { cwd: repo, deadline_s: 15, max_output_bytes: 2 * 1_048_576 });
+		return result.rc !== 0 || result.truncated ? null : JSON.parse(new TextDecoder("utf-8").decode(result.stdout));
 	} catch { return null; }
 }
 function appendReceiptLine(line: string, receipts: LocalCheckReceipt[]): void {
