@@ -1,9 +1,8 @@
 /** FRONTENDGATE1 (ompkit-ljtuu6): shared predicate refusing a front end that skipped frontend-foundations
  *  (story, questionsNotAsked, F0-F29, sealed build/criteria digest, owner approval, bead-recorded break-glass). */
 import { createHash } from "node:crypto";
-import {
-	changedPaths, commitBeads, dirTree, gitFrontendTree, overlayWorktreeTree, showBeadRecord,
-} from "./frontend-gate-tree.ts";
+import { changedPaths, commitBeads, dirTree, gitFrontendTree, overlayWorktreeTree, showBeadRecord } from "./frontend-gate-tree.ts";
+import { appendPipelineEvent, type PipelineEventLedger } from "./pipeline-event-times.ts";
 
 export { dirTree };
 export const FRONTEND_GATE_CODE = "frontend-gate";
@@ -47,7 +46,7 @@ export type FrontendVerdict =
 export interface FrontendGateRecord { where: string; touched: string[]; buildDigest: string | null; breakGlass: string | null; detail: string; at: string }
 
 /** The ledger fields the pipeline wrappers read and update. */
-export interface FrontendGateLedger { bead: string; repo: string; parent: string; paths: string[]; events: string[]; frontendGate?: FrontendGateRecord }
+export interface FrontendGateLedger extends PipelineEventLedger { bead: string; repo: string; parent: string; paths: string[]; frontendGate?: FrontendGateRecord }
 
 function sha256Bytes(bytes: Buffer): string {
 	return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -415,15 +414,15 @@ export async function frontendAdmissionGate(ledger: FrontendGateLedger, env: Rec
 	});
 	if (verdict.ok && !verdict.applies) return { ok: true };
 	if (!verdict.ok) return { ok: false, detail: `${verdict.detail}; ${verdict.remediation}` };
-	ledger.frontendGate = {
+	const at = new Date().toISOString(); ledger.frontendGate = {
 		where: `parent ${ledger.parent.slice(0, 12)}`, touched: verdict.touched,
 		buildDigest: verdict.buildDigest, breakGlass: verdict.breakGlass,
 		detail: verdict.breakGlass === null ? "admission bound the sealed front-end evidence" : `admission proceeded on break-glass ${verdict.breakGlass}`,
-		at: new Date().toISOString(),
+		at,
 	};
-	ledger.events.push(verdict.breakGlass === null
+	appendPipelineEvent(ledger, verdict.breakGlass === null
 		? `frontend gate (admission): ${verdict.touched.join(", ")} bound to build ${String(verdict.buildDigest)}`
-		: `frontend gate (admission): ${verdict.touched.join(", ")} admitted on break-glass ${verdict.breakGlass}`);
+		: `frontend gate (admission): ${verdict.touched.join(", ")} admitted on break-glass ${verdict.breakGlass}`, at);
 	return { ok: true };
 }
 
@@ -437,15 +436,15 @@ export async function frontendVerifyGate(ledger: FrontendGateLedger, env: Record
 	});
 	if (!verdict.ok) return `${verdict.detail}; ${verdict.remediation}`;
 	if (!verdict.applies) return null;
-	ledger.frontendGate = {
+	const at = new Date().toISOString(); ledger.frontendGate = {
 		where: `verify ${landed.slice(0, 12)}`, touched: verdict.touched,
 		buildDigest: verdict.buildDigest, breakGlass: verdict.breakGlass,
 		detail: verdict.breakGlass === null ? "verify re-bound the sealed front-end evidence" : `verify proceeded on break-glass ${verdict.breakGlass}`,
-		at: new Date().toISOString(),
+		at,
 	};
-	ledger.events.push(verdict.breakGlass === null
+	appendPipelineEvent(ledger, verdict.breakGlass === null
 		? `frontend gate (verify): ${verdict.touched.join(", ")} re-bound to build ${String(verdict.buildDigest)} at ${landed.slice(0, 12)}`
-		: `frontend gate (verify): ${verdict.touched.join(", ")} verified on break-glass ${verdict.breakGlass}`);
+		: `frontend gate (verify): ${verdict.touched.join(", ")} verified on break-glass ${verdict.breakGlass}`, at);
 	return null;
 }
 

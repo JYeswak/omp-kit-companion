@@ -13,6 +13,7 @@ import { killLiveGroups, runSync, type RunResult, type RunTimings } from "./kitl
 import { armSignalRelease, checkoutFromListing, readCancelRequestFile, reconcileCancelledCheckout, runConveyorChild as sh, seatRunScope, terminationSignalReceived, type CancelRequest, type CheckoutInstance, type ChildRun, type SeatRunScope, type ShellOptions } from "./seat-job.ts"; import { decodeListedSnapshot, settlePipelineCheckout, settlePipelineRemoval, settlePipelineReplayCheckouts, type ListedSnapshot } from "./checkout-settle-wire.ts";
 import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED, isDeferred, isTerminal, setActiveInterruptedStation, type ResumedDeferral } from "./pipeline-interrupted.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
+import { appendPipelineEvent as event, normalizePipelineEventTimes, truncatePipelineEvents } from "./pipeline-event-times.ts";
 import { isRecord } from "./type-guards.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
@@ -230,7 +231,7 @@ export interface PipelineLedger {
 	snapshots: { checkout: string; id: string; tree: string }[];
 	/** Provisional native recovery locators. Not a snapshot success or permission to clean up the fallback. */
 	snapshotRecoveries?: SnapshotRecovery[];
-	events: string[];
+	events: string[]; /** eventTimes: nondecreasing ISO-8601 UTC ordering stamp = max(raw wall time, prior high-water), never elapsed time; eventWallTimes: raw ISO-8601 UTC wall-clock observation captured at append, whether the clock moved backward or forward; both index-aligned, null = written before times existed; neither field establishes elapsed station duration (that belongs to FLOORMETRICS2 only from captured monotonic endpoints in one established comparable clock domain, else UNKNOWN). */ eventTimes?: (string | null)[]; eventWallTimes?: (string | null)[];
 	tokensTotal: number | null;
 	/** Per-box dispositions: exactly one per acceptance box, none missing. */
 	boxes: BoxDisposition[];
@@ -724,7 +725,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 		if (record.ttsrMode === undefined) record.ttsrMode = null;
 	}
 	// PATHSEXT1: ledgers written before extensions existed carry no request.
-	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = [];
+	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = []; normalizePipelineEventTimes(ledger);
 	// CLAIMRELLBL1: ledgers written before rework tracked earlier builder labels hold no prior claim.
 	if (!Array.isArray(ledger.priorBuilders)) ledger.priorBuilders = [];
 	return ledger;
@@ -843,6 +844,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 	builderRecord.maxTokens = budgets.builder;
 	reviewerRecord.maxTokens = budgets.reviewer;
 	verifierRecord.maxTokens = budgets.verifier;
+	const seedTime = new Date().toISOString();
 	return {
 		v: 1,
 		bead: opts.bead,
@@ -873,15 +875,13 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		checkouts: [],
 		snapshots: [],
 		reparents: [],
-		events: declared.length === 0
-			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
-			: [`admitted by ${seat} for lead ${lead}`],
+		events: declared.length === 0 ? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`] : [`admitted by ${seat} for lead ${lead}`], eventTimes: [seedTime], eventWallTimes: [seedTime],
 		tokensTotal: null,
 		boxes: [],
 		evidence: [],
 		budgets,
 		extensionRequested: [],
-		updatedAt: new Date().toISOString(),
+		updatedAt: seedTime,
 	};
 }
 
@@ -1303,9 +1303,6 @@ async function sbhAdvisory(env: Env, timeoutS: number): Promise<string> {
 	return "sbh advisory unavailable; portable default governs";
 }
 
-function event(ledger: PipelineLedger, line: string): void {
-	ledger.events.push(line);
-}
 
 /** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
 async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number, handoffUnconfirmed = false): Promise<void> {
@@ -5446,7 +5443,7 @@ async function deferOrBlock(
 		// A release that answered nonzero (a lost acknowledgement, or the hold expired while it waited) leaves the hold's state unknown: record it as reconciliation-required, so the retry releases and re-reserves, and land is not invoked until that reserve is acknowledged.
 		if (releaseFailure !== null) ledger.reservation.pending = true;
 	}
-	if (prior !== null && resumed !== null && prior.code === deferral.code) ledger.events.length = Math.min(ledger.events.length, resumed.eventMark);
+	if (prior !== null && resumed !== null && prior.code === deferral.code) truncatePipelineEvents(ledger, resumed.eventMark);
 	else event(ledger, `${code}: ${deferral.detail}`);
 	const since = prior?.since ?? new Date().toISOString();
 	ledger.state = code as PipelineState;
