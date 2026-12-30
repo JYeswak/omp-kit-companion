@@ -1,0 +1,29 @@
+# Portable test fixture for the canonical ~/.claude zeststream.fleet_hazards
+# pack's SECRETLIST1 rule (ompkit-eqng6). Keep in sync with the canonical pack.
+id: zeststream.fleet_hazards
+version: "1.10.0"
+name: ZestStream Fleet Hazards
+description: >-
+  Infisical secret listing and stdout export refusal fixtures for SECRETLIST1.
+keywords:
+  - infisical
+safe_patterns:
+  - name: infisical-export-to-file
+    description: infisical export redirected to a file instead of stdout
+    pattern: '^(?:(?:sudo|command|exec|builtin|time|nice(?:\s+-n\s*-?[0-9]+)?)\s+)*(?:[^\s;&|]*/)?infisical[ \t]+export\b[^;&|\n]*[ \t](?:1|&)?>>?[ \t]*[^ \t;&|\n][^;&|\n]*$'
+  - name: infisical-export-output-file
+    description: infisical export writing with --output-file or -o instead of stdout
+    pattern: '^(?:(?:sudo|command|exec|builtin|time|nice(?:\s+-n\s*-?[0-9]+)?)\s+)*(?:[^\s;&|]*/)?infisical[ \t]+export\b[^;&|\n]*(?:--output-file|-o)(?:=|[ \t]+)[^ \t;&|\n][^;&|\n]*$'
+destructive_patterns:
+  - name: infisical-secrets-list-emits-values
+    description: bare infisical secrets listing or stdout export prints every secret value
+    severity: critical
+    executables: [infisical]
+    pattern: '(?:^|[;&|(\n]|\$\()\s*(?:(?:sudo|command|exec|builtin|time|nice(?:\s+-n\s*-?[0-9]+)?)\s+)*(?:[^\s;&|]*/)?infisical[ \t]+(?:secrets\b(?![ \t]+(?:agent-proxy|delete|folders|generate-example-env|get|set)\b)|export\b(?![^;&|\n]{0,400}(?:[^0-9&]>>?|1>>?|&>>?|--output-file(?:=|[ \t])|-o(?:=|[ \t]))))(?![^;&|\n]{0,400}(?:^|[ \t])(?:--help|-h)(?=[ \t;&|\n]|$))'
+    explanation: |
+      A bare `infisical secrets` listing (with --plain or any filter) prints every secret
+      as NAME=value; an `infisical export` without a stdout file redirect does the same.
+
+      USE INSTEAD: pass credentials directly with `infisical run -- <cmd>` or inject one
+      named secret with `KEY=$(infisical secrets get NAME --plain)`; to write a file use
+      `infisical export --output-file=<file>` or `infisical export ... > <file>`.
