@@ -3,7 +3,6 @@
  * Schema-1 custody stays in the bead's ledger. Its separate intent journal fences and recovers interrupted effects.
  * Paths stay portable; local sbh and ovnfs are optional adapters.
  */
-
 import { createHash, randomUUID } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -58,7 +57,6 @@ import { releaseRoot } from "./paths.ts";
 import { evaluatePlanGate } from "./plan-gate.ts";
 import { admissionRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendAdmissionGate, frontendVerifyGate, type FrontendGateRecord } from "./frontend-gate.ts";
 import { loadPlanningScoreConfig, loadRepoPlanConfig, type PlanConfigEntry, type PlanningScoreTuning } from "./planning-score.ts"; import { pipelineSelfdrivePass, resolveSelfdriveLoopPaths } from "./selfdrive.ts";
-
 export const PIPELINE_VERSION = 1;
 export const DEFAULT_MAX_AGENTS = 5;
 // PIPELINEDEADLINE1 (ompkit-d3yv1): 600 s sat below nearly every successful build. Measured 2026-12-17 from
@@ -70,14 +68,12 @@ export const DEFAULT_MAX_AGENTS = 5;
 export const DEFAULT_TIMEOUT_S = 2400;
 export const DEFAULT_DISK_NEED_BYTES = 10 * 1024 * 1024 * 1024;
 export const LOAD_FACTOR = 2.5;
-
 export type TerminalState =
 	| "CLOSED"
 	| `BLOCKED:${string}`
 	| `PARKED:${string}`
 	/** CANCELADMIT1: an operator stopped the run with `pipeline cancel`; no resume, retry or serve tick restarts it. */
 	| `CANCELLED:${string}`;
-
 export type PipelineState =
 	| "ADMITTED"
 	| "BUILDING"
@@ -86,16 +82,13 @@ export type PipelineState =
 	| "VERIFYING"
 	| `DEFERRED:${string}`
 	| TerminalState;
-
 /**
  * The station a deferred ledger resumes at. `ADMITTED`: the admission (gates, claim, declared-path reserve);
  * `RESERVING`: the custody move after APPROVE and the green replay; `LANDING`: the land; `VERIFYING`: the close (a pending hosted CI).
  */
 export type DeferFrom = "ADMITTED" | "BUILDING" | "REVIEWING" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
-
 /** `omp-kit reserve` refused because another holder has a path (RESERVATION_CONFLICT); RESERVED_BY_OTHER is the staged-path check's code for the same hold. Either clears when the holder releases or the hold expires. */
 const RESERVATION_HELD = /RESERVATION_CONFLICT|RESERVED_BY_OTHER/;
-
 /** A wait that clears by itself (load, a held reservation, a busy converge lock, an unreachable Board), as a run returns it. */
 export interface DeferredInfo {
 	code: string;
@@ -103,7 +96,6 @@ export interface DeferredInfo {
 	since: string;
 	ticks: number;
 }
-
 export interface RoleRecord {
 	label: string;
 	model: string;
@@ -127,7 +119,6 @@ export interface RoleRecord {
 	/** Tail of the child's stderr from the role's last spawn; absent before the first spawn. */
 	stderrTail?: string;
 }
-
 /** One acceptance box disposition (FrankenGit agent-protocol idea 1): exactly one per box, none missing. */
 export type BoxDispositionState = "satisfied" | "partial" | "not_applicable" | "blocked" | "unsatisfied";
 export interface BoxDisposition {
@@ -142,7 +133,6 @@ export interface BoxDisposition {
 	/** blocked -> the typed refusal code. */
 	refusal?: string;
 }
-
 export type EvidenceOutcome = "pass" | "fail" | "refused" | "indeterminate";
 export type ReplayClass = "driver-replayed" | "agent-reported";
 /** One replay evidence record (idea 2): command, rc, output sha256, outcome, role, replay class. */
@@ -158,7 +148,6 @@ export interface EvidenceRecord {
 	/** REVIEWDEADLINE1: wall clock of the driver's replay of this box in ms; absent on records written before it was recorded. */
 	durationMs?: number;
 }
-
 /** One run of a replay box, kept whole in the ledger by the `DEFERRED:replay-env` wait: the commit, exit, bun's summary counts when its output has them, and the last 8000 characters of output. */
 export interface RunEvidence {
 	sha: string;
@@ -168,7 +157,6 @@ export interface RunEvidence {
 	fail: number | null;
 	output: string;
 }
-
 /**
  * One re-parent decision taken when origin/main moved between review and land,
  * kept whole (full shas) so the lineage of an approval can be audited.
@@ -187,7 +175,6 @@ export interface ReparentRecord {
 	/** What the rework builder was told; null for `reparented`. */
 	reason: string | null;
 }
-
 export interface PipelineLedger {
 	v: number;
 	bead: string;
@@ -309,9 +296,10 @@ export interface PipelineLedger {
 		metrics: string[];
 		at: string;
 	};
+	/** PLANADOPT1: the exact run and installed binary binding, and whether this invocation can credit admission. */
+	launch?: { runId: string; live: boolean; credit: boolean; diagnosticOverride: string | null; binary: { path: string; installed: boolean; sha256: string | null; version: string | null }; at: string };
 	updatedAt: string;
 }
-
 /**
  * Who owns a rework-exhausted bead next and what they must do, written to the ledger before the terminal state is published.
  * `via` is `lead` when the run's lead is a durable agent name, `seat` when the lead was not and the driver seat, whose
@@ -323,19 +311,16 @@ export interface PipelineHandoff {
 	via: "lead" | "seat";
 	reason: string;
 }
-
 export interface RoleModelChoice {
 	builderModel?: string;
 	reviewerModel?: string;
 	verifierModel?: string;
 }
-
 export interface RoleBudgetChoice {
 	builderMaxTokens?: number;
 	reviewerMaxTokens?: number;
 	verifierMaxTokens?: number;
 }
-
 export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	bead: string;
 	repo: string;
@@ -372,7 +357,6 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	/** Set by pipeline serve: this process drives several runs, so its pid is not one run's to signal. */
 	sharedDriver?: boolean; driverLease?: DriverLease;
 }
-
 export interface PipelineResult {
 	bead: string;
 	state: PipelineState;
@@ -384,7 +368,6 @@ export interface PipelineResult {
 	/** Set when `state` is a `DEFERRED:*` wait: the code, why, since when, and how many ticks. */
 	deferred?: DeferredInfo;
 }
-
 export class PipelineRefusal extends Error {
 	readonly code: string;
 	constructor(code: string, message: string) {
@@ -393,7 +376,6 @@ export class PipelineRefusal extends Error {
 		this.code = code;
 	}
 }
-
 /** What a station reports when its refusal clears by itself: the run defers (or, past the tick limit, blocks as `blocked`). */
 export interface Deferral {
 	/** The suffix of the `DEFERRED:<code>` state, e.g. `admit:load` or `land-red-main`. */
@@ -409,7 +391,6 @@ export interface Deferral {
 	/** Optional station-specific cap on deferred ticks, never above PIPELINE_DEFER_MAX_TICKS. */
 	maxTicks?: number;
 }
-
 /** Not a PipelineRefusal on purpose: every `BLOCKED:` catch rethrows it to the one handler that defers. */
 export class PipelineDeferral extends Error {
 	readonly deferral: Deferral;
@@ -419,9 +400,7 @@ export class PipelineDeferral extends Error {
 		this.deferral = deferral;
 	}
 }
-
 export type Env = Record<string, string>;
-
 function cleanEnv(env: Record<string, string | undefined>): Env {
 	const out: Env = {};
 	for (const [key, value] of Object.entries(env)) {
@@ -429,7 +408,6 @@ function cleanEnv(env: Record<string, string | undefined>): Env {
 	}
 	return out;
 }
-
 function bin(env: Env, key: string, fallback: string): string {
 	const value = env[key];
 	return value !== undefined && value.trim() !== "" ? value : fallback;
@@ -843,6 +821,19 @@ export function reviewExtensionOutcome(input: { verdict: "APPROVE" | "REWORK"; r
 	return { extra: [...input.requested] };
 }
 
+const DIAGNOSTIC_EXACT = new Set(["OMP_KIT_BOARD_CLI", "PIPELINE_PLAN_GATE", "PIPELINE_OMP", "PIPELINE_BR", "PIPELINE_KIT", "PIPELINE_OVNFS", "PIPELINE_VB", "PIPELINE_GIT", "PIPELINE_BV", "PIPELINE_SBH", "PIPELINE_BUN", "PIPELINE_KIT_ROOT"]);
+/** PLANADOPT1: an installed binary or explicitly marked run is live; an isolated diagnostic never credits. */
+export const invocationIsLive = (env: Env, moduleDir: string = import.meta.dir): boolean =>
+	env["PIPELINE_DIAGNOSTIC"] === "1" ? false : env["PIPELINE_LIVE"] === "1" || moduleDir.includes("$bunfs") || !Bun.main.endsWith(".ts");
+/** The first diagnostic gate/command/resource/tool override present, named without its value. */
+export const liveDiagnosticOverride = (env: Env): string | null =>
+	env["PIPELINE_CALLER_OVERRIDE"] !== undefined ? env["PIPELINE_CALLER_OVERRIDE"] || null : (Object.keys(env).sort().find(key => (env[key] ?? "").trim() !== "" && (DIAGNOSTIC_EXACT.has(key) || key.startsWith("PIPELINE_FAKE_") || key.startsWith("PIPELINE_MEASURED_"))) ?? null);
+function installedBinaryBinding(): { path: string; installed: boolean; sha256: string | null; version: string | null } {
+	const path = resolve(process.execPath), installed = import.meta.dir.includes("$bunfs") || !Bun.main.endsWith(".ts");
+	const sha256 = installed ? (() => { try { return createHash("sha256").update(readFileSync(path)).digest("hex"); } catch { return null; } })() : null;
+	const version = installed ? (() => { try { const manifest = JSON.parse(readFileSync(join(releaseRoot(path), "release-manifest.json"), "utf8")) as { version?: unknown }; return typeof manifest.version === "string" ? manifest.version : null; } catch { return null; } })() : null;
+	return { path, installed, sha256, version };
+}
 function newLedger(opts: PipelineRunOptions & { parent: string; derived?: readonly DerivedPath[] }, env: Env, seat: string, lead: string, modelLists: Record<PacketRole, string[]>, reviewLabRules?: LabRules): PipelineLedger {
 	const models = { builder: modelLists.builder[0] as string, reviewer: modelLists.reviewer[0] as string, verifier: modelLists.verifier[0] as string };
 	// Default role labels carry the bead id: the tracker admits one in_progress
@@ -865,7 +856,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string; derived?: readon
 	builderRecord.maxTokens = budgets.builder;
 	reviewerRecord.maxTokens = budgets.reviewer;
 	verifierRecord.maxTokens = budgets.verifier;
-	const seedTime = new Date().toISOString();
+	const seedTime = new Date().toISOString(), live = invocationIsLive(env), override = liveDiagnosticOverride(env);
 	return {
 		v: 1,
 		bead: opts.bead,
@@ -907,6 +898,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string; derived?: readon
 		evidence: [],
 		budgets,
 		extensionRequested: [],
+		launch: { runId: `${opts.bead}#${String(opts.attempt ?? 1)}`, live, credit: live && override === null, diagnosticOverride: override, binary: installedBinaryBinding(), at: seedTime },
 		updatedAt: seedTime,
 	};
 }
@@ -1156,6 +1148,8 @@ export function boardTransient(text: string): boolean {
 }
 
 async function admissionGates(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
+	const liveOverride = invocationIsLive(env) ? liveDiagnosticOverride(env) : null;
+	if (liveOverride !== null) return { ok: false, code: "admit:diagnostic-override", detail: `live invocation refuses diagnostic override ${liveOverride}; remove ${liveOverride} and run the installed release without diagnostic overrides` };
 	// The cap fits the host unless PIPELINE_MAX_AGENTS says otherwise (how-we-work §6, J-2026-12-09-10):
 	// a five-agent default on a two-core VPS oversubscribes, and on a 32-core Studio it wastes it. The basis
 	// is recorded in the ledger event so the number is visible rather than assumed.
@@ -5635,7 +5629,10 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 	const scope: SeatRunScope | undefined = opts.signal === undefined
 		? undefined : { cwd: opts.repo, signal: opts.signal, children: new Set(), checkoutNonce: randomUUID() };
 	try {
-		env["PIPELINE_OMP"] = resolveOmpBin(env);
+		const captured = liveDiagnosticOverride(env);
+		if (captured !== null && invocationIsLive(env)) throw new PipelineRefusal("admit:diagnostic-override", `live invocation refuses diagnostic override ${captured}; remove ${captured} and run the installed release without diagnostic overrides`);
+		env["PIPELINE_CALLER_OVERRIDE"] = captured ?? "";
+		if (captured === null) env["PIPELINE_OMP"] = resolveOmpBin(env);
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
 		mkdirSync(opts.resultDir, { recursive: true });
 		if (driver === undefined) {
@@ -6794,7 +6791,10 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 	if (repo === undefined) return refusal("MISSING_FLAG", "pipeline serve needs --repo PATH", "Pass the repo the beads belong to; nothing ran.");
 	// PIPEOMPPATH1: a service whose PATH lacks omp must refuse here, before it lists, claims or checks out anything.
 	try {
-		base.env["PIPELINE_OMP"] = resolveOmpBin(base.env);
+		const captured = liveDiagnosticOverride(base.env);
+		if (captured !== null && invocationIsLive(base.env)) throw new PipelineRefusal("admit:diagnostic-override", `live invocation refuses diagnostic override ${captured}; remove ${captured} and run the installed release without diagnostic overrides`);
+		base.env["PIPELINE_CALLER_OVERRIDE"] = captured ?? "";
+		if (captured === null) base.env["PIPELINE_OMP"] = resolveOmpBin(base.env);
 	} catch (error) {
 		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Set PIPELINE_OMP to the omp binary; nothing ran.");
 		throw error;

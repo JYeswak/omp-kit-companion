@@ -1,0 +1,2 @@
+- Conveyor live invocations now refuse diagnostic gate, fake-resource and tool overrides before claim, naming only the override knob; isolated diagnostic runs remain available but never credit admission.
+- Pipeline ledgers now bind the exact run id and installed executable identity, and `bun run conveyor-admission-readback` verifies a sealed, configured, non-shadow admission receipt against the installed binary and ledger bytes.
