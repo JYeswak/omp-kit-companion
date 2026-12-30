@@ -1,0 +1,2 @@
+- `bash-capped-git-status` no longer refuses a quoted `dcg test` argument that merely mentions a capped `git status` command, while an executed capped status still stops.
+- `kit-probe-readable-facts` no longer refuses absolute `/Users` or `/home` edit metadata headers, while added private paths, versions, and write-body `@@:open` lines still stop.
