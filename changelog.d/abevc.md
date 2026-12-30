@@ -1,0 +1,1 @@
+- Add an opt-in macOS Seatbelt profile generator for one seat, derived from its declared repo, checkout, scratch and profile roots. The profile allows reads of system/toolchain and seat roots, allows writes only inside the checkout, scratch and profile dirs, and denies reads of `~/.ssh`, browser profiles and keychains; it is off by default and does not roll out to the fleet.
