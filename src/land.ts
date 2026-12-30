@@ -3467,13 +3467,13 @@ async function landExactParentBody(
 				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
 				const touchedPaths = candidateTouchedPaths(repo, candidate) ?? [];
 				inheritedPaths = touchedPaths.filter((path) => {
-					const atBase = treeBlob(repo, rebased.record.base, path);
-					const atParent = treeBlob(repo, parent, path);
-					if (atBase === null || atParent === null) return true;
-					return atBase.oid !== atParent.oid;
+					const atBase = treeBlob(repo, rebased.record.base, path), atParent = treeBlob(repo, parent, path);
+					return atBase === null || atParent === null || atBase.oid !== atParent.oid;
 				});
 			}
 			rebased.record.inherited_trunk_paths = inheritedPaths;
+			const reviewedBaseRead = git(repo, ["merge-base", candidate, rebased.record.base]), successorMismatch = reviewedBaseRead.code === 0 && !reviewedBaseRead.interrupted && reviewedBaseRead.out.trim() !== "" ? (() => { const changed = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", reviewedBaseRead.out.trim(), candidate]); if (changed.code !== 0 || changed.interrupted) return null; return changed.out.split("\n").map((line) => line.trim()).filter((path) => path.length > 0 && (() => { const reviewed = treeBlob(repo, candidate, path), published = treeBlob(repo, rebased.candidate, path); return reviewed === null || published === null || reviewed.present !== published.present || reviewed.oid !== published.oid; })()); })() : null;
+			{ const mismatched = successorMismatch ?? []; if (successorMismatch === null || mismatched.length > 0) { const tree = (revision: string): string | null => { const r = git(repo, ["rev-parse", "--verify", `${revision}^{tree}`]); return r.code === 0 && !r.interrupted ? r.out.trim() || null : null; }; const code = successorMismatch === null ? "LAND_EXACT_PARENT_REBASE_REFUSED" : "LAND_EXACT_PARENT_SUCCESSOR_TREE_MISMATCH"; const detail = successorMismatch === null ? `The reviewed tree of ${candidate} could not be compared with its successor ${rebased.candidate} on fresh origin/main ${rebased.record.base}: ${landGitDetail(reviewedBaseRead)}` : `The re-parented successor ${rebased.candidate} (tree ${tree(rebased.candidate) ?? "unreadable"}) does not publish the reviewed tree of ${candidate} (tree ${tree(candidate) ?? "unreadable"}) on ${previewText(mismatched.join(", "), 300)}`; const outcome = refused(code, detail, "Rebuild the reviewed commit on the current origin/main tip and have that exact diff reviewed again; nothing was published."); rebaseRefusal = { ...outcome, data: { ...outcome.data, exact_parent_successor_tree: { reviewed_base: reviewedBaseRead.out.trim() || null, reviewed_tree: tree(candidate), successor_tree: tree(rebased.candidate), mismatched_paths: mismatched } } }; break; } }
 			const retest = await retestSingleReparent(repo, rebased.record.base, rebased.candidate, candidate);
 			rebased.record.retest = retest;
 			queueRecord = queueRecord === null ? null : { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths, retest };
@@ -3578,10 +3578,10 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 	if (parent === base) return { kind: "current" };
 	// The single-commit delta may omit its parent only if that parent is already on main.
 	const ancestry = git(repo, ["merge-base", "--is-ancestor", parent, base]);
-	if (!ancestry.interrupted && ancestry.code === 1)
-		return failed("LAND_EXACT_PARENT_STACK_REFUSED", `The parent ${parent} of ${candidate} is not on fresh origin/main ${base}; publishing only the head would omit earlier commits.`, "Put the full reviewed change into one commit on fresh origin/main and get exact review and CI for it; nothing was created or published.");
-	if (ancestry.code !== 0 || ancestry.interrupted)
+	if (ancestry.code !== 0 || ancestry.interrupted) {
+		if (!ancestry.interrupted && ancestry.code === 1) { const mergeBase = git(repo, ["merge-base", parent, base]).out.trim(), changed = mergeBase === "" ? null : git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", mergeBase, candidate]), direct = new Set(candidateTouchedPaths(repo, candidate) ?? []), dropped = changed !== null && changed.code === 0 && !changed.interrupted ? changed.out.split("\n").map((line) => line.trim()).filter((path) => path.length > 0 && !direct.has(path) && (() => { const reviewed = treeBlob(repo, candidate, path), atBase = treeBlob(repo, base, path); return reviewed === null || atBase === null || reviewed.present !== atBase.present || reviewed.oid !== atBase.oid; })()) : []; return failed("LAND_EXACT_PARENT_STACK_REFUSED", `The parent ${parent} of ${candidate} is not on fresh origin/main ${base}; publishing only the head would omit earlier commits${dropped.length === 0 ? "" : `, dropping reviewed changes in ${previewText(dropped.join(", "), 300)}`}.`, "Put the full reviewed change into one commit on fresh origin/main and get exact review and CI for it; nothing was created or published.", { exact_parent_successor_tree: { reviewed_base: mergeBase || null, dropped_paths: dropped, reviewed_tree: null, successor_tree: null, mismatched_paths: [] } }); }
 		return failed("LAND_EXACT_PARENT_REBASE_REFUSED", `Ancestry of ${parent} against fresh origin/main ${base} could not be verified: ${landGitDetail(ancestry)}`);
+	}
 	const rebased = await transplantReviewedCommit(repo, parent, candidate, base);
 	if ("code" in rebased) return { kind: "refused", refusal: rebased };
 	const next = rebased.commit;

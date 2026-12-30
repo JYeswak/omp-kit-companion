@@ -1,0 +1,2 @@
+- `omp-kit land --exact-parent` now refuses (`LAND_EXACT_PARENT_SUCCESSOR_TREE_MISMATCH`) a re-parented successor whose tree differs from the reviewed commit on any path the reviewed change touched, instead of publishing it.
+- An unlanded stack head refusal now names the earlier reviewed paths that publishing only the head would drop.
