@@ -180,6 +180,25 @@ omp-kit site selftest                       # 24 planted negatives (21 page, 3 t
 omp-kit site metrics --dir <cohort>         # the five numbers the tick reports
 ```
 
+**Review artifacts are private and name their renderer.** The private review
+artifact, and only it, carries the actual renderer's harness identity in
+`<meta name="rendered-by" content="<AGENT_NAME>">`; the public reproducible
+renderer stays byte-identical across seats and emits no such marker. The
+non-author reviewer reviews the exact bytes of that private review artifact,
+and the review receipt's `page_sha256` is the digest of those exact bytes
+(`scripts/site/review.mjs`: `page digest does not match these bytes` refuses
+any other copy). A page without the marker refuses closed: `review.mjs` and
+`site-publish.ts` read the marker from the page bytes and reject a page that
+names no rendered-by seat (`SKILL.md` prose or a receipt field cannot supply
+it), because without the renderer seat a non-author pass cannot be
+established. Appending a label only to the receipt does not prove a different
+renderer: the receipt's `author_id` is ignored on validation, the page's
+marker is re-read from the exact bytes, and a changed page no longer matches
+the receipt digest. Never publish the reviewer or renderer identity, never
+hand-edit the deterministic published bytes, never claim a digest survived
+stripping the marker, and never bypass the exact-page digest check. Keep
+review artifacts out of source changes and the served build.
+
 The decisions live in `reference/spec/v1/`: 45 tokens, each carrying the measurement that
 produced it; 8 archetypes with required slots; 32 refusal codes, each with a hazard, an approver
 and a planted negative; 8 instrument contracts. An instrument whose data cannot fill its
