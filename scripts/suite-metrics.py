@@ -638,24 +638,31 @@ def load(args: argparse.Namespace) -> int:
     """Endorse only changed files, with one bounded K-copy wave per file."""
     if not 2 <= args.workers <= 6:
         raise ValueError("load concurrency must be 2..6")
-    changed = set(Path(args.changed_files).read_text().splitlines())
-    selected = [path for path in dict.fromkeys(args.paths)
-                if path in changed and (Path(args.cwd) / path).is_file()]
+    args.cwd = args.cwd or "."
+    args.policy_root = args.policy_root or args.cwd
+    if args.tree is None:
+        resolved_tree = run(["git", "rev-parse", "HEAD^{tree}"], cwd=args.cwd, deadline_s=10)
+        args.tree = resolved_tree.stdout.decode("utf-8", errors="replace").strip() if resolved_tree.rc == 0 and not resolved_tree.timed_out and not resolved_tree.truncated else ""
+        if not hex_digest(args.tree, 40):
+            raise ValueError("cannot resolve --tree from the checkout; pass --tree explicitly")
+    changed = set(args.paths) if args.changed_files is None else set(Path(args.changed_files).read_text().splitlines())
+    selected = [path for path in dict.fromkeys(args.paths) if path in changed and (Path(args.cwd) / path).is_file()]
     if not selected:
         print("LOADGATE1: no changed focused test files; no copies run", flush=True)
         return 0
-    limits = run(["bun", "run", "--no-env-file", "--config=/dev/null",
-                  str(Path(__file__).with_name("test-budget.ts")), "--repo", args.policy_root,
-                  "--file-limits", "--json"], deadline_s=10)
+    limits = run(["bun", "run", "--no-env-file", "--config=/dev/null", str(Path(__file__).with_name("test-budget.ts")),
+                  "--repo", args.policy_root, "--file-limits", "--json"], deadline_s=10)
     if limits.rc != 0 or limits.timed_out or limits.truncated:
-        raise ValueError("cannot read canonical changed-file limits: " + limits.stdout.decode(errors="replace")
-                         + limits.stderr.decode(errors="replace"))
+        raise ValueError("cannot read canonical changed-file limits: " + limits.stdout.decode(errors="replace") + limits.stderr.decode(errors="replace"))
     policy = json.loads(limits.stdout)
     # At worst K copies serialize their work. ceiling * K is only the outer
     # hang guard; the load verdict comes from native copy failures, not elapsed
     # time. The ordinary focused cap already passed and remains unchanged.
     allowance = args.workers
     env_mode = "scrubbed" if os.environ.get("OMP_KIT_SUITE_HERMETIC_ENABLE") == "1" else "allowlisted"
+    if args.records is None:
+        records_root, _ = local_scratch_root(str(Path(args.cwd).resolve() / "var" / "agent-tmp"))
+        args.records = owned_tmp("loadgate-records", root=records_root).path
     for index, path in enumerate(selected):
         ceiling = policy["grandfathered"].get(path, policy["cap_s"])
         directory = Path(args.records) / str(index)
@@ -663,8 +670,7 @@ def load(args: argparse.Namespace) -> int:
             cwd=args.cwd, tree=args.tree, records=str(directory), summary=str(directory / "wave.json"),
             runner="bun" if path.endswith((".ts", ".tsx", ".js", ".mts", ".cts")) else "scripts",
             paths=[path] * args.workers, workers=args.workers, deadline=ceiling * allowance,
-            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True,
-        )
+            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True)
         started = time.monotonic()
         load1 = os.getloadavg()[0]
         scratch_root, scratch_basis = local_scratch_root(str(Path(args.cwd).resolve() / "var" / "agent-tmp"))
@@ -677,24 +683,18 @@ def load(args: argparse.Namespace) -> int:
                 print("LOADGATE1: " + str(error), file=sys.stderr)
                 code = 1
             finally:
-                if inherited_tmp is None:
-                    os.environ.pop("TMPDIR", None)
-                else:
-                    os.environ["TMPDIR"] = inherited_tmp
+                if inherited_tmp is None: os.environ.pop("TMPDIR", None)
+                else: os.environ["TMPDIR"] = inherited_tmp
         elapsed = round((time.monotonic() - started) * 1000)
-        print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} "
-              f"load1={load1:.2f} env={env_mode} load1_end={os.getloadavg()[0]:.2f} "
-              f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed} "
-              f"scratch={scratch_basis}", flush=True)
+        print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} load1={load1:.2f} "
+              f"env={env_mode} load1_end={os.getloadavg()[0]:.2f} ceiling_s={ceiling} contention_allowance={allowance} "
+              f"added_ms={elapsed} scratch={scratch_basis}", flush=True)
         if code != 0:
             ceiling_load = wave_ceiling()
             kind, exit_code = wave_verdict(code, load1, ceiling_load)
             print(wave_row(path, load1, ceiling_load, args.workers), flush=True)
-            print(f"FRESH-GATE: {kind}: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} "
-                  f"ceiling={ceiling_load:.1f} env={env_mode}; "
-                  + ("the wave failed on an overloaded host, so no timing verdict was judged"
-                     if kind == "UNQUALIFIED" else "native failing case output above"),
-                  file=sys.stderr)
+            print(f"FRESH-GATE: {kind}: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} ceiling={ceiling_load:.1f} env={env_mode}; "
+                  + ("the wave failed on an overloaded host, so no timing verdict was judged" if kind == "UNQUALIFIED" else "native failing case output above"), file=sys.stderr)
             return exit_code
     return 0
 
@@ -757,7 +757,7 @@ def main() -> int:
     batch.add_argument("--bun-config", default="/dev/null")
     stress = subs.add_parser("load")
     for option in ("records", "cwd", "tree", "changed-files", "policy-root"):
-        stress.add_argument("--" + option, required=True)
+        stress.add_argument("--" + option)
     stress.add_argument("--workers", type=int, default=max(2, min(6, (os.cpu_count() or 4) // 4)))
     stress.add_argument("paths", nargs="*")
     args = parser.parse_args()
