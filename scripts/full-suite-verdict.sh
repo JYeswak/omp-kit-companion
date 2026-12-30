@@ -424,8 +424,9 @@ if [ -d "$ARCHIVE_DIR/tests/pipeline" ]; then
 fi
 # CATALOG1: no CI group runs extensions/ or src/ Bun tests or the tests/kit-gate Python suite, so before this the
 # verdict never judged them; the declared catalog (full-suite-verdict-store.py declared_suite_files) names the same
-# roots and the record is refused when the two differ.
-for bun_root in extensions src; do
+# roots and the record is refused when the two differ. SUITEDECLARE1 (ompkit-h8m9y): tests/rules, tests/live and
+# tests/extensions are declared in the store too, so the base catalog enumerates them in parity.
+for bun_root in tests/rules tests/live tests/extensions extensions src; do
 	if [ -d "$ARCHIVE_DIR/$bun_root" ]; then
 		bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find "$bun_root" -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
 	fi

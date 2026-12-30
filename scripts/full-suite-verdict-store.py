@@ -708,7 +708,11 @@ def declared_suite_files(root: Path, role: str = "base") -> set[str]:
     # CATALOG1: extensions/ and src/ hold 54 Bun test files and tests/kit-gate one Python suite that no CI group
     # runs (core is tests/cli and tests/fleet-guard; stock-extensions runs ./extensions on a stock PATH), so the
     # release verdict never judged them and a 0.2.137 regression in src/cli-actions.test.ts passed it.
-    for directory in ("tests/cli", "tests/fleet-guard", "tests/pipeline", "extensions", "src"):
+    # SUITEDECLARE1 (ompkit-h8m9y): tests/pipeline is the conveyor's own suite; tests/rules, tests/live and
+    # tests/extensions hold every test of the rule, live-scenario and extension surfaces, so the same
+    # declaration covers them rather than leaving them outside the focused gate and the release verdict.
+    for directory in ("tests/cli", "tests/fleet-guard", "tests/pipeline", "tests/rules", "tests/live",
+                      "tests/extensions", "extensions", "src"):
         base = root / directory
         if base.is_dir():
             declared.update(path.relative_to(root).as_posix() for path in base.rglob("*.test.ts")
@@ -731,7 +735,8 @@ def declared_suite_files_from_git(repo: Path, commit: str, role: str = "base") -
     except UnicodeDecodeError as error:
         raise ValueError("suite paths are not UTF-8") from error
     declared = {path for path in paths
-                if path.startswith(("tests/cli/", "tests/fleet-guard/", "tests/pipeline/", "extensions/", "src/"))
+                if path.startswith(("tests/cli/", "tests/fleet-guard/", "tests/pipeline/", "tests/rules/",
+                                    "tests/live/", "tests/extensions/", "extensions/", "src/"))
                 and path.endswith(".test.ts") and "var/agent-tmp/" not in path}
     declared.update(path for path in paths if path.startswith("tests/cli/") and "/" not in path[len("tests/cli/"):]
                     and path.endswith(".test.sh"))
