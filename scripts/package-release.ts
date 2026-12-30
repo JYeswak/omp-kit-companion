@@ -93,8 +93,8 @@ export const BUNDLE_ERRORS: Record<string, string | undefined> = {
 	"extensions/kit-inbox-wake.ts": "INBOX_WAKE_BUNDLE_FAILED",
 	"extensions/kit-composer-state.ts": "COMPOSER_STATE_BUNDLE_FAILED",
 	"extensions/kit-model-activity.ts": "MODEL_ACTIVITY_BUNDLE_FAILED",
-	// MAILGUARDSLIM1: the guard reuses src/fleet-guard's shell tokenizer and seat identity.
-	"extensions/kit-agent-mail-guard.ts": "AGENT_MAIL_GUARD_BUNDLE_FAILED",
+	// MAILGUARDSLIM1: the guard reuses src/fleet-guard's shell tokenizer and seat identity; CALLBACKNATIVE1b mail wake reads src/seat-channel.ts and src/fleet-liveset.ts.
+	"extensions/kit-agent-mail-guard.ts": "AGENT_MAIL_GUARD_BUNDLE_FAILED", "extensions/kit-mail-wake.ts": "MAIL_WAKE_BUNDLE_FAILED",
 	// UNSAVEDAGE1: the turn-end checkpoint imports src/kitlib/tmp.ts; shipped raw it would resolve outside the package.
 	"extensions/kit-save-guard.ts": "SAVE_GUARD_BUNDLE_FAILED",
 	"extensions/kit-seat.ts": "KIT_SEAT_BUNDLE_FAILED", "extensions/kit-callback.ts": "KIT_CALLBACK_BUNDLE_FAILED",

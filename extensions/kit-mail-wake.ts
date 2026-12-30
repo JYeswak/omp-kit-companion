@@ -3,6 +3,8 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { FlywheelExec, FlywheelToolCallResult } from "./kit-flywheel-guard";
+import { loadFleetLiveset } from "../src/fleet-liveset.ts";
+import { findSeatRecordForPane, gateSeatChannelSend, NO_SEAT, seatChannelStateDir, sendSeatChannelMessage, type SeatChannelOutcome } from "../src/seat-channel.ts";
 import { parseTernJson } from "./tern-json.ts";
 
 /**
@@ -16,11 +18,12 @@ import { parseTernJson } from "./tern-json.ts";
  *   with NO_WAKE_PATH (nothing is sent) naming the parent seat or director when one resolves. FYI mail
  *   passes; the plan is remembered for the result side.
  * - `afterSend(event)` runs on the tool_result. On success it queues one line,
- *   `MAIL <id> from <sender>: <subject>`, to each seated recipient through the existing wake primitive
- *   `omp-kit send <tab> tern:<block> <line> --cwd <repo> --until-delivered S` (BUSY seats are waited out,
- *   so the line lands at the next turn boundary, never mid-turn). Every outcome is a ledger row keyed by
- *   message id, and the sender gets the outcome appended to the tool result the same turn: WAKE_QUEUED /
- *   WAKE_DELIVERED, or UNSIGNALED with the reason.
+ *   `MAIL <id> from <sender>: <subject>`, to each seated recipient through the recipient seat's
+ *   kit-seat request/receipt channel: one request file in the seat inbox, and a typed receipt proves
+ *   delivery. A non-running or unrecorded seat gets an undelivered receipt instead of silence, and no
+ *   terminal sender is spawned. Every outcome is a ledger row keyed by message id, and the sender gets
+ *   the outcome appended to the tool result the same turn: WAKE_QUEUED / WAKE_DELIVERED, or UNSIGNALED
+ *   with the reason.
  *
  * Seat resolution reuses the Agent Mail pane identity contract (pane_identity.rs, also read by
  * kit-flywheel-guard): ~/.config/agent-mail/identity/<sha1(repo)[:12]>/tern-<block> names the seat in the
@@ -44,7 +47,8 @@ export interface MailWakeDeps {
 	env?: Record<string, string | undefined>;
 	home?: string;
 	now?: () => number;
-	ompKitBin?: string;
+	wait?: (ms: number) => Promise<void>;
+	pollMs?: number;
 	ternBin?: string;
 	amBin?: string;
 	rosterPath?: string;
@@ -167,7 +171,8 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 	const env = deps.env ?? process.env;
 	const home = deps.home ?? homedir();
 	const now = deps.now ?? Date.now;
-	const ompKitBin = deps.ompKitBin ?? "omp-kit";
+	const wait = deps.wait ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+	const pollMs = deps.pollMs ?? 250;
 	const ternBin = deps.ternBin ?? "tern";
 	const amBin = deps.amBin ?? "am";
 	const rosterPath = deps.rosterPath ?? join(home, ".claude", "skills", "omp-kit-orchestration", "fleet-roster.json");
@@ -373,18 +378,39 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 		return undefined;
 	}
 
-	async function wake(seat: Seat, line: string): Promise<{ ok: boolean; status: string; detail: string }> {
-		const args = ["send", seat.session, `tern:${seat.block}`, line, "--cwd", seat.repo, "--until-delivered", String(untilS),
-			"--no-bead-reason", "Agent Mail wake (MAILWAKE1)", "--json"];
-		let result;
-		try { result = await deps.exec(ompKitBin, args, { timeout: (untilS + 60) * 1000 }); }
-		catch (error) { return { ok: false, status: "WAKE_FAILED", detail: `\`${ompKitBin} send\` could not run (${error instanceof Error ? error.message : String(error)})` }; }
-		let data: unknown;
-		try { data = prop(JSON.parse(result.stdout), "data"); } catch { data = undefined; }
-		const status = typeof prop(data, "status") === "string" ? prop(data, "status") as string : "";
-		if (result.code === 0 && (status === "OK" || status === "DELIVERED")) return { ok: true, status: "WAKE_DELIVERED", detail: `${status} ${typeof prop(data, "detail") === "string" ? prop(data, "detail") : ""}`.trim() };
-		const detail = typeof prop(data, "detail") === "string" ? prop(data, "detail") as string : (result.stderr || result.stdout).trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-		return { ok: false, status: "WAKE_FAILED", detail: `\`${ompKitBin} send\` exited ${result.killed ? "after timeout" : result.code}${status ? ` (${status})` : ""}${detail ? `: ${detail}` : ""}` };
+	async function wake(seat: Seat, line: string): Promise<{
+		ok: boolean; status: string; detail: string; code?: string;
+		requestId?: string | null; requestPath?: string | null; receiptPath?: string | null; receipt?: unknown;
+	}> {
+		const pane = `tern:${seat.block}`;
+		const stateDir = seatChannelStateDir(env, home);
+		const lookup = findSeatRecordForPane(stateDir, pane, { now });
+		if (lookup.status !== "FRESH") {
+			return { ok: false, status: "WAKE_UNDELIVERED", code: NO_SEAT,
+				detail: `${NO_SEAT}: no fresh kit-seat record for ${pane} (${lookup.reason}); no wake request was written`,
+				requestId: null, requestPath: null, receiptPath: null, receipt: null };
+		}
+		const policy = loadFleetLiveset(env as NodeJS.ProcessEnv, home);
+		if (policy.enforcement === "enforce") {
+			const held = gateSeatChannelSend(policy, lookup, pane);
+			if (held) return { ok: false, status: "WAKE_FAILED", code: held.code, detail: `${held.code}: ${held.detail}`,
+				requestId: null, requestPath: null, receiptPath: null, receipt: null };
+		}
+		let outcome: SeatChannelOutcome;
+		try {
+			outcome = await sendSeatChannelMessage({ stateDir, record: lookup.record, content: line, now, pollMs, deadlineMs: untilS * 1000, wait });
+		} catch (error) {
+			return { ok: false, status: "WAKE_FAILED", code: "SEAT_CHANNEL_FAILED",
+				detail: `kit-seat wake channel failed (${error instanceof Error ? error.message : String(error)})` };
+		}
+		if (outcome.status === "DELIVERED") return { ok: true, status: "WAKE_DELIVERED", code: outcome.code, detail: outcome.detail,
+			requestId: outcome.requestId, receiptPath: outcome.receiptPath, receipt: outcome.receipt };
+		if (outcome.status === "PENDING") return { ok: true, status: "WAKE_QUEUED", code: outcome.code, detail: outcome.detail,
+			requestId: outcome.requestId, requestPath: outcome.requestPath, receiptPath: outcome.receiptPath, receipt: outcome.receipt };
+		if (outcome.status === "REFUSED") return { ok: false, status: "WAKE_FAILED", code: outcome.code, detail: `${outcome.code}: ${outcome.detail}`,
+			requestId: outcome.requestId, receiptPath: outcome.receiptPath, receipt: outcome.receipt };
+		return { ok: false, status: "WAKE_UNDELIVERED", code: outcome.code, detail: outcome.detail,
+			requestId: outcome.requestId, requestPath: outcome.requestPath, receiptPath: outcome.receiptPath, receipt: null };
 	}
 
 	async function afterSend(event: MailToolResultEvent): Promise<MailToolResultPatch | undefined> {
@@ -425,7 +451,10 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 			const line = `MAIL ${id} from ${plan.sender}: ${plan.subject.replace(/\s+/g, " ").slice(0, 160)}`;
 			const where = `tern:${liveSeat.block} (${liveSeat.session}, ${liveSeat.repo})`;
 			const pending = wake(liveSeat, line).then(outcome => {
-				ledger({ ...base, status: outcome.status, seat: `tern:${liveSeat.block}`, session: liveSeat.session, repo: liveSeat.repo, line, detail: outcome.detail });
+				ledger({ ...base, status: outcome.status, code: outcome.code ?? null,
+					request_id: outcome.requestId ?? null, request_path: outcome.requestPath ?? null, receipt_path: outcome.receiptPath ?? null,
+					receipt: outcome.receipt ?? null,
+					seat: `tern:${liveSeat.block}`, session: liveSeat.session, repo: liveSeat.repo, line, detail: outcome.detail });
 				return outcome;
 			});
 			const timer = Promise.withResolvers<null>();
@@ -437,8 +466,10 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 				void pending.finally(() => inFlight.delete(pending));
 				ledger({ ...base, status: "WAKE_QUEUED", seat: `tern:${liveSeat.block}`, session: liveSeat.session, repo: liveSeat.repo, line });
 				notices.push(`WAKE_QUEUED: mail ${id} -> ${target.name} at ${where}; lands at its next turn boundary (until-delivered ${untilS}s). Outcome: ${ledgerPath}`);
-			} else if (outcome.ok) {
+			} else if (outcome.ok && outcome.status === "WAKE_DELIVERED") {
 				notices.push(`WAKE_DELIVERED: mail ${id} -> ${target.name} at ${where}.`);
+			} else if (outcome.ok) {
+				notices.push(`WAKE_QUEUED: mail ${id} -> ${target.name} at ${where}; delivery is not yet observed (${outcome.detail}).`);
 			} else {
 				notices.push(`UNSIGNALED: mail ${id} to ${target.name} is persisted but the wake to ${where} failed: ${outcome.detail}. Wake them another way.`);
 			}
