@@ -41,7 +41,6 @@ export interface SaveGuardContext {
 	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
 }
 
-
 export interface SaveGuardSessionStartEvent {
 	type: "session_start";
 }
@@ -150,7 +149,6 @@ interface SessionState {
 interface ToolPathChange {
 	path: string;
 }
-
 
 export interface SaveGuardFinding {
 	root: string;
@@ -265,7 +263,6 @@ function pathsFromToolCall(event: SaveGuardToolCallEvent, cwd: string): Map<stri
 	}
 	return snapshots;
 }
-
 
 function isAgentTempPath(relativePath: string): boolean {
 	const parts = relativePath.split("/");
@@ -467,7 +464,6 @@ function sessionStateFor(states: Map<string, SessionState>, sessionId: string): 
 	}
 	return state;
 }
-
 
 async function waitForToolPathWork(state: SessionState): Promise<void> {
 	while (true) {
@@ -912,7 +908,6 @@ function statusEntries(stdout: string): Map<string, string> {
 	return statuses;
 }
 
-
 function sameLines(left: string[], right: string[]): boolean {
 	if (left.length !== right.length) return false;
 	const sortedLeft = left.slice().sort();
@@ -941,7 +936,6 @@ function containsPatch(candidate: PatchDelta, expected: PatchDelta): boolean {
 	}
 	return true;
 }
-
 
 async function diffFromBaseline(
 	exec: SaveGuardApi["exec"],
@@ -1109,6 +1103,8 @@ export interface SaveGuardDeps {
 	listCheckouts?: typeof listExistingOvnfsCheckouts;
 	/** Bind both the writer and readers to an owned state root when running in isolation. */
 	ledgerRoot?: string;
+	/** Observation seam for fleet policy evaluations. */
+	policyProbe?: () => void;
 }
 
 function configuredLedgerRoot(): string | null {
@@ -1542,13 +1538,12 @@ export async function checkScratchOwed(
 	return { unreleased: mine.unreleased, labels: labels.slice(0, SAVE_GUARD_SCRATCH_SHOWN) };
 }
 
-
 export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps = {}): Promise<void> {
 	const { readHolds = boardForeignHolds, listCheckouts = listExistingOvnfsCheckouts } = deps;
 	const sessions = new Map<string, SessionState>();
 	async function activePolicy(sessionId: string, cwd: string) {
 		const directory = path.resolve(cwd);
-		const policy = await fleetPolicyState(directory);
+		const policy = await fleetPolicyState(directory, [], deps.policyProbe);
 		if (policy.kind === "on") sessionStateFor(sessions, sessionId).verifiedCwds.set(directory, policy.root);
 		else if (policy.kind === "off" || !directoryGone(directory)) sessions.get(sessionId)?.verifiedCwds.delete(directory);
 		return policy;
@@ -1570,13 +1565,16 @@ export default async function kitSaveGuard(pi: SaveGuardApi, deps: SaveGuardDeps
 		if (event.toolCallId.length === 0) return;
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (sessionId.length === 0) return;
+		const input = typeof event.input === "object" && event.input !== null ? event.input as Record<string, unknown> : undefined;
+		const command = event.toolName === "bash" && typeof input?.command === "string" ? input.command : undefined;
+		const claims = command === undefined ? undefined : trackerRequests(command,
+			typeof input?.cwd === "string" ? path.resolve(ctx.cwd, input.cwd) : ctx.cwd, process.env.HOME ?? ctx.cwd);
+		const pathTool = event.toolName === "write" || event.toolName === "edit" || event.toolName === "ast_edit";
+		if (!claims?.length && !(pathTool && inputPaths(event.input).length > 0)) return;
 		if ((await activePolicy(sessionId, ctx.cwd)).kind !== "on") return;
 		const state = sessionStateFor(sessions, sessionId);
-		if (event.toolName === "bash" && typeof event.input === "object" && event.input !== null &&
-			"command" in event.input && typeof event.input.command === "string") {
-			const cwd = "cwd" in event.input && typeof event.input.cwd === "string" ? path.resolve(ctx.cwd, event.input.cwd) : ctx.cwd;
-			state.pendingClaims.set(event.toolCallId, trackerRequests(event.input.command, cwd, process.env.HOME ?? ctx.cwd));
-		}
+		if (claims !== undefined) state.pendingClaims.set(event.toolCallId, claims);
+		if (!pathTool) return;
 		const snapshots = pathsFromToolCall(event, ctx.cwd);
 		if (snapshots.size === 0) return;
 		for (const snapshot of snapshots.values()) snapshot.bead = state.activeBead;

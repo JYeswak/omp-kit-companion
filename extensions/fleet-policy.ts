@@ -39,8 +39,18 @@ function probeCause(error: unknown): string {
 	return "unknown";
 }
 
-/** Repository-local opt-in only. Stock roots require no executable or filesystem mutation. */
-export async function fleetPolicyState(cwd: string, seen: readonly string[] = []): Promise<FleetPolicyState> {
+/** Tool names whose calls cannot record, write, or run shell commands. */
+const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "grep", "glob", "find", "task", "todo", "wait", "web_search"]);
+
+/** Whether a tool call is a known read-only operation with no policy consequence. */
+export function isReadOnlyToolName(toolName: unknown): boolean {
+	return typeof toolName === "string" && READ_ONLY_TOOL_NAMES.has(toolName);
+}
+
+/** Repository-local opt-in only. Stock roots require no executable or filesystem mutation.
+ * `onProbe` is an observation seam called once per policy evaluation. */
+export async function fleetPolicyState(cwd: string, seen: readonly string[] = [], onProbe?: () => void): Promise<FleetPolicyState> {
+	onProbe?.();
 	let root = resolve(cwd);
 	let reason = "repository path is unavailable";
 	try {
@@ -149,7 +159,7 @@ export async function fleetPolicyState(cwd: string, seen: readonly string[] = []
 			staleWarned.delete(root);
 			return state;
 		}
-		if (!seen.includes(real) && (real === physicalCwd || isUnder(physicalCwd, real))) return fleetPolicyState(real, [...seen, root]);
+		if (!seen.includes(real) && (real === physicalCwd || isUnder(physicalCwd, real))) return fleetPolicyState(real, [...seen, root], onProbe);
 		return { kind: "unavailable", root, reason };
 	} catch {
 		return { kind: "unavailable", root, reason };
