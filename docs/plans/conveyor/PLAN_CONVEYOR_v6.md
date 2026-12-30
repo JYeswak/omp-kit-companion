@@ -543,7 +543,7 @@ existing: (new)
 relates: ompkit-3s9r4, ompkit-23a46
 discovered-from: P-H31, P-H32, P-H46
 WHAT: (a) Resolve the exact mission and reviewed slice; preserve the legacy ROADMAP default. Bind the grade to canonical planned rows of that mission only. Unrelated rows and ownership transitions leave it current; changed acceptance or dependencies refuse before claim.
-paths: src/plan-gate.ts src/plan-verdict.ts src/planning-score.ts tests/pipeline/plan-registry.test.ts tests/pipeline/admit-plan.test.ts tests/cli/plan-admission.test.ts
+paths: src/bead-pipeline.ts src/plan-gate.ts src/plan-verdict.ts src/planning-score.ts tests/pipeline/plan-registry.test.ts tests/pipeline/admit-plan.test.ts tests/cli/plan-admission.test.ts changelog.d/lvx48z.2.md
 plant-parent: src/plan-gate.ts evaluatePlanGate [a]
 OUTPUT: per-mission-reviewed-slice
 INPUT: oracle-lane/hosted-oracle-selector
@@ -2213,6 +2213,117 @@ ACCEPTANCE:
 NO-CLAIM: Not live enrollment, product shipping, a role approval or authority to mutate external state. Only the named control and mutation result at this seam.
 ```
 
+The .69–.72 blocks are newly authored canonical representations of the existing native contracts. Their original three fragment files and original review provenance were not recovered here. Native WHAT/WHY/paths/plant and all acceptance cases remain unchanged, including .71[c] and closed history; OUTPUT/ORACLE/existing are explicit authored mappings, not recovered original metadata. This amendment supplies no new runtime, row/ref/status or reconversion authority.
+
+```text
+### readback-supersede — Reworked bead moves its live readback child to the new export
+type: task
+priority: 1
+labels: mission:conveyor, plan:conveyor-verify, project:omp-kit-companion
+depends-on: (none)
+existing: (new)
+discovered-from: chief assignment 2026-12-23
+WHAT: (a) A live readback child follows a reworked bead to the new export instead of blocking: bead, deferred acceptance and an earlier export of the same bead match, the child is moved (superseded) to the new export, visible in the record, and the bead leaves pending through the moved child; the readback itself is redone on the new export, with no silent pass.
+(b) Refusals stay sharp: different acceptance text is refused, and two children are refused with both ids named.
+paths: src/verify.ts src/verify-showlock.ts tests/cli/readback-supersede.test.ts changelog.d/readback-supersede.md
+plant-parent: src/verify.ts VERIFY_MODULE [a]
+WHY: A reworked bead stays pending because its child was built for the old export and a row with more than one readback is refused outright; the child has nowhere to go on the new export.
+ACCEPTANCE:
+- [ ] [a] [build] control: reworked bead moves its child to the new export and pending clears `bun test ./tests/cli/readback-supersede.test.ts -t 'moves child to new export'` -> rc 0
+- [ ] [a] [build] planted: planted negative: parent without the move keeps pending `sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test ./tests/cli/readback-supersede.test.ts -t 'moves child to new export'` -> rc 1
+- [ ] [b] [build] control: changed acceptance text and twin children are refused with ids named `bun test ./tests/cli/readback-supersede.test.ts -t 'refuses changed text and twin children'` -> rc 0
+- [ ] [b] [build] planted: planted negative: parent without the refusals lets one case through `sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test ./tests/cli/readback-supersede.test.ts -t 'refuses changed text and twin children'` -> rc 1
+NO-CLAIM: Readback handoff change alone; it grants no release or publish step.
+MISSING-PROVENANCE: original fragment /Users/josh/Developer/clutterfreespaces.ios/var/agent-tmp/crimson-orch.11844/plans/conveyor-verify.md:4 is absent; this block is recovered from native tracker bead ompkit-lvx48z.69 (description, acceptance criteria, labels, priority, timestamps) and owner repository evidence where present; the original plan review/verdict is not claimed, and unrecovered OUTPUT/INPUT/ORACLE/TARGET are not invented. Private source/review recovery requested from author CrimsonHorizon on Board #284338.
+```
+
+```text
+### boxfile-missing — Box with missing test file refused at review approve and land
+type: task
+priority: 1
+labels: mission:conveyor, plan:conveyor-verify, project:omp-kit-companion
+depends-on: (none)
+existing: (new)
+discovered-from: chief assignment 2026-12-23
+WHAT: (a) A box whose named test file lives in neither the parent nor the candidate is refused where the candidate lives: at review approve first, before anybody approves, and at land in the candidate tree; admission before a candidate lives stays a hint.
+(b) One batched existence check covers the candidate side in under 200 ms; a box whose file lives in the parent or the candidate passes, and the batch call time is measured.
+paths: src/bead-pipeline.ts src/cli.ts src/land.ts tests/cli/boxfile-missing.test.ts changelog.d/boxfile-missing.md
+plant-parent: src/bead-pipeline.ts BEAD_PIPELINE_MODULE [a]
+WHY: Boxes ran a file that lived at none of the named commits, and the miss showed at verify after push instead of at review or land time.
+ACCEPTANCE:
+- [ ] [a] [build] control: box naming a missing file is refused at review approve and at land `bun test ./tests/cli/boxfile-missing.test.ts -t 'refuses missing file at approve and land'` -> rc 0
+- [ ] [a] [build] planted: planted negative: parent without the candidate check lets the missing file through `sh scripts/plant-parent.sh src/bead-pipeline.ts BEAD_PIPELINE_MODULE -- bun test ./tests/cli/boxfile-missing.test.ts -t 'refuses missing file at approve and land'` -> rc 1
+- [ ] [b] [build] control: file present in parent or candidate passes and batch time is measured `bun test ./tests/cli/boxfile-missing.test.ts -t 'passes present file and measures batch time'` -> rc 0
+- [ ] [b] [build] planted: planted negative: parent without the batch check misses the timing bound `sh scripts/plant-parent.sh src/bead-pipeline.ts BEAD_PIPELINE_MODULE -- bun test ./tests/cli/boxfile-missing.test.ts -t 'passes present file and measures batch time'` -> rc 1
+NO-CLAIM: Gate placement change alone; it changes no approval policy and publishes nothing.
+MISSING-PROVENANCE: original fragment /Users/josh/Developer/clutterfreespaces.ios/var/agent-tmp/crimson-orch.11844/plans/conveyor-verify.md:24 is absent; this block is recovered from native tracker bead ompkit-lvx48z.70 (description, acceptance criteria, labels, priority, timestamps) and owner repository evidence where present; the original plan review/verdict is not claimed, and unrecovered OUTPUT/INPUT/ORACLE/TARGET are not invented. Private source/review recovery requested from author CrimsonHorizon on Board #284338.
+```
+
+```text
+### ciwaitname1 — Ci wait matches either workflow name and answers at once on unknown names
+type: task
+priority: 1
+labels: mission:conveyor, plan:conveyor-ciwait, project:omp-kit-companion
+depends-on: (none)
+existing: (new)
+discovered-from: chief assignment 2026-12-23
+WHAT: (a) The wait finds a sha row by either cached name: the GitHub workflow name and the cached row name both find the row, or the workflow file decides; the requested name, the row name and the file all count as the same workflow.
+(b) When the sha has cached rows but none carry the requested workflow name, the wait answers at once, naming the workflow names the sha does have; an unknown name never burns the whole timeout, and the test itself measures the answer time.
+paths: src/ci-cache.ts src/cli.ts tests/cli/ci-wait-name.test.ts changelog.d/ci-wait-name.md
+plant-parent: src/ci-cache.ts CI_CACHE_MODULE [a]
+WHY: A wait with the GitHub workflow name found nothing in a cache whose rows carried the shorter row name, waited the whole timeout and ended unavailable with last row null although the run finished long before.
+ACCEPTANCE:
+- [ ] [a] [build] control: both names find the row `bun test ./tests/cli/ci-wait-name.test.ts -t 'both names find the row'` -> rc 0
+- [ ] [a] [build] planted: planted negative: parent matching one name misses the other `sh scripts/plant-parent.sh src/ci-cache.ts CI_CACHE_MODULE -- bun test ./tests/cli/ci-wait-name.test.ts -t 'both names find the row'` -> rc 1
+- [ ] [b] [build] control: unknown name answers at once naming the names on hand `bun test ./tests/cli/ci-wait-name.test.ts -t 'unknown name answers at once'` -> rc 0
+- [ ] [b] [build] planted: planted negative: parent burns the timeout on an unknown name `sh scripts/plant-parent.sh src/ci-cache.ts CI_CACHE_MODULE -- bun test ./tests/cli/ci-wait-name.test.ts -t 'unknown name answers at once'` -> rc 1
+- [ ] [c] [build] control: an open cached run is asked again until it is finished `bun test ./tests/cli/ci-wait-name.test.ts -t 'open run re-asked until finished'` -> rc 0
+- [ ] [c] [build] planted: planted negative: parent keeps an open run stale and never re-asks it `sh scripts/plant-parent.sh src/ci-cache.ts CI_CACHE_MODULE -- bun test ./tests/cli/ci-wait-name.test.ts -t 'open run re-asked until finished'` -> rc 1
+NO-CLAIM: Name matching change alone; it changes no polling cadence and publishes nothing.
+MISSING-PROVENANCE: original fragment /Users/josh/Developer/clutterfreespaces.ios/var/agent-tmp/crimson-orch.11844/plans/conveyor-ciwait.md:4 is absent; this block is recovered from native tracker bead ompkit-lvx48z.71 (description, acceptance criteria, labels, priority, timestamps) and owner repository evidence where present; the original plan review/verdict is not claimed, and unrecovered OUTPUT/INPUT/ORACLE/TARGET are not invented. Private source/review recovery requested from author CrimsonHorizon on Board #284338.
+```
+
+```text
+### envplantform1 — Witness check accepts an env prefix on plant-parent boxes
+type: task
+priority: 1
+labels: mission:conveyor, plan:conveyor-envplant, project:omp-kit-companion
+depends-on: (none)
+existing: (new)
+discovered-from: chief assignment 2026-12-23
+WHAT: (a) The witness check accepts an optional env prefix: env plus following VAR=value words in front of the plant-parent call counts as the witness invocation, and the plain call without env keeps working.
+(b) A genuinely empty plant, with no command after the separator, stays refused in both the plain and the env form; both full forms are recognised and both empty forms are not.
+paths: src/verify.ts tests/cli/env-plant-form.test.ts changelog.d/envplantform1.md
+plant-parent: src/verify.ts VERIFY_MODULE [a]
+WHY: The witness branch took the leading env word for the executable, missed a plant-parent box carrying env up front, and judged the box at the direct parent instead of the pinned parent.
+ACCEPTANCE:
+- [ ] [a] [build] control: plain and env forms both count as the witness call `bun test ./tests/cli/env-plant-form.test.ts -t 'plain and env forms recognised'` -> rc 0
+- [ ] [a] [build] planted: planted negative: parent missing the env skip loses the witness `sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test ./tests/cli/env-plant-form.test.ts -t 'plain and env forms recognised'` -> rc 1
+- [ ] [b] [build] control: empty plant refused in both forms with env full recognised `bun test ./tests/cli/env-plant-form.test.ts -t 'empty refused and env full recognised'` -> rc 0
+- [ ] [b] [build] planted: planted negative: parent missing the env skip loses the env full call `sh scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test ./tests/cli/env-plant-form.test.ts -t 'empty refused and env full recognised'` -> rc 1
+NO-CLAIM: Witness recognition change alone; it changes no replay policy and publishes nothing.
+MISSING-PROVENANCE: original fragment /Users/josh/Developer/clutterfreespaces.ios/var/agent-tmp/crimson-orch.11844/plans/conveyor-envplant.md:4 is absent; this block is recovered from native tracker bead ompkit-lvx48z.72 (description, acceptance criteria, labels, priority, timestamps) and owner repository evidence where present; the original plan review/verdict is not claimed, and unrecovered OUTPUT/INPUT/ORACLE/TARGET are not invented. Private source/review recovery requested from author CrimsonHorizon on Board #284338.
+```
+
+```text
+### planstations1-public-gate — Admit reviewed first-history/no-CI plans without fabricating ledger
+type: task   priority: 2
+labels: plan:conveyor, mission:conveyor, conveyor, how-we-work, PLANSTATIONS1, no-CI
+depends-on: plan-registry
+existing: ompkit-lvx48z.73 (amend)
+discovered-from: ompkit-aimy2j
+OUTPUT: planning-stations-first-history-no-ci
+ORACLE: oracle/planning-stations.test.ts
+WHAT: (a) Repair src/planning-stations.ts in omp-kit-companion (repo C) so checkPlanningStations/planning conversion admits a reviewed plan with a complete Station pre-mortem and no-CI route under J-2026-12-13-20 on first history when no terminal conveyor ledger exists (sampled_attempts=0, observed_close_rate=null), without inventing ledger history/rates or using an apply shortcut/bootstrap. Preserve PLAN_STATION_LEDGER_UNREADABLE for an unreadable result directory, PLAN_STATION_LEDGER_EMPTY for genuinely absent or unproven evidence outside that reviewed no-CI admission (with report status NOT_MEASURED while unmeasured/unknown), all known required-station and material-failure controls, the existing unreviewed-draft early return, and the no-CI scope. Readable zero terminal history must report UNKNOWN/null (sampled_attempts=0, observed_close_rate=null), not a measured close rate or delivery credit, and must be distinguished from an unreadable ledger (PLAN_STATION_LEDGER_UNREADABLE); preserve exact no-CI authority J-2026-12-13-20. Admission must come from the trusted actual caller/repo route (J-2026-12-13-20), never a plan-text literal or caller-supplied reviewed=true; a genuine registered/readable zero-terminal-history source is distinct from an arbitrary empty/nonexistent result directory, unreadable/malformed ledger, or unknown/unreadable metadata; same reviewed text against an unregistered empty directory, unreadable/malformed ledger, or known material/required-station failure with zero terminal successes retains original refusal; no separate theory/runtime home or guessed rates. Each acceptance box binds one distinct named native test case (no duplicate identical command repeated across boxes; native once-run producer, no synthetic evidence). Observed failure: HWW plan 26490ed1/skills 2ae01639 native dry-run exit1, items1, created0, sole FAIL PLAN_STATION_LEDGER_EMPTY at /Users/josh/.claude/var/pipeline; closed feature ompkit-aimy2j; draft-only repair ompkit-31lxl7; immutable successor v6 preserves the failure and no code admission is claimed here.
+plant-parent: src/planning-stations.ts checkPlanningStations [a]
+WHY: Current src/planning-stations.ts:129-148 returns early only for an unreviewed draft without a station section; a reviewed first-history plan with no terminal conveyor attempts and no-CI route reaches PLAN_STATION_LEDGER_EMPTY and cannot admit a normal converter item even though no pipeline ledger exists to sample. A public gate repair belongs to its actual source repo/plan, not a fabricated private ledger.
+ACCEPTANCE:
+- [ ] [a] [build] planted: Planted negative: trusted actual caller/repo first-history/no-CI plan with complete Station pre-mortem is admitted with sampled_attempts 0 and observed_close_rate null reported as UNKNOWN/null (not a measured rate or delivery credit) without writing a ledger `bun test ./tests/cli/planning-stations.test.ts -t "PLANSTATIONS1 trusted first-history no-CI admission"` -> rc 0
+- [ ] [a] [build] control: same reviewed text against unregistered empty dir/unknown metadata yields EMPTY/NOT_MEASURED and unreadable/malformed ledger yields PLAN_STATION_LEDGER_UNREADABLE; arbitrary caller reviewed=true cannot bypass trusted route `bun test ./tests/cli/planning-stations.test.ts -t "PLANSTATIONS1 unregistered empty and unreadable ledger refusal"` -> rc 0
+- [ ] [a] [build] control: known material/required-station failure with zero terminal successes still refuses missing proof and unreviewed-draft early return remains intact `bun test ./tests/cli/planning-stations.test.ts -t "PLANSTATIONS1 required station material failure controls"` -> rc 0
+NO-CLAIM: plan-only item; no source write, installation, build, run, converter apply, land, ledger fabrication, inferred history/rate, apply shortcut, unsupported bootstrap, hand-created build bead, HOME edit, goal change, or native claim is made here; no public gate qualified yet. Normal reviewed converter ownership/claim must be recorded separately after independent non-author review; RusticPine holds no additional claim (5/5 cap). Expected close rate baseline 14.00% is source-derived from 100 terminal attempts in the companion var/pipeline ledger observed during the owned dry-run; 100.00% is the local-route plan target only. No history or rate is fabricated.
+```
+
 ## Carry-over and disposition of all 281 beads
 
 **E4** = `var/agent-tmp/conveyor-plan/open-conveyor-beads-20261220.json`, SHA-256 `5c4656e8fa8086f27f0ea2addbdf0b088bd9d6cbfa5a73b2d497824e8e8b3113`, ~06:12Z. Frozen producer (2026-12-20), rc 0, argv: `br list --status open --json --no-auto-import --limit 2000` in companion, keep lowercased `title` plus `labels` containing `conveyor` or `pipeline`. This is the selected shared kit queue. CFS's sales pipeline metadata and a cross-tracker description scan are different universes, not eligible replacements. This appendix assigns exactly one primary owner to each frozen ID. C-prefix means reconcile/retain under that row and consume only the narrow fix acceptance it actually owns; X-prefix means not part of this cut, leave with owner. One mapped cluster is not one executable bead and mapping does not close anything. TARGET: Recheck live `br show --json`, existing dependency/custody and artifacts before selecting from this snapshot. Check every active status for duplicates before filing an actually missing unit. No invented alias or re-opening of an already closed bead is authorized.
@@ -2505,4 +2616,4 @@ Applied means the underlying revision was adopted as specified or with the named
 | Generic jobs token was mistaken for first existing job or unresolved module | Applied | PC-02 treats substituted bytes as YAML, preserves resolve-omp-versions and checks precisely the newly owned named row/step; mutation result is separate. |
 | Same missing handoffs elsewhere | Applied | All nine proof case sections and three high-risk runtime consumers state the named upstream inputs, bounded native entry and distinct controls. |
 
-Planning-Review: {"reviewer":"GapGrill","evidence":"var/plan-review-writer-gapgrill-review-6850e99.md","elapsed_minutes":3,"budget_minutes":30,"open_objections":[],"marginal_value":"Verified literal candidate 6850e99: file sha b4d4fe78, 69 slices with 68 prior unchanged, writer digest 079b694b, existing P-H32/P-H46 oracle, reachable runPlanningReviewRecord plant-parent, corrected counts and boundary refusal acceptance; no material objection.","author":"RusticPine","delivery":{"kind":"independent"}}
+Planning-Review: {"reviewer":"GapGrill","evidence":"var/plan-review-canonical-slice-scope-gapgrill.md","elapsed_minutes":4,"budget_minutes":30,"open_objections":[],"marginal_value":"Verified canonical slice-scope amendment b4f82f46: file sha 011886d9, 74 slices with 67 prior unchanged, 5 recovered slices + 8-path plan-registry binding, .73 depends plan-registry, native AC/MISSING-PROVENANCE preserved; no material objection.","author":"RusticPine","delivery":{"kind":"independent"}}
