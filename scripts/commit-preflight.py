@@ -686,7 +686,7 @@ def main():
                         checkout_source = found
         checks, failures = installed_checks(root, env, checkout_source, checkout_known=checkout_name is not None)
         checks.extend((name, ['sh', str(HERE / ('check-staged-' + name + '.sh'))]) for name in
-                      ('imports', 'readme', 'fragments', 'regexploit', 'pysafe', 'tempsafe', 'kitlib', 'br-init', 'wallclock', 'embed'))
+                      ('imports', 'readme', 'fragments', 'regexploit', 'pysafe', 'tempsafe', 'kitlib', 'br-init', 'wallclock', 'embed', 'acceptance'))
         checks.append(('portable-paths', ['python3', '-B', str(HERE / 'portable_paths_check.py'), '--staged', '--repo', str(root)]))
         checks.append(('deploy-step', ['bash', str(HERE / 'check-deploy-step.sh'), str(message)]))
         message_checks = [

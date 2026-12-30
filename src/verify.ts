@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { checklistLines } from "./acceptance-checklist.ts";
+import { checklistLines } from "./acceptance-checklist.ts"; import { bareBunTestPaths } from "./acceptance-test-path.ts"; export { bareBunTestPaths };
 import { run } from "./kitlib/run.ts";
 import { parseBeadRow, readFailed, runTrackerRead } from "./verify-showlock.ts";
 import type { BeadRow } from "./verify-showlock.ts";
@@ -458,7 +458,7 @@ export function mapRepoPaths(command: string, repoRoot: string, exportDir: strin
 }
 
 /** Why verify cannot replay a box (REPLAYABLE1); box-lint refuses and reports by the same names. */
-export type UnreplayableReason = "unsupported-phase" | "no-command" | "arrow-before-command" | "command-not-followed-by-expected" | "assertion-like-suffix";
+export type UnreplayableReason = "unsupported-phase" | "no-command" | "arrow-before-command" | "command-not-followed-by-expected" | "assertion-like-suffix" | "bare-test-path";
 
 type ReplayExpectation =
 	| { reason: null | "assertion-like-suffix"; expected: string }
@@ -480,7 +480,7 @@ export function replayExpectation(box: Box): ReplayExpectation {
 	// An arrow in the obligation text before the command reads as the box's expected outcome to a person
 	// and to every earlier copy of this grammar; refuse it so the only arrow is the one after the command.
 	// The obligation may still name an arrow quoted as the exact token '->'.
-	if (box.body.slice(0, span.index).split("'->'").join("").includes("->")) return { reason: "arrow-before-command", expected: null };
+	if (box.body.slice(0, span.index).split("'->'").join("").includes("->")) return { reason: "arrow-before-command", expected: null }; if (bareBunTestPaths(span[1]!).length > 0) return { reason: "bare-test-path", expected: null };
 	// The first backticked span is what runs, so it must be the command the box judges: `cmd` -> <expected> or
 	// `cmd` expect: <expected>, with a non-empty expected outcome. Quoted obligation text
 	// (`br update <id> --status in_review`) or a bare `cmd` -> would otherwise run unjudged.
@@ -1304,7 +1304,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const description = row?.description ?? "";
 	const boxes = parseBoxes(acceptance);
 	const replayable = boxes.filter(b => b.letter !== "v"); const bad = replayable.filter(b => unreplayableReason(b) !== null);
-	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes"}`, acts => executeActs(acts, trackerCwd, env));
+	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : why === "bare-test-path" ? `${tag(b)} runs bun test on a bare relative path ${JSON.stringify(bareBunTestPaths(commandOf(b.body) ?? ""))}; write ./<path> or an absolute path` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes"}`, acts => executeActs(acts, trackerCwd, env));
 	if (boxes.length > 0 && boxes.every(b => b.phase === "live" || b.phase === "after")) { log.push(`needs-spec: every box is [live]/[after] (${boxes.map(tag).join(" ")}); the bead has no replayable [build] box`); const intake = [["br", "update", input.bead, "--add-label", "needs-intake", "--actor", input.actor]]; let intakeActs = intake; if (!dry) { const done = await executeActs(intake, trackerCwd, env); if (done.failure !== null) log.push(`act failed: ${done.failure}`); intakeActs = done.acts; } return { ok: false, code: "ACCEPTANCE_NOT_REPLAYABLE", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts: intakeActs }; }
 	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable").join("\n"), acts };
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };

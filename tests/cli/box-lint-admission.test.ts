@@ -68,6 +68,34 @@ test("admission mode: the CLI flag refuses not-admissible", async () => {
 	expect(doc.items[0]!.advisory).toEqual([]);
 });
 
+test("bare-test-path: a new box naming bun test on a bare relative path or directory is refused with the file named; ./ and absolute paths pass", () => {
+	const bare = "- [ ] [a] [build] control: the suite passes `bun test tests/cli/x.test.ts -t X` -> rc 0\n- [ ] [b] [build] planted: the suite fails `bun test ./tests/cli/y.test.ts` -> rc 1\n";
+	const verdict = judge(bare);
+	expect(reasons(verdict.refused)).toEqual(["bare-test-path"]);
+	expect(verdict.refused[0]!.detail).toContain("tests/cli/x.test.ts");
+	expect(verdict.refused[0]!.detail).toContain("./tests/cli/x.test.ts");
+	expect(verdict.replayable).toBe(false);
+	const directory = judge("- [ ] [a] [build] control: the suite passes `bun test tests` -> rc 0\n- [ ] [b] [build] planted: the suite fails `false` -> rc 1");
+	expect(reasons(directory.refused)).toEqual(["bare-test-path"]);
+	expect(directory.refused[0]!.detail).toContain("(tests)");
+	expect(directory.refused[0]!.detail).toContain("./tests");
+	const nested = judge("- [ ] [a] [build] control: the suite passes `sh -c 'cd x && bun test tests/cli/x.test.ts'` -> rc 0\n- [ ] [b] [build] planted: the suite fails `false` -> rc 1");
+	expect(reasons(nested.refused)).toEqual(["bare-test-path"]);
+	const control = judge("- [ ] [a] [build] control: the suite passes `bun test ./tests/cli/x.test.ts -t \"bun test tests/y.test.ts\"` -> rc 0\n- [ ] [b] [build] planted: the suite fails `bun test /abs/tests/cli/y.test.ts -t X` -> rc 1\n");
+	expect(control).toMatchObject({ boxes: 2, replayable: true, refused: [], legacy: [], advisory: [] });
+	const echo = judge("- [ ] [a] [build] control: the suite prints `sh -c 'echo bun test tests/y.test.ts'` -> rc 0\n- [ ] [b] [build] planted: the suite fails `false` -> rc 1");
+	expect(echo.refused).toEqual([]);
+});
+
+test("bare-test-path: redirections, comments and non-runner -- are ignored; plant-parent -- still refuses", () => {
+	const clean = judge("- [ ] [a] [build] control: the suite passes `bun test ./tests/cli/x.test.ts 2>/dev/null # ok` -> rc 0\n- [ ] [b] [build] planted: the suite fails `bun test /abs/tests/cli/y.test.ts 2>&1` -> rc 1\n");
+	expect(clean).toMatchObject({ boxes: 2, replayable: true, refused: [], legacy: [], advisory: [] });
+	const echo = judge("- [ ] [a] [build] control: helper prints `echo -- bun test tests/x.test.ts` -> rc 0\n- [ ] [b] [build] planted: fails `false` -> rc 1\n");
+	expect(echo.refused).toEqual([]);
+	const wrapper = judge("- [ ] [a] [build] control: passes `sh scripts/plant-parent.sh src/x.ts X -- bun test tests/cli/x.test.ts` -> rc 0\n- [ ] [b] [build] planted: fails `false` -> rc 1\n");
+	expect(reasons(wrapper.refused)).toEqual(["bare-test-path"]);
+});
+
 test("admission mode: the CLI names a zero-box bead's missing prerequisite without changing ordinary lint", async () => {
 	const prose = "Legacy acceptance was never recorded as runnable boxes.";
 	const items = [

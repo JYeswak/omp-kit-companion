@@ -12,7 +12,7 @@ const { next }: { next: typeof Next } = await import(process.env.NEXT_SELFDRIVE_
 
 const kickoff = "# What it is\nA tool.\n# Who uses it\nOperators.\n# End state\nOne next action.\n# Constraints\nRead only.\n";
 const review = `\nPlanning-Review: ${JSON.stringify({ reviewer: "Reviewer", evidence: "reviews/round-1.md", elapsed_minutes: 1, budget_minutes: 5, open_objections: [], marginal_value: "low", delivery: { kind: "independent" } })}\n`;
-const build = '- [ ] [a] [build] control: behavior holds `bun test control.test.ts` -> rc 0';
+const build = '- [ ] [a] [build] control: behavior holds `bun test ./control.test.ts` -> rc 0';
 const sha = "a".repeat(40);
 const digest = "a".repeat(64);
 const row = (id = "cfs-work", fields: Record<string, unknown> = {}): Row => ({ id, status: "open", assignee: null, labels: ["mission:cfs-business"], external_ref: `cfs-business:${id}`, priority: 2, acceptance_criteria: build, ...fields });

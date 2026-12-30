@@ -48,9 +48,12 @@ description field without a per-bead read of what it currently says.
 ## 3. The discrimination check (before any close, never instead of)
 
 ```
-sh scripts/plant-parent.sh <module> <SYM> -- bun test <file> -t <name>   # must fail, >=1 test matched
-bun test <file> -t <name>                                               # must pass, >=1 test matched
+sh scripts/plant-parent.sh <module> <SYM> -- bun test ./<file> -t <name>   # must fail, >=1 test matched
+bun test ./<file> -t <name>                                               # must pass, >=1 test matched
 ```
+
+Write test paths as `bun test ./tests/...` or `bun test /abs/tests/...`; a bare relative path such as
+`bun test tests/...` is a substring filter to Bun and is refused by the acceptance lint.
 
 `bun test -t NAME` exits non-zero when **nothing** matches, which looks identical to a failing test.
 Record the pass/fail counts, not the exit code: `PINNED` needs both halves matched. A zero-match run

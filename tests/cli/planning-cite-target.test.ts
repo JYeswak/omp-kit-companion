@@ -8,7 +8,7 @@ const q = "`";
 const opening = q.repeat(3) + "text";
 const closing = q.repeat(3);
 const heading = "### probe — Prospective checks";
-const box = (words: string, path = next) => `- [ ] [a] [build] ${words} ${q}bun test ${path}${q} -> rc 0`;
+const box = (words: string, path = next) => `- [ ] [a] [build] ${words} ${q}bun test ./${path}${q} -> rc 0`;
 const unresolved = (line: number, artifact = next) => expect.objectContaining({ code: "CITATION_UNRESOLVED", line, artifact });
 const missing = (line: number) => expect.objectContaining({ code: "CITATION_MISSING", line });
 const check = (...lines: string[]) => checkPlanCitations(lines.join("\n"), { root });
@@ -82,7 +82,7 @@ test("PLANCITETARGET1 does not exploit malformed fences or boxes to exempt a cla
 		[opening, heading, "WHY:", obligation, closing],
 		[opening, heading, "ACCEPTANCE:", obligation, closing + "md", closing],
 		[opening, "unclosed outer item", opening, heading, "ACCEPTANCE:" + " " + obligation, closing],
-	]) expect(check(...lines).findings).toEqual([unresolved(lines.findIndex(line => line.includes(obligation)) + 1)]);
+	]) expect(check(...lines).findings).toEqual([unresolved(lines.findIndex(line => line.includes(obligation)) + 1, "./" + next)]);
 
 	const malformed = [
 		obligation.replace("[build]", "[unknown]"),
@@ -102,7 +102,7 @@ test("PLANCITETARGET1 does not exploit malformed fences or boxes to exempt a cla
 	];
 	for (const line of malformed) {
 		const result = check(opening, heading, "ACCEPTANCE:", line, closing);
-		expect(result.findings[0]).toEqual(unresolved(4));
+		expect(result.findings[0]).toEqual(expect.objectContaining({ code: "CITATION_UNRESOLVED", line: 4 }));
 		expect(result.findings[0]?.claim.startsWith("- [")).toBe(true);
 		expect(result.target_statements).toBe(0);
 	}
@@ -123,7 +123,7 @@ test("PLANCITETARGET1 stops the exemption at field and fence boundaries", () => 
 		box("the regression passes"),
 		"- [ ] [a] [build] FACT: a malformed box is not an exemption",
 		`paths: ${next} missing-prospective/uses/tool.ts`);
-	expect(report.findings).toEqual([missing(3), missing(4), missing(5), unresolved(7), unresolved(8), unresolved(11), unresolved(13), missing(14),
+	expect(report.findings).toEqual([missing(3), missing(4), missing(5), unresolved(7), unresolved(8), unresolved(11, "./" + next), unresolved(13, "./" + next), missing(14),
 		unresolved(15), unresolved(15, "missing-prospective/uses/tool.ts")]);
 	expect(report.target_statements).toBe(6);
 });
@@ -154,10 +154,10 @@ test("PLANCITETARGET1 admits only the syntax owned by the item and box grammar",
 		[closing + "markdown", heading, "ACCEPTANCE:", obligation, closing],
 		[opening, heading, "WHAT:", obligation, closing],
 		[opening, heading, "", obligation, closing],
-	]) expect(check(...fence).findings).toEqual([unresolved(4)]);
+	]) expect(check(...fence).findings).toEqual([unresolved(4, "./" + next)]);
 	expect(check(closing + " broken " + closing + "js", "FACT: malformed opener", closing).findings).toEqual([missing(2)]);
 	expect(check(closing + "js extra", "FACT: malformed opener", closing).findings).toEqual([missing(2)]);
-	expect(check(opening, heading, "ACCEPTANCE:", obligation, closing, obligation).findings).toEqual([unresolved(6)]);
+	expect(check(opening, heading, "ACCEPTANCE:", obligation, closing, obligation).findings).toEqual([unresolved(6, "./" + next)]);
 	expect(check("Preamble is not a fence.", opening, heading, "ACCEPTANCE:", obligation, closing).findings).toEqual([]);
 
 	const declarations = check(opening, heading, "WHAT:",

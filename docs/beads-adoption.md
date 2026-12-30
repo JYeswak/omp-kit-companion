@@ -31,7 +31,7 @@ you read only `rc`. The gate is therefore three-valued:
 | VACUOUS | exits 0 but matched **0** tests | — | the bead's own command is broken |
 | NOPLANT | — | — | no planted command declared |
 
-Reference check: `sh scripts/plant-parent.sh <module> <SYMBOL> -- bun test <file> -t <name>` must fail **and**
+Reference check: `sh scripts/plant-parent.sh <module> <SYMBOL> -- bun test ./<file> -t <name>` must fail **and**
 the same command without the wrapper must pass. Measured on omp-kit: **PINNED 0, UNPINNED 29, NOPLANT 77 of 106.**
 Zero. Every "verified by a non-author" signature on that population was a signature on prose.
 
@@ -101,11 +101,14 @@ Before reporting a count that went down, name what left: `br list --status all`,
 python3 scripts/bead-paths-census.py
 
 # discrimination of the beads you are about to close
-sh scripts/plant-parent.sh <module> <SYM> -- bun test <file> -t <name>   # must fail
-bun test <file> -t <name>                                                # must pass, ≥1 matched
+sh scripts/plant-parent.sh <module> <SYM> -- bun test ./<file> -t <name>   # must fail
+bun test ./<file> -t <name>                                                # must pass, ≥1 matched
 
 # ladder
 omp-kit pipeline stats --result-root <dir> --json | jq '.data.streak'
 ```
+
+Write test paths as `bun test ./tests/...` or `bun test /abs/tests/...`; a bare relative path such as
+`bun test tests/...` is a substring filter to Bun and is refused by the acceptance lint.
 
 The scripts named here live in this repo; a second project should copy them rather than re-derive the rules.

@@ -161,6 +161,22 @@ try:
         print('schema local reference rc=' + str(local_result.rc) + '\n' + local_text, flush=True)
         assert local_result.rc == 0 and f'ADVISORY PASS {scope}: 1 changed row(s)' in local_text, local_text
         passed += 1
+    # TESTPATH1: staged bead acceptance JSONL is judged with box-lint; a bare
+    # relative bun test path is refused and ./ is admitted.
+    accept_msg = root/'acceptance-message'
+    accept_msg.write_text('test: acceptance fixture [test]\n\nBead: ompkit-demo\n')
+    bad = root/'bead-fixture-bad.jsonl'
+    bad.write_text(json.dumps({'id': 'fixture-bad', 'acceptance_criteria': '- [ ] [a] [build] control: passes `bun test tests/cli/x.test.ts` -> rc 0\n- [ ] [b] [build] planted: fails `bun test ./tests/cli/x.test.ts` -> rc 1'}) + '\n')
+    bad_result = cmd([*preflight, '--message', str(accept_msg), '--files', 'bead-fixture-bad.jsonl'], root, env)
+    bad_text = (bad_result.stdout+bad_result.stderr).decode()
+    assert bad_result.rc == 1 and 'staged-acceptance: REFUSED bead-fixture-bad.jsonl:fixture-bad' in bad_text and 'bare relative path (tests/cli/x.test.ts)' in bad_text, bad_text
+    passed += 1
+    good = root/'bead-fixture-good.jsonl'
+    good.write_text(json.dumps({'id': 'fixture-good', 'acceptance_criteria': '- [ ] [a] [build] control: passes `bun test ./tests/cli/x.test.ts` -> rc 0\n- [ ] [b] [build] planted: fails `bun test ./tests/cli/x.test.ts -t X` -> rc 1'}) + '\n')
+    good_result = cmd([*preflight, '--message', str(accept_msg), '--files', 'bead-fixture-good.jsonl'], root, env)
+    good_text = (good_result.stdout+good_result.stderr).decode()
+    assert good_result.rc == 0 and 'staged-acceptance: PASS' in good_text, good_text
+    passed += 1
     if sys.argv[3:] == ['--schema-only']:
         print(f'commit-preflight schema scope: {passed} pass 0 fail; {time.monotonic() - started:.2f}s')
         sys.exit(0)

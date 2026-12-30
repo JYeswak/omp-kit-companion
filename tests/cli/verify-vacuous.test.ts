@@ -457,7 +457,7 @@ test("mixed-tree witness: added test failing on parent source discriminates and 
 		false,
 		{ "src/feature.js": "export const enabled = false;\n" },
 	);
-	const command = "bun test tests/witness.test.ts";
+	const command = "bun test ./tests/witness.test.ts";
 	const acceptance = `- [ ] [a] [build] planted: new feature test fails on parent source \`${command}\` -> rc 0`;
 	const br = fakeBr(inReview(acceptance));
 	approveFixture("kit-1", acceptance, dir, bound);
@@ -483,7 +483,7 @@ test("mixed-tree planted: added test passing on parent source is VACUOUS without
 		false,
 		{ "src/feature.js": "export const enabled = true;\n" },
 	);
-	const command = "bun test tests/witness.test.ts";
+	const command = "bun test ./tests/witness.test.ts";
 	const acceptance = `- [ ] [a] [build] planted: new feature test also passes on parent source \`${command}\` -> rc 0`;
 	const br = fakeBr(inReview(acceptance));
 	approveFixture("kit-1", acceptance, dir, bound);
