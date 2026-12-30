@@ -1,0 +1,1 @@
+- The pre-review test-path classifier now also accepts conventional Python `test_*.py` basenames anywhere in the tree, so a co-located Python test is overlaid for the red-green parent proof while non-test prefixes, suffixes and alternate extensions stay product paths.

@@ -260,10 +260,10 @@ function acceptanceOf(control: string, planted: boolean): Parameters<PipelineMod
 
 test("the classifier accepts test roots, their data and co-located test files in any layout, and nothing else", () => {
 	expect(typeof mod.isTestPath).toBe("function");
-	for (const path of ["tests/x.test.ts", "tests/fixtures/needed.txt", "test/a/b.txt", "spec/x_spec.rb", "__tests__/x.js", "Tests/XTests.swift", "extensions/kit-flywheel-guard.test.ts", "src/x.spec.ts", "pkg/x_test.go", "Sources/FooTests.swift"]) {
+	for (const path of ["tests/x.test.ts", "tests/fixtures/needed.txt", "test/a/b.txt", "spec/x_spec.rb", "__tests__/x.js", "Tests/XTests.swift", "extensions/kit-flywheel-guard.test.ts", "src/x.spec.ts", "pkg/x_test.go", "Sources/FooTests.swift", "test_daily.py", "pkg/test_daily.py"]) {
 		expect([path, mod.isTestPath(path)]).toEqual([path, true]);
 	}
-	for (const path of ["src/x.ts", "docs/x.md", "data/needed.txt", "Sources/X.swift", "extensions/x.ts", "tests", "latest/x.ts", "src/contest.ts", "src/Tests", "scripts/run-tests.sh", "changelog.d/x.md"]) {
+	for (const path of ["src/x.ts", "docs/x.md", "data/needed.txt", "Sources/X.swift", "extensions/x.ts", "tests", "latest/x.ts", "src/contest.ts", "src/Tests", "scripts/run-tests.sh", "changelog.d/x.md", "test_.py", "test_daily.py.bak", "test_daily.pyc", "test-daily.py", "pkg/test_.py.bak", "pkg/test_.txt"]) {
 		expect([path, mod.isTestPath(path)]).toEqual([path, false]);
 	}
 });
@@ -309,6 +309,11 @@ test("colocated: an extension change with its co-located extensions test is a te
 	expect(await mod.controlRedProblem(colocated.ledger, h.env, acceptanceOf("sh extensions/guard.test.sh", true), 30)).toBeNull();
 	expect(colocated.ledger.events.join("\n")).toMatch(/is red at the parent .* with 1 candidate test path\(s\) overlaid/);
 	expect(existsSync(join(colocated.parentDir, "extensions/guard.ts"))).toBe(false);
+	const python = scenario(h, "co3", { "README.md": "base\n" }, { "pkg/daily.py": "ok\n", "pkg/test_daily.py": "import pathlib\nassert pathlib.Path('pkg/daily.py').read_text() == 'ok\\n'\n" });
+	expect(await mod.controlRedProblem(python.ledger, h.env, acceptanceOf("python3 pkg/test_daily.py", true), 30)).toBeNull();
+	expect(python.ledger.events.join("\n")).toMatch(/is red at the parent .* with 1 candidate test path\(s\) overlaid/);
+	expect(existsSync(join(python.parentDir, "pkg/test_daily.py"))).toBe(true);
+	expect(existsSync(join(python.parentDir, "pkg/daily.py"))).toBe(false);
 	const productOnly = scenario(h, "co2", { "README.md": "base\n" }, { "extensions/guard.ts": "ok\n", "extensions/helper.ts": "h\n" });
 	expect(await mod.controlRedProblem(productOnly.ledger, h.env, acceptanceOf("false", true), 30)).toMatch(/^NO_TEST_PATH: /);
 }, fixtureDeadlineS(120) * 1000);

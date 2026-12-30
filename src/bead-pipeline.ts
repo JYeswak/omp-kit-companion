@@ -2332,14 +2332,14 @@ const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
 /** A test root: everything beneath one (tests, fixtures, data) is test material. */
 const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
 /** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
-const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.)./;
+const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.).|^test_.+\.py$/;
 /** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
 const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
 
 /**
  * Whether a repo-relative path is a test or test data, in any layout: under a test root (`test/`, `tests/`, `spec/`,
- * `__tests__/`, `Tests/`, which also holds its fixtures), or a file named `*.test.*`, `*.spec.*`, `*_test.*` or
- * `*Tests.*` (co-located tests such as `extensions/x.test.ts` or `Tests/XTests.swift`). The red-green proof overlays
+ * `__tests__/`, `Tests/`, which also holds its fixtures), or a file named `*.test.*`, `*.spec.*`, `*_test.*`, `*Tests.*` or
+ * `test_*.py` (co-located tests such as `extensions/x.test.ts`, `Tests/XTests.swift` or `pkg/test_daily.py`). The red-green proof overlays
  * exactly the paths this accepts onto the parent, and a candidate needs one of them.
  */
 export function isTestPath(path: string): boolean {
