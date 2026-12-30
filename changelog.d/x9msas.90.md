@@ -1,0 +1,1 @@
+- The staged-reservation check (`omp-kit reservations --check-staged`) now resolves the calling seat from its uniquely bound live OMP session when `AGENT_NAME` is unset, instead of refusing with `AGENT_NAME_REQUIRED`. Explicit `--holder`/`AGENT_NAME` still takes precedence, and absent, unreadable, unbound or ambiguous session identity still refuses.
