@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now resolves the supplied commit once and uses that full id for the candidate pin, the rebase record and every pin delete, so an abbreviated SHA no longer leaves a pin behind; a pin that existed before the land survives a direct publish, and a refusal that cannot remove its pin keeps its original remediation while naming the surviving ref.

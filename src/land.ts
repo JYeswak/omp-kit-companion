@@ -59,9 +59,9 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	if (reflogAction) env.GIT_REFLOG_ACTION = reflogAction;
 	return env;
 }
-export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
+export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000): GitResult {
 	let skip = 0; while (args[skip] === "-c") skip += 2;
-	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
+	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: gitEnvironment(reflogAction), deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
 	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out, subcommand: args[skip] ?? "", deadlineMs: timeoutMs };
 }
 /** LANDCHECKOUTSILENT1: land's own bookkeeping switch in its private exact-parent checkout runs with hooks disabled. */
@@ -626,7 +626,7 @@ async function runPushCheck(repo: string, base: string, candidate: string, exact
 				bytes += size;
 				blobNames.push(entry.slice(tab + 1));
 			}
-			const objects = git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], undefined, left() * 1000, env);
+			const objects = git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], undefined, left() * 1000);
 			const objectDir = objects.out.trimEnd();
 			if (objects.code !== 0 || objects.interrupted || !isAbsolute(objectDir))
 				return unavailable("candidate_source_unavailable");
@@ -3228,8 +3228,8 @@ export type ExactParentReleaseRunners = {
  * candidate, main is the proof, so the pin is deleted; until then deleting it would destroy the only
  * reference to the bytes. Pure read + one update-ref; never throws.
  */
-export function pruneCandidatePin(repo: string, candidate: string): boolean {
-	const pin = "refs/omp-kit/land-candidates/" + candidate;
+export function pruneCandidatePin(repo: string, candidate: string, pinsBefore?: ReadonlySet<string>): boolean {
+	const pin = "refs/omp-kit/land-candidates/" + candidate; if (pinsBefore?.has(pin)) return false;
 	if (git(repo, ["merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]).code !== 0) return false;
 	return git(repo, ["update-ref", "-d", pin]).code === 0;
 }
@@ -3370,10 +3370,11 @@ async function landExactParentBody(
 		const removed = git(repo, ["update-ref", "-d", ref]);
 		if (removed.code !== 0 || removed.interrupted) survivors.push(ref);
 	};
+	let flags = new Map(request.flags); // LANDPINRESOLVE1: resolve the flag once, so every pin, record and delete uses the full commit id.
+	const rawNamed = flags.get("--exact-parent"); if (typeof rawNamed === "string" && !rawNamed.trim().includes("..")) { const r = git(repo, ["rev-parse", "--verify", `${rawNamed.trim()}^{commit}`]); if (r.code === 0 && !r.interrupted && r.out.trim() !== "") flags.set("--exact-parent", r.out.trim()); }
 	let attempted = "code" in first ? null : first.candidate;
-	let flags = new Map(request.flags);
 	let result = "code" in first ? first :
-		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock, service);
+		await publishExactParentAttempt(repo, first, attempts[0]!, deferTipEvent, releaseTipLock, service, pinsBefore);
 	const rebases: RebaseRecord[] = [];
 	let queueRecord: LandQueueRecord | null = null;
 	let rebaseRefusal: CliResult | null = null;
@@ -3392,9 +3393,9 @@ async function landExactParentBody(
 			retries += 1;
 			const timing: ExactLandAttemptTiming = {};
 			attempts.push(timing);
-			const retry = await prepareExactParentAttempt(repo, request, timing, holds, service, undefined, ci);
+			const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, undefined, ci);
 			attempted = "code" in retry ? null : retry.candidate;
-			result = "code" in retry ? retry : await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
+			result = "code" in retry ? retry : await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service, pinsBefore);
 			continue;
 		}
 		// The base shorthand can resolve a different SHA from the original argument.
@@ -3496,7 +3497,7 @@ async function landExactParentBody(
 		attempted = "code" in retry ? null : retry.candidate;
 		if (attempted !== null) gatedCandidate = attempted;
 		result = "code" in retry ? retry :
-			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service);
+			await publishExactParentAttempt(repo, retry, timing, deferTipEvent, releaseTipLock, service, pinsBefore);
 	}
 	const published = (result.data as { overall?: unknown } | null)?.overall === "PUSHED";
 	rebases.forEach((record, index) => {
@@ -3505,12 +3506,11 @@ async function landExactParentBody(
 		if (index === 0 && published) unpin(record.from);
 	});
 	if (attempted !== null && result.errors?.[0]?.code === "LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE") unpin(attempted);
-	const withSurvivors = (outcome: CliResult): CliResult => survivors.length === 0 ? outcome : {
-		...outcome,
-		errors: (outcome.errors ?? []).map((error, index) => index === 0
-			? { ...error, remediation: `No publication or checkout was created, but this land could not remove the candidate pin it created: ${survivors.join(", ")}; delete it with git update-ref -d ${survivors[0]}.` }
-			: error),
-	};
+	const withSurvivors = (outcome: CliResult): CliResult => survivors.length === 0 ? outcome : { ...outcome,
+		errors: (outcome.errors ?? []).map((error, index) => {
+			if (index !== 0) return error;
+			const original = (error.remediation ?? "").replace(/;?\s*no ref, checkout or publication was created\.?/i, "").trim(), removal = `This land could not remove the candidate pin${survivors.length === 1 ? "" : "s"} it created: ${survivors.join(", ")}; delete ${survivors.length === 1 ? "it" : "them"} with git update-ref -d ${survivors[0]}.`;
+			return { ...error, remediation: original === "" ? removal : `${original} ${removal}` }; }) };
 	if (rebaseRefusal !== null) return withSurvivors(rebaseRefusal);
 	if (rebases.length === 0) return withSurvivors(result);
 	const last = rebases[rebases.length - 1] as RebaseRecord;
@@ -3838,7 +3838,7 @@ async function prepareExactParentAttempt(
 async function publishExactParentAttempt(
 	repo: string, prepared: PreparedExactParent, timing: ExactLandAttemptTiming,
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
-	service: ExactLandServiceContext,
+	service: ExactLandServiceContext, pinsBefore: ReadonlySet<string>,
 ): Promise<CliResult> {
 	const { candidate, base, owner, paths, gitDir, chain } = prepared;
 	const checkoutStarted = performance.now();
@@ -3940,7 +3940,7 @@ async function publishExactParentAttempt(
 		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners, load: loadFactor() });
 		timing.checkout_release = performance.now() - releaseStarted;
 	}
-	if (published) pruneCandidatePin(repo, candidate);
+	if (published) pruneCandidatePin(repo, candidate, pinsBefore);
 	const released = release.removed
 		? release.snapshot === null ? `the private checkout ${name} was removed` : `the private checkout ${name} was removed after snapshot ${release.snapshot}`
 		: `the private checkout ${name} was kept: ${release.reason ?? "the release did not run"}; remove it with ovnfs rm ${name}`;
