@@ -708,7 +708,7 @@ def declared_suite_files(root: Path, role: str = "base") -> set[str]:
     # CATALOG1: extensions/ and src/ hold 54 Bun test files and tests/kit-gate one Python suite that no CI group
     # runs (core is tests/cli and tests/fleet-guard; stock-extensions runs ./extensions on a stock PATH), so the
     # release verdict never judged them and a 0.2.137 regression in src/cli-actions.test.ts passed it.
-    for directory in ("tests/cli", "tests/fleet-guard", "tests/pipeline", "extensions", "src"):
+    for directory in (("tests/cli", "tests/fleet-guard", "tests/pipeline") + (("tests/rules", "tests/live", "tests/extensions") if (root / "scripts/full_suite_verdict_selftest.py").is_file() else ()) + ("extensions", "src")):
         base = root / directory
         if base.is_dir():
             declared.update(path.relative_to(root).as_posix() for path in base.rglob("*.test.ts")
@@ -731,7 +731,7 @@ def declared_suite_files_from_git(repo: Path, commit: str, role: str = "base") -
     except UnicodeDecodeError as error:
         raise ValueError("suite paths are not UTF-8") from error
     declared = {path for path in paths
-                if path.startswith(("tests/cli/", "tests/fleet-guard/", "tests/pipeline/", "extensions/", "src/"))
+                if path.startswith(("tests/cli/", "tests/fleet-guard/", "tests/pipeline/") + (("tests/rules/", "tests/live/", "tests/extensions/") if "scripts/full_suite_verdict_selftest.py" in paths else ()) + ("extensions/", "src/"))
                 and path.endswith(".test.ts") and "var/agent-tmp/" not in path}
     declared.update(path for path in paths if path.startswith("tests/cli/") and "/" not in path[len("tests/cli/"):]
                     and path.endswith(".test.sh"))
@@ -1175,7 +1175,7 @@ def main() -> int:
     flakes_cmd.add_argument("--judge-root", required=True)
     flakes_cmd.add_argument("--suite-root", required=True)
     failing_cmd.add_argument("--log", required=True)
-    required_cmd = actions.add_parser("local-required")
+    required_cmd = actions.add_parser("local-required", aliases=["suite-roots"])
     required_cmd.add_argument("--suite-root", required=True)
     required_cmd.add_argument("--release-set", action="store_true")
     selection_cmd = actions.add_parser("tier-selection")
@@ -1222,7 +1222,7 @@ def main() -> int:
         except (OSError, ValueError, TypeError, KeyError) as error:
             print("VERDICT_STORE_ERROR: " + str(error), file=sys.stderr)
             return 2
-    if args.action in ("local-required", "tier-selection", "generate-tiers"):
+    if args.action in ("local-required", "suite-roots", "tier-selection", "generate-tiers"):
         try:
             if args.action == "generate-tiers":
                 sys.stdout.buffer.write(generate_tiers(repository_root(args.repo), args.commit, args.target or args.commit,
@@ -1232,9 +1232,9 @@ def main() -> int:
             declared = declared_suite_files(root, "main")
             if args.action == "tier-selection" or args.release_set:
                 declared, digest = release_tiers((root / TIER_MANIFEST).read_bytes(), declared)
-            if args.action == "tier-selection":
-                print(digest)
-                names = sorted(declared)
+            if args.action in ("tier-selection", "suite-roots"):
+                if args.action == "tier-selection": print(digest)
+                names = sorted(declared) if args.action == "tier-selection" else (("tests/cli", "tests/fleet-guard", "tests/pipeline") + (("tests/rules", "tests/live", "tests/extensions") if (root / "scripts/full_suite_verdict_selftest.py").is_file() else ()) + ("extensions", "src"))
             else:
                 names = local_required(declared)
             for name in names:
