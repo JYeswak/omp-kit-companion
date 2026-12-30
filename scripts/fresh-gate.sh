@@ -46,7 +46,7 @@ fi
 # QUIETRETRY1: a gate that ends UNQUALIFIED (exit 76: a changed file's CPU-equivalent time is over its ceiling on a run
 # whose load put it outside the qualification envelope, so it is neither RED nor GREEN) is the one verdict a quieter
 # machine decides. With FRESH_GATE_QUIET_WAIT_S=N (seconds, default off) the gate waits for 1-minute load below 2.5 times
-# the core count and reruns itself, until a qualified verdict or N seconds; a rerun still unqualified at the end exits 76.
+# the core count (contract LOAD_PER_CORE_LIMIT = 2.5, src/heavy.ts) and reruns itself; a rerun still unqualified exits 76.
 # FRESH_GATE_QUIET_POLL_S (default 30) is the load poll interval; FRESH_GATE_QUIET_MAX_LOAD overrides the ceiling (tests).
 # Every other exit code passes through untouched.
 case "${1:-}" in --selftest|--test-workers|--check-env|--admission) ;; *)
