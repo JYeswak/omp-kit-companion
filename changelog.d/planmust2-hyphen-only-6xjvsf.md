@@ -1,0 +1,1 @@
+- `planning-must-enforcer` no longer treats descriptive hyphenated `-only` compounds such as `abstract-only`, `idea-only`, `sampled-only`, and `local-only` as normative `only` clauses; true modal `Only ...` sentences still require an enforcer.
