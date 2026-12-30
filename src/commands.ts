@@ -1245,15 +1245,15 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, CANON_HANDBAC
 				{ name: "--actor", value: "NAME", description: "Reviewing seat; defaults to AGENT_NAME, and is refused when it equals the bead assignee" }, { name: "--approve-classes", value: "LIST", description: "Comma list of every class the change touches, from test,oracle,gate,authority" },
 			], example: "omp-kit review approve <bead> --export <full-sha> --approve-classes test --json", runnable: false },
 	], example: "omp-kit help review rules", runnable: true },
-	{ name: "update", description: "Preview or guardedly update the kit; OMP updates are managed externally", usage: "update [--plan|--apply] --version X.Y.Z --index PATH --archive PATH [--retry-held X.Y.Z] | update --reconcile RECEIPT --yes | update status", flags: [
+	{ name: "update", description: "Preview or guardedly update the kit; OMP updates are managed externally", usage: "update [--plan|--apply] [--version X.Y.Z --index PATH --archive PATH] [--retry-held X.Y.Z] | update --reconcile RECEIPT --yes | update status", flags: [
 		...planApply,
-		{ name: "--version", value: "X.Y.Z", description: "Exact kit version; never infer latest from an unverified source" },
+		{ name: "--version", value: "X.Y.Z", description: "Exact local kit version; omit --version, --index and --archive to resolve the verified published release" },
 		{ name: "--index", value: "PATH", description: "Absolute local release index carrying kit archive integrity hashes" },
 		{ name: "--archive", value: "PATH", description: "Absolute local release archive matching the selected index" },
 		{ name: "--retry-held", value: "X.Y.Z", description: "Retry exactly this rolled-back version; requires --apply, matching --version, and the certified local tuple" },
 		{ name: "--reconcile", value: "RECEIPT", description: "Resolve a PARTIAL update receipt whose postimages verify; marks RECONCILED only on match" },
 		{ name: "--prefix", value: "PATH", description: "Explicit install prefix for reconcile; validated by matching, otherwise derived from the receipt" },
-	], example: "omp-kit update --plan --version 1.2.3 --index /absolute/release-index.json --archive /absolute/omp-kit.tar --json", runnable: false, mutation: true, subcommandOptional: true, subcommands: [
+	], example: "omp-kit update --plan --json", runnable: false, mutation: true, subcommandOptional: true, subcommands: [
 		{ name: "status", description: "Read local pending recovery and releases held after rollback without contacting GitHub", usage: "update status [--prefix PATH]", flags: [
 			{ name: "--prefix", value: "PATH", description: "Read status for this absolute install prefix instead of the running kit's prefix" },
 		], example: "omp-kit update status --json", runnable: false },
