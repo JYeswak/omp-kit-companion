@@ -20,7 +20,14 @@ executed directly, so any shebang works (#!/bin/sh, #!/bin/bash,
 `OMP_LAND_CHECK_SHA256` for candidate inspection. Exit 0 is `PASS`, exit 77 is
 `SKIP`, and other nonzero exits are `FAIL`. If the base has no registered check
 or the candidate changes its bytes, status is `SKIP`; unavailable registered
-execution is `UNRUN`.
+execution is `UNRUN`. When no registered check ran (`checked_sha` is null), land
+reports `post_push_verification: "unverified post-push"`, its result text names
+the pushed sha as unverified post-push, and the `PUBLISHED` row in
+`<git-dir>/omp-kit/land-tip-events.jsonl` records
+`post_push_verification: "unverified post-push"` with the check's status,
+reason, `checked_sha` and `pushed_sha`; no bare `SKIP` verdict row is written.
+A registered check that passed for the pushed sha records
+`post_push_verification: "verified"`.
 `PUSHED` is reported only after the exact candidate is published by an ordinary, non-force push.
 `REFUSED` means no publication; a constructed candidate may remain locally for inspection.
  Failed admission does not publish, and an origin advance after checking

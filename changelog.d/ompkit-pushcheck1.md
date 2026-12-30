@@ -1,0 +1,1 @@
+- `omp-kit land` now reports `post_push_verification: "unverified post-push"` in its result text and the `PUBLISHED` land-tip ledger row when `.omp/push-check` is unregistered or changed, instead of leaving a bare `SKIP` with a null `checked_sha`; a registered check that passes records `verified` with `checked_sha` set.
