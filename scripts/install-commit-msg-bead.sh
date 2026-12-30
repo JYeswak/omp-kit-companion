@@ -685,9 +685,9 @@ place() {
 		esac
 	fi
 	if [ -e "$2" ]; then backup "$2"; else UNDO_RM="$UNDO_RM $2"; fi
-	# Same-directory publication staging preserves running readers' inode.
-	staged="$2.install.$$"
-	if ! cp "$1" "$staged" || ! chmod "$3" "$staged" || ! mv -f "$staged" "$2"; then
+	# Same-directory publication staging preserves running readers' inode; exact numeric modes keep umask off 55/41 +x and helpers -x.
+	staged="$2.install.$$"; case "$3" in +x) mode=755 ;; -x) mode=644 ;; *) mode=$3 ;; esac
+	if ! cp "$1" "$staged" || ! chmod "$mode" "$staged" || ! mv -f "$staged" "$2"; then
 		rm -f "$staged"
 		return 1
 	fi

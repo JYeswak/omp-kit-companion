@@ -106,6 +106,7 @@ Path(sys.argv[2]).write_text("".join(functions))
 PY
 cat > "$TMP/dispatch.sh" <<'EOF'
 set -eu
+FAST_ONLY=0
 . "$1"
 SCRIPT_DIR=$2
 WORK=$3
@@ -167,5 +168,25 @@ done
 dispatch 'docs/guide.md
 src/cli.ts'
 same "$(paste -sd ' ' "$TMP/dispatch-work/calls")" "$all_phases" "mixed diff: code still judged"
+
+# HOOKMODE1 (ompkit-jjywbn): a byte-identical 55 aggregator installed without
+# +x is skipped by the chain runner. The pre-push member must name that mode
+# precondition, not a legacy 41-omp-kit-commit-msg-vlevel that was retired.
+pp="$hooks/hooks.d/pre-push/41-omp-kit-pushed-vlevel"
+cm="$hooks/hooks.d/commit-msg"
+mkdir -p "$hooks/hooks.d/pre-push" "$cm/scripts"
+cp "$REPO/scripts/pre-push-verification-level.sh" "$pp" && chmod +x "$pp"
+cp "$REPO/scripts/commit-msg-verification-level.sh" "$cm/scripts/commit-msg-verification-level.sh"
+cp "$REPO/scripts/check-commit-gate.sh" "$cm/55-omp-kit-commit-gate"
+chmod 644 "$cm/55-omp-kit-commit-gate"
+head_sha=$(git -C "$repo" rev-parse HEAD)
+pair_line="refs/heads/main $head_sha refs/heads/main $head_sha"
+if printf '%s\n' "$pair_line" | (cd "$repo" && sh "$pp" origin x) > "$TMP/pp.out" 2>&1; then pp_rc=0; else pp_rc=$?; fi
+same "$pp_rc" 4 "hookmode1: non-executable 55 refused"
+if grep -q 'not executable' "$TMP/pp.out" && grep -q 'mode' "$TMP/pp.out" && grep -q '55-omp-kit-commit-gate' "$TMP/pp.out"; then ok; else bad "hookmode1: refusal names mode: $(cat "$TMP/pp.out")"; fi
+if grep -q '41-omp-kit-commit-msg-vlevel' "$TMP/pp.out"; then bad "hookmode1: refusal names nonexistent legacy 41"; else ok; fi
+chmod 755 "$cm/55-omp-kit-commit-gate"
+if printf '%s\n' "$pair_line" | (cd "$repo" && sh "$pp" origin x) > "$TMP/pp2.out" 2>&1; then pp_rc=0; else pp_rc=$?; fi
+same "$pp_rc" 0 "hookmode1: executable 55 passes level check"
 printf 'commit-gate: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

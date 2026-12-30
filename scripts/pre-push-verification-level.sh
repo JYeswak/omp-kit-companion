@@ -78,19 +78,41 @@ sha256_of() {
 
 paired_fresh() {
 	# paired_fresh PATH: the paired commit-msg close exists and carries the pinned
-	# canonical bytes; names the failure otherwise. COMMITMERGE1 accepts the
-	# folded close: the 55 aggregator (executable) with its helper copy
+	# canonical bytes; names the real failing precondition otherwise. COMMITMERGE1
+	# accepts the folded close: the 55 aggregator (executable) with its helper copy
 	# scripts/commit-msg-verification-level.sh (non-executable, same sha) beside it.
 	if [ -x "$1" ] && [ "$(sha256_of "$1")" = "$CM_SHA256" ]; then return 0; fi
 	chain_dir=$(dirname -- "$1")
-	for helper in "$chain_dir/scripts/commit-msg-verification-level.sh" "$chain_dir/commit-msg-verification-level.sh"; do
-		if [ -x "$chain_dir/55-omp-kit-commit-gate" ] && [ -f "$helper" ] && [ "$(sha256_of "$helper")" = "$CM_SHA256" ]; then return 0; fi
+	agg="$chain_dir/55-omp-kit-commit-gate"
+	helper=""
+	for candidate in "$chain_dir/scripts/commit-msg-verification-level.sh" "$chain_dir/commit-msg-verification-level.sh"; do
+		if [ -f "$candidate" ]; then helper=$candidate; break; fi
 	done
-	if [ ! -x "$1" ] && [ ! -f "$chain_dir/scripts/commit-msg-verification-level.sh" ] && [ ! -f "$chain_dir/commit-msg-verification-level.sh" ]; then
-		printf 'pre-push-verification-level: MISSING paired commit-msg member: %s (install executable copy of scripts/commit-msg-verification-level.sh)\n' "$1" >&2
+	if [ -x "$agg" ] && [ -n "$helper" ] && [ "$(sha256_of "$helper")" = "$CM_SHA256" ]; then return 0; fi
+	if [ -e "$agg" ] && [ ! -x "$agg" ]; then
+		printf 'pre-push-verification-level: STALE paired commit-msg member: %s is not executable (mode lacks +x); the chain runner runs only executable members; fix with chmod 755 %s or rerun install-commit-msg-bead.sh\n' \
+			"$agg" "$agg" >&2
 		return 1
 	fi
-	printf 'pre-push-verification-level: STALE paired commit-msg member: %s differs from canonical sha256 %s\n' "$1" "$CM_SHA256" >&2
+	if [ -x "$agg" ] && [ -z "$helper" ]; then
+		printf 'pre-push-verification-level: MISSING paired commit-msg member: %s (helper missing beside %s; rerun install-commit-msg-bead.sh)\n' \
+			"$chain_dir/scripts/commit-msg-verification-level.sh" "$agg" >&2
+		return 1
+	fi
+	if [ -x "$agg" ] && [ -n "$helper" ]; then
+		printf 'pre-push-verification-level: STALE paired commit-msg member: %s differs from canonical sha256 %s\n' "$helper" "$CM_SHA256" >&2
+		return 1
+	fi
+	if [ -f "$1" ] && [ ! -x "$1" ]; then
+		printf 'pre-push-verification-level: STALE paired commit-msg member: %s is not executable (mode lacks +x); fix with chmod 755 %s or rerun install-commit-msg-bead.sh\n' \
+			"$1" "$1" >&2
+		return 1
+	fi
+	if [ -f "$1" ]; then
+		printf 'pre-push-verification-level: STALE paired commit-msg member: %s differs from canonical sha256 %s\n' "$1" "$CM_SHA256" >&2
+		return 1
+	fi
+	printf 'pre-push-verification-level: MISSING paired commit-msg member: %s (install executable copy of scripts/commit-msg-verification-level.sh)\n' "$1" >&2
 	return 1
 }
 

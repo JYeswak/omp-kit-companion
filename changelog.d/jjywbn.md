@@ -1,0 +1,1 @@
+- Hook installs now set explicit numeric modes so `55-omp-kit-commit-gate` and the paired pre-push members are always executable (`rwxr-xr-x`) regardless of the installing umask; the pre-push verification-level member refuses a non-executable 55 naming its mode instead of reporting a missing legacy 41 file.
