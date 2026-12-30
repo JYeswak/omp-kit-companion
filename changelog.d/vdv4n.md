@@ -1,0 +1,1 @@
+- LOADCEIL1: the gate's quiet-wait ceiling and operator messages use the fleet contract bound `LOAD_PER_CORE_LIMIT = 2.5` (2.5x cores) instead of half the cores, and `src/heavy.ts` exports that contract constant again.

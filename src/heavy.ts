@@ -30,6 +30,7 @@ const LOCK_OWNER_TEMP = /^\.owner\.json\.\d+\.[0-9a-f]+\.tmp$/;
 const LOCK_STAGING_NAME = new RegExp(`^\\.staging-[1-9][0-9]*-[0-9a-f]{${LOCK_STAGING_HEX}}$`);
 const QUEUE_POLL_MS = 1_000;
 const MAX_WAIT_SECONDS = 900;
+export const LOAD_PER_CORE_LIMIT = 2.5; // Load contract bound (AGENTS.md rule 6) shared by fresh-gate and suite-metrics.
 
 // HEAVYNEST1 (ompkit-j5c4k): an admitted heavy parent hands its children a slot token in the
 // environment. A nested `omp-kit heavy` that proves that token against the parent's live ledger
@@ -781,7 +782,6 @@ function statusLine(jobs: readonly HeavyJob[], id: string, reason: string): stri
 	const position = queued.findIndex((job) => job.id === id) + 1;
 	return `heavy: queue position ${position}; running=${running}; waiting: ${reason}`;
 }
-
 
 /**
  * Report the load census when the queue is blocked. NOLOADGATE1: the sample is
