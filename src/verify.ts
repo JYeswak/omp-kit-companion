@@ -551,7 +551,6 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 	const e = expected.trim();
 	if (rc === null || !Number.isInteger(rc) || rc < 0) return { pass: false, detail: `process did not complete with an exit status: ${rc}` };
 	let m: RegExpExecArray | null;
-	// Count assertions are tokens, not suffixes of other metrics (bun_fail=0).
 	// ACCOUNT1 (ompkit-9ilhy, 2026-12-10): `\s+` crossed a newline, so an expectation of `3 pass` matched a
 	// run that printed `0 pass` and then a line beginning `3 filtered out` - the judge read a summary the
 	// run never wrote and a bead went into review on it. A count and its word are one summary token; only
@@ -573,8 +572,8 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 		}
 		return false;
 	});
-	// Expected failures name their status as well as their output.
-	if ((m = /^(?:rc|exit)\s+(\d+)\s+and\s+((?:prints|contains)\s+.+)$/i.exec(e))) {
+	// Expected failures name their status and output; BOXPARSE1: `rc N, prints`/`contains` is the comma spelling.
+	if ((m = /^(?:rc|exit)\s+(\d+)(?:\s*,\s*|\s+and\s+)((?:prints|contains)\s+.+)$/i.exec(e))) {
 		if (rc !== Number(m[1])) return { pass: false, detail: `rc ${rc}, expected ${m[1]}` };
 		const output = judgeExpectation(m[2]!, 0, out);
 		return { pass: output.pass, detail: `rc ${rc}; ${output.detail}` };
@@ -591,6 +590,7 @@ function judgeExpectation(expected: string, rc: number | null, out: string): { p
 	const hm = /^(?:rc\s+[0-9]+|exit\s+[0-9]+|[0-9]+\s+pass(?:\s+[0-9]+\s+fail(?:ures?)?)?|[0-9]+\s+fail(?:ures?)?)\s*:(?=\s*\S)/i.exec(e);
 	const exp = hm !== null ? e.slice(0, hm[0].length - 1).trim() : e;
 	if ((m = /^rc\s+(\d+)$/i.exec(exp)) || (m = /^exit\s+(\d+)$/i.exec(exp))) return { pass: rc === Number(m[1]), detail: `rc ${rc}, expected ${m[1]}` };
+	if (/^(?:rc|exit)(?:\s|$)/i.test(e)) return { pass: false, detail: `UNPARSEABLE EXPECTATION: ${JSON.stringify(e)}; expected rc N, or rc N with prints/contains TEXT` };
 	if ((m = /^(\d+)\s+pass(?:\s+(\d+)\s+fail(?:ures?)?)?$/i.exec(exp))) {
 		const pass = counts("pass", m[1]!)
 			&& (m[2] === undefined ? rc === 0 : (counts("fail", m[2])

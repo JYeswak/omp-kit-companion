@@ -1,0 +1,1 @@
+- BOXPARSE1: `rc N, prints TEXT` and `rc N, contains TEXT` judge the exit status and output together; unparseable `rc`/`exit` expectations are refused by name instead of becoming literal rc-0 matches.
