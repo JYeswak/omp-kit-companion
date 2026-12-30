@@ -66,6 +66,7 @@ import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
 import { witnessInvocation } from "./verify-witness-env.ts";
+import { parentShowsOnlyLoadFailure } from "./verify-witness.ts";
 import { discoverFleetLiveReadbacks, readOnlyReplayAllowed, runFleetLiveReadback, type FleetLiveReadbackTarget } from "./verify-live-fleet.ts";
 export { readOnlyReplayAllowed };
 
@@ -359,7 +360,6 @@ export type WitnessVerdict = "DISCRIMINATING" | "VACUOUS" | "UNJUDGED" | "SKIP";
 
 /** The parent run failed before any test assertion could run: history or config unreadable. */
 const PARENT_UNREADABLE = /PLANT_HISTORY_UNREADABLE/i;
-
 /**
  * VACUOUSBOX2 (ompkit-2yhml): evidence that a test assertion actually ran and
  * failed in parent output: a nonzero fail count in a runner summary, an
@@ -368,6 +368,7 @@ const PARENT_UNREADABLE = /PLANT_HISTORY_UNREADABLE/i;
  * assertion ran and never counts as discrimination.
  */
 export function parentShowsTestFailure(out: string): boolean {
+	if (parentShowsOnlyLoadFailure(out)) return false;
 	return (
 		/\b[1-9]\d*[ \t]+fail(?:ures?|ed)?\b/i.test(out)
 		|| /\bfail[ \t]+[1-9]\d*\b/i.test(out)
@@ -2234,7 +2235,6 @@ async function bindLiveTracker(input: Omit<LiveReadbackInput, "bead">): Promise<
 function unboundReadbackSource(row: BeadRow, trackerCwd: string): boolean {
 	return row.sourceRepo === null || !isAbsolute(row.sourceRepo) || realOrLexical(row.sourceRepo) !== trackerCwd;
 }
-
 
 /**
  * `omp-kit verify <child> --live-readback` (CLOSEPASS1 ompkit-774u.52 [b]). Runs an open LIVEREADBACK child's
