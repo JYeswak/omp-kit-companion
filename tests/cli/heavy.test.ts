@@ -644,7 +644,7 @@ esac
 	const diagnostic = result.stderr.split("\n").filter(line => line.startsWith("LOAD_DIAGNOSIS ") || line.startsWith("LOAD_CONSUMER "));
 	const [summary, ...consumers] = diagnostic;
 	expect(summary).toContain("zombie:160");
-	expect(consumers.length).toBeGreaterThan(0);
+	expect(consumers.length).toBeGreaterThan(0); expect(consumers.every(line => JSON.parse(line.slice("LOAD_CONSUMER ".length)).owner === "cron")).toBe(true);
 	expect(summary).toContain(`omitted=${160 - consumers.length}`);
 	expect(Buffer.byteLength(diagnostic.join("\n") + "\n")).toBeLessThanOrEqual(4096);
 	expect(result.stderr).not.toContain(marker);
