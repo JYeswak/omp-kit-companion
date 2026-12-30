@@ -370,3 +370,181 @@ export async function recordRestartStage(stateRoot: string, input: RestartAppend
 		return { ok: false, code: "WRITE_FAILED", reason: `${code}: ${reason}` };
 	}
 }
+
+/** The bound a restart must reach its end state within. `now` is the checker clock; `max_ms` runs from `started`. */
+export interface RestartEndStateBound {
+	now: number;
+	max_ms: number;
+	/** Optional restart id; without it the journal must contain exactly one restart. */
+	restart?: string;
+}
+
+export type RestartEndStateCheckResult =
+	| {
+			ok: true;
+			code: "RESTART_COMPLETE";
+			restart: string;
+			stage: "first_wake";
+			stage_index: 5;
+			elapsed_ms: number;
+			bound_ms: number;
+	  }
+	| {
+			ok: false;
+			code: "RESTART_INCOMPLETE";
+			restart: string | null;
+			reason: string;
+			stage: RestartStage | null;
+			missing: RestartStage[];
+			elapsed_ms: number | null;
+			bound_ms: number | null;
+	  };
+
+function readsEqual(left: RestartReads, right: RestartReads): boolean {
+	return (
+		left.agent === right.agent &&
+		left.seat === right.seat &&
+		left.session === right.session &&
+		left.composer === right.composer &&
+		left.paused === right.paused &&
+		left.pause_reason === right.pause_reason &&
+		(left.goal === right.goal ||
+			(left.goal !== null &&
+				right.goal !== null &&
+				left.goal.id === right.goal.id &&
+				left.goal.status === right.goal.status))
+	);
+}
+
+/**
+ * Check whether a restart reached `first_wake` inside its bound, with a matching final observed state.
+ * Every failure -- missing stages, an extra or malformed event, a broken ladder/claim, a state that does
+ * not match the end read, or a bound exhausted before first_wake -- returns the one exact refusal
+ * RESTART_INCOMPLETE. This checker never reports success on absent, extra or malformed evidence.
+ */
+export function checkRestartEndState(
+	events: readonly unknown[],
+	state: unknown,
+	bound: RestartEndStateBound,
+): RestartEndStateCheckResult {
+	const maxMs = typeof bound?.max_ms === "number" && Number.isFinite(bound.max_ms) && bound.max_ms >= 0 ? bound.max_ms : null;
+	const now = typeof bound?.now === "number" && Number.isFinite(bound.now) ? bound.now : null;
+	const fail = (
+		reason: string,
+		restart: string | null = null,
+		stage: RestartStage | null = null,
+		missing: RestartStage[] = [...RESTART_STAGES],
+		elapsed: number | null = null,
+	): RestartEndStateCheckResult => ({
+		ok: false,
+		code: "RESTART_INCOMPLETE",
+		restart,
+		reason: `RESTART_INCOMPLETE: ${reason}`,
+		stage,
+		missing,
+		elapsed_ms: elapsed,
+		bound_ms: maxMs,
+	});
+
+	if (!Array.isArray(events)) return fail("events is not an array", null, null, [...RESTART_STAGES], null);
+	if (maxMs === null || now === null) return fail("bound must carry finite now and non-negative max_ms");
+
+	const parsed: RestartEvent[] = [];
+	for (const [index, raw] of events.entries()) {
+		const event = parseRestartEvent(raw);
+		if (event === null) return fail(`event ${index} is malformed`);
+		parsed.push(event);
+	}
+
+	const requested = bound.restart;
+	let restart: string | null = null;
+	if (requested !== undefined) {
+		if (typeof requested !== "string" || !RESTART_ID.test(requested)) return fail("restart id is malformed");
+		restart = requested;
+	} else {
+		const ids = [...new Set(parsed.map(event => event.restart))];
+		if (ids.length > 1) return fail(`events name ${ids.length} restarts and no restart was selected`);
+		restart = ids[0] ?? null;
+	}
+	if (restart === null) return fail("no restart events; end state absent");
+
+	const selected = parsed.filter(event => event.restart === restart);
+	if (selected.length === 0) return fail("restart has no events", restart);
+
+	const first = selected[0]!;
+	const startedMs = Date.parse(first.at);
+	if (!Number.isFinite(startedMs)) return fail("started timestamp is not finite", restart);
+	if (now < startedMs) return fail("checker clock precedes started", restart, first.stage, [...RESTART_STAGES], null);
+
+	const missingFor = (count: number): RestartStage[] => [...RESTART_STAGES.slice(Math.min(count, RESTART_STAGES.length))];
+	let missing: RestartStage[] = [...RESTART_STAGES];
+	let last: RestartEvent | null = null;
+
+	for (let index = 0; index < selected.length; index += 1) {
+		const event = selected[index]!;
+		if (event.stage_index !== index) {
+			if (index >= RESTART_STAGES.length) {
+				return fail(`extra event ${event.stage} after the end state`, restart, last?.stage ?? null, [], event.at ? Date.parse(event.at) - startedMs : null);
+			}
+			return fail(`stage ${event.stage} is out of ladder order at position ${index}`, restart, last?.stage ?? null, missingFor(index), Date.parse(event.at) - startedMs);
+		}
+		if (event.before.agent !== event.after.agent) {
+			return fail(`seat identity changed across ${event.stage}`, restart, event.stage, missingFor(index), Date.parse(event.at) - startedMs);
+		}
+		if (last !== null) {
+			if (event.before.agent !== last.after.agent) {
+				return fail(`before agent does not continue ${last.stage}/after agent`, restart, event.stage, missingFor(index), Date.parse(event.at) - startedMs);
+			}
+			if (Date.parse(event.at) < Date.parse(last.at)) {
+				return fail(`timestamp moves backwards at ${event.stage}`, restart, event.stage, missingFor(index), Date.parse(event.at) - startedMs);
+			}
+		}
+		const claim = claimRefusal(event.stage, event.after);
+		if (claim !== null) {
+			return fail(`${event.stage} claim disproved by its own read: ${claim.code}`, restart, event.stage, missingFor(index), Date.parse(event.at) - startedMs);
+		}
+		last = event;
+	}
+
+	const lastEvent = last!;
+	const stageNow = lastEvent.stage;
+	const elapsedNow = Date.parse(lastEvent.at) - startedMs;
+	if (selected.length < RESTART_STAGES.length) {
+		missing = missingFor(selected.length);
+		if (now - startedMs >= maxMs) {
+			return fail(`bound ${maxMs}ms exhausted with ${missing.join(",")} absent`, restart, stageNow, missing, now - startedMs);
+		}
+		return fail(`end state absent; missing ${missing.join(",")}`, restart, stageNow, missing, elapsedNow);
+	}
+	if (selected.length > RESTART_STAGES.length) {
+		return fail(`extra events after first_wake: ${selected.length - RESTART_STAGES.length}`, restart, stageNow, [], elapsedNow);
+	}
+	if (stageNow !== "first_wake") return fail(`end state is not first_wake (saw ${stageNow})`, restart, stageNow, [], elapsedNow);
+	missing = [];
+
+	const wakeMs = Date.parse(lastEvent.at);
+	if (wakeMs > now) return fail("first_wake is ahead of the checker clock", restart, "first_wake", [], wakeMs - startedMs);
+	const elapsed = wakeMs - startedMs;
+	if (elapsed > maxMs) return fail(`bound ${maxMs}ms exhausted before first_wake (took ${elapsed}ms)`, restart, "first_wake", [], elapsed);
+
+	if (!validReads(state) || state === null) {
+		return fail("final observed state is absent or malformed", restart, "first_wake", [], elapsed);
+	}
+	const finalState = state as RestartReads;
+	if (!readsEqual(finalState, lastEvent.after)) {
+		return fail("final observed state does not match first_wake after read", restart, "first_wake", [], elapsed);
+	}
+	if (finalState.composer !== "empty") return fail(`final composer is ${finalState.composer}, not empty`, restart, "first_wake", [], elapsed);
+	if (finalState.paused || finalState.pause_reason !== null) return fail("final state is still paused", restart, "first_wake", [], elapsed);
+	if (finalState.goal === null || finalState.goal.id === null) return fail("final state holds no resumed goal", restart, "first_wake", [], elapsed);
+
+	return {
+		ok: true,
+		code: "RESTART_COMPLETE",
+		restart,
+		stage: "first_wake",
+		stage_index: 5,
+		elapsed_ms: elapsed,
+		bound_ms: maxMs,
+	};
+}

@@ -216,3 +216,82 @@ test("WRITER refuses to append over unparseable history and reports the problems
 	if (!torn.ok) expect(torn.reason).toContain("TORN_TAIL");
 	expect(mod.readRestartJournal(root).problems).toContain("TORN_TAIL");
 });
+
+const END_READS = (): Restart.RestartReads => reads({
+	seat: "sess:2.0",
+	goal: { id: "ompkit-zum7i.266.1", status: "working" },
+	composer: "empty",
+	paused: false,
+	pause_reason: null,
+});
+
+async function recordedLifecycle(prefix: string, count = 6): Promise<Restart.RestartEvent[]> {
+	const root = stateRoot();
+	const inputs = lifecycle().slice(0, count).map(input => ({ ...input, restart: prefix }));
+	const results = await recordAll(root, inputs);
+	expect(results.every(result => result.ok)).toBe(true);
+	return mod.readRestartJournal(root).events;
+}
+
+test("CHECKER control: a complete lifecycle reaching its end state inside the bound is ok", async () => {
+	const events = await recordedLifecycle("r-check-ok");
+	const result = mod.checkRestartEndState(events, END_READS(), { now: BASE + 6_000, max_ms: 10_000 });
+	expect(result).toEqual({
+		ok: true,
+		code: "RESTART_COMPLETE",
+		restart: "r-check-ok",
+		stage: "first_wake",
+		stage_index: 5,
+		elapsed_ms: 5_000,
+		bound_ms: 10_000,
+	});
+});
+
+test("CHECKER planted miss: a lifecycle that stops before first_wake is RESTART_INCOMPLETE, never success", async () => {
+	const root = stateRoot();
+	const inputs = lifecycle().slice(0, 5).map(input => ({ ...input, restart: "r-check-miss" }));
+	expect((await recordAll(root, inputs)).every(result => result.ok)).toBe(true);
+	const events = mod.readRestartJournal(root).events;
+	const inside = mod.checkRestartEndState(events, END_READS(), { now: BASE + 6_000, max_ms: 10_000 });
+	expect(inside.ok).toBe(false);
+	if (inside.ok) return;
+	expect(inside.code).toBe("RESTART_INCOMPLETE");
+	expect(inside.missing).toEqual(["first_wake"]);
+	expect(inside.reason).toContain("RESTART_INCOMPLETE");
+	expect(inside.reason).toContain("end state absent");
+
+	const exhausted = mod.checkRestartEndState(events, END_READS(), { now: BASE + 20_000, max_ms: 10_000 });
+	expect(exhausted.ok).toBe(false);
+	if (exhausted.ok) return;
+	expect(exhausted.code).toBe("RESTART_INCOMPLETE");
+	expect(exhausted.reason).toContain("bound 10000ms exhausted");
+});
+
+test("CHECKER early and no events never report false success, including malformed, extra or mismatched evidence", async () => {
+	const empty = mod.checkRestartEndState([], END_READS(), { now: BASE + 20_000, max_ms: 10_000 });
+	expect(empty).toMatchObject({ ok: false, code: "RESTART_INCOMPLETE", restart: null });
+	if (!empty.ok) expect(empty.reason).toContain("end state absent");
+
+	const full = await recordedLifecycle("r-check-guard");
+	const early = mod.checkRestartEndState(full, END_READS(), { now: BASE + 3_000, max_ms: 10_000 });
+	expect(early).toMatchObject({ ok: false, code: "RESTART_INCOMPLETE" });
+
+	const overBound = mod.checkRestartEndState(full, END_READS(), { now: BASE + 6_000, max_ms: 4_000 });
+	expect(overBound.ok).toBe(false);
+	if (!overBound.ok) expect(overBound.reason).toContain("bound 4000ms exhausted");
+
+	const malformed = mod.checkRestartEndState([...full, { stage: "first_wake" }], END_READS(), { now: BASE + 6_000, max_ms: 10_000 });
+	expect(malformed).toMatchObject({ ok: false, code: "RESTART_INCOMPLETE" });
+	if (!malformed.ok) expect(malformed.reason).toContain("malformed");
+
+	const extra = mod.checkRestartEndState([...full, full[5]!], END_READS(), { now: BASE + 6_000, max_ms: 10_000 });
+	expect(extra).toMatchObject({ ok: false, code: "RESTART_INCOMPLETE" });
+	if (!extra.ok) expect(extra.reason).toContain("extra");
+
+	const draftState = mod.checkRestartEndState(full, { ...END_READS(), composer: "draft" }, { now: BASE + 6_000, max_ms: 10_000 });
+	expect(draftState.ok).toBe(false);
+	if (!draftState.ok) expect(draftState.code).toBe("RESTART_INCOMPLETE");
+
+	const missingState = mod.checkRestartEndState(full, null, { now: BASE + 6_000, max_ms: 10_000 });
+	expect(missingState).toMatchObject({ ok: false, code: "RESTART_INCOMPLETE" });
+});
