@@ -13,8 +13,9 @@ import { BundledRunInterruptedError, runIsolatedShell } from "./runtime.ts";
 import type { BundledRunResult } from "./runtime.ts";
 import { runFastTest } from "./test-runner.ts";
 import type { FastTestExpectations, FastTestInput, FastTestReport, FastTestStatus } from "./test-runner.ts";
-import { analyzeRegexBudgetOutput, type RegexBudgetDiagnosticRow } from "./apply-plugin.ts";
+import { classifyLadderStages, type RegexBudgetStageDiagnostics } from "./full-test-regex.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
+export type { RegexBudgetAttempt, RegexBudgetOutcome, RegexBudgetStageDiagnostics } from "./full-test-regex.ts";
 import { RELEASE_MANIFEST_NAME, validateReleaseManifest } from "./kit-release.ts";
 import { summarizeTestCaseReports } from "./test-case-report.ts";
 import type { NativeTestCaseCounts } from "./test-case-report.ts";
@@ -37,16 +38,9 @@ export function isPostcheckProfile(env: Record<string, string | undefined> = pro
 	const root = env.OMP_KIT_POSTCHECK_STATE_ROOT;
 	return root !== undefined && root !== "";
 }
-export type RegexBudgetStageDiagnostics = {
- /** UNKNOWN means the typed report is absent, malformed, conflicting, or belongs to an adjacent stage. */
- status: "PASS" | "FAIL" | "UNKNOWN";
- rows: readonly RegexBudgetDiagnosticRow[];
- total: number;
- reason?: string;
-};
 export type FullStage = {
- /** DEFERRED: `omp-kit heavy` refused admission (RESOURCE_DEFERRED, rc 75), so the stage never judged anything. */
- status: "PASS" | "FAIL" | "NOT_RUN" | "DEFERRED"; producer_rc: number | null; duration_ms: number | null; reason?: string;
+ /** DEFERRED: `omp-kit heavy` refused admission (RESOURCE_DEFERRED, rc 75), or the host is too slow to judge; never PASS. */
+ status: "PASS" | "FAIL" | "NOT_RUN" | "DEFERRED" | "INCONCLUSIVE"; producer_rc: number | null; duration_ms: number | null; reason?: string;
  output?: { stdout_chars: number; stdout_head?: string; stdout_tail: string; stderr_tail: string };
  regex_budget?: RegexBudgetStageDiagnostics;
 };
@@ -75,7 +69,7 @@ export type FullTestResultReference = {
 };
 export type FullTestCause = { cause_code: string; cause_name: string; cause_message: string; cause_stack_head: string | null };
 /** DEFERRED: the only failure is a stage heavy admission deferred under load; never PASS, never a FAIL verdict on the release. */
-export type FullTestStatus = FastTestStatus | "DEFERRED";
+export type FullTestStatus = FastTestStatus | "DEFERRED" | "INCONCLUSIVE";
 export type FullTestReport = {
  status: FullTestStatus; exitCode: 0 | 1 | 3; fast: FastTestReport; fast_duration_ms: number;
  omp_version: string | null; stages: Record<FullStageName, FullStage>;
@@ -454,152 +448,10 @@ function compareReleaseSnapshots(before: string | null, after: string | null): F
  return { unchanged: before === after, complete: true };
 }
 
-/**
- * Parse exactly the ordered live rows shipped by the selected release; a passing shell rc alone is insufficient.
- * The installed kit validates the TARGET release's ladder during an update, so a stage name this version does not
- * know is a newer release's stage: it must be GREEN and is accepted. Every stage this version knows must still
- * appear, GREEN, in this order; a known stage that is skipped or reordered is a failure.
- * A selected profile (expectedStages) applies the same rule to its own stages; stages outside the profile
- * are absent from the returned map (never NOT_RUN). The default is the full ladder, unchanged.
- */
-function regexBudgetUnknown(reason: string): RegexBudgetStageDiagnostics {
- return { status: "UNKNOWN", rows: [], total: 0, reason };
-}
-/** POSTCHECKREGEX1: parse only the regex-budget stage's untruncated slice, never a report from another stage. */
-function parseRegexBudgetStage(stdout: string, stage: string): RegexBudgetStageDiagnostics {
- const stageReports = stage.split(/\r?\n/).filter(line => line.startsWith("JSON_REPORT="));
- const allReports = stdout.split(/\r?\n/).filter(line => line.startsWith("JSON_REPORT="));
- if (stageReports.length === 0) return regexBudgetUnknown(allReports.length > 0 ? "REGEX_BUDGET_ADJACENT_STAGE_REPORT" : "REGEX_BUDGET_REPORT_MISSING");
- if (allReports.length !== 1) return regexBudgetUnknown("REGEX_BUDGET_ADJACENT_STAGE_REPORT");
- const verdicts = stage.split(/\r?\n/).filter(line => line.startsWith("REGEX-BUDGET: "));
- if (verdicts.length !== 1) return regexBudgetUnknown(verdicts.length === 0 ? "REGEX_BUDGET_STATUS_MISSING" : "REGEX_BUDGET_STATUS_CONFLICT");
- const verdictStatus = /^REGEX-BUDGET: (\S+)/.exec(verdicts[0]!)?.[1];
- if (verdictStatus !== "PASS" && verdictStatus !== "FAIL") return regexBudgetUnknown("REGEX_BUDGET_STATUS_CONFLICT");
- try {
-  const selection = analyzeRegexBudgetOutput(stage);
-  if (selection.status !== verdictStatus) return regexBudgetUnknown("REGEX_BUDGET_STATUS_CONFLICT");
-  return { status: selection.status, rows: selection.diagnostic_rows, total: selection.diagnostic_total };
- } catch (error) {
-  const message = error instanceof Error ? error.message : "";
-  const known = /^(REGEX_BUDGET_(?:REPORT_MISSING|REPORT_INVALID|REPORT_TOO_LARGE|FAILURE_UNATTRIBUTED))/.exec(message)?.[1];
-  return regexBudgetUnknown(known ?? "REGEX_BUDGET_DIAGNOSTIC_UNKNOWN");
- }
-}
 export function classifyLadder(result: BundledRunResult, ids: readonly string[], output: Pick<BundledRunResult, "stdout" | "stderr"> = result, startFrom?: FullStageName, expectedStages: readonly FullStageName[] = STAGES): {
  stages: Record<FullStageName, FullStage>; live_scenarios: FullTestReport["live_scenarios"]; failures: string[];
 } {
- const expected = expectedStages;
- const stages = Object.fromEntries(expected.map(name => [name, { status: "NOT_RUN", producer_rc: null, duration_ms: null }])) as Record<FullStageName, FullStage>;
- const isKnown = (name: string): name is FullStageName => (expected as readonly string[]).includes(name);
- const failures: string[] = [];
- const lines = result.stdout.split(/\r?\n/);
- const guardFailure = lines.find(line => line.startsWith("OMP_TRUST_GUARD_FAIL_CLOSED:"));
- const trustGuardRefusal = guardFailure?.toLowerCase().includes("omp-trust-guard: fail-closed:") === true;
- let next = 0;
- // RELFLAKE1 ladder isolation: the ladder began at startFrom (OMP_KIT_LADDER_FROM), so earlier
- // known stages did not run. They stay NOT_RUN with the reason named; anything else (unknown
- // start stage, skipped or reordered stages) still fails through the order check below.
- // Isolation can never PASS: a producer code 0 with a skipped prefix, or a named stage that
- // never stepped, pushes a failure below.
- let startSkipped = false;
- if (startFrom !== undefined) {
-  const startIdx = expected.indexOf(startFrom);
-  if (startIdx > 0) {
-   for (const skipped of expected.slice(0, startIdx)) stages[skipped] = { ...stages[skipped], status: "NOT_RUN", reason: `ladder started at ${startFrom} (OMP_KIT_LADDER_FROM); stage did not run` };
-   next = startIdx;
-   startSkipped = true;
-  }
- }
- let trustGuardNotRun = false;
- // KITUPDATELOAD1: the failed stage's own evidence lines, so a postcheck failure names the failing scenario
- // (`FAIL  <id> :: <verdict>`) or the regex-budget stream summary instead of a bare producer rc.
- let evidence: string[] = [];
- for (const line of lines) {
-  const match = /^(GREEN|RED)\s+(\S+) producer_rc=(\d+)(?: duration_ms=(\d+))?(?:\s|$)/.exec(line);
-  if (!match) continue;
-  const name = match[2]!;
-  const rcMismatch = (match[1] === "GREEN" && match[3] !== "0") || (match[1] === "RED" && match[3] === "0");
-  if (rcMismatch || (isKnown(name) && name !== expected[next])) {
-   failures.push("Ladder stage order, identity, or producer rc mismatch");
-   break;
-  }
-  if (isKnown(name)) {
-   if (name === "cli-crosscheck" && match[1] === "RED" && match[3] === "3" && trustGuardRefusal) {
-    stages[name] = {
-     ...stages[name],
-     status: "NOT_RUN",
-     producer_rc: 3,
-     reason: "omp-trust-guard FAIL-CLOSED before cases; provide its guard-approved real OMP via OMP_BIN or restore the wrapper's configured path. Trust policy was not changed.",
-    };
-    next++;
-    trustGuardNotRun = true;
-    break;
-   }
-   stages[name] = { status: match[1] === "GREEN" ? "PASS" : "FAIL", producer_rc: Number(match[3]),
-    duration_ms: match[4] === undefined ? null : Number(match[4]) };
-   let deferral: string | null = null;
-   let slowHost: string | null = null;
-   if (match[1] === "RED") {
-    const marker = `OMP_KIT_STAGE_START name=${name}\n`;
-    const start = output.stdout.startsWith(marker) ? 0 : output.stdout.indexOf("\n" + marker);
-    if (start < 0) {
-     stages[name].reason = "Failed-stage output unavailable: start marker not observed";
-    } else {
-     const begin = output.stdout.startsWith(marker) ? 0 : start + 1;
-     const end = output.stdout.indexOf("\nOMP_KIT_STAGE_START name=", begin + marker.length);
-     const until = end < 0 ? output.stdout.length : end + 1;
-     const length = until - begin;
-     const stageText = output.stdout.slice(begin, until);
-     evidence = stageText.split("\n").filter(text => text.startsWith("FAIL  ")
-      || (name === "regex-budget" && (text.startsWith("live stream: ") || text.startsWith("write/edit stream: "))));
-     stages[name].output = {
-      stdout_chars: length,
-      ...(length > 2500 ? { stdout_head: output.stdout.slice(begin, begin + 2500) } : {}),
-      stdout_tail: output.stdout.slice(Math.max(begin, until - 2500), until),
-      stderr_tail: output.stderr.slice(-1000),
-     };
-     if (name === "regex-budget") stages[name].regex_budget = parseRegexBudgetStage(output.stdout, stageText);
-    // ladder.sh wraps every stage after manifest in `omp-kit heavy`, whose refusal to admit work under load is
-    // exit 75 with a RESOURCE_DEFERRED line (merged into the stage's stdout). The stage never ran its check.
-    if (match[3] === "75") deferral = output.stdout.slice(begin, until).split("\n")
-     .find(text => text.startsWith("RESOURCE_DEFERRED: "))?.slice("RESOURCE_DEFERRED: ".length).trim() ?? null;
-    // POSTCHECKLOAD1: regex-budget exits 75 (INCONCLUSIVE_EXIT_CODE) when the host is too slow to judge
-    // (reference ratio above clamp). Like a heavy deferral, the release was never judged on timing — but only
-    // for that reason; every other INCONCLUSIVE or FAIL verdict still fails the run.
-    slowHost = deferral === null && name === "regex-budget" && match[3] === "75" ? output.stdout.slice(begin, until).split("\n")
-     .find(text => text.includes("REGEX-BUDGET: INCONCLUSIVE") && text.includes("REFERENCE_RATIO_ABOVE_CLAMP"))?.trim() ?? null : null;
-    if (deferral !== null) {
-     stages[name].status = "DEFERRED";
-     stages[name].reason = `omp-kit heavy deferred the stage before it ran: ${deferral}`;
-    } else if (slowHost !== null) {
-     stages[name].status = "DEFERRED";
-     stages[name].reason = `regex-budget INCONCLUSIVE on a too-slow host: ${slowHost}`;
-    }
-   }
-   }
-   next++;
-   if (deferral !== null) { failures.push(`Stage ${name} deferred by heavy admission (producer_rc=75): ${deferral}`); break; }
-   if (slowHost !== null) { failures.push(`Stage ${name} deferred: host too slow to judge (REFERENCE_RATIO_ABOVE_CLAMP)`); break; }
-  }
-  if (match[1] === "RED") { failures.push(`Stage ${name} returned producer_rc=${match[3]}`, ...evidence); break; }
- }
- const liveJudged = stages["e2e-live"].status === "PASS" || stages["e2e-live"].status === "FAIL";
- const ordinary = lines.filter(line => line.startsWith("ok    ")).map(line => line.slice(6));
- const observed = new Set(ordinary);
- const missing = ids.filter(id => !observed.has(id));
- if (liveJudged && missing.length) failures.unshift("Live scenario rows missing: " + missing.join(", "));
- const livePassed = stages["e2e-live"].status === "PASS" && ordinary.length === ids.length && ordinary.every((id, index) => id === ids[index]);
- if (stages["e2e-live"].status === "PASS" && !livePassed) failures.push("Live scenario rows did not match the exact shipped ordered scenario IDs");
- const plantPassed = stages["e2e-plant"].status === "PASS" && result.stdout.includes("plant RED as required: baseline kit-close-needs-evidence fires on the streamed prefix of an evidenced close");
- if (stages["e2e-plant"].status === "PASS" && !plantPassed) failures.push("Planted negative control was not named RED");
- if (result.code === 0 && (next !== expected.length || !/^LADDER: GREEN$/m.test(result.stdout))) failures.push("Producer returned success without every named GREEN stage and LADDER: GREEN");
- if (result.code !== 0 && !failures.length && !trustGuardNotRun) failures.push(`Ladder exited ${result.code} before a named RED stage`);
- // Isolation can never PASS: a skipped prefix, or a named stage that never stepped, fails
- // the run even when the producer exited 0 (the shell now exits 2 in that case too).
- if (startFrom !== undefined && stages[startFrom].status === "NOT_RUN") failures.push(`Ladder started at ${startFrom} (OMP_KIT_LADDER_FROM) but that stage never ran; isolated runs cannot PASS`);
- else if (startSkipped && result.code === 0) failures.push(`Ladder started at ${startFrom} (OMP_KIT_LADDER_FROM) with skipped stages; isolated runs cannot PASS`);
- return { stages, live_scenarios: { expected_ids: [...ids], observed_ids: ordinary,
-  status: !liveJudged ? "NOT_RUN" : livePassed ? "PASS" : "FAIL" }, failures };
+ return classifyLadderStages(result, ids, output, startFrom, expectedStages);
 }
 
 /**
@@ -609,9 +461,15 @@ export function classifyLadder(result: BundledRunResult, ids: readonly string[],
  */
 export function fullTestVerdict(input: { passed: boolean; blocked: boolean; cause: FullTestCause | null; failures: readonly string[];
  stages: Record<FullStageName, FullStage> }): { status: FullTestStatus; exitCode: 0 | 1 | 3 } {
- const deferredStage = Object.values(input.stages).some(stage => stage.status === "DEFERRED");
- if (input.passed && !input.failures.length && !deferredStage) return { status: "PASS", exitCode: 0 };
- if (deferredStage && input.cause === null && input.failures.length === 1) return { status: "DEFERRED", exitCode: 3 };
+ const statuses = Object.values(input.stages).map(stage => stage.status);
+ const deferredStage = statuses.includes("DEFERRED");
+ const inconclusiveStage = statuses.includes("INCONCLUSIVE");
+ const failedStage = statuses.includes("FAIL");
+ if (input.passed && !input.failures.length && !deferredStage && !inconclusiveStage) return { status: "PASS", exitCode: 0 };
+ if (inconclusiveStage && !deferredStage && !failedStage && input.cause === null && input.failures.length === 1)
+  return { status: "INCONCLUSIVE", exitCode: 3 };
+ if (deferredStage && !inconclusiveStage && !failedStage && input.cause === null && input.failures.length === 1)
+  return { status: "DEFERRED", exitCode: 3 };
  return input.blocked ? { status: "BLOCKED", exitCode: 3 } : { status: "FAIL", exitCode: 1 };
 }
 
