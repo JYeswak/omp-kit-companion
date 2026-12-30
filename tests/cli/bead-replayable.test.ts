@@ -58,6 +58,16 @@ test("REPLAYABLE1 planted negative: a create whose non-[v] box names no backtick
 	expect(res.err).toContain("names no backticked command; corrected shape: - [ ] [a] [build] <what it proves> `<one bounded command>` -> rc 0");
 });
 
+test("TESTPATH1 planted: a bare relative bun test path is refused naming the file; a ./ path is admitted", async () => {
+	const bare = await create("- [ ] [a] [build] control: the suite passes `bun test tests/cli/x.test.ts -t X` -> rc 0\n- [ ] [b] [build] planted: the suite fails `false` -> rc 1");
+	expect(bare.rc).toBe(4);
+	expect(bare.err).toContain("runs bun test on a bare relative path (tests/cli/x.test.ts)");
+	expect(bare.err).toContain("./tests/cli/x.test.ts");
+	const ok = await create("- [ ] [a] [build] control: the suite passes `bun test ./tests/cli/x.test.ts -t X` -> rc 0\n- [ ] [b] [build] planted: the suite fails `false` -> rc 1");
+	expect(ok.rc, ok.err).toBe(0);
+	expect(ok.err).not.toContain("LINT_REFUSED");
+});
+
 test("REPLAYABLE1 planted negative: a multi-letter tag [a,b] is refused as a tag run verify cannot replay", async () => {
 	const res = await create("- [ ] [a,b] [build] the widget builds `true` -> rc 0; planted negative: bad input is refused");
 	expect(res.rc).toBe(4);

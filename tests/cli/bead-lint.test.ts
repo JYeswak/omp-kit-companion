@@ -18,7 +18,7 @@ const FIVE = [
 ];
 const WHAT_WHY = "WHAT: the guard refuses a bead without prior art.\nWHY: measured 2026-11-23, 0 of 38 active beads carried it.\n";
 const PITFALLS = "\n## Pitfalls\n- keep the guard read only and never raise a limit\n";
-const ACCEPTANCE = "- [ ] [a] [build] the guard refuses the bare bead. `bun test tests/cli/x.test.ts -t X` -> 0 fail";
+const ACCEPTANCE = "- [ ] [a] [build] the guard refuses the bare bead. `bun test ./tests/cli/x.test.ts -t X` -> 0 fail";
 
 function environment(extra: Record<string, string>): Record<string, string> {
 	const path = [dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");

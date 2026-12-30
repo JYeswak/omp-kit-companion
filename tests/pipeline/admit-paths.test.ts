@@ -137,7 +137,7 @@ test("declared-path coverage: a directory declared with a trailing `/` covers it
  */
 test("the inline plant-parent idiom and any file the same command removes are not owned writes", () => {
 	if (typeof mod.acceptanceScratchPaths !== "function") return; // parent lacks the extractor: the behavioural boxes carry the proof
-	const box = "- [ ] [a] [build] planted: x: `sh -c 'git show HEAD~1:src/bead-pipeline.ts > src/bead-pipeline.plant-parent.ts; bun test tests/x.test.ts; rm -f src/bead-pipeline.plant-parent.ts'` -> rc 1";
+	const box = "- [ ] [a] [build] planted: x: `sh -c 'git show HEAD~1:src/bead-pipeline.ts > src/bead-pipeline.plant-parent.ts; bun test ./tests/x.test.ts; rm -f src/bead-pipeline.plant-parent.ts'` -> rc 1";
 	const boxes = mod.parseAcceptanceBoxes(box).boxes;
 	// B2: `HEAD~1:src/bead-pipeline.ts` is a rev:path read, so only the write target and the test are named.
 	expect(mod.acceptanceNamedPaths(boxes[0]?.cmd ?? "")).toEqual(["src/bead-pipeline.plant-parent.ts", "tests/x.test.ts"]);
@@ -171,7 +171,7 @@ test("a rev:path token from a git show is a read, not an owned write", () => {
 /** B4: a path a command copies and then removes is scratch, not a shipped write. */
 test("a cp-then-rm copy in the same command is scratch", () => {
 	if (typeof mod.acceptanceScratchPaths !== "function") return; // parent lacks the extractor
-	const box = "- [ ] [a] [build] control: x: `sh -c 'cp src/a.ts src/tmp-copy.ts && bun test tests/x.test.ts; rm -f src/tmp-copy.ts'` -> rc 0";
+	const box = "- [ ] [a] [build] control: x: `sh -c 'cp src/a.ts src/tmp-copy.ts && bun test ./tests/x.test.ts; rm -f src/tmp-copy.ts'` -> rc 0";
 	const cmd = mod.parseAcceptanceBoxes(box).boxes[0]?.cmd ?? "";
 	expect(mod.acceptanceNamedPaths(cmd)).toContain("src/tmp-copy.ts");
 	expect([...mod.acceptanceScratchPaths(cmd)]).toEqual(["src/tmp-copy.ts"]);
@@ -256,6 +256,6 @@ test("no build box: a bead whose boxes are only landed/after is not asked for a 
 /** F8: a path inside a test-name filter is prose, not a file. */
 test("a file name inside -t/--test-name-pattern is not an owned write", () => {
 	if (typeof mod.acceptanceNamedPaths !== "function") return; // parent lacks the extractor
-	const cmd = mod.parseAcceptanceBoxes("- [ ] [a] [build] control: x: `bun test tests/cli/x.test.ts -t \"src/bead-pipeline.ts fails\"` -> rc 0").boxes[0]?.cmd ?? "";
+	const cmd = mod.parseAcceptanceBoxes("- [ ] [a] [build] control: x: `bun test ./tests/cli/x.test.ts -t \"src/bead-pipeline.ts fails\"` -> rc 0").boxes[0]?.cmd ?? "";
 	expect(mod.acceptanceNamedPaths(cmd)).toEqual(["tests/cli/x.test.ts"]);
 });

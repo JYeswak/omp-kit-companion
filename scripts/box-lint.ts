@@ -17,7 +17,7 @@
  */
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { commandOf, parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
+import { bareBunTestPaths, commandOf, parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
 import { admissibility, parseAcceptanceBoxes, parseLiveBoxes } from "../src/bead-pipeline.ts";
 
 interface Item { id: string; acceptance: string; baseline: string | null }
@@ -87,13 +87,16 @@ function finding(box: Box, reason: UnreplayableReason): Finding {
 			detail: `ASSERTION_LIKE_SUFFIX box ${box.index}: make the output obligation a replayable predicate or move it to a [live] note`
 				+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
+	const barePaths = reason === "bare-test-path" ? bareBunTestPaths(commandOf(box.body) ?? "") : [];
 	const why = reason === "unsupported-phase"
 		? "has a tag run that is not one scope letter a-z then one phase (build, landed, live, after)"
 		: reason === "no-command"
 			? "names no backticked command"
 			: reason === "arrow-before-command"
 				? "has -> before its first backticked span, so the obligation's arrow reads as the expected outcome; quote the obligation's arrow ('->'), or put Replay `<cmd>` -> <expected>; first"
-				: "has a first backticked span not followed by -> <expected> or expect: <expected>, so verify would run that text unjudged; quote an obligation's own backticks with single quotes, or put Replay `<cmd>` -> <expected>; first";
+				: reason === "bare-test-path"
+					? `runs bun test on a bare relative path (${barePaths.join(", ") || "unknown"}), which Bun treats as a substring filter and can replay a stale copy; write ${(barePaths.length > 0 ? barePaths.map(path => `./${path}`) : ["./<path>"]).join(", ")} or an absolute path`
+					: "has a first backticked span not followed by -> <expected> or expect: <expected>, so verify would run that text unjudged; quote an obligation's own backticks with single quotes, or put Replay `<cmd>` -> <expected>; first";
 	return { index: box.index, letter: box.letter, phase: box.phase, reason, line: box.line, detail: `box ${box.index} ${JSON.stringify(box.line)} ${why}; corrected shape: ${correctedBox(box, reason) ?? correctedShape(box)}` };
 }
 

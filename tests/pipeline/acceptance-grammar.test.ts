@@ -49,7 +49,7 @@ test("the unified house form yields a control and a planted box judged by their 
 });
 
 test("an o5mxe-style planted box with rc 0 (a passing mutation test) is admitted with its stated rc 0", () => {
-	const text = "- [ ] [a] [build] control: the suite passes: `bun test x` -> rc 0\n- [ ] [b] [build] planted: a mutation that breaks the rule makes the suite fail, and the mutation test itself passes: `bun test mutation` -> rc 0";
+	const text = "- [ ] [a] [build] control: the suite passes: `bun test ./tests/x` -> rc 0\n- [ ] [b] [build] planted: a mutation that breaks the rule makes the suite fail, and the mutation test itself passes: `bun test ./tests/mutation` -> rc 0";
 	expect(mod.parseAcceptanceBoxes(text).boxes.find((box) => box.role === "planted")?.expected).toBe("rc 0");
 	expect(mod.admissibility(fieldsOf(text))).toEqual({ ok: true });
 });

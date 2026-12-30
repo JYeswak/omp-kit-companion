@@ -320,8 +320,8 @@ function healthBeadDescription(reading: WatcherReading, draft: HealthBeadDraft, 
 
 function healthBeadAcceptance(reading: WatcherReading, failingClass: string): string {
 	return [
-		`- [ ] [a] [build] Repair watcher \`${reading.name}\` failing class \`${failingClass}\`; replay \`bun test tests/cli/watcher-health.test.ts\` -> 0 fail; this watcher reports green`,
-		`- [ ] [b] [build] Planted negative refused: replay \`bun test tests/cli/watcher-health.test.ts -t "killed feed"\` -> 0 fail: a killed feed files one health bead within 24 h, not silence`,
+		`- [ ] [a] [build] Repair watcher \`${reading.name}\` failing class \`${failingClass}\`; replay \`bun test ./tests/cli/watcher-health.test.ts\` -> 0 fail; this watcher reports green`,
+		`- [ ] [b] [build] Planted negative refused: replay \`bun test ./tests/cli/watcher-health.test.ts -t "killed feed"\` -> 0 fail: a killed feed files one health bead within 24 h, not silence`,
 	].join("\n");
 }
 

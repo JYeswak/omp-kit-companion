@@ -23,7 +23,7 @@ const ROW = {
 	assignee: "Tester",
 	labels: ["read", "nolock"],
 	description: "paths: src/owned.ts",
-	acceptance_criteria: "- [ ] [a] [build] control: the reader answers: `bun test tests/x.test.ts` -> rc 0",
+	acceptance_criteria: "- [ ] [a] [build] control: the reader answers: `bun test ./tests/x.test.ts` -> rc 0",
 };
 
 /** A tracker shim that writes every argv it was handed to argvLog, then answers with ROW. */
@@ -52,7 +52,7 @@ test("BEADREADNOLOCK1 planted: the bead reader bounds its lock wait and asks for
 		// The reader must still use the tracker's own read path (a fixture tracker has no exported JSONL).
 		expect(argv).not.toContain("--no-db");
 		// The answer must survive unchanged.
-		expect(fields.acceptance.commands).toEqual(["bun test tests/x.test.ts"]);
+		expect(fields.acceptance.commands).toEqual(["bun test ./tests/x.test.ts"]);
 		expect(fields.assignee).toBe("Tester");
 		expect(fields.paths).toEqual(["src/owned.ts"]);
 	} finally {

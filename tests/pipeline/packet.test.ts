@@ -78,7 +78,7 @@ test("PACKETCTX1 native bead reader retains the implementation and safety contex
 				"Pitfalls: Do not treat the ordinary verify receipt as mounted proof.",
 				"paths: src/owned.ts",
 			].join("\n"),
-			acceptance_criteria: "- [ ] [a] [build] control: verify the mounted input: `bun test tests/mounted.test.ts` -> rc 0",
+			acceptance_criteria: "- [ ] [a] [build] control: verify the mounted input: `bun test ./tests/mounted.test.ts` -> rc 0",
 		};
 		writeFileSync(tracker, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify([row])}'\n`, { mode: 0o700 });
 		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-1", 5);
@@ -89,7 +89,7 @@ test("PACKETCTX1 native bead reader retains the implementation and safety contex
 			scope: "Non-goals: No fixture credentials or provider effects.",
 			pitfalls: ["Do not treat the ordinary verify receipt as mounted proof."],
 		});
-		expect(fields.acceptance.commands).toEqual(["bun test tests/mounted.test.ts"]);
+		expect(fields.acceptance.commands).toEqual(["bun test ./tests/mounted.test.ts"]);
 	} finally {
 		fixture.cleanup();
 	}

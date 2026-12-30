@@ -263,7 +263,7 @@ function repeatsExpectedOperand(words: string, command: string): boolean {
 	if (predicate?.index !== 0) return false;
 	const operand = words.slice(predicate[0].length).trimStart().replace(/^(?:at|in)[ \t]+/, "");
 	return /^[^\s`]+$/.test(operand) && hasArtifactReference(operand)
-		&& shellTokens(command).some((token) => token.text === operand);
+		&& shellTokens(command).some((token) => token.text.replace(/^\.\//, "") === operand.replace(/^\.\//, ""));
 }
 
 function boxCitationProse(line: string, acceptance: boolean, report: PlanCitationReport): string {

@@ -1,0 +1,4 @@
+- Acceptance lint now refuses a `bun test` command that names a test path without `./` or an absolute prefix, because Bun treats such an argument as a substring filter and can replay a stale copy elsewhere in the tree; the refusal names the file and the accepted `./` form.
+- `commit-preflight.sh` now runs the same acceptance lint over changed bead acceptance JSON rows before a commit, and the scanner ignores `bun test` text inside `-t` filters while still refusing bare relative directories.
+- Shell redirections and inline comments no longer become bare test arguments, and `--` command rescanning is limited to wrapper commands such as `plant-parent.sh`.
+- The staged acceptance check resolves the work tree root before entering its script directory, so fresh-gate staged-member capsules and commit hooks inspect the same staged index.
