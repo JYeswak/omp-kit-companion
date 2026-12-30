@@ -1,0 +1,129 @@
+#!/bin/sh
+# LAUNCHDSAFE1 (ompkit-2kw1i): test preload puts this wrapper first on PATH.
+# Read-only verbs pass through to the next launchctl on PATH. bootstrap/load are
+# recorded and kept in an inspectable fake registry so tests never register a
+# real launchd job. A test that must reach real launchd opts in with
+# OMP_KIT_LAUNCHD_ALLOW_REAL=1.
+set -u
+
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
+REPO_ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/../../.." && pwd -P) || exit 2
+STATE_DIR=${OMP_KIT_LAUNCHD_STATE_DIR:-"$REPO_ROOT/var/agent-tmp/launchd-wrapper-state"}
+
+find_downstream() {
+	old_ifs=$IFS
+	IFS=:
+	for entry in ${PATH:-}; do
+		[ -n "$entry" ] || continue
+		entry_real=$(CDPATH='' cd -- "$entry" 2>/dev/null && pwd -P) || continue
+		[ "$entry_real" != "$SCRIPT_DIR" ] || continue
+		if [ -x "$entry/launchctl" ] && [ ! -d "$entry/launchctl" ]; then
+			printf '%s\n' "$entry/launchctl"
+			IFS=$old_ifs
+			return 0
+		fi
+	done
+	IFS=$old_ifs
+	return 1
+}
+
+label_from() {
+	arg=$1
+	if [ -z "$arg" ]; then
+		return 0
+	fi
+	if [ -f "$arg" ]; then
+		label=""
+		if command -v plutil >/dev/null 2>&1; then
+			label=$(plutil -extract Label raw -o - "$arg" 2>/dev/null || true)
+		fi
+		if [ -z "$label" ]; then
+			label=$(sed -n 's/.*<key>Label<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p' "$arg" | head -n 1)
+		fi
+		if [ -n "$label" ]; then
+			printf '%s' "$label"
+			return 0
+		fi
+	fi
+	base=$(basename "$arg")
+	case "$base" in
+		*.plist) base=${base%.plist} ;;
+	esac
+	printf '%s' "$base"
+}
+
+last_positional() {
+	last=""
+	for arg in "$@"; do
+		case "$arg" in
+			-*) ;;
+			*) last=$arg ;;
+		esac
+	done
+	printf '%s' "$last"
+}
+
+if [ "${OMP_KIT_LAUNCHD_ALLOW_REAL:-}" = "1" ]; then
+	downstream=$(find_downstream) || {
+		printf 'launchctl wrapper: no downstream launchctl on PATH for opt-in call\n' >&2
+		exit 127
+	}
+	exec "$downstream" "$@"
+fi
+
+verb=${1:-}
+case "$verb" in
+	bootstrap|load)
+		target=$(last_positional "$@")
+		label=$(label_from "$target")
+		if [ -z "$label" ]; then
+			printf 'launchctl wrapper: cannot determine label for %s\n' "$verb" >&2
+			exit 64
+		fi
+		mkdir -p "$STATE_DIR/registered" || exit 1
+		printf '%s\n' "$label" >>"$STATE_DIR/recorded" || exit 1
+		: >"$STATE_DIR/registered/$label" || exit 1
+		exit 0
+		;;
+	bootout|unload|remove)
+		target=$(last_positional "$@")
+		label=$(label_from "$target")
+		if [ -n "$label" ] && [ -e "$STATE_DIR/registered/$label" ]; then
+			rm -f "$STATE_DIR/registered/$label" || {
+				printf 'launchctl wrapper: failed to boot out %s\n' "$label" >&2
+				exit 1
+			}
+		fi
+		exit 0
+		;;
+	list)
+		status=0
+		downstream=$(find_downstream) || downstream=""
+		if [ -n "$downstream" ]; then
+			"$downstream" "$@" || status=$?
+		else
+			printf 'PID\tStatus\tLabel\n'
+		fi
+		if [ -d "$STATE_DIR/registered" ]; then
+			for entry in "$STATE_DIR/registered"/*; do
+				[ -e "$entry" ] || continue
+				printf -- '-\t0\t%s\n' "$(basename "$entry")"
+			done
+		fi
+		exit "$status"
+		;;
+	print|print-disabled|blame|dumpstate|help|version|examine|manageruid|managername|procinfo|hostinfo|getenv|export|resolveport|error|attach|limit)
+		downstream=$(find_downstream) || {
+			printf 'launchctl wrapper: no downstream launchctl on PATH for read-only verb %s\n' "$verb" >&2
+			exit 127
+		}
+		exec "$downstream" "$@"
+		;;
+	*)
+		downstream=$(find_downstream) || {
+			printf 'launchctl wrapper: no downstream launchctl on PATH for verb %s\n' "$verb" >&2
+			exit 127
+		}
+		exec "$downstream" "$@"
+		;;
+esac
