@@ -205,3 +205,167 @@ export function creditLaunchItems(
 		return creditLaunchItem(record, item);
 	});
 }
+
+export type CcEventCostRow = Readonly<{
+	launchId: string;
+	cost_usd: number;
+	started_ms: number;
+	finished_ms: number;
+}>;
+
+export type CostRefusalCode = "MISSING_FIELD" | "MALFORMED_ROW" | "DUPLICATE_ROW";
+
+export type CostRefusal = Readonly<{
+	code: CostRefusalCode;
+	field: "launchId" | "cost_usd" | "started_ms" | "finished_ms";
+	message: string;
+}>;
+
+export type LaunchCostResult =
+	| Readonly<{
+			ok: true;
+			known: boolean;
+			launchId: string;
+			cost_usd: number | null;
+			wall_ms: number | null;
+			refusals: readonly [];
+	  }>
+	| Readonly<{
+			ok: false;
+			known: false;
+			launchId: string | null;
+			cost_usd: null;
+			wall_ms: null;
+			refusals: readonly CostRefusal[];
+	  }>;
+
+function finiteNonNegative(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function finiteNonNegativeInt(value: unknown): value is number {
+	return finiteNonNegative(value) && Number.isInteger(value);
+}
+
+/**
+ * Join cost_usd and wall time for one launch id from cc-events rows. A missing row is unknown
+ * (null), never zero; malformed rows and duplicate rows for a launch id are refused.
+ */
+export function joinLaunchCost(
+	launchId: string | null | undefined,
+	rows: readonly unknown[],
+): LaunchCostResult {
+	const wanted = clean(launchId);
+	if (wanted === null) {
+		return {
+			ok: false,
+			known: false,
+			launchId: null,
+			cost_usd: null,
+			wall_ms: null,
+			refusals: [{ code: "MISSING_FIELD", field: "launchId", message: "launchId is required to join cost" }],
+		};
+	}
+	const matched: CcEventCostRow[] = [];
+	for (const raw of rows) {
+		if (typeof raw !== "object" || raw === null) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [{ code: "MALFORMED_ROW", field: "launchId", message: "cc-events row must be an object" }],
+			};
+		}
+		const row = raw as Record<string, unknown>;
+		const rowLaunchId = clean(row.launchId as string | null | undefined);
+		if (rowLaunchId === null) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [{ code: "MALFORMED_ROW", field: "launchId", message: "cc-events row launchId is required" }],
+			};
+		}
+		if (rowLaunchId !== wanted) continue;
+		if (!finiteNonNegative(row.cost_usd)) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [{ code: "MALFORMED_ROW", field: "cost_usd", message: "cost_usd must be a finite non-negative number" }],
+			};
+		}
+		if (!finiteNonNegativeInt(row.started_ms)) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [{ code: "MALFORMED_ROW", field: "started_ms", message: "started_ms must be a non-negative integer" }],
+			};
+		}
+		if (!finiteNonNegativeInt(row.finished_ms)) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [{ code: "MALFORMED_ROW", field: "finished_ms", message: "finished_ms must be a non-negative integer" }],
+			};
+		}
+		if (row.finished_ms < row.started_ms) {
+			return {
+				ok: false,
+				known: false,
+				launchId: wanted,
+				cost_usd: null,
+				wall_ms: null,
+				refusals: [
+					{ code: "MALFORMED_ROW", field: "finished_ms", message: "finished_ms must not precede started_ms" },
+				],
+			};
+		}
+		matched.push({
+			launchId: rowLaunchId,
+			cost_usd: row.cost_usd,
+			started_ms: row.started_ms,
+			finished_ms: row.finished_ms,
+		});
+	}
+	if (matched.length === 0) {
+		return { ok: true, known: false, launchId: wanted, cost_usd: null, wall_ms: null, refusals: [] };
+	}
+	if (matched.length > 1) {
+		return {
+			ok: false,
+			known: false,
+			launchId: wanted,
+			cost_usd: null,
+			wall_ms: null,
+			refusals: [
+				{
+					code: "DUPLICATE_ROW",
+					field: "launchId",
+					message: `launch "${wanted}" has ${matched.length} cc-events rows`,
+				},
+			],
+		};
+	}
+	const row = matched[0] as CcEventCostRow;
+	return {
+		ok: true,
+		known: true,
+		launchId: wanted,
+		cost_usd: row.cost_usd,
+		wall_ms: row.finished_ms - row.started_ms,
+		refusals: [],
+	};
+}
