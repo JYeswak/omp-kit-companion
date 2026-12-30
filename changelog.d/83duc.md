@@ -1,0 +1,1 @@
+- A recursive search rooted at the ovnfs checkouts mount or `~`/`$HOME` (fd, find, rg, recursive grep, du, `ls -R`) is now refused before it runs, with a reminder to search one checkout or use `ovnfs grep`/`ovnfs glob`; a timed-out bash tool call is now tested to leave no orphaned child (ompkit-83duc).

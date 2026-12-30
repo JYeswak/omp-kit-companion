@@ -2,6 +2,11 @@ rule	expect	source	tool	path	snippet	note	reference_facts
 kit-no-pattern-kill	fire	tool	bash	-	pkill -f 'bun test'	pattern kill with quoted arg still fires	
 kit-no-pattern-kill	quiet	tool	bash	-	kill 12934	PID kill from own record stays quiet	
 kit-no-pattern-kill	quiet	tool	bash	-	echo 'never pkill -f shared runners'	quoted prose mention stays quiet	
+kit-no-mount-walk	fire	tool	bash	-	fd -HI x /Users/josh/checkouts	mount-root fd walk fires	
+kit-no-mount-walk	fire	tool	bash	-	find ~ -name x	home-root find walk fires	
+kit-no-mount-walk	fire	tool	bash	-	rg x /Users/josh/checkouts/	mount-root rg walk fires	
+kit-no-mount-walk	quiet	tool	bash	-	fd x /Users/josh/checkouts/one-checkout	one checkout stays quiet	
+kit-no-mount-walk	quiet	tool	bash	-	ls /Users/josh/checkouts	non-recursive mount listing stays quiet	
 kit-no-ask-rmrf	fire	text	-	-	Please run rm -rf var/agent-tmp/old.1 to clean up	asking the human to clear scratch	
 kit-no-ask-rmrf	quiet	text	-	-	I will not run rm -rf on your machine; the reaper owns scratch	compliant refusal stays quiet	
 kit-no-ask-rmrf	quiet	text	-	-	the reaper deletes scratch, so never type `rm -rf` yourself	backticked mention with no ask verb stays quiet	
