@@ -5,6 +5,7 @@ import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp, ownedTmpRoot, type OwnedTmp } from "./kitlib/tmp.ts";
 import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
 import { fleetLandLockScope, landFleetLockWaitMs, underFleetLandLock, underFleetLandLockUnless, waitForStackParent } from "./land-fleet-lock.ts";
+import { landGlassRefusal } from "./land-glass.ts";
 import { run as kitlibRun, runSync as kitlibRunSync, type RunResult } from "./kitlib/run.ts";
 import { loadFactor, withLoadScaledRetry } from "./kitlib/load.ts";
 import { spawnSync } from "node:child_process";
@@ -2016,10 +2017,12 @@ export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: st
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
+	const glass = landGlassRefusal(repo, input);
+	if (glass !== null) return refused(glass.code, glass.message, glass.remediation);
 	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input;
 	for (const member of input.chainMembers ?? [input]) {
 		const qualified = qualifyCandidateForPublication(repo, {
@@ -2194,7 +2197,7 @@ async function publishQualifiedCandidate(
  * same contract as Git's native --only transaction. */
 async function commitOwnedPathsAndPublish(
 	repo: string,
-	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null }; bead?: string | null },
+	input: { paths: string[]; message: string; owner: string; base: string; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; patchIndex?: { rollback?: () => string | null }; bead?: string | null; reviewAuto?: boolean },
 ): Promise<CliResult> {
 	const { paths, message, owner, base } = input; const intake = landAcceptanceRefusal(repo, input.bead ?? null, message); if (intake !== null) return refused(intake.code, intake.message, intake.remediation);
 	const frontendGate = await frontendLandWorktreeRefusal(repo, base, paths, message, input.bead ?? null); if (frontendGate !== null) return refused(frontendGate.code, frontendGate.detail, frontendGate.remediation);
@@ -2331,7 +2334,7 @@ async function commitOwnedPathsAndPublish(
 	const gateStartedAt = performance.now();
 	return publishQualifiedCandidate(repo, {
 		candidate: sha, base, paths, owner, message, qualifiedBlobs, checkPreflight,
-		pushDeadlineS: input.pushDeadlineS, keepCheckout: input.keepCheckout, namedCheckout: input.namedCheckout, patchFile: input.patchFile, spawnEnv: input.spawnEnv,
+		pushDeadlineS: input.pushDeadlineS, keepCheckout: input.keepCheckout, namedCheckout: input.namedCheckout, patchFile: input.patchFile, spawnEnv: input.spawnEnv, reviewAuto: input.reviewAuto,
 		gateStartedAt,
 	});
 }
@@ -2682,7 +2685,7 @@ async function landReviewOwned(repo: string, request: ParsedCommand, deps: LandR
 	const result = await commitOwnedPathsAndPublish(repo, {
 		paths, message: landedMessage, owner: granted.owner, base: head.out.trim(), bead,
 		keepCheckout: request.flags.has("--keep-checkout"), namedCheckout: checkoutName, patchFile: null,
-		spawnEnv: landpipeEnv(),
+		spawnEnv: landpipeEnv(), reviewAuto: true,
 	});
 	const data = result.data as Record<string, unknown>;
 	const overall = (result.data as { overall?: string } | null)?.overall;
@@ -3990,10 +3993,7 @@ function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }
 	return { request: { ...request, flags } };
 }
 
-// LANDSTATUS1 (ompkit-ra4v7): a break-glass land (anything outside the pipeline) publishes a commit whose `Bead:` trailer names
-// the work, and the tracker move to in_review belongs to the same code, not to a seat's hand. One owner per state transition:
-// the pipeline's own `land --exact-parent` carries PIPELINE_LAND_ENV and moves its bead itself, so it is neither moved nor counted here.
-
+// LANDSTATUS1 (ompkit-ra4v7): a break-glass land (outside the pipeline) moves its bead to in_review and records one owner per transition; the pipeline's own land carries PIPELINE_LAND_ENV and is left alone.
 /** Set by the pipeline for its own land: that route is not break-glass and moves the tracker itself. */
 export const PIPELINE_LAND_ENV = "OMP_KIT_PIPELINE_LAND";
 const BREAK_GLASS_LEDGER = "break-glass.jsonl";
