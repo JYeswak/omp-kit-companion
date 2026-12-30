@@ -229,7 +229,7 @@ function ownerRepo(): string {
 	}
 }
 
-export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean; processStart?: string } = {}): OwnedTmp {
+export function ownedTmp(label: string, opts: { root?: string; bead?: string; autoCleanup?: boolean; processStart?: string; hostile?: (root: string) => boolean; fallbacks?: readonly string[] } = {}): OwnedTmp {
 	if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error(`kitlib tmp: label '${String(label)}' is invalid; want ^[a-z0-9][a-z0-9-]{0,47}$`);
 	if (opts.bead !== undefined && !BEAD_PATTERN.test(opts.bead)) throw new Error(`kitlib tmp: bead '${opts.bead}' is invalid; want 1-64 chars of A-Za-z0-9._-`);
 	if (opts.processStart !== undefined && (typeof opts.processStart !== "string" || opts.processStart.trim() === "" || /[\t\r\n]/.test(opts.processStart)))
@@ -237,7 +237,9 @@ export function ownedTmp(label: string, opts: { root?: string; bead?: string; au
 	const processStart = opts.processStart ?? incarnationSync(safePid(process.pid))?.start;
 	// Only the default root moves: an explicit root is a promise the dir is created exactly
 	// there, and callers that own a network-mount hazard resolve it before calling.
-	const resolved = opts.root === undefined ? localScratchRoot(ownedTmpRoot()) : { root: opts.root, basis: "explicit" };
+	const resolved = opts.root === undefined
+		? localScratchRoot(ownedTmpRoot(), { hostile: opts.hostile, fallbacks: opts.fallbacks })
+		: { root: opts.root, basis: "explicit" };
 	const root = resolved.root;
 	if (!statSync(root).isDirectory()) throw new Error(`kitlib tmp: root '${root}' is not a directory`);
 	const autoCleanup = opts.autoCleanup !== false;
