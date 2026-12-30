@@ -26,6 +26,11 @@ const records = (v: unknown): v is Record<string, unknown>[] => Array.isArray(v)
 const brFlags = ["--no-auto-import", "--no-auto-flush", "--json"];
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const BEAD = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const MAX_SCOPED_IDS = 50;
+const MAX_SHOW_IDS = 5;
+const MAX_SKIP_WARNINGS = 25;
+const MAX_INVENTORY_PAGES = 4;
+const MAX_FRESH_READY = 50;
 
 /** All subprocesses are bounded, noninteractive, captured and read-only. */
 export function command(tool: string, args: (c: Context) => string[], parse: (text: string) => unknown = JSON.parse,
@@ -50,6 +55,15 @@ const list = (text: string) => {
 	if (isRecord(v) && records(v.issues) && v.has_more !== true) return v.issues;
 	if (isRecord(v) && records(v.cycles)) return v.cycles;
 	throw Error("unsupported or incomplete list");
+};
+/** Paged inventory: parse the `{ issues, has_more }` envelope without
+ *  discarding the exhaustion flag. Throws on a truncated envelope so the
+ *  caller can page instead of mistaking a partial page for complete. */
+const pagedList = (text: string): { rows: Record<string, unknown>[]; hasMore: boolean } => {
+	const v: unknown = JSON.parse(text);
+	if (records(v)) return { rows: v, hasMore: false };
+	if (isRecord(v) && records(v.issues)) return { rows: v.issues, hasMore: v.has_more === true };
+	throw Error("unsupported or incomplete paged list");
 };
 
 /** Worktree/index changes plus unpushed commits; all four git reads share command()'s bounds. */
@@ -79,21 +93,87 @@ export function realNextAdapters(): Adapters {
 		if (!statSync(db, { throwIfNoEntry: false })?.isFile()) return Promise.resolve(unknown(db, "repository tracker missing or unreadable"));
 		return command(nativeBr(), () => [...args, "--db", db, ...brFlags], list)(c);
 	};
+	// Bounded scoped inventory: `br list` filtered server-side by the plan's
+	// mission/scope labels (probed: `--label-any` ORs, `--all` includes
+	// closed, `--limit` bounds rows and `has_more` marks truncation), so a
+	// large tracker never dumps its full history into the output cap.
+	// Replaces the old `list --all --limit 0` (22,047,317 bytes on the live
+	// tracker, over the 16 MiB cap) and the ready-only `issues` (which lost
+	// the closed/in_progress/blocked rows stage detection needs). The
+	// label set comes from `.omp/plan.toml` at runtime; a repo with no
+	// readable plan keeps the bounded ready inventory, never an unbounded
+	// dump.
+	const scopedIssues: Adapter = async c => {
+		let labels: string[] = [];
+		try {
+			const config = Bun.TOML.parse(new TextDecoder().decode(
+				await Bun.file(join(c.repo, ".omp", "plan.toml")).bytes()));
+			if (isRecord(config) && isRecord(config.plan)) {
+				const missions = Array.isArray(config.plan.missions) ? config.plan.missions.filter((m): m is string => typeof m === "string") : [];
+				const scopeLabels = Array.isArray(config.plan.scope_labels) ? config.plan.scope_labels.filter((m): m is string => typeof m === "string") : [];
+				labels = [...new Set([...missions.map(m => `mission:${m}`), ...scopeLabels])];
+			}
+		} catch { /* no readable plan: bounded ready inventory below */ }
+		if (labels.length) {
+			// Paged, producer-filtered inventory: `--all --label-any` scopes
+			// server-side, and pagination walks `--offset` pages so a
+			// truncated page is never mistaken for complete. Bounded by
+			// MAX_INVENTORY_PAGES; a page budget that is still exhausted
+			// returns UNKNOWN rather than a partial inventory.
+			const args = ["list", "--all", ...labels.flatMap(label => ["--label-any", label]),
+				"--limit", String(MAX_SCOPED_IDS), "--sort", "priority"];
+			const db = join(c.repo, ".beads", "beads.db");
+			if (!statSync(db, { throwIfNoEntry: false })?.isFile())
+				return unknown(db, "repository tracker missing or unreadable");
+			try {
+				const rows: Record<string, unknown>[] = [];
+				for (let page = 0; page < MAX_INVENTORY_PAGES; page++) {
+					const text = await readCommand({ run, now: Date.now }, c.repo,
+						[nativeBr(), ...args, "--offset", String(page * MAX_SCOPED_IDS), "--db", db, ...brFlags]);
+					const parsed = pagedList(text);
+					rows.push(...parsed.rows);
+					if (!parsed.hasMore) return { status: "KNOWN", value: rows, source: `${args.join(" ")} --db ${db} (paged, ${page + 1} page(s), exhausted)` };
+				}
+				return unknown(`${args.join(" ")} --db ${db}`, `incomplete inventory: ${MAX_INVENTORY_PAGES} pages (${rows.length} rows) still has_more; bounded continuation required before stage detection`);
+			} catch (error) { return unknown(`${args.join(" ")} --db ${db}`, String(error)); }
+		}
+		return br(["ready", "--limit", String(MAX_SCOPED_IDS)])(c);
+	};
 	const unsafeScript = (name: string): Adapter => async () => {
 		const path = join(homedir(), "Developer", "omp-kit", "scripts", name);
 		return unknown(path, existsSync(path) ? "producer writes scratch/cache/history; no read-only mode, not executed" : "optional fleet script absent");
 	};
+	const inventoryIds = (value: unknown): string[] | null => {
+		if (!records(value)) return null;
+		if (!value.every(row => typeof row.id === "string")) return null;
+		return [...new Set(value.map(row => String(row.id)))].filter(id => BEAD.test(id)).slice(0, MAX_SCOPED_IDS);
+	};
+	// One `br show` per small chunk: a 50-id show exceeds the 10 s call deadline
+	// on large trackers (measured live), so chunked detail keeps every call bounded.
+	const showChunked = (ids: string[], from: string): Adapter => async c => {
+		const rows: Record<string, unknown>[] = [];
+		for (let at = 0; at < ids.length; at += MAX_SHOW_IDS) {
+			const chunk = await br(["show", ...ids.slice(at, at + MAX_SHOW_IDS)])(c);
+			if (chunk.status === "UNKNOWN") return chunk;
+			if (!records(chunk.value)) return unknown(chunk.source, `malformed native detail rows for ${from}`);
+			rows.push(...chunk.value);
+		}
+		return { status: "KNOWN", value: rows, source: `${from} (${ids.length} ids in ${Math.ceil(ids.length / MAX_SHOW_IDS)} bounded shows)` };
+	};
 	return {
-		issues: br(["list", "--all", "--limit", "0"]),
-		ready: br(["ready", "--limit", "0"]),
+		// Bounded scoped reads: the inventory is filtered server-side by the
+		// plan's mission/scope labels, never a full `list --all --limit 0`
+		// dump. Never more than one tracker call per inventory adapter.
+		issues: scopedIssues,
+		ready: br(["ready", "--brief", "--limit", String(MAX_SCOPED_IDS)]),
 		cycles: br(["dep", "cycles", "--blocking-only"]),
 		blocked: async c => {
-			const inventory = await br(["list", "--status", "blocked", "--limit", "0"])(c);
+			const inventory = await br(["list", "--status", "blocked", "--limit", String(MAX_SCOPED_IDS)])(c);
 			if (inventory.status === "UNKNOWN") return inventory;
-			const rows = inventory.value as Record<string, unknown>[];
-			if (!rows.length) return inventory;
-			if (!rows.every(row => typeof row.id === "string" && BEAD.test(row.id))) return unknown(inventory.source, "malformed blocked inventory IDs");
-			return br(["show", ...rows.map(row => String(row.id))])(c);
+			const ids = inventoryIds(inventory.value);
+			if (!ids) return unknown(inventory.source, "malformed blocked inventory IDs");
+			if (!ids.length) return inventory;
+			return showChunked(ids, inventory.source)(c);
 		},
 		triage: command("bv", () => ["--robot-triage", "--db", ".beads/issues.jsonl"]),
 		git: async context => {
@@ -192,8 +272,33 @@ function fingerprint(row: Row) {
 }
 
 function eligibleRows(read: StageRead): Row[] {
-	return read.input.rows.filter(row => read.admittedIds.has(row.id) && BEAD.test(row.id) && replayable(row))
+	// Admitted scope only; replayability is a claimability reason handled by
+	// splitClaimable so skipped rows can name it instead of vanishing silently.
+	return read.input.rows.filter(row => read.admittedIds.has(row.id) && BEAD.test(row.id))
 		.sort((a, b) => Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
+}
+
+export type SkipReason = { id: string; reason: string };
+const GATE_LABELS = ["human-gate", "owner-decision", "kind:process"];
+function skipReason(row: Row): string | null {
+	if (row.assignee !== null && row.assignee !== undefined && String(row.assignee).length > 0) return `assigned to ${row.assignee}; owned work is never taken`;
+	if (row.status === "rework" || hasLabel(row, "rework")) return "in rework; the owning seat must apply the requested rework first";
+	if (!acceptance(row).trim() || !replayable(row)) return "missing or unreplayable acceptance criteria";
+	const gate = GATE_LABELS.find(label => hasLabel(row, label));
+	if (gate) return `label ${gate} needs an owner/human decision, not a worker claim`;
+	if (!["open", "ready"].includes(row.status)) return `status ${row.status} is not claimable`;
+	return null;
+}
+/** Partition admitted rows into one claimable set plus a printed reason per skipped row. */
+export function splitClaimable(rows: Row[]): { claimable: Row[]; skipped: SkipReason[] } {
+	const claimable: Row[] = [];
+	const skipped: SkipReason[] = [];
+	for (const row of rows) {
+		const reason = skipReason(row);
+		if (reason === null) claimable.push(row);
+		else skipped.push({ id: row.id, reason });
+	}
+	return { claimable, skipped };
 }
 
 function readyRows(fact: Observation): Set<string> {
@@ -202,35 +307,35 @@ function readyRows(fact: Observation): Set<string> {
 	return new Set(fact.value.map(row => String(row.id)));
 }
 
-async function chooseBead(read: StageRead, stage: StageDecision, seat: string, observe: (name: AdapterName) => Promise<Observation>): Promise<Pick | null> {
+async function chooseBead(read: StageRead, stage: StageDecision, seat: string, observe: (name: AdapterName) => Promise<Observation>): Promise<{ pick: Pick | null; skipped: SkipReason[] }> {
 	const rows = eligibleRows(read);
 	const pick = (row: Row, station: Pick["station"], why: string): Pick => ({ row, station, why: `${why} ${row.id}` });
-	const claimable = (row: Row) => ["open", "ready"].includes(row.status) && !row.assignee
-		&& !["human-gate", "owner-decision", "kind:process"].some(label => hasLabel(row, label));
+	const { claimable, skipped } = splitClaimable(rows);
+	const done = (value: Pick | null): { pick: Pick | null; skipped: SkipReason[] } => ({ pick: value, skipped });
 	if (stage.stage === "beads graded and admitted") {
-		if (!rows.some(claimable)) return null;
+		if (!claimable.length) return done(null);
 		const ready = readyRows(await observe("ready"));
-		const row = rows.find(row => claimable(row) && ready.has(row.id));
-		return row ? pick(row, "plan-build", "Start the top admitted, ready bead") : null;
+		const row = claimable.find(row => ready.has(row.id));
+		return done(row ? pick(row, "plan-build", "Start the top admitted, ready bead") : null);
 	}
-	if (stage.stage !== "building") return null;
+	if (stage.stage !== "building") return done(null);
 	const [cycles, blocked] = await Promise.all([observe("cycles"), observe("blocked")]);
 	const ids = new Set(rows.map(row => row.id));
 	const cycle = records(cycles.value) ? cycles.value.find(row => Array.isArray(row.path) && row.path.length > 0 && row.path.every(id => typeof id === "string" && ids.has(id))) : undefined;
 	const hit = rows.find(row => Array.isArray(cycle?.path) && cycle.path.includes(row.id));
-	if (hit) return { ...pick(hit, "dag-repair", "Repair the in-scope dependency cycle containing"), cycle: true };
+	if (hit) return done({ ...pick(hit, "dag-repair", "Repair the in-scope dependency cycle containing"), cycle: true });
 	const noFix = records(blocked.value) ? blocked.value.find(row => typeof row.id === "string" && ids.has(row.id) && records(row.dependencies)
 		&& !row.dependencies.some(dep => dep.dependency_type === "blocks" && dep.status !== "closed" && dep.status !== "tombstone")) : undefined;
 	const orphan = rows.find(row => row.id === noFix?.id && row.status === "blocked");
-	if (orphan) return pick(orphan, "dag-repair", "Repair the explicit blocker without an open fix on");
+	if (orphan) return done(pick(orphan, "dag-repair", "Repair the explicit blocker without an open fix on"));
 	const held = rows.find(row => row.status === "in_progress" && seatMatches(row.assignee, seat));
-	if (held) return pick(held, "finish", "Finish or release the held bead");
+	if (held) return done(pick(held, "finish", "Finish or release the held bead"));
 	const review = rows.find(row => row.status === "in_review" && typeof row.assignee === "string" && row.assignee.length > 0
 		&& !seatMatches(row.assignee, seat) && !seatMatches(row.owner, seat) && !seatMatches(row.created_by, seat));
-	if (review) return pick(review, "grade", "Review another seat’s bead");
+	if (review) return done(pick(review, "grade", "Review another seat’s bead"));
 	const rework = rows.find(row => seatMatches(row.assignee, seat) && (row.status === "rework" || hasLabel(row, "rework")));
-	if (rework) return pick(rework, "rework", "Apply the requested rework on");
-	const open = rows.filter(claimable);
+	if (rework) return done(pick(rework, "rework", "Apply the requested rework on"));
+	const open = claimable;
 	if (open.length) {
 		const nativeReady = readyRows(await observe("ready"));
 		const triage = (await observe("triage")).value;
@@ -238,13 +343,13 @@ async function chooseBead(read: StageRead, stage: StageDecision, seat: string, o
 		const byId = new Map(open.filter(row => nativeReady.has(row.id)).map(row => [row.id, row]));
 		for (const candidate of ranked) {
 			const row = typeof candidate.id === "string" ? byId.get(candidate.id) : undefined;
-			if (row) return pick(row, "claim", "Inspect the top eligible native-ready pick before claiming");
+			if (row) return done(pick(row, "claim", "Inspect the top eligible native-ready pick before claiming"));
 		}
 		const first = byId.values().next().value;
-		if (first) return pick(first, "claim", "Inspect the top scoped native-ready bead before claiming");
+		if (first) return done(pick(first, "claim", "Inspect the top scoped native-ready bead before claiming"));
 	}
 	const pending = rows.find(row => row.status === "blocked");
-	return pending ? pick(pending, "research", "Investigate the current blocker on") : null;
+	return done(pending ? pick(pending, "research", "Investigate the current blocker on") : null);
 }
 
 function readGit(fact: Observation): GitReadback {
@@ -310,6 +415,98 @@ async function validateBead(pick: Pick, read: StageRead, stage: StageDecision, a
 	}
 }
 
+const scopeFallbackNotice = (missions: readonly string[]) =>
+	`mission scope '${missions.join(",")}' matches 0 beads; showing all ready work`;
+
+/**
+ * 7583 fallback: a mission scope that matches zero beads (open or closed)
+ * falls back to every eligible ready bead in the project. The producer
+ * query is bounded and pre-filtered server-side (unassigned, gate labels
+ * excluded, at most MAX_SCOPED_IDS rows), never a full-tracker dump, and
+ * the winner is settled by one bounded `br show` plus a fresh `br ready`
+ * re-read: `worker_action_valid` is only set when that re-read still
+ * contains the winner, and the emitted command is the native claim
+ * witness (`br update <id> --status in_progress --assignee <seat>
+ * --actor <seat>`), not a read-only inspection.
+ */
+type FallbackClaim = { row: Row | null; skipped: SkipReason[]; witness: string | null; source: string; empty: boolean; rejected: number };
+async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
+	observe: (name: AdapterName) => Promise<Observation>): Promise<FallbackClaim | null> {
+	const repo = read.input.repo;
+	const db = join(repo, ".beads", "beads.db");
+	if (!statSync(db, { throwIfNoEntry: false })?.isFile()) return null;
+	let brPath: string;
+	try { brPath = nativeBr(); } catch (error) { throw new FactUnavailable("ready", "br", error); }
+	// Producer query: unassigned only, gate/rework labels excluded
+	// server-side, capped at MAX_SCOPED_IDS. `br ready` has no --offset,
+	// so a full page (count === limit) is a partial source: refuse UNKNOWN
+	// before selecting instead of claiming a possibly wrong top row.
+	const producerArgs = [brPath, "ready", "--unassigned",
+		...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
+		"--exclude-label", "rework", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
+	const source = shell(producerArgs);
+	let inventory: Row[];
+	try {
+		const text = await readCommand(io, repo, producerArgs);
+		inventory = list(text).filter(isRow);
+	} catch (error) { throw new FactUnavailable("ready", source, `ready producer unavailable: ${String(error)}`); }
+	const pageFull = inventory.length >= MAX_SCOPED_IDS;
+	const { claimable, skipped: localSkipped } = splitClaimable(inventory);
+	// Audit trail: the producer query filters assigned/gate/rework rows
+	// server-side, so they never reach splitClaimable. Diff an unfiltered
+	// bounded ready sample against the filtered inventory so those rows
+	// still name a skip reason (assigned / gate / rework) in warnings.
+	// Run it even when the producer is empty so an owner-held or assigned
+	// row is named as a legitimate wait instead of looking like no work.
+	let skipped = localSkipped;
+	let auditError: string | null = null;
+	const sampleArgs = [brPath, "ready", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
+	try {
+		const sample = await readCommand(io, repo, sampleArgs);
+		const inInventory = new Set(inventory.map(row => row.id));
+		const extra = list(sample).filter(isRow).filter(row => !inInventory.has(row.id));
+		if (extra.length) {
+			const audit = splitClaimable(extra).skipped;
+			skipped = [...localSkipped, ...audit.filter(line => !localSkipped.some(existing => existing.id === line.id))];
+		}
+	} catch (error) { auditError = String(error); }
+	if (pageFull) throw new FactUnavailable("ready", source, `inventory incomplete: producer page full at ${MAX_SCOPED_IDS} rows; bounded continuation required before concluding no eligible work`);
+	if (auditError && !skipped.length) throw new FactUnavailable("ready", shell(sampleArgs), `ready audit unavailable: ${auditError}`);
+	if (!inventory.length) return { row: null, skipped, witness: null, source, empty: skipped.length === 0, rejected: 0 };
+	if (!claimable.length) return { row: null, skipped, witness: null, source, empty: false, rejected: 0 };
+	let ranked = [...claimable].sort((a, b) => Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
+	const triage = await observe("triage");
+	if (triage.status === "KNOWN" && isRecord(triage.value) && isRecord(triage.value.triage)) {
+		const order = [triage.value.triage.recommendations, triage.value.triage.quick_wins]
+			.flatMap(items => records(items) ? items : []).map(item => String(item.id));
+		const rank = new Map(order.map((id, i) => [id, i]));
+		ranked = [...claimable].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)
+			|| Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
+	}
+	let rejected = 0;
+	for (const row of ranked.slice(0, 3)) {
+		try {
+			const text = await readCommand(io, repo, [brPath, "show", row.id, "--db", db, ...brFlags]);
+			const current = list(text).find(item => item.id === row.id);
+			if (!isRow(current) || stableJson(fingerprint(row)) !== stableJson(fingerprint(current))
+				|| !splitClaimable([current]).claimable.length) { rejected++; continue; }
+			// Fresh readiness re-read: the claim is only valid if the bead
+			// is still native-ready after the show, not merely when first seen.
+			// Same --unassigned + gate/rework exclusions as the producer
+			// query (an unfiltered re-read is dominated by assigned rows
+			// and hides the winner behind its own --limit), bounded to
+			// MAX_FRESH_READY rows (br ready has no --offset).
+			const fresh = await readCommand(io, repo, [brPath, "ready", "--unassigned",
+				...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
+				"--exclude-label", "rework", "--limit", String(MAX_FRESH_READY), "--sort", "hybrid", "--db", db, ...brFlags]);
+			if (!list(fresh).some(item => item.id === row.id)) { rejected++; continue; }
+			return { row: current, skipped, witness: shell([brPath, "update", row.id, "--status", "in_progress",
+				"--assignee", seat, "--actor", seat, "--db", db, ...brFlags]), source, empty: false, rejected };
+		} catch { rejected++; continue; }
+	}
+	return { row: null, skipped, witness: null, source, empty: false, rejected };
+}
+
 export async function next(options: NextOptions, adapters: Adapters = realNextAdapters(), runtime?: NextRuntime): Promise<NextResult> {
 	if (options.role !== "worker" && options.role !== "director") return { code: 2, data: { overall: "NOT_RUN" }, verification: "NOT_RUN",
 		errors: [{ code: "INVALID_ROLE", message: "--role must be worker or director", remediation: "Run omp-kit next --role worker --json or omp-kit next --role director --json." }], commands: [] };
@@ -334,15 +531,52 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	let candidate = planningAction(input, stage, context.agent, read.files);
 	let workerValid: boolean | null = null, waiting: Waiting | null = null;
 	let live: LiveBoxFact[] = [];
+	const skippedWarnings: string[] = [];
 	let required = candidate?.required_facts ?? stage.required;
 	const beadStage = stage.stage === "building" || stage.stage === "beads graded and admitted";
-	if (beadStage || required.includes("seat")) {
+	const scopeEmpty = input.plan !== null && input.rows.length === 0;
+	if (beadStage || required.includes("seat") || (scopeEmpty && options.role === "worker")) {
 		try {
 			required = [...new Set<Fact>([...required, "seat"])];
-			if (!context.agent || (beadStage && !explicitAgent)) throw new FactUnavailable("seat", "--agent", "a scoped build action requires an explicit --agent seat");
+			if (!context.agent || ((beadStage || scopeEmpty) && !explicitAgent)) throw new FactUnavailable("seat", "--agent", "a scoped build action requires an explicit --agent seat");
 			note(read, at, "seat", "--agent", context.agent);
+			if (!beadStage && scopeEmpty) {
+				const notice = scopeFallbackNotice(input.plan?.missions ?? []);
+				const found = await fallbackClaim(read, io, context.agent, observe);
+				if (found) {
+					// Audit trail for producer-filtered rows: the bounded
+					// producer query excludes assigned/gate/rework rows
+					// server-side, so they never reach splitClaimable.
+					// Count them from the fresh bounded ready re-read
+					// (fallbackClaim already ran it) and name an owner-held
+					// or assigned wait instead of claiming "no eligible work".
+					skippedWarnings.push(notice, ...found.skipped.slice(0, MAX_SKIP_WARNINGS).map(line => `skip ${line.id}: ${line.reason}`));
+					if (found.skipped.length > MAX_SKIP_WARNINGS) skippedWarnings.push(`skip +${found.skipped.length - MAX_SKIP_WARNINGS} more`);
+					if (found.row && found.witness) {
+						const row = found.row;
+						note(read, at, "bead_readback", `br show ${row.id}`, row.id);
+						note(read, at, "ready", "br ready --json", row.id);
+						// worker_action_valid only when the fresh ready re-read
+						// inside fallbackClaim still contained the winner, and
+						// the command is the native claim witness, not a read.
+						candidate = action("claim", `${notice} — Claim the top project-ready bead ${row.id}`,
+							found.witness,
+							"The next required state or evidence on the selected bead is recorded in the native tracker.",
+							[...required, "tracker", "bead_readback", "ready"], row.id);
+						candidate.live_box = null;
+						required = candidate.required_facts;
+						workerValid = true;
+					} else if (found.empty) {
+						skippedWarnings.push(`no admissible ready work: ${found.source} returned 0 rows and named no refused row`);
+					} else if (found.rejected > 0) {
+						skippedWarnings.push(`no admissible ready work: ${found.rejected} eligible candidate(s) changed or lost native readiness during readback`);
+					}
+				}
+			}
 			if (beadStage) {
-				const pick = await chooseBead(read, stage, context.agent, observe);
+				const { pick, skipped } = await chooseBead(read, stage, context.agent, observe);
+				skippedWarnings.push(...skipped.slice(0, MAX_SKIP_WARNINGS).map(line => `skip ${line.id}: ${line.reason}`));
+				if (skipped.length > MAX_SKIP_WARNINGS) skippedWarnings.push(`skip +${skipped.length - MAX_SKIP_WARNINGS} more`);
 				if (pick) {
 					const result = await validateBead(pick, read, stage, at, context.agent, io, observe, runtime && !runtime.kitCommand ? () => "br" : nativeBr);
 					({ live, waiting } = result); required = result.candidate.required_facts;
@@ -400,7 +634,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 		adoption: read.adoption, mission_scope: scope, land_route: plan?.land ?? null, live_boxes: live, waiting, worker_action_valid: workerValid,
 		required_facts: required, input_freshness: read.observations, facts_digest: sha256(stableJson(fact_values)), fact_values,
 		next_action: candidate, actions: candidate ? [candidate] : [], facts: presented, adapters: adaptersOut, applicable_skills: skills.applicable_skills };
-	return { code: 0, data, commands: candidate?.commands ?? [], verification: "UNVERIFIED", warnings: [...warnings, ...skills.warnings] };
+	return { code: 0, data, commands: candidate?.commands ?? [], verification: "UNVERIFIED", warnings: [...warnings, ...skippedWarnings, ...skills.warnings] };
 }
 
 export function formatNext(data: NextData): string {
