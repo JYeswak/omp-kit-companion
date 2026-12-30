@@ -25,7 +25,7 @@ import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
 import { inspectTestScope } from "./test-scope.ts";
-import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts"; import { inspectCheckoutCensus } from "./checkout-census-probe.ts";
+import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts"; import { inspectCheckoutCensus } from "./checkout-census-probe.ts"; import { inspectToolInventory, resolveExecutable } from "./doctor-tool-inventory.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
 import type { BoardClient } from "./board-events.ts";
@@ -75,6 +75,7 @@ export const DIAGNOSTIC_SCOPE_COMPONENTS: Readonly<Record<string, readonly strin
 	"regex-tools": ["regex-tools"],
 	"test-scope": ["test-scope"],
 	access: ["access"],
+	tools: ["tools"],
 	gates: ["gates"],
 	rch: ["rch", "rch_gc_roots", "rch_workers"],
 	activation: ["activation"],
@@ -787,11 +788,7 @@ export async function inspectDicklesworthstone(): Promise<Finding> {
 	} catch { /* A failed release lookup leaves every latest unknown; the finding says so. */ }
 	const tools: StackToolReport[] = await Promise.all(bins.map(async (bin) => {
 		const spec = STACK_SOURCE[bin]!;
-		let installPath: string | null = null;
-		for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-			if (!dir) continue;
-			try { if (statSync(join(dir, bin)).isFile()) { installPath = join(dir, bin); break; } } catch { /* Not in this directory. */ }
-		}
+		const installPath = resolveExecutable(bin, { pathEnv: process.env.PATH ?? "" });
 		const installedVersion = installPath ? firstLine(installPath, ["--version"]) : null;
 		const latestRelease = latestTag(releases, aliasOf(bin));
 		const source = spec.formula ? `homebrew dicklesworthstone/tap/${spec.formula}` : "undecided: no tap formula; install source needs approval";
@@ -2589,6 +2586,7 @@ const ruleSha256 = new Map(manifest.rules.map(rule => [rule.name, rule.sha256] a
 		{ profiles: profiles.profiles.map((profile) => profile.name), backup_scope: backupScope, ...(profiles.issue ? { inventory_issue: profiles.issue } : {}) }));
 	}
 	if (wants("matcher")) rows.push(finding("matcher", "NOT_RUN", "Matcher was not exercised by the inventory", "Run omp-kit test for matcher evidence."));
+	if (wants("tools")) rows.push(inspectToolInventory(STACK_SOURCE));
 	return rows.filter(row => wants(row.component) || row.component === "omp").sort((a, b) => a.component.localeCompare(b.component));
 }
 

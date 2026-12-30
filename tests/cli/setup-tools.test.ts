@@ -12,6 +12,7 @@ import { afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type * as Diagnostics from "../../src/diagnostics.ts";
+import { DOCTOR_TOOL_REQUIREMENTS } from "../../src/doctor-tool-inventory.ts";
 import { proveTernCliSend } from "../../src/send.ts";
 import type { TernObserverIo } from "../../src/plane-tern.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -59,14 +60,14 @@ export function extraTools(markdown: string, probed: readonly string[]): string[
 	return tableTools(markdown).filter(b => !live.has(b));
 }
 
-const PROBED = Object.keys(STACK_SOURCE).sort();
+const PROBED = [...new Set([...Object.keys(STACK_SOURCE), ...DOCTOR_TOOL_REQUIREMENTS.map(tool => tool.bin)])].sort();
 
 test("every probed tool has a setup-table row", () => {
 	expect(missingTools(SETUP_MD, PROBED)).toEqual([]);
 });
 
-/** Tools documented but not probed: required toolchain, docker, Tern. */
-const NON_PROBED = ["bun", "curl", "docker", "gh", "git", "omp", "python3", "tern"].sort();
+/** Every documented tool is probed by the stack registry or the doctor tool inventory. */
+const NON_PROBED: string[] = [];
 test("every table tool is probed live or explicitly non-probed", () => {
 	expect(extraTools(SETUP_MD, PROBED).sort()).toEqual(NON_PROBED);
 });
