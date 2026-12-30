@@ -58,7 +58,6 @@ test("preflight commit: four defects produce ONE envelope naming all four, each 
 	// nothing changed: the index and the message files are as we left them (no side effect)
 	expect(await sh(["git", "status", "--porcelain"], repo)).toContain("A  f.txt");
 });
-
 test("preflight honors bash members and staged selftests, retaining real refusals and no-shebang scripts", async () => {
 	const repo = await repoWithChain("interpreters");
 	const member = join(repo, ".git", "hooks", "hooks.d", "pre-commit", "20-bash");
@@ -798,3 +797,4 @@ test("RETIREGUARD1 flat claims ignore train configuration, retain actual custody
 	expect(unknown.ok).toBe(false);
 	expect(unknown.findings.map(f => f.code)).toContain("UNJUDGED");
 });
+test("NOTESNAME1: the save path refuses the wrong changelog filename with the exact expected path, creates no commit, and the notes check warms under 1s", async () => (await import("./notesname1.helper.ts")).notesName1(), { timeout: fixtureDeadlineS(60) * 1000 });
