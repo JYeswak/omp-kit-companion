@@ -8,7 +8,7 @@ import { run } from "../../src/kitlib/run";
 import { inheritedSlot, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs, countingSbh, observerRefusals } from "./heavy-fixtures.ts";
-import "./release-lane-releaselane1.ts";
+import "./release-lane-releaselane1.ts"; import "./heavy-logbound-rework.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and only then writing
 // its owner.json, so a writer killed in that window stranded a directory with no owner.json that no admission could ever

@@ -41,7 +41,7 @@ export const HEAVY_SLOT_ENV = "OMP_KIT_HEAVY_SLOT";
 const HEAVY_SLOT_NONCE_HEX = 32;
 /** `<job-uuid>.<32 lowercase hex>`: anchored and exclusive, so a malformed token is never parsed. */
 const HEAVY_SLOT_TOKEN = new RegExp(`^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.([0-9a-f]{${HEAVY_SLOT_NONCE_HEX}})$`);
-const HEAVY_SLOT_NONCE = new RegExp(`^[0-9a-f]{${HEAVY_SLOT_NONCE_HEX}}$`);
+const HEAVY_SLOT_NONCE = new RegExp(`^[0-9a-f]{${HEAVY_SLOT_NONCE_HEX}}$`); const HEAVY_JOB_ID_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const LOAD_DIAGNOSTIC_MAX_BYTES = 4096, LOAD_DIAGNOSTIC_MAX_ROWS = 10;
 const LOAD_CAUSE_CLASSES = ["active", "over-budget", "suspended-work", "orphaned-work", "aged-session-mcp", "zombie", "unreaped-children"] as const;
@@ -49,7 +49,7 @@ const LOAD_DIAGNOSTIC_AGENTS = new Set(["claude", "codex", "gemini", "grok", "om
 /** Allowlisted owner token: never raw argv, command, path or session cwd. */
 function diagnosticOwner(item: LoadCensus["processes"][number]): string {
 	const o = item.owner, pane = /(?:^|; )pane=([%A-Za-z0-9._:@-]{1,32})(?:;|$)/.exec(o)?.[1], agent = /^([a-z]{1,16})(?:;|$)/.exec(o)?.[1];
-	if (item.job_id) return `kit-job:${item.job_id}`; if (o.startsWith("cron:")) return "cron"; if (/^com\.omp-kit\.[a-z0-9-]{1,40}$/.test(o)) return o;
+	if (item.job_id) return HEAVY_JOB_ID_UUID.test(item.job_id) ? `kit-job:${item.job_id}` : "kit-job"; if (o.startsWith("cron:")) return "cron"; if (/^com\.omp-kit\.[a-z0-9-]{1,40}$/.test(o)) return o;
 	if (agent && LOAD_DIAGNOSTIC_AGENTS.has(agent)) return pane ? `${agent}@${pane}` : agent;
 	return pane ? `pane:${pane}` : o === "unattributed" ? "unattributed" : o.startsWith("session=") ? "session" : "other";
 }
