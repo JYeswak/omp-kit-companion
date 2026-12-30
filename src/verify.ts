@@ -183,17 +183,8 @@ export function validateBackgroundVerifierShape(v: { label: string; parent: stri
 
 /** Author half of the background identity check (needs the bead row): label, parent and recorder all differ from the author/creator. */
 export function validateBackgroundVerifierAuthor(v: { label: string; parent: string; session: string }, author: string | null, createdBy: string | null = null, actor: string | null = null): { ok: true } | { ok: false; code: string; detail: string } {
-	const authors = [author, createdBy].map(value => value?.trim() ?? "").filter(value => value !== "");
-	const label = v.label.trim(), parent = v.parent.trim(), recorder = actor?.trim() ?? "";
-	for (const who of authors) {
-		if (label !== "" && label === who) return { ok: false, code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(label)} must differ from the author/creator ${JSON.stringify(who)}` };
-	}
-	for (const who of authors) {
-		if (parent !== "" && parent === who) return { ok: false, code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(parent)} must differ from the author/creator ${JSON.stringify(who)}` };
-	}
-	for (const who of authors) {
-		if (recorder !== "" && recorder === who) return { ok: false, code: "ACTOR_IS_AUTHOR", detail: `recorder ${JSON.stringify(recorder)} must differ from the author/creator ${JSON.stringify(who)}` };
-	}
+	const authors = [author, createdBy].map(value => value?.trim() ?? "").filter(value => value !== ""), label = v.label.trim(), parent = v.parent.trim(), recorder = actor?.trim() ?? "";
+	for (const [value, code, what] of [[label, "LABEL_IS_AUTHOR", "background label"], [parent, "PARENT_IS_AUTHOR", "parent seat"], [recorder, "ACTOR_IS_AUTHOR", "recorder"]] as const) for (const who of authors) if (value !== "" && value === who) return { ok: false, code, detail: `${what} ${JSON.stringify(value)} must differ from the author/creator ${JSON.stringify(who)}` };
 	return { ok: true };
 }
 
@@ -1110,44 +1101,7 @@ export function trailerBeads(message: string): string[] {
 		if (m) ids.push(...m[1]!.split(/[\s,]+/).filter(id => id !== ""));
 	}
 	return ids;
-}
-
-export type LandedBeadCommitLookup =
-	| { ok: true; sha: string }
-	| { ok: false; code: "NO_LANDED_BEAD_COMMIT"; detail: string };
-
-/** Every bead named by a `Bead:` trailer on origin/main, mapped to its newest reachable commit. */
-export async function landedBeadCommitMap(repo: string, env: Record<string, string> = process.env as Record<string, string>): Promise<Map<string, string>> {
-	const map = new Map<string, string>();
-	const logged = await run(["git", "log", "origin/main", "--format=%H%x1f%B%x1e"], { cwd: repo, deadline_s: 60, env, max_output_bytes: 32 * 1024 * 1024 });
-	if (logged.rc !== 0) return map;
-	const text = new TextDecoder().decode(logged.stdout);
-	for (const record of text.split("\x1e")) {
-		const sep = record.indexOf("\x1f");
-		if (sep <= 0) continue;
-		const sha = record.slice(0, sep).trim();
-		if (!/^[0-9a-f]{40}$/i.test(sha)) continue;
-		for (const bead of trailerBeads(record.slice(sep + 1))) {
-			if (!map.has(bead)) map.set(bead, sha);
-		}
-	}
-	return map;
-}
-
-/** AUTOVERIFY1: accepted landed commit for a bead is the newest origin/main commit whose `Bead:` trailer names it. */
-export async function findLandedBeadCommit(repo: string, bead: string, env: Record<string, string> = process.env as Record<string, string>): Promise<LandedBeadCommitLookup> {
-	const logged = await run(["git", "log", "origin/main", "--format=%H%x1f%B%x1e"], { cwd: repo, deadline_s: 60, env, max_output_bytes: 32 * 1024 * 1024 });
-	if (logged.rc !== 0) return { ok: false, code: "NO_LANDED_BEAD_COMMIT", detail: `origin/main is unreadable for ${bead}` };
-	const text = new TextDecoder().decode(logged.stdout);
-	for (const record of text.split("\x1e")) {
-		const sep = record.indexOf("\x1f");
-		if (sep <= 0) continue;
-		const sha = record.slice(0, sep).trim();
-		if (!/^[0-9a-f]{40}$/i.test(sha)) continue;
-		if (trailerBeads(record.slice(sep + 1)).includes(bead)) return { ok: true, sha };
-	}
-	return { ok: false, code: "NO_LANDED_BEAD_COMMIT", detail: `no commit reachable from origin/main carries \`Bead: ${bead}\`` };
-}
+} export { landedBeadCommitMap, findLandedBeadCommit, type LandedBeadCommitLookup } from "./landed-bead.ts";
 
 export type ExportBeadBinding = { status: "BOUND"; commit: string } | { status: "UNNAMED" } | { status: "OTHER_BEAD"; others: string[]; scanned: number; boundary: string | null } | { status: "UNKNOWN"; detail: string };
 

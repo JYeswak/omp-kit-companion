@@ -197,12 +197,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 		ownedState: home => [{ path: writewatchStateDir(home) }] },
 	"rch-reclaim-schedule": { name: "rch-reclaim-schedule", label: "com.omp-kit.rch-reclaim-schedule", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "rch-reclaim-schedule.json") }] }, "watcher-health": { name: "watcher-health", label: "com.omp-kit.watcher-health", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "watcher-health.json") }] },
 };
-
-/** Jobs the ordinary kit service install/update path can install without operator-specific command config. */
-export function defaultInstallJobs(): ServiceJobDef[] {
-	return Object.values(KNOWN_JOBS).filter(job => job.commandConfigKey === undefined && job.installDisabled !== true);
-}
-
+export function defaultInstallJobs(): ServiceJobDef[] { return Object.values(KNOWN_JOBS).filter(job => job.commandConfigKey === undefined && job.installDisabled !== true); }
 /**
  * Time cap for one `service run <locked job>` pass, in ms. The default is
  * four fifths of the job interval so a pass ends before the next tick would
