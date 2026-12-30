@@ -1,0 +1,1 @@
+- Gate events can now be rolled up per gate: `scripts/gate_event_replay.py --rollup-ledger PATH` prints deterministic JSON with each gate's fire count, refusal count and accumulated `duration_s` cost, plus the overall total.
