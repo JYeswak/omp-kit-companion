@@ -1,0 +1,1 @@
+- A per-launch record now joins launch id, model, task class and verifier family into one typed record; credit reaches only eligible items whose launch id matches, while blocked items and unrelated activity are refused with typed reasons instead of being credited.
