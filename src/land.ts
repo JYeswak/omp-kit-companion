@@ -42,7 +42,7 @@ import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { 
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
-import { probeLandQueueOwner } from "./land-guard.ts"; import { queueRebaseRefusal } from "./land-queue-conflict.ts";
+import { probeLandQueueOwner } from "./land-guard.ts"; import { queueRebaseRefusal } from "./land-queue-conflict.ts"; import { type PrecomputedFullSuite, precomputeExactParentFullSuite, publicationFullSuiteVerdict } from "./land-full-suite-precompute.ts";
 import { KNOWN_JOBS, plistPath, resolveOperatorCommand } from "./service.ts";
 import { launcherChildPath, serviceLauncherPath } from "./service-launcher.ts";
 import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
@@ -2006,7 +2006,7 @@ export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: st
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean; precomputedFullSuite?: PrecomputedFullSuite },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
@@ -2075,9 +2075,7 @@ async function publishQualifiedCandidate(
 				const admission = pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
 				// An explicitly requested inline suite is incompatible with bounded admission.
-				fullSuiteVerdict = input.admissionDeadlineAt !== undefined && process.env.PRE_PUSH_FULL_SUITE === "push"
-					? "UNRUN"
-					: await runFullSuiteVerdict(repo, baseSha, candidateSha);
+				fullSuiteVerdict = await publicationFullSuiteVerdict({ admissionDeadlineAt: input.admissionDeadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, precomputed: input.precomputedFullSuite, candidate: candidateSha, base: baseSha, recompute: () => runFullSuiteVerdict(repo, baseSha, candidateSha) });
 				if (fullSuiteVerdict === "FAIL" || fullSuiteVerdict === "UNRUN")
 					return { allow: false, reason: fullSuiteVerdict === "FAIL" ? "CHECK_FAILED" : "CHECK_UNRUN" };
 				// Undisposed scratch is diagnostic, never a publication gate (GATEDEMOTE1).
@@ -3714,7 +3712,7 @@ function resolveReviewedRange(repo: string, value: string): { base: string; tip:
 }
 
 type PreparedExactParent = LandCommitBytes & {
-	owner: string; checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined;
+	owner: string; checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined; precomputedFullSuite?: PrecomputedFullSuite;
 	carried_gate?: { candidate: string; base: string; patch_id: string };
 	chain?: { receipt: ChainReceipt; members: LandCommitBytes[] };
 };
@@ -3828,7 +3826,7 @@ async function prepareExactParentAttempt(
 		if (gateRefusal !== null) return gateRefusal;
 	}
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
-		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, ...(request.flags.has("--queue") ? { reservationExempt: true } : {}),
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, precomputedFullSuite: await precomputeExactParentFullSuite({ candidate, base, admissionDeadlineAt: admission.deadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, compute: () => runFullSuiteVerdict(repo, base, candidate) }), ...(request.flags.has("--queue") ? { reservationExempt: true } : {}),
 		...(chain === undefined ? {} : { chain: { receipt: chain, members } }),
 		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}) };
 }

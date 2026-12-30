@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now computes the publication full-suite verdict before taking the land tip lock and reuses it only for the exact candidate and base it judged; a mismatch recomputes the verdict.
