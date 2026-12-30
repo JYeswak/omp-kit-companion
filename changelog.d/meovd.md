@@ -1,0 +1,1 @@
+- The pipeline's documentation-only route now accepts a change to the conventional root `README.md` alongside `docs/`: such a candidate is judged by its planted box instead of being refused with `NO_TEST_PATH`. A README mixed with real product code, a non-root README-shaped path, and a docs-only change with no planted box are still refused.
