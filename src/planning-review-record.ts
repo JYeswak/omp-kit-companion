@@ -4,22 +4,35 @@ import type { PresentationResult } from "./output.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import type { Command, DataSchema } from "./commands.ts";
 import { isSlug } from "./planning-convert.ts";
+import { appendPlanReviewRecord } from "./plan-review-writer.ts";
 
 export type ReviewRecordDelivery =
 	| { kind: "independent" }
 	| { kind: "release"; integration: string; release: string; optional: string[] };
 
+export type PlanningSliceReviewOptions = {
+	mission: string;
+	slug: string;
+	beadId: string;
+	author: string;
+	recordedAt?: string;
+	expectedSliceSha256?: string;
+	expectedPlanRevision?: string;
+};
+
 export type PlanningReviewRecordOptions = {
 	reviewer: string;
 	author?: string;
 	evidence: string;
-	elapsedMinutes: number;
-	budgetMinutes: number;
-	openObjections: string[];
-	marginalValue: string;
-	delivery: ReviewRecordDelivery;
+	elapsedMinutes?: number;
+	budgetMinutes?: number;
+	openObjections?: string[];
+	marginalValue?: string;
+	delivery?: ReviewRecordDelivery;
 	out?: string;
 	cwd: string;
+	repoRoot?: string;
+	slice?: PlanningSliceReviewOptions;
 };
 
 const MAX_EVIDENCE_BYTES = 1 << 20;
@@ -69,18 +82,43 @@ export function parseOptionalSlugs(raw: string): string[] {
 }
 
 export function runPlanningReviewRecord(options: PlanningReviewRecordOptions): PresentationResult {
+	if (options.slice !== undefined) {
+		const slice = options.slice;
+		const result = appendPlanReviewRecord({
+			repoRoot: options.repoRoot ?? options.cwd,
+			mission: slice.mission,
+			slug: slice.slug,
+			beadId: slice.beadId,
+			author: slice.author,
+			reviewer: options.reviewer,
+			evidence: options.evidence,
+			...(slice.recordedAt !== undefined ? { recordedAt: slice.recordedAt } : {}),
+			...(slice.expectedSliceSha256 !== undefined ? { expectedSliceSha256: slice.expectedSliceSha256 } : {}),
+			...(slice.expectedPlanRevision !== undefined ? { expectedPlanRevision: slice.expectedPlanRevision } : {}),
+		});
+		if (!result.ok) return refusal(result.code, result.message, result.remediation);
+		return {
+			code: 0,
+			data: { kind: "plan-review-writer", row: result.row, record: result.row, line: result.line, path: result.relPath, text: result.line },
+			errors: [],
+			verification: "PERFORMED",
+		};
+	}
 	const reviewer = options.reviewer.trim();
 	if (!reviewer) return refusal("INVALID_FLAG", "--reviewer requires a non-empty name", "Pass --reviewer with the name of the reviewer.");
 	const author = options.author?.trim() || undefined;
 	const evidenceInput = options.evidence.trim();
 	if (!evidenceInput) return refusal("INVALID_FLAG", "--evidence requires a non-empty file path", "Pass --evidence with the path of the review evidence file.");
-	if (!Number.isFinite(options.elapsedMinutes) || options.elapsedMinutes < 0)
+	const elapsedMinutes = options.elapsedMinutes ?? NaN;
+	if (!Number.isFinite(elapsedMinutes) || elapsedMinutes < 0)
 		return refusal("INVALID_FLAG", "--elapsed-minutes requires a number >= 0", "Pass --elapsed-minutes with the minutes spent on the review.");
-	if (!Number.isFinite(options.budgetMinutes) || options.budgetMinutes <= 0)
+	const budgetMinutes = options.budgetMinutes ?? NaN;
+	if (!Number.isFinite(budgetMinutes) || budgetMinutes <= 0)
 		return refusal("INVALID_FLAG", "--budget-minutes requires a number > 0", "Pass --budget-minutes with the review time budget in minutes.");
-	const marginalValue = options.marginalValue.trim();
+	const marginalValue = (options.marginalValue ?? "").trim();
 	if (!marginalValue) return refusal("INVALID_FLAG", "--marginal-value requires non-empty text", "Pass --marginal-value with what this review added.");
-	for (const objection of options.openObjections) {
+	const openObjections = options.openObjections ?? [];
+	for (const objection of openObjections) {
 		if (!objection.trim())
 			return refusal("INVALID_FLAG", "--open-objections holds an empty objection", "Pass each material objection as a non-empty string.");
 	}
@@ -99,7 +137,7 @@ export function runPlanningReviewRecord(options: PlanningReviewRecordOptions): P
 	} catch {
 		return refusal("REVIEW_EVIDENCE_UNREADABLE", `Cannot read review evidence at ${evidencePath}`, "Pass --evidence with the path of a readable evidence file.");
 	}
-	const delivery = options.delivery;
+	const delivery: ReviewRecordDelivery = options.delivery ?? { kind: "independent" };
 	if (delivery.kind === "release") {
 		if (!isSlug(delivery.integration) || !isSlug(delivery.release) || delivery.integration === delivery.release)
 			return refusal("INVALID_FLAG", "--integration and --release require distinct slugs", "Pass --delivery release with distinct --integration and --release slugs.");
@@ -109,9 +147,9 @@ export function runPlanningReviewRecord(options: PlanningReviewRecordOptions): P
 	const record: Record<string, unknown> = {
 		reviewer,
 		evidence: evidenceInput,
-		elapsed_minutes: options.elapsedMinutes,
-		budget_minutes: options.budgetMinutes,
-		open_objections: options.openObjections,
+		elapsed_minutes: elapsedMinutes,
+		budget_minutes: budgetMinutes,
+		open_objections: openObjections,
 		marginal_value: marginalValue,
 		...(author === undefined ? {} : { author }),
 		delivery: delivery.kind === "independent" ? { kind: "independent" } : { kind: "release", integration: delivery.integration, release: delivery.release, optional: delivery.optional },
@@ -151,6 +189,49 @@ export function planningReviewCommand(request: ParsedCommand): CliResult {
 	const release = request.flags.get("--release");
 	const optionalRaw = request.flags.get("--optional");
 	const out = request.flags.get("--out");
+	const mission = request.flags.get("--mission");
+	const slug = request.flags.get("--slug");
+	const beadId = request.flags.get("--bead-id");
+	const recordedAt = request.flags.get("--recorded-at");
+	const sliceSha256 = request.flags.get("--slice-sha256");
+	const planRevision = request.flags.get("--plan-revision");
+	const repo = request.flags.get("--repo");
+	const sliceFlagNames = ["--mission", "--slug", "--bead-id", "--recorded-at", "--slice-sha256", "--plan-revision", "--repo"] as const;
+	if (sliceFlagNames.some((flag) => request.flags.has(flag))) {
+		const legacyFlagNames = ["--elapsed-minutes", "--budget-minutes", "--marginal-value", "--open-objections", "--delivery", "--integration", "--release", "--optional", "--out"] as const;
+		if (legacyFlagNames.some((flag) => request.flags.has(flag)))
+			return refusal("INVALID_FLAG", "Slice review flags cannot be combined with the Planning-Review line flags", "Use planning review record with either slice-review flags or the Planning-Review line flags.");
+		if (typeof reviewer !== "string" || !reviewer.trim())
+			return refusal("INVALID_FLAG", "--reviewer requires a non-empty name", "Pass --reviewer with the independent reviewer name.");
+		if (typeof evidence !== "string" || !evidence.trim())
+			return refusal("INVALID_FLAG", "--evidence requires a non-empty file path", "Pass --evidence with the review evidence file.");
+		if (typeof mission !== "string" || !mission.trim())
+			return refusal("INVALID_MISSION", "--mission requires a non-empty mission", "Pass --mission with the configured mission of the reviewed slice.");
+		if (typeof slug !== "string" || !slug.trim())
+			return refusal("INVALID_SLUG", "--slug requires a non-empty slice slug", "Pass --slug with the reviewed plan slice.");
+		if (typeof beadId !== "string" || !beadId.trim())
+			return refusal("INVALID_BEAD_ID", "--bead-id requires a non-empty tracker id", "Pass --bead-id with the bead whose external_ref is <mission>:<slug>.");
+		if (typeof author !== "string" || !author.trim())
+			return refusal("INVALID_AUTHOR", "--author requires the plan author name", "Pass --author with the recorded plan author so self-review stays detectable.");
+		if (recordedAt !== undefined && (typeof recordedAt !== "string" || !recordedAt.trim()))
+			return refusal("INVALID_FLAG", "--recorded-at requires a non-empty timestamp", "Pass --recorded-at with an ISO timestamp, or omit it for the current time.");
+		if (sliceSha256 !== undefined && (typeof sliceSha256 !== "string" || !sliceSha256.trim()))
+			return refusal("INVALID_FLAG", "--slice-sha256 requires 64 lowercase hex characters", "Pass the reviewed slice digest or omit it to derive it from the plan bytes.");
+		if (planRevision !== undefined && (typeof planRevision !== "string" || !planRevision.trim()))
+			return refusal("INVALID_FLAG", "--plan-revision requires 64 lowercase hex characters", "Pass the reviewed plan revision digest or omit it to derive it from the plan bytes.");
+		if (repo !== undefined && (typeof repo !== "string" || !repo.trim()))
+			return refusal("INVALID_FLAG", "--repo requires a non-empty repository path", "Pass --repo with the repository root, or run from the repository root.");
+		const repoRoot = resolve(typeof repo === "string" ? repo : process.cwd());
+		return runPlanningReviewRecord({
+			reviewer, evidence, cwd: repoRoot, repoRoot,
+			slice: {
+				mission, slug, beadId, author,
+				...(typeof recordedAt === "string" ? { recordedAt } : {}),
+				...(typeof sliceSha256 === "string" ? { expectedSliceSha256: sliceSha256 } : {}),
+				...(typeof planRevision === "string" ? { expectedPlanRevision: planRevision } : {}),
+			},
+		});
+	}
 	if (typeof reviewer !== "string" || !reviewer.trim())
 		return refusal("INVALID_FLAG", "--reviewer requires a non-empty name", "Use omp-kit planning review record --reviewer NAME --evidence FILE --elapsed-minutes N --budget-minutes N --marginal-value TEXT.");
 	if (typeof evidence !== "string" || !evidence.trim())
@@ -190,7 +271,7 @@ export function planningReviewCommand(request: ParsedCommand): CliResult {
 
 export function planningReviewSubcommand(dataSchema: DataSchema): Command {
 	return {
-		name: "review", description: "Record one Planning-Review line from flags and an evidence file; never hand-type the JSON", usage: "planning review record --reviewer NAME --evidence FILE --elapsed-minutes N --budget-minutes N --marginal-value TEXT [--author NAME] [--open-objections OBJECTION ...] [--delivery independent|release --integration SLUG --release SLUG [--optional SLUG,...]] [--out FILE] [--json]", argument: "record", flags: [
+		name: "review", description: "Record one Planning-Review line or schema-2 slice review from flags and an evidence file; never hand-type the JSON", usage: "planning review record --reviewer NAME --evidence FILE --elapsed-minutes N --budget-minutes N --marginal-value TEXT [--author NAME] [--open-objections OBJECTION ...] [--delivery independent|release --integration SLUG --release SLUG [--optional SLUG,...]] [--out FILE] [--json] | planning review record --mission M --slug SLUG --bead-id ID --author NAME --reviewer NAME --evidence FILE [--recorded-at ISO] [--repo PATH] [--slice-sha256 HEX] [--plan-revision HEX] [--json]", argument: "record", flags: [
 			{ name: "--reviewer", value: "NAME", description: "Reviewer name recorded on the review line" },
 			{ name: "--author", value: "NAME", description: "Plan author; recorded so self-review stays detectable" },
 			{ name: "--evidence", value: "FILE", description: "Review evidence file; must exist and be readable" },
@@ -198,6 +279,13 @@ export function planningReviewSubcommand(dataSchema: DataSchema): Command {
 			{ name: "--budget-minutes", value: "N", description: "Review time budget in minutes; must be > 0" },
 			{ name: "--open-objections", value: "OBJECTION", repeatable: true, description: "One material objection per flag; each flag also accepts a JSON array or comma-separated items" },
 			{ name: "--marginal-value", value: "TEXT", description: "What this review added beyond the previous state" },
+			{ name: "--mission", value: "MISSION", description: "Slice review: configured mission whose plan contains the reviewed slice" },
+			{ name: "--slug", value: "SLUG", description: "Slice review: plan slice slug" },
+			{ name: "--bead-id", value: "ID", description: "Slice review: tracked bead id whose external_ref is <mission>:<slug>" },
+			{ name: "--recorded-at", value: "ISO", description: "Slice review: timestamp recorded on the row (default: now)" },
+			{ name: "--slice-sha256", value: "HEX64", description: "Slice review: expected slice digest; refuses stale bytes" },
+			{ name: "--plan-revision", value: "HEX64", description: "Slice review: expected plan revision; refuses stale bytes" },
+			{ name: "--repo", value: "PATH", description: "Slice review: repository root (default: current directory)" },
 			{ name: "--delivery", value: "KIND", description: "Delivery kind: independent, or release with --integration/--release" },
 			{ name: "--integration", value: "SLUG", description: "With --delivery release: the integration bead slug" },
 			{ name: "--release", value: "SLUG", description: "With --delivery release: the release bead slug, distinct from --integration" },
