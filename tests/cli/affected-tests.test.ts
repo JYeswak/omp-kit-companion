@@ -591,9 +591,9 @@ test("TREESCAN1 production: every declared suite is selected for a new file in i
 });
 
 const PLAN_DEADLINE_S = 120;
-function planWithRoot(dir: string, changed: string[], tests: string[]): { code: number; run: string[]; deferred: string[]; err: string } {
+function planWithRoot(dir: string, changed: string[], tests: string[], planner = selector): { code: number; run: string[]; deferred: string[]; err: string } {
 	const deferred = join(dir, `deferred-${Math.random().toString(36).slice(2)}`);
-	const result = runSync([process.execPath, "run", "--no-env-file", "--config=/dev/null", selector, "--plan", "--root", dir,
+	const result = runSync([process.execPath, "run", "--no-env-file", "--config=/dev/null", planner, "--plan", "--root", dir,
 		"--budget-secs", "120", "--workers", "2", "--timings", join(dir, "timings.json"), "--deferred-out", deferred,
 		...changed.flatMap((path) => ["--changed-file", path]), "--", ...tests], { deadline_s: PLAN_DEADLINE_S });
 	return {
@@ -638,6 +638,65 @@ test("TREESCAN1 pinned: a declared scan test runs and is never deferred at 2 wor
 // over a bare-name array holds the directory and basename literals apart, so no literal path names
 // scripts/tool.py and it was never selected when the script changed. Rule (f): every directory
 // component and the basename as separate string literals selects the suite, one hop out.
+// CLIGUARDPIN1 (ompkit-rrxut.1): a change to src/cli.ts or src/commands.ts can drop a tool-backed
+// verb from a stock runner while the optional wall budget defers tests/cli/tool-gating.test.ts.
+// The guard is pinned on exactly those two registry paths, stays deferrable otherwise, and a
+// missing guard refuses the route instead of reporting complete coverage. Only this fixture reads
+// AFFECTED_TEST_SELECTOR so the planted box can run the parent planner.
+test("CLIGUARDPIN1 stock-runner guard is pinned past the budget on registry changes only", () => {
+	const planner = process.env.AFFECTED_TEST_SELECTOR ?? join(root, "scripts/affected-tests.ts");
+	const guard = "tests/cli/tool-gating.test.ts";
+	const heavy = ["tests/cli/pin-heavy-a.test.ts", "tests/cli/pin-heavy-b.test.ts", "tests/cli/pin-heavy-c.test.ts"];
+	const files: Record<string, string> = {
+		"src/cli.ts": "export const cli = 1;\n",
+		"src/commands.ts": "export const commands = 1;\n",
+		"src/other.ts": "export const other = 1;\n",
+		[guard]: 'const paths = ["../../src/cli.ts", "../../src/commands.ts", "../../src/other.ts"];\npaths;\n',
+		"timings.json": JSON.stringify({ version: 1, files: {
+			"tests/cli/pin-heavy-a.test.ts": 200000,
+			"tests/cli/pin-heavy-b.test.ts": 200000,
+			"tests/cli/pin-heavy-c.test.ts": 200000,
+			"tests/cli/tool-gating.test.ts": 5000,
+		} }),
+	};
+	for (const test of heavy) files[test] = "export const heavy = 1;\n";
+	const dir = tree(files);
+	try {
+		const first = heavy[0] as string;
+		const ordering = [first, guard, ...heavy.slice(1)];
+		for (const route of ["src/cli.ts", "src/commands.ts"]) {
+			const planned = planWithRoot(dir, [route], ordering, planner);
+			expect(planned.code, planned.err).toBe(0);
+			expect(planned.err).toContain("affected-tests plan:");
+			// The 200 s first test exhausts the 120 s budget at 2 workers; only the pinned guard
+			// still runs with it, and the remaining optional suites defer.
+			expect(planned.run).toEqual([first, guard]);
+			expect(planned.deferred).toEqual(heavy.slice(1));
+		}
+		// Without a registry change the guard is selected only through its naming edge, so the
+		// exhausted budget defers it like any other optional suite.
+		const optional = planWithRoot(dir, ["src/other.ts"], ordering, planner);
+		expect(optional.code, optional.err).toBe(0);
+		expect(optional.run).toEqual([first]);
+		expect(optional.deferred).toEqual([guard, ...heavy.slice(1)]);
+		const missing = tree({
+			"src/cli.ts": "export const cli = 1;\n",
+			"src/commands.ts": "export const commands = 1;\n",
+		});
+		try {
+			for (const route of ["src/cli.ts", "src/commands.ts"]) {
+				const refused = select(missing, [route], planner);
+				expect(refused.code).toBe(2);
+				expect(refused.err).toContain(`stock-runner guard ${guard} is missing on ${route}`);
+			}
+		} finally {
+			rmSync(missing, { recursive: true, force: true });
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("AFFECTEDCALLERS1 dir-and-basename: a test joining scripts and a bare-name array is selected with the rule's explain line", () => {
 	const dir = tree({
 		"scripts/tool.py": "print('tool')\n",

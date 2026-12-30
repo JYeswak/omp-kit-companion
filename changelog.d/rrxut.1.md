@@ -1,0 +1,2 @@
+- Fix: a change to `src/cli.ts` or `src/commands.ts` now keeps `tests/cli/tool-gating.test.ts` in the focused affected-test plan even when the optional wall budget is exhausted, so the stock-runner capability contract is proved before publish; unrelated suites still defer normally.
+- Fix: an affected-test plan for a registry change on a tree missing `tests/cli/tool-gating.test.ts` now refuses with an error instead of reporting complete coverage.
