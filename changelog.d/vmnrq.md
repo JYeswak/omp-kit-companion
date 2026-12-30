@@ -1,0 +1,1 @@
+- The conveyor land station now produces the local-CI evidence its absent-PR-CI route reads: a repo whose `.omp/absent-pr-ci.json` names a `command` runs it in an exported tree of the exact candidate before the gate is checked and appends the PASS/FAIL row to `.omp/local-ci.jsonl`; a failing command records FAIL and lands nothing.
