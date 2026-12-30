@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as kitlibRun } from "./kitlib/run.ts";
 
@@ -20,7 +20,7 @@ export const LOCAL_CI_LEDGER_PATH = ".omp/local-ci.jsonl";
 const ABSENT_DECISION_ID = /^J-\d{4}-\d{2}-\d{2}-\d{2}$/;
 
 /** Parse the absent-PR-CI policy text; only a decision-ledger id authorizes the route. */
-export function parseAbsentPrCiDecision(text: string): { decision: string } | { why: string } {
+export function parseAbsentPrCiDecision(text: string): { decision: string; command?: string } | { why: string } {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(text);
@@ -33,11 +33,15 @@ export function parseAbsentPrCiDecision(text: string): { decision: string } | { 
 	const decision = record?.["decision"];
 	if (typeof decision !== "string" || !ABSENT_DECISION_ID.test(decision.trim()))
 		return { why: `${ABSENT_PR_CI_POLICY_PATH} must carry a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason` };
-	return { decision: decision.trim() };
+	const rawCommand = record?.["command"];
+	if (rawCommand === undefined) return { decision: decision.trim() };
+	if (typeof rawCommand !== "string" || rawCommand.trim() === "")
+		return { why: `${ABSENT_PR_CI_POLICY_PATH} command must be a non-empty command string` };
+	return { decision: decision.trim(), command: rawCommand.trim() };
 }
 
 /** The repo's recorded absent-PR-CI decision, or why there is none. Reads the canonical checkout, never the candidate. */
-export function readAbsentPrCiDecision(repo: string): { decision: string } | { why: string } {
+export function readAbsentPrCiDecision(repo: string): { decision: string; command?: string } | { why: string } {
 	let text: string;
 	try {
 		text = readFileSync(join(repo, ABSENT_PR_CI_POLICY_PATH), "utf8");
@@ -74,6 +78,21 @@ export function localCiPass(repo: string, sha: string): boolean {
 		if (recorded === want || (want.length >= 7 && recorded.startsWith(want)) || (recorded.length >= 7 && want.startsWith(recorded))) return true;
 	}
 	return false;
+}
+
+export interface LocalCiRow {
+	sha: string;
+	verdict: "PASS" | "FAIL";
+	command: string;
+	rc: number | null;
+	output_sha256: string;
+	at: string;
+}
+
+/** Append one local-CI result row to the canonical checkout's `.omp/local-ci.jsonl` ledger. */
+export function appendLocalCiRow(repo: string, row: LocalCiRow): void {
+	mkdirSync(join(repo, ".omp"), { recursive: true });
+	appendFileSync(join(repo, LOCAL_CI_LEDGER_PATH), `${JSON.stringify(row)}\n`);
 }
 
 export type AbsentPrCiStatus =

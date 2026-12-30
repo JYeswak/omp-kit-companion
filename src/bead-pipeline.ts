@@ -43,6 +43,7 @@ import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProo
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, PR_CI_UNAVAILABLE_RETRIES, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus } from "./pipeline-pr-ci.ts";
 export { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus };
+import { recordLocalCiEvidence } from "./pipeline-local-ci.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openSecondReviewPlan, recordRequestedReviewer, requestedSecondReviewer, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
@@ -4154,13 +4155,11 @@ async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: nu
 		review?.candidate !== candidate || review.base !== ledger.parent || review.diffSha256 !== ledger.shas.diff || review.attempt !== ledger.attempt) {
 		throw new PipelineRefusal("BLOCKED:pr-review-stale", `pull-request landing needs an independent approval bound to ${candidate} on ${ledger.parent}`);
 	}
-	// PIPECFS1: a repo with a recorded absent-PR-CI decision never opens a
-	// pull request for a commit no pull request carries (opening it would
-	// destroy the break-glass route the candidate needs). With a recorded
-	// local-CI PASS the run takes the bootstrap route; without one it
-	// refuses here, before any side effect. A commit a pull request already
-	// carries (pr number, or pr -1 meaning it moved) stays on the PR route.
+	// PIPECFS1: a repo recording an absent-PR-CI decision never opens a PR for
+	// an uncarried commit; it needs a local-CI PASS for the exact candidate.
 	if (ci.pr === null) {
+		const local = await recordLocalCiEvidence({ repo: ledger.repo, bead: ledger.bead, attempt: ledger.attempt, candidate, env, timeoutS, run: sh });
+		if (local.kind === "checkout-failed") throw new PipelineRefusal("BLOCKED:pr-ci-unavailable", local.why);
 		const gate = absentPrCiStatus(ledger.repo, candidate);
 		if (gate.kind === "ready") {
 			event(ledger, `absent-PR-CI ${gate.decision}: landing ${candidate.slice(0, 12)} without hosted pull-request CI on a recorded local-CI PASS`);
@@ -4342,6 +4341,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 			// PIPECFS1: replay the bootstrap exception the qualify granted: the
 			// native land records the reading plus the decision in its ledger.
 			// A not-applicable repo (no GitHub remote) lands with no flag.
+			if (prCi === null) await recordLocalCiEvidence({ repo: ledger.repo, bead: ledger.bead, attempt: ledger.attempt, candidate, env, timeoutS, run: sh });
 			const absent = prCi === null ? absentPrCiStatus(ledger.repo, candidate) : { kind: "no-policy" as const };
 			const absentDecision = absent.kind === "ready" ? absent.decision : null;
 			const queue = await queueRouteFor(ledger.parent, candidate, ledger.repo, timeoutS, (cwd, args, t) => runGit(env, cwd, args, t));
