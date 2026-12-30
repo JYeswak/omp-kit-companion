@@ -230,7 +230,7 @@ export interface PipelineLedger {
 	snapshots: { checkout: string; id: string; tree: string }[];
 	/** Provisional native recovery locators. Not a snapshot success or permission to clean up the fallback. */
 	snapshotRecoveries?: SnapshotRecovery[];
-	events: string[];
+	events: string[]; /** ISO-8601 UTC time per event, index-aligned; null = written before times existed. */ eventTimes?: (string | null)[];
 	tokensTotal: number | null;
 	/** Per-box dispositions: exactly one per acceptance box, none missing. */
 	boxes: BoxDisposition[];
@@ -724,7 +724,7 @@ export function normalizeLedger(ledger: PipelineLedger): PipelineLedger {
 		if (record.ttsrMode === undefined) record.ttsrMode = null;
 	}
 	// PATHSEXT1: ledgers written before extensions existed carry no request.
-	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = [];
+	if (!Array.isArray(ledger.extensionRequested)) ledger.extensionRequested = []; if (Array.isArray(ledger.events)) { const times = (ledger.eventTimes = Array.isArray(ledger.eventTimes) ? ledger.eventTimes : []); if (times.length > ledger.events.length) times.length = ledger.events.length; while (times.length < ledger.events.length) times.push(null); }
 	// CLAIMRELLBL1: ledgers written before rework tracked earlier builder labels hold no prior claim.
 	if (!Array.isArray(ledger.priorBuilders)) ledger.priorBuilders = [];
 	return ledger;
@@ -873,9 +873,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		checkouts: [],
 		snapshots: [],
 		reparents: [],
-		events: declared.length === 0
-			? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
-			: [`admitted by ${seat} for lead ${lead}`],
+		events: declared.length === 0 ? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`] : [`admitted by ${seat} for lead ${lead}`], eventTimes: [new Date().toISOString()],
 		tokensTotal: null,
 		boxes: [],
 		evidence: [],
@@ -1303,9 +1301,8 @@ async function sbhAdvisory(env: Env, timeoutS: number): Promise<string> {
 	return "sbh advisory unavailable; portable default governs";
 }
 
-function event(ledger: PipelineLedger, line: string): void {
-	ledger.events.push(line);
-}
+function event(ledger: PipelineLedger, line: string): void { ledger.events.push(line); const times = (ledger.eventTimes ??= []); while (times.length < ledger.events.length - 1) times.push(null); times.push(new Date().toISOString()); }
+const truncateEvents = (ledger: PipelineLedger, length: number): void => { const keep = Math.min(ledger.events.length, length); ledger.events.length = keep; const times = (ledger.eventTimes ??= []); if (times.length > keep) times.length = keep; while (times.length < keep) times.push(null); };
 
 /** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
 async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number, handoffUnconfirmed = false): Promise<void> {
@@ -5446,7 +5443,7 @@ async function deferOrBlock(
 		// A release that answered nonzero (a lost acknowledgement, or the hold expired while it waited) leaves the hold's state unknown: record it as reconciliation-required, so the retry releases and re-reserves, and land is not invoked until that reserve is acknowledged.
 		if (releaseFailure !== null) ledger.reservation.pending = true;
 	}
-	if (prior !== null && resumed !== null && prior.code === deferral.code) ledger.events.length = Math.min(ledger.events.length, resumed.eventMark);
+	if (prior !== null && resumed !== null && prior.code === deferral.code) truncateEvents(ledger, resumed.eventMark);
 	else event(ledger, `${code}: ${deferral.detail}`);
 	const since = prior?.since ?? new Date().toISOString();
 	ledger.state = code as PipelineState;

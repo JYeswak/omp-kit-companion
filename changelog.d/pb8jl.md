@@ -1,0 +1,1 @@
+- `omp-kit pipeline` ledgers now record each event's ISO-8601 UTC write time in a parallel `eventTimes` array, index-aligned with `events`, so station cycle times can be measured; ledgers written before this change load with null times up to their existing events and then append aligned times.
