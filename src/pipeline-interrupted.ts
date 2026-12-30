@@ -4,6 +4,7 @@
  * `pipeline resume` re-acquires the holds and continues that station instead of refusing a terminal ledger.
  */
 import type { DeferFrom, Env, PipelineLedger, PipelineState } from "./bead-pipeline.ts";
+import { appendPipelineEvent, type PipelineEventLedger } from "./pipeline-event-times.ts";
 
 export type InterruptedFrom = "ADMITTED" | "BUILDING" | "REVIEWING" | "RESERVING" | "LANDING" | "VERIFYING" | "REPLAYING";
 
@@ -14,13 +15,12 @@ export interface InterruptedStation {
 	from: InterruptedFrom;
 }
 
-export interface InterruptibleLedger {
+export interface InterruptibleLedger extends PipelineEventLedger {
 	state: string;
 	deferredFrom?: string;
 	deferredSince?: string;
 	deferredTicks?: number;
 	deferredCodeTicks?: number;
-	events: string[];
 }
 
 export const INTERRUPTED = {
@@ -80,12 +80,13 @@ export function markInterrupted(
 ): void {
 	const prior = resumed !== undefined && resumed !== null && resumed.from === station.from ? resumed : null;
 	const ticks = (prior?.ticks ?? 0) + 1;
+	const at = new Date().toISOString();
 	ledger.state = `DEFERRED:${station.code}-interrupted`;
 	ledger.deferredFrom = station.from;
-	ledger.deferredSince = new Date().toISOString();
+	ledger.deferredSince = at;
 	ledger.deferredTicks = ticks;
 	ledger.deferredCodeTicks = ticks;
-	ledger.events.push(`interrupted by ${signal} during ${station.code}: ${ledger.state}`);
+	appendPipelineEvent(ledger, `interrupted by ${signal} during ${station.code}: ${ledger.state}`, at);
 }
 
 /** Mark the active station interrupted when one is running; false leaves the ledger untouched. */
