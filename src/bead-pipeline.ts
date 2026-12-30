@@ -42,7 +42,7 @@ import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { capacityOwnerNotice, resourceFitAdmission } from "./pipeline-resource-fit.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows, type BreakGlassRow } from "./land.ts";
-import { digestBeadRows, listCurrentLedgers } from "./pipeline-digest.ts";
+import { auditHandTrackerWrites, digestBeadRows, snapshotLedgers, type LedgerSnapshot } from "./pipeline-digest.ts";
 import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, PR_CI_UNAVAILABLE_RETRIES, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus } from "./pipeline-pr-ci.ts";
@@ -6178,9 +6178,10 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 
 /** What the digest reads from outside the ledgers: the tracker's hand writes per bead and the week's break-glass lands (LANDSTATUS1). */
 export interface DigestExtras {
-	/** `br audit log` status_changed events by an actor that is not the bead's pipeline seat or its role labels; null when the audit log is unreadable. */
+	/** `br audit log` status_changed events by an actor that is not the bead's pipeline seat or its role labels; null when the audit log is unreadable or has no snapshot-bound pipeline provenance. */
 	handWrites: Map<string, number | null>;
 	breakGlass: { windowDays: number; rows: BreakGlassRow[] };
+	snapshot: LedgerSnapshot | null;
 }
 
 const BREAK_GLASS_WINDOW_DAYS = 7;
@@ -6209,20 +6210,15 @@ async function handTrackerWrites(ledger: PipelineLedger, env: Env, timeoutS: num
 	}
 	if (audit.rc !== 0) return null;
 	try {
-		const doc = JSON.parse(audit.stdout) as { events?: unknown };
-		if (!Array.isArray(doc.events)) return null;
-		const pipelineActors = new Set([ledger.seat, ledger.labels.builder, ledger.labels.reviewer, ledger.labels.verifier]);
-		return doc.events.filter((event) => {
-			const row = event as { event_type?: unknown; actor?: unknown };
-			return row.event_type === "status_changed" && !(typeof row.actor === "string" && pipelineActors.has(row.actor));
-		}).length;
+		return auditHandTrackerWrites(ledger, JSON.parse(audit.stdout));
 	} catch {
 		return null;
 	}
 }
 
 export async function digestExtras(resultDir: string, env: Env, timeoutS: number): Promise<DigestExtras> {
-	const ledgers = listCurrentLedgers(resultDir, readLedger) ?? [];
+	const snapshot = snapshotLedgers(resultDir, readLedger);
+	const ledgers = snapshot?.current ?? [];
 	const handWrites = new Map<string, number | null>();
 	for (let at = 0; at < ledgers.length; at += 8) {
 		const chunk = ledgers.slice(at, at + 8);
@@ -6246,11 +6242,11 @@ export async function digestExtras(resultDir: string, env: Env, timeoutS: number
 			rows.push(row);
 		}
 	}
-	return { handWrites, breakGlass: { windowDays: BREAK_GLASS_WINDOW_DAYS, rows } };
+	return { handWrites, breakGlass: { windowDays: BREAK_GLASS_WINDOW_DAYS, rows }, snapshot };
 }
 
 export function digestLines(resultDir: string, extras?: DigestExtras): string[] {
-	const ledgers = listLedgers(resultDir);
+	const ledgers = extras?.snapshot === undefined ? listLedgers(resultDir) : extras.snapshot === null ? null : extras.snapshot.all;
 	if (ledgers === null) return ["pipeline digest: result dir unreadable"];
 	const lines: string[] = [];
 	if (extras !== undefined) lines.push(`break-glass lands in the last ${String(extras.breakGlass.windowDays)} days: ${String(extras.breakGlass.rows.length)}${extras.breakGlass.rows.length === 0 ? "" : ` (${extras.breakGlass.rows.map((row) => row.bead).join(",")})`}`);
@@ -7044,9 +7040,9 @@ async function runDigest(request: ParsedCommand): Promise<CliOk> {
 	const handWrites = Object.fromEntries(extras.handWrites);
 	const breakGlass = { window_days: extras.breakGlass.windowDays, count: extras.breakGlass.rows.length, rows: extras.breakGlass.rows };
 	// Consecutive deferred ticks per bead, read from the DEFERRED:* ledgers themselves so the count survives any result-dir layout.
-	const deferredTicks = Object.fromEntries((listLedgers(base.resultDir) ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => [ledger.bead, ledger.deferredTicks ?? 0]));
-	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(base.resultDir, extras.handWrites, readLedger), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
-	return { code: 0, data: { overall: "OK", text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(base.resultDir, extras.handWrites, readLedger), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
+	const deferredTicks = Object.fromEntries((extras.snapshot?.all ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => [ledger.bead, ledger.deferredTicks ?? 0]));
+	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(extras.snapshot?.current ?? [], extras.handWrites), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
+	return { code: 0, data: { overall: "OK", text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(extras.snapshot?.current ?? [], extras.handWrites), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
 }
 
 async function runResume(request: ParsedCommand): Promise<CliOk> {
