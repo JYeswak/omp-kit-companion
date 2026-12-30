@@ -1,0 +1,3 @@
+- `omp-kit next` now reads the tracker through a bounded ready inventory plus one scoped `br show`, instead of a full `list --all` dump that overflowed the output cap and dropped the stage to UNKNOWN on large trackers.
+- Skipped beads now name their reason in the warnings (`skip <id>: assigned …`, `in rework …`, `missing or unreplayable acceptance criteria`), so `NEXTACTION1` seats see why each candidate was passed over.
+- A mission scope matching zero beads falls back to every eligible ready bead in the project, ranked as `bv` ranks them, with the exact notice `mission scope '<missions>' matches 0 beads; showing all ready work`. A scope matching at least one bead stays strict. The single winner is settled by one bounded `br show`; slow-Board refresh loops are skipped.
