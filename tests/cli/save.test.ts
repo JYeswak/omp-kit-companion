@@ -169,7 +169,7 @@ test("GATELOCK1 save prepares the installed gate before commit and preserves its
 	chmodSync(join(hooks, "commit-msg"), 0o755);
 	const gate = join(hooks, "hooks.d/pre-push/40-omp-kit-fresh-gate");
 	mkdirSync(join(hooks, "hooks.d/pre-push"), { recursive: true });
-	writeFileSync(gate, '#!/bin/sh\nread -r lref candidate rref base\nif [ "$(git show "$candidate:owned.txt")" = broken ]; then echo "planted RED owned.txt" >&2; exit 7; fi\n');
+	writeFileSync(gate, '#!/bin/sh\nread -r lref candidate rref base\nif [ "$(git show "$candidate:owned.txt")" = broken ]; then echo "planted RED owned.txt" >&2; exit 7; fi\nprintf "FRESH-GATE: ADMISSION PASS commit=%s base=%s\\n" "$candidate" "$base"\n');
 	chmodSync(gate, 0o755);
 	writeFileSync(join(work, "owned.txt"), "saved through prepared admission\n");
 	const green = save(work, fakeBin, ["-m", "[test] prepared save", "--", "owned.txt"]);
