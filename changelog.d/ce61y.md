@@ -1,0 +1,2 @@
+- `omp-kit verify --live-readback --all` now visits every repository in the configured fleet overlay, runs only read-only allowlisted replay commands, and lists non-allowlisted boxes for their owner without running them.
+- `loop-close` reads back the fleet's allowlisted live proofs and appends missing context to an existing bead description without ever shrinking it.

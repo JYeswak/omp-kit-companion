@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { run } from "./kitlib/run.ts";
 import { fleetWatchConfigPath, jobReceiptPath, KNOWN_JOBS } from "./service.ts";
 import { lifecycleGaps, lifecycleManifestPath, loadLifecycleManifest, validateLifecycleManifest, type LifecycleGap, type LifecycleManifest } from "./lifecycle.ts";
-import { LIVE_READBACK_LABEL, liveReadback } from "./verify.ts";
+import { discoverLiveReadbacks, liveReadback } from "./verify.ts";
 
 // LOOPCLOSE1 (ompkit-1ra0d.211): file red services and lifecycle gaps,
 // report new and quiet refusal codes in the receipt, and run live readbacks.
@@ -113,7 +113,9 @@ const MAX_STATE_BYTES = 1024 * 1024;
 
 export interface LoopCloseBrResult { rc: number | null; stdout: string; stderr: string }
 export interface LoopCloseServiceState { name: string; red: boolean; redSinceMs: number | null }
-export interface LoopCloseLiveVisit { ok: boolean }
+export interface LoopCloseLiveRef { bead: string; repo?: string; trackerRepo?: string }
+export type LoopCloseLiveTarget = string | LoopCloseLiveRef;
+export interface LoopCloseLiveVisit { ok: boolean; detail?: string }
 export interface LoopCloseLiveReadback { ok: boolean; visited: number; skipped: number }
 
 export interface LoopCloseDeps {
@@ -136,9 +138,9 @@ export interface LoopCloseDeps {
 	runBr?: (argv: string[]) => Promise<LoopCloseBrResult>;
 	readServiceStatus?: () => Promise<LoopCloseServiceState[]>;
 	/** Open live-readback bead ids in visit order; default ports liveReadbackAll's discovery. */
-	listLiveReadbacks?: () => Promise<string[]>;
+	listLiveReadbacks?: () => Promise<LoopCloseLiveTarget[]>;
 	/** One bead visit; default is verify.ts liveReadback, the same per-bead fn --all uses. */
-	runLiveReadback?: (bead: string) => Promise<LoopCloseLiveVisit>;
+	runLiveReadback?: (bead: string, ref?: LoopCloseLiveRef) => Promise<LoopCloseLiveVisit>;
 	/** Lifecycle manifest path; default docs/lifecycle.json under the run repo. */
 	lifecycleManifestPath?: string;
 }
@@ -165,6 +167,29 @@ interface CodeStats { minTs: number; maxTs: number }
 
 /** A stable per-key label lets a later run adopt the bead even when the state file is lost. */
 /** Bead ids the tracker's BR_CREATE_POSSIBLE_DUPLICATE refusal lists, one per `  <id> (<score>): <title>` line. */
+/** LIVECLOSEFLEET1: append tracker context without ever replacing or shortening existing description text. */
+export function appendBeadDescription(existing: string | null | undefined, addition: string): string {
+	const base = existing ?? "";
+	const extra = addition.replace(/\s+$/, "");
+	if (extra === "") return base;
+	if (base === "") return extra;
+	if (base.includes(extra)) return base;
+	const separator = base.endsWith("\n\n") ? "" : base.endsWith("\n") ? "\n" : "\n\n";
+	return `${base}${separator}${extra}`;
+}
+
+function beadDescriptionFromShow(stdout: string): string | null {
+	try {
+		const doc: unknown = JSON.parse(stdout);
+		const row: unknown = Array.isArray(doc) ? doc[0] : doc !== null && typeof doc === "object" && "issues" in doc && Array.isArray((doc as { issues?: unknown }).issues)
+			? (doc as { issues: unknown[] }).issues[0] : doc;
+		return row !== null && typeof row === "object" && "description" in row && typeof (row as { description?: unknown }).description === "string"
+			? (row as { description: string }).description : null;
+	} catch {
+		return null;
+	}
+}
+
 export function duplicateMatchIds(stderr: string): string[] {
 	const ids: string[] = [];
 	for (const line of stderr.split("\n")) {
@@ -380,27 +405,28 @@ async function defaultReadServiceStatus(deps: LoopCloseDeps): Promise<LoopCloseS
 	return states;
 }
 
-/** Production list seam: the liveReadbackAll discovery query, verbatim. */
-async function defaultListLiveReadbacks(runBr: (argv: string[]) => Promise<LoopCloseBrResult>): Promise<string[]> {
-	const listed = await runBr(["list", "--status", "open", "--label", LIVE_READBACK_LABEL, "--limit", "0", "--json"]);
-	if (listed.rc !== 0) throw new Error(`br list rc ${listed.rc}: ${listed.stderr.slice(0, 200)}`);
-	let doc: unknown = null;
-	try {
-		doc = JSON.parse(listed.stdout);
-	} catch {
-		throw new Error(`br list printed no JSON: ${listed.stdout.slice(0, 200)}`);
-	}
-	const rows: unknown = doc !== null && typeof doc === "object" && "issues" in doc ? doc.issues : doc;
-	if (!Array.isArray(rows)) throw new Error("br list printed no issue rows");
-	return rows
-		.map(row => row !== null && typeof row === "object" && "id" in row && typeof row.id === "string" ? row.id : "")
-		.filter(id => id !== "")
-		.sort();
+/** Production list seam: the liveReadbackAll discovery query across the configured fleet. */
+async function defaultListLiveReadbacks(deps: LoopCloseDeps): Promise<LoopCloseLiveTarget[]> {
+	const discovered = await discoverLiveReadbacks({ repo: deps.repo, actor: deps.actor, env: deps.env });
+	if (!discovered.ok) throw new Error(discovered.log || "live-readback discovery failed");
+	return discovered.targets.map(target => ({
+		bead: target.bead,
+		repo: target.repo,
+		...(target.trackerRepo === undefined ? {} : { trackerRepo: target.trackerRepo }),
+	}));
 }
 
-/** Production visit seam: verify.ts liveReadback, the same per-bead fn --all uses. */
-async function defaultRunLiveReadback(bead: string, deps: LoopCloseDeps): Promise<LoopCloseLiveVisit> {
-	const result = await liveReadback({ repo: deps.repo, actor: deps.actor, env: deps.env, bead });
+/** Production visit seam: verify.ts liveReadback with the read-only argv allowlist, the same per-bead fn --all uses. */
+async function defaultRunLiveReadback(bead: string, ref: LoopCloseLiveRef | undefined, deps: LoopCloseDeps): Promise<LoopCloseLiveVisit> {
+	const result = await liveReadback({
+		repo: ref?.repo ?? deps.repo,
+		...(ref?.trackerRepo === undefined ? {} : { trackerRepo: ref.trackerRepo }),
+		actor: deps.actor,
+		env: deps.env,
+		bead,
+		readOnlyAllowlist: true,
+	});
+	if (result.code === "NOT_ALLOWLISTED") return { ok: false, detail: result.log };
 	return { ok: result.ok };
 }
 
@@ -447,8 +473,8 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 	const deadline = deps.capMs === undefined ? null : clock() + deps.capMs;
 	const runBr = deps.runBr ?? ((argv: string[]) => defaultRunBr(argv, deps));
 	const readServiceStatus = deps.readServiceStatus ?? (() => defaultReadServiceStatus(deps));
-	const listLiveReadbacks = deps.listLiveReadbacks ?? (() => defaultListLiveReadbacks(runBr));
-	const runLiveReadback = deps.runLiveReadback ?? ((bead: string) => defaultRunLiveReadback(bead, deps));
+	const listLiveReadbacks = deps.listLiveReadbacks ?? (() => defaultListLiveReadbacks(deps));
+	const runLiveReadback = deps.runLiveReadback ?? ((bead: string, ref?: LoopCloseLiveRef) => defaultRunLiveReadback(bead, ref, deps));
 	const { quietCodes, newCodes } = summarizeLedger(readLedgerLines(deps.ledgerPath, findings, deps.ledgerMaxBytes), nowMs);
 	const result: LoopCloseResult = {
 		ok: true, quietCodes, redFiled: [], redUpdated: [],
@@ -494,13 +520,37 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		}
 	};
 
+	const refreshBead = async (key: string, id: string, description: string, note: string, updated: string[]): Promise<void> => {
+		const shown = await runBr(["show", id, "--json"]);
+		let merged: string | null = null;
+		if (shown.rc === 0) {
+			const current = beadDescriptionFromShow(shown.stdout);
+			if (current !== null) {
+				const combined = appendBeadDescription(current, description);
+				if (combined !== current) merged = combined;
+			}
+		}
+		const noteArgv = ["update", id, "--append-notes", note, "--actor", deps.actor];
+		if (merged !== null) {
+			const refreshed = await runBr(["update", id, "--description", merged, "--append-notes", note, "--actor", deps.actor]);
+			if (refreshed.rc === 0) {
+				updated.push(id);
+				return;
+			}
+			const noteOnly = await runBr(noteArgv);
+			if (noteOnly.rc === 0) updated.push(id);
+			findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${id} description refresh not recorded (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
+			return;
+		}
+		const refreshed = await runBr(noteArgv);
+		if (refreshed.rc === 0) updated.push(id);
+		else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${id} not refreshed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
+	};
 	const fileOrUpdate = async (key: string, title: string, description: string, acceptance: string, note: string,
 		filed: string[], updated: string[]): Promise<void> => {
 		const existing = state.filed[key];
 		if (existing !== undefined) {
-			const refreshed = await runBr(["update", existing, "--append-notes", note, "--actor", deps.actor]);
-			if (refreshed.rc === 0) updated.push(existing);
-			else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${existing} not refreshed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
+			await refreshBead(key, existing, description, note, updated);
 			return;
 		}
 		const label = stableLabelFor(key);
@@ -510,11 +560,7 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		if (adopted !== undefined) {
 			state.filed[key] = adopted.id;
 			persist(`adopting ${key}`);
-			if (adopted.status === "open") {
-				const refreshed = await runBr(["update", adopted.id, "--append-notes", note, "--actor", deps.actor]);
-				if (refreshed.rc === 0) updated.push(adopted.id);
-				else findings.push(`TRACKER_UPDATE_FAILED: ${key} bead ${adopted.id} not refreshed (rc ${String(refreshed.rc)}): ${refreshed.stderr.slice(0, 300)}`);
-			}
+			if (adopted.status === "open") await refreshBead(key, adopted.id, description, note, updated);
 			return;
 		}
 		const createArgv = ["create", title, "-t", "task", "-l", `${LOOP_CLOSE_LABEL},${label}`,
@@ -636,16 +682,19 @@ export async function runLoopClose(deps: LoopCloseDeps): Promise<LoopCloseResult
 		const beads = await listLiveReadbacks();
 		let visited = 0;
 		let allOk = true;
-		for (const bead of beads) {
+		for (const target of beads) {
 			if (deadline !== null && clock() >= deadline) break;
+			const ref: LoopCloseLiveRef = typeof target === "string" ? { bead: target } : target;
 			try {
-				const visit = await runLiveReadback(bead);
+				const visit = await runLiveReadback(ref.bead, ref);
 				visited += 1;
 				if (!visit.ok) allOk = false;
+				if (visit.detail !== undefined && visit.detail !== "")
+					findings.push(`LIVE_READBACK_NOT_RUN: ${ref.bead}: ${visit.detail.slice(0, 500)}`);
 			} catch (error) {
 				visited += 1;
 				allOk = false;
-				findings.push(`LIVE_READBACK_FAILED: ${bead} threw: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
+				findings.push(`LIVE_READBACK_FAILED: ${ref.bead} threw: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 			}
 		}
 		result.liveReadback = { ok: allOk, visited, skipped: beads.length - visited };

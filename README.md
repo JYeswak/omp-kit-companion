@@ -232,8 +232,8 @@ Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 Install previews diffs, keeps backups, and retires definitions.
 
 Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
-The job appends tracker notes without changing existing descriptions. New refusal
-codes appear in its run receipt; it sends no notifications.
+It only appends notes/descriptions, runs fleet readbacks with read-only allowlisted
+replays, and reports refusals in its receipt.
 
 `loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
 ledger was unavailable or truncated. Inactivity is diagnostic only: the job
@@ -501,7 +501,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit planning` | `planning score\|skills\|convert\|adopt\|round\|kickoff\|prompt\|reviews` | Planning diagnostics and skills. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml`; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
-| `omp-kit verify` | `verify BEAD --export SHA` · `verify --record COMMAND [--expect-text TEXT]` | Non-author close after exact-export replay. Another-bead export admitted only with non-author approval naming BEAD and export plus close-gate pass; close reason records delivered-by and approver. Active beads require `in_review`; open beads supported. `--record` proposes a box; `--expect-text` requires output. | `omp-kit verify x` |
+| `omp-kit verify` | `verify BEAD --export SHA` · `verify --record COMMAND [--expect-text TEXT]` · `verify --live-readback --all` | Non-author close after exact-export replay; another-bead export needs BEAD+export approval and close-gate pass. Active need `in_review`; open works. `--record` proposes a box; `--expect-text` requires output. `--live-readback --all` checks fleet repos with read-only allowlisted replays. | `omp-kit verify x` |
 | `omp-kit verify migration-count` | `verify migration-count --tracker PATH [--tracker PATH ...] [--json]` | Count active acceptance boxes needing an explicit outcome. Reads trackers without syncing or executing them; unreadable trackers count nothing. | `omp-kit verify migration-count --tracker ~/Developer/omp-kit --json` |
 | `omp-kit verify ledger` | `verify ledger rebind --reason volume-migration` | Rebind from Time Machine originals, or use `--new-epoch` to archive the old pages and mark earlier coverage unknown. | `omp-kit verify ledger rebind --help` |
 | `omp-kit slice-verify` | `slice-verify --overlay PATH [--test FILE...]` | Base-vs-overlay verdict | `omp-kit slice-verify --overlay src/next.ts --test tests/cli/next.test.ts` |
