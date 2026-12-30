@@ -42,7 +42,7 @@ jsonnoisy)
 	exit $rc;;
 jsonother)
 	echo '{"type":"message_update","text":"I am fixing usage_limit_reached handling"}'
-	echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"500 internal server error"}}'
+	echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"error: build step failed with a work error"}}'
 	exit 1;;
 esac
 exec "${h.bin}/omp.base" "$@"
