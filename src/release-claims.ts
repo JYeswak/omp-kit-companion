@@ -335,3 +335,150 @@ export function probeRuntimeDelivery(installedTree: string): RuntimeDeliveryProb
 		delivered,
 	};
 }
+
+// RELNOTES3 (ompkit-zum7i.275.3): budget-pause and daemon-restore continuity
+// after an update. A state fixture carries the observed before/after states;
+// release-note claims that a goal stays budget-paused across an update, or
+// that a daemon restore keeps its paused/active state, are checked against
+// those fixture states rather than against the notes.
+export type ContinuityPauseState = "paused" | "active";
+
+export interface GoalBudgetSnapshot {
+	status: ContinuityPauseState;
+	pause_reason: string | null;
+}
+
+export interface DaemonSnapshot {
+	status: ContinuityPauseState;
+}
+
+export interface ContinuityFixture {
+	update: {
+		before: GoalBudgetSnapshot;
+		after: GoalBudgetSnapshot;
+	};
+	daemon_restore: {
+		before: DaemonSnapshot;
+		after: DaemonSnapshot;
+	};
+}
+
+export interface ContinuityProbeResult {
+	status: "ACCEPTED" | "REFUSED";
+	accepted: boolean;
+	fixture: string;
+	reasons: string[];
+	continuity: {
+		update: { before: GoalBudgetSnapshot | null; after: GoalBudgetSnapshot | null };
+		daemon_restore: { before: DaemonSnapshot | null; after: DaemonSnapshot | null };
+	};
+}
+
+const CONTINUITY_PAUSE_STATES = new Set<string>(["paused", "active"]);
+
+function parseGoalSnapshot(value: unknown, label: string, reasons: string[]): GoalBudgetSnapshot | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		reasons.push(`${label} must be a JSON object`);
+		return null;
+	}
+	const record = value as Record<string, unknown>;
+	const status = record.status;
+	const pauseReason = record.pause_reason;
+	if (typeof status !== "string" || !CONTINUITY_PAUSE_STATES.has(status)) {
+		reasons.push(`${label}.status must be "paused" or "active"`);
+		return null;
+	}
+	if (pauseReason !== null && typeof pauseReason !== "string") {
+		reasons.push(`${label}.pause_reason must be a string or null`);
+		return null;
+	}
+	return { status: status as ContinuityPauseState, pause_reason: pauseReason };
+}
+
+function parseDaemonSnapshot(value: unknown, label: string, reasons: string[]): DaemonSnapshot | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		reasons.push(`${label} must be a JSON object`);
+		return null;
+	}
+	const record = value as Record<string, unknown>;
+	const status = record.status;
+	if (typeof status !== "string" || !CONTINUITY_PAUSE_STATES.has(status)) {
+		reasons.push(`${label}.status must be "paused" or "active"`);
+		return null;
+	}
+	return { status: status as ContinuityPauseState };
+}
+
+/**
+ * Probe a continuity fixture for the two post-update guarantees: a goal held
+ * by a budget pause before an update is still paused with the same pause
+ * reason after it, and a daemon restore preserves the daemon's paused/active
+ * state. A fixture whose recorded after-state lost the pause is refused with
+ * the reason it was lost.
+ */
+export function probeContinuity(fixturePath: string): ContinuityProbeResult {
+	const reasons: string[] = [];
+	const continuity: ContinuityProbeResult["continuity"] = {
+		update: { before: null, after: null },
+		daemon_restore: { before: null, after: null },
+	};
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(fixturePath, "utf8"));
+	} catch (error) {
+		const code = (error as { code?: string } | undefined)?.code;
+		reasons.push(code === "ENOENT" ? `continuity fixture is missing: ${fixturePath}` : "continuity fixture is unreadable or not valid JSON");
+		parsed = undefined;
+	}
+	if (parsed !== undefined) {
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+			reasons.push("continuity fixture must be a JSON object");
+		} else {
+			const record = parsed as Record<string, unknown>;
+			const update = record.update;
+			const restore = record.daemon_restore;
+			if (typeof update !== "object" || update === null || Array.isArray(update)) {
+				reasons.push("continuity fixture.update must be a JSON object");
+			} else {
+				const before = parseGoalSnapshot((update as Record<string, unknown>).before, "continuity fixture.update.before", reasons);
+				const after = parseGoalSnapshot((update as Record<string, unknown>).after, "continuity fixture.update.after", reasons);
+				continuity.update = { before, after };
+				if (before && before.status !== "paused") {
+					reasons.push("continuity fixture.update.before is not a paused goal");
+				} else if (before && before.pause_reason !== "budget") {
+					reasons.push("continuity fixture.update.before is not a budget pause");
+				}
+				if (before && before.status === "paused" && after) {
+					if (after.status !== "paused") {
+						reasons.push("goal budget-pause was lost after update");
+					} else if (after.pause_reason !== before.pause_reason) {
+						reasons.push("goal budget pause reason changed after update");
+					}
+				}
+			}
+			if (typeof restore !== "object" || restore === null || Array.isArray(restore)) {
+				reasons.push("continuity fixture.daemon_restore must be a JSON object");
+			} else {
+				const before = parseDaemonSnapshot((restore as Record<string, unknown>).before, "continuity fixture.daemon_restore.before", reasons);
+				const after = parseDaemonSnapshot((restore as Record<string, unknown>).after, "continuity fixture.daemon_restore.after", reasons);
+				continuity.daemon_restore = { before, after };
+				if (before && after && before.status !== after.status) {
+					reasons.push(
+						before.status === "paused"
+							? "daemon restore lost paused state"
+							: "daemon restore lost active state",
+					);
+				}
+			}
+		}
+	}
+
+	const accepted = reasons.length === 0;
+	return {
+		status: accepted ? "ACCEPTED" : "REFUSED",
+		accepted,
+		fixture: fixturePath,
+		reasons,
+		continuity,
+	};
+}
