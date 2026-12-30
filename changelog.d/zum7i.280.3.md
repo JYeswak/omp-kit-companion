@@ -1,0 +1,1 @@
+- Monthly gate review now consumes only the gate-events rollup: `scripts/gate_review.py --rollup PATH` emits deterministic per-gate `keep`/`retire`/`tune` decisions and a summary, retiring zero-fire gates, tuning gates with refusal rate >= 50% or cost >= 1.0s, and keeping the rest.
