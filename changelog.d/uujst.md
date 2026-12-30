@@ -1,0 +1,1 @@
+- Refuse a break-glass `omp-kit land` that touches a HIGH-risk gate or authority path with `LAND_REVIEW_REQUIRED` unless a non-author recorded an `APPROVE` for the exact full-index binary diff sha256 or the commit carries a `--review auto` binding; LOW-risk land is unchanged (LANDGLASS1).
