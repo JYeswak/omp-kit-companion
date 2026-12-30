@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { run } from "../../src/kitlib/run.ts";
+import { run, runSync } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 // Runtime-selected path: the planted box points MINE_PATTERNS_MODULE at the parent's absent module.
-const { loadRegistry, minePatterns } = await import(process.env.MINE_PATTERNS_MODULE ?? "../../src/mine-patterns.ts");
+const { loadRegistry, minePatterns, mineTestRunnerSkips } = await import(process.env.MINE_PATTERNS_MODULE ?? "../../src/mine-patterns.ts");
 const cli = realpathSync(resolve(import.meta.dir, "../../src/cli.ts"));
 
 let scratch = "", number = 0;
@@ -116,5 +116,79 @@ describe("S0 registry and native inputs", () => {
 		const quiet = fixture();
 		quiet.put("a", "s.jsonl", [quiet.header("s1"), result("c1", "all required checks passed")]);
 		expect((await cliRun(quiet)).rc).toBe(0);
+	});
+});
+
+describe("P20b test-runner skips", () => {
+	test("planted pytest skip, bun skip and CI deselect are found once with commit and path only; a reviewed skip linked to a bead is quiet", async () => {
+		const repo = join(scratch, `repo-${++number}`);
+		mkdirSync(repo, { recursive: true });
+		const put = (rel: string, content: string) => {
+			const path = join(repo, rel);
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, content);
+		};
+		const git = (...args: string[]): string => {
+			const out = runSync(["git", "-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+				"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+				env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, deadline_s: fixtureDeadlineS(10) });
+			if (out.rc !== 0) throw new Error(`git ${args.join(" ")}: ${Buffer.from(out.stderr).toString()}`);
+			return Buffer.from(out.stdout).toString().trim();
+		};
+		const commit = (message: string): string => { git("add", "-A"); git("commit", "-qm", message); return git("rev-parse", "HEAD"); };
+		git("init", "-q", "-b", "main");
+		put("tests/test_alpha.py", "def test_alpha():\n    assert True\n");
+		put("tests/test_beta.py", "def test_beta():\n    assert True\n");
+		put("tests/runner.test.ts", 'import { test } from "bun:test";\ntest("runner", () => {\n  expect(1).toBe(1);\n});\n');
+		put(".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: pytest tests\n");
+		const base = commit("baseline required tests");
+
+		put("tests/test_alpha.py", '@pytest.mark.skip(reason="flaky")\ndef test_alpha():\n    assert True\n');
+		const pySkip = commit("[test] skip flaky alpha");
+
+		put(".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: pytest tests --deselect tests/test_beta.py::test_beta\n");
+		const ciDeselect = commit("[ci] deselect beta");
+
+		put("tests/runner.test.ts", 'import { test } from "bun:test";\ntest.skip("runner", () => {\n  expect(1).toBe(1);\n});\n');
+		const bunSkip = commit("[test] skip bun runner");
+
+		put("tests/test_beta.py", '# reviewed-skip: ompkit-review1\n@pytest.mark.skip(reason="approved")\ndef test_beta():\n    assert True\n');
+		put(".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: pytest tests --ignore tests/test_alpha.py  # reviewed-skip: ompkit-review1\n");
+		const reviewed = commit("[test] reviewed skips ompkit-review1");
+
+		const report = mineTestRunnerSkips({ project: repo });
+		const expected = [
+			{ commit: ciDeselect, path: ".github/workflows/ci.yml" },
+			{ commit: bunSkip, path: "tests/runner.test.ts" },
+			{ commit: pySkip, path: "tests/test_alpha.py" },
+		].sort((a, b) => a.commit.localeCompare(b.commit) || a.path.localeCompare(b.path));
+		expect(report.overall).toBe("FINDINGS");
+		expect(report.receipt).toEqual({ commits_read: 5, complete: true });
+		expect(report.findings).toEqual(expected);
+		for (const finding of report.findings) expect(Object.keys(finding).sort()).toEqual(["commit", "path"]);
+		expect(report.findings.some(finding => finding.commit === base || finding.commit === reviewed)).toBe(false);
+		expect(report.findings.filter(finding => finding.commit === pySkip && finding.path === "tests/test_alpha.py")).toHaveLength(1);
+		expect(report.findings.filter(finding => finding.commit === ciDeselect && finding.path === ".github/workflows/ci.yml")).toHaveLength(1);
+
+		const reviewedOnly = join(scratch, `repo-reviewed-${++number}`);
+		mkdirSync(reviewedOnly, { recursive: true });
+		const gitIn = (...args: string[]): string => {
+			const out = runSync(["git", "-C", reviewedOnly, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+				"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+				env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, deadline_s: fixtureDeadlineS(10) });
+			if (out.rc !== 0) throw new Error(`git ${args.join(" ")}: ${Buffer.from(out.stderr).toString()}`);
+			return Buffer.from(out.stdout).toString().trim();
+		};
+		const putIn = (rel: string, content: string) => { const path = join(reviewedOnly, rel); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); };
+		gitIn("init", "-q", "-b", "main");
+		putIn("tests/test_reviewed.py", "def test_reviewed():\n    assert True\n");
+		gitIn("add", "-A");
+		gitIn("commit", "-qm", "baseline");
+		putIn("tests/test_reviewed.py", '# reviewed-skip: ompkit-review1\n@pytest.mark.skip(reason="approved")\ndef test_reviewed():\n    assert True\n');
+		gitIn("add", "-A");
+		gitIn("commit", "-qm", "reviewed skip\n\nSkip-Reviewed: ompkit-review1");
+		const quiet = mineTestRunnerSkips({ project: reviewedOnly });
+		expect(quiet.overall).toBe("QUIET");
+		expect(quiet.findings).toEqual([]);
 	});
 });

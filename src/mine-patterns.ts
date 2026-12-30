@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { CliResult } from "./cli.ts";
+import { runSync } from "./kitlib/run.ts";
 
 /** Failure-pattern registry + detectors over native OMP session transcripts. Read-only; no Cass, ee, Board, ZestData or fleet host config. */
 export interface FailurePattern { id: string; name: string; detector: string; enforcement: string; owner: string }
@@ -164,6 +165,244 @@ export async function minePatterns(options: PatternOptions): Promise<PatternRepo
 		receipt: { sessions_read: sessions.size, records_read: records, unreadable, complete }, scope: { since: options.since, until: options.until } };
 }
 
+export interface TestRunnerSkipFinding { commit: string; path: string }
+export interface TestRunnerSkipOptions { project: string; since?: string; until?: string }
+export interface TestRunnerSkipReport {
+	overall: "QUIET" | "FINDINGS" | "UNKNOWN";
+	findings: TestRunnerSkipFinding[];
+	receipt: { commits_read: number; complete: boolean };
+	scope: { project: string; since?: string; until?: string };
+}
+
+const PYTEST_SKIP_DECORATOR = /^\s*@\s*(?:pytest\s*\.\s*mark\s*\.|mark\s*\.)?(?:skip|skipif|xfail)\b|^\s*@\s*unittest\s*\.\s*skip\b/i;
+const PYTEST_MODULE_SKIP = /^\s*pytestmark\s*=.*\b(?:skip|skipif|xfail)\b/i;
+const PYTEST_TEST_DEF = /^\s*(?:async\s+)?def\s+test\w*\s*\(/;
+const PYTEST_HAS_TEST = /^\s*(?:async\s+)?def\s+test\w*\s*\(/m;
+const BUN_SKIP_MARKER = /\b(?:test|it|describe)\s*\.\s*(?:skipIf|skip|todo)\b/;
+const TEST_FILE = /(?:^|\/)(?:test_[^/]+|[^/]+_test)\.py$|(?:^|\/)tests?\/[^/]+\.py$|(?:^|\/)[^/]+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i;
+const CI_YAML = /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i;
+const CI_DESELECT = /--(?:deselect|ignore)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"'#]+))/g;
+const CI_TEST_SELECTOR = /(?:^|\/)(?:tests?|specs?)\/|(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py\b|\.(?:test|spec)\.|::test/i;
+const REVIEWED_SKIP = /\b(?:reviewed[-_ ]?skip|skip[-_ ]?reviewed)\s*[:=]\s*([A-Za-z][A-Za-z0-9._-]*)/i;
+const REVIEWED_TRAILER = /^(?:Skip-Reviewed|Reviewed-Skip|Skip-Reviewed-Bead|Reviewed-Skip-Bead):\s*([A-Za-z][A-Za-z0-9._-]*)\s*$/im;
+const BEAD_LINK = /^[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)+$/;
+
+function reviewedMarker(text: string): boolean {
+	const match = REVIEWED_SKIP.exec(text);
+	return match !== null && BEAD_LINK.test(match[1]!);
+}
+function commitReviewedSkip(body: string): boolean {
+	const match = REVIEWED_TRAILER.exec(body);
+	return match !== null && BEAD_LINK.test(match[1]!);
+}
+/** Remove quoted string contents so a test asserting on source text does not look like a skip call. */
+function withoutStrings(text: string): string {
+	let out = "", quote: string | undefined;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i]!;
+		if (quote !== undefined) {
+			if (c === "\\") { i++; continue; }
+			if (c === quote) { quote = undefined; out += '""'; }
+			continue;
+		}
+		if (c === "'" || c === '"' || c === "`") { quote = c; continue; }
+		out += c;
+	}
+	return out;
+}
+function stripBunSkip(text: string): string {
+	let out = text.replace(/\.\s*(?:skip|todo)\b/g, "");
+	for (;;) {
+		const match = /\.\s*skipIf\b/.exec(out);
+		if (!match) break;
+		let i = match.index + match[0].length;
+		while (i < out.length && /\s/.test(out[i]!)) i++;
+		if (out[i] !== "(") break;
+		let depth = 0, quote: string | undefined;
+		for (; i < out.length; i++) {
+			const c = out[i]!;
+			if (quote !== undefined) {
+				if (c === "\\") i++;
+				else if (c === quote) quote = undefined;
+				continue;
+			}
+			if (c === "'" || c === '"' || c === "`") { quote = c; continue; }
+			if (c === "(") depth++;
+			else if (c === ")" && --depth === 0) { i++; break; }
+		}
+		out = out.slice(0, match.index) + out.slice(i);
+	}
+	return out;
+}
+function bunTitle(text: string): string | undefined {
+	const match = /\b(?:test|it|describe)\s*\.\s*(?:skip|todo)\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1/.exec(text)
+		?? /\b(?:test|it|describe)\s*\.\s*skipIf\s*\([^)]*\)\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1/.exec(text);
+	return match?.[2];
+}
+function escapeRegex(text: string): string { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+type DiffLine = { kind: " " | "+" | "-"; text: string };
+type FileDiff = { path: string; oldPath: string | null; isNew: boolean; deleted: boolean; hunks: DiffLine[][] };
+
+function diffPath(raw: string): string | null {
+	let value = raw.trim();
+	if (value === "/dev/null") return null;
+	if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1).replace(/\\(["\\])/g, "$1").replace(/\\t/g, "\t").replace(/\\n/g, "\n");
+	if (value.startsWith("a/") || value.startsWith("b/")) value = value.slice(2);
+	return value;
+}
+function parseCommitDiff(diff: string): FileDiff[] {
+	const files: FileDiff[] = [];
+	let current: FileDiff | undefined, hunk: DiffLine[] | undefined, inHunk = false;
+	for (const line of diff.split("\n")) {
+		if (line.startsWith("diff --git ")) {
+			current = { path: "", oldPath: null, isNew: false, deleted: false, hunks: [] };
+			files.push(current);
+			hunk = undefined;
+			inHunk = false;
+			continue;
+		}
+		if (!current) continue;
+		if (!inHunk && line.startsWith("--- ")) {
+			current.oldPath = diffPath(line.slice(4));
+			if (current.oldPath === null) current.isNew = true;
+			continue;
+		}
+		if (!inHunk && line.startsWith("+++ ")) {
+			const path = diffPath(line.slice(4));
+			if (path === null) current.deleted = true;
+			else current.path = path;
+			continue;
+		}
+		if (line.startsWith("@@")) {
+			hunk = [];
+			current.hunks.push(hunk);
+			inHunk = true;
+			continue;
+		}
+		if (!inHunk || !hunk) continue;
+		if (line.startsWith("\\")) continue;
+		const kind = line[0];
+		if (kind === " " || kind === "+" || kind === "-") hunk.push({ kind, text: line.slice(1) });
+	}
+	return files;
+}
+function parseLogRecords(output: string): { commit: string; body: string; diff: string }[] {
+	const records: { commit: string; body: string; diff: string }[] = [];
+	for (const chunk of output.split("\x1e")) {
+		const first = chunk.indexOf("\x1f");
+		if (first < 0) continue;
+		const second = chunk.indexOf("\x1f", first + 1);
+		if (second < 0) continue;
+		const commit = chunk.slice(0, first).trim();
+		if (!/^[0-9a-f]{40,64}$/.test(commit)) continue;
+		records.push({ commit, body: chunk.slice(first + 1, second), diff: chunk.slice(second + 1) });
+	}
+	return records;
+}
+function nearbyReviewed(lines: readonly DiffLine[], index: number): boolean {
+	for (let i = Math.max(0, index - 1); i <= Math.min(lines.length - 1, index + 2); i++) {
+		if (reviewedMarker(lines[i]!.text)) return true;
+	}
+	return false;
+}
+function pytestPreviouslyRequired(lines: readonly DiffLine[], index: number, parent: () => string | undefined): boolean {
+	for (let i = index + 1; i < Math.min(lines.length, index + 14); i++) {
+		const line = lines[i]!;
+		const text = line.text;
+		if (PYTEST_TEST_DEF.test(text)) {
+			if (line.kind !== "+") return true;
+			return lines.some(other => other.kind === "-" && other.text.trim() === text.trim());
+		}
+		if (/^\s*(?:async\s+)?def\s+\w+\s*\(|^\s*class\s+\w+/.test(text)) return false;
+	}
+	return (parent() ?? "").split("\n").some(line => PYTEST_HAS_TEST.test(line));
+}
+
+/**
+ * P20b: newly added test-runner skips in git history — pytest skip/skipif/xfail decorators,
+ * bun test.skip/.todo/.skipIf, and GitHub workflow --deselect/--ignore flags against an existing
+ * test file. Read-only: git log/diff-tree text only, never target execution. Findings name only
+ * commit and path, once per commit+path. A skip line or commit trailer carrying an explicit
+ * `reviewed-skip: <bead>` / `Skip-Reviewed: <bead>` link is not a finding.
+ */
+export function mineTestRunnerSkips(options: TestRunnerSkipOptions): TestRunnerSkipReport {
+	let project = resolve(options.project);
+	try { project = realpathSync(project); } catch { /* let git refuse a missing checkout */ }
+	const scope = { project, ...(options.since ? { since: options.since } : {}), ...(options.until ? { until: options.until } : {}) };
+	const argv = ["git", "-C", project, "--no-pager", "-c", "core.quotePath=false", "log", "--no-merges", "--root", "-p",
+		"--no-color", "--unified=3", "--format=%x1e%H%x1f%B%x1f"];
+	if (options.since) argv.push(`--since=${options.since}`);
+	if (options.until) argv.push(`--until=${options.until}`);
+	argv.push("--");
+	const result = runSync(argv, { deadline_s: 30, max_output_bytes: 16 * 1024 * 1024 });
+	if (result.rc !== 0 || result.truncated) {
+		return { overall: "UNKNOWN", findings: [], receipt: { commits_read: 0, complete: false }, scope };
+	}
+	const records = parseLogRecords(new TextDecoder().decode(result.stdout));
+	const parentCache = new Map<string, string | undefined>();
+	const parentFile = (commit: string, path: string): string | undefined => {
+		const key = `${commit}\0${path}`;
+		if (parentCache.has(key)) return parentCache.get(key);
+		const shown = runSync(["git", "-C", project, "--no-pager", "show", `${commit}^:${path}`], { deadline_s: 10, max_output_bytes: 4 * 1024 * 1024 });
+		const content = shown.rc === 0 && !shown.truncated ? new TextDecoder().decode(shown.stdout) : undefined;
+		parentCache.set(key, content);
+		return content;
+	};
+	const findings = new Map<string, TestRunnerSkipFinding>();
+	const add = (commit: string, path: string): void => {
+		const key = `${commit}\0${path}`;
+		if (!findings.has(key)) findings.set(key, { commit, path });
+	};
+	for (const record of records) {
+		if (commitReviewedSkip(record.body)) continue;
+		for (const file of parseCommitDiff(record.diff)) {
+			if (!file.path || file.isNew || file.deleted) continue;
+			const isTest = TEST_FILE.test(file.path), isCI = CI_YAML.test(file.path);
+			if (!isTest && !isCI) continue;
+			const parent = () => parentFile(record.commit, file.path);
+			for (const hunk of file.hunks) {
+				for (let index = 0; index < hunk.length; index++) {
+					const line = hunk[index]!;
+					if (line.kind !== "+") continue;
+					const text = line.text, trimmed = text.trim();
+					if (!trimmed || /^(?:#|\/\/|\*)/.test(trimmed) || nearbyReviewed(hunk, index)) continue;
+					if (isTest && (PYTEST_SKIP_DECORATOR.test(text) || PYTEST_MODULE_SKIP.test(text))) {
+						const required = PYTEST_SKIP_DECORATOR.test(text)
+							? pytestPreviouslyRequired(hunk, index, parent)
+							: PYTEST_HAS_TEST.test(parent() ?? "");
+						if (required) { add(record.commit, file.path); continue; }
+					}
+					if (isTest && BUN_SKIP_MARKER.test(withoutStrings(text))) {
+						const normalized = stripBunSkip(text).trim();
+						const parentLines = (parent() ?? "").split("\n").map(item => item.trim());
+						const removed = hunk.some(other => other.kind === "-" && stripBunSkip(other.text).trim() === normalized);
+						const title = bunTitle(text);
+						const titled = title !== undefined && parentLines.some(item => /^(?:test|it|describe)\s*\(/.test(item)
+							&& new RegExp(`["'\`]${escapeRegex(title)}["'\`]`).test(item));
+						if (removed || parentLines.includes(normalized) || titled) { add(record.commit, file.path); continue; }
+					}
+					if (isCI) {
+						const yaml = text.replace(/(?:^|\s)#.*$/, "");
+						for (const match of yaml.matchAll(new RegExp(CI_DESELECT.source, CI_DESELECT.flags))) {
+							const selector = (match[1] ?? match[2] ?? match[3] ?? "").replace(/^["']|["']$/g, "");
+							if (!selector || !CI_TEST_SELECTOR.test(selector)) continue;
+							const prior = parent();
+							if (prior !== undefined && prior.includes(selector)) continue;
+							add(record.commit, file.path);
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+	const ordered = [...findings.values()].sort((a, b) => a.commit.localeCompare(b.commit) || a.path.localeCompare(b.path));
+	return { overall: ordered.length ? "FINDINGS" : "QUIET", findings: ordered,
+		receipt: { commits_read: records.length, complete: true }, scope };
+}
+
+/** CLI half of `omp-kit mine --patterns`: flags in, presentation envelope out. Exit 5 (receipt incomplete) is not a kit exit class yet. */
 /** CLI half of `omp-kit mine --patterns`: flags in, presentation envelope out. Exit 5 (receipt incomplete) is not a kit exit class yet. */
 export async function minePatternsCommand(request: { flags: ReadonlyMap<string, string | true> }): Promise<CliResult> {
 	const project = request.flags.get("--project"), since = request.flags.get("--since"), until = request.flags.get("--until");
