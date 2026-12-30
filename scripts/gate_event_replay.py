@@ -16,6 +16,7 @@ import time
 
 import kitlib_jsonl
 import pysafe
+from gate_registry import REGISTRY_MODES, bounded_regular_read, run_registry_mode
 from kitlib_run import run
 
 LIMIT = 32768
@@ -26,27 +27,13 @@ SEAT_NAME_MAX_BYTES = 4096
 SESSION_HEAD_MAX_BYTES = 64 * 1024
 
 
-def _bounded_regular_read(path: Path, cap: int) -> bytes | None:
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size > cap:
-        return None
-    try:
-        with open(path, 'rb') as handle:
-            return handle.read(cap)
-    except OSError:
-        return None
-
-
 def stored_session_seat_name(env: dict[str, str]) -> str:
     """The seat-identity extension's stored name for this session, when env carries no AGENT_NAME."""
     session_id = env.get('PI_SESSION_ID', '').strip()
     if not session_id:
         session_file = env.get('PI_SESSION_FILE', '').strip()
         if session_file:
-            head = _bounded_regular_read(Path(session_file), SESSION_HEAD_MAX_BYTES)
+            head = bounded_regular_read(Path(session_file), SESSION_HEAD_MAX_BYTES)
             if head is not None:
                 for line in head.decode('utf-8', errors='replace').splitlines()[:24]:
                     if not line:
@@ -68,7 +55,7 @@ def stored_session_seat_name(env: dict[str, str]) -> str:
     xdg = env.get('XDG_STATE_HOME', '').strip()
     state_root = Path(xdg) / 'omp-kit' if xdg.startswith('/') else Path(home) / '.local' / 'state' / 'omp-kit'
     key = session_id if SEAT_SESSION_KEY_RE.fullmatch(session_id) else hashlib.sha256(session_id.encode('utf-8')).hexdigest()
-    raw = _bounded_regular_read(state_root / 'seat-names' / f'{key}.json', SEAT_NAME_MAX_BYTES)
+    raw = bounded_regular_read(state_root / 'seat-names' / f'{key}.json', SEAT_NAME_MAX_BYTES)
     if raw is None:
         return ''
     try:
@@ -717,6 +704,8 @@ if __name__ == '__main__':
     mode, *argv = sys.argv[1:]
     if mode == '--chain':
         sys.exit(run_chain(*argv[:2], argv[2:]))
+    if mode in REGISTRY_MODES:
+        run_registry_mode(mode, argv)
     # Standalone recorder is advisory; never print secrets, even on failure.
     if mode == '--record' and (policy := event_policy()):
         ledger, screen, repo = policy

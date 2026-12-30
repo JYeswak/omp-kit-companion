@@ -1,0 +1,1 @@
+- Gate events now resolve against `config/gate-registry.json`, which lists each gate with an owner. `scripts/gate_event_replay.py` validates the registry, checks one gate, and verifies a gate-events ledger; a missing or incomplete registry or an unregistered gate fails with exit 1. `GATE_REGISTRY` overrides the registry path.
