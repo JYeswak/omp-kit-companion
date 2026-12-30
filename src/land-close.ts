@@ -1,9 +1,9 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { run, runSync } from "./kitlib/run.ts";
 import { trailerBeads, verifyBead } from "./verify.ts";
 import type { VerifyResult } from "./verify.ts";
 import { landCommand, PIPELINE_LAND_ENV } from "./land.ts";
-import { findBoundAttempts, resumePublishedLand } from "./land-published-receipt.ts";
+import { findBoundAttempts, recoverLandJournal, resumePublishedLand } from "./land-published-receipt.ts";
 import { findCandidateReceipt, findPublishedReceipt, findTransportIntent, LAND_PUBLICATION_REF, readJournal, remoteTipHolds } from "./land-published-receipt.ts";
 import type { LandServicePlatform } from "./land.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -231,6 +231,46 @@ async function preDispatchResume(repo: string, candidate: string, actor: string,
 		}
 	}
 	return null;
+}
+
+/** The separately authorized `land journal recover` verb: compacts the publication journal without
+ * pushing, fetching, verifying or closing. Every refusal leaves the journal untouched. */
+export async function landJournalCommand(invoked: ParsedCommand, deps: { cwd?: () => string } = {}): Promise<CliResult> {
+	if (invoked.argument !== "recover") {
+		return {
+			code: 2,
+			data: { overall: "NOT_RUN" },
+			errors: [{ code: "UNKNOWN_SUBCOMMAND", message: `Unknown land journal action: ${invoked.argument ?? ""}`, remediation: "Run omp-kit land journal recover [--repo PATH] --json; nothing was changed." }],
+			verification: "NOT_RUN",
+		};
+	}
+	const repoFlag = invoked.flags.get("--repo");
+	const cwd = (deps.cwd ?? process.cwd)();
+	const repo = typeof repoFlag === "string" && repoFlag !== "" ? resolve(cwd, repoFlag) : cwd;
+	const result = await recoverLandJournal(repo);
+	if (!result.ok) {
+		const text = `land journal: refused (${result.reason}); nothing was changed`;
+		return {
+			code: 2,
+			data: { overall: "REFUSED", reason: result.reason, text },
+			errors: [{ code: "LAND_JOURNAL_RECOVERY_REFUSED", message: `land journal recovery refused: ${result.reason}`, remediation: "Resolve the named condition (corrupt/truncated/unknown journal or a held lock) and retry; no journal row was changed, and nothing was pushed, fetched, verified or closed." }],
+			verification: "NOT_RUN",
+		};
+	}
+	const text = `land journal: recovered preserved_rows=${result.preserved_rows} archived_rows=${result.archived_rows} archive=${result.archive_path}`;
+	return {
+		code: 0,
+		data: {
+			overall: "RECOVERED",
+			archive_path: result.archive_path,
+			preserved_rows: result.preserved_rows,
+			archived_rows: result.archived_rows,
+			archived_bytes: result.archived_bytes,
+			preserved_bytes: result.preserved_bytes,
+			text,
+		},
+		verification: "PERFORMED",
+	};
 }
 
 export async function landCommandWithClose(invoked: ParsedCommand, native?: LandServicePlatform, deps: LandCommandCloseDeps = {}): Promise<CliResult> {

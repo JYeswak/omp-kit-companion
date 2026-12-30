@@ -5,14 +5,15 @@
  */
 // Affected-test source dependencies: src/land.ts src/land-close.ts src/land-published-receipt.ts
 import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PIPELINE_LAND_ENV } from "../../src/land.ts";
 import { fleetLandLockScope, readFleetLandHolder } from "../../src/land-fleet-lock.ts";
 import { landCommandWithClose } from "../../src/land-close.ts";
 import type { ParsedCommand } from "../../src/cli.ts";
 import { approveFixture, fakeBr, inReview, installFixtureIdentity, restoreFixtureIdentity } from "./verify-fixture.ts";
-import { appendJournalRow, countTelemetryPublished, findBoundAttempts, journalLockPath, journalOwnerPath, readJournal, recordBoundTransportIntent, recordPublishedReceipt, recordTransportIntent, releaseJournalLock, resumePublishedLand, runPreTransportGate, takeJournalLock } from "../../src/land-published-receipt.ts";
+import { appendJournalRow, countTelemetryPublished, findBoundAttempts, journalLockResource, readJournal, recordBoundTransportIntent, recordPublishedReceipt, recordTransportIntent, resumePublishedLand, runPreTransportGate } from "../../src/land-published-receipt.ts";
+import { tryPrivateLock } from "../../src/kitlib/lock.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { exactParentRun, exactParentSetup, type ExactParentSetup } from "./land-exact-parent.helpers.ts";
@@ -573,53 +574,33 @@ test("journal lock ownership survives delayed holder", async () => {
 	const scratchDir = ownedTmp("land-lock-after-push-journal-lock").path;
 	mkdirSync(scratchDir, { recursive: true });
 	const setup = exactParentSetup();
-	const dir = dirname(journalPath(setup.work));
+	const path = journalPath(setup.work);
 	expect(recordTransportIntent(setup.work, { candidate: "seed", base: setup.base, publication_ref: PUBLICATION_REF, mode: "exact-parent" })).toBe(true);
-	// A live holder blocks a second take and a second append fail-closed, and the lock is untouched.
-	const tokenA = takeJournalLock(dir);
-	if (typeof tokenA !== "string") throw new Error("expected the first lock holder to hold a token");
-	expect(takeJournalLock(dir)).toBeNull();
-	expect(appendJournalRow(setup.work, { version: 1, event: "TRANSPORT_INTENT", at: new Date(0).toISOString(), elapsed_ms: 0, candidate: "blocked", base: setup.base, publication_ref: PUBLICATION_REF, mode: "exact-parent" })).toBe(false);
-	expect(existsSync(journalLockPath(dir))).toBe(true);
-	expect(readFileSync(journalOwnerPath(dir), "utf8")).toBe(tokenA);
-	// A wrong token never releases: only the owner can release.
-	expect(releaseJournalLock(dir, "not-the-owner")).toBe(false);
-	expect(existsSync(journalLockPath(dir))).toBe(true);
-	// A stale owner is never taken over: age cannot prove the holder is dead, so the lock stays
-	// and the aged holder's own release still works.
+	const blockedRow = { version: 1, event: "TRANSPORT_INTENT", at: new Date(0).toISOString(), elapsed_ms: 0, candidate: "blocked", base: setup.base, publication_ref: PUBLICATION_REF, mode: "exact-parent" };
+	// The kernel lock is exclusive: a live holder blocks a second take and a second append
+	// fail-closed, and the blocked append writes nothing.
+	const resource = journalLockResource(path);
+	const tokenA = tryPrivateLock(resource);
+	if (tokenA === null) throw new Error("expected the first kernel lock holder");
+	expect(tryPrivateLock(resource)).toBeNull();
+	const before = readFileSync(path);
+	expect(appendJournalRow(setup.work, blockedRow)).toBe(false);
+	expect(readFileSync(path).equals(before)).toBe(true);
+	// Age never authorizes a takeover: an aged lock file stays held and the blocked append still
+	// refuses, because only the kernel owner's release frees the flock.
 	const aged = new Date(Date.now() - 120_000);
-	utimesSync(journalOwnerPath(dir), aged, aged);
-	expect(takeJournalLock(dir)).toBeNull();
-	expect(existsSync(journalLockPath(dir))).toBe(true);
-	expect(releaseJournalLock(dir, tokenA)).toBe(true);
-	expect(existsSync(journalLockPath(dir))).toBe(false);
-	// An empty owner and a missing owner are both unknown ownership: fail closed, never resurrect.
-	const tokenC = takeJournalLock(dir);
-	if (typeof tokenC !== "string") throw new Error("expected a holder after the clean release");
-	writeFileSync(journalOwnerPath(dir), "");
-	expect(takeJournalLock(dir)).toBeNull();
-	expect(existsSync(journalLockPath(dir))).toBe(true);
-	expect(releaseJournalLock(dir, tokenC)).toBe(false);
-	expect(releaseJournalLock(dir, "")).toBe(true);
-	expect(existsSync(journalLockPath(dir))).toBe(false);
-	const tokenD = takeJournalLock(dir);
-	if (typeof tokenD !== "string") throw new Error("expected a holder for the missing-owner case");
-	try {
-		unlinkSync(journalOwnerPath(dir));
-	} catch {
-		throw new Error("expected an owner file to remove");
-	}
-	expect(takeJournalLock(dir)).toBeNull();
-	expect(existsSync(journalLockPath(dir))).toBe(true);
-	expect(releaseJournalLock(dir, tokenD)).toBe(false);
-	// Releasing a lock that is not held fails; the blocked append wrote nothing, so the journal
-	// holds exactly the seed row.
-	expect(releaseJournalLock(dir, "no-such-holder")).toBe(false);
+	utimesSync(tokenA.path, aged, aged);
+	expect(tryPrivateLock(resource)).toBeNull();
+	expect(appendJournalRow(setup.work, blockedRow)).toBe(false);
+	expect(readFileSync(path).equals(before)).toBe(true);
+	expect(tokenA.release()).toBe("RELEASED");
+	// A clean release lets the next holder append and read back the row.
+	expect(appendJournalRow(setup.work, blockedRow)).toBe(true);
 	const journal = readJournal(setup.work);
 	expect(journal.ok).toBe(true);
 	if (journal.ok) {
 		const intents = journal.lines.filter((line) => line !== null && typeof line === "object" && (line as Record<string, unknown>).candidate === "blocked");
-		expect(intents.length).toBe(0);
+		expect(intents.length).toBe(1);
 	}
 }, Math.round(fixtureDeadlineS(60) * 1000));
 

@@ -462,3 +462,5 @@ result. Allow about 11 minutes; the opt-in test has a 720-second harness timeout
 OMP_KIT_LITERAL_SUITE_BUDGET=1 bun test tests/cli/fresh-gate.test.ts \
   --test-name-pattern 'SUITEBUDGET1 literal'
 ```
+
+`omp-kit land journal recover [--repo PATH]` is the separately authorized recovery/rotation verb for the land publication journal at `<git-dir>/omp-kit/land-tip-events.jsonl`. It acquires the exclusive kernel journal lock, validates the existing file, archives the full current bytes to a sibling file, and atomically replaces the journal with a compacted one that preserves every `TRANSPORT_INTENT` and `PUBLISHED_RECEIPT` row byte-for-byte in original order while archiving terminal telemetry (`NOT_TIP`, `PUBLISHED`, `TIP_MOVED_DURING_GATE`). It never pushes, fetches, verifies or closes, and it refuses corrupt, truncated, unknown or lock-held states with zero journal write.
