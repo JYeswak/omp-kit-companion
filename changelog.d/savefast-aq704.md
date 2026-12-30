@@ -1,0 +1,2 @@
+- Commit and push hook chains reuse one replay driver per hook, so ordinary saves stop paying repeated per-member Python setup while preserving member order, stdin replay, refusal codes, and gate-event records.
+- The gate-events fixture now compares the predecessor shell runner with the current driver across doc, mixed three-file, and planted-refusal save shapes and records installed-hook timings.

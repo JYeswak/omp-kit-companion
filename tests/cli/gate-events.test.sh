@@ -6,20 +6,229 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 . "$root/tests/cli/git-env-fixtures.sh"
 python3 -B - "$root" "$@" <<'PY'
 from __future__ import annotations
-import datetime, hashlib, json, os, pathlib, pty, runpy, shutil, sys
+import datetime, hashlib, json, os, pathlib, pty, runpy, shutil, sys, time
 from unittest.mock import patch
 root = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(root / 'scripts'))
 from kitlib_tmp import owned_tmp
 from kitlib_run import RunResult, run
 
+_SCALED_DEADLINE = None
+
+
+def scaled_fixture_deadline(floor_s: float) -> float:
+    global _SCALED_DEADLINE
+    if _SCALED_DEADLINE is None:
+        _SCALED_DEADLINE = runpy.run_path(str(root / 'scripts' / 'commit-preflight.py'))['scaled_deadline']
+    return _SCALED_DEADLINE(floor_s)
+
+
 def execute(argv: list[str], *, cwd: pathlib.Path | None = None, env: dict[str, str] | None = None,
             check: bool = True, stdin: bytes | None = None) -> RunResult:
-    result = run(argv, cwd=str(cwd) if cwd is not None else None, env=env, deadline_s=60, stdin=stdin)
+    result = run(argv, cwd=str(cwd) if cwd is not None else None, env=env, deadline_s=scaled_fixture_deadline(60), stdin=stdin)
     assert not result.timed_out and not result.truncated, (argv, result)
     if check:
         assert result.rc == 0, 'command %r rc=%s stdout=%s stderr=%s' % (argv, result.rc, result.stdout.decode('utf-8', errors='replace'), result.stderr.decode('utf-8', errors='replace'))
     return result
+
+
+# The predecessor shell runner (0146a9de^) starts per-member clocks and a
+# recorder subprocess for every member. Plant it as the slow arm beside the
+# current one-process driver on byte-identical fixture members.
+OLD_RUNNER = r'''#!/bin/sh
+# chain runner: run every executable NN-<name> member in hooks.d/<type> in
+# sort order. Only numeric-prefixed entries run: helper libraries shipped
+# beside members (no NN- prefix) are never executed arg-less. Stdin-fed hook
+# types replay one buffered copy of the input to each member.
+set -u
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# GATEATTR1 (ompkit-t7y0r): kitlib_member_findings decides which lines an aggregator takes from a member.
+if [ -f "$here/kitlib-findings.sh" ]; then
+	# shellcheck source=scripts/kitlib-findings.sh
+	. "$here/kitlib-findings.sh"
+elif [ -f "$here/scripts/kitlib-findings.sh" ]; then
+	# shellcheck source=scripts/kitlib-findings.sh
+	. "$here/scripts/kitlib-findings.sh"
+fi
+kind=$(basename -- "$0")
+input=""
+case "$kind" in
+	pre-push | reference-transaction | post-rewrite)
+		input=$(mktemp "${TMPDIR:-/tmp}/hook-input.XXXXXX") || exit 1 # tempsafe: predecessor fixture runner preserved for comparison
+		cat > "$input"
+		;;
+esac
+rc=0
+# GATEEVENTS1 runner v8: per-member wall start and monotonic elapsed accompany verdicts;
+# each verdict is one gate-events row (act = commit/publish, gate = member name); FINDING lines (kitlib-findings.sh
+# grammar) from every member are collected into ONE envelope printed once at the end, and the chain exits
+# non-zero once iff any member found something. A legacy member that exits non-zero without FINDING lines
+# contributes one finding carrying its last stderr line, so nothing is silenced during the conversion.
+ledger="$here/hooks.d/commit-msg/gate-event.sh"
+case "$kind" in pre-commit | commit-msg | prepare-commit-msg) act=commit ;; pre-push) act=publish ;; *) act=$kind ;; esac
+target=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf '%s' '')
+# A pre-push invocation is one latency sample, even if a long-lived parent shell reuses its pid.
+attempt="git-$PPID"
+if [ "$kind" = pre-push ]; then attempt="$attempt-$(python3 -c 'import time; print(time.time_ns())')"; fi
+findings=$(mktemp "${TMPDIR:-/tmp}/hook-findings.XXXXXX") || exit 1 # tempsafe: predecessor fixture runner preserved for comparison
+run_member() {
+	first=''
+	IFS= read -r first < "$hook" || :
+	case "$first" in
+		'#!'*) "$hook" "$@" ;;
+		*) sh "$hook" "$@" ;;
+	esac
+}
+for hook in "$here/hooks.d/$kind"/[0-9][0-9]-*; do
+	[ -e "$hook" ] || continue
+	[ -x "$hook" ] || continue
+	# NFS ACCESS can ignore mode bits; disabled members still need to stay disabled.
+	# Reuse the clock process for stat, before allocating per-member scratch.
+	# Python <3.10 on macOS makes monotonic() process-relative; use the shared kernel clock.
+	member_clock=$(python3 -c 'import os,stat,sys,time; print(time.time(), time.clock_gettime(time.CLOCK_MONOTONIC)) if os.stat(sys.argv[1]).st_mode & stat.S_IXUSR else None' "$hook") || exit "$?"
+	[ -n "$member_clock" ] || continue
+	member=$(basename -- "$hook")
+	member_rc=0
+	errf=$(mktemp "${TMPDIR:-/tmp}/hook-stderr.XXXXXX") || exit 1 # tempsafe: predecessor fixture runner preserved for comparison
+	# GATEATTR1 (ompkit-t7y0r): the member writes its findings to its own channel, so a line it echoes
+	# from a nested run cannot be read here as this member's finding.
+	member_channel=$(mktemp "${TMPDIR:-/tmp}/hook-findings.XXXXXX") || exit 1 # tempsafe: predecessor fixture runner preserved for comparison
+	: > "$member_channel"
+	member_started_epoch=${member_clock% *}
+	member_started_mono=${member_clock#* }
+	if [ -n "$input" ]; then out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" < "$input" 2> "$errf") || member_rc=$?; else out=$(KITLIB_FINDINGS_FD="$member_channel" run_member "$@" 2> "$errf") || member_rc=$?; fi
+	member_finished_mono=$(python3 -c 'import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))')
+	# GATEATTR1 review F2: the member's channel is its only source (kitlib_member_findings), so a line it
+	# echoed from a nested run cannot be attributed to this member. A hook installed before this function
+	# existed - or one whose companion copy is stale - must degrade to the old harvest rather than call an
+	# absent function: measured as `.git/hooks/reference-transaction: line 67: kitlib_member_findings: command
+	# not found` from an already-installed hook, three times in one suite run.
+	if command -v kitlib_member_findings >/dev/null 2>&1; then
+		printf '%s\n' "$out" >"$member_channel.out"
+		harvested=$(kitlib_member_findings "$member_channel.out" "$member_channel")
+		if [ -n "$harvested" ]; then
+			n=$(printf '%s\n' "$harvested" | grep -c '^FINDING' || :)
+			printf '%s\n' "$harvested" >> "$findings"
+		else
+			n=0
+		fi
+		rm -f "$member_channel.out"
+	else
+		n=$(printf '%s\n' "$out" | grep -c '^FINDING	' || :)
+		printf '%s\n' "$out" | grep '^FINDING	' >> "$findings" || :
+		if [ -s "$member_channel" ]; then
+			n=$((n + $(grep -c '^FINDING' "$member_channel" || :)))
+			cat "$member_channel" >> "$findings"
+		fi
+	fi
+	rm -f "$member_channel"
+	# Converted members speak only in FINDING lines; anything else on stdout is passed through unchanged.
+	printf '%s\n' "$out" | grep -v '^FINDING	' | grep -v '^$' || :
+	cat "$errf" >&2
+	if [ "$member_rc" -ne 0 ] && [ "$n" -eq 0 ]; then
+		last=$(grep -m 1 -E 'REFUSE|refused|FAIL|error' "$errf" | tr '\t' ' ')
+		[ -n "$last" ] || last=$(grep -v '^$' "$errf" | head -n 1 | tr '\t' ' ')
+		printf 'FINDING\t%s\tMEMBER_REFUSED\t%s\t%s\t-\n' "$member" "${last:-exit $member_rc with no message}" "read the member output above" >> "$findings"
+		n=1
+	fi
+	rm -f "$errf"
+	# Exit once, with the first refusing member's own code (installer probes and `--check` read it).
+	if [ "$n" -ne 0 ] && [ "$rc" -eq 0 ]; then if [ "$member_rc" -ne 0 ]; then rc=$member_rc; else rc=1; fi; fi
+	if [ -x "$ledger" ]; then
+		if [ "$member_rc" -eq 0 ]; then row=pass; else row=refuse; fi
+		message_file=''
+		case "$kind" in commit-msg | prepare-commit-msg) message_file=${1:-} ;; esac
+		OMP_KIT_GATE_EVENT_STARTED_EPOCH=$member_started_epoch OMP_KIT_GATE_EVENT_STARTED_MONO=$member_started_mono \
+		OMP_KIT_GATE_EVENT_FINISHED_MONO=$member_finished_mono \
+		OMP_KIT_GATE_EVENT_RC=$member_rc OMP_KIT_GATE_EVENT_HOOK=$kind OMP_KIT_GATE_EVENT_MESSAGE_FILE=$message_file \
+			sh "$ledger" "$act" "$target" "$member" "$row" "$attempt" "findings=$n rc=$member_rc" "$@" || :
+	fi
+done
+[ -z "$input" ] || rm -f "$input"
+if [ "$rc" -ne 0 ]; then
+	total=$(grep -c . "$findings" || :)
+	printf '%s REFUSED: %s finding(s); fix every one, then retry once:\n' "$act" "$total" >&2
+	while IFS='	' read -r _tag gate code detail remedy fix; do
+		printf '  %s %s: %s\n    remedy: %s\n' "$gate" "$code" "$detail" "$remedy" >&2
+		[ "$fix" = "-" ] || printf '    fix: %s\n' "$fix" >&2
+	done < "$findings"
+	[ -z "${OMP_KIT_FINDINGS_JSON:-}" ] || cat "$findings"
+fi
+rm -f "$findings"
+exit $rc
+'''
+
+
+def install_old_runner(path: pathlib.Path) -> None:
+    path.write_text(OLD_RUNNER)
+    path.chmod(0o700)
+
+
+def shape_env_for(state_dir: pathlib.Path, base: pathlib.Path) -> dict[str, str]:
+    clean = {key: value for key, value in os.environ.items()
+             if not key.startswith(('GIT_', 'OMP_KIT_GATE_EVENT_'))}
+    clean.update(GIT_CEILING_DIRECTORIES=str(base), TMPDIR=str(base), HOME=str(base),
+                 GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                 XDG_STATE_HOME=str(state_dir))
+    return clean
+
+
+def write_member(hook_root: pathlib.Path, kind: str, name: str, body: str) -> None:
+    member = hook_root / 'hooks.d' / kind / name
+    member.parent.mkdir(parents=True, exist_ok=True)
+    member.write_text('#!/bin/sh\n' + body + '\n')
+    member.chmod(0o700)
+
+
+def prepare_save_repo(repo: pathlib.Path, base: pathlib.Path) -> dict[str, str]:
+    env = shape_env_for(repo.parent / 'seed-state', base)
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / 'docs').mkdir(exist_ok=True)
+    (repo / 'src').mkdir(exist_ok=True)
+    (repo / 'docs' / 'note.md').write_text('# Note\n\nseed doc\n')
+    (repo / 'src' / 'helper.ts').write_text("export const helper = 'seed';\n")
+    (repo / 'src' / 'app.ts').write_text("import { helper } from './helper';\nexport const app = helper;\n")
+
+    def git(*args: str) -> None:
+        execute(['git', '-C', str(repo), *args], env=env)
+
+    git('init', '-q', '--template=')
+    git('config', 'core.hooksPath', '.git/hooks')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    git('add', '--', 'docs/note.md', 'src/helper.ts', 'src/app.ts')
+    git('commit', '-qm', 'fixture: seed')
+    return env
+
+
+def apply_save_edit(repo: pathlib.Path, env: dict[str, str], shape: str) -> None:
+    execute(['git', '-C', str(repo), 'reset', '--hard', 'HEAD'], env=env)
+    if shape == 'doc':
+        path = repo / 'docs' / 'note.md'
+        path.write_text(path.read_text() + 'doc update\n')
+        execute(['git', '-C', str(repo), 'add', '--', 'docs/note.md'], env=env)
+    elif shape == 'mixed':
+        (repo / 'docs' / 'note.md').write_text('# Note\n\nmixed update\n')
+        (repo / 'src' / 'helper.ts').write_text("export const helper = 'mixed';\n")
+        (repo / 'src' / 'app.ts').write_text("import { helper } from './helper';\nexport const app = helper;\n")
+        execute(['git', '-C', str(repo), 'add', '--', 'docs/note.md', 'src/app.ts', 'src/helper.ts'], env=env)
+    elif shape == 'planted':
+        path = repo / 'docs' / 'note.md'
+        path.write_text(path.read_text() + 'planted update\n')
+        execute(['git', '-C', str(repo), 'add', '--', 'docs/note.md'], env=env)
+    elif shape == 'refusing':
+        (repo / 'docs' / 'note.md').write_text('# Note\n\nrefusing update\n')
+        (repo / 'src' / 'helper.ts').write_text("export const helper = 'refusing';\n")
+        (repo / 'src' / 'app.ts').write_text("import './live-missing-fixture';\n")
+        execute(['git', '-C', str(repo), 'add', '--', 'docs/note.md', 'src/app.ts', 'src/helper.ts'], env=env)
+    else:
+        raise AssertionError(shape)
+
+
+def read_ledger_rows(state_dir: pathlib.Path) -> list[dict]:
+    ledger = state_dir / 'omp-kit' / 'gate-events.jsonl'
+    assert ledger.is_file(), ledger
+    return [json.loads(line) for line in ledger.read_text().splitlines()]
 
 
 def stale_deadline_case(case, base):
@@ -93,8 +302,7 @@ def stale_deadline_case(case, base):
         member.chmod(0o700)
 
     result_by_member = {}
-    deadline_scale = (runpy.run_path(str(root / 'scripts' / 'commit-preflight.py'))['scaled_deadline'](2)
-                      if case == 'hung' else None)
+    deadline_scale = scaled_fixture_deadline(2) if case == 'hung' else None
 
     def boundary(argv, **kwargs):
         if argv[0] == 'git':
@@ -162,12 +370,16 @@ if sys.argv[2:3] == ['--stale-worktree-deadline']:
     sys.exit(0)
 
 kit_root = root
+installed_mode = False
 if sys.argv[2:] == ['--installed']:
+    installed_mode = True
     identity = json.loads(execute(['omp-kit', 'doctor', '--scope', 'release', '--json']).stdout)['data']['kit']
     release = identity['release']
     assert release['identity'] == 'RELEASE_ROOT_RESOLVED' and release['source_tag']
     kit_root = pathlib.Path(release['root'])
-    print('installed gate-event release:', identity['version'], release['source_tag'], flush=True)
+    manifest = kit_root / 'release-manifest.json'
+    manifest_sha = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else 'no-manifest'
+    print('installed gate-event release:', identity['version'], release['source_tag'], release['root'], manifest_sha, flush=True)
 else:
     assert not sys.argv[2:], 'usage: gate-events.test.sh [--installed]'
     for case in DEADLINE_CASES:
@@ -232,8 +444,10 @@ with owned_tmp('gate-event-replay') as scratch:
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture seed')
     (repo / 'ordinary.txt').write_text('changed staged content\n')
     git('add', '--', 'ordinary.txt')
-    install_env = dict(env, OMP_KIT_GATE_EVENTS_SKIP='1')
+    install_env = dict(env, OMP_KIT_GATE_EVENTS_SKIP='1', OMP_KIT_GATE_MEMBER_DEADLINE_S=str(int(scaled_fixture_deadline(60))))
     execute(['sh', str(kit_root / 'scripts' / 'install-commit-msg-bead.sh'), '--no-pushed-beads', str(repo)], env=install_env)
+    pristine_hooks = base / 'installed-hooks-snapshot'
+    shutil.copytree(repo / '.git' / 'hooks', pristine_hooks)
     members = repo / '.git' / 'hooks' / 'hooks.d' / 'commit-msg'
     for member in members.glob('[0-9][0-9]-*'):
         member.chmod(0o600)
@@ -277,7 +491,7 @@ with owned_tmp('gate-event-replay') as scratch:
     eager = base / 'wrapper-calls'
     shims = base / 'driver-path'; shims.mkdir()
     python = shims / 'python3'
-    python.write_text('#!/bin/sh\ncase "$1" in -c|-B|*/gate_event_replay.py) printf "%s\\n" "$1" >> "$WRAPPER_CALLS";; esac\n'
+    python.write_text('#!/bin/sh\ncase "$1" in -c|-B|*/gate_event_replay.py) printf \"%s\\n\" "$1" >> "$WRAPPER_CALLS";; esac\n'
                       'exec "$REAL_PYTHON" "$@"\n')
     python.chmod(0o700)
     driver_env = dict(runner_env, PATH=str(shims) + os.pathsep + runner_env['PATH'],
@@ -360,5 +574,133 @@ with owned_tmp('gate-event-replay') as scratch:
     assert [json.loads(line)['event_id'] for line in live_ledger.read_text().splitlines()] == ['live-control-id']
     execute(['sh', str(script), 'commit', 'HEAD', 'system-temp-fixture', 'refuse', 'system-temp-id', 'rc=7'], cwd=pathlib.Path('/tmp'), env=live_env)
     assert [json.loads(line)['event_id'] for line in live_ledger.read_text().splitlines()] == ['live-control-id'], live_ledger.read_text()
+
+    # [b] build: the predecessor shell runner (planted slow arm) and the
+    # current one-driver runner run the same eight fixture members on the same
+    # three save shapes. Old pays setup per member; new pays it once.
+    if not installed_mode:
+        save = base / 'save-shapes'; save.mkdir()
+        shape_base = shape_env_for(save / 'state', base)
+        shape_repo = save / 'repo'
+        prepare_save_repo(shape_repo, base)
+        closure = pristine_hooks / 'hooks.d' / 'commit-msg'
+        build_members = [(f'{index:02d}-fixture-{name}', name) for index, name in enumerate(
+            ('doc', 'mixed', 'fragments', 'regexploit', 'pysafe', 'tempsafe', 'paths', 'refuse'), 1)]
+        current_hooks = save / 'current-hooks'
+        old_hooks = save / 'old-hooks'
+        for hook_root in (current_hooks, old_hooks):
+            shutil.copytree(closure, hook_root / 'hooks.d' / 'commit-msg')
+            (hook_root / 'hooks.d' / 'pre-commit').mkdir(parents=True)
+            shutil.copyfile(root / 'scripts' / 'kitlib-findings.sh', hook_root / 'kitlib-findings.sh')
+            for name, _ in build_members:
+                write_member(hook_root, 'pre-commit', name, 'sleep 0.02')
+        shutil.copyfile(pristine_hooks / 'pre-commit', current_hooks / 'pre-commit')
+        (current_hooks / 'pre-commit').chmod(0o700)
+        install_old_runner(old_hooks / 'pre-commit')
+        build_shim_dir = save / 'shims'; build_shim_dir.mkdir()
+        build_shim = build_shim_dir / 'python3'
+        build_shim.write_text('#!/bin/sh\ncase "$1" in -c|-B|*/gate_event_replay.py) printf \"%s\\n\" "$1" >> "$WRAPPER_CALLS";; esac\n'
+                              'exec "$REAL_PYTHON" "$@"\n')
+        build_shim.chmod(0o700)
+        for shape in ('doc', 'mixed', 'planted'):
+            results = {}
+            for label, hook_root in (('old', old_hooks), ('current', current_hooks)):
+                for name, _ in build_members:
+                    body = ('printf "planted member refused\\n" >&2\nexit 7'
+                            if shape == 'planted' and name.endswith('-refuse') else 'sleep 0.02')
+                    write_member(hook_root, 'pre-commit', name, body)
+                apply_save_edit(shape_repo, shape_base, shape)
+                run_state = save / 'state' / f'{label}-{shape}'
+                run_state.mkdir(parents=True)
+                calls = save / f'calls-{label}-{shape}'
+                if calls.exists():
+                    calls.unlink()
+                run_env = dict(shape_base, XDG_STATE_HOME=str(run_state),
+                               PATH=str(build_shim_dir) + os.pathsep + shape_base.get('PATH', ''),
+                               WRAPPER_CALLS=str(calls), REAL_PYTHON=sys.executable)
+                started = time.monotonic()
+                result = execute([str(hook_root / 'pre-commit')], cwd=shape_repo, env=run_env, check=False)
+                elapsed = time.monotonic() - started
+                rows = read_ledger_rows(run_state)
+                verdicts = [(row['member'], row['kind'], row['rc']) for row in rows]
+                calls_list = calls.read_text().splitlines() if calls.exists() else []
+                results[label] = (result, verdicts, elapsed, calls_list)
+                print(f'SAVE_SHAPE_BUILD shape={shape} runner={label} seconds={elapsed:.3f} python_calls={len(calls_list)} rc={result.rc}', flush=True)
+            old_result, old_verdicts, old_elapsed, old_calls = results['old']
+            new_result, new_verdicts, new_elapsed, new_calls = results['current']
+            assert new_result.rc == old_result.rc, (shape, old_result, new_result)
+            assert new_result.stdout == old_result.stdout, (shape, old_result.stdout, new_result.stdout)
+            assert new_result.stderr == old_result.stderr, (shape, old_result.stderr, new_result.stderr)
+            assert new_verdicts == old_verdicts, (shape, old_verdicts, new_verdicts)
+            expected_members = [name for name, _ in build_members]
+            assert [member for member, _, _ in new_verdicts] == expected_members, (shape, new_verdicts)
+            if shape == 'planted':
+                assert new_result.rc == 7 and new_verdicts[-1] == ('08-fixture-refuse', 'refuse', 7), new_verdicts
+            else:
+                assert new_result.rc == 0 and all(kind == 'pass' and rc == 0 for _, kind, rc in new_verdicts), new_verdicts
+            assert new_calls == ['-B'], new_calls
+            assert len(old_calls) >= len(build_members) * 3 and len(old_calls) > len(new_calls), old_calls
+            assert new_elapsed < old_elapsed, (shape, old_elapsed, new_elapsed)
+
+    # [b] live: the installed release's hook runner on the same three edits,
+    # with the predecessor shell runner planted as the before arm in an
+    # isolated copy. Real installed members keep their duties; a source-
+    # consuming refusal remains named in the output and ledger.
+    if installed_mode:
+        live = base / 'live-save-shapes'; live.mkdir()
+        live_base = shape_env_for(live / 'state', base)
+        live_repo = live / 'repo'
+        prepare_save_repo(live_repo, base)
+        live_hooks = live_repo / '.git' / 'hooks'
+        shutil.copytree(pristine_hooks, live_hooks, symlinks=True)
+        shutil.copyfile(root / 'scripts' / 'kitlib-findings.sh', live_hooks / 'kitlib-findings.sh')
+        live_old_hooks = live / 'old-hooks'
+        shutil.copytree(live_hooks, live_old_hooks, symlinks=True)
+        install_old_runner(live_old_hooks / 'pre-commit')
+        installed_driver = live_hooks / 'hooks.d' / 'commit-msg' / 'gate_event_replay.py'
+        source_driver = kit_root / 'scripts' / 'gate_event_replay.py'
+        assert hashlib.sha256(installed_driver.read_bytes()).hexdigest() == hashlib.sha256(source_driver.read_bytes()).hexdigest()
+        pre_members = sorted(
+            path.name for path in (live_hooks / 'hooks.d' / 'pre-commit').glob('[0-9][0-9]-*')
+            if path.is_file() and path.stat().st_mode & 0o111)
+        assert pre_members, pre_members
+        print('LIVE_INSTALLED_HOOKS members=' + ','.join(pre_members), flush=True)
+        for shape in ('doc', 'mixed', 'refusing'):
+            results = {}
+            for label, hook_root in (('old', live_old_hooks), ('new', live_hooks)):
+                apply_save_edit(live_repo, live_base, shape)
+                run_state = live / 'state' / f'{label}-{shape}'
+                run_state.mkdir(parents=True)
+                run_env = dict(live_base, XDG_STATE_HOME=str(run_state), OMP_KIT_GATE_MEMBER_DEADLINE_S=str(int(scaled_fixture_deadline(60))))
+                started = time.monotonic()
+                result = execute([str(hook_root / 'pre-commit')], cwd=live_repo, env=run_env, check=False)
+                elapsed = time.monotonic() - started
+                rows = read_ledger_rows(run_state)
+                verdicts = [(row['member'], row['kind'], row['rc']) for row in rows]
+                results[label] = (result, verdicts, elapsed, rows)
+                print(f'LIVE_SAVE_TIMING shape={shape} runner={label} seconds={elapsed:.3f} rc={result.rc} members={len(verdicts)}', flush=True)
+            old_result, old_verdicts, old_elapsed, old_rows = results['old']
+            new_result, new_verdicts, new_elapsed, new_rows = results['new']
+            assert new_result.rc == old_result.rc, (shape, old_result, new_result)
+            assert new_verdicts == old_verdicts, (shape, old_verdicts, new_verdicts)
+            assert [member for member, _, _ in new_verdicts] == pre_members, (shape, new_verdicts, pre_members)
+            gap = old_elapsed - new_elapsed
+            print(f'LIVE_SAVE_GAP shape={shape} old_seconds={old_elapsed:.3f} new_seconds={new_elapsed:.3f} gap={gap:.3f} rows={len(new_rows)}', flush=True)
+            assert gap > 0, (shape, old_elapsed, new_elapsed)
+            for required in ('45-omp-kit-staged-imports', '47-omp-kit-staged-fragments', '54-omp-kit-staged-portable-paths', '57-omp-kit-staged-module-size'):
+                assert required in [member for member, _, _ in new_verdicts], (shape, new_verdicts)
+            if shape in ('doc', 'mixed'):
+                assert new_result.rc == 0 and all(kind == 'pass' and rc == 0 for _, kind, rc in new_verdicts), new_verdicts
+                if shape == 'mixed':
+                    row45 = next(row for row in new_rows if row['member'] == '45-omp-kit-staged-imports')
+                    assert row45['rc'] == 0 and row45['kind'] == 'pass', row45
+            else:
+                assert new_result.rc != 0, new_result
+                refused = [(member, kind, rc) for member, kind, rc in new_verdicts if kind == 'refuse']
+                assert any(member == '45-omp-kit-staged-imports' for member, _, _ in refused), (refused, new_verdicts)
+                assert b'45-omp-kit-staged-imports' in new_result.stderr, new_result.stderr
+                row45 = next(row for row in new_rows if row['member'] == '45-omp-kit-staged-imports')
+                assert row45['kind'] == 'refuse' and row45['rc'] != 0, row45
+                assert set(row45['replay']['staged_paths']) == {'docs/note.md', 'src/app.ts', 'src/helper.ts'}, row45
 print('gate-event replay contract passed')
 PY
