@@ -16,7 +16,7 @@ import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { appendPipelineEvent as event, normalizePipelineEventTimes, truncatePipelineEvents } from "./pipeline-event-times.ts";
 import { isRecord } from "./type-guards.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
-import { privateLock, PrivateLockError, type PrivateLock } from "./kitlib/lock.ts";
+import { acquireDriverLease, releaseDriverLease, type DriverLease } from "./pipeline-active-run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
 import { acceptanceBaseline, archivedDispatches, atRoundCap, firstDispatchAcceptance, isDispatchFile, qualifyRetry, streakOf, type RoundCapRow, type SizingBead, type SizingDecision } from "./pipeline-round-cap.ts";
 import { machineBounds } from "./kitlib/machine.ts";
@@ -359,7 +359,7 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	/** A native seat job stops just its own run, never the shared seat process. */
 	signal?: AbortSignal;
 	/** Set by pipeline serve: this process drives several runs, so its pid is not one run's to signal. */
-	sharedDriver?: boolean;
+	sharedDriver?: boolean; driverLease?: DriverLease;
 }
 
 export interface PipelineResult {
@@ -978,7 +978,6 @@ export function builderClaimLabels(ledger: Pick<PipelineLedger, "labels"> & { pr
 	return out;
 }
 
-
 /** The cancel request `pipeline cancel` writes beside a ledger; the run's signal handler reads it. Not a `.json` file, so no ledger scan sees it. */
 function cancelRequestPath(ledgerPath: string): string {
 	return `${ledgerPath}.cancel`;
@@ -989,13 +988,8 @@ function readCancelRequest(ledgerPath: string, attempt: number): CancelRequest |
 	return readCancelRequestFile(cancelRequestPath(ledgerPath), attempt);
 }
 
-
-
 /** Allow three more land attempts after a gate that did not judge the candidate. */
 const UNJUDGED_MAX_TICKS = 3;
-
-
-
 
 /** The concurrency cap counts every in-flight role agent, not just builders. */
 function countActiveAgents(resultDir: string, exceptBead: string): number {
@@ -5843,7 +5837,7 @@ async function cancelSeatRun(scope: SeatRunScope, ledger: PipelineLedger, opts: 
  */
 export async function runBeadPipeline(opts: PipelineRunOptions): Promise<PipelineResult> {
 	let disarm = (): void => {};
-	let lease: PrivateLock | undefined;
+	let driver: DriverLease | undefined = opts.driverLease;
 	const env = { ...(opts.env ?? cleanEnv(process.env)) };
 	const scope: SeatRunScope | undefined = opts.signal === undefined
 		? undefined : { cwd: opts.repo, signal: opts.signal, children: new Set(), checkoutNonce: randomUUID() };
@@ -5851,18 +5845,17 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		env["PIPELINE_OMP"] = resolveOmpBin(env);
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
 		mkdirSync(opts.resultDir, { recursive: true });
-		lease = await privateLock({ namespace: "conveyor-driver", path }, {
-			deadline_s: 0, inherit: true, state_dir: resolve(opts.resultDir, ".role-locks"),
-		});
-		const fd = lease.fd;
+		if (driver === undefined) {
+			const acquired = await acquireDriverLease({ resultDir: opts.resultDir, ledgerPath: path, bead: opts.bead });
+			if (!acquired.ok) throw new PipelineRefusal(acquired.code, acquired.message);
+			driver = acquired.driver;
+		}
+		const fd = driver.lease.fd;
 		const drive = () => runBeadPipelineArmed(opts, env, fd, (fn) => { disarm = fn; });
 		return await (scope === undefined ? drive() : seatRunScope.run(scope, drive));
 	} catch (error) {
 		if (scope?.ledger !== undefined && (scope.signal?.aborted || scope.checkoutInFlight !== undefined)) {
 			return await cancelSeatRun(scope, scope.ledger, opts, env, error);
-		}
-		if (error instanceof PrivateLockError && error.code === "DEADLINE") {
-			throw new PipelineRefusal("ROLE_IN_FLIGHT", `bead ${opts.bead} still has an owned driver or role in flight`);
 		}
 		if (!(error instanceof PipelineCancelled)) throw error;
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
@@ -5891,7 +5884,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		};
 	} finally {
 		disarm();
-		lease?.release();
+		releaseDriverLease(driver);
 	}
 }
 
@@ -7065,12 +7058,13 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 	 * `--once` is the same pool with a budget of --max-concurrent starts: it returns when that budget's runs have ended,
 	 * or sooner when no run is in flight and a round starts nothing.
 	 */
-	const servePool = async (): Promise<{ beads: PipelineResult[]; needsSpec: ServeNeedSpec[]; source: string; spend: ServeSpend }> => {
+	const servePool = async (): Promise<{ beads: PipelineResult[]; needsSpec: ServeNeedSpec[]; refused: { bead: string; code: string; detail: string }[]; source: string; spend: ServeSpend }> => {
 		const inflight = new Map<string, { declared: string[]; done: Promise<void> }>();
 		const ran = new Map<string, { result: PipelineResult; endedAt: number; lands: number }>();
 		const order: string[] = [];
 		const unreadable = new Map<string, PipelineResult>();
 		const needsSpec = new Map<string, string>();
+		const refused = new Map<string, { code: string; detail: string }>();
 		let lands = 0;
 		let ends = 0;
 		let starts = 0;
@@ -7087,7 +7081,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			const ledger = readLedger(ledgerPathFor(base.resultDir, id));
 			return [...new Set([...declared, ...(ledger?.paths ?? []), ...(ledger?.reservation.paths ?? [])])];
 		};
-		const start = (id: string, fields: BeadFields, parent: string): void => {
+		const start = (id: string, fields: BeadFields, parent: string, driverLease: DriverLease): void => {
 			const landedBefore = readLedger(ledgerPathFor(base.resultDir, id))?.shas.landed ?? null;
 			if (once && !order.includes(id)) order.push(id);
 			starts += 1;
@@ -7102,7 +7096,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 						requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
 						requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
 						resultDir: base.resultDir, timeoutS: base.timeoutS,
-						boardChannel: base.boardChannel, env: base.env, sharedDriver: true,
+						boardChannel: base.boardChannel, env: base.env, sharedDriver: true, driverLease,
 					});
 				} catch (error) {
 					if (error instanceof PipelineRefusal) result = serveError(id, `BLOCKED:${error.code}: ${error.message}`);
@@ -7143,6 +7137,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			if (!once) {
 				unreadable.clear();
 				needsSpec.clear();
+				refused.clear();
 			}
 			let dueAt = Number.POSITIVE_INFINITY;
 			// A deferred ledger is a run waiting on a condition that clears by itself: it is picked again whether or not the bead is ready (a deferred land holds an in_review bead).
@@ -7181,7 +7176,10 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 				// Path-aware admission: a bead that overlaps an in-flight run waits here for that run to end.
 				const paths = knownPaths(id, fields.paths);
 				if (held.some((other) => pathsOverlap(paths, other))) continue;
-				start(id, fields, parent);
+				const acquired = await acquireDriverLease({ resultDir: base.resultDir, ledgerPath: ledgerPathFor(base.resultDir, id), bead: id });
+				if (!acquired.ok) { refused.set(id, { code: acquired.code, detail: acquired.message }); continue; }
+				refused.delete(id);
+				start(id, fields, parent, acquired.driver);
 				held.push(paths);
 			}
 			return dueAt;
@@ -7214,11 +7212,12 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 		return {
 			beads: [...unreadable.values(), ...order.flatMap((id) => { const entry = ran.get(id); return entry === undefined ? [] : [entry.result]; })],
 			needsSpec: [...needsSpec].map(([bead, reason]) => ({ bead, reason })),
+			refused: [...refused].map(([bead, value]) => ({ bead, ...value })),
 			source: opened.source, spend: opened.spend,
 		};
 	};
 	// Without --once the pool never returns: it serves until the process is stopped.
-	try { const selfdrivePass = await pipelineSelfdrivePass({ enabled: selfdrive, repo, seat: seat.trim(), resultDir: base.resultDir, env: base.env, timeoutS: base.timeoutS, templatePath: selfdrive ? resolveSelfdriveLoopPaths({ releaseRoot: resolvePipelineKitRoot(base.env) }).templatePath : undefined, pane: flag(request, "--selfdrive-pane") ?? base.env["PIPELINE_SELFDRIVE_PANE"] }); if (selfdrivePass !== null && !selfdrivePass.ok) return selfdrivePass.refusal; const { beads, needsSpec, source, spend } = await servePool();
+	try { const selfdrivePass = await pipelineSelfdrivePass({ enabled: selfdrive, repo, seat: seat.trim(), resultDir: base.resultDir, env: base.env, timeoutS: base.timeoutS, templatePath: selfdrive ? resolveSelfdriveLoopPaths({ releaseRoot: resolvePipelineKitRoot(base.env) }).templatePath : undefined, pane: flag(request, "--selfdrive-pane") ?? base.env["PIPELINE_SELFDRIVE_PANE"] }); if (selfdrivePass !== null && !selfdrivePass.ok) return selfdrivePass.refusal; const { beads, needsSpec, refused, source, spend } = await servePool();
 		return {
 			code: 0,
 			data: {
@@ -7226,6 +7225,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 				beads: beads.map((result) => ({ bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal })),
 				deferred: beads.flatMap((result) => (result.deferred === undefined ? [] : [{ bead: result.bead, ...result.deferred }])),
 				needs_spec: needsSpec,
+				refused,
 				spend,
 			},
 			verification: "PERFORMED",
