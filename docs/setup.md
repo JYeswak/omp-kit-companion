@@ -92,6 +92,22 @@ For the first proof, use the [README's release-pinned example](../README.md#firs
 with Bun and OMP on PATH. No pre-warmed [OMP source cache](omp-source-cache.md)
 or GitHub login is required.
 
+## Isolated checkouts
+
+A checkout made with `ovnfs` does not carry the gitignored `node_modules`, and a bare
+`bun install` can be refused by the install guard when the shell cwd is not the checkout.
+From the checkout root run:
+
+```sh
+sh scripts/checkout-deps.sh .
+npx tsc --noEmit
+```
+
+`checkout-deps.sh` verifies the checkout's `package.json`, `bun.lock` and package name, then
+runs the lockfile-pinned `bun install --frozen-lockfile --ignore-scripts` for that checkout.
+A directory without those project files is refused in one line. The install guard is unchanged:
+a direct `bun install` outside an owned project is still refused.
+
 ## When the installer refuses
 
 Nothing is written to the prefix until every check passes. A refusal names its cause:
