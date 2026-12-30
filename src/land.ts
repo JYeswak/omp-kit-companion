@@ -19,7 +19,7 @@ import { VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFrom
 	runtimeDigest, selectionDigest, writeGateVerdict, type GateVerdictKey } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { convergePublishedTip, convergeRepository, type ConvergeResult } from "./converge.ts"; import { exactParentCopyProof } from "./converge-copyproof.ts";
-import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts";
+import { defaultLiveness, defaultRunner, pushScratchOwed, resolveCheckoutRoot, type CheckoutRoot, type InspectDeps } from "./scratch.ts"; export { canonHandbackCommand, CANON_HANDBACK_COMMAND } from "./canon-handback.ts";
 import { type AttestedReservation } from "./fleet-guard/git.ts";
 import { readBoardHoldsSync } from "./fleet-guard/board-read.ts";
 import { BoardReservations, globsOverlap } from "./fleet-guard/board-reservations.ts";

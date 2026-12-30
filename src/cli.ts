@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
-import { pipelineCommand } from "./bead-pipeline.ts";
+import { pipelineCommand } from "./bead-pipeline.ts"; import { canonHandbackCommand } from "./canon-handback.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { reviewApproveCommand } from "./approval-command.ts";
 import { sliceVerify } from "./slice-verify.ts";
@@ -1642,7 +1642,7 @@ async function explainCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("explain", explainCommand);
 registerCommandHandler("undo", receiptCommand);
-registerCommandHandler("land", landCommandWithClose);
+registerCommandHandler("land", landCommandWithClose); registerCommandHandler("canon-handback", canonHandbackCommand);
 registerCommandHandler("push-check", pushCheckCommand); registerCommandHandler("repro check", reproCheckCommand);
 registerCommandHandler("pr open", prOpenCommand);
 registerCommandHandler("shipsignal", shipsignalCommand);

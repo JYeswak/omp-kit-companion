@@ -1,0 +1,1 @@
+- `omp-kit canon-handback` returns the shared canonical checkout to main after writing an owned checkpoint of foreign staged, unstaged and untracked work with per-artifact digests; when checkpoint preservation is incomplete it leaves HEAD on the foreign branch and names the exact uncovered path.
