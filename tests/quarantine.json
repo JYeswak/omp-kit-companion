@@ -46,6 +46,21 @@
       "repro": "bun test tests/cli/heavy.test.ts -t 'HEAVYNEST1: the parent is re-proved' under load",
       "reason": "Failed on attempt 1 in two ci-long.yml runs on main pushes on 2026-12-26; the test asserts a re-proof inside a timing window and the failure is intermittent. With no owner the flake-ledger job failed OWNER-REQUIRED on every pull request.",
       "remove_when": "the cause is named and fixed in ompkit-m799x5, and 50 consecutive local runs pass"
+    },
+    {
+      "test": "tests/cli/claim-dependency.test.ts::CLAIMDEP1 claim preview names an unresolved blocking prerequisite and refuses malformed dependency evidence",
+      "category": "FLAKE-RACE",
+      "owner": "TealPuma",
+      "bead": "ompkit-1ra0d.254.9.1",
+      "quarantined": "2026-12-30",
+      "expires": "2027-01-06",
+      "evidence": [
+        "52701147188",
+        "52701350316"
+      ],
+      "repro": "bun test tests/cli/claim-dependency.test.ts -t 'CLAIMDEP1 claim preview' under load",
+      "reason": "Flake-ledger reported count=2 owner=NONE on PR #1803/#1805 runs 52701147188 and 52701350316; CI failure was stateHash(t) changed between previews while local and prior CI runs passed.",
+      "remove_when": "the stateHash preview mutation cause is named and fixed and 50 consecutive local runs pass"
     }
   ]
 }
