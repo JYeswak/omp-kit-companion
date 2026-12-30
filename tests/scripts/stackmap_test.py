@@ -60,7 +60,7 @@ def make_fixture(base: Path) -> Path:
     (base / "home").mkdir()
     assert run(["git", "init", "-q", str(fixture)], fixture, env)[0] == 0
     write(fixture / "tests" / "cli" / "declared.test.ts", "// declared-suite test\n")
-    write(fixture / "tests" / "live" / "manual.test.ts", "// accepted over test, mapped\n")
+    write(fixture / "tests" / "unlisted" / "manual.test.ts", "// accepted over test, mapped\n")
     write(fixture / "rules" / "mapped.md", "# mapped rule\n")
     write(fixture / "src" / "service.ts",
           'export const KNOWN_JOBS: Record<string, ServiceJobDef> = {\n'
@@ -72,7 +72,7 @@ def make_fixture(base: Path) -> Path:
           "#!/bin/sh\nexit 0\n", executable=True)
     write(fixture / "docs" / "stack-map.tsv",
           HEADER
-          + "M-tests-live-manual-tests-ts\ttests\ttests/live/manual.test.ts\tmanual\tnone\tnone\tompkit-test1\t2027-01-31\n"
+          + "M-tests-unlisted-manual-tests-ts\ttests\ttests/unlisted/manual.test.ts\tmanual\tnone\tnone\tompkit-test1\t2027-01-31\n"
           + "M-rules-mapped\trules\trules/mapped.md\trun\tnone\tnone\t-\t-\n"
           + "M-hooks-10-mapped\thooks\thook:pre-commit/10-mapped\trun\thook:pre-commit\tnone\t-\t-\n"
           + "M-launchd-cc\tlaunchd\tlabel:com.omp-kit.cc\tmanual\tlaunchd:com.omp-kit.cc\tnone\tompkit-test1\t2027-01-31\n")
@@ -112,13 +112,13 @@ def test_clean_fixture_passes(fixture: Path) -> None:
 
 
 def test_unregistered_test_is_over(fixture: Path) -> None:
-    planted = fixture / "tests" / "live" / "planted.test.ts"
+    planted = fixture / "tests" / "unlisted" / "planted.test.ts"
     write(planted, 'import { test } from "bun:test";\ntest("x", () => {});\n')
     try:
         code, report, raw = check(fixture, ["tests"])
         assert code == 1, raw
         subjects = [item["subject"] for item in report["findings"] if item["kind"] == "OVER"]
-        assert "tests/live/planted.test.ts" in subjects, raw
+        assert "tests/unlisted/planted.test.ts" in subjects, raw
         assert report["classes"]["tests"]["over"] == 1, report
     finally:
         planted.unlink()
