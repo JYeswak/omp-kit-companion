@@ -181,10 +181,19 @@ export function validateBackgroundVerifierShape(v: { label: string; parent: stri
 	return { ok: true };
 }
 
-/** Author half of the background identity check (needs the bead row): label and parent both differ from the author. */
-export function validateBackgroundVerifierAuthor(v: { label: string; parent: string; session: string }, author: string | null): { ok: true } | { ok: false; code: string; detail: string } {
-	if (author !== null && v.label.trim() !== "" && v.label.trim() === author) return { ok: false, code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(v.label.trim())} must differ from the author ${JSON.stringify(author)}` };
-	if (author !== null && v.parent.trim() !== "" && v.parent.trim() === author) return { ok: false, code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(v.parent.trim())} must differ from the author ${JSON.stringify(author)}` };
+/** Author half of the background identity check (needs the bead row): label, parent and recorder all differ from the author/creator. */
+export function validateBackgroundVerifierAuthor(v: { label: string; parent: string; session: string }, author: string | null, createdBy: string | null = null, actor: string | null = null): { ok: true } | { ok: false; code: string; detail: string } {
+	const authors = [author, createdBy].map(value => value?.trim() ?? "").filter(value => value !== "");
+	const label = v.label.trim(), parent = v.parent.trim(), recorder = actor?.trim() ?? "";
+	for (const who of authors) {
+		if (label !== "" && label === who) return { ok: false, code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(label)} must differ from the author/creator ${JSON.stringify(who)}` };
+	}
+	for (const who of authors) {
+		if (parent !== "" && parent === who) return { ok: false, code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(parent)} must differ from the author/creator ${JSON.stringify(who)}` };
+	}
+	for (const who of authors) {
+		if (recorder !== "" && recorder === who) return { ok: false, code: "ACTOR_IS_AUTHOR", detail: `recorder ${JSON.stringify(recorder)} must differ from the author/creator ${JSON.stringify(who)}` };
+	}
 	return { ok: true };
 }
 
@@ -1103,6 +1112,43 @@ export function trailerBeads(message: string): string[] {
 	return ids;
 }
 
+export type LandedBeadCommitLookup =
+	| { ok: true; sha: string }
+	| { ok: false; code: "NO_LANDED_BEAD_COMMIT"; detail: string };
+
+/** Every bead named by a `Bead:` trailer on origin/main, mapped to its newest reachable commit. */
+export async function landedBeadCommitMap(repo: string, env: Record<string, string> = process.env as Record<string, string>): Promise<Map<string, string>> {
+	const map = new Map<string, string>();
+	const logged = await run(["git", "log", "origin/main", "--format=%H%x1f%B%x1e"], { cwd: repo, deadline_s: 60, env, max_output_bytes: 32 * 1024 * 1024 });
+	if (logged.rc !== 0) return map;
+	const text = new TextDecoder().decode(logged.stdout);
+	for (const record of text.split("\x1e")) {
+		const sep = record.indexOf("\x1f");
+		if (sep <= 0) continue;
+		const sha = record.slice(0, sep).trim();
+		if (!/^[0-9a-f]{40}$/i.test(sha)) continue;
+		for (const bead of trailerBeads(record.slice(sep + 1))) {
+			if (!map.has(bead)) map.set(bead, sha);
+		}
+	}
+	return map;
+}
+
+/** AUTOVERIFY1: accepted landed commit for a bead is the newest origin/main commit whose `Bead:` trailer names it. */
+export async function findLandedBeadCommit(repo: string, bead: string, env: Record<string, string> = process.env as Record<string, string>): Promise<LandedBeadCommitLookup> {
+	const logged = await run(["git", "log", "origin/main", "--format=%H%x1f%B%x1e"], { cwd: repo, deadline_s: 60, env, max_output_bytes: 32 * 1024 * 1024 });
+	if (logged.rc !== 0) return { ok: false, code: "NO_LANDED_BEAD_COMMIT", detail: `origin/main is unreadable for ${bead}` };
+	const text = new TextDecoder().decode(logged.stdout);
+	for (const record of text.split("\x1e")) {
+		const sep = record.indexOf("\x1f");
+		if (sep <= 0) continue;
+		const sha = record.slice(0, sep).trim();
+		if (!/^[0-9a-f]{40}$/i.test(sha)) continue;
+		if (trailerBeads(record.slice(sep + 1)).includes(bead)) return { ok: true, sha };
+	}
+	return { ok: false, code: "NO_LANDED_BEAD_COMMIT", detail: `no commit reachable from origin/main carries \`Bead: ${bead}\`` };
+}
+
 export type ExportBeadBinding = { status: "BOUND"; commit: string } | { status: "UNNAMED" } | { status: "OTHER_BEAD"; others: string[]; scanned: number; boundary: string | null } | { status: "UNKNOWN"; detail: string };
 
 /**
@@ -1313,7 +1359,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
 	if (bg !== undefined) {
-		const authorCheck = validateBackgroundVerifierAuthor(bg, row.assignee);
+		const authorCheck = validateBackgroundVerifierAuthor(bg, row.assignee, row.createdBy, input.actor);
 		if (!authorCheck.ok) return { ok: false, code: authorCheck.code, bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${authorCheck.detail}; no replay or tracker act ran`).join("\n"), acts };
 		log.push(`background verifier ${bg.label} of parent seat ${bg.parent} session ${bg.session} records under its label; tracker writes stay with ${input.actor}`);
 	}

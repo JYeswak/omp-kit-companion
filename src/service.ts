@@ -158,10 +158,10 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// the 12 h floor has passed, then install and read it back (scripts/autocut.sh run). Its command is operator
 	// data (fleet-watch.json `autocut`: sh <companion>/scripts/autocut.sh run --repo <companion>); UNCONFIGURED until set.
 	"autocut": { name: "autocut", label: "com.omp-kit.autocut", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "autocut" },
-	// CLOSEPASS1b (ompkit-774u.52.1): every 5 min, the unattended close pass closes pending beads whose accepted
-	// commit is installed and loaded. Its command is operator data (fleet-watch.json `closePass`: the grade_wave.py
-	// close pass), never a kit path; UNCONFIGURED until set. lockedRun: a tick never starts a second pass while one runs.
-	"close-pass": { name: "close-pass", label: "com.omp-kit.close-pass", kind: "interval", intervalSeconds: 300, runAtLoad: false, commandConfigKey: "closePass", lockedRun: true },
+	// AUTOVERIFY1 (ompkit-hqn0r): every 5 min, the native close pass serially replays landed in_review beads under
+	// runHeavy admission with an independent verifier identity. No operator closePass argv is needed, so the ordinary
+	// service install/update path installs and loads it by default. lockedRun: a tick never starts a second pass.
+	"close-pass": { name: "close-pass", label: "com.omp-kit.close-pass", kind: "interval", intervalSeconds: 300, runAtLoad: false, lockedRun: true },
 	// OVNFSTRACK1 (ompkit-1ra0d.155): every 6 h, keep ovnfs current the way kit-update keeps the kit current.
 	// Native body in `service run tool-update` (tools update --apply with high-load swap deferral), not operator
 	// data: the supervisor path is `service run tool-update` and the service-run single-flight lock serializes ticks.
@@ -197,6 +197,11 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 		ownedState: home => [{ path: writewatchStateDir(home) }] },
 	"rch-reclaim-schedule": { name: "rch-reclaim-schedule", label: "com.omp-kit.rch-reclaim-schedule", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "rch-reclaim-schedule.json") }] }, "watcher-health": { name: "watcher-health", label: "com.omp-kit.watcher-health", kind: "interval", intervalSeconds: 3600, runAtLoad: false, ownedState: home => [{ path: join(kitStateDir(home), "watcher-health.json") }] },
 };
+
+/** Jobs the ordinary kit service install/update path can install without operator-specific command config. */
+export function defaultInstallJobs(): ServiceJobDef[] {
+	return Object.values(KNOWN_JOBS).filter(job => job.commandConfigKey === undefined && job.installDisabled !== true);
+}
 
 /**
  * Time cap for one `service run <locked job>` pass, in ms. The default is
