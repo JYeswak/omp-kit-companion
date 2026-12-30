@@ -2189,6 +2189,30 @@ ACCEPTANCE:
 NO-CLAIM: Not live enrollment, product shipping, a role approval or authority to mutate external state. Only the named control and mutation result at this seam.
 ```
 
+```text
+### plan-review-writer — C02b native schema-2 independent slice review writer
+type: task
+priority: 0
+labels: mission:conveyor, conveyor
+depends-on: plan-registry, plan-intake
+existing: (new)
+relates: ompkit-3s9r4, ompkit-23a46, ompkit-lvx48z.20
+discovered-from: P-H32, P-H46
+WHAT: (a) Add one native schema-2 slice-review writer for `.omp/plan-reviews.jsonl`: append the row from plan-adoption step 3 with mission, slug, bead_id, slice_sha256, plan_revision, author, reviewer, evidence and recorded_at; derive both digests from exact reviewed plan bytes, require bead external_ref <mission>:<slug>, refuse self-review or duplicate/stale rows, and keep lvx48z.20 reader-only.
+paths: src/plan-review-writer.ts tests/pipeline/plan-review-writer.test.ts src/planning-review-record.ts
+plant-parent: src/planning-review-record.ts runPlanningReviewRecord [a]
+OUTPUT: native-schema2-slice-review
+INPUT: plan-registry/per-mission-reviewed-slice, plan-intake/normalized-grade-and-slice
+ORACLE: ORACLES_CONVEYOR_v6.md
+WHY: Oracle ORACLES_CONVEYOR_v6.md; TARGET: section plan-registry — P-H32, P-H46.
+TARGET: Use the named casebook section. One selected parent branch, plus every independent minimal named mutant and neighboring control on the real candidate. At the native planning command wire this slice output to its existing consumer path `src/planning-review-record.ts` in the same edit. This paired producer/caller ownership is atomic: the parent assertion uses the already reachable invocation, not a new export or absent import.
+ACCEPTANCE:
+- [ ] [a] [build] control: Target casebook suite and exact minimal-mutation inventory: `bun test tests/pipeline/plan-review-writer.test.ts -t '^conveyor plan_review_writer '` -> 4 pass
+- [ ] [a] [build] planted: Planted negative: P_H32 named behavioral assertion: `sh scripts/plant-parent.sh src/planning-review-record.ts PLAN_REVIEW_WRITER_MODULE -- bun test tests/pipeline/plan-review-writer.test.ts -t '^conveyor plan_review_writer P_H32$'` -> rc 1 and prints not ok P_H32
+- [ ] [a] [build] control: Writer boundary rejects missing mission, mismatched bead ref, stale slice digest, self-review and duplicate rows with zero file change: `bun test tests/pipeline/plan-review-writer.test.ts -t '^conveyor plan_review_writer boundary '` -> 1 pass
+NO-CLAIM: Not live enrollment, product shipping, a role approval or authority to mutate external state. Only the named control and mutation result at this seam.
+```
+
 ## Carry-over and disposition of all 281 beads
 
 **E4** = `var/agent-tmp/conveyor-plan/open-conveyor-beads-20261220.json`, SHA-256 `5c4656e8fa8086f27f0ea2addbdf0b088bd9d6cbfa5a73b2d497824e8e8b3113`, ~06:12Z. Frozen producer (2026-12-20), rc 0, argv: `br list --status open --json --no-auto-import --limit 2000` in companion, keep lowercased `title` plus `labels` containing `conveyor` or `pipeline`. This is the selected shared kit queue. CFS's sales pipeline metadata and a cross-tracker description scan are different universes, not eligible replacements. This appendix assigns exactly one primary owner to each frozen ID. C-prefix means reconcile/retain under that row and consume only the narrow fix acceptance it actually owns; X-prefix means not part of this cut, leave with owner. One mapped cluster is not one executable bead and mapping does not close anything. TARGET: Recheck live `br show --json`, existing dependency/custody and artifacts before selecting from this snapshot. Check every active status for duplicates before filing an actually missing unit. No invented alias or re-opening of an already closed bead is authorized.
@@ -2481,4 +2505,4 @@ Applied means the underlying revision was adopted as specified or with the named
 | Generic jobs token was mistaken for first existing job or unresolved module | Applied | PC-02 treats substituted bytes as YAML, preserves resolve-omp-versions and checks precisely the newly owned named row/step; mutation result is separate. |
 | Same missing handoffs elsewhere | Applied | All nine proof case sections and three high-risk runtime consumers state the named upstream inputs, bounded native entry and distinct controls. |
 
-Planning-Review: {"author":"chief's lanes","reviewer":"GapGrill","evidence":"PLAN_CONVEYOR_v6_REVIEW_GAPGRILL.md","elapsed_minutes":12,"budget_minutes":30,"open_objections":[],"marginal_value":"No material objection remains; proof-credit plus its named proof-project contract is buildable alone, the 68-item DAG is acyclic with one consumed terminal sink, sampled decisions state reasons, and v5 to v6 changes are bounded.","delivery":{"kind":"release","integration":"proof-ci","release":"qualification-readback","optional":[]}}
+Planning-Review: {"reviewer":"GapGrill","evidence":"var/plan-review-writer-gapgrill-review-6850e99.md","elapsed_minutes":3,"budget_minutes":30,"open_objections":[],"marginal_value":"Verified literal candidate 6850e99: file sha b4d4fe78, 69 slices with 68 prior unchanged, writer digest 079b694b, existing P-H32/P-H46 oracle, reachable runPlanningReviewRecord plant-parent, corrected counts and boundary refusal acceptance; no material objection.","author":"RusticPine","delivery":{"kind":"independent"}}
