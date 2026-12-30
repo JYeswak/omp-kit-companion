@@ -1,0 +1,1 @@
+- `omp-kit` commit preflight keeps its affected-test export and TMPDIR on the registered local source when run from an ovnfs checkout, so unchanged NFS-served fixtures no longer fail with ENOTEMPTY or ESTALE.
