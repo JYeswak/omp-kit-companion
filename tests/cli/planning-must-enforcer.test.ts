@@ -185,3 +185,18 @@ test("PLANMUST1 Planning-Review metadata: valid independent delivery is excluded
 	expect(bad.status).toBe("FAIL");
 	expect(bad.findings.some((entry: { code: string }) => entry.code === "JUDGMENT_UNDEFINED")).toBe(true);
 }, fixtureDeadlineS(60) * 1000);
+
+test("PLANMUST2 control: hyphenated -only descriptive compounds pass; true modal Only still requires an enforcer", async () => {
+	const api = await enforcerApi();
+	if (!api) return;
+	for (const prose of [
+		"The source is abstract-only.\n",
+		"The note is idea-only and sampled-only.\n",
+		"Keep the check local-only.\n",
+		"This is a hyphen-only compound.\n",
+	]) {
+		expect(api.checkPlanMustEnforcers(prose)).toMatchObject({ status: "PASS", normative_sentences: 0, findings: [] });
+	}
+	const modal = api.checkPlanMustEnforcers("Only SG-04 may be converted now.\n");
+	expect(modal).toMatchObject({ status: "FAIL", normative_sentences: 1, findings: [{ code: "MUST_ENFORCER_MISSING" }] });
+}, fixtureDeadlineS(60) * 1000);
