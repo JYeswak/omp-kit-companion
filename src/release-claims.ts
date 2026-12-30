@@ -2,6 +2,12 @@
 // A claim is admissible only with a cited proof target. A citation in release
 // notes establishes what the notes state, never that a runtime consumer
 // received, loaded, or restored it.
+// RELNOTES2 (ompkit-zum7i.275.2): probe an installed tree for runtime-delivery
+// markers so claims about window-key addressing and agent_state support are
+// checked against the installed consumer, not against release notes.
+
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 export type CitationKind = "link" | "reference" | "autolink" | "source" | "commit";
 
@@ -255,5 +261,77 @@ export function validateReleaseClaim(
 		accepted,
 		reasons,
 		claim,
+	};
+}
+
+export interface RuntimeDeliveryMarker {
+	window_keys: boolean;
+	agent_state: boolean;
+}
+
+export interface RuntimeDeliveryProbeResult {
+	status: "ACCEPTED" | "REFUSED";
+	accepted: boolean;
+	tree: string;
+	marker: string;
+	reasons: string[];
+	delivered: RuntimeDeliveryMarker | null;
+}
+
+export const RUNTIME_DELIVERY_MARKER = "runtime-delivery.json";
+
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Probe an installed tree for the runtime-delivery marker that proves the
+ * installed consumer ships native window-key addressing and agent_state
+ * support. Release notes alone never satisfy this check: the marker must be
+ * present in the installed tree and declare both capabilities true.
+ */
+export function probeRuntimeDelivery(installedTree: string): RuntimeDeliveryProbeResult {
+	const tree = installedTree;
+	const marker = join(installedTree, RUNTIME_DELIVERY_MARKER);
+	const reasons: string[] = [];
+	let delivered: RuntimeDeliveryMarker | null = null;
+
+	if (!isDirectory(installedTree)) {
+		reasons.push("installed tree is not a directory");
+	} else {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(readFileSync(marker, "utf8"));
+		} catch (error) {
+			const code = (error as { code?: string } | undefined)?.code;
+			reasons.push(code === "ENOENT" ? `runtime-delivery marker is missing: ${RUNTIME_DELIVERY_MARKER}` : "runtime-delivery marker is unreadable or not valid JSON");
+			parsed = undefined;
+		}
+		if (parsed !== undefined) {
+			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+				reasons.push("runtime-delivery marker must be a JSON object");
+			} else {
+				const record = parsed as Record<string, unknown>;
+				const windowKeys = record.window_keys === true;
+				const agentState = record.agent_state === true;
+				if (!windowKeys) reasons.push("runtime-delivery marker does not declare window_keys support");
+				if (!agentState) reasons.push("runtime-delivery marker does not declare agent_state support");
+				if (windowKeys && agentState) delivered = { window_keys: true, agent_state: true };
+			}
+		}
+	}
+
+	const accepted = reasons.length === 0;
+	return {
+		status: accepted ? "ACCEPTED" : "REFUSED",
+		accepted,
+		tree,
+		marker,
+		reasons,
+		delivered,
 	};
 }
