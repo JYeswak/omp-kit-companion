@@ -1,0 +1,1 @@
+- Rollback proofs now apply the rollback through the tern binary and verify the user-visible state readback: accepted transitions with the expected version pass, while rejected transitions, version mismatches, non-zero exits, and missing or malformed state are typed refusals.
