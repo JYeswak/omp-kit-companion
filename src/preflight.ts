@@ -22,7 +22,8 @@ import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { runTrackerRead } from "./verify-showlock.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { releaseRoot, resolveReleaseFile } from "./paths.ts";
-import { validatePriorArtComment } from "./grader-next.ts";
+import { verifyPriorArtComment, type PriorArtFetcher } from "./grader-next.ts";
+import { evaluatePriorArtClaim, type PriorArtCommentInput } from "./prior-art-proof.ts";
 import { isRecord } from "./type-guards.ts";
 import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
 import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
@@ -175,7 +176,7 @@ export async function preflightCommit(repo: string, options: { message?: string;
 
 interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: AcceptanceItem[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
-	acceptanceText: string; description: string; commentTexts: string[];
+	acceptanceText: string; description: string; commentTexts: string[]; comments: PriorArtCommentInput[];
 	/** CLOSECHILD1: ids of direct parent-child dependents whose status is not terminal (closed/tombstone). */
 	activeChildren: string[];
 	/** CLOSECHILD1: why br show's dependent list could not be judged, or null when it was complete. */
@@ -352,6 +353,17 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 		if (time >= feedbackTime) { reworkFeedback = body; feedbackTime = time; }
 	}
 	const commentTexts = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => c && typeof c === "object" ? [typeof c.text === "string" ? c.text : typeof c.body === "string" ? c.body : ""] : []);
+	const comments: PriorArtCommentInput[] = (Array.isArray(b.comments) ? b.comments : []).flatMap(c => {
+		if (!c || typeof c !== "object" || Array.isArray(c)) return [];
+		const record = c as Record<string, unknown>;
+		const text = typeof record.text === "string" ? record.text : typeof record.body === "string" ? record.body : "";
+		if (!text) return [];
+		const item: PriorArtCommentInput = { text };
+		if (typeof record.author === "string") item.author = record.author;
+		if (typeof record.created_at === "string") item.created_at = record.created_at;
+		else if (typeof record.timestamp === "string") item.timestamp = record.timestamp;
+		return [item];
+	});
 	// CLOSECHILD1: only direct parent-child dependents count; related, outgoing blocking and other ids are not children.
 	// A terminal child (closed or tombstone) is inactive, mirroring native br's close guard. Anything unreadable is UNKNOWN.
 	const activeChildren: string[] = [];
@@ -369,7 +381,7 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 	}
 	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
 		updated_at: String(b.updated_at ?? ""), createdAt: String(b.created_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
-		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts, activeChildren, childEvidence };
+		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts, comments, activeChildren, childEvidence };
 }
 
 /** A preview distinguishes a missing, already-satisfied, or unreadable native gate. */
@@ -414,7 +426,7 @@ function decodeBlockingDependencies(value: unknown, id: string): { dependencies:
 
 /** The tracker transition predicates, every one judged, none applied. */
 
-export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
+export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead; fetch?: PriorArtFetcher; now?: Date; transcripts?: string[] } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
 	const claim = act === "claim";
 	const read = options.read ?? ((args: string[]) => readTracker(repo, env, act === "claim" ? args : [...args, "--no-auto-import", "--no-auto-flush"], claim));
@@ -431,8 +443,8 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 			if (!Array.isArray(comments)) {
 				push("PRIORART_UNJUDGED", "the bead comment response is not a complete list", "read the bead comments and retry; queued fix admission remains refused");
 			} else {
-				const verdicts = comments.flatMap(comment => comment && typeof comment === "object" && "text" in comment && typeof comment.text === "string"
-					? [validatePriorArtComment(comment.text)] : []);
+				const verdicts = await Promise.all(comments.flatMap(comment => comment && typeof comment === "object" && "text" in comment && typeof comment.text === "string"
+					? [verifyPriorArtComment(comment.text, { fetch: options.fetch, now: options.now })] : []));
 				if (!verdicts.some(verdict => verdict.status === "CODE" || verdict.status === "NOTHING_FOUND")) {
 					const reason = verdicts[0]?.reason ?? "no comments exist";
 					push("PRIORART_REQUIRED", `queued fix ${id} lacks a valid code-cited prior-art comment: ${reason}`,
@@ -446,6 +458,10 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 	}
 	const gated = bead.labels.filter(l => ["human-gate", "owner-decision", "kind:process"].includes(l));
 	if (act === "claim") {
+		for (const finding of evaluatePriorArtClaim({
+			beadId: bead.id, description: bead.description, comments: bead.comments, actor: actor ?? "",
+			env: options.env ?? {}, now: options.now, transcripts: options.transcripts,
+		})) push(finding.code, finding.detail, finding.remedy);
 		// CLAIMDEP1 (ompkit-1ra0d.254.9.1): the native blocks edges are a prerequisite of the claim.
 		// A resolved prerequisite is closed or tombstone (native activeStatus); any other status is
 		// unresolved, an informational edge is not a hard prerequisite, and unreadable evidence is UNJUDGED.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
 import { pipelineCommand } from "./bead-pipeline.ts"; import { canonHandbackCommand } from "./canon-handback.ts";
-import { preflightBead, preflightCommit } from "./preflight.ts";
+import { preflightBead, preflightCommit } from "./preflight.ts"; import { priorArtSearchCommand, priorArtBlindCommand } from "./prior-art-cli.ts";
 import { reviewApproveCommand } from "./approval-command.ts";
 import { sliceVerify } from "./slice-verify.ts";
 import { liveReadback, liveReadbackAll, recordBox, verifyBead, verifyMigrationCount, verifyProject, verifySweep } from "./verify.ts"; import { rebindVerifyLedger, resolveVerifyStateRoot } from "./verify-ledger.ts"; import { runLedgerRebindCommand } from "./verify-ledger-rebind.ts";
@@ -5804,7 +5804,7 @@ function planningScoreCommand(request: ParsedCommand): CliResult {
 	return runPlanningScore({ kitRoot, ...(typeof repoFlag === "string" ? { repoPath: repoFlag } : {}), fleet: request.flags.has("--fleet"), cwd: process.cwd(), home: process.env.HOME, record: request.flags.has("--record") });
 }
 registerTernHandlers(registerCommandHandler);
-registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand);
+registerCommandHandler("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitIdentity().release.root ?? resolve(import.meta.dir, ".."), request.argument)); registerCommandHandler("planning score", planningScoreCommand); registerCommandHandler("planning skills", planningSkillsCommand); registerCommandHandler("prior-art search", priorArtSearchCommand); registerCommandHandler("prior-art blind", priorArtBlindCommand);
 function planningConvertCommand(request: ParsedCommand): CliResult {
 	const planFlag = request.flags.get("--plan");
 	const missionFlag = request.flags.get("--mission");
