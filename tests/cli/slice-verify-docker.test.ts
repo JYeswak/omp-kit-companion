@@ -97,6 +97,21 @@ test("wedged-daemon-bounded: every docker call hanging yields UNJUDGED inside th
 	expect(calls).toContain(`rm -f ${name}`);
 }, fixtureDeadlineS(60) * 1000);
 
+test("wedged-daemon-bounded: a cp that hangs still removes the created container by id", async () => {
+	const root = await fixtureRepo();
+	const dir = freshDir("fake");
+	const res = await sliceVerify({
+		repo: root, overlay: ["scripts/job.sh"], tests: ["tests/app.test.ts"], dockerCallS: 2,
+		env: { DOCKER_BIN: fakeDocker, FAKE_DOCKER_DIR: dir, FAKE_DOCKER_HANG: "cp" },
+	});
+	expect(res.code).toBe("ERROR");
+	expect(res.error).toContain("cp did not answer within 2s");
+	const calls = callLog(dir);
+	expect(calls.map(c => c.split(" ")[0])).toEqual(["create", "cp", "rm"]);
+	expect(calls[2]).toMatch(/^rm -f c\d+$/);
+	expect(leftover(dir)).toEqual([]);
+}, fixtureDeadlineS(60) * 1000);
+
 test("wedged-daemon-bounded: a start that hangs still removes the created container by id", async () => {
 	const root = await fixtureRepo();
 	const dir = freshDir("fake");
