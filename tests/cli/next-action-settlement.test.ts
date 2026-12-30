@@ -510,3 +510,46 @@ test("H03 Board adapter withholds completeness on conflicting duplicate task obs
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS() * 1000);
+
+test("NATIVE PLANT: foreign observation order is unknown and repeated ready event stays once", async () => {
+	const mod = await import("../../src/next-action-settlement.ts") as typeof import("../../src/next-action-settlement.ts");
+	const scope = baseScope();
+	const boardItem = item("t1", { origin: "board", eligible: true, priority: 1 });
+	const foreign = { configured: true, complete: true, cursor: cursor(3, "b"), tasks: [boardItem], ownerStop: false,
+		order: { board: "foreign", tokens: ["1", "2", "3"] }, events: [], leases: [] };
+	const first = mod.settleBoardSnapshot(foreign as never, scope, [boardItem], true, false);
+	expect(first.decision).toEqual({ kind: "unknown", reason: "scan cursor rejected: regressed or foreign board" });
+	const event = { cursor: cursor(2, "b"), task: "t1", ready: true };
+	const repeated = { configured: true, complete: true, cursor: cursor(3, "b"), priorCursor: cursor(1, "b"), tasks: [boardItem],
+		ownerStop: false, order: { board: "b", tokens: ["1", "2", "3"] }, events: [event], leases: [] };
+	const second = mod.settleBoardSnapshot(repeated as never, scope, [boardItem], true, false);
+	expect(second.state.events).toEqual([event]);
+});
+
+test("NATIVE PLANT: partial Board snapshot holds deduplicated ready events", async () => {
+	const mod = await import("../../src/next-action-settlement.ts") as typeof import("../../src/next-action-settlement.ts");
+	const scope = baseScope();
+	const ready = { cursor: cursor(2, "b"), task: "t1", ready: true };
+	const ignored = { cursor: cursor(2, "b"), task: "t2", ready: false };
+	const partial = { configured: true, complete: false, cursor: cursor(3, "b"), priorCursor: cursor(1, "b"), tasks: [],
+		ownerStop: false, order: { board: "b", tokens: ["1", "2", "3"] }, events: [ready, ready, ignored], leases: [] };
+	const result = mod.settleBoardSnapshot(partial as never, scope, [], false, false);
+	expect(result.decision).toEqual({ kind: "unknown", reason: "incomplete-read" });
+	expect(result.state.events).toEqual([ready]);
+});
+
+test("NATIVE PLANT: foreign Board task id does not shadow scoped tracker row", async () => {
+	const tmp = ownedTmp("nextaction-foreign-shadow");
+	try {
+		const repo = skillgrowthFixture(tmp, () => known({})).repo;
+		const foreign = { ...baseScope(), repo: "/fixture/other", tracker: "/fixture/other/.beads/beads.db" };
+		const result = await readNext(repo, tmp.path, [{
+			id: "bead-b", status: "open", assignee: null, labels: ["mission:skillgrowth"], priority: 1,
+			acceptance_criteria: build, description: "", external_ref: "skillgrowth:bead-b", updated_at: "2020-01-01T00:00:00Z" }],
+			() => known({ configured: true, complete: true, cursor: cursor(10), order: order([8, 10, 15]), priorCursor: cursor(8),
+				tasks: [{ id: "bead-b", eligible: true, held: false, priority: 1, origin: "board", scope: foreign }], events: [], leases: [] }));
+		expect(result.code).toBe(0);
+		expect(result.data.settlement?.kind).toBe("claim");
+		expect(result.data.next_action?.bead).toBe("bead-b");
+	} finally { tmp.cleanup(); }
+}, fixtureDeadlineS() * 1000);

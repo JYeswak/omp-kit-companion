@@ -672,8 +672,9 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 				settlementCursor = normalized.cursor;
 				const complete = normalized.complete && input.missing === null && read.observations.tracker?.status !== "UNKNOWN";
 				const trackerTasks = settlement.trackerSettlementTasks(input.rows, settlementScope, normalized.cursor);
-				const seen = new Set(normalized.tasks.map(task => task.id));
-				const tasks = [...normalized.tasks, ...trackerTasks.filter(task => !seen.has(task.id))];
+				const taskKey = (task: { id: string; origin?: string }): string => `${task.origin ?? "board"}:${task.id}`;
+				const seen = new Set(normalized.tasks.map(taskKey));
+				const tasks = [...normalized.tasks, ...trackerTasks.filter(task => !seen.has(taskKey(task)))];
 				settlementTasks = tasks;
 				const snapshot = settlement.settleBoardSnapshot(normalized, settlementScope, tasks, complete, normalized.ownerStop);
 				settlementState = snapshot.state;
