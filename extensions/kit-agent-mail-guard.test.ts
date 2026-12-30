@@ -17,7 +17,7 @@ import type { FlywheelContext, FlywheelExecOptions, FlywheelExecResult, Flywheel
 import { ownedTmp } from "../src/kitlib/tmp.ts";
 import { run } from "../src/kitlib/run.ts";
 import { createMailWake } from "./kit-mail-wake.ts";
-import { fixtureDeadlineS, runFixtureAsync } from "../tests/cli/fixture-process.ts";
+import { fixtureDeadlineS } from "../tests/cli/fixture-process.ts";
 
 let freshSeq = 0;
 /** A unique empty child dir under an owned parent; the parent's cleanup removes it. */
@@ -1058,26 +1058,26 @@ test("liveset-enforce: persisted Kit Mail cannot wake an asleep recipient throug
 		const identity = join(project, ".config", "agent-mail", "identity", createHash("sha1").update(project).digest("hex").slice(0, 12));
 		mkdirSync(identity, { recursive: true });
 		writeFileSync(join(identity, "tern-91"), JSON.stringify({ name: "BlueLake" }));
-		const bin = join(project, "bin");
-		mkdirSync(bin);
-		for (const tool of ["ntm", "tmux"]) writeFileSync(join(bin, tool), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
-		let refusalCode: unknown;
-		const wake = createMailWake({ home: project, fastWaitMs: 2147483647, untilDeliveredS: 0, exec: async (command, args) => {
+		const stateDir = join(project, "seat");
+		const records = join(stateDir, "records");
+		mkdirSync(records, { recursive: true });
+		const sessionFile = join(project, "session.jsonl");
+		writeFileSync(sessionFile, '{"type":"session","id":"sess-91"}\n');
+		writeFileSync(join(records, "pane-91.json"), JSON.stringify({
+			schema: 1, pane_id: "91", repo: project, session_id: "sess-91", session_file: sessionFile,
+			pid: 4242, mode: "goal", tui: true, session_modes: null, goal: null, idle: true, has_pending_messages: false,
+			editor_text: null, editor_sha256: null, async_jobs: null, updated_at: Date.now(),
+		}));
+		const wake = createMailWake({ home: project, env: { KIT_SEAT_STATE_DIR: stateDir }, fastWaitMs: 2147483647, untilDeliveredS: 0, exec: async (command) => {
 			if (command === "tern") return { code: 0, stdout: JSON.stringify({ sessions: [{ tabs: [{ name: "fixture",
 				blocks: [{ id: 91, cwd: project, live: true }] }] }], panes: [{ pane: 91, cwd: project }] }), stderr: "" };
-			expect(command).toBe("omp-kit");
-			const child = await runFixtureAsync([process.execPath, join(import.meta.dir, "../src/cli.ts"), ...args],
-				{ cwd: project, env: { HOME: project, PATH: `${bin}:/usr/bin:/bin` } });
-			const decode = new TextDecoder();
-			const stdout = decode.decode(child.stdout);
-			refusalCode = JSON.parse(stdout).errors[0].code;
-			return { code: child.rc ?? 1, stdout, stderr: decode.decode(child.stderr) };
+			return { code: 127, stdout: "", stderr: "unexpected command" };
 		} });
 		await wake.beforeSend("off", "send_message", { sender_name: "PlumRaven", to: ["BlueLake"], subject: "Routine report" }, project);
 		const patch = await wake.afterSend({ toolCallId: "off", content: [{ type: "text", text: JSON.stringify({ id: 8127 }) }] }); await wake.settled();
-		expect(refusalCode).toBe("LIVESET_ASLEEP");
 		expect(JSON.stringify(patch)).toContain("UNSIGNALED");
-		expect(JSON.parse(readFileSync(wake.ledgerPath, "utf8"))).toMatchObject({ message_id: 8127, recipient: "BlueLake", status: "WAKE_FAILED" });
+		expect(JSON.stringify(patch)).toContain("LIVESET_ASLEEP");
+		expect(JSON.parse(readFileSync(wake.ledgerPath, "utf8"))).toMatchObject({ message_id: 8127, recipient: "BlueLake", status: "WAKE_FAILED", code: "LIVESET_ASLEEP" });
 	} finally { home.cleanup(); }
 }, 30_000);
 
