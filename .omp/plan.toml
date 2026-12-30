@@ -4,3 +4,6 @@
 [plan]
 name = "plan"
 path = "ROADMAP.md"
+
+[plans.conveyor]
+path = "docs/plans/conveyor/PLAN_CONVEYOR_v6.md"
