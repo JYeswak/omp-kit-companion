@@ -89,7 +89,7 @@ while read -r lref lsha rref rsha; do
 		*) reason="deleting the remote main is never a publication" ;;
 	esac
 	[ -z "$reason" ] && continue
-	printf 'check-pushed-on-main: REFUSED %s (%s) -> %s (remote was %s): %s. One history per repo: commit on main (git commit --only -- <paths>) and push main itself (git push origin main; if origin moved, python3 ~/Developer/omp-kit/scripts/git_converge.py --repo <repo> --push). Never push a private-index candidate.\n' \
+	printf 'check-pushed-on-main: REFUSED %s (%s) -> %s (remote was %s): %s. Publish the candidate through omp-kit pr open and omp-kit land; never push a private-index candidate to main.\n' \
 		"$lsha" "$lref" "$rref" "$rsha" "$reason" >&2
 	rc=4
 done

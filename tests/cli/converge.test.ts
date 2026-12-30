@@ -348,13 +348,13 @@ test("dead conventional lock is reclaimed and convergence remains functional", a
 	const w = world(); remote(w, "f1", "remote\n"); put(w.a, ".git/git_converge.lock", String(exitedPid()));
 	const r = await apply(w); expect(r.applied).toBe(true); expect(read(w.a, "f1")).toBe("remote\n"); expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
 });
-// git_converge.py leaves JSON {pid,start_time} at the same path after every run (PIDIDENT1 ompkit-a0vy1).
-test("a finished git_converge.py lock is reclaimed: its recorded incarnation is gone", async () => {
+// The converge lock leaves JSON {pid,start_time} at the same path after every run (PIDIDENT1 ompkit-a0vy1).
+test("a finished converge lock is reclaimed: its recorded incarnation is gone", async () => {
 	const w = world(); remote(w, "f1", "remote\n");
 	put(w.a, ".git/git_converge.lock", JSON.stringify({ pid: exitedPid(), start_time: "Sat Oct 31 13:22:18 2026" }));
 	const r = await apply(w); expect(r.applied).toBe(true); expect(read(w.a, "f1")).toBe("remote\n"); expect(existsSync(join(w.a, ".git/git_converge.lock"))).toBe(false);
 });
-test("a live git_converge.py incarnation holds the lock; the same pid with another start does not", async () => {
+test("a live converge incarnation holds the lock; the same pid with another start does not", async () => {
 	const live = incarnationSync(process.pid); if (!live) throw new Error("ps does not list this process");
 	const held = world(), lock = join(held.a, ".git/git_converge.lock"), meta = JSON.stringify({ pid: process.pid, start_time: live.start });
 	put(held.a, ".git/git_converge.lock", meta);
