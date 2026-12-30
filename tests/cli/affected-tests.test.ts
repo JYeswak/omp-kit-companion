@@ -5,12 +5,14 @@ import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { AMPLE, MANIFEST_HEADER, affectedArchive, gate, gateTree, runFocused, runProbe, saveFixture } from "./fresh-gate.helpers.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { declaredScanGlobs } from "../../scripts/affected-tests.ts";
 
 // CIGATE1 (ompkit-v66l.27.1): the selector the pre-push gate uses to pick the tests a diff affects.
 const root = resolve(import.meta.dir, "../..");
 const scratchRoot = root.includes("/fresh-gate.") ? resolve(root, "..") : resolve(root, "var/agent-tmp");
-const selector = join(root, "scripts/affected-tests.ts");
+// AFFECTEDCALLERS1 (ompkit-th9gj): the module under test comes through AFFECTED_TESTS so the planted
+// box runs these tests against the parent selector and fails on its assertion, not on import.
+const selector = process.env.AFFECTED_TESTS ?? join(root, "scripts/affected-tests.ts");
+const { declaredScanGlobs } = await import(process.env.AFFECTED_TESTS ?? "../../scripts/affected-tests.ts");
 const decoder = new TextDecoder();
 
 const owned: OwnedTmp[] = [];
@@ -200,7 +202,11 @@ test("FRESHGATEFIXTURE1 mutants: without the fixture or Python-import edges the 
 		for (const [name, text] of [["no-fixture", noFixture], ["no-joined", noJoined], ["no-both", noBoth], ["no-python", noPython]]) writeFileSync(join(dir, `${name}.ts`), text as string);
 		expect(select(dir, ["tests/fixtures/legacy.patch"], join(dir, "no-fixture.ts")).tests).toEqual(["tests/cli/land.test.ts"]);
 		expect(select(dir, ["tests/fixtures/legacy.patch"], join(dir, "no-joined.ts")).tests).toEqual(["tests/cli/land.test.ts"]);
-		expect(select(dir, ["tests/fixtures/legacy.patch"], join(dir, "no-both.ts")).tests).toEqual([]);
+		// AFFECTEDCALLERS1 rule (f) still reaches land.test.ts: it holds "tests", "fixtures" and
+		// "legacy.patch" as separate string literals, so the mutant's selected set stays one suite.
+		const noBothSelected = select(dir, ["tests/fixtures/legacy.patch"], join(dir, "no-both.ts"));
+		expect(noBothSelected.tests).toEqual(["tests/cli/land.test.ts"]);
+		expect(noBothSelected.err).toContain("affected: tests/cli/land.test.ts <- tests/fixtures/legacy.patch (dir-and-basename)");
 		expect(select(dir, ["scripts/bead_lint.py"], join(dir, "no-python.ts")).tests).toEqual([]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -623,6 +629,50 @@ test("TREESCAN1 pinned: a declared scan test runs and is never deferred at 2 wor
 		expect(planned.run).toEqual([first, "tests/cli/ownership-registry.test.ts"]);
 		expect(planned.deferred).toEqual(heavy.slice(1));
 		expect(planned.err).toContain("affected-tests plan: run 2, defer 2,");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// AFFECTEDCALLERS1 (ompkit-th9gj): a suite that builds a script path as join(root, "scripts", file)
+// over a bare-name array holds the directory and basename literals apart, so no literal path names
+// scripts/tool.py and it was never selected when the script changed. Rule (f): every directory
+// component and the basename as separate string literals selects the suite, one hop out.
+test("AFFECTEDCALLERS1 dir-and-basename: a test joining scripts and a bare-name array is selected with the rule's explain line", () => {
+	const dir = tree({
+		"scripts/tool.py": "print('tool')\n",
+		"scripts/nested/sub.py": "print('sub')\n",
+		"tests/cli/copy-tool.test.ts":
+			'import { join } from "node:path";\nconst root = join(import.meta.dir, "../..");\nfor (const file of ["tool.py"]) copyFileSync(join(root, "scripts", file), file);\n',
+		"tests/cli/copy-nested.test.ts":
+			'import { join } from "node:path";\nconst root = join(import.meta.dir, "../..");\nfor (const file of ["sub.py"]) copyFileSync(join(root, "scripts", "nested", file), file);\n',
+		"tests/cli/missing-nested.test.ts":
+			'import { join } from "node:path";\nconst root = join(import.meta.dir, "../..");\nfor (const file of ["sub.py"]) copyFileSync(join(root, "scripts", file), file);\n',
+	});
+	try {
+		const selected = select(dir, ["scripts/tool.py"]);
+		expect(selected.code, selected.err).toBe(0);
+		expect(selected.tests).toEqual(["tests/cli/copy-tool.test.ts"]);
+		expect(selected.err).toContain("affected: tests/cli/copy-tool.test.ts <- scripts/tool.py (dir-and-basename)");
+		// A nested changed path needs every directory component, not just the outer one.
+		const nested = select(dir, ["scripts/nested/sub.py"]);
+		expect(nested.code, nested.err).toBe(0);
+		expect(nested.tests).toEqual(["tests/cli/copy-nested.test.ts"]);
+		expect(nested.err).toContain("affected: tests/cli/copy-nested.test.ts <- scripts/nested/sub.py (dir-and-basename)");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("AFFECTEDCALLERS1 basename-alone-not-selected: only the basename, only the directory, or a quoted comment does not select", () => {
+	const dir = tree({
+		"scripts/tool.py": "print('tool')\n",
+		"tests/cli/basename-only.test.ts": 'const name = "tool.py";\nexport { name };\n',
+		"tests/cli/dir-only.test.ts": 'const dir = "scripts";\nexport { dir };\n',
+		"tests/cli/comment-only.test.ts": '// "scripts" and "tool.py" are joined at runtime\nexport {};\n',
+	});
+	try {
+		expect(select(dir, ["scripts/tool.py"]).tests).toEqual([]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

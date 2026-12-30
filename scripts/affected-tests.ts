@@ -28,6 +28,10 @@
 //       scan-declaration comment line holding space-separated globs (for example, src slash star-star
 //       slash star-dot-ts); a change adding or modifying a file under the scope selects the test,
 //       one hop from the change, even when no import or naming edge reaches the change yet.
+//   (f) AFFECTEDCALLERS1 (ompkit-th9gj): a test holding every directory component of the changed
+//       path and its basename as separate string literals (join(root, "scripts", file) over a
+//       bare-name array) is selected, one hop from the change. Both are required, so a common
+//       basename ("index.ts", "cli.ts") alone selects nothing; a literal inside a comment does not count.
 // A change to a shared runtime (FULL_SUITE_TRIGGERS) is a FULL plan: every test file is affected.
 // stdout: one selected test path per line, sorted. stderr: a one-line summary; with --explain, one
 // `path <- changed` line per selection naming the changed path that pulled it in. --status-out FILE
@@ -205,6 +209,48 @@ export function declaredEmbeds(text: string, rel: string): Record<string, string
 // as a declaration. Only "*" (any run within one segment), "**" (zero or more whole segments) and "?"
 // (one character) are special.
 const SCAN_MARKER = ["AFFECTED", "SCAN:"].join("-");
+
+// AFFECTEDCALLERS1 (ompkit-th9gj): string literal values a suite holds, skipping comments so a
+// basename or directory in prose is not a literal. Single/double quotes for every source; template
+// literals for TS; escapes honored (except inside shell single quotes).
+function stringLiterals(text: string, rel: string): Set<string> {
+	const out = new Set<string>();
+	const shellOrPy = rel.endsWith(".sh") || rel.endsWith(".py");
+	let i = 0;
+	while (i < text.length) {
+		const c = text.charCodeAt(i);
+		if (shellOrPy && c === 35) {
+			while (i < text.length && text.charCodeAt(i) !== 10) i++;
+			continue;
+		}
+		if (!shellOrPy && c === 47 && text.charCodeAt(i + 1) === 47) {
+			while (i < text.length && text.charCodeAt(i) !== 10) i++;
+			continue;
+		}
+		if (!shellOrPy && c === 47 && text.charCodeAt(i + 1) === 42) {
+			const end = text.indexOf("*/", i + 2);
+			i = end === -1 ? text.length : end + 2;
+			continue;
+		}
+		if (c === 34 || c === 39 || (!shellOrPy && c === 96)) {
+			const quote = c;
+			let j = i + 1;
+			while (j < text.length) {
+				const d = text.charCodeAt(j);
+				if (d === 92 && !(shellOrPy && quote === 39)) j += 2;
+				else if (d === quote) break;
+				else j++;
+			}
+			if (j < text.length) {
+				out.add(text.slice(i + 1, j));
+				i = j + 1;
+				continue;
+			}
+		}
+		i++;
+	}
+	return out;
+}
 
 /** Globs a test declares as its scanned scope: every scan-marker comment line's tokens, in order. */
 export function declaredScanGlobs(text: string): string[] {
@@ -429,6 +475,8 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 	const embedOutputs = new Map<string, string[]>();
 	// TREESCAN1: test -> globs of the tree it declares it scans (scan-marker comment lines).
 	const scanGlobs = new Map<string, string[]>();
+	// AFFECTEDCALLERS1: test -> its text, so rule (f) parses literals only for candidate suites.
+	const testTexts = new Map<string, string>();
 	const pinnedSet = new Set<string>();
 	// Rule loaders are the exported `loadRule*` functions; callers are every source calling one.
 	const loaderNames = new Set<string>();
@@ -473,6 +521,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 		if (isTestFile(rel)) {
 			const globs = declaredScanGlobs(text);
 			if (globs.length > 0) scanGlobs.set(rel, globs);
+			testTexts.set(rel, text);
 			for (const target of suiteNamedTargets(rel, files)) edge(namers, rel, target);
 			for (const [base, fixtures] of fixtureByBase) {
 				if (!text.includes(`"${base}"`) && !text.includes(`'${base}'`)) continue;
@@ -539,6 +588,20 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 			if (!globs.some((glob) => scanGlobMatches(glob, start))) continue;
 			select(test, start, 1);
 			if (files.has(test)) pinnedSet.add(test);
+		}
+		// AFFECTEDCALLERS1 rule (f): every directory component of the changed path and its basename
+		// held as separate string literals in one suite (join(root, "scripts", file) over bare names).
+		const slash = start.lastIndexOf("/");
+		if (slash > 0) {
+			const parts = start.slice(0, slash).split("/");
+			const basename = start.slice(slash + 1);
+			const needed = [...parts, basename];
+			for (const [test, text] of testTexts) {
+				// Cheap quote-bounded check first; only candidates pay for comment-aware parsing.
+				if (!needed.every((part) => text.includes(`"${part}"`) || text.includes(`'${part}'`) || text.includes("`" + part + "`"))) continue;
+				const literals = stringLiterals(text, test);
+				if (needed.every((part) => literals.has(part))) select(test, `${start} (dir-and-basename)`, 1);
+			}
 		}
 		// A rule file PACK/ID.md: tests that load ID through a loader, and the sources loading the
 		// whole PACK with the tests that import or spawn them (one hop: the harness's own suites).
