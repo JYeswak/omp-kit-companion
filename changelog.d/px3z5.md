@@ -1,0 +1,1 @@
+- `omp-kit pipeline serve` now refuses a second start of a bead that already has a live driver in the same result dir, reports it under `refused` with `ROLE_IN_FLIGHT`, and names the live driver pid; `pipeline run` and `pipeline resume` ROLE_IN_FLIGHT refusals name the pid too. Two different beads on one result dir still start side by side.

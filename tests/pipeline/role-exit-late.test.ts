@@ -26,7 +26,7 @@ const mutations = {
 	P_F12: ['join(owned.path, `${randomUUID()}.result.json`)', "target"],
 	P_H27: ["candidate === null || !isExecutableFile(candidate)", "candidate === null"],
 	P_U23: ['new PipelineRefusal("BLOCKED:spawn-failed",', 'new PipelineRefusal("ROLE_TIMEOUT",'],
-	P_A11: ['{ namespace: "conveyor-driver", path }', '{ namespace: "conveyor-driver", path: path + randomUUID() }'],
+	P_A11: ['acquireDriverLease({ resultDir: opts.resultDir, ledgerPath: path, bead: opts.bead })', 'acquireDriverLease({ resultDir: opts.resultDir, ledgerPath: path + randomUUID(), bead: opts.bead })'],
 } as const;
 type Mutation = keyof typeof mutations;
 
