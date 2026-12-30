@@ -341,7 +341,19 @@ export async function boardEventsAfter(
 				awaiting.delete(key);
 				continue;
 			}
-			if (e.by === actor || e.taskBy === actor) { awaiting.delete(key); continue; } // own acts never wake; they resolve the wait
+			if (e.by === actor || e.taskBy === actor) {
+				// Own acts never wake the seat, except an accepted dependency-ready task
+				// promoted by its own turn/completion: that is next work for this seat.
+				const ownAcceptedReady = e.type === "task.ready" && !ownUnblocked.has(key) && !readyWoken.has(key)
+					&& (taskAddressesSeat(e.taskFor, agent, actor) || taskAddressesSeat(e.taskMsgFor, agent, actor));
+				if (ownAcceptedReady) {
+					e.wakeTag = WAKE_ASSIGNED_READY;
+					wake.push(e);
+					readyWoken.add(key);
+				}
+				awaiting.delete(key);
+				continue;
+			}
 			// Production task.ready carries no by after the seat's own unblock; that paired ready is quiet.
 			// A dependency-driven authorless ready (no own unblock of the key in this batch) still wakes.
 			if (e.by === "" && e.taskBy === "" && ownUnblocked.has(key)) continue;
