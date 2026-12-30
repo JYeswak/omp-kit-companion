@@ -1,0 +1,1 @@
+- Added a typed `{pid, start}` liveness-only helper in `src/pid-liveness.ts`: it captures a process identity, probes whether that exact incarnation (pid plus normalized process start) is still running, and reports reused, dead, zombie and unknown states as observation only with `authority: "none"` for every reading.
