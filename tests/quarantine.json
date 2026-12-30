@@ -18,6 +18,21 @@
       "remove_when": "the race in the two-parallel-land path is named and fixed in ompkit-icr5si, and 50 consecutive local runs pass"
     },
     {
+      "test": "tests/cli/private-index-land-3c.test.ts::refuses a patch whose exact full suite is red before origin advances",
+      "category": "FLAKE-RACE",
+      "owner": "RoseSquirrel-w1",
+      "bead": "ompkit-94jh1a",
+      "quarantined": "2026-12-30",
+      "expires": "2027-01-06",
+      "evidence": [
+        "52660779289",
+        "52674858721"
+      ],
+      "repro": "bun test tests/cli/private-index-land-3c.test.ts -t 'refuses a patch whose exact full suite is red before origin advances' under load",
+      "reason": "Flake-ledger reported two flakes in the trailing 7 days on 2026-12-30 with owner NONE, causing OWNER-REQUIRED failure on every pull request.",
+      "remove_when": "the flake cause is named and fixed in ompkit-94jh1a, and 50 consecutive local runs pass"
+    },
+    {
       "test": "tests/cli/heavy.test.ts::HEAVYNEST1: the parent is re-proved inside the admission-to-spawn window",
       "category": "FLAKE-RACE",
       "owner": "TernRestore",
