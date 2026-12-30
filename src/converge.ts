@@ -10,7 +10,7 @@ import { confirmMutation } from "./output.ts";
 import { copiedLockProofValid, type ConvergeCopyProof } from "./converge-copyproof.ts";
 import { BOOT_ID, judgeStaleRefLock, readBootId, refStoreShape } from "./converge-lockfacts.ts";
 
-/** Native implementation based on git_converge.py (a58ef61, blob 9ffa2446cb6016132897059f4348028f468a98bb); the .138 owner gate covers every independently both-changed path, temp indexes are real-index transactions, never publication candidates. */
+/** Native converge implementation; the .138 owner gate covers every independently both-changed path, temp indexes are real-index transactions, never publication candidates. */
 export type ConvergeOptions = {
 	repo: string;
 	apply?: boolean;
@@ -521,7 +521,7 @@ function preflightRefLocks(repo: string, refs: string[]): Refused | null {
 }
 function liveOwner(text: string): number | null {
 	const pidText = text.split("\n")[0]?.trim() ?? "";
-	// git_converge.py leaves JSON {pid,start_time} in place; PIDIDENT1: only a live pid with the recorded start holds it.
+	// The converge lock keeps JSON {pid,start_time} in place; PIDIDENT1: only a live pid with the recorded start holds it.
 	if (pidText.startsWith("{")) return liveIncarnationOwner(pidText);
 	const pid = Number(pidText);
 	if (!pidText || !Number.isSafeInteger(pid) || pid < 0 || [...pidText].some(c => c < "0" || c > "9")) throw unverifiedLock("Lock owner PID is not verifiable");

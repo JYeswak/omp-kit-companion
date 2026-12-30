@@ -140,33 +140,33 @@ fi
 if [ "$SUB" = "close" ] || [ "$SUB" = "update" ]; then
 	publication_helper=$(dirname "$0")/br-update-lint.py
 	cited=$("$publication_helper" publication-citations "$SUB" "${publication_base:-$(pwd -P)}" "$REASON") ||
-		refuse "NOT_PUBLISHED UNKNOWN transition citation could not be parsed; publish with git_converge.py --push"
+		refuse "NOT_PUBLISHED UNKNOWN transition citation could not be parsed; publish with omp-kit pr open and omp-kit land"
 	if [ -n "$cited" ]; then
 		publication_tab=$(printf '\t')
 		printf '%s\n' "$cited" | while IFS="$publication_tab" read -r citation_repo sha; do
 			if [ -z "$citation_repo" ] || [ -z "$sha" ]; then
-				refuse "NOT_PUBLISHED UNKNOWN cited repository or SHA is empty; publish with git_converge.py --push"
+				refuse "NOT_PUBLISHED UNKNOWN cited repository or SHA is empty; publish with omp-kit pr open and omp-kit land"
 			fi
 			source_root=$(git -C "$citation_repo" rev-parse --show-toplevel 2>/dev/null) ||
-				refuse "NOT_PUBLISHED UNKNOWN cited SHA $sha repository cannot be read; publish with git_converge.py --push"
+				refuse "NOT_PUBLISHED UNKNOWN cited SHA $sha repository cannot be read; publish with omp-kit pr open and omp-kit land"
 			resolved=$(git -C "$source_root" rev-parse --verify "$sha^{commit}" 2>/dev/null) ||
-				refuse "NOT_PUBLISHED UNKNOWN cited SHA $sha does not resolve to a commit; publish with git_converge.py --push"
+				refuse "NOT_PUBLISHED UNKNOWN cited SHA $sha does not resolve to a commit; publish with omp-kit pr open and omp-kit land"
 			if [ "$SUB" = "update" ]; then
 				continue
 			fi
 			if [ "$source_root" != "${fetched_root:-}" ]; then
 				git -C "$source_root" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main ||
-					refuse "NOT_PUBLISHED UNKNOWN fresh origin/main fetch failed for cited SHA $sha; publish with git_converge.py --push"
+					refuse "NOT_PUBLISHED UNKNOWN fresh origin/main fetch failed for cited SHA $sha; publish with omp-kit pr open and omp-kit land"
 				remote_tip=$(git -C "$source_root" rev-parse --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) ||
-					refuse "NOT_PUBLISHED UNKNOWN freshly fetched origin/main has no readable commit for cited SHA $sha; publish with git_converge.py --push"
+					refuse "NOT_PUBLISHED UNKNOWN freshly fetched origin/main has no readable commit for cited SHA $sha; publish with omp-kit pr open and omp-kit land"
 				fetched_root=$source_root
 			fi
 			git -C "$source_root" merge-base --is-ancestor "$resolved" "$remote_tip" >/dev/null 2>&1
 			ancestor_rc=$?
 			case "$ancestor_rc" in
 				0) ;;
-				1) refuse "NOT_PUBLISHED $sha is not an ancestor of freshly fetched origin/main; publish with git_converge.py --push" ;;
-				*) refuse "NOT_PUBLISHED UNKNOWN ancestry of cited SHA $sha could not be verified; publish with git_converge.py --push" ;;
+				1) refuse "NOT_PUBLISHED $sha is not an ancestor of freshly fetched origin/main; publish with omp-kit pr open and omp-kit land" ;;
+				*) refuse "NOT_PUBLISHED UNKNOWN ancestry of cited SHA $sha could not be verified; publish with omp-kit pr open and omp-kit land" ;;
 			esac
 		done
 		publication_rc=$?

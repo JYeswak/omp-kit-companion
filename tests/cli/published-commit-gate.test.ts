@@ -67,7 +67,7 @@ test("omp-kit verify refuses an unpublished export before replay and admits it a
 	const refusal = JSON.parse(new TextDecoder().decode(refused.stdout)) as { data: { overall: string; log: string; replays: unknown[]; acts: unknown[] } };
 	expect({ overall: refusal.data.overall, replayed: existsSync(marker) }).toEqual({ overall: "NOT_PUBLISHED", replayed: false });
 	expect(refusal.data.log).toContain(sha.slice(0, 7));
-	expect(refusal.data.log).toContain("git_converge.py --push");
+	expect(refusal.data.log).toContain("omp-kit pr open and omp-kit land");
 	expect(refusal.data.replays).toEqual([]);
 	expect(refusal.data.acts).toEqual([]);
 

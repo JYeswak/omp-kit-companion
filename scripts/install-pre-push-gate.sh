@@ -32,20 +32,22 @@ case "$HOOKS" in
 	*) HOOKS="$TARGET/$HOOKS" ;;
 esac
 DEST="$HOOKS/hooks.d/pre-push/40-omp-kit-fresh-gate"
+PUSH_ENTRY="$HOOKS/pre-push"
+INTEGRATE_ENTRY="$HOOKS/pre-push.integrate"
+SAVE_TMP_LIB="$HOOKS/pre-push-save-kitlib-tmp"
 PYSAFE="$HOOKS/hooks.d/pre-push/pysafe.py"
 RELEASE_PREFLIGHT="$HOOKS/hooks.d/pre-push/release-preflight.sh"
 BOARD_MEMBER="$HOOKS/hooks.d/pre-commit/50-omp-kit-board-reservations"
 BACKUP="$TARGET/var/agent-tmp/hook-backups"
+# The archive gate runs these from the target's committed tree.
 missing=""
+for dependency in scripts/fresh-gate.sh scripts/regexploit-gate.py scripts/suite-metrics.py scripts/pysafe.py; do
+	if [ "$(git -C "$TARGET" cat-file -t "HEAD:$dependency" 2>/dev/null)" != blob ]; then
+		missing="${missing}${missing:+, }$dependency"
+	fi
+done
 case "$MODE" in
 	install|check-compatible)
-		# The fresh gate runs these from the target's Git archive, not from
-		# the installer or the target worktree. The Board member uses omp-kit.
-		for dependency in scripts/fresh-gate.sh scripts/regexploit-gate.py scripts/suite-metrics.py scripts/pysafe.py; do
-			if [ "$(git -C "$TARGET" cat-file -t "HEAD:$dependency" 2>/dev/null)" != blob ]; then
-				missing="${missing}${missing:+, }$dependency"
-			fi
-		done
 		if [ -n "$missing" ]; then
 			if [ -e "$DEST" ] || [ -L "$DEST" ]; then
 				printf 'install-pre-push-gate: REFUSED incompatible installed member %s: missing from target HEAD: %s; have the repo owner remove it\n' "$DEST" "$missing" >&2
@@ -60,7 +62,9 @@ esac
 # is worse than no installer.
 if [ "$MODE" != check ] && [ "$MODE" != check-compatible ]; then
 	set -- check-staged-board-reservations.sh
-	[ -n "$missing" ] || set -- "$@" pre-push-gate.sh pysafe.py release-preflight.sh
+	if [ -z "$missing" ] || [ "$MODE" != install ]; then
+		set -- "$@" pre-push-gate.sh pysafe.py release-preflight.sh
+	fi
 	for member do
 		source="$ROOT/scripts/$member"
 		if [ ! -f "$source" ] || [ -L "$source" ]; then
@@ -160,6 +164,161 @@ for runner, original, updated, permissions in changes:
 PY
 }
 
+# Route before hooks.d: a fresh-gate member cannot short-circuit the other
+# members. Keep the previous runner beside this entry so all its relative
+# paths (including any repo-owned hooks) still resolve for integration.
+save_router_body() {
+	cat <<'SAVE_ROUTER'
+#!/bin/sh
+# omp-kit save-push router (SAVEPUSH1); integrate via the existing hooks.d chain.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+zero=0000000000000000000000000000000000000000
+remote=${1:-}
+destination=${2:-}
+main_base=
+main_resolved=0
+
+# An independent, private bundle of the exact pushed OID, including raw-SHA
+# refspecs. The temporary Git repository names the OID without writing a ref
+# into the pushing repository (where a concurrent mirror push could see it).
+save_bundle() (
+	umask 077
+	common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+	objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 1
+	format=$(git rev-parse --show-object-format) || exit 1
+	store="$common/omp-kit/save-bundles"
+	mkdir -p "$store" || exit 1
+	. "$here/pre-push-save-kitlib-tmp" || exit 1
+	KITLIB_TMP_ROOT="$store" kitlib_tmp staging save-bundle || exit 1
+	for variable in $(git rev-parse --local-env-vars); do unset "$variable"; done
+	export GIT_NO_REPLACE_OBJECTS=1
+	git init -q --bare --template= --object-format="$format" "$staging/repo" || exit 1
+	printf '%s\n' "$objects" > "$staging/repo/objects/info/alternates" || exit 1
+	git -C "$staging/repo" -c core.hooksPath=/dev/null update-ref refs/heads/saved "$1" || exit 1
+	git -C "$staging/repo" bundle create "$staging/saved.bundle" refs/heads/saved || exit 1
+	mv -f "$staging/saved.bundle" "$store/$1.bundle" || exit 1
+	printf 'pre-push-gate: saved locally at %s\n' "$store/$1.bundle" >&2
+)
+
+scan_save() {
+	if ! commit=$(git rev-parse --verify "$2^{commit}" 2>/dev/null) || [ "$2" != "$commit" ]; then
+		printf 'pre-push-gate: SAVE_OID_UNREADABLE: cannot read commit for %s; nothing was pushed\n' "$1" >&2
+		return 1
+	fi
+	if ! command -v gitleaks >/dev/null 2>&1; then
+		reason=GITLEAKS_UNAVAILABLE
+	else
+		base=
+		if [ "$3" != "$zero" ]; then
+			base=$(git rev-parse --verify "$3^{commit}" 2>/dev/null) || base=
+		else
+			if [ "$main_resolved" = 0 ]; then
+				main_resolved=1
+				# A tracking ref is usable only for the remote we track, not
+				# an unrelated push URL/fork. Without a base, scan full history.
+				if [ -n "$remote" ] && [ -n "$destination" ] &&
+					fetch_url=$(git remote get-url -- "$remote" 2>/dev/null) && [ "$fetch_url" = "$destination" ]; then
+					main_base=$(git rev-parse --verify "refs/remotes/$remote/main^{commit}" 2>/dev/null) || main_base=
+				fi
+			fi
+			base=$main_base
+		fi
+		# Use built-in rules, not candidate-controlled config or suppression.
+		# Include merge deltas and commits later reverted; scan objects only.
+		if (
+			unset GITLEAKS_CONFIG
+			export GIT_NO_REPLACE_OBJECTS=1
+			export GITLEAKS_CONFIG_TOML='[extend]
+useDefault = true'
+			exec gitleaks git --redact=100 --no-banner --ignore-gitleaks-allow \
+				--gitleaks-ignore-path /dev/null \
+				--log-opts="--diff-merges=first-parent $commit ${base:+^$base}" .
+		) </dev/null >/dev/null 2>&1; then
+			return 0
+		fi
+		reason=GITLEAKS_REJECTED
+	fi
+	printf 'pre-push-gate: %s for %s; nothing was pushed\n' "$reason" "$1" >&2
+	if ! save_bundle "$commit"; then
+		printf 'pre-push-gate: LOCAL_BUNDLE_FAILED: commit %s is still in the local repository\n' "$commit" >&2
+	fi
+	return 1
+}
+
+integrate=
+failed=0
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+	case "$remote_ref" in
+		refs/heads/main|refs/heads/release/*|refs/tags/*)
+			integrate="$integrate$local_ref $local_sha $remote_ref $remote_sha
+"
+			;;
+		refs/heads/*)
+			[ "$local_sha" = "$zero" ] || scan_save "$remote_ref" "$local_sha" "$remote_sha" || failed=1
+			;;
+		*)
+			integrate="$integrate$local_ref $local_sha $remote_ref $remote_sha
+"
+			;;
+	esac
+done
+[ "$failed" = 0 ] || exit 1
+[ -n "$integrate" ] || exit 0
+# The kit's POSIX shell runner uses $0's basename to select its hook chain.
+# Replay it under its original name, with the original hook arguments.
+run_integrate() {
+	case "$(head -n 1 "$here/pre-push.integrate")" in
+		'#!/bin/sh') sh -c 'runner=$1; shift; . "$runner"' "$here/pre-push" "$here/pre-push.integrate" "$@" ;;
+		*) "$here/pre-push.integrate" "$@" ;;
+	esac
+}
+# Each protected update gets the full chain; several existing members consume
+# only the first Git ref line they receive.
+while IFS= read -r update; do
+	[ -n "$update" ] || continue
+	printf '%s\n' "$update" | run_integrate "$@" || failed=1
+done <<UPDATES
+$integrate
+UPDATES
+exit "$failed"
+SAVE_ROUTER
+}
+
+check_save_router() {
+	if [ ! -x "$PUSH_ENTRY" ] || ! save_router_body | cmp -s - "$PUSH_ENTRY" || [ ! -x "$INTEGRATE_ENTRY" ]; then
+		printf 'install-pre-push-gate: STALE save-push router: %s; rerun %s\n' "$PUSH_ENTRY" "$0" >&2
+		return 1
+	fi
+	check_member "$SAVE_TMP_LIB" "$ROOT/scripts/kitlib-tmp.sh"
+}
+
+install_save_router() {
+	for path in "$PUSH_ENTRY" "$INTEGRATE_ENTRY" "$SAVE_TMP_LIB"; do
+		tracked=
+		case "$path" in "$TARGET/"*) tracked=$(git -C "$TARGET" ls-files -- "$path") || return 2 ;; esac
+		if [ -L "$path" ] || [ -n "$tracked" ]; then
+			printf 'install-pre-push-gate: refusing to replace tracked or linked runner: %s\n' "$path" >&2
+			return 2
+		fi
+	done
+	if grep -Fq '# omp-kit save-push router (SAVEPUSH1)' "$PUSH_ENTRY"; then
+		[ -x "$INTEGRATE_ENTRY" ] || { printf 'install-pre-push-gate: missing integration runner: %s\n' "$INTEGRATE_ENTRY" >&2; return 2; }
+	elif [ ! -e "$INTEGRATE_ENTRY" ]; then
+		cp -p "$PUSH_ENTRY" "$INTEGRATE_ENTRY" || return 2
+	elif ! cmp -s "$PUSH_ENTRY" "$INTEGRATE_ENTRY"; then
+		printf 'install-pre-push-gate: integration runner slot already in use: %s\n' "$INTEGRATE_ENTRY" >&2
+		return 2
+	fi
+	staged="$HOOKS/.pre-push-save.$$"
+	if cp "$ROOT/scripts/kitlib-tmp.sh" "$SAVE_TMP_LIB" && save_router_body > "$staged" &&
+		chmod +x "$staged" && mv -f "$staged" "$PUSH_ENTRY"; then
+		return 0
+	fi
+	rm -f "$staged"
+	return 2
+}
+
 check_member() {
 	if [ ! -f "$1" ]; then
 		printf 'install-pre-push-gate: MISSING installed member: %s\n' "$1" >&2
@@ -182,9 +341,12 @@ check_helper() {
 case "$MODE" in
 	check|check-compatible)
 		stale=0
-		[ -n "$missing" ] || check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
-		[ -n "$missing" ] || check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
-		[ -n "$missing" ] || check_helper "$RELEASE_PREFLIGHT" "$ROOT/scripts/release-preflight.sh" || stale=1
+		if [ -z "$missing" ] || [ "$MODE" = check ]; then
+			check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
+			check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
+			check_helper "$RELEASE_PREFLIGHT" "$ROOT/scripts/release-preflight.sh" || stale=1
+		fi
+		[ -n "$missing" ] || check_save_router || stale=1
 		check_member "$BOARD_MEMBER" "$ROOT/scripts/check-staged-board-reservations.sh" || stale=1
 		storage_bootstraps check || stale=1
 		[ "$stale" = 0 ] || exit 3
@@ -211,7 +373,7 @@ esac
 # The chain runners themselves are plain hooks.d dispatchers an earlier install left behind; a repository without
 # them is refused rather than guessed at.
 for hook in pre-push pre-commit; do
-	[ "$hook" != pre-push ] || [ -z "$missing" ] || continue
+	[ "$hook" != pre-push ] || [ -z "$missing" ] || [ "$MODE" != install ] || continue
 	path="$HOOKS/$hook"
 	[ -x "$path" ] || { echo "install-pre-push-gate: expected executable chain runner: $path" >&2; exit 2; }
 	if ! grep -q 'hooks.d' "$path" || { [ "$hook" = pre-push ] && ! grep -q 'pre-push' "$path"; }; then
@@ -245,11 +407,15 @@ install_helper() {
 	cp "$ROOT/scripts/$1" "$2"
 	chmod -x "$2"
 }
-if [ -z "$missing" ]; then
+if [ -z "$missing" ] || [ "$MODE" != install ]; then
 	install_helper pysafe.py "$PYSAFE"
 	install_helper release-preflight.sh "$RELEASE_PREFLIGHT"
 	install_member pre-push-gate.sh "$DEST"
 	printf 'installed pre-push fresh gate: %s\n' "$DEST"
+fi
+if [ -z "$missing" ]; then
+	install_save_router || exit 2
+	printf 'installed save-push router: %s\n' "$PUSH_ENTRY"
 fi
 install_member check-staged-board-reservations.sh "$BOARD_MEMBER"
 printf 'installed board reservation member: %s\n' "$BOARD_MEMBER"

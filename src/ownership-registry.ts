@@ -214,13 +214,13 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "the writer lives in the chief skill, outside this repository", ownerBead: null,
 	},
 	{
-		id: "selftest-pid-state", title: "git_converge, sitrep, idle_wait, afw-index and cc self-test pid files and $$ temp names",
+		id: "selftest-pid-state", title: "converge, sitrep, idle_wait, afw-index and cc self-test pid files and $$ temp names",
 		rows: [18], class: "REAP", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
-		writers: ["external: omp-kit scripts/git_converge.py, scripts/sitrep.sh, scripts/idle_wait_selftest.py, scripts/afw-index.sh, scripts/cc"],
+		writers: ["external: omp-kit converge, scripts/sitrep.sh, scripts/idle_wait_selftest.py, scripts/afw-index.sh, scripts/cc"],
 		cancel: "each one-shot script removes its file when it exits",
 		crash: "leftovers sit in scratch or the git dir and are reaped or taken over like the converge lock",
 		respawn: "one-shot processes",
-		terminal: { outcome: "reaped", producer: "omp-kit scratch apply; git_converge.py stale-lock path" },
+		terminal: { outcome: "reaped", producer: "omp-kit scratch apply; converge stale-lock path" },
 		census: null, noCensus: "writers live in the private tracker repo's scripts", ownerBead: null,
 	},
 	{

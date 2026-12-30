@@ -1000,10 +1000,10 @@ export default async function kitAgentMailGuard(pi: AgentMailGuardApi, deps: Age
 			const project = prop(current, "project_key");
 			const citations = extractCitedCommitReferences(fullBody);
 			if (citations.length === 0) {
-				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", "DONE is not sendable: NOT_PUBLISHED UNKNOWN; the body must cite at least one commit SHA. Save and publish on origin/main with git_converge.py --push."), value: current };
+				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", "DONE is not sendable: NOT_PUBLISHED UNKNOWN; the body must cite at least one commit SHA. Publish on origin/main with omp-kit pr open and omp-kit land."), value: current };
 			}
 			if (typeof project !== "string" || !isAbsolute(project)) {
-				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", "DONE is not sendable: NOT_PUBLISHED UNKNOWN; project_key must identify the local repository to verify. Save and publish on origin/main with git_converge.py --push."), value: current };
+				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", "DONE is not sendable: NOT_PUBLISHED UNKNOWN; project_key must identify the local repository to verify. Publish on origin/main with omp-kit pr open and omp-kit land."), value: current };
 			}
 			const invalid = citations.find(citation => citation.invalidQualifier !== undefined);
 			if (invalid !== undefined) {
@@ -1039,7 +1039,7 @@ export default async function kitAgentMailGuard(pi: AgentMailGuardApi, deps: Age
 				const elsewhere = failed.status === "UNKNOWN" && failed.repo === project && failed.sha !== ""
 					? ` If the commit lives in another repository, cite it as <absolute-repo-path>@${failed.sha}.`
 					: "";
-				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", `DONE is not sendable: ${failed.status} ${failed.sha || "(no SHA)"} in ${failed.repo}: ${failed.detail}.${elsewhere} Save and publish on origin/main with git_converge.py --push.`), value: current };
+				return { verdict: refuse("AM_DONE_NOT_PUBLISHED", `DONE is not sendable: ${failed.status} ${failed.sha || "(no SHA)"} in ${failed.repo}: ${failed.detail}.${elsewhere} Publish on origin/main with omp-kit pr open and omp-kit land.`), value: current };
 			}
 		}
 		const parts = [...notices, ...(warning?.additionalContext !== undefined ? [warning.additionalContext] : [])];
