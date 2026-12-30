@@ -62,7 +62,9 @@ esac
 # is worse than no installer.
 if [ "$MODE" != check ] && [ "$MODE" != check-compatible ]; then
 	set -- check-staged-board-reservations.sh
-	[ -n "$missing" ] || set -- "$@" pre-push-gate.sh pysafe.py release-preflight.sh
+	if [ -z "$missing" ] || [ "$MODE" != install ]; then
+		set -- "$@" pre-push-gate.sh pysafe.py release-preflight.sh
+	fi
 	for member do
 		source="$ROOT/scripts/$member"
 		if [ ! -f "$source" ] || [ -L "$source" ]; then
@@ -341,10 +343,10 @@ case "$MODE" in
 		stale=0
 		if [ -z "$missing" ] || [ "$MODE" = check ]; then
 			check_member "$DEST" "$ROOT/scripts/pre-push-gate.sh" || stale=1
+			check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
+			check_helper "$RELEASE_PREFLIGHT" "$ROOT/scripts/release-preflight.sh" || stale=1
 		fi
 		[ -n "$missing" ] || check_save_router || stale=1
-		[ -n "$missing" ] || check_helper "$PYSAFE" "$ROOT/scripts/pysafe.py" || stale=1
-		[ -n "$missing" ] || check_helper "$RELEASE_PREFLIGHT" "$ROOT/scripts/release-preflight.sh" || stale=1
 		check_member "$BOARD_MEMBER" "$ROOT/scripts/check-staged-board-reservations.sh" || stale=1
 		storage_bootstraps check || stale=1
 		[ "$stale" = 0 ] || exit 3
