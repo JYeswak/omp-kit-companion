@@ -31,6 +31,10 @@ import type { DerivedPath, PathDerivation } from "./admit-derive.ts";
 export { acceptanceDerivation, acceptanceFilesAtParent, acceptanceNamedPaths, acceptanceObjectsAtParent, acceptancePathsUncovered, acceptanceScratchPaths, acceptanceUncoveredAtParent, censusNoPathsAcceptance, declaredCovers, fragmentPathFor, parseDeclaredPaths } from "./admit-derive.ts";
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
+import { readTrackerStreak, renderStats, type StreakSummary } from "./pipeline-stats.ts";
+export { renderStats, STREAK_MILESTONES } from "./pipeline-stats.ts";
+export type { StatsRow } from "./pipeline-stats.ts";
+export type { StreakSummary };
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
 import { providerRefused, providerTransient, providerUnavailable, providerRequestId, providerRetryBackoff, roleDeferFrom } from "./provider-retry.ts";
 import { ensureVerifierCheckout } from "./verifier-checkout.ts";
@@ -4649,7 +4653,7 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 }
 
 /** The model family an arm belongs to: `openai/gpt-6-luna:high` and `openai/gpt-6-luna` are one family. */
-function modelFamily(model: string): string {
+export function modelFamily(model: string): string {
 	return model.replace(/:(?:high|medium|low|auto|max|min)$/, "");
 }
 
@@ -6267,141 +6271,6 @@ export function renderDigest(resultDir: string, lead: string, extras?: DigestExt
 	return [header, ...digestLines(resultDir, extras)].slice(0, 40).join("\n");
 }
 
-export interface StatsRow {
-	model: string;
-	role: string;
-	attempted: number;
-	firstPassApproveRate: number | null;
-	verifiedCloseRate: number | null;
-	medianTokensPerVerifiedClose: number | null;
-}
-
-/** Milestones Joshua set for a run of closes that needed no human touch: 20, then 50, then 100. */
-export const STREAK_MILESTONES: readonly number[] = [20, 50, 100];
-
-export interface StreakSummary {
-	/** Verified closes (ledger CLOSED with a verifier PASS) in the current unbroken run, most recent last. */
-	current: number;
-	/** Longest such run anywhere in the record. */
-	best: number;
-	/** The next milestone at or above the current run, or null once every milestone is passed. */
-	next: number | null;
-}
-
-export function renderStats(resultDir: string): { rows: StatsRow[]; streak: StreakSummary; beadsAtRoundCap: RoundCapRow[]; text: string } {
-	let entries: string[] = [];
-	try {
-		entries = readdirSync(resultDir).filter((name) => name.endsWith(".json"));
-	} catch {
-		return { rows: [], streak: { current: 0, best: 0, next: STREAK_MILESTONES[0] ?? null }, beadsAtRoundCap: [], text: "pipeline stats: result dir unreadable" };
-	}
-	interface Acc {
-		attempted: number;
-		reviewerRan: number;
-		firstPassApprove: number;
-		verifiedClose: number;
-		closeTokens: number[];
-	}
-	const terminals: { at: string; closed: boolean; bead: string }[] = [];
-	const dispatches = new Map<string, number>();
-	const acc = new Map<string, Acc>();
-	// One arm, one row: effort suffixes in the ledger do not fragment the model-family sample.
-	const key = (model: string, role: string): string => `${modelFamily(model)}	${role}`;
-	const get = (model: string, role: string): Acc => {
-		const existing = acc.get(key(model, role));
-		if (existing !== undefined) return existing;
-		const fresh: Acc = { attempted: 0, reviewerRan: 0, firstPassApprove: 0, verifiedClose: 0, closeTokens: [] };
-		acc.set(key(model, role), fresh);
-		return fresh;
-	};
-	const roles = ["builder", "reviewer", "verifier"] as const;
-	// MEASUREMENT-SPLIT (2026-12-09): the ledger's `roles.reviewer` is mutable - a later attempt
-	// overwrites `attempt`, and an approval recorded on attempt 1 stops counting as first-pass once
-	// the bead returns for an unrelated reason. Measured on 262 ledgers: 147 agree with the reviewer's
-	// own result record, 59 disagree (29% of comparable cases), 56 have no result file. So the reviewer
-	// row is read from `<bead>.reviewer.result.json` when that record exists - it carries verdict,
-	// attempt, model and candidate sha - and from the ledger only when it does not. Disagreements are
-	// counted, never silently resolved.
-	let reconciled = 0;
-	let ledgerOnly = 0;
-	let disagreed = 0;
-	for (const entry of entries.sort()) {
-		const ledger = readLedger(join(resultDir, entry));
-		if (ledger === null) continue;
-		if (isDispatchFile(entry, ledger.bead)) dispatches.set(ledger.bead, (dispatches.get(ledger.bead) ?? 0) + 1);
-		const closed = ledger.state === "CLOSED";
-		if (isTerminal(ledger.state)) {
-			terminals.push({ at: ledger.updatedAt, bead: ledger.bead, closed: closed && ledger.roles.verifier.outcome === "PASS" });
-		}
-		const reviewerRecord = (): { model: string; attempt: number; outcome: string; tokens: number | null } => {
-			const role = ledger.roles.reviewer;
-			try {
-				const raw = readFileSync(join(resultDir, entry.replace(/\.json$/, ".reviewer.result.json")), "utf8");
-				const evidence: unknown = JSON.parse(raw);
-				if (typeof evidence === "object" && evidence !== null) {
-					const record = evidence as { bead?: unknown; verdict?: unknown; attempt?: unknown; model?: unknown; tokens?: unknown };
-					const verdict = typeof record.verdict === "string" ? record.verdict : "";
-					const attempt = typeof record.attempt === "number" ? record.attempt : 0;
-					const model = typeof record.model === "string" ? record.model : "";
-					if (record.bead === ledger.bead && verdict !== "" && attempt > 0 && model !== "") {
-						if (verdict === role.outcome && attempt === role.attempt) reconciled += 1;
-						else disagreed += 1;
-						return { model, attempt, outcome: verdict, tokens: typeof record.tokens === "number" ? record.tokens : role.tokens };
-					}
-				}
-			} catch {
-				// No reviewer result record for this bead: the ledger is the only evidence there is.
-			}
-			ledgerOnly += 1;
-			return { model: ledger.models.reviewer, attempt: role.attempt, outcome: role.outcome, tokens: role.tokens };
-		};
-		roles.forEach((role) => {
-			const record = role === "reviewer"
-				? reviewerRecord()
-				: { model: ledger.models[role], attempt: ledger.roles[role].attempt, outcome: ledger.roles[role].outcome, tokens: ledger.roles[role].tokens };
-			if (record.attempt <= 0) return;
-			const bucket = get(record.model, role);
-			bucket.attempted += 1;
-			if (role === "reviewer") {
-				bucket.reviewerRan += 1;
-				if (record.outcome === "APPROVE" && record.attempt <= 1) bucket.firstPassApprove += 1;
-			}
-			if (closed && (role !== "verifier" || record.outcome === "PASS")) {
-				bucket.verifiedClose += 1;
-				if (role === "verifier" && ledger.tokensTotal !== null) bucket.closeTokens.push(ledger.tokensTotal);
-				if (role !== "verifier" && record.tokens !== null) bucket.closeTokens.push(record.tokens);
-			}
-		});
-	}
-	const rows: StatsRow[] = [];
-	for (const [compound, bucket] of [...acc.entries()].sort()) {
-		const [model = "", role = ""] = compound.split("	");
-		const sorted = [...bucket.closeTokens].sort((a, b) => a - b);
-		const median = sorted.length === 0 ? null : sorted.length % 2 === 1
-			? sorted[(sorted.length - 1) / 2] ?? null
-			: ((sorted[sorted.length / 2 - 1] ?? 0) + (sorted[sorted.length / 2] ?? 0)) / 2;
-		rows.push({
-			model,
-			role,
-			attempted: bucket.attempted,
-			firstPassApproveRate: role === "reviewer" && bucket.reviewerRan > 0 ? bucket.firstPassApprove / bucket.reviewerRan : null,
-			verifiedCloseRate: bucket.attempted > 0 ? bucket.verifiedClose / bucket.attempted : null,
-			medianTokensPerVerifiedClose: median,
-		});
-	}
-	const streak = streakOf(terminals, STREAK_MILESTONES);
-	const beadsAtRoundCap = atRoundCap(dispatches);
-	const sizingLine = `beads >=3 attempts: ${beadsAtRoundCap.length}${beadsAtRoundCap.length ? ` (${beadsAtRoundCap.map(row => `${row.bead}=${row.attempts}`).join(", ")})` : ""}`;
-	const streakLine = `streak: current=${streak.current} best=${streak.best} next=${streak.next ?? "none"}`;
-	// Reviewer rows come from the reviewer's own evidence record when it exists; this line says how
-	// many did, how many had only a ledger, and how many of the two records disagreed (never hidden).
-	const recordsLine = `records: unit=reviewer-ledgers reconciled=${reconciled} ledgerOnly=${ledgerOnly} disagree=${disagreed}`;
-	const text = rows.length === 0
-		? `pipeline stats: no role attempts\n${sizingLine}`
-		: [...rows.map((row) => `${row.model} ${row.role}: attempted=${row.attempted} firstPassApprove=${row.firstPassApproveRate === null ? "-" : row.firstPassApproveRate.toFixed(2)} verifiedClose=${row.verifiedCloseRate === null ? "-" : row.verifiedCloseRate.toFixed(2)} medianTokens=${row.medianTokensPerVerifiedClose ?? "-"}`), streakLine, recordsLine, sizingLine].join("\n");
-	return { rows, streak, beadsAtRoundCap, text };
-}
-
 export const PIPELINE_SERVE_LABEL = "com.omp-kit.pipeline-serve";
 
 export interface PipelineServeServiceInput {
@@ -7291,11 +7160,17 @@ async function runStats(request: ParsedCommand): Promise<CliOk> {
 	if (resultRoot === undefined) {
 		return refusal("MISSING_FLAG", "pipeline stats needs --result-root DIR", "Pass --result-root <dir>; nothing ran.");
 	}
-	const { rows, beadsAtRoundCap, text } = renderStats(resultRoot);
-	if (request.json || request.robot) {
-		return { code: 0, data: { overall: "OK", rows, beadsAtRoundCap, text }, verification: "PERFORMED" };
+	let tracker: StreakSummary | null = null;
+	try {
+		tracker = await readTrackerStreak(process.cwd(), { env });
+	} catch {
+		tracker = null;
 	}
-	return { code: 0, data: { overall: "OK", text }, verification: "PERFORMED" };
+	const stats = renderStats(resultRoot, tracker);
+	if (request.json || request.robot) {
+		return { code: 0, data: { overall: "OK", rows: stats.rows, streak: stats.streak, pipelineStreak: stats.pipelineStreak, trackerStreak: stats.trackerStreak, streakDisagree: stats.disagree, beadsAtRoundCap: stats.beadsAtRoundCap, text: stats.text }, verification: "PERFORMED" };
+	}
+	return { code: 0, data: { overall: "OK", text: stats.text }, verification: "PERFORMED" };
 }
 
 /**
