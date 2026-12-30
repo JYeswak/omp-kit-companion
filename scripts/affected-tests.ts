@@ -57,6 +57,11 @@ const FIXTURE_DIR = "tests/fixtures/";
 export const FULL_SUITE_TRIGGERS: readonly string[] = ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts"];
 // cli is the collecting folder (779 test files), not a subject; a composite src name carrying it never selects tests/cli/**.
 const SUITE_SUBJECT_EXCLUDE: Record<string, true> = { cli: true };
+// CLIGUARDPIN1 (ompkit-rrxut.1): the command registry (cli.ts, commands.ts) decides which verbs a
+// stock runner exposes without fleet tools. Its capability guard must run even when the optional
+// wall budget is exhausted, and must exist rather than let a registry change look fully covered.
+const STOCK_RUNNER_REGISTRY: readonly string[] = ["src/cli.ts", "src/commands.ts"];
+const STOCK_RUNNER_GUARD = "tests/cli/tool-gating.test.ts";
 // A generated-file producer declares its outputs and their inputs on lines starting at this marker.
 const EMBEDS_MARKER = "\nEMBEDS = {";
 
@@ -580,6 +585,13 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 					for (const test of all) if (test.startsWith(prefix) && isTestFile(test)) select(test, start, 1);
 				}
 			}
+		}
+		// CLIGUARDPIN1: a change to the command registry keeps its stock-runner guard past the budget;
+		// a tree missing that guard cannot claim the route is covered.
+		if (STOCK_RUNNER_REGISTRY.includes(start)) {
+			if (!files.has(STOCK_RUNNER_GUARD)) throw new Error(`stock-runner guard ${STOCK_RUNNER_GUARD} is missing on ${start}`);
+			select(STOCK_RUNNER_GUARD, start, 1);
+			pinnedSet.add(STOCK_RUNNER_GUARD);
 		}
 		// TREESCAN1: a change adding or modifying a file under a test's declared scanned scope selects
 		// that test, even when no import or naming edge reaches the change (a new file has no importers
