@@ -202,7 +202,7 @@ export const CI_POLLER_INTERVAL_S = 60;
 export const STALE_AFTER_MS = 180_000;
 export const CACHE_NAME = "ci-runs.json";
 
-function githubRepo(remote: string): string | null {
+export function githubRepo(remote: string): string | null {
 	const trimmed = remote.trim();
 	const value = trimmed.endsWith(".git") ? trimmed.slice(0, -4) : trimmed;
 	const marker = "github.com";
