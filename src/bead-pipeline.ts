@@ -2516,7 +2516,7 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 	return problems.length === 0 ? null : problems.join("; ");
 }
 /** Longest rework reason the builder packet carries; the pre-admit budget check sizes the builder packet with a reason of exactly this length. */
-const REWORK_REASON_MAX = 500;
+const REWORK_REASON_MAX = 500; const PITFALL_FEEDER_MAX_BYTES = 512; const PITFALL_FEEDER_WORST_CASE = (() => { const prefix = "review: REWORK: "; return `${prefix}${"x".repeat(PITFALL_FEEDER_MAX_BYTES - Buffer.byteLength(prefix))}`; })(); function truncatePitfallLine(text: string, maxBytes: number): string { if (Buffer.byteLength(text) <= maxBytes) return text; const room = maxBytes - 3; let out = ""; let used = 0; for (const char of text) { const next = used + Buffer.byteLength(char); if (next > room) break; out += char; used = next; } return `${out}...`; } function pitfallSentence(raw: string, shas: PipelineLedger["shas"] | undefined): string { let text = raw.split(/\r?\n/).map((line) => { const trimmed = line.trim(); return /^(?:diff --git |index [0-9a-f]+\.\.|@@ |\+\+\+ |--- )/i.test(trimmed) ? "" : line; }).filter((line) => line.trim() !== "").join(" "); const diffAt = text.search(/\bdiff --git\b/); if (diffAt >= 0) text = text.slice(0, diffAt); for (const value of [shas?.candidate, shas?.diff, shas?.parent, shas?.landed]) { if (typeof value !== "string" || value.length < 7) continue; text = text.split(value).join("[sha]"); const short = value.slice(0, 12); if (short.length >= 7) text = text.split(short).join("[sha]"); } text = text.replace(/\b[0-9a-f]{7,64}\b/gi, "[sha]").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim(); const sentence = /^(.{1,600}?[.!?])(?:\s|$)/.exec(text); if (sentence !== null) text = sentence[1]!; return text === "" ? "the conveyor recorded this refusal" : text; } function preReviewRefusalCode(kind: string): string { const known: Record<string, string> = { "commit format": "COMMIT_FORMAT", "kitlib ratchet": "KITLIB_RATCHET", "control red-green proof": "CONTROL_RED_GREEN", "module size ceiling": "MODULE_SIZE_CEILING" }; const mapped = known[kind.toLowerCase()]; if (mapped !== undefined) return mapped; return kind.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "REFUSAL"; } function refusalStation(code: string, ledger: PipelineLedger): string { const lower = code.toLowerCase(); if (/^(?:needs-spec|plan-gate|reservation|admit|packet-|reuse-candidate|invalid|load|disk)/.test(lower)) return "admit"; if (/^(?:land(?:-|$)|parent-moved|pr-ci|fresh-gate)/.test(lower)) return "land"; if (/^(?:verify|close|live-)/.test(lower)) return "verify"; if (/^(?:reviewer|review|rework|replay)/.test(lower)) return "review"; if (/^(?:candidate|builder|control|planted|no[_-]|commit[_-]|kitlib[_-]|module[_-]|parent-(?:overlay|checkout|proof)|role-schema)/.test(lower)) return "build"; if (typeof ledger.shas?.landed === "string" && ledger.shas.landed !== "") return "verify"; if (ledger.roles?.reviewer?.outcome === "APPROVE") return "land"; if (ledger.roles?.reviewer?.outcome === "REWORK" || ledger.roles?.reviewer?.outcome === "FAIL") return "review"; if (typeof ledger.shas?.candidate === "string" && ledger.shas.candidate !== "") return "review"; if (ledger.roles?.builder?.outcome === "DONE") return "review"; return "build"; } function ledgerFeederPitfall(ledger: PacketLedger, resultDir: string): string | null { let names: string[]; try { names = readdirSync(resultDir).filter((name) => name.endsWith(".json") && !name.endsWith(".result.json") && !name.endsWith(".tmp")).sort(); } catch { return null; } const collected: { code: string; station: string; sentence: string; at: string; order: number; wording: string }[] = []; let order = 0; const add = (code: string, station: string, raw: string, at: string, shas: PipelineLedger["shas"] | undefined) => { const cleaned = code.trim(); if (cleaned === "") return; const sentence = pitfallSentence(raw, shas); collected.push({ code: cleaned, station, sentence, at, order: order++, wording: raw.trim() === "" ? "" : sentence.toLowerCase().replace(/\s+/g, " ").trim() }); }; for (const name of names) { const prior = readLedger(join(resultDir, name)); if (prior === null) continue; const priorRepo = typeof prior.repo === "string" ? prior.repo : ""; if (ledger.repo !== "" && priorRepo !== "" && priorRepo !== ledger.repo) continue; const events = Array.isArray(prior.events) ? prior.events : []; const times = Array.isArray(prior.eventTimes) ? prior.eventTimes : []; const updated = typeof prior.updatedAt === "string" ? prior.updatedAt : ""; const timeAt = (index: number) => { const value = times[index]; return typeof value === "string" && value !== "" ? value : updated; }; for (let index = 0; index < events.length; index += 1) { const line = events[index]!; const rework = /^reviewer REWORK:\s*(.*)$/i.exec(line); if (rework !== null) { add("REWORK", "review", rework[1] ?? "", timeAt(index), prior.shas); continue; } const preReview = /^(.+?) refused before review:\s*(.*)$/i.exec(line); if (preReview !== null) { const kind = (preReview[1] ?? "").trim(); const problem = (preReview[2] ?? "").trim(); const coded = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(problem); add(coded === null ? preReviewRefusalCode(kind) : coded[1]!, "build", coded === null ? problem : coded[2]!, timeAt(index), prior.shas); } } const state = typeof prior.state === "string" ? prior.state : ""; const terminal = /^(?:BLOCKED|PARKED):([^:\s]+)$/.exec(state); if (terminal !== null) { const code = terminal[1]!; let eventIndex = -1; for (let index = events.length - 1; index >= 0; index -= 1) { if (events[index]!.startsWith(`${state}:`)) { eventIndex = index; break; } } const detail = eventIndex >= 0 ? events[eventIndex]!.slice(state.length + 1).trim() : ""; add(code, refusalStation(code, prior), detail, eventIndex >= 0 ? timeAt(eventIndex) : updated, prior.shas); } } const instant = (value: string) => { const ms = Date.parse(value); return Number.isFinite(ms) ? ms : 0; }; collected.sort((a, b) => instant(b.at) - instant(a.at) || b.order - a.order); const seenCodes = new Set<string>(); const seenWording = new Set<string>(); const lines: string[] = []; for (const entry of collected) { const codeKey = entry.code.toUpperCase(); if (seenCodes.has(codeKey)) continue; if (entry.wording !== "" && seenWording.has(entry.wording)) continue; seenCodes.add(codeKey); if (entry.wording !== "") seenWording.add(entry.wording); lines.push(truncatePitfallLine(`${entry.station}: ${entry.code}: ${entry.sentence}`, PITFALL_FEEDER_MAX_BYTES)); } let packed = ""; for (const line of lines) { const next = packed === "" ? line : `${packed}\n${line}`; if (Buffer.byteLength(next) > PITFALL_FEEDER_MAX_BYTES) { if (packed === "") packed = truncatePitfallLine(line, PITFALL_FEEDER_MAX_BYTES); break; } packed = next; } return packed === "" ? null : packed; } function ledgerPitfalls(base: readonly string[], entry: string | null): string[] { const pitfalls = [...base]; if (entry !== null && pitfalls.length < 3) pitfalls.push(entry); return pitfalls; }
 /** Longest checkout path the reviewer packet is sized for before its checkout exists. */
 const CHECKOUT_PATH_ALLOWANCE = 160;
 /** What a role is told about the planted box when its stated rc is 0 (a mutation test that passes); empty for the usual failing planted command. */
@@ -2527,7 +2527,7 @@ const HEX64_WORST_CASE = "0".repeat(64);
 /** Byte bound on the owned-path list the reviewer and verifier packets carry. */
 const OWNED_PATHS_READONLY_MAX_BYTES = 600;
 type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
-export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = [], skillInstalled?: boolean, workspace?: string): RolePacketInput {
+export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = [], skillInstalled?: boolean, workspace?: string, ledgerPitfall: string | null = ledgerFeederPitfall(ledger, resultDir)): RolePacketInput {
 	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
 	return {
 		bead: ledger.bead,
@@ -2540,7 +2540,7 @@ export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAccepta
 		passingControl: acceptance.passingControl, plantedFailure: acceptance.plantedFailure,
 		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; `
 			+ `commit preflight is staged-checks only (--tests is voluntary and remote-only via Contabo/rch, never the Studio); tests come from GitHub CI or an on-purpose remote run; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command is what rework is made of${rework}`,
-		pitfalls: builderPitfalls(acceptance.pitfalls, [acceptance.what, acceptance.why, acceptance.fix, acceptance.scope, ...acceptance.commands, ...packetPaths(ledger)], skillInstalled),
+		pitfalls: builderPitfalls(ledgerPitfalls(acceptance.pitfalls, ledgerPitfall), [acceptance.what, acceptance.why, acceptance.fix, acceptance.scope, ...acceptance.commands, ...packetPaths(ledger)], skillInstalled),
 		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
 		what: acceptance.what, why: acceptance.why, fix: acceptance.fix, scope: acceptance.scope,
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
@@ -2575,7 +2575,7 @@ function verifierPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 	};
 }
 /** A reviewer reads the digest-bound diff in the checkout, not from the packet. */
-function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultFile: string, view: { candidate: string; diffHash: string; checkoutPath: string }): RolePacketInput {
+function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, resultFile: string, view: { candidate: string; diffHash: string; checkoutPath: string }, ledgerPitfall: string | null = ledgerFeederPitfall(ledger, resultDir)): RolePacketInput {
 	return {
 		bead: ledger.bead,
 		repo: ledger.repo,
@@ -2587,7 +2587,7 @@ function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 		passingControl: acceptance.passingControl,
 		plantedFailure: acceptance.plantedFailure,
 		gateContract: `non-author APPROVE of the exact candidate diff; read it yourself: git -C ${view.checkoutPath} diff --full-index --binary parentSha targetSha (its sha256 is DIFF_SHA256); gate the exact bytes, never a summary${plantedNote(acceptance)}`,
-		pitfalls: acceptance.pitfalls,
+		pitfalls: ledgerPitfalls(acceptance.pitfalls, ledgerPitfall),
 		output: { resultFile, candidateSha: view.candidate },
 	};
 }
@@ -2617,16 +2617,16 @@ function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[]) {
 	}
 	return best;
 }
-function reviewerPacketProbe(ledger: PacketLedger, acceptance: BeadAcceptance, checkoutPath = `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`): BeadPacketInput {
+function reviewerPacketProbe(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, checkoutPath = `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`): BeadPacketInput {
 	// Same root and widths as ownedTmp's reviewer directory and the UUID result file, without allocating either.
 	const resultFile = join(localScratchRoot(ownedTmpRoot()).root, `pipeline-reviewer.${process.pid}.xxxxxx`, `${"0".repeat(36)}.result.json`);
-	const input = reviewerPacketInput(ledger, acceptance, resultFile, { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath });
+	const input = reviewerPacketInput(ledger, acceptance, resultDir, resultFile, { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath }, PITFALL_FEEDER_WORST_CASE);
 	return { ...input, role: "reviewer", acceptance: [...input.acceptance, "CHANGED_PATHS:+99999 more (git diff --name-only)"] };
 }
 function packetProbes(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string): BeadPacketInput[] {
 	return [
-		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger)), undefined, `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`), role: "builder" },
-		reviewerPacketProbe(ledger, acceptance),
+		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger)), undefined, `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`, PITFALL_FEEDER_WORST_CASE), role: "builder" },
+		reviewerPacketProbe(ledger, acceptance, resultDir),
 		{ ...verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE), role: "verifier" },
 	];
 }
@@ -2681,7 +2681,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		else Object.assign(ledger.roles.builder, { calls: prior.receipt.calls, tokens: prior.receipt.tokens, uncachedTokens: prior.receipt.uncachedTokens, workspace: checkout.path });
 		spawn = { file, promptBytes: 0, resultDigest: found.artifact.sha256 };
 	} else {
-		buildBeadPacket(reviewerPacketProbe(ledger, opts.acceptance, checkout.path));
+		buildBeadPacket(reviewerPacketProbe(ledger, opts.acceptance, opts.resultDir, checkout.path));
 		await fragmentRequired(ledger, env, opts.timeoutS);
 		const readParent = (file: string): Promise<string | null> => runGit(env, checkout.path, ["cat-file", "-p", `${ledger.parent}:${file}`], opts.timeoutS).then((got) => (got.rc === 0 ? got.stdout : null));
 		const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
@@ -2996,7 +2996,7 @@ async function reviewerStation(
 	const spawn = await spawnRole(
 		ledger,
 		"reviewer",
-		reviewerPacketInput(ledger, opts.acceptance, roleResultFile(opts.resultDir, ledger.bead, "reviewer"), { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }),
+		reviewerPacketInput(ledger, opts.acceptance, opts.resultDir, roleResultFile(opts.resultDir, ledger.bead, "reviewer"), { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }),
 		env,
 		roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)),
 		ledger.repo, { changedPaths: changed },
@@ -3157,7 +3157,7 @@ async function secondReviewerStation(
 	// The reviewer usage slot keeps the first review's record: the second
 	// run's self-reported usage is audit-only, carried on the event below.
 	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
-	const packet = reviewerPacketInput(ledger, opts.acceptance, secondReviewerResultFile(opts.resultDir, ledger.bead), opts);
+	const packet = reviewerPacketInput(ledger, opts.acceptance, opts.resultDir, secondReviewerResultFile(opts.resultDir, ledger.bead), opts);
 	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)), ledger.repo, {
 		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed, deferFrom: "LANDING",
 	});
