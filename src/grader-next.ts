@@ -192,6 +192,56 @@ function isSourceFileUrl(value: string): boolean {
 
 export type PriorArtVerdict = { status: "CODE" | "NOTHING_FOUND" | "REFUSED"; reason: string };
 
+export interface PriorArtSourceRef {
+	url: string;
+	rawUrl: string;
+	startLine: number;
+	endLine: number;
+}
+
+export interface PriorArtFetchResponse {
+	ok: boolean;
+	status: number;
+	text(): Promise<string>;
+}
+
+export type PriorArtFetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<PriorArtFetchResponse>;
+
+function parseLineRange(hash: string): { start: number; end: number } | null {
+	if (!hasLineRange(hash)) return null;
+	const separator = hash.indexOf("-L", 1);
+	const first = Number(hash.slice(1, separator));
+	const last = Number(hash.slice(separator + 2));
+	return { start: first, end: last };
+}
+
+/** Parse a public source-file URL with a line range into its raw fetch URL and line bounds. */
+export function parsePriorArtSourceUrl(value: string): PriorArtSourceRef | null {
+	if (!isSourceFileUrl(value)) return null;
+	const url = new URL(value);
+	const segments = url.pathname.split("/").filter(Boolean);
+	const host = url.hostname.toLowerCase();
+	let sourceIndex = -1;
+	if (host === "github.com" || host === "codeberg.org") sourceIndex = segments.indexOf("blob", 2);
+	else if (host === "gitlab.com") {
+		const marker = segments.findIndex((part, index) => part === "-" && segments[index + 1] === "blob");
+		sourceIndex = marker < 0 ? -1 : marker + 1;
+	} else if (host === "bitbucket.org") sourceIndex = segments.indexOf("src", 2);
+	if (sourceIndex < 2 || sourceIndex + 2 >= segments.length) return null;
+	const range = parseLineRange(url.hash.slice(1));
+	if (!range) return null;
+	const owner = segments[0]!;
+	const repo = segments[1]!;
+	const ref = segments[sourceIndex + 1]!;
+	const path = segments.slice(sourceIndex + 2).join("/");
+	let rawUrl: string;
+	if (host === "github.com") rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${path}`;
+	else if (host === "codeberg.org") rawUrl = `https://codeberg.org/${owner}/${repo}/raw/branch/${ref}/${path}`;
+	else if (host === "gitlab.com") rawUrl = `${url.origin}/${owner}/${repo}/-/raw/${ref}/${path}`;
+	else rawUrl = `${url.origin}/${owner}/${repo}/raw/${ref}/${path}`;
+	return { url: value, rawUrl, startLine: range.start, endLine: range.end };
+}
+
 export function validatePriorArtComment(text: string): PriorArtVerdict {
 	const fields = extractFields(text);
 	const prior = fields.get("prior") ?? "";
@@ -210,6 +260,50 @@ export function validatePriorArtComment(text: string): PriorArtVerdict {
 		return { status: "REFUSED", reason: "prior URL must identify a public repository source-code file and line range; documentation links do not count" };
 	}
 	return { status: "CODE", reason: "repository source-code URL, line range, implementation, and applied approach are recorded" };
+}
+
+function normalizeQuotedText(value: string): string {
+	return value.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * PRIORARTPROOF1: extend validatePriorArtComment from URL-shape validation to a
+ * bounded fetch of the cited line range, matching the quoted source lines.
+ */
+export async function verifyPriorArtComment(text: string, options: { fetch?: PriorArtFetcher; now?: Date } = {}): Promise<PriorArtVerdict> {
+	const shape = validatePriorArtComment(text);
+	if (shape.status !== "CODE") return shape;
+	const fields = extractFields(text);
+	const source = parsePriorArtSourceUrl(fields.get("prior") ?? "");
+	if (!source) return { status: "REFUSED", reason: "prior URL must identify a public repository source-code file and line range" };
+	const quoted = normalizeQuotedText(fields.get("quoted") ?? "");
+	if (!quoted) return { status: "REFUSED", reason: "code prior art requires non-empty quoted source lines" };
+	const fetcher = options.fetch ?? (globalThis.fetch as unknown as PriorArtFetcher);
+	let response: PriorArtFetchResponse;
+	try {
+		response = await fetcher(source.rawUrl, { signal: AbortSignal.timeout(10_000) });
+	} catch (error) {
+		return { status: "REFUSED", reason: `prior source URL could not be fetched: ${error instanceof Error ? error.message.slice(0, 120) : "fetch failed"}` };
+	}
+	if (!response || !response.ok) {
+		return { status: "REFUSED", reason: `prior source URL fetch failed (HTTP ${response?.status ?? "unknown"})` };
+	}
+	let body: string;
+	try {
+		body = await response.text();
+	} catch {
+		return { status: "REFUSED", reason: "prior source URL response could not be read" };
+	}
+	if (body.length > 2 * 1024 * 1024) return { status: "REFUSED", reason: "prior source file exceeds the 2 MiB fetch bound" };
+	const lines = body.split(/\r?\n/);
+	if (source.endLine > lines.length) {
+		return { status: "REFUSED", reason: `cited line range L${source.startLine}-L${source.endLine} exceeds the fetched file (${lines.length} lines)` };
+	}
+	const rangeText = normalizeQuotedText(lines.slice(source.startLine - 1, source.endLine).join("\n"));
+	if (!rangeText.includes(quoted)) {
+		return { status: "REFUSED", reason: `quoted source lines do not match fetched ${source.url}#L${source.startLine}-L${source.endLine}` };
+	}
+	return { status: "CODE", reason: `fetched ${source.url}#L${source.startLine}-L${source.endLine} and matched the quoted source lines` };
 }
 
 export function formatGraderAction(action: GraderAction): string {
