@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import type { PlanVerdictInput, PlanVerdictAdmission } from "../../src/plan-verdict.ts";
+import { parseTrackerRows, scopedPlanGraph, type PlanVerdictInput, type PlanVerdictAdmission } from "../../src/plan-verdict.ts";
 import type { MissionScore, PlanningScoreTuning } from "../../src/planning-score.ts";
 import { runPlanningScore } from "../../src/planning-score.ts";
 import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal } from "../../src/project-add.ts";
@@ -40,13 +40,22 @@ function sha(bytes: string): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
+const slice = [
+	"```text", "### first — First slice", "type: task priority: 1", "labels: plan:demo, mission:demo",
+	"depends-on: (none)", "existing: (new)", "discovered-from: plan-admission",
+	"WHAT: (a) Deliver the first slice.", "WHY: Preserve scoped admission.",
+	"ACCEPTANCE:", "- [ ] [a] [build] control: `true` -> rc 0", "NO-CLAIM: Fixture only.", "```", "",
+].join("\n");
+const planned = { id: "b1", external_ref: "demo:first", acceptance_criteria: "- [ ] [a] [build] control: `true` -> rc 0" };
+const graph = (text: string) => text.replace('{"id":"b1"}', JSON.stringify(planned));
+
 function repo(label: string, planBytes: string, graphBytes: string): { root: string; planPath: string; trackerIssuesPath: string } {
 	const root = join(scratch, label);
 	mkdirSync(root, { recursive: true });
 	const planPath = join(root, "PLAN_demo.md");
 	const trackerIssuesPath = join(root, "issues.jsonl");
-	writeFileSync(planPath, planBytes);
-	writeFileSync(trackerIssuesPath, graphBytes);
+	writeFileSync(planPath, planBytes + slice);
+	writeFileSync(trackerIssuesPath, graph(graphBytes));
 	return { root, planPath, trackerIssuesPath };
 }
 
@@ -56,6 +65,7 @@ function score(mission: string, status: MissionScore["status"]): MissionScore {
 
 function input(over: Partial<PlanVerdictInput> & { root: string; planPath: string; trackerIssuesPath: string; planBytes: string; graphBytes: string }): PlanVerdictInput {
 	const { root, planPath, trackerIssuesPath, planBytes, graphBytes, ...rest } = over;
+	const approved = scopedPlanGraph("demo", ["first"], parseTrackerRows(graph(graphBytes)));
 	return {
 		repoRoot: root,
 		planPath,
@@ -63,7 +73,7 @@ function input(over: Partial<PlanVerdictInput> & { root: string; planPath: strin
 		mission: "demo",
 		score: score("demo", "PASS"),
 		tuning,
-		expected: { mission: "demo", planRev: sha(planBytes), graphRev: sha(graphBytes), scorerId: scorerIdentity(tuning) },
+		expected: { mission: "demo", planRev: sha(planBytes + slice), graphRev: approved.revision, graph: approved.binding, scorerId: scorerIdentity(tuning) },
 		paused: false,
 		...rest,
 	};
@@ -116,13 +126,18 @@ test("PLANVERDICT1 rejects stale plan revision for build admission", () => {
 test("PLANVERDICT1 rejects stale graph revision for build admission", () => {
 	const planBytes = "# approved plan\n";
 	const approvedGraph = '{"id":"b1"}\n';
-	const movedGraph = '{"id":"b1"}\n{"id":"b2"}\n';
-	const f = repo("stale-graph", planBytes, movedGraph);
+	const unrelated = '{"id":"b2","external_ref":"another:first"}\n';
+	const f = repo("stale-graph", planBytes, unrelated + approvedGraph);
 	const base = input({ ...f, planBytes, graphBytes: approvedGraph });
+	expect(readPlanVerdict(base).admission).toBe("build");
+	writeFileSync(f.trackerIssuesPath, unrelated + JSON.stringify({
+		...planned, dependencies: [{ issue_id: "b1", depends_on_id: "b2", type: "blocks" }],
+	}) + "\n");
 	const result = readPlanVerdict(base);
 	expect(result.status).toBe("PASS");
 	expect(result.admission).toBe("planning-only");
 	expect(result.reasons).toContain("STALE_GRAPH");
+	expect(result.graphFindings).toEqual(["b1 dependencies changed"]);
 });
 
 test("PLANVERDICT1 rejects scorer mismatch for build admission", () => {
