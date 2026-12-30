@@ -572,6 +572,14 @@ jobs:
       - name: Refuse fleet literals in shipped config and src defaults
         if: matrix.suite == 'core' || matrix.suite == 'core-1'
         run: sh checkers/check-shipped-config.sh .
+      - name: Check default-pack neutrality and negative-evidence ledger
+        if: matrix.suite == 'core' || matrix.suite == 'core-1'
+        run: |
+          set -euo pipefail
+          sh scripts/check-default-pack-neutral.sh --check
+          sh scripts/check-default-pack-neutral.sh --selftest
+          sh scripts/check-negative-evidence.sh
+          sh scripts/check-negative-evidence.sh --selftest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ success() && inputs.version != '' }}
         with:
