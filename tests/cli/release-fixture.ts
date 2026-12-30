@@ -95,7 +95,7 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 	// release-local names the commit agent from AGENT_NAME or user.name; a grader shell may have neither.
 	git(repo, "config", "user.name", "fixture");
 	for (const dir of ["scripts", "changelog.d", ".github/workflows"]) mkdirSync(join(repo, dir), { recursive: true });
-	for (const name of ["release-notes.sh", "release-notes.ts", "release-preflight.sh", "release-train.sh", "stamp-release-line.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "fixed-env.sh", "limit-process-tree.sh", "release-local-process.sh"])
+	for (const name of ["release-notes.sh", "release-notes.ts", "release-preflight.sh", "release-train.sh", "stamp-release-line.sh", "kitlib-tmp.sh", "kitlib-proc.sh", "kitlib-manifest-pack.txt", "fixed-env.sh", "limit-process-tree.sh", "release-local-process.sh"])
 		copyFileSync(join(ROOT, "scripts", name), join(repo, "scripts", name));
 	// Execute the real preflight in the fixture cwd without maintaining a second dependency closure.
 	writeFileSync(join(repo, "scripts/commit-preflight.sh"),
