@@ -3,9 +3,12 @@
  * that ends a turn and stays idle gets one wake per IDLE_HEARTBEAT_MS, so a lost event (mail, job result, verdict)
  * cannot strand it. The wake never resumes a paused goal or creates one: it arms only while the goal is active.
  * A new turn, user input, goal change or session change cancels it. No constraint text, escalation or sentinel. */
+import type { Adapters, NextOptions, NextResult } from "../src/next.ts";
+
 export const IDLE_HEARTBEAT_MS = 1_800_000;
 export const IDLE_HEARTBEAT = "kit-goal-keepalive";
 export interface GoalKeepaliveContext {
+	cwd?: string;
 	isIdle?: () => boolean;
 	setTimeout?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
@@ -209,9 +212,15 @@ function continuationVerdict(event: GoalContinueEvent | undefined, inputPending:
 	if (alreadyContinued) return "none";
 	return "send";
 }
+export interface GoalKeepaliveDeps {
+	env?: Record<string, string | undefined>;
+	next?: (options: NextOptions) => Promise<NextResult>;
+	adapters?: Adapters;
+	repo?: string;
+}
 export default async function kitGoalKeepalive(
 	pi: GoalKeepaliveApi,
-	deps: { env?: Record<string, string | undefined> } = {},
+	deps: GoalKeepaliveDeps = {},
 ): Promise<void> {
 	const env = deps.env ?? process.env;
 	const owner = seatIdentity(env);
@@ -243,7 +252,7 @@ export default async function kitGoalKeepalive(
 		enabled = event.state?.enabled === true && event.goal?.status === "active";
 		if (!enabled) { cancel(); continued = false; inputPending = false; }
 	}) as (event: never, ctx: GoalKeepaliveContext) => unknown);
-	pi.on("agent_end", ((event: GoalContinueEvent | undefined, ctx: GoalKeepaliveContext) => {
+	pi.on("agent_end", (async (event: GoalContinueEvent | undefined, ctx: GoalKeepaliveContext) => {
 		cancel();
 		const pending = inputPending;
 		inputPending = false;
@@ -253,6 +262,25 @@ export default async function kitGoalKeepalive(
 		try { timer = ctx.setTimeout?.(fire, IDLE_HEARTBEAT_MS) ?? null; } catch { timer = null; }
 		if (timer === null) timerCtx = null;
 		const verdict = continuationVerdict(event, pending, continued);
+		let nextCommand: string | null = null;
+		try {
+			const settle = deps.next ?? (async (options: NextOptions) => {
+				const native = await import("../src/next.ts");
+				return native.next(options, deps.adapters ?? native.realNextAdapters());
+			});
+			const repo = deps.repo ?? ctx.cwd;
+			const settled = await settle({ role: "worker", agent: owner, ...(repo ? { repo } : {}) });
+			const action = settled.code === 0 ? settled.data.next_action : null;
+			if (action?.commands[0]) nextCommand = action.commands[0];
+		} catch { /* settlement failure leaves the normal continuation/heartbeat path intact */ }
+		if (nextCommand !== null) {
+			try {
+				pi.sendMessage?.({ customType: GOAL_CONTINUE,
+					content: `[kit-goal-continue] ${owner}: goal still active; next action: ${nextCommand}`, display: true }, { deliverAs: "nextTurn" });
+				continued = true;
+			} catch { /* a failed request must never break turn teardown */ }
+			return;
+		}
 		if (verdict === "send") {
 			try {
 				pi.sendMessage?.({ customType: GOAL_CONTINUE, content: continueMessage(owner), display: true }, { deliverAs: "nextTurn" });
