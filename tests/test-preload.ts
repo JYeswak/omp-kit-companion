@@ -1,5 +1,7 @@
-import { mkdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
+import { afterAll } from "bun:test";
+import { runSync } from "../src/kitlib/run.ts";
 import { stripAmbientConveyorEnv } from "./cli/lib/ambient-env.ts";
 import { fixturePycachePrefix } from "./cli/lib/fixture-pycache.ts";
 
@@ -57,3 +59,66 @@ if (!process.env.OVNFS_MOUNT) {
 	const parts = (process.env.PATH ?? "").split(":").filter(part => part !== "" && part !== shimBin);
 	process.env.PATH = [shimBin, ...parts].join(":");
 }
+
+// LAUNCHDSAFE1 (ompkit-2kw1i): no test process may register a real launchd job.
+// Put the wrapper first on PATH; it passes read-only verbs through and records
+// every bootstrap/load label in the inspectable state directory. afterAll boots
+// out every recorded label (whether tests passed or failed) and fails the run if
+// any recorded com.omp-kit.test.* label is still listed. A test that must reach
+// real launchd opts in explicitly with OMP_KIT_LAUNCHD_ALLOW_REAL=1.
+const launchdWrapperDir = resolve(import.meta.dir, "fixtures/bin");
+const launchdWrapper = resolve(launchdWrapperDir, "launchctl");
+const launchdStateOwned = !process.env.OMP_KIT_LAUNCHD_STATE_DIR;
+if (launchdStateOwned) {
+	process.env.OMP_KIT_LAUNCHD_STATE_DIR = resolve(import.meta.dir, `../var/agent-tmp/launchd-state-${process.pid}`);
+}
+const launchdStateDir = process.env.OMP_KIT_LAUNCHD_STATE_DIR;
+mkdirSync(launchdStateDir, { recursive: true });
+{
+	const parts = (process.env.PATH ?? "").split(":").filter(part => part !== "" && part !== launchdWrapperDir);
+	process.env.PATH = [launchdWrapperDir, ...parts].join(":");
+}
+
+function recordedLaunchdLabels(): string[] {
+	const file = resolve(launchdStateDir, "recorded");
+	if (!existsSync(file)) return [];
+	const labels = new Set<string>();
+	for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+		const label = line.trim();
+		if (label !== "") labels.add(label);
+	}
+	return [...labels];
+}
+
+function launchdStillListed(label: string): boolean {
+	const listed = runSync([launchdWrapper, "list"], { env: process.env, deadline_s: 10 }); // product-deadline: bounded launchctl wrapper probe
+	const output = Buffer.from(listed.stdout).toString("utf8");
+	for (const line of output.split(/\r?\n/)) {
+		const fields = line.trim().split(/\s+/);
+		if (fields.length > 0 && fields[fields.length - 1] === label) return true;
+	}
+	return false;
+}
+
+try { afterAll(() => {
+	const labels = recordedLaunchdLabels();
+	if (labels.length === 0) {
+		if (launchdStateOwned) rmSync(launchdStateDir, { recursive: true, force: true });
+		return;
+	}
+	const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+	for (const label of labels) {
+		const booted = runSync([launchdWrapper, "bootout", `gui/${uid}/${label}`], { env: process.env, deadline_s: 10 }); // product-deadline: bounded launchctl wrapper cleanup
+		if (booted.rc === 0) {
+			console.log(`[LAUNCHDSAFE1] booted out launchd label ${label}`);
+		} else {
+			const detail = Buffer.from(booted.stderr).toString("utf8").trim();
+			console.error(`[LAUNCHDSAFE1] failed to boot out launchd label ${label}${detail ? `: ${detail}` : ""}`);
+		}
+	}
+	const stillListed = labels.filter(label => label.startsWith("com.omp-kit.test.") && launchdStillListed(label));
+	if (stillListed.length > 0) {
+		throw new Error(`[LAUNCHDSAFE1] recorded launchd label(s) still listed after cleanup: ${stillListed.join(", ")}`);
+	}
+	if (launchdStateOwned) rmSync(launchdStateDir, { recursive: true, force: true });
+}); } catch { /* run-mode preload has no test runner */ }
