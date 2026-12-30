@@ -2,7 +2,9 @@
 """Reconcile hosted first-parent main into durable qualification requests.
 
 Usage: release-verdict-start.py ROOT {SHA [PREVIOUS_MAIN [LAND_OWNER]]|--reconcile}
-Both forms detach; redirect stdout/stderr to the repo's release-verdict.log.
+       release-verdict-start.py --status [--json]
+The first two forms detach; redirect stdout/stderr to the repo's release-verdict.log.
+--status is read-only: it prints the newest validated stored main release verdict and its file list.
 A pre-push wake is only a hint; fetch confirms what actually landed. The
 frontier advances in the same transaction as its requests, never on a suite
 exit code. The existing verdict store remains the only qualification authority.
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -554,7 +557,89 @@ def detach() -> None:
             os.close(write_fd)
 
 
+def stored_status(root: Path) -> dict | None:
+    """The newest verified stored main-role release verdict for ROOT, read without touching the queue.
+
+    Every candidate goes through full-suite-verdict-store.py validate_record (schema v3, exact
+    identity filename, complete file evidence, paired log digest); an unvalidated newer file is
+    ignored rather than shadowing a verified receipt.
+    """
+    store_path = Path(__file__).resolve().with_name("full-suite-verdict-store.py")
+    spec = importlib.util.spec_from_file_location("omp_kit_verdict_store_status", store_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load the verdict store module")
+    store = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(store)
+    directory = store.cache_directory(root, None)
+    if not directory.is_dir():
+        return None
+    candidates: list[tuple[int, Path]] = []
+    for path in directory.glob("*.main.*.json"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        info = path.lstat()
+        if info.st_size > 8 << 20:
+            continue
+        candidates.append((info.st_mtime_ns, path))
+    candidates.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    ignored: list[dict] = []
+    for _mtime, path in candidates:
+        entry, reason = store.validate_record(path, judge_root=root, role="main", exact_filename=True,
+                                              historical=True, excuse=False)
+        if entry is None:
+            if len(ignored) < 5:
+                ignored.append({"path": str(path), "reason": reason})
+            continue
+        evidence = entry.get("evidence")
+        files = evidence.get("files") if isinstance(evidence, dict) else None
+        if not isinstance(files, list) or not files:
+            continue
+        paths = [row.get("path") for row in files if isinstance(row, dict) and isinstance(row.get("path"), str)]
+        if len(paths) != len(files):
+            continue
+        recorded = entry.get("recorded_at")
+        if not isinstance(recorded, str):
+            recorded = ""
+        status = {
+            "repo": str(root),
+            "store": str(directory),
+            "path": str(path),
+            "tree": entry.get("tree"),
+            "judge_role": "main",
+            "verdict": entry.get("verdict"),
+            "exit_code": entry.get("exit_code"),
+            "recorded_at": recorded or None,
+            "verified": True,
+            "files": paths,
+        }
+        if ignored:
+            status["invalid_newer"] = ignored
+        return status
+    return None
+
+
+def report_status(root: Path, as_json: bool) -> int:
+    try:
+        status = stored_status(root)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"release-verdict: status unavailable: {error}", file=sys.stderr)
+        return 1
+    if status is None:
+        print("release-verdict: no stored main release verdict", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(status, sort_keys=True))
+    else:
+        print(f"{status['verdict']} {status['tree']} {status['recorded_at']} files={len(status['files'])}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--status" in argv[1:]:
+        flags = argv[1:]
+        if flags.count("--status") != 1 or any(flag not in ("--status", "--json") for flag in flags):
+            raise SystemExit("release-verdict: invalid status request")
+        return report_status(Path(__file__).resolve().parent.parent, "--json" in flags)
     if not 3 <= len(argv) <= 5:
         raise SystemExit(__doc__)
     root, hint, *fields = argv[1:]
