@@ -186,6 +186,28 @@ export const WAKE_STALE_BLOCKED = "stale-blocked";
 /** Wall clock a blocked task may wait before the chief is woken once (J-2026-12-02-50). */
 export const STALE_BLOCKED_MS = 15 * 60 * 1000;
 
+/** The current root task row read by exact ID from the Board's point message readback. */
+interface ExactTaskRow { state: string; forValue: string | null; claim: unknown; epoch: number }
+type ExactTaskRead = { unreadable: true } | { unreadable: false; task: ExactTaskRow | null };
+
+async function readExactTask(client: BoardClient, agent: string, id: string, signal?: AbortSignal): Promise<ExactTaskRead> {
+	const doc = await getJson(client, `/messages/${encodeURIComponent(id)}`, agent, 10, signal);
+	if (doc === null) return { unreadable: true };
+	if (typeof doc !== "object" || doc === null) return { unreadable: false, task: null };
+	const root = (doc as { message?: unknown }).message;
+	if (typeof root !== "object" || root === null) return { unreadable: false, task: null };
+	const row = root as Record<string, unknown>;
+	if (str(row.id) !== id) return { unreadable: false, task: null };
+	const task = row.task;
+	if (typeof task !== "object" || task === null) return { unreadable: false, task: null };
+	const t = task as Record<string, unknown>;
+	if (typeof t.state !== "string" || t.state === "") return { unreadable: false, task: null };
+	if (t.for !== null && typeof t.for !== "string") return { unreadable: false, task: null };
+	if (!Number.isInteger(t.epoch) || (t.epoch as number) < 0) return { unreadable: false, task: null };
+	if (t.claim !== null && (typeof t.claim !== "object" || Array.isArray(t.claim))) return { unreadable: false, task: null };
+	return { unreadable: false, task: { state: t.state, forValue: t.for as string | null, claim: t.claim, epoch: t.epoch as number } };
+}
+
 /** Direct mentions, chief/Joshua decisions posts, owned task block/fail, assigned ready work,
  *  awaited needs_input answers and creator completions, with a checkpoint that also consumes
  *  skipped Board activity. Also reports every other observed block (for the chief's stale
@@ -218,6 +240,7 @@ export async function boardEventsAfter(
 	const awaiting = new Set(opts.awaiting ?? []);
 	// Keys the seat unblocked itself in this batch: the paired authorless task.ready is its own act.
 	const ownUnblocked = new Set<string>();
+	const unblockedSeen = new Set<string>();
 	const learned: string[] = [];
 	const learnedCreated: string[] = [];
 	const wake: BoardEvent[] = [];
@@ -292,8 +315,29 @@ export async function boardEventsAfter(
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
 			if (key === "") continue;
 			rememberKey(key);
-			if (e.type === "task.unblocked" && (e.by === actor || e.taskBy === actor)) {
-				ownUnblocked.add(key); // the paired authorless task.ready below is the seat's own act
+			if (e.type === "task.unblocked") {
+				if (e.by === actor || e.taskBy === actor) {
+					ownUnblocked.add(key); // the paired authorless task.ready below is the seat's own act
+					awaiting.delete(key);
+					continue;
+				}
+				// Production task.ready carries no by after the seat's own unblock; that paired ready is quiet.
+				if (e.by === "" && e.taskBy === "" && ownUnblocked.has(key)) continue;
+				unblockedSeen.add(key);
+				// The event payload has no recipient: read the exact task now, so a stale assignee or a
+				// re-blocked/reassigned task cannot wake the former worker. An unreadable readback keeps
+				// the cursor for the next poll.
+				const exact = await readExactTask(client, agent, key, signal);
+				if (exact.unreadable) return null;
+				const task = exact.task;
+				if (task === null || task.state !== "ready" || task.claim !== null) continue;
+				const assigned = task.forValue !== null && taskAddressesSeat(task.forValue, agent, actor);
+				const awaited = awaiting.has(key);
+				if (!assigned && !awaited) continue;
+				const tags = [...(assigned ? [WAKE_ASSIGNED_READY] : []), ...(awaited ? [WAKE_AWAITED_ANSWER] : [])];
+				e.wakeTag = tags.join("+");
+				wake.push(e); // class 5: assigned work ready; class 6: the seat's blocked task was answered
+				readyWoken.add(key);
 				awaiting.delete(key);
 				continue;
 			}
@@ -301,6 +345,7 @@ export async function boardEventsAfter(
 			// Production task.ready carries no by after the seat's own unblock; that paired ready is quiet.
 			// A dependency-driven authorless ready (no own unblock of the key in this batch) still wakes.
 			if (e.by === "" && e.taskBy === "" && ownUnblocked.has(key)) continue;
+			if (unblockedSeen.has(key) || readyWoken.has(key)) continue; // a same-batch unblocked decision already covers this transition
 			const assigned = taskAddressesSeat(e.taskFor, agent, actor) || taskAddressesSeat(e.taskMsgFor, agent, actor);
 			const awaited = awaiting.has(key);
 			if (!assigned && !awaited) continue; // unassigned, unawaited readies stay quiet
@@ -308,6 +353,7 @@ export async function boardEventsAfter(
 			const tags = [...(assigned ? [WAKE_ASSIGNED_READY] : []), ...(awaited ? [WAKE_AWAITED_ANSWER] : [])];
 			e.wakeTag = tags.join("+");
 			wake.push(e); // class 5: assigned work ready; class 6: the seat's blocked task was answered
+			readyWoken.add(key);
 			awaiting.delete(key);
 		} else if (e.type === "task.completed") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;

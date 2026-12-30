@@ -3,160 +3,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { boardActor, boardClientFromEnv } from "../../src/board-events.ts";
-import kitInboxWake, { boardCursorPath, type InboxWakeDeps } from "../../extensions/kit-inbox-wake.ts";
+import { boardCursorPath } from "../../extensions/kit-inbox-wake.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { ACTOR, AGENT, BUILDER, JOSHUA, LEAD, OTHER, TOKEN, cleanups, mention, seat, seedCursor, setup, taskSeat, taskState, tev } from "./board-wake-fixture.ts";
 
-/** BOARDLIVE1-S3 (ompkit-tnqyr.2): the Board event source of kit-inbox-wake, against a local fake Board. */
-
-const AGENT = "PeachLeopard";
-const ACTOR = "local:user:josh+peachleopard";
-const TOKEN = "fixture-token";
-
-interface FakeTaskFields { id?: string; for?: string | null; kind?: string | null; reason?: string | null; state?: string | null; by?: string | null }
-interface FakeEvent { cursor: number; id: string; by: string; text: string; type?: string; re?: string | null; channel?: string; task?: FakeTaskFields }
-
-function fakeBoard(events: FakeEvent[], opts: { honorAfter?: boolean } = {}) {
-	const requests: string[] = [];
-	const deleted: string[] = [];
-	let changed = Promise.withResolvers<void>();
-	function push(...rows: FakeEvent[]) {
-		events.push(...rows);
-		changed.resolve();
-		changed = Promise.withResolvers<void>();
-	}
-	const server = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		async fetch(req) {
-			const url = new URL(req.url);
-			requests.push(`${url.pathname}${url.search}`);
-			if (req.headers.get("authorization") !== `Bearer ${TOKEN}`) return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
-			if (url.pathname === "/api/board/me") {
-				const profile = req.headers.get("x-board-profile") ?? "";
-				return Response.json({ actor: `local:user:josh+${profile.toLowerCase()}` });
-			}
-			if (url.pathname === "/api/board/tasks") {
-				return Response.json({ tasks: [], cursor: String(events.reduce((m, e) => Math.max(m, e.cursor), 0)) });
-			}
-			if (req.method === "POST" && url.pathname === "/api/board/messages") {
-				const body = await req.json() as { re?: string; text: string; channel?: string; noSync?: boolean };
-				const validPost = body.re ? body.text.startsWith(`@[${ACTOR}] `)
-					: body.channel === "board-wake-probe" && !body.text.includes("@");
-				if (body.noSync !== true || !validPost) {
-					return Response.json({ error: "bad probe post" }, { status: 400 });
-				}
-				const cursor = (events.at(-1)?.cursor ?? 0) + 1;
-				const id = String(cursor);
-				const createdAt = new Date().toISOString();
-				push({ cursor, id, by: "local:user:josh+board-wake-probe", text: body.text, re: body.re });
-				return Response.json({ message: { id, createdAt } }, { status: 201 });
-			}
-			const write = /^\/api\/board\/messages\/(\d+)\/delete$/.exec(url.pathname);
-			if (req.method === "POST" && write) {
-				const original = events.find(e => e.id === write[1]);
-				if (!original || req.headers.get("x-board-profile") !== "board-wake-probe") return new Response(null, { status: 403 });
-				deleted.push(original.id);
-				return Response.json({ ok: true });
-			}
-			if (url.pathname.startsWith("/api/board/messages/")) return Response.json({ message: {}, replies: [] });
-			const mentions = url.searchParams.get("mentions");
-			const by = url.searchParams.get("by");
-			const after = Number(url.searchParams.get("after"));
-			const matches = (e: FakeEvent) => (!mentions || e.text.includes(`@[${mentions}]`)) && (!by || e.by === by);
-			if (url.pathname === "/api/board/threads") {
-				const active = new Set(events.filter(e => e.cursor > after).map(e => e.re ?? e.id));
-				const roots = new Set(events.filter(matches).map(e => e.re ?? e.id)
-					.filter(root => active.has(root) && (!url.searchParams.has("re") || url.searchParams.get("re") === root)));
-				return Response.json({ threads: [...roots].map(id => ({ message: { id } })) });
-			}
-			if (url.pathname !== "/api/board/events") return Response.json({ error: { code: "not_found" } }, { status: 404 });
-			const head = () => String(events.reduce((m, e) => Math.max(m, e.cursor), 0));
-			if (url.searchParams.get("last")) return Response.json({ events: [], cursor: head() });
-			const matchingEvents = () => events.filter(e => (opts.honorAfter === false || e.cursor > after) && matches(e));
-			if (Number(url.searchParams.get("wait")) > 0 && matchingEvents().length === 0) await changed.promise;
-			return Response.json({
-				cursor: head(),
-				events: matchingEvents().map(e => {
-					const isTask = (e.type ?? "message.posted").startsWith("task.");
-					const taskBy = e.task?.by ?? (e.by !== "" ? e.by : null);
-					return {
-						cursor: String(e.cursor), type: e.type ?? "message.posted",
-						payload: {
-							channel: e.channel ?? "omp-kit", text: e.text, re: e.re ?? null,
-							...(isTask ? {
-								id: e.task?.id ?? e.id, thread: e.re ?? null,
-								for: e.task?.for ?? null,
-								...(e.task?.kind != null ? { kind: e.task.kind } : {}),
-								...(e.task?.reason != null ? { reason: e.task.reason } : {}),
-								...(e.by !== "" ? { by: { actor: e.by } } : {}),
-							} : {}),
-						},
-						message: {
-							id: e.id, channel: e.channel ?? "omp-kit", text: e.text, re: e.re ?? null,
-							...(isTask ? { task: { by: taskBy, for: e.task?.for ?? null, state: e.task?.state ?? null } } : {}),
-						},
-						...(e.by !== "" ? { actor: { id: e.by, handle: e.by.split("+")[1] ?? e.by } } : {}),
-					};
-				}),
-			});
-		},
-	});
-	return { events, push, requests, deleted, url: `http://127.0.0.1:${server.port}/api/board`, stop: () => { changed.resolve(); server.stop(true); } };
-}
-
-type Sent = { content: string; deliverAs?: string; triggerTurn?: boolean };
-
-function seat(home: string, board: { url: string }, extra: Partial<InboxWakeDeps> = {}, env: Record<string, string | undefined> = {}) {
-	const handlers = new Map<string, (event: never, ctx: never) => unknown>();
-	const sent: Sent[] = [];
-	const intervals: Array<() => unknown> = [];
-	const pi = {
-		on: (event: string, handler: (event: never, ctx: never) => unknown) => handlers.set(event, handler),
-		sendMessage: (m: { content: string }, o?: { deliverAs?: string; triggerTurn?: boolean }) => {
-			sent.push({ content: m.content, deliverAs: o?.deliverAs, triggerTurn: o?.triggerTurn });
-		},
-	};
-	const ctx = {
-		cwd: "/repo", mode: "rpc",
-		setInterval: (cb: () => unknown) => { intervals.push(cb); return intervals.length; },
-		clearTimer: () => {},
-	};
-	const deps: InboxWakeDeps = {
-		home,
-		env: { AGENT_NAME: AGENT, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", BOARD_COALESCE_MS: "0", ...env },
-		policyOn: async () => true,
-		// Never called on the board backend; its presence also skips the once-per-process load guard.
-		read: async () => { throw new Error("am read on the board backend"); },
-		boardClient: { url: board.url, token: TOKEN },
-		boardLoop: false,
-		...extra,
-	};
-	return {
-		sent,
-		stop: () => handlers.get("session_shutdown")?.({} as never, ctx as never),
-		start: async () => { await kitInboxWake(pi, deps); await (handlers.get("session_start") as (e: never, c: never) => Promise<void>)({} as never, ctx as never); },
-		tick: async () => { await intervals[0]!(); },
-	};
-}
-
-const cleanups: Array<() => void> = [];
 afterEach(() => { for (const c of cleanups.splice(0)) c(); });
-
-function setup(events: FakeEvent[], opts: { honorAfter?: boolean } = {}) {
-	const tmp = ownedTmp("board-wake-test");
-	const board = fakeBoard(events, opts);
-	cleanups.push(() => board.stop(), () => tmp.cleanup());
-	return { home: tmp.path, board };
-}
-
-const mention = (cursor: number, text = `directive ${cursor}`, by = "local:user:josh+RosePine"): FakeEvent =>
-	({ cursor, id: String(cursor), by, text: `@[${ACTOR}] ${text}` });
-
-function seedCursor(home: string, cursor: string): void {
-	const path = boardCursorPath(home, AGENT);
-	mkdirSync(join(path, ".."), { recursive: true });
-	writeFileSync(path, JSON.stringify({ schema: 1, agent: AGENT, actor: ACTOR, cursor, delivered: [], at: "2026-11-24T00:00:00.000Z" }));
-}
 
 test("BOARDLIVE1-S6 an unset backend wakes once on a new Board mention", async () => {
 	const { home, board } = setup([mention(1, "old")]);
@@ -431,55 +282,6 @@ test("live wake probe reports the exact directly mentioning reply and deletes bo
  *  agent-swarm guide, not on thread replies. The module under test loads through
  *  INBOX_WAKE_MODULE so the planted boxes can run these tests against the parent module. */
 
-import type * as WakeModule from "../../extensions/kit-inbox-wake.ts";
-
-const BUILDER = "local:user:josh+builderseat";
-const LEAD = "local:user:josh+tealpuma";
-const OTHER = "local:user:josh+tealpuma";
-const JOSHUA = "local:user:josh";
-
-async function taskSeat(home: string, board: { url: string }, clock: { ms: number }, agent = AGENT) {
-	// Dynamic import: the specifier is runtime-selected (plant-parent.sh sets
-	// INBOX_WAKE_MODULE to the parent module copy), so a static import cannot work.
-	const modPath = process.env.INBOX_WAKE_MODULE ?? "../../extensions/kit-inbox-wake.ts";
-	const mod = (await import(modPath)) as typeof WakeModule;
-	const handlers = new Map<string, (event: never, ctx: never) => unknown>();
-	const sent: Sent[] = [];
-	const intervals: Array<() => unknown> = [];
-	const pi = {
-		on: (event: string, handler: (event: never, ctx: never) => unknown) => handlers.set(event, handler),
-		sendMessage: (m: { content: string }, o?: { deliverAs?: string; triggerTurn?: boolean }) => {
-			sent.push({ content: m.content, deliverAs: o?.deliverAs, triggerTurn: o?.triggerTurn });
-		},
-	};
-	const ctx = {
-		cwd: "/repo", mode: "rpc",
-		setInterval: (cb: () => unknown) => { intervals.push(cb); return intervals.length; },
-		clearTimer: () => {},
-	};
-	const deps: InboxWakeDeps = {
-		home,
-		env: { AGENT_NAME: agent, AGENT_MAIL_PROJECT: "/repo", FLEET_MAIL_BACKEND: "board", BOARD_COALESCE_MS: "0" },
-		policyOn: async () => true,
-		read: async () => { throw new Error("am read on the board backend"); },
-		now: () => new Date(clock.ms),
-		boardClient: { url: board.url, token: TOKEN },
-		boardLoop: false,
-	};
-	return {
-		sent,
-		stop: () => handlers.get("session_shutdown")?.({} as never, ctx as never),
-		start: async () => { await mod.default(pi, deps); await (handlers.get("session_start") as (e: never, c: never) => Promise<void>)({} as never, ctx as never); },
-		tick: async () => { await intervals[0]!(); },
-	};
-}
-
-const tev = (type: string, cursor: number, id: string, by: string, text: string, extra: Partial<FakeEvent> = {}): FakeEvent =>
-	({ cursor, id, by, text, type, ...extra });
-
-function taskState(home: string, agent = AGENT) {
-	return JSON.parse(readFileSync(boardCursorPath(home, agent), "utf8"));
-}
 
 test("TASKWAKE1 a blocked-task reply and a posted-thread reply stay quiet; owned block and mention wake", async () => {
 	const clock = { ms: 1_795_000_100_000 };
@@ -794,4 +596,103 @@ test("TASKWAKE1LIVE a builder block starts the lead turn; answers unblock; a pla
 	builder.stop();
 	lead.stop();
 	worker.stop();
+});
+
+describe("BOARDREADYWAKE1 assigned native task.unblocked", () => {
+	const WORKER = "WorkerSeat";
+	const ACTOR_WORKER = "local:user:josh+workerseat";
+	const exact = (id: string, row: unknown) => ({ message: { id, task: row }, replies: [] });
+
+	test("wakes the current assignee once without a mention; replay stays quiet and original message key stays separate", async () => {
+		const clock = { ms: 1_795_000_900_000 };
+		const { home, board } = setup([], { honorAfter: false });
+		const s = await taskSeat(home, board, clock, WORKER);
+		await s.start();
+		board.push(tev("message.posted", 1, "57785", LEAD, `@[${ACTOR_WORKER}] task root`));
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		board.push(
+			tev("task.created", 2, "57785", LEAD, "task created", { task: { for: ACTOR_WORKER } }),
+			tev("task.unblocked", 3, "57785", LEAD, "task 57785 unblocked", { task: { for: ACTOR_WORKER } }),
+			tev("task.ready", 4, "57785", "", "task 57785 ready", { task: { for: ACTOR_WORKER, state: "ready" } }),
+		);
+		await s.tick();
+		expect(s.sent).toHaveLength(2);
+		expect(s.sent[1]!.content).toContain("#57785 task ready for you");
+		expect(s.sent[1]!.content).not.toContain("@[");
+		expect(taskState(home, WORKER).delivered).toEqual(expect.arrayContaining(["57785", "3"]));
+		board.push(tev("task.unblocked", 3, "57785", LEAD, "task 57785 unblocked", { task: { for: ACTOR_WORKER } }));
+		await s.tick();
+		expect(s.sent).toHaveLength(2);
+		s.stop();
+	});
+
+	test("point readback of the exact task is authoritative over a stale event assignee", async () => {
+		const clock = { ms: 1_795_000_910_000 };
+		const { home, board } = setup([]);
+		const s = await taskSeat(home, board, clock, WORKER);
+		await s.start();
+		board.overrideReadback("57785", 200, exact("57785", { state: "ready", for: ACTOR_WORKER, epoch: 1, claim: null }));
+		board.push(tev("task.unblocked", 1, "57785", LEAD, "task 57785 unblocked", { task: { for: OTHER, state: "blocked" } }));
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		expect(s.sent[0]!.content).toContain("#57785 task ready for you");
+		expect(board.requests).toContain("/api/board/messages/57785");
+		s.stop();
+	});
+
+	test("unreadable exact readback keeps the cursor and wakes once when readable again", async () => {
+		const clock = { ms: 1_795_000_920_000 };
+		const { home, board } = setup([]);
+		const s = await taskSeat(home, board, clock, WORKER);
+		await s.start();
+		board.push(tev("task.unblocked", 1, "57785", LEAD, "task 57785 unblocked", { task: { for: ACTOR_WORKER } }));
+		board.overrideReadback("57785", 503, { error: { code: "unavailable" } });
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(taskState(home, WORKER).cursor).toBe("0");
+		board.overrideReadback("57785", 200, exact("57785", { state: "ready", for: ACTOR_WORKER, epoch: 1, claim: null }));
+		await s.tick();
+		expect(s.sent).toHaveLength(1);
+		expect(s.sent[0]!.content).toContain("#57785 task ready for you");
+		expect(taskState(home, WORKER).cursor).toBe("1");
+		s.stop();
+	});
+
+	test("planted negative: a readback for a different message id is not assigned", async () => {
+		const clock = { ms: 1_795_000_930_000 };
+		const { home, board } = setup([]);
+		const s = await taskSeat(home, board, clock, WORKER);
+		await s.start();
+		board.overrideReadback("57785", 200, exact("99999", { state: "ready", for: ACTOR_WORKER, epoch: 1, claim: null }));
+		board.push(tev("task.unblocked", 1, "57785", LEAD, "task 57785 unblocked", { task: { for: ACTOR_WORKER } }));
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(taskState(home, WORKER).cursor).toBe("1");
+		expect(board.writes).toEqual([]);
+		s.stop();
+	});
+
+	const negatives: Array<[string, unknown]> = [
+		["unassigned", { state: "ready", for: null, epoch: 1, claim: null }],
+		["foreign", { state: "ready", for: OTHER, epoch: 1, claim: null }],
+		["reassigned", { state: "ready", for: OTHER, epoch: 2, claim: null }],
+		["blocked", { state: "blocked", for: ACTOR_WORKER, epoch: 1, claim: null }],
+		["malformed", { state: "ready", for: ACTOR_WORKER, epoch: 1 }],
+		["claimed", { state: "claimed", for: ACTOR_WORKER, epoch: 1, claim: { actor: ACTOR_WORKER, until: "2099-01-01T00:00:00.000Z" } }],
+		["expired", { state: "claimed", for: ACTOR_WORKER, epoch: 1, claim: { actor: ACTOR_WORKER, until: "2000-01-01T00:00:00.000Z" } }],
+	];
+	test.each(negatives)("planted negative: %s row never wakes the worker or acquires a claim", async (_name: string, row: unknown) => {
+		const clock = { ms: 1_795_000_940_000 };
+		const { home, board } = setup([]);
+		const s = await taskSeat(home, board, clock, WORKER);
+		await s.start();
+		board.overrideReadback("57785", 200, exact("57785", row));
+		board.push(tev("task.unblocked", 1, "57785", LEAD, "task 57785 unblocked", { task: { for: ACTOR_WORKER, state: "ready" } }));
+		await s.tick();
+		expect(s.sent).toHaveLength(0);
+		expect(taskState(home, WORKER).cursor).toBe("1");
+		expect(board.writes).toEqual([]);
+		s.stop();
+	});
 });
