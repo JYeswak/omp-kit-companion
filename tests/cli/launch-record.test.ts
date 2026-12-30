@@ -175,3 +175,56 @@ test("RECORD distinguishes eligible from blocked items on the matching launch", 
 	expect(batch[2].refusals[0]?.code).toBe("UNRELATED_LAUNCH");
 	expect(batch[3].refusals[0]?.code).toBe("UNRELATED_LAUNCH");
 }, deadline());
+
+test("COST joins cost_usd and wall_ms from a present cc-events row", async () => {
+	const { joinLaunchCost } = await launchRecord();
+	const result = joinLaunchCost("launch-1", [
+		{ launchId: "launch-1", cost_usd: 1.25, started_ms: 1000, finished_ms: 2500 },
+		{ launchId: "launch-2", cost_usd: 9, started_ms: 0, finished_ms: 1 },
+	]);
+	expect(result.ok).toBe(true);
+	expect(result.known).toBe(true);
+	expect(result.launchId).toBe("launch-1");
+	expect(result.cost_usd).toBe(1.25);
+	expect(result.wall_ms).toBe(1500);
+	expect(result.refusals).toEqual([]);
+}, deadline());
+
+test("COST missing cc-events row is unknown, not zero", async () => {
+	const { joinLaunchCost } = await launchRecord();
+	const result = joinLaunchCost("launch-missing", [
+		{ launchId: "launch-other", cost_usd: 0, started_ms: 0, finished_ms: 10 },
+	]);
+	expect(result.ok).toBe(true);
+	expect(result.known).toBe(false);
+	expect(result.cost_usd).toBeNull();
+	expect(result.wall_ms).toBeNull();
+	expect(result.cost_usd).not.toBe(0);
+	expect(result.wall_ms).not.toBe(0);
+}, deadline());
+
+test("COST refuses malformed and duplicate cc-events rows", async () => {
+	const { joinLaunchCost } = await launchRecord();
+	const malformed = joinLaunchCost("launch-1", [
+		{ launchId: "launch-1", cost_usd: Number.NaN, started_ms: 0, finished_ms: 10 },
+	]);
+	expect(malformed.ok).toBe(false);
+	if (malformed.ok) throw new Error("malformed cost row was accepted");
+	expect(malformed.cost_usd).toBeNull();
+	expect(malformed.wall_ms).toBeNull();
+	expect(malformed.refusals.map((refusal) => refusal.code)).toEqual(["MALFORMED_ROW"]);
+	const badTime = joinLaunchCost("launch-1", [
+		{ launchId: "launch-1", cost_usd: 1, started_ms: 20, finished_ms: 10 },
+	]);
+	expect(badTime.ok).toBe(false);
+	expect(badTime.refusals.map((refusal) => refusal.code)).toEqual(["MALFORMED_ROW"]);
+	const duplicate = joinLaunchCost("launch-1", [
+		{ launchId: "launch-1", cost_usd: 1, started_ms: 0, finished_ms: 10 },
+		{ launchId: "launch-1", cost_usd: 2, started_ms: 0, finished_ms: 20 },
+	]);
+	expect(duplicate.ok).toBe(false);
+	if (duplicate.ok) throw new Error("duplicate cost rows were accepted");
+	expect(duplicate.cost_usd).toBeNull();
+	expect(duplicate.wall_ms).toBeNull();
+	expect(duplicate.refusals.map((refusal) => refusal.code)).toEqual(["DUPLICATE_ROW"]);
+}, deadline());

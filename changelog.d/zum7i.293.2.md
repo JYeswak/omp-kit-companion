@@ -1,0 +1,1 @@
+- Per-launch cost records now join `cost_usd` and wall time from cc-events keyed by launch id, computing `wall_ms` from a present row while missing rows stay unknown (`null`) instead of zero and malformed or duplicate rows are refused.
