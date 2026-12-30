@@ -1,0 +1,3 @@
+- Rust beads now carry the owning crate's gate set (G1-G8) and exact `RCH_VISIBILITY=verbose rch exec -- cargo ...` commands in their role packets, and all three role prompts include the loaded Rust+rch stanza that keeps `rust/**` work off TypeScript gates.
+- Landing `rust/**` paths runs the Rust slice gates through rch before publishing; a red gate (for example G2 clippy) refuses with `LAND_RUST_GATE_RED` and writes the per-gate receipt to the repository's `rust-gate-receipts.jsonl` ledger. Verification replays the Rust gates on the landed export.
+- A nightly Rust evidence pack is accepted only when it carries PASS receipts for G1-G11, hyperfine, and every per-shard receipt; a missing receipt is rejected as incomplete and named.

@@ -10,6 +10,8 @@
  * Zero model calls. No subprocesses. No home-directory reads. Portable.
  */
 
+import { rustLanePacket, type RustLanePacket } from "./rust-lane.ts";
+
 export const PACKET_BUDGET_BYTES = 4096;
 export const PACKET_VERSION = 1;
 
@@ -73,6 +75,7 @@ export interface BeadPacketInput extends PacketContext {
 export interface BeadPacket extends BeadPacketInput {
 	v: number;
 	forbidden: string[];
+	rustLane?: RustLanePacket;
 }
 
 export class PacketError extends Error {
@@ -220,6 +223,7 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 		if (text !== undefined) context[key] = truncateContext(text, MAX_CONTEXT_BYTES[key]);
 	}
 	if (input.scope !== undefined) context.scope = input.scope;
+	const rustLane = rustLanePacket(input.ownedPaths);
 	const core = {
 		bead: input.bead,
 		role: input.role,
@@ -234,6 +238,7 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 		gateContract: input.gateContract,
 		pitfalls: [...input.pitfalls],
 		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
+		...(rustLane === null ? {} : { rustLane }),
 		output: { resultFile: input.output.resultFile, candidateSha: input.output.candidateSha },
 	};
 	// The scan covers the role's readable inputs only, never the packet's own

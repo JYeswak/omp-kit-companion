@@ -32,7 +32,7 @@ import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; i
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
 import { landAndonGuard } from "./land-andon.ts";
-import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
+import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts"; import { rustLandGateRefusal } from "./rust-lane.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
 import { formatSwitchTimeout } from "./land-checkout-detail.ts";
@@ -2021,9 +2021,8 @@ async function publishQualifiedCandidate(
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
-	const glass = landGlassRefusal(repo, input);
-	if (glass !== null) return refused(glass.code, glass.message, glass.remediation);
-	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input;
+	const glass = landGlassRefusal(repo, input); if (glass !== null) return refused(glass.code, glass.message, glass.remediation);
+	return underFleetLandLockUnless(input.pushRepo !== undefined, process.env.AGENT_NAME ?? "land", landFleetLockWaitMs(), refused, async () => { const { candidate, base, paths, owner, checkPreflight } = input; const rustGate = await rustLandGateRefusal(repo, { candidate, base, paths, cwd: input.pushRepo ?? repo }); if (rustGate !== null) return refused(rustGate.code, rustGate.message, rustGate.remediation);
 	for (const member of input.chainMembers ?? [input]) {
 		const qualified = qualifyCandidateForPublication(repo, {
 			...member, owner, publicationRef: LAND_PUBLICATION_REF, ...(input.reservationExempt ? { reservationExempt: true } : {}),

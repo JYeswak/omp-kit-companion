@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { checklistLines } from "./acceptance-checklist.ts"; import { bareBunTestPaths } from "./acceptance-test-path.ts"; export { bareBunTestPaths };
+import { checklistLines } from "./acceptance-checklist.ts"; import { bareBunTestPaths } from "./acceptance-test-path.ts"; export { bareBunTestPaths }; import { rustVerifyGateOnExport } from "./rust-lane.ts";
 import { run } from "./kitlib/run.ts";
 import { parseBeadRow, readFailed, runTrackerRead } from "./verify-showlock.ts";
 import type { BeadRow } from "./verify-showlock.ts";
@@ -1608,7 +1608,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	try { extracted = readdirSync(exportDir).filter(name => name !== ".git"); } catch { extracted = []; }
 	if (head.rc !== 0 || extracted.length === 0) return await exportFailed(`export checked out nothing at ${input.exportSha}: the commit has no files`);
 	mkdirSync(exportTmp, { recursive: true });
-	log.push(`exported ${input.exportSha} to ${exportDir} (history-bearing checkout over ${input.repo}'s objects, detached at ${text(head.stdout).trim()})`);
+	log.push(`exported ${input.exportSha} to ${exportDir} (history-bearing checkout over ${input.repo}'s objects, detached at ${text(head.stdout).trim()})`); const rustGate = await rustVerifyGateOnExport(exportDir, replayEnv, log); if (rustGate !== null) return await exportFailed(rustGate);
 	// EXPORTCFSENV1 (ompkit-m3nny): a declared run input never reaches a box (or an install) from the caller's environment;
 	// only an input this run admits does, and only for the boxes that need it.
 	const declared = readDeclaredInputs(exportDir);

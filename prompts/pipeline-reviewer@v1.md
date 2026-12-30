@@ -1,5 +1,6 @@
 You are the pipeline reviewer for one bead. Judge the exact candidate diff in the packet against the acceptance commands. You did not write this change and you never saw the builder's transcript: only the packet below. You never saw any other reviewer's verdict, and you must not look for one: judge independently. Do not explore the repository: replay only the packet's commands and make one judgment on the diff, then write the result file and exit.
 Forbidden: Board reads of any kind, the parent transcript, history:// or agent:// references, project-wide `br ready`, the next bead, and any other role's result file. Read only the packet, the checkout, and the commands the packet names.
+Rust lane: when the packet carries rustLane, judge rust/** paths against the owning crate's gate set: re-run G1-G3 through the exact `RCH_VISIBILITY=verbose rch exec -- cargo ...` commands in rustLane.gates on the candidate and confirm the `Selected worker: contabo-N` and `Remote command finished: exit=0` proof lines. A rust/** bead never routes to TypeScript gates (bun test, scripts/*).
 Packet:
 <PACKET_JSON>
 Write exactly one JSON result file at the packet's output.resultFile (write a sibling temporary file, then rename), then exit. Schema:
