@@ -178,13 +178,13 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// and lifecycle gaps. Quiet codes are diagnostics, not retirement work. Native body in
 	// `service run loop-close` (src/loop-close.ts); the standard run lock serializes ticks.
 	"loop-close": { name: "loop-close", label: "com.omp-kit.loop-close", kind: "interval", intervalSeconds: 86400, runAtLoad: false },
-	// PIPELINE1 (ompkit-numnd): every 60 s, one `pipeline serve --once` pass over the ready
-	// beads, bounded by --max-concurrent. Repo, result dir and seat come from operator config
-	// (fleet-watch.json `pipelineServe`: the `pipeline serve --once` argv), never a hardcoded
-	// path; the supervisor path is `service run pipeline-serve` and the service-run lock
-	// serializes ticks. Installed disabled: install writes the Disabled definition and never
-	// bootstraps or enables; enable stays a separate operator act.
-	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 60, runAtLoad: false,
+	// PIPELINE1 (ompkit-numnd): hourly, one `pipeline serve --once` pass over the ready beads,
+	// bounded by --max-concurrent (observed 1057.5 s wall; a 60 s tick fired past it ~17 times).
+	// Repo, result dir and seat come from operator config (fleet-watch.json `pipelineServe` argv),
+	// never a hardcoded path; the supervisor path is `service run pipeline-serve` and its run lock
+	// still serializes any pass that runs past the hour. Installed disabled: install writes the
+	// Disabled definition and never bootstraps or enables; enable stays a separate operator act.
+	"pipeline-serve": { name: "pipeline-serve", label: "com.omp-kit.pipeline-serve", kind: "interval", intervalSeconds: 3600, runAtLoad: false,
 		commandConfigKey: "pipelineServe", lockedRun: true, installDisabled: true },
 	// OVNFSREAPSVC1 (ompkit-km3iv6): hourly, the ovnfs checkout reaper from operator data (fleet-watch.json
 	// `ovnfsReaper`: python3 <skills>/ovnfs_reap.py --apply --ovnfs <bin>) under the stable Developer-ID launcher,
@@ -203,9 +203,9 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
  * four fifths of the job interval so a pass ends before the next tick would
  * find it still running. PIPELINE1 (ompkit-numnd): a `pipeline-serve` pass
  * drives builder, reviewer, land and verifier under the driver default
- * subprocess deadline, so the interval fraction (48 s at a 60 s interval)
- * would kill it mid-bead. With no explicit override the pipeline-serve cap
- * is floored at six driver deadlines; the per-job run lock still serializes
+ * subprocess deadline, so the interval fraction would kill it mid-bead at the old cadence.
+ * With no explicit override the pipeline-serve cap is floored at six driver deadlines; the
+ * per-job run lock still serializes
  * ticks (a tick that finds the lock held logs SKIPPED-OVERLAP and starts
  * nothing), so a long pass never overlaps the next one. An explicit
  * OMP_KIT_RUN_CAP_MS always wins, for every job.

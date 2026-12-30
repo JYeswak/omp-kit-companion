@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildRoleSpawnArgv, CHECKOUT_NAME_MAX, checkoutName, parseAcceptanceBoxes, PIPELINE_SERVE_LABEL, renderPipelineServeService, resolveBudgets, roleOverlayYaml } from "../../src/bead-pipeline.ts";
-import { KNOWN_JOBS } from "../../src/service.ts";
+import { KNOWN_JOBS, renderLaunchdPlist } from "../../src/service.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 
@@ -102,9 +102,16 @@ test("pipeline-serve service entry is installed disabled and never bootstrapped"
 	expect(job).toBeDefined();
 	expect(job?.label).toBe(PIPELINE_SERVE_LABEL);
 	expect(job?.kind).toBe("interval");
-	expect(job?.intervalSeconds).toBe(60);
+	expect(job?.intervalSeconds).toBe(3600);
 	expect(job?.runAtLoad).toBe(false);
 	expect(job?.commandConfigKey).toBe("pipelineServe");
 	expect(job?.lockedRun).toBe(true);
 	expect(job?.installDisabled).toBe(true);
+});
+
+test("pipeline-serve renders an hourly StartInterval so a 1057.5 s pass is not ticked over", () => {
+	const job = { ...KNOWN_JOBS["pipeline-serve"]!, program: { argv: ["/bin/true"], cwd: "/r" } };
+	const text = renderLaunchdPlist("/r", job, "/r/omp-kit", null).text;
+	expect(text).toContain("<key>StartInterval</key>\n\t<integer>3600</integer>");
+	expect(text).toContain("<key>Disabled</key>");
 });

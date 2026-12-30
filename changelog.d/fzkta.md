@@ -1,0 +1,1 @@
+- `pipeline-serve` now schedules its `pipeline serve --once` ticks hourly (StartInterval 3600 s) instead of every 60 s, because a measured pass runs 1,057.5 s and the 60 s tick fired past it about 17 times; the per-job run lock still serializes any over-hour pass, and installation remains Disabled until the separate operator enable act.
