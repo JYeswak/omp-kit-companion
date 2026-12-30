@@ -196,6 +196,38 @@ test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is l
 	expect(unchanged).toEqual([expect.objectContaining({ id, acceptance_criteria: ACCEPTANCE_FIXTURE })]);
 });
 
+test("LINTLOCK1: guard judges acceptance repairs on proposed text and refuses non-conforming replacements and bad in_review moves", async () => {
+	const t = tracker();
+	const h = await createFlywheelHost(base, { respond: t.respond });
+	const malformed = "- [ ] [a] [build] status open -> in_review is recorded `true` -> rc 0";
+	const repairId = t.create(["Repair target", "-t", "task", "-l", "admission", "--description", "no sections here", "--acceptance", malformed]);
+	const repairCommand = `br update ${repairId} --acceptance-criteria '${CLEAN_ACCEPTANCE}'`;
+	expect((await toolCall(h, t.project, repairCommand))?.block).not.toBe(true);
+	expect(t.run(["update", repairId, "--acceptance-criteria", CLEAN_ACCEPTANCE]).code).toBe(0);
+	expect(JSON.parse(t.run(["show", repairId]).stdout)).toEqual([expect.objectContaining({ id: repairId, acceptance_criteria: CLEAN_ACCEPTANCE })]);
+	const badId = t.create(["Bad edit target", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
+	const refused = await toolCall(h, t.project, `br update ${badId} --acceptance-criteria '${malformed}'`);
+	expect(refused?.block).toBe(true);
+	expect(refused?.reason).toContain(BEAD_LINT_REFUSED);
+	expect(refused?.reason).toContain("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1");
+	expect(refused?.reason).toContain(JSON.stringify(malformed));
+	expect(JSON.parse(t.run(["show", badId]).stdout)).toEqual([expect.objectContaining({ id: badId, acceptance_criteria: CLEAN_ACCEPTANCE })]);
+	const heldId = t.create(["Held malformed target", "-t", "task", "-l", "admission", "--description", "no sections here", "--acceptance", malformed]);
+	const heldCommand = `br update ${heldId} --acceptance-criteria '${malformed}\n- [ ] [a] [landed] Replay \`true\` -> rc 0'`;
+	const heldRefused = await toolCall(h, t.project, heldCommand);
+	expect(heldRefused?.block).toBe(true);
+	expect(heldRefused?.reason).toContain(BEAD_LINT_REFUSED);
+	expect(heldRefused?.reason).not.toContain("LINT_REPAIR_ADMITTED");
+	expect(JSON.parse(t.run(["show", heldId]).stdout)).toEqual([expect.objectContaining({ id: heldId, acceptance_criteria: malformed })]);
+	const reviewId = t.create(["Review target", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
+	expect(t.run(["update", reviewId, "--acceptance-criteria", malformed]).code).toBe(0);
+	const reviewRefused = await toolCall(h, t.project, `br update ${reviewId} --status in_review`);
+	expect(reviewRefused?.block).toBe(true);
+	expect(reviewRefused?.reason).toContain(BEAD_LINT_REFUSED);
+	expect(reviewRefused?.reason).toContain("REFUSED_NOT_REPLAYABLE");
+	expect(JSON.parse(t.run(["show", reviewId]).stdout)).toEqual([expect.objectContaining({ id: reviewId, status: "open" })]);
+});
+
 test("#57551 open prospective literal content-only write admits with a suffix advisory", async () => {
 	const t = tracker();
 	const id = t.create(["Open draft fixture", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);

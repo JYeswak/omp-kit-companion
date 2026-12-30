@@ -42,6 +42,7 @@ CODE_ACC = (
 MIXED_ACC = CODE_ACC + "\n- [ ] [b] [after 7d] measured over 7 days; planted negative: a one-day sample is rejected"
 PRIORART_SUFFIX = "\nGOAL: fixture bead for a lint test; measured by this test.\nNATIVE: none needed for a fixture.\nEXISTING: none, a fixture.\nDECISION: EXTEND the lint under test; no new tool.\nBEST: none, a fixture."
 BAD_DESC = "no sections here" + PRIORART_SUFFIX
+MALFORMED_ACC = "- [ ] [a] [build] status open -> in_review is recorded `true` -> rc 0"
 GOOD_DESC = "WHAT: (a) gate parser tags; (b) measure the gate. WHY: early submissions bounce." + PRIORART_SUFFIX
 CLEAN_DESC = "WHAT: (a) gate parser tags. WHY: early submissions bounce." + PRIORART_SUFFIX
 FAKE_BR = """#!/usr/bin/env python3
@@ -129,6 +130,47 @@ class RepairAdmission(unittest.TestCase):
         rc, err = self.run_update(fixture(), new_desc=GOOD_DESC + " TODO")
         self.assertEqual(rc, 4, err)
         self.assertIn("h-placeholders", self.refused_checks(err))
+
+    def test_acceptance_repair_clearing_replay_failure_is_a_strict_improvement(self) -> None:
+        # LINTLOCK1: the stored acceptance fails replayability and the description
+        # fails b-what-why-acc; replacing the acceptance clears the replay failure
+        # while the unrelated description failure remains, so the edit is a strict
+        # reduction and must be admitted on its proposed text.
+        rc, err = self.run_update(fixture(BAD_DESC, MALFORMED_ACC), "--acceptance-criteria", CODE_ACC)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("LINT_REPAIR_ADMITTED", err)
+        self.assertIn("r-verify-replayable", err)
+
+    def test_nonconforming_acceptance_replacement_is_refused_naming_box(self) -> None:
+        rc, err = self.run_update(fixture(CLEAN_DESC, CODE_ACC), "--acceptance-criteria", MALFORMED_ACC)
+        self.assertEqual(rc, 4, err)
+        self.assertIn("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1", err)
+        self.assertIn(MALFORMED_ACC, err)
+
+    def test_acceptance_edit_holding_malformed_box_does_not_credit_replay_repair(self) -> None:
+        # Regression for LINTLOCK1 false admission: the unchanged malformed box is legacy
+        # in the proposed verdict, so it must still be counted when comparing repair sets.
+        acc = MALFORMED_ACC + "\n- [ ] [a] [landed] Replay `true` -> rc 0; planted negative refused"
+        rc, err = self.run_update(fixture(BAD_DESC, MALFORMED_ACC), "--acceptance-criteria", acc)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("LINT_REPAIR_ADMITTED rpr-1: this edit clears d-negative-specimen", err)
+        self.assertIn("still failing b-what-why-acc,r-verify-replayable", err)
+        self.assertNotIn("clears r-verify-replayable", err)
+
+    def test_acceptance_edit_holding_malformed_box_and_clearing_nothing_is_refused(self) -> None:
+        acc = MALFORMED_ACC + "\n- [ ] [a] [landed] Replay `true` -> rc 0"
+        rc, err = self.run_update(fixture(BAD_DESC, MALFORMED_ACC), "--acceptance-criteria", acc)
+        self.assertEqual(rc, 4, err)
+        self.assertNotIn("LINT_REPAIR_ADMITTED", err)
+        self.assertIn("b-what-why-acc", self.refused_checks(err))
+
+    def test_in_review_refuses_stored_nonreplayable_acceptance(self) -> None:
+        bead = fixture(CLEAN_DESC, MALFORMED_ACC)
+        bead["created_at"] = "2026-11-14T00:00:00Z"
+        rc, err = self.run_update(bead, "--status", "in_review")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("REFUSED_NOT_REPLAYABLE", err)
+        self.assertIn("box 1", err)
 
     def test_edit_that_repairs_nothing_is_refused(self) -> None:
         # Planted negative: a title-only edit leaves the same failures, so nothing is admitted.

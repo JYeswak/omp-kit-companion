@@ -921,10 +921,9 @@ def main(argv: list[str]) -> int:
                 replay_notices.append(f"REPLAYABLE_UNVERIFIED {exc}")
         if full:
             failures.sort()
-            # LINTREPAIR: the live bead's own failures, judged the same way, are the
-            # baseline a repair is measured against (content edits only).
-            repair_base = (lint_bead_failures(prospective(live, parse_update([]), project), byid)
-                           if failures and args.status is None and not args.claim else None)
+            stored = prospective(live, parse_update([]), project)
+            repair_base = lint_bead_failures(stored, byid) if failures and args.status is None and not args.claim else None
+            if repair_base is not None and acceptance_changed: repair_base += replayable_findings(stored, None, authoring=False)[0]
             admission = (ac_phase.in_review_admission(bead)
                 if args.status == "in_review" else None)
     except Exception as exc:  # the shim refuses unverified activation; other probes keep their contract
@@ -955,7 +954,8 @@ def main(argv: list[str]) -> int:
             failures.append(code)
             details.append(f"br-shim: {code} {detail}")
     if failures and repair_base is not None:
-        after = {f.split(":", 1)[0] for f in failures}
+        strict = failures + (replayable_findings(bead, None, authoring=False)[0] if acceptance_changed else [])
+        after = {f.split(":", 1)[0] for f in strict}
         before = {f.split(":", 1)[0] for f in repair_base}
         if after < before:
             print(f"br-shim: LINT_REPAIR_ADMITTED {bead['id']}: this edit clears "
