@@ -25,6 +25,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { sameSeatIdentity } from "./planning-convert.ts";
 import { realNextAdapters, type Adapters, type Observation } from "./next.ts";
+import { run as kitlibRun } from "./kitlib/run.ts";
+import { resolveRealBr } from "./kitlib/readonly-br.ts";
 import { acceptance, hasLabel, replayable } from "./next-action-settlement.ts";
 import { isRow, shell, type Row } from "./next-stage.ts";
 import { wipLimit } from "./kitlib/wip-limit.ts";
@@ -410,6 +412,21 @@ export type WakeCollectOptions = {
 };
 export type WakeCollectResult = { ok: true; packet: WakePacket } | { ok: false; reason: string };
 
+async function ownSeatRows(repo: string, seat: string): Promise<Row[]> {
+	const db = join(repo, ".beads", "beads.db");
+	if (!existsSync(db)) return [];
+	const br = resolveRealBr(process.env.PATH);
+	if (!br.ok) return [];
+	try {
+		const result = await kitlibRun([br.path, "list", "--assignee", seat, "--limit", "50", "--json", "--no-auto-import", "--no-auto-flush", "--db", db],
+			{ cwd: repo, deadline_s: 10, grace_s: 0.2, max_output_bytes: 16 << 20 });
+		if (result.timed_out || result.truncated || result.rc !== 0) return [];
+		const parsed: unknown = JSON.parse(new TextDecoder().decode(result.stdout));
+		const raw = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(parsed.issues) ? parsed.issues : [];
+		return raw.filter(isRow);
+	} catch { return []; }
+}
+
 /** Read-only live inputs for a wake packet: bounded tracker read, resolved pod/limit, optional frontier file. */
 export async function collectWakePacket(options: WakeCollectOptions): Promise<WakeCollectResult> {
 	const env = options.env ?? process.env;
@@ -420,6 +437,15 @@ export async function collectWakePacket(options: WakeCollectOptions): Promise<Wa
 	catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
 	if (fact.status === "UNKNOWN") return { ok: false, reason: fact.reason };
 	if (!Array.isArray(fact.value) || !fact.value.every(isRow)) return { ok: false, reason: "malformed tracker rows" };
+	const rows = new Map<string, Row>(fact.value.map((row: Row) => [row.id, row]));
+	if (typeof adapters.ready === "function") {
+		try {
+			const ready = await adapters.ready({ repo, agent: options.seat });
+			if (ready.status === "KNOWN" && Array.isArray(ready.value))
+				for (const row of ready.value) if (isRow(row) && !rows.has(row.id)) rows.set(row.id, row);
+		} catch { /* independent ready work is preserved when readable, never invented */ }
+	}
+	if (!options.adapters) for (const row of await ownSeatRows(repo, options.seat)) if (!rows.has(row.id)) rows.set(row.id, row);
 	const envPod = typeof env.OMP_KIT_POD === "string" && env.OMP_KIT_POD.trim() ? env.OMP_KIT_POD.trim() : null;
 	const pod = options.pod !== undefined ? (options.pod?.trim() || null) : envPod;
 	const podSource = options.pod !== undefined ? "--pod" : envPod ? "OMP_KIT_POD" : "unresolved";
@@ -439,7 +465,7 @@ export async function collectWakePacket(options: WakeCollectOptions): Promise<Wa
 		const read = readResearchInput(researchPath);
 		if (!read.error) { findings = read.items ?? []; researchUsed = researchPath; }
 	}
-	const packet = buildWakePacket({ seat: options.seat, rows: fact.value, findings, repo, commandBase: repo, pod, wipLimit: limit,
+	const packet = buildWakePacket({ seat: options.seat, rows: [...rows.values()], findings, repo, commandBase: repo, pod, wipLimit: limit,
 		now: options.now ?? Date.now(),
 		provenance: { tracker: fact.source, pod: { value: pod, source: podSource }, wipLimit: { value: limit, source: limitSource },
 			research: { path: researchUsed, items: findings.length } } });

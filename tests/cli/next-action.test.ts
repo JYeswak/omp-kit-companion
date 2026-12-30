@@ -150,6 +150,52 @@ test("collectWakePacket provenance resolves OMP_KIT_POD and policy WIP limit wit
 	}
 }, fixtureDeadlineS() * 1000);
 
+test("collector preserves independently ready work outside a scoped legacy plan drain", async () => {
+	const tmp = ownedTmp("next-action-independent");
+	try {
+		const legacyClosed = row("legacy-closed", { status: "closed", labels: ["mission:skillgrowth"], external_ref: "skillgrowth:done", acceptance_criteria: OK_BOX });
+		const independentReady = row("independent-ready", { labels: ["mission:demo", "pod:beta"], priority: 0 });
+		const adapters = {
+			issues: async () => ({ status: "KNOWN" as const, source: "scoped legacy issues", value: [legacyClosed] }),
+			ready: async () => ({ status: "KNOWN" as const, source: "native ready", value: [independentReady] }),
+		} as unknown as Adapters;
+		const collected = await collectWakePacket({ repo: tmp.path, seat: "Beta", env: { OMP_KIT_POD: "beta" },
+			adapters, now: Date.parse("2026-12-30T12:00:00Z") });
+		expect(collected.ok).toBe(true);
+		if (!collected.ok) throw Error(collected.reason);
+		expect(collected.packet.actions.find(action => action.id === "independent-ready")).toMatchObject({ station: "claim", valueClass: "pod-ready" });
+		expect(collected.packet.actions.some(action => action.id === "legacy-closed")).toBe(false);
+	} finally {
+		tmp.cleanup();
+	}
+}, fixtureDeadlineS() * 1000);
+
+test("keepalive wake consumer does not send plan-drained planning advice as executable work", async () => {
+	const rows = [row("beta-ready", { labels: ["mission:demo", "pod:beta"], priority: 0 })];
+	const packet = buildWakePacket({ seat: "Beta", pod: "beta", wipLimit: 1, rows, constraint, now });
+	const handlers = new Map<string, (event: never, ctx: unknown) => unknown>();
+	const sent: { customType: string; content: string }[] = [];
+	await kitGoalKeepalive({
+		on(name, handler) { handlers.set(name, handler as (event: never, ctx: unknown) => unknown); },
+		sendMessage(message) { sent.push(message); },
+	}, {
+		env: { AGENT_NAME: "Beta" },
+		repo: "/fixture/repo",
+		next: async () => ({
+			code: 0,
+			data: { next_action: { station: "plan-drained", commands: ["omp-kit planning kickoff check --file /fixture/repo/docs/planning/NEXT-PLAN.md --json"], required_facts: [] } },
+			commands: ["omp-kit planning kickoff check --file /fixture/repo/docs/planning/NEXT-PLAN.md --json"], verification: "UNVERIFIED", warnings: [],
+		}),
+		wakePacket: () => formatWakePacket(packet),
+	} as never);
+	const ctx = { isIdle: () => true, setTimeout: () => null, clearTimer: () => {} };
+	await handlers.get("goal_updated")?.({ goal: { id: "goal-1", status: "active" }, state: { enabled: true } } as never, ctx);
+	await handlers.get("agent_end")?.({ messages: [{ role: "assistant", content: [{ type: "text", text: "ended" }] }] } as never, ctx);
+	const continuation = sent.find(message => message.customType === GOAL_CONTINUE);
+	expect(continuation?.content).not.toContain("next action: omp-kit planning kickoff check");
+	expect(continuation?.content).toContain("NEXT-ACTION 1: beta-ready P0 [claim/pod-ready]");
+}, fixtureDeadlineS() * 1000);
+
 test("keepalive wake consumer carries the actual packet with the pod/WIP discriminator", async () => {
 	const rows = [
 		row("alpha-owed", { labels: ["mission:demo", "pod:alpha", "stage:build"], priority: 0 }),

@@ -295,7 +295,9 @@ export default async function kitGoalKeepalive(
 			});
 			const settled = await settle({ role: "worker", agent: seat, ...(repo ? { repo } : {}) });
 			const action = settled.code === 0 ? settled.data.next_action : null;
-			if (action?.commands[0]) nextCommand = action.commands[0];
+			const station = typeof action?.station === "string" ? action.station : "";
+			const planningAdvice = station.startsWith("plan-") && station !== "plan-build";
+			if (action?.commands[0] && !planningAdvice) nextCommand = action.commands[0];
 		} catch { /* settlement failure leaves the normal continuation/heartbeat path intact */ }
 		const wake = await packetText(seat, repo);
 		const withPacket = (content: string): string => wake ? `${content}\n${wake}` : content;
