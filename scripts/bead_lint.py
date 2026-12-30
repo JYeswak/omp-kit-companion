@@ -335,18 +335,17 @@ def box_verdicts(items: list[dict]) -> list[dict]:
     return rows
 
 
-def replayable_findings(
-    bead: dict, baseline: str | None, *, authoring: bool = False,
-) -> tuple[list[str], list[str]]:
+def box_item(bead: dict, baseline: str | None, repo: str | None = None, rev: str | None = None) -> dict:
+    return {"id": bead.get("id") or "<new>", "acceptance": bead.get("acceptance_criteria") or "", "baseline": baseline, **{k: v for k, v in (("description", bead.get("description")), ("repo", repo), ("rev", rev)) if isinstance(v, str) and v}}
+
+def replayable_findings(bead: dict, baseline: str | None, *, authoring: bool = False, repo: str | None = None, rev: str | None = None) -> tuple[list[str], list[str]]:
     """(failures, notices) for one prospective bead at admission.
 
     `baseline` is the stored acceptance an update replaces (None for a
     create). Ordinary unchanged findings stay legacy. An assertion-like suffix
     is strict unless the consumer proved an open content-only edit.
     """
-    row = box_verdicts([{"id": bead.get("id") or "<new>",
-                         "acceptance": bead.get("acceptance_criteria") or "",
-                         "baseline": baseline}])[0]
+    row = box_verdicts([box_item(bead, baseline, repo, rev)])[0]
     suffix = "assertion-like-suffix"
     refused = [f for f in row["refused"] if not authoring or f["reason"] != suffix]
     legacy = [f for f in row["legacy"] if f["reason"] != suffix]
@@ -375,15 +374,13 @@ def replayable_findings(
     return failures, notices
 
 
-def replayable_claim_refusal(bead: dict) -> list[str]:
+def replayable_claim_refusal(bead: dict, *, repo: str | None = None, rev: str | None = None) -> list[str]:
     """REPLAYABLE1 claim gate (J-2026-10-29-22): one line per reason `omp-kit
     verify` would refuse this bead ACCEPTANCE_NOT_REPLAYABLE, [] when it can
     replay it. Old and new boxes alike count: claiming is where legacy beads
     migrate. unsourced-expectation is create/update only (MINDS1-S1): claiming
     an already-written literal prints box is not this gate's job."""
-    row = box_verdicts([{"id": bead.get("id") or "<new>",
-                         "acceptance": bead.get("acceptance_criteria") or "",
-                         "baseline": None}])[0]
+    row = box_verdicts([box_item(bead, None, repo, rev)])[0]
     if row["boxes"] == 0:
         return ["no acceptance box verify can replay (a `- [ ] [<letter>] [<phase>]` "
                 "box other than [v]); corrected shape: - [ ] [a] [build] <what it proves> "

@@ -248,6 +248,7 @@
     "tests/cli/intake-prior-dir.test.ts",
     "tests/cli/integration-extension-paths.test.ts",
     "tests/cli/integrations-workdir.test.ts",
+    "tests/cli/inreview-file-check.test.ts",
     "tests/cli/intel-probe-serialize.test.sh",
     "tests/cli/jev-memory-filter.test.ts",
     "tests/cli/kit-postcheck-detail.test.ts",
@@ -1933,6 +1934,11 @@
     "tests/cli/integrations-workdir.test.ts": {
       "elapsed_s": 0.339,
       "measured_at": "2026-12-18T11:18:49Z",
+      "tier": "tier0"
+    },
+    "tests/cli/inreview-file-check.test.ts": {
+      "elapsed_s": 2.0,
+      "measured_at": "2026-12-30T00:00:00Z",
       "tier": "tier0"
     },
     "tests/cli/intel-probe-serialize.test.sh": {

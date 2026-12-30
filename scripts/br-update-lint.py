@@ -886,7 +886,7 @@ def main(argv: list[str]) -> int:
             prior_refusal = priorart_failure(bead)
         if claim_gate or (activating and live.get("status") != "in_progress"):
             try:
-                claim_refusal = replayable_claim_refusal(bead)
+                claim_refusal = replayable_claim_refusal(bead, repo=tracker_repo(project, db))
                 # OUTCOMEGRAMMAR1 (ompkit-hybr0): prose after `-> rc N` reads as literal output to verify, so
                 # a claim refuses it until the box names a rc, `and prints <text>` or `and contains <text>`.
                 claim_refusal += outcome_prose_claim_refusal(bead)
@@ -905,8 +905,8 @@ def main(argv: list[str]) -> int:
                 print(f"br-update-lint: {line}", file=sys.stderr)
         if full or ((claim_gate or activating) and acceptance_changed):
             try:
-                replay_failures, notices = replayable_findings(
-                    bead, live.get("acceptance_criteria") or "", authoring=authoring)
+                replay_failures, notices = replayable_findings(bead, live.get("acceptance_criteria") or "",
+                    authoring=authoring, repo=tracker_repo(project, db))
                 failures.extend(replay_failures)
                 # On an edit that didn't touch acceptance, keep unrelated legacy findings quiet; the outcome
                 # grammar notice still rides an open bead's own edit so the prose box stays visible.

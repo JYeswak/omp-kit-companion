@@ -7,21 +7,25 @@
  * the functions the conveyor ends a bead BLOCKED:needs-spec by.
  * The release ships this file bundled, so the installed lint and the verb carry the same code.
  *
- * stdin:  {"items": [{"id": str, "acceptance": str, "baseline": str | null}]}
- * stdout: {"schema": "box-lint/v1", "items": [{"id", "boxes", "replayable", "refused", "legacy", "advisory"}]}
+ * stdin:  {"items": [{"id": str, "acceptance": str, "baseline": str | null, "description"?: str, "repo"?: str, "rev"?: str}]}
+ * stdout: {"schema": "box-lint/v1", "items": [{"id", "boxes", "replayable", "refused", "legacy", "advisory", "missingFiles"}]}
  * A non-[v] box verify cannot replay is refused when new and legacy when unchanged.
  * A command that starts a CPU busy loop is host-load, same new/legacy rule. replayable stays verify's judgment.
  * An acceptance the conveyor would not admit is advisory unless --admission or judgeItem(..., { admission: true }),
  * which moves that verdict into refused (new) or legacy (unchanged). Advisory never changes rc.
+ * BOXFILE1: a file token in acceptance or description whose file AND parent directory are absent from the
+ * submitted git tree is refused BEAD_BOX_FILE_MISSING, one finding per token, never legacy.
  * Exit 0 with the verdict; exit 2 on unreadable input.
  */
 import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { bareBunTestPaths, commandOf, parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
 import { admissibility, parseAcceptanceBoxes, parseLiveBoxes } from "../src/bead-pipeline.ts";
+import { acceptanceNamedPaths, deriveAcceptancePaths } from "../src/admit-derive.ts";
+import { runSync } from "../src/kitlib/run.ts";
 
-interface Item { id: string; acceptance: string; baseline: string | null }
-type AdmissionReason = UnreplayableReason | "unsourced-expectation" | "host-load" | "not-admissible";
+interface Item { id: string; acceptance: string; baseline: string | null; description?: string; repo?: string; rev?: string }
+type AdmissionReason = UnreplayableReason | "unsourced-expectation" | "host-load" | "not-admissible" | "box-file-missing";
 interface Finding { index: number; letter: string | null; phase: string | null; reason: AdmissionReason; line: string; detail: string }
 
 const ROOT = join(import.meta.dir, "..");
@@ -199,13 +203,75 @@ function notAdmissible(acceptance: string, covered: boolean): Finding | null {
 		detail: `not-admissible: ${verdict.reason}` };
 }
 
-export function judgeItem(item: Item, opts?: { admission?: boolean }) {
+interface TreeIndex { files: Set<string>; dirs: Set<string> }
+const treeCache = new Map<string, TreeIndex | null>();
+
+/** One `git ls-tree -r` snapshot of the submitted tree, cached per repo/rev; null when git cannot resolve it. */
+function treeAt(repo: string, rev: string): TreeIndex | null {
+	const cacheKey = `${resolve(repo)}\0${rev}`;
+	if (treeCache.has(cacheKey)) return treeCache.get(cacheKey) ?? null;
+	let index: TreeIndex | null = null;
+	try {
+		const result = runSync(["git", "-C", repo, "ls-tree", "-r", "--full-tree", "--name-only", "-z", rev], { deadline_s: 30, max_output_bytes: 64 << 20 });
+		if (result.rc === 0 && !result.killed && !result.truncated) {
+			const files = new Set<string>();
+			const dirs = new Set<string>();
+			for (const path of new TextDecoder().decode(result.stdout).split("\0")) {
+				if (path === "") continue;
+				files.add(path);
+				for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) dirs.add(path.slice(0, at));
+			}
+			index = { files, dirs };
+		}
+	} catch {
+		index = null;
+	}
+	treeCache.set(cacheKey, index);
+	return index;
+}
+
+/** Named tokens and their tree derivation; missing means file absent AND parent directory absent (BOXFILE1). */
+function missingFilesAt(item: Item, repo: string | undefined, rev: string): { rev: string; paths: string[] } | { error: string } | null {
+	if (repo === undefined || repo === "") return null;
+	const tree = treeAt(repo, rev);
+	if (tree === null) return { error: `tree ${rev} is unreadable in ${repo}` };
+	const named: string[] = [];
+	for (const text of [item.acceptance, item.description ?? ""]) {
+		if (text === "") continue;
+		for (const path of acceptanceNamedPaths(text)) if (!named.includes(path)) named.push(path);
+	}
+	const parentDirectory = (path: string): string => {
+		const at = path.lastIndexOf("/");
+		return at <= 0 ? "." : path.slice(0, at);
+	};
+	const derivation = deriveAcceptancePaths(named.map(path => ({
+		path,
+		exists: tree.files.has(path),
+		directoryExists: parentDirectory(path) === "." || tree.dirs.has(parentDirectory(path)),
+	})));
+	return { rev, paths: derivation.missing };
+}
+
+function missingFileFinding(item: Item, path: string, rev: string): Finding {
+	const parent = path.slice(0, path.lastIndexOf("/"));
+	return {
+		index: 0, letter: null, phase: null, reason: "box-file-missing", line: path,
+		detail: `BEAD_BOX_FILE_MISSING ${item.id}: acceptance names ${path}, which is absent at ${rev} and whose parent directory ${parent} is absent too`,
+	};
+}
+
+export function judgeItem(item: Item, opts?: { admission?: boolean; repo?: string; rev?: string }) {
 	const boxes = parseBoxes(item.acceptance).filter(box => box.letter !== "v");
 	const baselineBoxes = item.baseline === null ? null : parseBoxes(item.baseline).filter(box => box.letter !== "v");
 	const before = new Set(baselineBoxes === null ? [] : baselineBoxes.map(key));
 	const refused: Finding[] = [];
 	const legacy: Finding[] = [];
 	const advisory: Finding[] = [];
+	const tree = missingFilesAt(item, item.repo ?? opts?.repo, item.rev ?? opts?.rev ?? "HEAD");
+	const treeError = tree !== null && "error" in tree ? tree.error : undefined;
+	const missingFiles = tree !== null && "paths" in tree ? tree.paths : [];
+	const treeRev = tree !== null && "paths" in tree ? tree.rev : (item.rev ?? opts?.rev ?? "HEAD");
+	for (const path of missingFiles) refused.push(missingFileFinding(item, path, treeRev));
 	for (const box of boxes) {
 		const { reason, expected } = replayExpectation(box);
 		const findings = before.has(key(box)) ? legacy : refused;
@@ -231,23 +297,40 @@ export function judgeItem(item: Item, opts?: { admission?: boolean }) {
 			else advisory.push(verdict);
 		}
 	}
-	return { id: item.id, boxes: boxes.length, replayable, refused, legacy, advisory };
+	return { id: item.id, boxes: boxes.length, replayable, refused, legacy, advisory, missingFiles,
+		...(treeError === undefined ? {} : { treeError }) };
 }
 
 if (import.meta.main) {
-	let items: Item[];
+	let items: Item[] = [];
 	try {
 		const doc = JSON.parse(await Bun.stdin.text()) as { items?: unknown };
 		if (!Array.isArray(doc.items)) throw new Error("items must be an array");
 		items = doc.items.map((raw, n) => {
 			const row = raw as Partial<Item>;
 			if (typeof row.acceptance !== "string" || (row.baseline !== null && row.baseline !== undefined && typeof row.baseline !== "string")) throw new Error(`item ${n}: acceptance must be a string and baseline a string or null`);
-			return { id: String(row.id ?? n), acceptance: row.acceptance, baseline: row.baseline ?? null };
+			for (const field of ["description", "repo", "rev"] as const) {
+				if (row[field] !== undefined && typeof row[field] !== "string") throw new Error(`item ${n}: ${field} must be a string when present`);
+			}
+			return { id: String(row.id ?? n), acceptance: row.acceptance, baseline: row.baseline ?? null,
+				...(row.description === undefined ? {} : { description: row.description }),
+				...(row.repo === undefined ? {} : { repo: row.repo }),
+				...(row.rev === undefined ? {} : { rev: row.rev }) };
 		});
 	} catch (error) {
 		process.stderr.write(`box-lint: BOX_LINT_INPUT_INVALID ${(error as Error).message}\n`);
 		process.exit(2);
 	}
 	const admission = process.argv.includes("--admission");
-	process.stdout.write(`${JSON.stringify({ schema: "box-lint/v1", items: items.map(item => judgeItem(item, { admission })) })}\n`);
+	const argv = process.argv.slice(2);
+	const flag = (name: string): string | undefined => {
+		for (let at = 0; at < argv.length; at++) {
+			if (argv[at] === name) return argv[at + 1];
+			if (argv[at]?.startsWith(`${name}=`)) return argv[at]!.slice(name.length + 1);
+		}
+		return undefined;
+	};
+	const repo = flag("--repo") ?? process.cwd();
+	const rev = flag("--rev") ?? "HEAD";
+	process.stdout.write(`${JSON.stringify({ schema: "box-lint/v1", items: items.map(item => judgeItem(item, { admission, repo, rev })) })}\n`);
 }
