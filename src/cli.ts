@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { runReservation } from "./board-reservations-cli.ts";
-import { pipelineCommand } from "./bead-pipeline.ts"; import { canonHandbackCommand } from "./canon-handback.ts";
+import { pipelineCommand } from "./bead-pipeline.ts"; import { nextActionCommand } from "./next-action.ts"; import { canonHandbackCommand } from "./canon-handback.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts";
 import { reviewApproveCommand } from "./approval-command.ts";
 import { sliceVerify } from "./slice-verify.ts";
@@ -259,7 +259,7 @@ registerCommandHandler("pipeline resume", pipelineCommand);
 registerCommandHandler("pipeline stats", pipelineCommand);
 registerCommandHandler("pipeline cancel", pipelineCommand);
 registerCommandHandler("pipeline serve", pipelineCommand);
-registerCommandHandler("pipeline andon", pipelineCommand);
+registerCommandHandler("pipeline andon", pipelineCommand); registerCommandHandler("pipeline next-action", nextActionCommand);
 registerCommandHandler("worktree resync", runWorktreeResync); registerCommandHandler("hooks where", hooksWhereCommand);
 
 /** Register a real handler by grammar path (e.g. "apply rules"); absent handlers remain unavailable. */
