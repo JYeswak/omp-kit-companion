@@ -231,13 +231,7 @@ Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `cc-retain`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
 Install previews diffs, keeps backups, and retires definitions.
 
-Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
-It only appends notes/descriptions, runs fleet readbacks with read-only allowlisted
-replays, and reports refusals in its receipt.
-
-`loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
-ledger was unavailable or truncated. Inactivity is diagnostic only: the job
-does not file or update retirement tickets.
+Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (`LOOP_CLOSE_REPO`). It appends notes/descriptions, runs read-only allowlisted fleet readbacks, and reports quiet refusal codes in `quietCodes`, with a finding if the ledger was unavailable or truncated. Inactivity is diagnostic only; it files no retirement tickets.
 
 ```sh
 omp-kit service list --json
@@ -245,12 +239,13 @@ mkdir -p "$HOME/.local/bin" && cp "$HOME/.local/opt/omp-kit/bin/omp-kit" "$HOME/
 omp-kit service install kit-update --dry-run --json
 ```
 
-`service install` refuses `LAUNCHER_UNAVAILABLE` without the stable launcher.
-Manual `update` needs the matching local index and archive (`LOCAL_SOURCE_REQUIRED`);
-`kit-update` follows releases. A `PARTIAL` update keeps receipt-bound `undo` and
-`postcheck_detail`; an empty report does not establish success.
+`service install` refuses `LAUNCHER_UNAVAILABLE` without the stable launcher. Manual `update` needs the matching local index and archive (`LOCAL_SOURCE_REQUIRED`); `kit-update` follows releases. A `PARTIAL` update keeps receipt-bound `undo` and `postcheck_detail`; an empty report is not success.
 
-OMP source cache details (fetch, verify, disable) live in [docs/omp-source-cache.md](docs/omp-source-cache.md).
+OMP source cache: [docs/omp-source-cache.md](docs/omp-source-cache.md).
+
+### Formal Lean checks
+
+`formal/lean/`: pinned portable Lean checks ([guide](formal/lean/README.md)); stock installs never need Lean.
 
 ## Design philosophy
 
