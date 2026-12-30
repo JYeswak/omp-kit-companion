@@ -1,0 +1,1 @@
+- Added `proveRetainedSessions` and `diffRetainedSessions` to `src/tern-update-proof.ts`: they compare pre- and post-update retained-session snapshots and return a refused typed result when a session is lost or its goal or pause state changed.
