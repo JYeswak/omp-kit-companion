@@ -421,3 +421,59 @@ export async function boardSeedOwned(client: BoardClient, agent: string, actor: 
 	if (made === null || assigned === null) return null;
 	return [...new Set([...made, ...assigned])];
 }
+
+/** A task as the Board shows it right now (`GET /messages/<id>`: `message.task`); null when it cannot be read as a task. */
+export interface BoardTaskNow { state: string; forValue: string; text: string }
+
+export async function boardTaskNow(client: BoardClient, agent: string, id: string, signal?: AbortSignal): Promise<BoardTaskNow | null> {
+	if (id === "") return null;
+	const doc = await getJson(client, `/messages/${encodeURIComponent(id)}`, agent, 10, signal) as
+		{ message?: { text?: unknown; task?: { state?: unknown; for?: unknown } } } | null;
+	const task = doc?.message?.task;
+	if (typeof task !== "object" || task === null) return null;
+	return { state: str(task.state), forValue: str(task.for), text: str(doc?.message?.text) };
+}
+
+/** A card that says it is a brief, not work to claim: `[no-claim]`, `NO-CLAIM:` or `no claim` opening its text. */
+const NO_CLAIM_BRIEF = /^\s*[[(]?no[- ]claim\b/i;
+
+/**
+ * An assigned-ready wake is stale when the task, read now, is no longer ready, no longer addressed to this seat,
+ * or is a no-claim brief. An unreadable or state-less task is never stale: the wake stays.
+ */
+export function staleAssignedReady(task: BoardTaskNow | null, agent: string, actor: string): boolean {
+	if (task === null) return false;
+	const state = task.state.toLowerCase();
+	if (state !== "" && state !== "ready") return true;
+	if (task.forValue !== "" && !taskAddressesSeat(task.forValue, agent, actor)) return true;
+	return NO_CLAIM_BRIEF.test(task.text);
+}
+
+/**
+ * The exact message ids a seat consumed by one successful full-thread read: its command is exactly
+ * `vb|board read <id> --json` (no filter, pipe or redirect) and its whole output is one thread document whose
+ * `message.id` is that id and whose every reply has a numeric id. Anything else, including a list read, a
+ * filtered read, a truncated output or a failed command, is no receipt (null). The read's `cursor` is ignored.
+ */
+export function threadReadReceipt(command: string, output: string): string[] | null {
+	if (/[|;&<>$`()\\\n\r]/.test(command)) return null;
+	const tokens = command.trim().split(/\s+/);
+	if (tokens.length !== 4 || (tokens[0] !== "vb" && tokens[0] !== "board") || tokens[1] !== "read") return null;
+	const args = tokens.slice(2);
+	const positional = args.filter(t => t !== "--json");
+	if (positional.length !== 1 || args.length !== 2 || !args.includes("--json") || !/^[1-9][0-9]*$/.test(positional[0])) return null;
+	let doc: { message?: { id?: unknown }; replies?: unknown };
+	try { doc = JSON.parse(output.trim()); } catch { return null; }
+	const id = (v: unknown): string | null => {
+		const s = typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" ? v : "";
+		return /^[1-9][0-9]*$/.test(s) ? s : null;
+	};
+	if (id(doc?.message?.id) !== positional[0] || !Array.isArray(doc.replies)) return null;
+	const ids = [positional[0]];
+	for (const reply of doc.replies as Array<{ id?: unknown }>) {
+		const rid = id(reply?.id);
+		if (rid === null) return null;
+		ids.push(rid);
+	}
+	return ids;
+}

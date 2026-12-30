@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import "./board-wake-1lvac";
+import "./board-wake-boardwake2";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { boardActor, boardClientFromEnv } from "../../src/board-events.ts";
