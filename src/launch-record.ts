@@ -369,3 +369,196 @@ export function joinLaunchCost(
 		refusals: [],
 	};
 }
+
+export type VerifiedOutcomeInput = Readonly<{
+	itemId?: string | null;
+	launchId?: string | null;
+	author?: string | null;
+	verifier?: string | null;
+	verified?: boolean | null;
+	closedAtMs?: number | null;
+	costUsd?: number | null;
+	wallMs?: number | null;
+}>;
+
+export type VerifiedOutcomeRefusalCode =
+	| "MISSING_FIELD"
+	| "MALFORMED_FIELD"
+	| "AUTHOR_SELF_VERIFIED"
+	| "UNVERIFIED";
+
+export type VerifiedOutcomeRefusal = Readonly<{
+	code: VerifiedOutcomeRefusalCode;
+	field: "itemId" | "launchId" | "author" | "verifier" | "verified" | "closedAtMs" | "costUsd" | "wallMs";
+	message: string;
+}>;
+
+export type VerifiedOutcome = Readonly<{
+	itemId: string;
+	launchId: string;
+	author: string;
+	verifier: string;
+	closedAtMs: number;
+	costUsd: number | null;
+	wallMs: number | null;
+}>;
+
+export type VerifiedOutcomeResult =
+	| Readonly<{ ok: true; outcome: VerifiedOutcome; refusals: readonly [] }>
+	| Readonly<{ ok: false; outcome: null; refusals: readonly VerifiedOutcomeRefusal[] }>;
+
+function optionalFiniteNonNegative(value: unknown): number | null | undefined {
+	if (value === undefined || value === null) return null;
+	if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+	return undefined;
+}
+
+/**
+ * Join one verified close outcome. A close counts only when it names an author and a distinct
+ * non-author verifier, carries verified: true, and has an integer close timestamp. Author
+ * self-verification, missing verifier evidence, unverified closes, and malformed optional
+ * cost/wall values are refused; optional costUsd/wallMs stay null when absent rather than zero.
+ */
+export function joinVerifiedOutcome(input: unknown): VerifiedOutcomeResult {
+	const refusals: VerifiedOutcomeRefusal[] = [];
+	if (typeof input !== "object" || input === null) {
+		return {
+			ok: false,
+			outcome: null,
+			refusals: [{ code: "MALFORMED_FIELD", field: "itemId", message: "outcome must be an object" }],
+		};
+	}
+	const row = input as Record<string, unknown>;
+	const rawItemId = clean(row.itemId as string | null | undefined);
+	const rawLaunchId = clean(row.launchId as string | null | undefined);
+	const rawAuthor = clean(row.author as string | null | undefined);
+	const rawVerifier = clean(row.verifier as string | null | undefined);
+	if (rawItemId === null) {
+		refusals.push({ code: "MISSING_FIELD", field: "itemId", message: "itemId is required for a verified outcome" });
+	}
+	if (rawLaunchId === null) {
+		refusals.push({ code: "MISSING_FIELD", field: "launchId", message: "launchId is required for a verified outcome" });
+	}
+	if (rawAuthor === null) {
+		refusals.push({ code: "MISSING_FIELD", field: "author", message: "author is required to rule out self-verification" });
+	}
+	if (rawVerifier === null) {
+		refusals.push({ code: "MISSING_FIELD", field: "verifier", message: "non-author verifier evidence is required" });
+	}
+	if (row.verified !== true) {
+		refusals.push({ code: "UNVERIFIED", field: "verified", message: "outcome must carry verified: true" });
+	}
+	if (rawAuthor !== null && rawVerifier !== null && rawAuthor.toLowerCase() === rawVerifier.toLowerCase()) {
+		refusals.push({
+			code: "AUTHOR_SELF_VERIFIED",
+			field: "verifier",
+			message: `verifier "${rawVerifier}" is the author and cannot verify their own close`,
+		});
+	}
+	if (!finiteNonNegativeInt(row.closedAtMs)) {
+		refusals.push({
+			code: "MALFORMED_FIELD",
+			field: "closedAtMs",
+			message: "closedAtMs must be a non-negative integer",
+		});
+	}
+	const costUsd = optionalFiniteNonNegative(row.costUsd);
+	if (costUsd === undefined) {
+		refusals.push({
+			code: "MALFORMED_FIELD",
+			field: "costUsd",
+			message: "costUsd must be a finite non-negative number when supplied",
+		});
+	}
+	const wallMs = optionalFiniteNonNegative(row.wallMs);
+	if (wallMs === undefined) {
+		refusals.push({
+			code: "MALFORMED_FIELD",
+			field: "wallMs",
+			message: "wallMs must be a finite non-negative number when supplied",
+		});
+	}
+	if (refusals.length > 0) return { ok: false, outcome: null, refusals };
+	return {
+		ok: true,
+		outcome: {
+			itemId: rawItemId as string,
+			launchId: rawLaunchId as string,
+			author: rawAuthor as string,
+			verifier: rawVerifier as string,
+			closedAtMs: row.closedAtMs as number,
+			costUsd: (costUsd ?? null) as number | null,
+			wallMs: (wallMs ?? null) as number | null,
+		},
+		refusals: [],
+	};
+}
+
+export type WeeklyRollupBucket = Readonly<{
+	weekStart: string;
+	weekStartMs: number;
+	verifiedCount: number;
+	itemIds: readonly string[];
+}>;
+
+export type RollupRefusedEntry = Readonly<{
+	index: number;
+	itemId: string | null;
+	refusals: readonly VerifiedOutcomeRefusal[];
+}>;
+
+export type WeeklyVerifiedRollup = Readonly<{
+	totalVerified: number;
+	weeks: readonly WeeklyRollupBucket[];
+	refused: readonly RollupRefusedEntry[];
+}>;
+
+const DAY_MS = 86_400_000;
+
+/** UTC Monday 00:00 of the ISO week containing `ms`. */
+export function utcWeekStartMs(ms: number): number {
+	const dayStart = Math.floor(ms / DAY_MS) * DAY_MS;
+	const weekday = (new Date(dayStart).getUTCDay() + 6) % 7; // Monday = 0
+	return dayStart - weekday * DAY_MS;
+}
+
+/**
+ * Bucket verified closes by UTC ISO week. Each entry is joined through joinVerifiedOutcome;
+ * only closes verified by a distinct non-author verifier are counted, while author-verified,
+ * unverified, missing-evidence, and malformed entries are refused and excluded.
+ */
+export function rollupVerifiedClosesByWeek(inputs: readonly unknown[]): WeeklyVerifiedRollup {
+	const buckets = new Map<number, { weekStart: string; weekStartMs: number; itemIds: string[] }>();
+	const refused: RollupRefusedEntry[] = [];
+	let totalVerified = 0;
+	for (let index = 0; index < inputs.length; index += 1) {
+		const input = inputs[index];
+		const joined = joinVerifiedOutcome(input);
+		if (!joined.ok) {
+			const rawItemId = typeof input === "object" && input !== null ? clean((input as Record<string, unknown>).itemId as string | null | undefined) : null;
+			refused.push({ index, itemId: rawItemId, refusals: joined.refusals });
+			continue;
+		}
+		const weekStartMs = utcWeekStartMs(joined.outcome.closedAtMs);
+		let bucket = buckets.get(weekStartMs);
+		if (bucket === undefined) {
+			bucket = {
+				weekStart: new Date(weekStartMs).toISOString().slice(0, 10),
+				weekStartMs,
+				itemIds: [],
+			};
+			buckets.set(weekStartMs, bucket);
+		}
+		bucket.itemIds.push(joined.outcome.itemId);
+		totalVerified += 1;
+	}
+	const weeks: WeeklyRollupBucket[] = [...buckets.values()]
+		.sort((a, b) => a.weekStartMs - b.weekStartMs)
+		.map((bucket) => ({
+			weekStart: bucket.weekStart,
+			weekStartMs: bucket.weekStartMs,
+			verifiedCount: bucket.itemIds.length,
+			itemIds: [...bucket.itemIds],
+		}));
+	return { totalVerified, weeks, refused };
+}
