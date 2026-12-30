@@ -25,7 +25,7 @@ import { runIsolatedShell, runtimeTempRoot } from "./runtime.ts";
 import { listRepoCheckouts } from "./ovnfs-checkouts.ts";
 import { audit, undo, why } from "./audit.ts";
 import { LAND_GUARD_PUBLIC_IDENTITY, inspectLandGuard } from "./land.ts";
-import { landCommandWithClose } from "./land-close.ts";
+import { landCommandWithClose, landJournalCommand } from "./land-close.ts";
 import { pushCheckCommand } from "./push-check.ts"; import { reproCheckCommand } from "./repro-check.ts";
 import { prOpenCommand } from "./pr.ts";
 import { shipsignalCommand } from "./shipsignal-sources.ts";
@@ -1642,7 +1642,7 @@ async function explainCommand(request: ParsedCommand): Promise<CliResult> {
 }
 registerCommandHandler("explain", explainCommand);
 registerCommandHandler("undo", receiptCommand);
-registerCommandHandler("land", landCommandWithClose); registerCommandHandler("canon-handback", canonHandbackCommand);
+registerCommandHandler("land", landCommandWithClose); registerCommandHandler("land journal", landJournalCommand); registerCommandHandler("canon-handback", canonHandbackCommand);
 registerCommandHandler("push-check", pushCheckCommand); registerCommandHandler("repro check", reproCheckCommand);
 registerCommandHandler("pr open", prOpenCommand);
 registerCommandHandler("shipsignal", shipsignalCommand);
