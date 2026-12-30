@@ -13,7 +13,7 @@
  * unreadable exports are refused without replay or tracker acts.
  * VERIFYBIND1 (ompkit-hx1yq): the export must belong to the bead it closes. When its first-parent history back to the previous
  * release tag has no commit naming the bead (the id as a whole word anywhere in the message) yet carries `Bead:` trailers for
- * other beads, verify refuses EXPORT_NOT_BEAD_COMMIT before replay or any tracker act. A history that names no bead at all
+ * other beads, verify refuses EXPORT_NOT_BEAD_COMMIT before replay or any tracker act, unless a non-author's recorded review approval names exactly this bead and this export commit and closeGate passes (OBSOLETECLOSE1); the close then records delivered-by and the approver. A history that names no bead at all
  * (a bare fixture or an imported repo) is not another bead's work and is replayed as before.
  *
  * CLOSEPASS1 (ompkit-774u.52): when every box it ran passes, unticked [live] and [after] boxes (which no export
@@ -54,7 +54,7 @@ import { dependencyEscape, DEPENDENCY_FIELDS } from "./verify-dependency-escape.
 import { jsonDocument } from "./output-json.ts";
 import { CLOSE_CHILDREN_CODE, checkPublishedCommits, preflightBead } from "./preflight.ts";
 import { checkTrackerDesignClose, isUiLabelList } from "./frontend-looks.ts";
-import { closeGate } from "./approval-binding.ts";
+import { approvalCommand, closeGate, readApproval } from "./approval-binding.ts"; import type { ApprovalRecord } from "./approval-binding.ts";
 import type { PublishedCommitCheck } from "./preflight.ts";
 import { installReadonlyBr, resolveRealBr } from "./kitlib/readonly-br.ts";
 import { observeAuthorClaim, observeWorkingModel } from "./model-ledger.ts";
@@ -1304,8 +1304,8 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const description = row?.description ?? "";
 	const boxes = parseBoxes(acceptance);
 	const replayable = boxes.filter(b => b.letter !== "v"); const bad = replayable.filter(b => unreplayableReason(b) !== null);
-	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : why === "bare-test-path" ? `${tag(b)} runs bun test on a bare relative path ${JSON.stringify(bareBunTestPaths(commandOf(b.body) ?? ""))}; write ./<path> or an absolute path` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes"}`, acts => executeActs(acts, trackerCwd, env));
-	if (boxes.length > 0 && boxes.every(b => b.phase === "live" || b.phase === "after")) { log.push(`needs-spec: every box is [live]/[after] (${boxes.map(tag).join(" ")}); the bead has no replayable [build] box`); const intake = [["br", "update", input.bead, "--add-label", "needs-intake", "--actor", input.actor]]; let intakeActs = intake; if (!dry) { const done = await executeActs(intake, trackerCwd, env); if (done.failure !== null) log.push(`act failed: ${done.failure}`); intakeActs = done.acts; } return { ok: false, code: "ACCEPTANCE_NOT_REPLAYABLE", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts: intakeActs }; }
+	if (replayable.length === 0 || bad.length > 0) return refuseUnreplayable(input, dry, log, `not replayable: ${bad.length ? bad.map(b => { const why = unreplayableReason(b); return why === "unsupported-phase" ? `${tag(b)} unsupported phase [${b.phase}]` : why === "no-command" ? `${tag(b)} names no command` : why === "arrow-before-command" ? `${tag(b)} has -> before its first backticked span ${JSON.stringify(commandOf(b.body))}` : why === "bare-test-path" ? `${tag(b)} runs bun test on a bare relative path ${JSON.stringify(bareBunTestPaths(commandOf(b.body) ?? ""))}; write ./<path> or an absolute path` : `${tag(b)} first backticked span ${JSON.stringify(commandOf(b.body))} is not followed by -> <expected> or expect: <expected>`; }).join("; ") : "no boxes (SPECFIX1 ompkit-aqzs8: a bead with no replayable box goes to a spec-fixer, not a verify close)"}`, acts => executeActs(acts, trackerCwd, env));
+	if (boxes.length > 0 && boxes.every(b => b.phase === "live" || b.phase === "after")) { log.push(`needs-spec: every box is [live]/[after] (${boxes.map(tag).join(" ")}); the bead has no replayable [build] box; SPECFIX1 ompkit-aqzs8 routes a bead with no replayable box to a spec-fixer, not a verify close`); const intake = [["br", "update", input.bead, "--add-label", "needs-intake", "--actor", input.actor]]; let intakeActs = intake; if (!dry) { const done = await executeActs(intake, trackerCwd, env); if (done.failure !== null) log.push(`act failed: ${done.failure}`); intakeActs = done.acts; } return { ok: false, code: "ACCEPTANCE_NOT_REPLAYABLE", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts: intakeActs }; }
 	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable").join("\n"), acts };
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
@@ -1356,18 +1356,18 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// other change's replay; refuse before any attempt record or tracker act.
 	// VERIFYPARENT1 (ompkit-nqc79): the bound commit's first parent is the pre-change
 	// tree a planted box must replay against, even when the export is a descendant.
-	let boundCommit: string | null = null;
+	let boundCommit: string | null = null; let obsoleteApproval: ApprovalRecord | null = null;
 	if (exportCommit !== null) {
 		const binding = await exportNamesBead(input.repo, exportCommit, input.bead, env);
 		if (binding.status === "BOUND") boundCommit = binding.commit;
 		if (binding.status === "OTHER_BEAD") {
-			// VERIFYCLOSEPATH1 (ompkit-bn21u): a verification-only bead has no commit to point at, so "verify the commit that
-			// lands it" is a dead end. Name both next actions in the refusal, with argv the caller can run as-is.
-			log.push(`EXPORT_NOT_BEAD_COMMIT: export ${exportCommit} and its ${binding.scanned} first-parent commit(s) since ${binding.boundary ?? "the start of history"} name ${binding.others.join(", ")} but not ${input.bead}; no replay or tracker act ran.`);
-			// VERIFYCLOSEPATH2: the argv has to run as printed. preflight close refuses an unticked box and a missing
-			// transition comment, so the tick step and --transition-comment are part of the route, not documentation.
-			log.push(`Next action, one of two: (1) verify the commit that lands ${input.bead} - its message must name the bead; (2) if this bead's deliverable is verification or a local skill insertion rather than a commit, record the replay evidence and close it by decision under this same actor, in this order: \`br update ${input.bead} --actor ${input.actor} --json --check-acceptance <the box numbers>\` then \`omp-kit preflight close ${input.bead} --actor ${input.actor} --json\` then \`br close ${input.bead} --actor ${input.actor} --json --reason '<the replay evidence and why no commit names it>' --transition-comment '<the same evidence>'\`. Route (2) still needs every box replayed first; it is not a waiver of verification.`);
-			return { ok: false, code: "EXPORT_NOT_BEAD_COMMIT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+			// OBSOLETECLOSE1: an export naming another bead is admitted only when a non-author approval record names exactly this bead and this exact export, and closeGate passes.
+			const record = readApproval(env, input.bead); const exact = record !== null && record.export.toLowerCase() === exportCommit.toLowerCase();
+			const admitted = exact && closeGate({ bead: input.bead, assignee: row.assignee, boxes, repo: input.repo, export: exportCommit, env }) === null;
+			if (admitted && record !== null) { obsoleteApproval = record; log.push(`approved exact commit: export ${exportCommit} names ${binding.others.join(", ")} but not ${input.bead}; ${record.reviewer}'s recorded approval names this exact bead and export and current acceptance, so every box replays; close records delivered-by ${exportCommit} and approver ${record.reviewer}`); } else {
+				log.push(`EXPORT_NOT_BEAD_COMMIT: export ${exportCommit} and its ${binding.scanned} first-parent commit(s) since ${binding.boundary ?? "the start of history"} name ${binding.others.join(", ")} but not ${input.bead}; no replay or tracker act ran.`); log.push(`Next action, one of two: (1) verify the commit that lands ${input.bead} - its message must name the bead; (2) if this bead's deliverable is verification or a local skill insertion rather than a commit, record the replay evidence and close it by decision under this same actor, in this order: \`br update ${input.bead} --actor ${input.actor} --json --check-acceptance <the box numbers>\` then \`omp-kit preflight close ${input.bead} --actor ${input.actor} --json\` then \`br close ${input.bead} --actor ${input.actor} --json --reason '<the replay evidence and why no commit names it>' --transition-comment '<the same evidence>'\`. Route (2) still needs every box replayed first; it is not a waiver of verification.`); log.push(`A recorded non-author review approval of exactly ${input.bead} and this export also admits it: \`${approvalCommand(input.bead, exportCommit)}\`; otherwise the export stays refused.`);
+				return { ok: false, code: "EXPORT_NOT_BEAD_COMMIT", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
+			}
 		}
 		if (binding.status === "UNKNOWN") {
 			log.push(`EXPORT_NOT_BEAD_COMMIT: UNKNOWN whether export ${exportCommit} names ${input.bead} (${binding.detail}); no replay or tracker act ran`);
@@ -1964,7 +1964,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		}
 	}
 	const childRef = reuse ?? CHILD;
-	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (${evidenceRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}`;
+	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (${evidenceRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}${obsoleteApproval === null ? "" : `; delivered by approved export ${obsoleteApproval.export} (obsolete approved by ${obsoleteApproval.reviewer})`}`;
 	if (deferred.length > 0) {
 		const moved = new Set(deferred.map(b => b.item));
 		let item = 0;
