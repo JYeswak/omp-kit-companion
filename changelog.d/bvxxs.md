@@ -1,0 +1,1 @@
+- The long-token close-fire witness test now bounds matcher CPU within the same 2,000,000 µs limit and gives the isolated harness a load-scaled wall deadline, so host scheduling no longer fails the test before the budget and slow-fire controls are checked.
