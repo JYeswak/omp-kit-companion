@@ -29,6 +29,7 @@ import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } fr
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; import { runLandFreshGate } from "./land-receipt.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
 import { releaseRoot } from "./paths.ts";
+import { landAndonGuard } from "./land-andon.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
@@ -44,7 +45,6 @@ import { claimIncarnation, readJobOff, readRunClaim } from "./service-run.ts";
 export type GitResult = { code: number; out: string; err: string; interrupted: boolean; timedOut: boolean; subcommand?: string; deadlineMs?: number };
 import { LANDPIPE_EMPTY_DIFF, landpipeDiff, landpipeTouched, unquoteGitPath } from "./land-review-diff.ts";
 export { LANDPIPE_EMPTY_DIFF, landpipeDiff, landpipeTouched };
-
 function gitEnvironment(reflogAction?: string): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) {
@@ -55,13 +55,11 @@ function gitEnvironment(reflogAction?: string): Record<string, string> {
 	if (reflogAction) env.GIT_REFLOG_ACTION = reflogAction;
 	return env;
 }
-
 export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
 	let skip = 0; while (args[skip] === "-c") skip += 2;
 	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
 	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out, subcommand: args[skip] ?? "", deadlineMs: timeoutMs };
 }
-
 /** LANDCHECKOUTSILENT1: land's own bookkeeping switch in its private exact-parent checkout runs with hooks disabled. */
 export function hookfreeSwitchSync(checkout: string, candidate: string, timeoutMs = 30_000): GitResult {
 	return git(checkout, ["-c", "core.hooksPath=/dev/null", "switch", "-q", "-C", "main", candidate], undefined, timeoutMs);
@@ -3801,6 +3799,8 @@ async function prepareExactParentAttempt(
 	if (tip === null || tip.code !== 0 || tip.out.trim().length === 0)
 		return refused("LAND_ORIGIN_UNAVAILABLE", "Fresh origin/main could not be fetched", `Restore origin reachability and retry; nothing was created or published. elapsed_s=${(fetch.elapsedMs / 1000).toFixed(2)}`);
 	const base = tip.out.trim();
+	const andon = await landAndonGuard(repo, base, reviewedBase, reviewedTip, candidate);
+	if (andon !== null) return refused(andon.code, andon.message, andon.remedy);
 	let chain: ChainReceipt | undefined;
 	if (reviewedTip !== undefined) {
 		const range = await prepareReviewedChain(repo, reviewedBase!, reviewedTip, base, String(request.flags.get("--approved-diff")).trim());
