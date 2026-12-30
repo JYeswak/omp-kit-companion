@@ -1,0 +1,1 @@
+- APPROVALSTORE1: added a protected SQLite approval store with a one-way lifecycle (`proposed -> challenged -> granted -> claimed -> done | execution_unknown`). A granted approval can be claimed once atomically, a used grant is refused after database reopen, and challenges/claims expire after 90s/120s.
