@@ -163,9 +163,9 @@ export function installReadmeHook(f: Fixture, name: string, readmeCheck: string)
 }
 export const readmeCheckSource = readFileSync(join(ROOT, "scripts/readme-check.ts"), "utf8");
 
-// git_converge.py publishes when origin moved; the tests use the same default the script does.
-// decision: default CONVERGE to the repo's scripts/git_converge.py, never a home-folder checkout; reason: portability rule, GitHub runners have no ~/Developer/omp-kit; who: FoggyValley/AmberHeron; when: 2026-12-23
-export const CONVERGE = process.env.OMP_KIT_GIT_CONVERGE ?? join(ROOT, "scripts/git_converge.py");
+// The native converge command publishes when origin moved; the tests use the same default as release-local.sh.
+// decision: default CONVERGE to the repo's src/cli.ts, never a home-folder checkout; reason: portability rule, GitHub runners have no ~/Developer/omp-kit; who: FoggyValley/AmberHeron; when: 2026-12-23
+export const CONVERGE = process.env.OMP_KIT_GIT_CONVERGE ?? join(ROOT, "src/cli.ts");
 export function advance(f: Fixture, source: string, installed: 0 | 1) {
 	// advance_next_version is defined after the dry-run exit, so no GitHub write is reachable before it.
 	const body = `${prelude}${helpers()}\n${segment("# NEXTVERSION1 (ompkit-d8qic", "\n}\n")}\nVERSION=1.2.4; SOURCE=${source}; INSTALLED=${installed}; INSTALL_PREFIX=/fixture/kit\nadvance_next_version\n`;

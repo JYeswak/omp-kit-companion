@@ -1,5 +1,5 @@
 #!/bin/sh
-# Git pre-push stdin adapter for scripts/fresh-gate.sh.
+# Integration-only adapter for scripts/fresh-gate.sh; the installed router handles save pushes.
 # The gate is always executed from the exact commit archive, never the working tree.
 set -eu
 ROOT=$(git rev-parse --show-toplevel)

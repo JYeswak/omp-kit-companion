@@ -927,7 +927,7 @@ HANG="echo \$\$ > \"\$GATE_PIDFILE.tmp\" && mv \"\$GATE_PIDFILE.tmp\" \"\$GATE_P
 # start_hanging NAME [setsid]: run the adapter on a fresh hanging repo in the background; sets repo,
 # hpid (the adapter) and the pidfiles under $TMP/NAME.*. A background job of this shell inherits an
 # ignored SIGINT, which a shell cannot trap, so the launcher restores the default disposition a
-# terminal push has; setsid gives the adapter its own process group, as git_converge spawns git.
+# terminal push has; setsid gives the adapter its own process group, as converge spawns git.
 start_hanging() {
 	repo=$(mkrepo "$1" "$HANG")
 	printf 'refs/heads/main %s refs/heads/main %s\n' "$(git -C "$repo" rev-parse HEAD)" "$(git -C "$repo" rev-parse HEAD~1)" > "$TMP/$1.in"

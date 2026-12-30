@@ -1336,7 +1336,7 @@ print((((doc.get("data") or {}).get("pr") or {}).get("url") or ""))' "$WORK/adva
 # shipped; a fragment HEAD changed after the cut keeps its heading and only the entries SOURCE's copy lacks (exact
 # whole-entry match, release-notes.sh residual), and only a fragment HEAD holds unchanged is deleted. Every
 # written path must be clean first (NEXT_VERSION_PATHS_DIRTY). Publication is a plain push when it fast-forwards
-# origin, else git_converge.py --push (OMP_KIT_GIT_CONVERGE overrides its path).
+# origin, else the native converge command (OMP_KIT_GIT_CONVERGE overrides its CLI path).
 advance_next_version() {
 	stage next-version
 	ADVANCE_PENDING=0
@@ -1356,7 +1356,7 @@ advance_next_version() {
 	local next agent export="$WORK/next" date promote_rc path dirty supersedes prepared_base
 	local detached_head="${1:-}" hosted_head
 	local resume="release-local --advance-only --version $VERSION"
-	local converge="${OMP_KIT_GIT_CONVERGE:-$HOME/Developer/omp-kit/scripts/git_converge.py}"
+	local converge="${OMP_KIT_GIT_CONVERGE:-$ROOT/src/cli.ts}"
 	local -a fragments=() paths=(package.json README.md CHANGELOG.md)
 	next="$(python3 -c 'import sys; a, b, c = map(int, sys.argv[1].split(".")); print(f"{a}.{b}.{c + 1}")' "$VERSION")"
 	date="$(date -u +%Y-%m-%d)"
@@ -1383,7 +1383,7 @@ advance_next_version() {
 	elif ! git -C "$ROOT" merge-base --is-ancestor "$SOURCE" HEAD; then
 		[ "${OMP_KIT_RELEASE_ADVANCE_CLONE:-0}" = 0 ] || die "ADVANCE_ONLY_NOT_PUBLISHED: tag $SOURCE is not on hosted main"
 		# The cut source is on origin but not yet in the shared main (a no-prepare cut of origin/main): integrate first.
-		bounded 900 python3 "$converge" --repo "$ROOT" --apply ||
+		bounded 900 bun run --no-env-file --config=/dev/null "$converge" converge --repo "$ROOT" --apply --yes ||
 			die "v$VERSION is published; NEXT_VERSION_CONVERGE_FAILED: shared main lacks $SOURCE (see above); retry: $resume"
 	fi
 	# The exact advance marker also covers a historical retry after newer releases.
@@ -1499,8 +1499,8 @@ Agent: $agent" >"$message"
 			die "next-version commit $NEXT_SHA is on local main; NEXT_VERSION_PUSH_FAILED; retry: $resume"
 	else
 		[ -f "$converge" ] || die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_MISSING: $converge; retry: $resume"
-		bounded 1800 python3 "$converge" --repo "$ROOT" --push --expect-head "$NEXT_SHA" ||
-			die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_FAILED (see above); retry: $resume"
+		[ "$(git -C "$ROOT" rev-parse refs/heads/main)" = "$NEXT_SHA" ] || die "next-version commit $NEXT_SHA is on local main and origin moved, but local main changed; retry: $resume"
+		bounded 1800 bun run --no-env-file --config=/dev/null "$converge" converge --repo "$ROOT" --push --yes || die "next-version commit $NEXT_SHA is on local main and origin moved; NEXT_VERSION_CONVERGE_FAILED (see above); retry: $resume"
 	fi
 	bounded 300 git -C "$ROOT" fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' || die "next-version readback fetch failed"
 	git -C "$ROOT" merge-base --is-ancestor "$NEXT_SHA" refs/remotes/origin/main || die "next-version commit $NEXT_SHA is not on origin/main"
