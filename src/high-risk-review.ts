@@ -27,8 +27,10 @@ export interface SecondReviewApproval {
  	flag: boolean;
  	reviewedBy: string | null;
  	checkedBy: string | null;
-	/** The accepted second approval, when one was recorded for a candidate. */
+ 	/** The accepted second approval, when one was recorded for a candidate. */
 	approval?: SecondReviewApproval;
+	/** Explicit second-reviewer label supplied by the operator (PIPELINE_SECOND_REVIEWER or --second-reviewer). */
+	requestedReviewer?: string;
 	/** Every (session, sha) pair already accepted: the same session id can never approve two different SHAs. */
 	prior?: { session: string; sha: string }[];
  }
@@ -38,6 +40,8 @@ export interface SecondReviewApproval {
  	flag: boolean;
  	now: string;
  	reviewer: string;
+	/** Explicitly supplied second-reviewer label; preserved across a re-open when omitted. */
+	requestedReviewer?: string;
  }
  
  export interface SecondReviewAccept {
@@ -118,9 +122,66 @@ export function classifyPaths(patterns: readonly string[], paths: readonly strin
 }
 
 export function chain(init: SecondReviewChain): string {
-	const base = { mode: init.mode, flag: init.flag, reviewedBy: init.reviewedBy, checkedBy: init.checkedBy };
+	const requested = (init.requestedReviewer ?? "").trim();
+	const base = { mode: init.mode, flag: init.flag, reviewedBy: init.reviewedBy, checkedBy: init.checkedBy, ...(requested === "" ? {} : { requestedReviewer: requested }) };
 	if (init.approval === undefined && init.prior === undefined) return JSON.stringify({ secondReview: base });
 	return JSON.stringify({ secondReview: { ...base, approval: init.approval ?? null, prior: init.prior ?? [] } });
+}
+
+/** The explicit second-reviewer label recorded on the chain, or null when none was supplied. */
+export function requestedSecondReviewer(chained: string): string | null {
+	const parsed = JSON.parse(chained) as { secondReview: SecondReviewChain };
+	const label = (parsed.secondReview.requestedReviewer ?? "").trim();
+	return label === "" ? null : label;
+}
+
+/** Record the operator-supplied second-reviewer label on an existing chain without inventing an approval. */
+export function recordRequestedReviewer(chained: string, label: string): string {
+	const parsed = JSON.parse(chained) as { secondReview: SecondReviewChain };
+	const trimmed = label.trim();
+	return chain({ ...parsed.secondReview, ...(trimmed === "" ? {} : { requestedReviewer: trimmed }) });
+}
+
+/** Three fresh second-reviewer labels, never the seat, builder or first reviewer. */
+export function freshSecondReviewerCandidates(ledger: { seat: string; bead: string; labels: { builder: string; reviewer: string } }): string[] {
+	const taken = new Set([ledger.seat, ledger.labels.builder, ledger.labels.reviewer]);
+	const base = `${ledger.seat}-second-reviewer-${ledger.bead}`;
+	const out: string[] = [];
+	for (let suffix = 1; out.length < 3; suffix += 1) {
+		const candidate = suffix === 1 ? base : `${base}-${String(suffix)}`;
+		if (!taken.has(candidate)) out.push(candidate);
+	}
+	return out;
+}
+
+/**
+ * Open the second-review chain for a HIGH-risk land from explicit operator
+ * input: refuse BLOCKED:second-review-required when none is supplied, naming
+ * the exact flag, the HIGH-risk paths and three fresh candidate labels.
+ */
+export function openSecondReviewPlan(chained: string, args: {
+	envLabel: string | null;
+	now: string;
+	reviewer: string;
+	candidate: string;
+	highPaths: readonly string[];
+	seat: string;
+	bead: string;
+	labels: { builder: string; reviewer: string };
+}): { opened: string; supplied: string } {
+	const parsed = JSON.parse(chained) as { secondReview: SecondReviewChain };
+	const priorApproval = parsed.secondReview.approval ?? null;
+	const approvalRevalidates = priorApproval !== null && args.candidate !== "" && priorApproval.sha.toLowerCase() === args.candidate.toLowerCase();
+	const supplied = (args.envLabel ?? "").trim() || (requestedSecondReviewer(chained) ?? "") || (approvalRevalidates ? priorApproval.by.trim() : "");
+	if (!approvalRevalidates && supplied === "") {
+		const candidates = freshSecondReviewerCandidates({ seat: args.seat, bead: args.bead, labels: args.labels });
+		throw new PipelineRefusal("BLOCKED:second-review-required", `a HIGH-risk diff is planned on ${args.highPaths.join(", ")}; supply a fresh second reviewer with --second-reviewer LABEL (or PIPELINE_SECOND_REVIEWER=LABEL); fresh candidates: ${candidates.join(", ")}`);
+	}
+	const opened = openChain(chained, {
+		mode: "off", flag: true, now: args.now, reviewer: supplied || args.reviewer,
+		...(supplied === "" ? {} : { requestedReviewer: supplied }),
+	});
+	return { opened, supplied };
 }
 
 /**
@@ -142,6 +203,7 @@ export function openChain(chained: string, args: SecondReviewOpen): string {
 		// A recorded approval survives a resume's re-open: the next land re-validates it instead of spawning again.
 		...(parsed.secondReview.approval === undefined || parsed.secondReview.approval === null ? {} : { approval: parsed.secondReview.approval }),
 		...(parsed.secondReview.prior === undefined ? {} : { prior: parsed.secondReview.prior }),
+		...((args.requestedReviewer ?? parsed.secondReview.requestedReviewer ?? "").trim() === "" ? {} : { requestedReviewer: (args.requestedReviewer ?? parsed.secondReview.requestedReviewer ?? "").trim() }),
 	};
 	return chain(next);
 }
