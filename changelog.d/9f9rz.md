@@ -1,0 +1,1 @@
+- Read-only tool calls no longer evaluate the fleet policy, and the save guard only probes policy for path-bearing `write`/`edit`/`ast_edit` calls or bash tracker requests, so reads no longer spawn unnecessary git probes. (`ompkit-9f9rz`)

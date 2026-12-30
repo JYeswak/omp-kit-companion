@@ -17,7 +17,7 @@ import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durabl
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
 import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
-import { fleetPolicyState, type FleetPolicyState } from "./fleet-policy.ts";
+import { fleetPolicyState, isReadOnlyToolName, type FleetPolicyState } from "./fleet-policy.ts";
 import { nativeIdentity } from "./native-identity.ts";
 import type { NativeContext } from "./native-identity.ts";
 import { recordGateEvent } from "./gate-events.ts";
@@ -76,6 +76,8 @@ export interface GuardDeps {
 	settlementDeps?: (stamp: CheckoutOwnerStampV1) => Partial<SettleDeps>;
 	/** OVNFS-GUARD1 test seam: observe the shutdown settlement result. */
 	observeSettlement?: (settlement: SeatCheckoutSettlement) => void;
+	/** Observation seam for fleet policy evaluations. */
+	policyProbe?: () => void;
 }
 
 /**
@@ -113,7 +115,8 @@ export async function handleToolCall(event: FleetGuardEvent, context: FleetGuard
 	const reservations = { cwd: context.cwd, agentName: context.agentName,
 		isTrackedPath: context.isTrackedPath, lookupReservations: context.lookupReservations, warn: context.warn };
 	const early = checkScratch(event, context) ?? checkGit(event, context) ?? await checkDurability(event, context) ??
-		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context, fleetPolicy: fleetPolicyState });
+		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context,
+			fleetPolicy: (directory) => fleetPolicyState(directory, [], context.onPolicyProbe) });
 	if (early) return early;
 	// NATIVEPREGRADE1: a native child's own hold admits the write as well as the seat's (the parent may reserve for it).
 	if (context.childAgentName && !(await checkReservations(event, { ...reservations, agentName: context.childAgentName }))) return undefined;
@@ -156,7 +159,7 @@ export async function checkCanonicalWrite(event: FleetGuardEvent, context: Fleet
 		if (rel === "var/agent-tmp" || rel.startsWith("var/agent-tmp/")) continue;
 		let policy = policies.get(root);
 		if (policy === undefined) {
-			policy = await fleetPolicyState(root);
+			policy = await fleetPolicyState(root, [], context.onPolicyProbe);
 			policies.set(root, policy);
 		}
 		if (policy.kind !== "on") continue;
@@ -451,7 +454,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 	// Traces can persist secrets even outside fleet-opted-in repositories.
 	pi.on("tool_result", (event) => event.toolName === "bash"
 		? redactBashTraceResult({ toolName: event.toolName, details: event.details }) : undefined);
-	const initial = await fleetPolicyState(cwd);
+	const initial = await fleetPolicyState(cwd, [], deps?.policyProbe);
 	// PLUTILINPLACE1 (ompkit-ffb85): the plists it protects live outside every repository, so no opt-in scopes it.
 	// TMPWRITE1 (ompkit-fp72.120.16.158): system-temp writes are refused in every session, seat or subagent alike.
 	if (initial.kind === "off") {
@@ -495,6 +498,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 	pi.setLabel("fleet-guard");
 	const state: SessionRewriteState = { dir: "", aliases: new Map(), createdDirs: new Set(), adopted: [] };
 	let unavailableWarned = false;
+	const cachedPolicies = new Map<string, FleetPolicyState>([[cwd, initial]]);
 	pi.on("tool_call", async (event, context) => {
 		if (seat !== null) state.dir = seat.dir;
 		const contention = checkContention(event);
@@ -536,7 +540,10 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		// L1: the session-scratch hint only names the seat's repo; a call from another repo
 		// gets today's refusal byte-identical.
 		const hintDir = seat !== null && (callingCwd === seat.repo || callingCwd.startsWith(`${seat.repo}/`)) ? seat.dir : null;
-		const policy = await fleetPolicyState(callingCwd);
+		const policy = isReadOnlyToolName(event.toolName)
+			? (cachedPolicies.get(callingCwd) ?? { kind: "off" } as FleetPolicyState)
+			: await fleetPolicyState(callingCwd, [], deps?.policyProbe);
+		if (!isReadOnlyToolName(event.toolName)) cachedPolicies.set(callingCwd, policy);
 		if (policy.kind === "off") {
 			const refusal = checkSystemTemp(event, { cwd: callingCwd, localRoot: localRootOf(context) });
 			return withSessionHint(refusal, hintDir) ?? admitCheckout();
@@ -560,6 +567,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		// other warning keeps its prior semantics (reservations and write ownership fall back to console.warn).
 		const repoWriterWarnings = new Set<string>();
 		const guardContext: FleetGuardContext = { cwd: callingCwd, localRoot: localRootOf(context), ...(childAgentName ? { childAgentName } : {}),
+			...(deps?.policyProbe ? { onPolicyProbe: deps.policyProbe } : {}),
 			warn: (message) => {
 				if (message.startsWith(REPO_WRITER_WARNING_PREFIX)) repoWriterWarnings.add(message);
 				// The unreadable-scratch admission notice was never surfaced by this extension; it stays silent.
