@@ -84,7 +84,10 @@ test("conveyor journal CONTROL", () => {
 	expect(appendIntent(path, null, pending)).toEqual({ kind: "conflict", reason: "CAS_MISMATCH" });
 	const waiting = readIntentJournal(path);
 	assert.equal(waiting.kind, "ready");
-	expect(reconcileIntent(waiting, pending)).toEqual({ kind: "hold", reason: "PENDING" });
+	expect(reconcileIntent(waiting, pending)).toMatchObject({
+		kind: "recover", next_safe_action: "verify-checkpoint-then-recover",
+		receipt: { ...pending, next_safe_action: "verify-checkpoint-then-recover" },
+	});
 	expect(appendIntent(path, waiting.revision, applied)).toMatchObject({ kind: "written" });
 	const settled = readIntentJournal(path);
 	assert.equal(settled.kind, "ready");
@@ -99,7 +102,7 @@ test("conveyor journal CONTROL", () => {
 	const second = appendIntent(retryPath, noEffect.revision, pending);
 	assert.equal(second.kind, "written");
 	expect(appendIntent(retryPath, first.revision, applied)).toEqual({ kind: "conflict", reason: "CAS_MISMATCH" });
-	expect(reconcileIntent(readIntentJournal(retryPath), pending)).toEqual({ kind: "hold", reason: "PENDING" });
+	expect(reconcileIntent(readIntentJournal(retryPath), pending)).toMatchObject({ kind: "recover", next_safe_action: "verify-checkpoint-then-recover" });
 });
 
 test("conveyor journal P_H11", async () => {
@@ -137,7 +140,10 @@ function replayPending(reconcile: typeof reconcileIntent, seed: number, count: n
 		const journal = { kind: "ready", revision: "f".repeat(64), current } as const;
 		const decision = reconcile(journal, binding);
 		dispatches += Number(decision.kind === "start");
-		assert.deepEqual(decision, { kind: "hold", reason: "PENDING" }, `P_FUZZ_JOURNAL seed=${seed} case=${i}`);
+		assert.deepEqual(decision, {
+			kind: "recover", revision: journal.revision, next_safe_action: "verify-checkpoint-then-recover",
+			receipt: { ...binding, state: "pending", next_safe_action: "verify-checkpoint-then-recover" },
+		}, `P_FUZZ_JOURNAL seed=${seed} case=${i}`);
 		current.set(binding.operationKey, { ...binding, state: "no-effect" });
 		assert.deepEqual(reconcile(journal, binding), { kind: "start", revision: journal.revision });
 	}
@@ -154,7 +160,7 @@ test("conveyor journal P_FUZZ_JOURNAL", async () => {
 			setup(builder) {
 				builder.onLoad({ filter: /\/pipeline-intent\.ts$/ }, ({ path: file }) => {
 					const text = readFileSync(file, "utf8");
-					const parts = text.split('if (intent.state === "pending") return { kind: "hold", reason: "PENDING" };');
+					const parts = text.split('if (intent.state === "pending") return pendingRecovery(intent, journal.revision);');
 					assert.equal(parts.length, 2, "exactly one pending-intent reconciliation branch");
 					return { contents: parts.join(""), loader: "ts" };
 				});

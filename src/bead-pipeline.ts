@@ -2701,14 +2701,14 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const resultPath = roleResultFile(opts.resultDir, ledger.bead, "builder");
 	let spawn: RoleSpawn;
 	if (prior.kind === "recover") {
-		const found = readCheckpointArtifact(resultPath, 4 << 20);
-		if (found.kind !== "ready" || found.artifact.sha256 !== prior.receipt.resultDigest) {
+		const found = readCheckpointArtifact(resultPath, 4 << 20), expected = prior.receipt.resultDigest;
+		if (found.kind !== "ready" || (expected !== undefined && found.artifact.sha256 !== expected)) {
 			throw new PipelineRefusal("INTENT_RESULT_UNPROVEN", `cannot recover exact builder result at ${resultPath}: ${found.kind}`);
 		}
 		const file = strictJson(found.artifact.bytes, { path: resultPath }) as RoleFile;
 		fillRoleIdentity(ledger, "builder", file);
-		const { calls, tokens, uncachedTokens } = prior.receipt;
-		Object.assign(ledger.roles.builder, { calls, tokens, uncachedTokens, workspace: checkout.path });
+		if ("revision" in prior) { recordUsage(ledger.roles.builder, file, { calls: null, tokens: null, uncachedTokens: null }); ledger.roles.builder.workspace = checkout.path; builderIntent.set(ledger, { path, binding, revision: prior.revision, resultDigest: found.artifact.sha256 }); }
+		else Object.assign(ledger.roles.builder, { calls: prior.receipt.calls, tokens: prior.receipt.tokens, uncachedTokens: prior.receipt.uncachedTokens, workspace: checkout.path });
 		spawn = { file, promptBytes: 0, resultDigest: found.artifact.sha256 };
 	} else {
 		buildBeadPacket(reviewerPacketProbe(ledger, opts.acceptance, checkout.path));
@@ -2718,7 +2718,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		const intent = appendIntent(path, prior.revision, { ...binding, state: "pending" });
 		if (intent.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot record builder intent at ${path}: ${intent.reason}`);
 		spawn = await spawnRole(ledger, "builder", builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings), env, opts.timeoutS, checkout.path);
-		if (spawn.budgetError === undefined) builderIntent.set(ledger, { path, binding, revision: intent.revision, resultDigest: spawn.resultDigest });
+		if (spawn.budgetError === undefined) { const checkpoint = appendIntent(path, intent.revision, { ...binding, state: "pending", resultDigest: spawn.resultDigest, next_safe_action: "verify-checkpoint-then-recover" }); if (checkpoint.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot record builder checkpoint at ${path}: ${checkpoint.reason}`); builderIntent.set(ledger, { path, binding, revision: checkpoint.revision, resultDigest: spawn.resultDigest }); }
 	}
 	if (spawn.budgetError !== undefined) {
 		try {
@@ -2738,7 +2738,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		throw spawn.budgetError;
 	}
 	const { sha: candidate, diff: diffHash } = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file);
-	if (prior.kind === "recover" && (prior.receipt.candidate !== candidate || prior.receipt.diff !== diffHash)) {
+	if (prior.kind === "recover" && prior.receipt.state === "applied" && (prior.receipt.candidate !== candidate || prior.receipt.diff !== diffHash)) {
 		throw new PipelineRefusal("INTENT_RESULT_UNPROVEN", "recovered builder result differs from its settled commit or diff");
 	}
 	ledger.shas.candidate = candidate;
