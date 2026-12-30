@@ -41,29 +41,29 @@ export const HEAVY_SLOT_ENV = "OMP_KIT_HEAVY_SLOT";
 const HEAVY_SLOT_NONCE_HEX = 32;
 /** `<job-uuid>.<32 lowercase hex>`: anchored and exclusive, so a malformed token is never parsed. */
 const HEAVY_SLOT_TOKEN = new RegExp(`^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.([0-9a-f]{${HEAVY_SLOT_NONCE_HEX}})$`);
-const HEAVY_SLOT_NONCE = new RegExp(`^[0-9a-f]{${HEAVY_SLOT_NONCE_HEX}}$`);
+const HEAVY_SLOT_NONCE = new RegExp(`^[0-9a-f]{${HEAVY_SLOT_NONCE_HEX}}$`); const HEAVY_JOB_ID_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const LOAD_DIAGNOSTIC_MAX_BYTES = 4096;
-const LOAD_DIAGNOSTIC_MAX_ROWS = 10;
+const LOAD_DIAGNOSTIC_MAX_BYTES = 4096, LOAD_DIAGNOSTIC_MAX_ROWS = 10;
 const LOAD_CAUSE_CLASSES = ["active", "over-budget", "suspended-work", "orphaned-work", "aged-session-mcp", "zombie", "unreaped-children"] as const;
+const LOAD_DIAGNOSTIC_AGENTS = new Set(["claude", "codex", "gemini", "grok", "omp", "shell"]);
+/** Allowlisted owner bucket: never raw argv, command, path or session cwd. */
+function diagnosticOwner(item: LoadCensus["processes"][number]): string {
+	const o = item.owner, pane = /(?:^|; )pane=([%A-Za-z0-9._:@-]{1,32})(?:;|$)/.exec(o)?.[1], agent = /^([a-z]{1,16})(?:;|$)/.exec(o)?.[1];
+	if (item.job_id) return HEAVY_JOB_ID_UUID.test(item.job_id) ? `kit-job:${item.job_id}` : "kit-job"; if (o.startsWith("cron:")) return "cron"; if (o.startsWith("com.omp-kit.")) return "service";
+	if (agent && LOAD_DIAGNOSTIC_AGENTS.has(agent)) return pane ? `${agent}@${pane}` : agent;
+	return pane ? `pane:${pane}` : o === "unattributed" ? "unattributed" : o.startsWith("session=") ? "session" : "other";
+}
 function writeLoadDiagnostic(load: MachineLoad, census: LoadCensus): void {
-	const totals = new Map<string, number>(LOAD_CAUSE_CLASSES.map((cause) => [cause, 0]));
-	for (const item of census.processes) totals.set(item.cause_class, (totals.get(item.cause_class) ?? 0) + 1);
-	const causes = [...totals].map(([cause, count]) => `${cause}:${count}`).join(",");
-	const prefix = `LOAD_DIAGNOSIS load1=${load.load1} ncpu=${load.ncpu} causes=${causes} `;
-	const rows: string[] = [];
-	// Reserve the largest possible omitted-count field before appending whole rows.
+	const totals = new Map<string, number>(LOAD_CAUSE_CLASSES.map((cause) => [cause, 0])); for (const item of census.processes) totals.set(item.cause_class, (totals.get(item.cause_class) ?? 0) + 1);
+	const prefix = `LOAD_DIAGNOSIS load1=${load.load1} ncpu=${load.ncpu} causes=${[...totals].map(([cause, count]) => `${cause}:${count}`).join(",")} `, rows: string[] = [];
 	let bytes = Buffer.byteLength(`${prefix}omitted=${census.processes.length}\n`);
 	for (const item of census.processes) {
 		if (rows.length === LOAD_DIAGNOSTIC_MAX_ROWS) break;
-		const row = `LOAD_CONSUMER ${JSON.stringify({ pid: item.pid, ppid: item.ppid, cause_class: item.cause_class, cpu_pct: item.cpu_pct, rss_bytes: item.rss_bytes, owner_kind: item.job_id ? "kit-job" : "other" })}\n`;
-		const rowBytes = Buffer.byteLength(row);
-		if (bytes + rowBytes > LOAD_DIAGNOSTIC_MAX_BYTES) break;
-		rows.push(row);
-		bytes += rowBytes;
+		const row = `LOAD_CONSUMER ${JSON.stringify({ pid: item.pid, ppid: item.ppid, cause_class: item.cause_class, cpu_pct: item.cpu_pct, rss_bytes: item.rss_bytes, owner: diagnosticOwner(item), owner_kind: item.job_id ? "kit-job" : "other" })}\n`;
+		if (bytes + Buffer.byteLength(row) > LOAD_DIAGNOSTIC_MAX_BYTES) break;
+		rows.push(row); bytes += Buffer.byteLength(row);
 	}
-	const omitted = census.processes.length - rows.length;
-	process.stderr.write(`${prefix}omitted=${omitted}\n${rows.join("")}`);
+	process.stderr.write(`${prefix}omitted=${census.processes.length - rows.length}\n${rows.join("")}`);
 }
 
 type HeavyJob = LoadJob & { argv: string[]; process_start: string; queued_at: string; started_at?: string; lane?: string; nonce?: string; nested_of?: string; priority?: "release" };
