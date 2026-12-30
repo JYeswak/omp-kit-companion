@@ -1,0 +1,1 @@
+- Affected-test selection now selects a test that builds a changed path from its directory and basename literals held apart (for example `join(root, "scripts", file)` over a bare-name array), one hop from the change, with an `--explain` line naming the `dir-and-basename` rule; a basename-only or directory-only literal still selects nothing.
