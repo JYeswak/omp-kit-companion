@@ -1,0 +1,1 @@
+- Added `src/approval-envelope.ts`: canonical v1 approval envelope binding all twelve fields (including `fleet`, `toolOrigin` and `requesterTaskId`), strict typed parsing that refuses unknown, missing, duplicate or non-string fields, wrong versions and display-name-only targets, RFC 8785-style canonical JSON, and a domain-separated SHA-256 digest.
