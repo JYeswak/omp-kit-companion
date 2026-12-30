@@ -61,6 +61,22 @@
       "repro": "bun test tests/cli/claim-dependency.test.ts -t 'CLAIMDEP1 claim preview' under load",
       "reason": "Flake-ledger reported count=2 owner=NONE on PR #1803/#1805 runs 52701147188 and 52701350316; CI failure was stateHash(t) changed between previews while local and prior CI runs passed.",
       "remove_when": "the stateHash preview mutation cause is named and fixed and 50 consecutive local runs pass"
+    },
+    {
+      "test": "tests/cli/land-queue.test.ts::LANDQUEUELEGACY1 waits behind a live legacy holder and reports its pid and candidate",
+      "category": "FLAKE-RACE",
+      "owner": "RoseSquirrel-w1",
+      "bead": "ompkit-x9msas.51",
+      "quarantined": "2026-12-30",
+      "expires": "2027-01-06",
+      "evidence": [
+        "52738708475",
+        "52740571473",
+        "52740571611"
+      ],
+      "repro": "bun test tests/cli/land-queue.test.ts -t 'LANDQUEUELEGACY1 waits behind a live legacy holder and reports its pid and candidate' under load",
+      "reason": "Flake-ledger reported count=2 owner=NONE on PR #1875/#1877/#1878 runs 52738708475, 52740571473 and 52740571611; the live-holder wait/poll test is intermittent under host load while local and prior CI runs pass.",
+      "remove_when": "the live legacy holder timing race is named and fixed in ompkit-x9msas.51, and 50 consecutive local runs pass"
     }
   ]
 }
