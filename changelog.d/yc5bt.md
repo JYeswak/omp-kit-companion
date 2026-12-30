@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now reads the stored main-role verdict for the current hosted main tip before any ref change and refuses a product land with `LAND_MAIN_RED` when main is red, naming the failing file and red commit; a candidate carrying a valid `Fixes-Red: <bead-id>` trailer still lands, and PASS or UNKNOWN verdicts proceed (UNKNOWN with a warning).
