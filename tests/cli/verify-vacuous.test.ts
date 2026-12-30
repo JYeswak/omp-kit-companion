@@ -336,6 +336,15 @@ test("parentShowsTestFailure needs a real assertion signal, not a bare nonzero",
 	expect(parentShowsTestFailure("")).toBe(false);
 });
 
+test("node test never loaded: module-load failure is UNJUDGED, AssertionError stays DISCRIMINATING", () => {
+	const loadOut = fixture("node-load-error.txt");
+	const assertOut = fixture("node-assertion-error.txt");
+	expect(parentShowsTestFailure(loadOut)).toBe(false);
+	expect(parentShowsTestFailure(assertOut)).toBe(true);
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: loadOut }, "node --test tests/a.test.mjs")).toBe("UNJUDGED");
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: assertOut }, "node --test tests/c.test.mjs")).toBe("DISCRIMINATING");
+});
+
 test.each([
 	["Bun test row", "(fail) the flag exists [0.42ms]"],
 	["Bun summary", " 1 fail"],
