@@ -127,6 +127,12 @@ fi
 # (it sourced ./var/agent-tmp/.../kitlib-tmp.sh and ended RED with no evidence), so resolve it once, physically.
 ROOT_ARG=$ROOT
 ROOT=$(CDPATH='' cd -- "$ROOT_ARG" 2>/dev/null && pwd -P) || { echo "full-suite-verdict: --repo $ROOT_ARG is not a directory" >&2; exit 2; }
+# VERDICTARCHABS1: a relative --archive-dir is caller-relative; resolve it physically here, before any
+# later command enters the judge directory. OWN_ARCHIVE stays unset, so supplied archives are never cleaned.
+if [ -n "$ARCHIVE_DIR" ]; then
+	ARCHIVE_ARG=$ARCHIVE_DIR
+	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_ARG" 2>/dev/null && pwd -P) || { echo "full-suite-verdict: --archive-dir $ARCHIVE_ARG is not a directory" >&2; exit 2; }
+fi
 if [ "$RERUN" = 1 ] && [ -z "$RERUN_REASON" ]; then
 	fail "--rerun-reason needs a non-empty reason; the cached verdict is kept and nothing reruns"
 	exit 1
@@ -407,25 +413,14 @@ if [ "$tier_probe" = 0 ]; then
 	printf 'FULL-SUITE: RELEASE_SET manifest_sha256=%s files=%s\n' "$tier_manifest_sha" "$#"
 else
 bun_files=""
-if [ -d "$ARCHIVE_DIR/tests/cli" ]; then
-	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/cli -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
+# CATALOG1/PIPELINEROOT1/SUITEDECLARE1: the store owns the bun-root decision, including the SUITEDECLARE1
+# marker split between declaration-era trees and older ones; this runner consumes that one producer so the
+# base-role catalog cannot enumerate a root the exact archive's declared set excludes.
+if ! bun_roots=$(cd "$SCRIPT_DIR" && python3 -B -m full-suite-verdict-store suite-roots --suite-root "$ARCHIVE_DIR"); then
+	cleanup_archive
+	fail "SUITE_ROOTS_INVALID: cannot enumerate the declared bun roots" || exit 2
 fi
-if [ -d "$ARCHIVE_DIR/tests/fleet-guard" ]; then
-	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/fleet-guard -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
-fi
-# PIPELINEROOT1 (measured 2026-12-10): the store declares tests/pipeline (`declared_suite_files`) and the
-# remote coordinator shards from that set, but this enumeration omitted the root - so every shard handed a
-# pipeline file died with `shard file ... is not in the candidate's declared suite`, the coordinator returned
-# rc=1, and EVERY code land fell back to running its whole affected set locally (`remote-unavailable: the
-# shards did not finish with complete evidence`). Two such falls back were 41 files / 191 tests and 81 files /
-# 557 tests, hours of land latency. Keep this list in parity with the store.
-if [ -d "$ARCHIVE_DIR/tests/pipeline" ]; then
-	bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find tests/pipeline -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
-fi
-# CATALOG1: no CI group runs extensions/ or src/ Bun tests or the tests/kit-gate Python suite, so before this the
-# verdict never judged them; the declared catalog (full-suite-verdict-store.py declared_suite_files) names the same
-# roots and the record is refused when the two differ.
-for bun_root in extensions src; do
+for bun_root in $bun_roots; do
 	if [ -d "$ARCHIVE_DIR/$bun_root" ]; then
 		bun_files="$bun_files $(cd "$ARCHIVE_DIR" && find "$bun_root" -name '*.test.ts' -not -path '*/var/agent-tmp/*' | sort)"
 	fi
