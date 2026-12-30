@@ -1,0 +1,3 @@
+- Add `omp-kit scratch move SRC... --into OWNED_DIR --capability TOKEN`: an in-process same-device rename into a live owned scratch directory that re-reads the destination `.owner` capability before and after, and refuses git repository sources, sources outside kit scratch/known `var/agent-tmp` roots, Joshua-owned paths, bad capabilities and cross-device moves.
+- `omp-kit scratch release` now refuses a directory containing `.git` unless it is retired with `--bin evidence` and its committed, pushed reference.
+- The scratch reaper retires dead-owner `commit-preflight-export.*` kit roots under a checkout's `var/agent-tmp` through the existing per-directory `.owner`/open-file recheck, while live-owner exports are kept.

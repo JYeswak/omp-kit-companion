@@ -100,7 +100,7 @@ import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./serv
 import { retainOmpSessions } from "./session-retain.ts";
 import { ledgerRetentionMountRefusal, retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
 import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
-import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts";
+import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts"; import { runScratchMoveCommand } from "./scratch-move-command.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
 import { checkoutsCommand } from "./checkout-reap-command.ts"; import { censusCommand } from "./checkout-census-probe.ts"; import { hooksWhereCommand } from "./hooks-where.ts";
@@ -211,7 +211,7 @@ const COMMANDS: readonly Command[] = [...BASE_COMMANDS.map(command => command.na
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
 export type CliResult = PresentationResult;
-export type ParsedCommand = { command: Command; parent?: Command; flags: ReadonlyMap<string, string | true>; argument?: string; commandArgs?: readonly string[]; json: boolean; robot: boolean };
+export type ParsedCommand = { command: Command; parent?: Command; flags: ReadonlyMap<string, string | true>; argument?: string; positionals?: readonly string[]; commandArgs?: readonly string[]; json: boolean; robot: boolean };
 export type CommandHandler = (request: ParsedCommand) => CliResult | Promise<CliResult>;
 const handlers = new Map<string, CommandHandler>();
 // DISKADMIT1 (ompkit-774u.9.8): the Python creators of large bytes (scripts/disk_admission.py) call this
@@ -549,7 +549,7 @@ if (command.argument && !rest.length && command.name !== "help" && command.name 
 		return { failure: refusal("CONFLICTING_FLAGS", "--plan and --apply cannot be combined", `Choose one mode for ${command.name}.`), json };
 	if (flags.has("--deep") && !flags.has("--yes")) return { failure: refusal("CONSENT_REQUIRED", "doctor --deep requires explicit --yes", "Review the guarded deep probe, then supply --yes."), json };
 	const commandArgs = command.name === "converge" ? outerArgs : childArgs;
-	return { request: { command, parent, flags, argument: rest.join(" ") || undefined, ...(commandArgs ? { commandArgs } : {}), json, robot: flags.has("--robot") } };
+	return { request: { command, parent, flags, argument: rest.join(" ") || undefined, positionals: rest, ...(commandArgs ? { commandArgs } : {}), json, robot: flags.has("--robot") } };
 }
 
 function kitIdentity() {
@@ -5146,7 +5146,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 				remediation: "Release or shrink this reservation, or write outside it; the write was refused, nothing was written." }],
 			verification: "PERFORMED" };
 	}
-	if (sub === "release") {
+	if (sub === "move") return runScratchMoveCommand(request, home, deps); 	if (sub === "release") {
 		if (!request.argument) return refusal("SCRATCH_RELEASE_PATH_REQUIRED", "scratch release needs a directory path",
 			"Run omp-kit scratch release ABSOLUTE_DIR from the owning session or one of its child processes.");
 		const legacyOwner = request.flags.has("--legacy-owner"), legacyReason = request.flags.get("--reason");
@@ -5397,7 +5397,7 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 	}
 	return refusal("UNKNOWN_SCRATCH_COMMAND", `Unknown scratch subcommand: ${sub}`, "Run omp-kit help scratch for exact grammar.");
 }
-for (const subcommand of ["plan", "release", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
+for (const subcommand of ["plan", "release", "move", "apply", "mine", "new", "gate", "use", "unuse", "budget"]) registerCommandHandler(`scratch ${subcommand}`, scratchCommand);
 
 for (const subcommand of ["plan", "reap", "reaper"]) registerCommandHandler(`checkouts ${subcommand}`, checkoutsCommand); registerCommandHandler("checkouts census", censusCommand); registerCommandHandler("checkout new", checkoutNewCommand); registerCommandHandler("checkout broker", checkoutBrokerCommand);
 
