@@ -1,0 +1,1 @@
+- An interrupted-release resume now proves that an unconfirmed checkout instance keeps the dirty builder checkout and records that retention in the ledger, while a confirmed instance removes it; the check runs against a hermetic stub with no ambient state.

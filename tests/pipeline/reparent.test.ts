@@ -539,3 +539,206 @@ test("the ledger records already-published with the effective sha for a tip-equa
 	expect(record?.outcome).not.toBe("rework");
 	expect(ledger.events.some((line) => line.includes("already published (empty delta)") && line.includes(newTip))).toBe(true);
 }, fixtureDeadlineS(180) * 1000);
+
+/**
+ * Leave a real stamped builder checkout dirty after the role exits, so custody
+ * release has unique bytes to preserve before removal.
+ */
+function installDirtyBuilder(h: Harness): void {
+	const real = join(h.bin, "omp");
+	renameSync(real, join(h.bin, "omp.base"));
+	writeFileSync(real, `#!/bin/sh
+case "$*" in
+*"--agent-name "*"-builder"*)
+	"${join(h.bin, "omp.base")}" "$@" || exit $?
+	echo "tracked edit" > "$PWD/work.txt"
+	echo "half-finished fix" > "$PWD/partial-witness.txt"
+	exit 0;;
+esac
+exec "${join(h.bin, "omp.base")}" "$@"
+`);
+	chmodSync(real, 0o755);
+}
+
+/**
+ * Hermetic identity stub for resume: "refuse" exits nonzero on the dirty
+ * checkout's first `ls NAME --json` confirmation, while "match" reports the
+ * same instance (matching name, path, id and dev:ino) after which snap/ls/rm
+ * confirm the sealed snapshot, reopen the recovery copy, and remove the
+ * checkout. It delegates every other verb to the harness shim.
+ */
+function installIdentityStub(h: Harness): { stub: string; env: Record<string, string> } {
+	const stub = join(h.bin, "ovnfs-identity");
+	writeFileSync(stub, `#!/usr/bin/env python3
+import json, os, shutil, subprocess, sys
+
+ROOT = os.environ["FAKE_OVNFS_ROOT"]
+SOURCE = os.environ["FAKE_OVNFS_SOURCE"]
+BASE = os.environ["FAKE_OVNFS_BASE"]
+STATE = os.environ["FAKE_OVNFS_STATE"]
+MODE = os.environ.get("FAKE_OVNFS_MODE", "match")
+TOUCHED = "2020-01-01T00:00:00Z"
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+
+def snaps_dir():
+	return os.path.join(STATE, "snaps")
+
+def snap_path(name):
+	return os.path.join(snaps_dir(), name + ".json")
+
+def read_snaps():
+	rows = []
+	d = snaps_dir()
+	if os.path.isdir(d):
+		for fn in sorted(os.listdir(d)):
+			if fn.endswith(".json"):
+				try:
+					rows.append(json.load(open(os.path.join(d, fn))))
+				except Exception:
+					pass
+	return rows
+
+def write_snap(row):
+	os.makedirs(snaps_dir(), exist_ok=True)
+	json.dump(row, open(snap_path(row["checkout"]), "w"))
+
+def checkout_row(name):
+	path = os.path.join(ROOT, name)
+	if not os.path.isdir(path):
+		return None
+	st = os.stat(path)
+	return {
+		"name": name, "id": "instance-" + name, "path": path, "source": SOURCE,
+		"dirty": True, "created": TOUCHED, "touched": TOUCHED, "session": None,
+		"dev": st.st_dev, "ino": st.st_ino,
+		"dev:ino": "%d:%d" % (st.st_dev, st.st_ino),
+	}
+
+if cmd == "diff":
+	p = subprocess.run([BASE] + args, env=os.environ)
+	sys.exit(p.returncode)
+if cmd == "snap":
+	name = args[1]
+	row = {"id": "snap-" + name, "checkout": name, "tree": "tree-" + name, "dependent_checkouts": []}
+	write_snap(row)
+	print(row["id"])
+	sys.exit(0)
+if cmd == "ls":
+	target = None
+	for a in args[1:]:
+		if a == "--json":
+			continue
+		if not a.startswith("--"):
+			target = a
+			break
+	snaps = read_snaps()
+	checkouts = []
+	if target is not None and not target.startswith("/"):
+		row = checkout_row(target)
+		if row is not None:
+			if MODE == "refuse" and "-recover-" not in target and not any(s.get("checkout") == target for s in snaps):
+				sys.stderr.write("checkout instance could not be confirmed\\n")
+				sys.exit(1)
+			checkouts.append(row)
+		snaps = [s for s in snaps if s.get("checkout") == target]
+	elif os.path.isdir(ROOT):
+		for name in sorted(os.listdir(ROOT)):
+			row = checkout_row(name)
+			if row is not None:
+				checkouts.append(row)
+	print(json.dumps({"checkouts": checkouts, "snapshots": snaps}))
+	sys.exit(0)
+if cmd == "new":
+	name = None
+	frm = None
+	i = 1
+	while i < len(args):
+		if args[i] == "--name" and i + 1 < len(args):
+			name = args[i + 1]; i += 2
+		elif args[i] == "--from" and i + 1 < len(args):
+			frm = args[i + 1]; i += 2
+		else:
+			i += 1
+	if frm is None or name is None:
+		p = subprocess.run([BASE] + args, env=os.environ)
+		sys.exit(p.returncode)
+	row = next((s for s in read_snaps() if s.get("id") == frm), None)
+	if row is None:
+		sys.stderr.write("not_found: " + frm + "\\n")
+		sys.exit(1)
+	src = os.path.join(ROOT, row["checkout"])
+	dest = os.path.join(ROOT, name)
+	if os.path.exists(dest):
+		shutil.rmtree(dest)
+	if os.path.isdir(src):
+		shutil.copytree(src, dest, symlinks=True)
+	else:
+		os.makedirs(dest, exist_ok=True)
+	deps = row.setdefault("dependent_checkouts", [])
+	if name not in deps:
+		deps.append(name)
+	write_snap(row)
+	print(dest)
+	sys.exit(0)
+if cmd == "rm":
+	name = args[1]
+	if "--if-id" in args and args[args.index("--if-id") + 1] != "instance-" + name:
+		sys.exit(4)
+	if "--if-touched" in args and args[args.index("--if-touched") + 1] != TOUCHED:
+		sys.exit(4)
+	shutil.rmtree(os.path.join(ROOT, name), ignore_errors=True)
+	if "--sticky-snapshots" not in args:
+		try:
+			os.remove(snap_path(name))
+		except FileNotFoundError:
+			pass
+	sys.exit(0)
+p = subprocess.run([BASE] + args, env=os.environ)
+sys.exit(p.returncode)
+`);
+	chmodSync(stub, 0o755);
+	const env = {
+		PIPELINE_OVNFS: stub,
+		FAKE_OVNFS_ROOT: join(h.dir, "ovnfs"),
+		FAKE_OVNFS_SOURCE: h.repo,
+		FAKE_OVNFS_BASE: join(h.bin, "ovnfs"),
+		FAKE_OVNFS_STATE: join(h.dir, "ovnfs-identity-state"),
+	};
+	return { stub, env };
+}
+
+test("an interrupted release resume with an unconfirmed ovnfs instance keeps the dirty checkout, and a confirmed instance removes it", async () => {
+	const h = await makeHarness();
+	installDirtyBuilder(h);
+	h.mkBead("kit-rp11");
+	// The blocked builder leaves two dirty paths; the harness shim has no snap, so
+	// the terminal release keeps the stamped checkout for an interrupted-release resume.
+	const blocked = await runPipeline(h, "kit-rp11", "run", { OMP_BUILDER_VERDICT: "BLOCKED" });
+	const state = String(blocked.data["state"]);
+	expect(state).toMatch(/^BLOCKED:/);
+	const name = mod.checkoutName("kit-rp11", "build", 1);
+	const checkoutPath = join(h.dir, "ovnfs", name);
+	expect(existsSync(join(checkoutPath, "partial-witness.txt"))).toBe(true);
+	const { env } = installIdentityStub(h);
+
+	// Half one: `ls NAME --json` exits nonzero, so the instance confirmation fails
+	// and the dirty checkout must survive with the exact ledger line.
+	const kept = await runPipeline(h, "kit-rp11", "resume", { ...env, FAKE_OVNFS_MODE: "refuse" });
+	expect(kept.data["state"]).toBe(state);
+	expect(String(kept.data["detail"])).toContain("checkout cleanup attempted");
+	const keptLedger = ledgerOf(h, "kit-rp11");
+	expect(keptLedger.events.some((line) => line.includes(`checkout ${name} kept: dirty checkout instance was not confirmed`))).toBe(true);
+	expect(existsSync(checkoutPath)).toBe(true);
+	expect(readFileSync(join(checkoutPath, "partial-witness.txt"), "utf8").trim()).toBe("half-finished fix");
+
+	// Half two: the same fixture and stub now report the matching instance (including
+	// matching dev:ino), so the sealed snapshot is confirmed and the checkout is removed.
+	const removed = await runPipeline(h, "kit-rp11", "resume", { ...env, FAKE_OVNFS_MODE: "match" });
+	expect(removed.data["state"]).toBe(state);
+	expect(String(removed.data["detail"])).toContain("checkout cleanup attempted");
+	const removedLedger = ledgerOf(h, "kit-rp11");
+	expect(removedLedger.events.some((line) => line.includes(`removed checkout ${name}`))).toBe(true);
+	expect(existsSync(checkoutPath)).toBe(false);
+	expect(removedLedger.snapshots.some((snapshot) => snapshot.checkout === name)).toBe(true);
+}, fixtureDeadlineS(180) * 1000);
