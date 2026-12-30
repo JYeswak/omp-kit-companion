@@ -208,6 +208,52 @@ describe("kit-inbox-wake", () => {
 		expect(text).toContain("acknowledge each one after acting on it");
 	});
 
+	test("wake consumer carries the seat wake packet on mail and board wakes", async () => {
+		const f = fixture([
+			{ events: [], next_cursor: 100, tail_cursor: 100 },
+			{ events: [event(69701, 101)], next_cursor: 101, tail_cursor: 101 },
+		]);
+		const h = harness({ ...f.deps, wakePacket: (_agent, repo) => `PACKET repo=${repo} pod=beta` });
+		await h.start();
+		await h.tick();
+		expect(h.sent[0]!.content).toContain("MAIL WAKE for PeachLeopard");
+		expect(h.sent[0]!.content).toContain("PACKET repo=/repo pod=beta");
+
+		const agent = "PeachLeopard";
+		const actor = "local:user:josh+peachleopard";
+		const boardFixture = fixture([]);
+		let head = 1;
+		const server = Bun.serve({
+			hostname: "127.0.0.1", port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname === "/me") return Response.json({ actor });
+				if (url.pathname !== "/events") return new Response(null, { status: 404 });
+				const cursor = String(head);
+				const events = url.searchParams.has("last") || Number(url.searchParams.get("after")) >= head ? [] : [{
+					cursor, type: "message.posted",
+					message: { id: "completed-1", channel: "work", text: `@[${actor}] please review` },
+					actor: { id: "local:user:josh+rusticpine", handle: "RusticPine" },
+				}];
+				return Response.json({ cursor, events });
+			},
+		});
+		try {
+			const deps: InboxWakeDeps = { ...boardFixture.deps, backend: "board", boardLoop: false,
+				env: { AGENT_NAME: agent, BOARD_COALESCE_MS: "0" },
+				boardClient: { url: `http://127.0.0.1:${server.port}`, token: "fixture-token" },
+				wakePacket: (_seat, repo) => `BOARD-PACKET repo=${repo}` };
+			const board = harness(deps);
+			await board.start();
+			head = 2;
+			await board.tick();
+			expect(board.sent[0]!.content).toContain("BOARD WAKE for PeachLeopard");
+			expect(board.sent[0]!.content).toContain("BOARD-PACKET repo=/repo");
+		} finally {
+			server.stop(true);
+		}
+	}, fixtureDeadlineS() * 1_000);
+
 	test("boardWakeText triggers the next authorized reversible action and preserves event formatting", async () => {
 		const mod = await import(process.env.INBOX_WAKE_MODULE ?? "./kit-inbox-wake") as typeof import("./kit-inbox-wake");
 		const boardEvent = (over: Record<string, string> = {}) => ({
