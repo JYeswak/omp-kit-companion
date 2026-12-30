@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
+import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
 afterAll(cleanupAllOwnedTmp);
 const kit = resolve(import.meta.dir, "../..");
@@ -15,13 +15,20 @@ const startScript = process.env.RELEASE_VERDICT_START_SCRIPT ?? "scripts/release
 
 // The fixture: 5 first-parent commits, a producer that answers PASS or FAIL per commit from a file the test
 // writes, and a `vb` double that records every post instead of reaching the Board.
-async function fixture(failingFrom: number | null, options: { onlyTip?: boolean; unjudgeable?: number[] } = {}) {
+async function fixture(failingFrom: number | null, options: { onlyTip?: boolean; unjudgeable?: number[]; plantedNoProgress?: boolean; skipWake?: boolean } = {}) {
 	const dir = realpathSync(ownedTmp("verdict-batch").path);
 	const work = join(dir, "work"), origin = join(dir, "origin.git"), bin = join(dir, "bin"), scripts = join(work, "scripts");
 	for (const path of [work, bin, scripts]) mkdirSync(path, { recursive: true });
 	for (const file of ["pysafe.py", "kitlib_run.py", "kitlib_lock.py", "full-suite-verdict-store.py"])
 		copyFileSync(join(kit, "scripts", file), join(scripts, file));
-	copyFileSync(resolve(kit, startScript), join(scripts, "release-verdict-start.py"));
+	let startSource = readFileSync(resolve(kit, startScript), "utf8");
+	if (options.plantedNoProgress) {
+		const undetached = startSource.replace("    detach()\n", "    pass  # planted: stay in the bounded fixture process group\n");
+		const planted = undetached.replace("if not progressed:\n", "if False:  # planted: missing no-progress release branch\n");
+		if (undetached === startSource || planted === undetached) throw new Error("planted no-progress mutation did not apply");
+		startSource = planted;
+	}
+	writeFileSync(join(scripts, "release-verdict-start.py"), startSource, { mode: 0o700 });
 	// Written again once the shas exist: commits from this index on fail, modelling one commit that broke main.
 	writeFileSync(join(work, "failing"), failingFrom === null ? "" : "PENDING\n");
 	writeFileSync(join(work, "judged"), "");
@@ -108,13 +115,14 @@ CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;`);
 	// One wake: launch the worker and wait for its own completion line. A test may call this again with a changed
 	// world, which is how a bound that must survive a wake is proved.
 	const read = (path: string) => existsSync(path) ? readFileSync(path, "utf8") : "";
+	const wakeArgs = ["sh", "-c", 'log=$1; shift; exec "$@" </dev/null >>"$log" 2>&1', "sh", log,
+		"python3", "-B", "scripts/release-verdict-start.py", work, "--reconcile"];
 	const runWake = async (): Promise<void> => {
 		// FLAKEWAKE1: the offset must be taken BEFORE the launch. A worker that finishes in a millisecond of the
 		// launch (wake 2 here, with its records already on disk) appends its completion line before `seen` is read,
 		// and the wait then watches empty text forever - measured 2026-12-10: 136 s per failure against a 60 s wait.
 		const seen = read(log).length;
-		const launched = run(["sh", "-c", 'log=$1; shift; exec "$@" </dev/null >>"$log" 2>&1', "sh", log,
-			"python3", "-B", "scripts/release-verdict-start.py", work, "--reconcile"]);
+		const launched = run(wakeArgs);
 		expect(launched.rc).toBe(0);
 		const until = Date.now() + fixtureDeadlineS(60) * 1000;
 		while (!/reconciliation finished|cannot list the existing verdict store/.test(read(log).slice(seen))) {
@@ -122,7 +130,7 @@ CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;`);
 			await Bun.sleep(50);
 		}
 	};
-	await runWake();
+	if (!options.skipWake) await runWake();
 	const openRows = (): string[] => {
 		const db = new Database(join(state, "requests-v1.sqlite3"), { readonly: true });
 		try {
@@ -131,7 +139,9 @@ CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;`);
 			db.close();
 		}
 	};
-	return { shas, runWake, work, log: read(log), judged: read(join(work, "judged")).trim().split("\n").filter(Boolean), posts: read(join(work, "posts")).trim().split("\n").filter(Boolean), openRows,
+	return { shas, runWake, runWakeForeground: (floorS: number) => runFixtureAsync(wakeArgs, { cwd: work, env, floor_s: floorS }),
+		work, log: read(log), judged: read(join(work, "judged")).trim().split("\n").filter(Boolean),
+		posts: read(join(work, "posts")).trim().split("\n").filter(Boolean), openRows,
 		postsNow: () => read(join(work, "posts")).trim().split("\n").filter(Boolean),
 		logNow: () => read(log) };
 }
@@ -253,3 +263,38 @@ test("a FAIL midpoint stays open, so the next wake keeps the first-FAIL bound an
 	expect(posts[0]).toContain("FAIL");
 	expect(posts[0]).not.toContain(f.shas[2]);
 }, fixtureDeadlineS(180) * 1000);
+
+test("WORKERHOLD1 a wake that cannot progress releases the lock and logs why, and the next wake judges and posts", async () => {
+	// The frontier tip itself produces no verdict: the wake cannot progress and must release the lock at once
+	// with one reason line instead of spinning until 3*RUN_S. Once the tip is judgeable again, wake 2 judges and
+	// posts the culprit without re-judging a settled tip.
+	const f = await fixture(1, { unjudgeable: [4] });
+	expect(f.logNow()).toContain("no progressable requests remain");
+	expect(f.logNow()).toContain("releasing worker lock");
+	expect(f.postsNow()).toHaveLength(0);
+	expect(f.openRows()).toContain(f.shas[4]);
+	writeFileSync(join(f.work, "unjudgeable"), "");
+	await f.runWake();
+	const posts = f.postsNow();
+	expect(posts).toHaveLength(1);
+	expect(posts[0]).toContain(f.shas[1]);
+	expect(posts[0]).toContain("FAIL");
+	expect(posts[0]).not.toContain(f.shas[2]);
+}, fixtureDeadlineS(180) * 1000);
+
+test("WORKERHOLD1 planted missing no-progress release times out", async () => {
+	// Removing the release-on-no-progress branch makes the same unjudgeable-tip wake spin under the worker lock
+	// again. The planted mutant stays in the fixture's process group so the bounded run kills it when it times
+	// out, proving the branch is what ends the wake deterministically without leaving a survivor.
+	const f = await fixture(1, { unjudgeable: [4], plantedNoProgress: true, skipWake: true });
+	let message = "";
+	try {
+		const result = await f.runWakeForeground(10);
+		message = `mutant wake finished early rc=${result.rc}\n${f.logNow()}`;
+	} catch (error) {
+		message = String(error);
+	}
+	expect(message).toContain("TIMEOUT_UNDER_LOAD");
+	expect(f.logNow()).toContain(`qualification started for ${f.shas[4]}`);
+	expect(f.logNow()).not.toContain("no progressable requests");
+}, fixtureDeadlineS(60) * 1000);

@@ -436,6 +436,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
         while time.monotonic() < deadline:
             finished_sha, finished_evidence = None, None
             tip_read_back = False
+            progressed = False
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
@@ -467,6 +468,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 if finished_sha == tip_sha and finished_evidence is not None:
                     verdict_kind = apply_tip_verdict(db, root, rows, finished_sha, finished_evidence,
                                                      terminal_seen, settle_tip=not tip_read_back)
+                    progressed = True
                     if verdict_kind == "left-open":
                         # A batch that cannot narrow is left durable for the next wake: settling it would
                         # record a verdict nobody reached, and holding the lock would stall every other
@@ -482,11 +484,13 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                     if evidence is not None:
                         settle(db, root, sha, owner, evidence)
                         terminal_seen.add(sha)
+                        progressed = True
                         continue
                     checked_due.add(sha)
                     if notify(root, sha, owner, None):
                         with db:
                             db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
+                        progressed = True
             # Only the tip starts a suite run: an older request waits for the tip's verdict, which either
             # covers it or names the commit that broke it.
             tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
@@ -501,9 +505,11 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 if evidence is not None:
                     # Already settled and read back above (or in the previous wake): nothing to judge.
                     terminal_seen.add(tip_sha)
+                    progressed = True
                 else:
                     active = (tip_sha, pool.submit(judge, root, tip_sha))
                     attempted.add(tip_sha)
+                    progressed = True
                     # WORKERHOLD1b (ompkit-sv861): say what the worker is doing. A judge runs the suite for
                     # minutes to hours; before this line the log stayed empty for the whole run and a live
                     # worker was indistinguishable from a hang (measured 2026-12-10: 96 s of silence, then
@@ -515,8 +521,17 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     pending = db.execute("SELECT sha, overdue FROM requests WHERE done=0").fetchall()
-                    if all(sha in terminal_seen or (sha in attempted and (overdue or sha in checked_due))
-                           for sha, overdue in pending):
+                    open_shas = [sha for sha, _ in pending if sha not in terminal_seen]
+                    if not open_shas:
+                        lock.release()
+                        return
+                    if not progressed:
+                        # WORKERHOLD1 (ompkit-sv861): a wake with nothing progressable (an attempted
+                        # judge produced no verdict, or the remaining rows are not due yet) must not
+                        # spin under the lock until the 3*RUN_S deadline. Release at once and say why;
+                        # the open rows stay durable and the next wake retries from fresh `attempted`.
+                        stalled = sorted(attempted & set(open_shas)) or open_shas
+                        log(f"no progressable requests remain for {', '.join(stalled)}; releasing worker lock")
                         lock.release()
                         return
             time.sleep(1)
