@@ -3,9 +3,12 @@
  * that ends a turn and stays idle gets one wake per IDLE_HEARTBEAT_MS, so a lost event (mail, job result, verdict)
  * cannot strand it. The wake never resumes a paused goal or creates one: it arms only while the goal is active.
  * A new turn, user input, goal change or session change cancels it. No constraint text, escalation or sentinel. */
+import type { Adapters, NextOptions, NextResult } from "../src/next.ts";
+
 export const IDLE_HEARTBEAT_MS = 1_800_000;
 export const IDLE_HEARTBEAT = "kit-goal-keepalive";
 export interface GoalKeepaliveContext {
+	cwd?: string;
 	isIdle?: () => boolean;
 	setTimeout?: (fn: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
@@ -209,9 +212,17 @@ function continuationVerdict(event: GoalContinueEvent | undefined, inputPending:
 	if (alreadyContinued) return "none";
 	return "send";
 }
+export interface GoalKeepaliveDeps {
+	env?: Record<string, string | undefined>;
+	next?: (options: NextOptions) => Promise<NextResult>;
+	adapters?: Adapters;
+	repo?: string;
+	/** Read-only wake-packet text for this seat; defaults to the native collector when a repo is known. */
+	wakePacket?: (input: { seat: string; repo?: string; env?: Record<string, string | undefined> }) => Promise<string | null> | string | null;
+}
 export default async function kitGoalKeepalive(
 	pi: GoalKeepaliveApi,
-	deps: { env?: Record<string, string | undefined> } = {},
+	deps: GoalKeepaliveDeps = {},
 ): Promise<void> {
 	const env = deps.env ?? process.env;
 	const owner = seatIdentity(env);
@@ -228,23 +239,39 @@ export default async function kitGoalKeepalive(
 		timer = null;
 		timerCtx = null;
 	};
+	const packetText = async (seatName: string, repo: string | undefined): Promise<string> => {
+		try {
+			if (deps.wakePacket) return (await deps.wakePacket({ seat: seatName, ...(repo ? { repo } : {}), env })) ?? "";
+			if (!repo) return "";
+			const native = await import("../src/next-action.ts");
+			return (await native.collectWakePacketText({ repo, seat: seatName, env })) ?? "";
+		} catch { return ""; }
+	};
 	const fire = () => {
 		const ctx = timerCtx;
 		timer = null;
 		timerCtx = null;
 		if (ctx === null || !enabled || owner === null || ctx.isIdle?.() === false) return;
-		try {
-			pi.sendMessage?.({ customType: IDLE_HEARTBEAT, content: heartbeatMessage(owner), display: true }, { deliverAs: "aside" });
-		} catch { /* never throw out of a timer */ }
+		const send = (content: string) => { try { pi.sendMessage?.({ customType: IDLE_HEARTBEAT, content, display: true }, { deliverAs: "aside" }); } catch { /* never throw out of a timer */ } };
+		const base = heartbeatMessage(owner);
+		if (!ctx.cwd) { send(base); return; }
+		const at = lifecycle;
+		void packetText(owner, ctx.cwd).then(packet => {
+			if (lifecycle !== at || !enabled || inputPending) return;
+			send(packet ? `${base}\n${packet}` : base);
+		});
 	};
+	let lifecycle = 0;
 	pi.on("goal_updated", ((event: { goal?: { id?: string; status?: string }; state?: { enabled?: boolean } }) => {
+		lifecycle++;
 		const id = typeof event.goal?.id === "string" ? event.goal.id : null;
 		if (id !== goalId) { goalId = id; continued = false; }
 		enabled = event.state?.enabled === true && event.goal?.status === "active";
 		if (!enabled) { cancel(); continued = false; inputPending = false; }
 	}) as (event: never, ctx: GoalKeepaliveContext) => unknown);
-	pi.on("agent_end", ((event: GoalContinueEvent | undefined, ctx: GoalKeepaliveContext) => {
+	pi.on("agent_end", (async (event: GoalContinueEvent | undefined, ctx: GoalKeepaliveContext) => {
 		cancel();
+		const token = ++lifecycle;
 		const pending = inputPending;
 		inputPending = false;
 		if (!enabled || owner === null) return;
@@ -253,21 +280,50 @@ export default async function kitGoalKeepalive(
 		try { timer = ctx.setTimeout?.(fire, IDLE_HEARTBEAT_MS) ?? null; } catch { timer = null; }
 		if (timer === null) timerCtx = null;
 		const verdict = continuationVerdict(event, pending, continued);
-		if (verdict === "send") {
+		const messages = event?.messages;
+		const lastUser = Array.isArray(messages) && messages.length > 0 && messages[messages.length - 1]?.role === "user";
+		// Queued input owns the next turn: do not invoke or consume settlement for it.
+		if (pending || lastUser) return;
+		const seat = owner;
+		const goalAt = goalId;
+		const repo = deps.repo ?? ctx.cwd;
+		let nextCommand: string | null = null;
+		try {
+			const settle = deps.next ?? (async (options: NextOptions) => {
+				const native = await import("../src/next.ts");
+				return native.next(options, deps.adapters ?? native.realNextAdapters());
+			});
+			const settled = await settle({ role: "worker", agent: seat, ...(repo ? { repo } : {}) });
+			const action = settled.code === 0 ? settled.data.next_action : null;
+			const station = typeof action?.station === "string" ? action.station : "";
+			const planningAdvice = station.startsWith("plan-") && station !== "plan-build";
+			if (action?.commands[0] && !planningAdvice) nextCommand = action.commands[0];
+		} catch { /* settlement failure leaves the normal continuation/heartbeat path intact */ }
+		const wake = await packetText(seat, repo);
+		const withPacket = (content: string): string => wake ? `${content}\n${wake}` : content;
+		const sendCurrent = (content: string): boolean => {
+			if (lifecycle !== token || !enabled || inputPending || goalId !== goalAt || continued) return false;
 			try {
-				pi.sendMessage?.({ customType: GOAL_CONTINUE, content: continueMessage(owner), display: true }, { deliverAs: "nextTurn" });
-				continued = true;
-			} catch { /* a failed request must never break turn teardown */ }
+				pi.sendMessage?.({ customType: GOAL_CONTINUE, content, display: true }, { deliverAs: "nextTurn" });
+				return true;
+			} catch { /* a failed request must never break turn teardown */ return false; }
+		};
+		if (nextCommand !== null) {
+			if (sendCurrent(withPacket(`[kit-goal-continue] ${seat}: goal still active; next action: ${nextCommand}`))) continued = true;
+			return;
+		}
+		if (verdict === "send") {
+			if (sendCurrent(withPacket(continueMessage(seat)))) continued = true;
 		} else if (verdict === "rearm") continued = false;
 	}) as (event: never, ctx: GoalKeepaliveContext) => unknown);
 	// An input event after the last turn_start means user input is still queued at agent_end: the queued
 	// input drives the next turn itself, so the continuation stays quiet and the latch re-arms. A started
 	// turn consumes the queue; a fresh agent or session resets it.
-	pi.on("input", () => { inputPending = true; continued = false; });
-	pi.on("turn_start", () => { inputPending = false; });
-	pi.on("agent_start", () => { inputPending = false; continued = false; });
+	pi.on("input", () => { lifecycle++; inputPending = true; continued = false; });
+	pi.on("turn_start", () => { lifecycle++; inputPending = false; });
+	pi.on("agent_start", () => { lifecycle++; inputPending = false; continued = false; });
 	for (const event of ["agent_start", "turn_start", "input"]) pi.on(event, () => { cancel(); });
 	for (const event of ["session_start", "session_switch", "session_stop", "session_shutdown"]) {
-		pi.on(event, () => { enabled = false; continued = false; inputPending = false; cancel(); });
+		pi.on(event, () => { lifecycle++; enabled = false; continued = false; inputPending = false; cancel(); });
 	}
 }

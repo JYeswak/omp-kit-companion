@@ -27,7 +27,8 @@ async function drive(observer: Observer, events: [string, unknown][], opts: { en
 		setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; armed.push(t); return t; },
 		clearTimer(t) { (t as { cleared: boolean }).cleared = true; },
 	};
-	await observer({ on(name, handler) { handlers.set(name, handler); }, sendMessage(m) { sent.push(m); } }, { env: opts.env ?? { AGENT_NAME: "IdleSeat" } });
+	await observer({ on(name, handler) { handlers.set(name, handler); }, sendMessage(m) { sent.push(m); } },
+		{ env: opts.env ?? { AGENT_NAME: "IdleSeat" }, next: NO_NEXT_ACTION as never });
 	for (const [name, event] of events) await handlers.get(name)?.(event as never, ctx);
 	for (const t of armed) if (!t.cleared) t.fn();
 	return { armed, sent };
@@ -72,6 +73,7 @@ test("IDLEWAKE1 planted: an observer that never arms the heartbeat leaves the id
 import type * as KeepaliveModuleT from "./kit-goal-keepalive.ts";
 const keepaliveModule = (await import(process.env.KEEPALIVE_MODULE ?? "./kit-goal-keepalive.ts")) as typeof KeepaliveModuleT;
 const GOAL_CONTINUE_TYPE = "kit-goal-continue";
+const NO_NEXT_ACTION = async () => ({ code: 0, data: { next_action: null }, commands: [], verification: "UNVERIFIED", warnings: [] });
 type ContinueSent = { customType: string; content: string };
 async function driveContinue(events: [string, unknown][], opts: { env?: Record<string, string> } = {}) {
 	const handlers = new Map<string, ((event: never, ctx: GoalKeepaliveContext) => unknown)[]>();
@@ -83,7 +85,7 @@ async function driveContinue(events: [string, unknown][], opts: { env?: Record<s
 	};
 	await keepaliveModule.default(
 		{ on(name, handler) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); }, sendMessage(m) { sent.push(m as ContinueSent); } },
-		{ env: opts.env ?? { AGENT_NAME: "KeepSeat" } },
+		{ env: opts.env ?? { AGENT_NAME: "KeepSeat" }, next: NO_NEXT_ACTION as never },
 	);
 	for (const [name, event] of events) for (const handler of handlers.get(name) ?? []) await handler(event as never, ctx);
 	return sent.filter((s) => s.customType === GOAL_CONTINUE_TYPE);

@@ -696,3 +696,21 @@ describe("BOARDREADYWAKE1 assigned native task.unblocked", () => {
 		s.stop();
 	});
 });
+
+test("H03SELFNEXT own task.completed stays quiet; accepted next-ready wakes through the cursor path", async () => {
+	const clock = { ms: 1_795_001_000_000 };
+	const { home, board } = setup([]);
+	const s = await taskSeat(home, board, clock);
+	await s.start();
+	board.push(tev("task.completed", 1, "A", ACTOR, "done", { task: { state: "completed", for: ACTOR } }));
+	await s.tick();
+	expect(s.sent).toHaveLength(0);
+	expect(taskState(home).cursor).toBe("1");
+	board.push(tev("task.ready", 2, "B", ACTOR, "B ready", { task: { for: ACTOR, state: "ready" } }));
+	await s.tick();
+	expect(s.sent).toHaveLength(1);
+	expect(s.sent[0]!.content).toContain("#B task ready for you");
+	expect(taskState(home).cursor).toBe("2");
+	expect(board.writes).toEqual([]);
+	s.stop();
+}, fixtureDeadlineS() * 1000);
