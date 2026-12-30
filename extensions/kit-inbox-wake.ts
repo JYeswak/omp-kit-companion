@@ -445,7 +445,7 @@ export function boardWakeText(agent: string, events: BoardEvent[]): string {
 		return `#${e.messageId} in ${e.channel} from ${e.byHandle || e.by}: ${e.text.split("\n", 1)[0].slice(0, 120)}`;
 	});
 	return `BOARD WAKE for ${agent}: ${events.length} new Board message(s).\n${lines.join("\n")}\n` +
-		"Read the thread on the Board. A wake is not authorization to act.";
+		"Read the thread on the Board and take the next authorized reversible action under your standing goal and AGENTS.md rule 1; a wake is a trigger, not a new grant. If the thread names no authorized action, select the next eligible authoritative ready/in_review item; never wait for instructions.";
 }
 
 async function amRead(agent: string, project: string, after: number | null): Promise<InboxRead | null> {
