@@ -1,0 +1,1 @@
+- The packaged gate doctor's owned read-only `br` fixture now answers `br dep list --type blocks --json` with an empty list, so its three refusal probes and admitted healthy control still run after `omp-kit preflight claim` began reading blocking prerequisites; the fixture remains read-only.
