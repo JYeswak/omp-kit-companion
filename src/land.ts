@@ -30,7 +30,7 @@ import { reapLandedCheckouts, listOvnfsCheckouts, diffOvnfsCheckout, detachInher
 import { commandOf, expectedOf, judgeReplay, parseBoxes, unreplayableReason } from "./verify.ts"; import { acceptanceTrackerDetail, landAcceptanceRefusal } from "./bead-acceptance-intake.ts";
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; import { runLandFreshGate } from "./land-receipt.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
-import { releaseRoot } from "./paths.ts";
+import { releaseRoot } from "./paths.ts"; import { preflightLandNotesCandidate, preflightLandNotesPaths } from "./preflight.ts";
 import { landAndonGuard } from "./land-andon.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts"; import { rustLandGateRefusal } from "./rust-lane.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
@@ -3789,8 +3789,8 @@ async function prepareExactParentAttempt(
 		parent = commit;
 	}
 	const paths = chain === undefined ? members[0]!.paths : [...new Set(members.flatMap((member) => member.paths))];
-	let owner = request.flags.has("--queue") ? authorizedOwner(repo, paths, undefined, true) : await holds.acquire(paths, "land --exact-parent"); // RESERVELITE1: queue takes no file reservation
-	if ("error" in owner && service !== undefined && owner.error.errors?.[0]?.code === "OWNER_UNKNOWN") {
+	const noteRefusal = await preflightLandNotesCandidate(repo, members); if (noteRefusal !== null) return refused(noteRefusal.code, noteRefusal.detail, noteRefusal.remedy);
+	let owner = request.flags.has("--queue") ? authorizedOwner(repo, paths, undefined, true) : await holds.acquire(paths, "land --exact-parent"); if ("error" in owner && service !== undefined && owner.error.errors?.[0]?.code === "OWNER_UNKNOWN") { // RESERVELITE1: queue takes no file reservation
 		const observed = observeServiceForLand(repo, service);
 		if (!observed) return serviceOwnerUnknown();
 		owner = request.flags.has("--queue") ? { owner: observed.owner } : await holds.acquire(paths, "land --exact-parent", undefined, { owner: observed.owner });
@@ -4234,8 +4234,8 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 	if (paths.length > 0) console.error("omp-kit land: the --paths route is a legacy recovery route; when it mints a commit here no pull request can carry it, and when it adopts a stranded existing tip that tip's pull-request CI is read before publication. J-34 work goes through `omp-kit pr open` and land --exact-parent.");
 	const message = request.flags.get("--message");
 	if (typeof message !== "string" || message.trim().length === 0) return refused("LAND_MESSAGE_REQUIRED", "land needs a nonempty commit message", "Pass --message or --message-file pointing to a nonempty regular file at most 64 KiB; nothing was published.");
-	const owner = await holds.acquire(paths, "land --paths");
-	if ("error" in owner) return owner.error;
+	const noteRefusal = await preflightLandNotesPaths(repo, message, paths); if (noteRefusal !== null) return refused(noteRefusal.code, noteRefusal.detail, noteRefusal.remedy);
+	const owner = await holds.acquire(paths, "land --paths"); if ("error" in owner) return owner.error;
 	for (const path of paths) {
 		const staged = git(repo, ["diff", "--cached", "--quiet", "HEAD", "--", `:(literal)${path}`]);
 		if (staged.code === 1) return refused("STAGED_OWNED_PATH_REFUSED", `The shared index already contains changes for ${path}`, "Keep foreign or partial staging separate; commit only a clean reserved worktree path.");

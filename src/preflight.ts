@@ -11,7 +11,7 @@
  * claim | in-review | close: the tracker's own predicates for the transition, read from `br show --json`; bound to
  * the bead's updated_at.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { checklistLines } from "./acceptance-checklist.ts";
 import { envelope, parseFindingLines, unjudged } from "./kitlib/findings.ts";
@@ -136,6 +136,148 @@ async function stagedSelftests(repo: string, tree: string, staged: string[], env
 	}
 }
 
+const NOTES_CHECK_DEADLINE_S = 10;
+
+/** NOTESNAME1: the refusal shape land turns into a typed result. */
+export interface LandNotesRefusal { code: string; detail: string; remedy: string }
+
+/** The native release-notes resolver, from the repository or the kit release beside this module. */
+function notesResolverScript(repo: string): string | null {
+	const candidates = [join(repo, "scripts", "release-notes.ts"), join(import.meta.dir, "..", "scripts", "release-notes.ts")];
+	for (const candidate of candidates) {
+		try {
+			if (statSync(candidate).isFile()) return candidate;
+		} catch {}
+	}
+	try { return resolveReleaseFile("scripts/release-notes.ts", releaseRoot(process.execPath)); } catch { return null; }
+}
+
+async function gitEnv(repo: string, args: string[], env?: Record<string, string>): Promise<{ rc: number | null; out: string; err: string }> {
+	const r = await run(["git", "-C", repo, ...args], {
+		deadline_s: 30, max_output_bytes: 4 * 1024 * 1024,
+		...(env === undefined ? {} : { env: { ...process.env, ...env } as Record<string, string> }),
+	});
+	return { rc: r.rc, out: text(r.stdout).trim(), err: text(r.stderr).trim() };
+}
+
+/**
+ * NOTESNAME1: judge the staged commit's release-note fragment through the same native resolver the
+ * commit-msg and hosted release gates use (`release-notes.ts fragment-for --message`), before any
+ * expensive gate. Returns null when the repository keeps no changelog.d or the resolver accepts.
+ */
+export async function preflightCommitNotes(repo: string, messageFile: string, options: { env?: Record<string, string>; base?: string; deadline_s?: number } = {}): Promise<Finding | null> {
+	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
+	const head = await run(["git", "-C", repo, "cat-file", "-e", "HEAD:changelog.d"], { deadline_s: 10, env });
+	if (head.rc !== 0) return null;
+	const resolver = notesResolverScript(repo);
+	if (resolver === null) return unjudged("commit-notes", null, "release-notes resolver is unavailable; cannot judge the changelog fragment name");
+	const judge = async (base: string | undefined): Promise<{ finding: Finding | null; verdict?: string; fragment?: string }> => {
+		const args = ["bun", "run", "--no-env-file", "--config=/dev/null", resolver, "fragment-for", "--message", messageFile];
+		if (base !== undefined) args.push("--base", base);
+		const r = await run(args, { cwd: repo, env, deadline_s: options.deadline_s ?? NOTES_CHECK_DEADLINE_S, max_output_bytes: 1024 * 1024 });
+		const stdout = text(r.stdout).trim();
+		if (r.rc === 0) {
+			try {
+				const parsed: unknown = JSON.parse(stdout.split("\n").pop() ?? "");
+				if (isRecord(parsed)) return { finding: null, ...(typeof parsed.verdict === "string" ? { verdict: parsed.verdict } : {}), ...(typeof parsed.fragment === "string" ? { fragment: parsed.fragment } : {}) };
+			} catch {}
+			return { finding: null };
+		}
+		const stderr = text(r.stderr).trim();
+		let reason = "";
+		try {
+			const parsed: unknown = JSON.parse(stdout.split("\n").pop() ?? "");
+			if (isRecord(parsed) && typeof parsed.reason === "string") reason = parsed.reason;
+		} catch {}
+		if (reason === "") reason = stderr.split("\n").map(line => line.trim()).filter(Boolean).pop() ?? `release-notes fragment-for exited ${String(r.rc)}`;
+		reason = reason.replace(/^release-notes:\s*(?:REFUSED:\s*)?/, "");
+		if (r.timed_out || r.rc === null) return { finding: unjudged("commit-notes", r.rc, `notes check exceeded ${options.deadline_s ?? NOTES_CHECK_DEADLINE_S}s: ${reason}`) };
+		const expected = /changelog\.d\/[A-Za-z0-9._-]+\.md/.exec(reason)?.[0] ?? null;
+		return {
+			finding: {
+				gate: "commit-notes", code: "NOTES_FRAGMENT", detail: reason,
+				remedy: expected !== null
+					? `write ${expected} with user-facing '- ' bullets (or add an own-line '[no-changelog] <reason>' waiver), then retry; no commit was created`
+					: "write the changelog fragment the Bead trailer names (or add an own-line '[no-changelog] <reason>' waiver), then retry; no commit was created",
+				fix: null, blocking: true,
+			},
+		};
+	};
+	const floor = await judge(options.base);
+	if (floor.finding !== null) return floor.finding;
+	if (floor.verdict !== "covered" || floor.fragment === undefined) return null;
+	const changed = await run(["git", "-C", repo, "diff", "--cached", "--no-renames", "--name-only"], { deadline_s: 10, env });
+	if (changed.rc === 0 && text(changed.stdout).split(/\r?\n/).map(line => line.trim()).includes(floor.fragment)) return null;
+	const headCommit = await run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { deadline_s: 10, env });
+	if (headCommit.rc !== 0 || text(headCommit.stdout).trim() === "") return null;
+	// The delta judge: an existing fragment on HEAD cannot cover this commit; it must add or modify one.
+	return (await judge("HEAD")).finding;
+}
+
+const notesRefusal = (finding: Finding | null): LandNotesRefusal | null => finding === null ? null
+	: { code: "LAND_COMMIT_NOTES_REFUSED", detail: finding.detail, remedy: finding.remedy };
+
+/** NOTESNAME1: the path-mode save candidate is HEAD plus exactly `paths`; judge that index before holds/commit. */
+export async function preflightLandNotesPaths(repo: string, message: string, paths: string[]): Promise<LandNotesRefusal | null> {
+	const hasNotes = await run(["git", "-C", repo, "cat-file", "-e", "HEAD:changelog.d"], { deadline_s: 10 });
+	if (hasNotes.rc !== 0) return null;
+	const scratch = ownedTmp("land-notes-paths");
+	try {
+		const env = { GIT_INDEX_FILE: join(scratch.path, "index") };
+		const read = await gitEnv(repo, ["read-tree", "HEAD"], env);
+		if (read.rc !== 0) return { code: "LAND_COMMIT_NOTES_REFUSED", detail: `The changelog fragment check could not read HEAD: ${read.err || `git exited ${String(read.rc)}`}`, remedy: "Repair the repository and retry; nothing was committed." };
+		const add = await gitEnv(repo, ["--literal-pathspecs", "add", "-A", "--", ...paths], env);
+		if (add.rc !== 0) return { code: "LAND_COMMIT_NOTES_REFUSED", detail: `The changelog fragment check could not inspect the saved paths: ${add.err || `git exited ${String(add.rc)}`}`, remedy: "Repair the repository and retry; nothing was committed." };
+		const messageFile = join(scratch.path, "message");
+		writeFileSync(messageFile, message.endsWith("\n") ? message : `${message}\n`);
+		return notesRefusal(await preflightCommitNotes(repo, messageFile, { env }));
+	} finally { scratch.cleanup(); }
+}
+
+/** NOTESNAME1: judge an existing exact-parent candidate's own tree/message against its parent before holds/admission. */
+export async function preflightLandNotesCandidate(repo: string, members: { candidate: string; base: string }[]): Promise<LandNotesRefusal | null> {
+	for (const member of members) {
+		const parentHasNotes = await gitEnv(repo, ["cat-file", "-e", `${member.base}:changelog.d`]);
+		if (parentHasNotes.rc !== 0) continue;
+		const message = await run(["git", "-C", repo, "show", "-s", "--format=%B", member.candidate], { deadline_s: 10, max_output_bytes: 1024 * 1024 });
+		if (message.rc !== 0) return { code: "LAND_COMMIT_NOTES_REFUSED", detail: "The candidate commit message could not be read for the changelog fragment check", remedy: "Repair the repository and retry; nothing was committed." };
+		const scratch = ownedTmp("land-notes-candidate");
+		try {
+			const reader = join(scratch.path, "reader");
+			const init = await run(["git", "init", "-q", "-b", "main", reader], { cwd: scratch.path, deadline_s: 30 });
+			if (init.rc !== 0) return { code: "LAND_COMMIT_NOTES_REFUSED", detail: "The changelog fragment check could not create its private candidate reader", remedy: "Repair the repository and retry; nothing was committed." };
+			const gitDir = join(reader, ".git");
+			const objects = await gitEnv(repo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+			if (objects.rc !== 0 || objects.out === "") return { code: "LAND_COMMIT_NOTES_REFUSED", detail: "The changelog fragment check could not resolve the object store", remedy: "Repair the repository and retry; nothing was committed." };
+			const objectsDir = objects.out;
+			mkdirSync(join(gitDir, "objects", "info"), { recursive: true });
+			const alternates = [objectsDir];
+			try {
+				for (const line of readFileSync(join(objectsDir, "info", "alternates"), "utf8").split(/\r?\n/).map(entry => entry.trim()).filter(Boolean))
+					alternates.push(resolve(objectsDir, line));
+			} catch {}
+			writeFileSync(join(gitDir, "objects", "info", "alternates"), `${alternates.join("\n")}\n`);
+			writeFileSync(join(gitDir, "HEAD"), `${member.base}\n`);
+			const env = { GIT_DIR: gitDir, GIT_WORK_TREE: reader, GIT_INDEX_FILE: join(gitDir, "index") };
+			const read = await gitEnv(repo, ["read-tree", member.candidate], env);
+			if (read.rc !== 0) return { code: "LAND_COMMIT_NOTES_REFUSED", detail: `The changelog fragment check could not read the candidate tree: ${read.err || `git exited ${String(read.rc)}`}`, remedy: "Repair the repository and retry; nothing was committed." };
+			const messageFile = join(scratch.path, "message");
+			const body = text(message.stdout);
+			writeFileSync(messageFile, body.endsWith("\n") ? body : `${body}\n`);
+			const tags = await gitEnv(repo, ["tag", "--merged", member.base, "--list", "v*", "--sort=-v:refname"]);
+			const tag = tags.rc === 0 ? tags.out.split(/\r?\n/).map(entry => entry.trim()).find(entry => /^v\d+\.\d+\.\d+$/.test(entry)) : undefined;
+			let baseSha: string | undefined;
+			if (tag !== undefined) {
+				const sha = await gitEnv(repo, ["rev-parse", "--verify", `${tag}^{commit}`]);
+				if (sha.rc === 0 && sha.out !== "") baseSha = sha.out;
+			}
+			const finding = await preflightCommitNotes(repo, messageFile, { env, ...(baseSha === undefined ? {} : { base: baseSha }) });
+			if (finding !== null) return notesRefusal(finding);
+		} finally { scratch.cleanup(); }
+	}
+	return null;
+}
+
 export async function preflightCommit(repo: string, options: { message?: string; env?: Record<string, string> } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
 	const base = await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -159,16 +301,25 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	const staged = text(stagedOut.stdout).split("\0").filter(Boolean);
 	const findings: Finding[] = [];
 	if (staged.length === 0) findings.push({ gate: "preflight", code: "NOTHING_STAGED", detail: "the index has no staged change", remedy: "stage the paths you hold, then preflight again", fix: null, blocking: true });
-	for (const member of members(hooksDir, "pre-commit")) findings.push(...await judge(member, [], repo, env));
 	let message = options.message;
 	if (message === undefined) {
 		const prepared = join(resolve(repo, (await git(repo, ["rev-parse", "--git-dir"])).out), "COMMIT_EDITMSG");
 		message = existsSync(prepared) ? prepared : undefined;
 	}
+	const commitMsgMembers = members(hooksDir, "commit-msg");
+	// NOTESNAME1: an isolated checkout can have no installed notes chain (ovnfs resolves a hookless
+	// git dir, and a plain init template is not the kit gate). Judge the note filename natively
+	// through the same resolver first, so the path refusal precedes expensive members and selftests.
+	const hasNotesHook = commitMsgMembers.some(member => /commit-gate|commit-notes/.test(basename(member)));
+	if (message !== undefined && !hasNotesHook) {
+		const notes = await preflightCommitNotes(repo, message, { env });
+		if (notes !== null) findings.push(notes);
+	}
+	for (const member of members(hooksDir, "pre-commit")) findings.push(...await judge(member, [], repo, env));
 	if (message === undefined) {
 		findings.push({ gate: "preflight", code: "NO_MESSAGE", detail: "no commit message to judge (pass --message FILE)", remedy: "write the message file, then preflight commit --message FILE", fix: null, blocking: true });
 	} else {
-		for (const member of members(hooksDir, "commit-msg")) findings.push(...await judge(member, [message], repo, env));
+		for (const member of commitMsgMembers) findings.push(...await judge(member, [message], repo, env));
 	}
 	findings.push(...await stagedSelftests(repo, tree.out, staged, env));
 	return envelope("commit", null, snapshot, findings);
