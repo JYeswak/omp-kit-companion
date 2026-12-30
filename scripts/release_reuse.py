@@ -40,20 +40,16 @@ LONG_CI_WORKFLOW = ".github/workflows/ci-long.yml"
 OWNER_WORKFLOW = ".github/workflows/release-train.yml"
 ALLOCATION_PROTOCOL = "rolling-release-allocation-v1"
 
-
 class UnboundQualification(ValueError):
     """No immutable native owner binding exists; this is never signing authority."""
 
-
 class SpdxBackfillRequired(ValueError):
     """No verified SPDX predicate exists yet; this is an obligation, never a refusal of the release."""
-
 
 def _git_sha(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 40 and all(
         char in "0123456789abcdef" for char in value
     )
-
 
 def darwin_signing(source_sha: str) -> str:
     """The darwin signing mode the exact source declares; a source without the switch is "adhoc"."""
@@ -61,11 +57,9 @@ def darwin_signing(source_sha: str) -> str:
         raise ValueError("signing-mode source is not an exact commit")
     return read_darwin_signing(source_sha, _command)
 
-
 def devid_protocol(source_sha: str) -> bool:
     """Whether the exact source's signing run waits for the local Developer ID signer."""
     return darwin_signing(source_sha) == "developer-id"
-
 
 def stable_version(value: Any) -> bool:
     if not isinstance(value, str):
@@ -75,7 +69,6 @@ def stable_version(value: Any) -> bool:
         part.isascii() and part.isdigit() and (part == "0" or not part.startswith("0"))
         for part in parts
     )
-
 
 def has_green_main_ci(runs: Any, source_sha: str, *, workflow: str = CI_WORKFLOW) -> bool:
     if not _git_sha(source_sha) or not isinstance(runs, dict):
@@ -91,6 +84,80 @@ def has_green_main_ci(runs: Any, source_sha: str, *, workflow: str = CI_WORKFLOW
     latest = max(exact, key=lambda row: (int(row.get("run_number", 0)), int(row.get("id", 0)), int(row.get("run_attempt", 1))))
     return latest.get("status") == "completed" and latest.get("conclusion") == "success"
 
+RUNNING_CI_STATUSES = ("queued", "in_progress", "waiting", "requested", "pending")
+
+def _long_ci_row_verdict(row: dict[str, Any] | None, source_sha: str, reason: str = "") -> dict[str, Any]:
+    """Exact evidence shape for one long-CI verdict; provider and source receipts stay separate."""
+    row = row if isinstance(row, dict) else {}
+    def number(key: str) -> int:
+        value = row.get(key)
+        return value if type(value) is int and value >= 0 else 0
+    raw_id = row.get("id")
+    run_id = str(raw_id) if isinstance(raw_id, (int, str)) and not isinstance(raw_id, bool) and str(raw_id).isascii() and str(raw_id).isdigit() else ""
+    return {"schema_version": 1, "workflow": LONG_CI_WORKFLOW, "event": "push", "branch": "main",
+            "source_sha": source_sha, "head_sha": row.get("head_sha") if isinstance(row.get("head_sha"), str) else "",
+            "run_id": run_id, "run_number": number("run_number"), "run_attempt": number("run_attempt"),
+            "status": row.get("status") if isinstance(row.get("status"), str) else "",
+            "conclusion": row.get("conclusion") if isinstance(row.get("conclusion"), str) else "",
+            "verdict": "missing", "reason": reason}
+
+def long_ci_verdict(runs: Any, source_sha: str) -> dict[str, Any]:
+    """Classify only latest exact-source main push long CI; never wait or infer from another SHA."""
+    rows: Any = runs.get("workflow_runs") if isinstance(runs, dict) else runs
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    def order(row: dict[str, Any]) -> tuple[int, int, int]:
+        def value(key: str) -> int:
+            item = row.get(key)
+            return item if type(item) is int and item >= 0 else 0
+        return (value("run_number"), value("id"), value("run_attempt") or 1)
+    def result(state: str, row: dict[str, Any] | None = None, reason: str = "") -> dict[str, Any]:
+        receipt = _long_ci_row_verdict(row, source_sha, reason)
+        receipt["verdict"] = state
+        return receipt
+    if not _git_sha(source_sha):
+        return result("mismatched", reason="invalid-source-sha")
+    long_rows = [row for row in rows if row.get("path") == LONG_CI_WORKFLOW]
+    matching = [row for row in long_rows if row.get("head_sha") == source_sha]
+    if not matching:
+        return result("missing", reason="no-exact-source-run")
+    exact = [row for row in matching if row.get("event") == "push" and row.get("head_branch") == "main"]
+    if not exact:
+        return result("mismatched", max(matching, key=order), "not-exact-main-push")
+    ordered = sorted(exact, key=order)
+    top = ordered[-1]
+    top_order = order(top)
+    duplicates = [row for row in ordered if order(row) == top_order]
+    if len(duplicates) > 1 and any((row.get("status"), row.get("conclusion")) != (top.get("status"), top.get("conclusion")) for row in duplicates):
+        return result("partial", top, "ambiguous-latest-attempt")
+    newer_mismatch = [row for row in matching if order(row) > top_order
+                      and not (row.get("event") == "push" and row.get("head_branch") == "main")]
+    if newer_mismatch:
+        return result("stale", top, "newer-non-admission-run")
+    status, conclusion = top.get("status"), top.get("conclusion")
+    if status != "completed":
+        if status in RUNNING_CI_STATUSES and conclusion in (None, ""):
+            return result("running", top, "long-ci-still-running")
+        return result("partial", top, "status-incomplete")
+    if not isinstance(conclusion, str) or not conclusion:
+        return result("partial", top, "conclusion-missing")
+    if conclusion != "success":
+        return result("red", top, "long-ci-failed")
+    return result("green", top, "long-ci-green")
+
+def long_ci_admission(rows: Any, source_sha: str, provider_sha: str) -> dict[str, Any]:
+    """Source admission reads only the exact source; provider evidence is recorded separately."""
+    source = long_ci_verdict(rows, source_sha)
+    provider = long_ci_verdict(rows, provider_sha) if _git_sha(provider_sha) else _long_ci_row_verdict(None, provider_sha, "provider-sha-unavailable")
+    if not _git_sha(provider_sha):
+        provider["verdict"] = "missing"
+    return {"source_sha": source_sha, "provider_sha": provider_sha, "long_ci": source, "provider_long_ci": provider}
+
+def _release_ci_runs(repository: str, since: str) -> list[dict[str, Any]]:
+    """Existing authoritative main push CI rows for both tiers; no new wait or CI job."""
+    query = f"runs?branch=main&event=push&per_page=100&created=%3E%3D{quote(since, safe='')}"
+    pages = [page for workflow in (CI_WORKFLOW, LONG_CI_WORKFLOW)
+             for page in _api(repository, f"actions/workflows/{Path(workflow).name}/{query}", paginate=True)]
+    return [row for page in pages for row in page["workflow_runs"]]
 
 def required_candidate_artifacts(attempt: int = 1) -> set[str]:
     names = {"unpublished-candidate-index"}
@@ -101,7 +168,6 @@ def required_candidate_artifacts(attempt: int = 1) -> set[str]:
         for track in NATIVE_TRACKS
     )
     return {f"{name}-attempt-{attempt}" for name in names}
-
 
 def _candidate_run_version(
     run: Any,
@@ -137,7 +203,6 @@ def _candidate_run_version(
         return None
     if not isinstance(artifacts, dict) or not isinstance(artifacts.get("artifacts"), list):
         return None
-
     required = required_candidate_artifacts()
     found: set[str] = set()
     for artifact in artifacts["artifacts"]:
@@ -161,7 +226,6 @@ def _candidate_run_version(
         return None
     return f"{base_version}-rehearsal.{run_id}.1"
 
-
 def _timestamp(value: Any) -> datetime:
     if not isinstance(value, str) or len(value) > 64:
         raise ValueError("native attempt/artifact timestamp is missing")
@@ -170,9 +234,7 @@ def _timestamp(value: Any) -> datetime:
         raise ValueError("native attempt timestamp has no timezone")
     return parsed
 
-
 QUALIFICATION_DELIVERY_GRACE_SECONDS = 120
-
 
 def _delivery_overdue(run: dict[str, Any]) -> bool:
     """True only when a completed run's own timestamp proves its workflow_run delivery had its grace. Unknown is not overdue."""
@@ -182,13 +244,11 @@ def _delivery_overdue(run: dict[str, Any]) -> bool:
         return False
     return (datetime.now(finished.tzinfo) - finished).total_seconds() >= QUALIFICATION_DELIVERY_GRACE_SECONDS
 
-
 def _attempt_order(run: dict[str, Any]) -> tuple[datetime, int]:
     started = run.get("run_started_at")
     if run.get("status") == "completed" and not started:
         raise ValueError("completed signer has unknown native attempt attribution")
     return _timestamp(started or run.get("created_at")), int(run["id"])
-
 
 def _artifact_in_attempt(artifact: dict[str, Any], run: dict[str, Any]) -> bool:
     try:
@@ -197,7 +257,6 @@ def _artifact_in_attempt(artifact: dict[str, Any], run: dict[str, Any]) -> bool:
         return created >= started and (run.get("status") != "completed" or created <= _timestamp(run.get("updated_at")))
     except ValueError:
         return False
-
 
 def _require_snapshot(run: dict[str, Any], artifacts: Any, required: set[str]) -> None:
     identities: set[int] = set()
@@ -213,7 +272,6 @@ def _require_snapshot(run: dict[str, Any], artifacts: Any, required: set[str]) -
             raise ValueError("artifact snapshot has stale, mixed, unknown or foreign native attempt attribution")
         identities.add(row["id"])
 
-
 def _current_attempt(repository: str, expected: dict[str, Any]) -> dict[str, Any]:
     current = _api(repository, f"actions/runs/{expected['id']}")
     keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at", "status", "conclusion")
@@ -221,7 +279,6 @@ def _current_attempt(repository: str, expected: dict[str, Any]) -> dict[str, Any
             or current.get("status") != "completed" or current.get("conclusion") != "success"):
         raise ValueError("native producer now has a different/running/failed latest attempt")
     return current
-
 
 def select_reuse(
     ci_runs: Any,
@@ -256,7 +313,6 @@ def select_reuse(
         "candidate_run_id": candidate_run_id,
         "candidate_version": candidate_version,
     }
-
 
 def candidate_index_matches(
     proof: Any,
@@ -317,7 +373,6 @@ def candidate_index_matches(
             return False
     return True
 
-
 def archive_matches_index(index: Any, platform: str, archive_dir: Path) -> bool:
     if platform not in SHIPPING_PLATFORMS or not isinstance(index, dict):
         return False
@@ -343,17 +398,14 @@ def archive_matches_index(index: Any, platform: str, archive_dir: Path) -> bool:
             digest.update(chunk)
     return digest.hexdigest() == expected
 
-
 def _read_json(path: str) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
-
 
 def _write_outputs(values: dict[str, str]) -> None:
     for key, value in values.items():
         if "\n" in value or "\r" in value:
             raise ValueError(f"unsafe workflow output for {key}")
         print(f"{key}={value}")
-
 
 def _preflight(args: argparse.Namespace) -> int:
     ci_runs = _read_json(args.ci_runs)
@@ -375,7 +427,6 @@ def _preflight(args: argparse.Namespace) -> int:
         print("Prior candidate is not reusable; running a fresh full candidate.", file=sys.stderr)
     _write_outputs(values)
     return 0
-
 
 def _validate_index(args: argparse.Namespace) -> int:
     run_id = args.run_id
@@ -403,7 +454,6 @@ def _validate_index(args: argparse.Namespace) -> int:
     _write_outputs(values)
     return 0
 
-
 def _verify_archive(args: argparse.Namespace) -> int:
     index = _read_json(args.index)
     if not archive_matches_index(index, args.platform, Path(args.archive_dir)):
@@ -411,7 +461,6 @@ def _verify_archive(args: argparse.Namespace) -> int:
         return 1
     print(f"verified candidate archive hash for {args.platform}")
     return 0
-
 
 def select_source(runs: Any, history: list[str], requested: str = "") -> str:
     """History is newest-first main ancestry above the already-promoted floor."""
@@ -426,12 +475,10 @@ def select_source(runs: Any, history: list[str], requested: str = "") -> str:
             return sha
     return ""
 
-
 def release_title(phase: str, version: str, sha: str, train_id: str) -> str:
     if phase not in ("qualify", "sign", "rehearse") or not stable_version(version) or not _git_sha(sha) or not train_id.isascii() or not train_id.isdigit():
         raise ValueError("invalid rolling candidate identity")
     return f"{phase} {version} {sha} train-{train_id}"
-
 
 def final_run_matches(run: Any, *, repository: str, source_sha: str, version: str, train_id: str, phase: str,
                       conclusion: str = "success") -> bool:
@@ -447,7 +494,6 @@ def final_run_matches(run: Any, *, repository: str, source_sha: str, version: st
              else run.get("head_branch") == f"v{version}" and run.get("head_sha") == source_sha)
     )
 
-
 def selection_matches(binding: Any, notes: bytes, *, source_sha: str, version: str, train_id: str) -> bool:
     return (
         isinstance(binding, dict) and binding.get("schema_version") == 1
@@ -457,7 +503,6 @@ def selection_matches(binding: Any, notes: bytes, *, source_sha: str, version: s
         and stable_version(binding["base_tag"][1:])
         and bool(notes.strip()) and binding.get("notes_sha256") == hashlib.sha256(notes).hexdigest()
     )
-
 def _artifact_files(repository: str, artifact: dict[str, Any], expected: set[str]) -> dict[str, bytes]:
     result = subprocess.run(["gh", "api", f"repos/{repository}/actions/artifacts/{artifact['id']}/zip"],  # pysafe: single `gh api` artifact fetch with no descendants; timeout bounds the wait, DEVNULL stdin
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, stdin=subprocess.DEVNULL)
@@ -472,7 +517,6 @@ def _artifact_files(repository: str, artifact: dict[str, Any], expected: set[str
             raise ValueError("owner artifact has an unexpected, duplicate or oversized member")
         return {entry.filename: archive.read(entry) for entry in entries}
 
-
 def _owner_artifact(artifacts: list[dict[str, Any]], name: str, owner: dict[str, Any]) -> dict[str, Any] | None:
     matches = [row for row in artifacts if row.get("name") == name]
     if not matches:
@@ -486,7 +530,6 @@ def _owner_artifact(artifacts: list[dict[str, Any]], name: str, owner: dict[str,
             or not _artifact_in_attempt(row, owner)):
         raise ValueError("owner authority artifact is expired or has different native run provenance")
     return row
-
 
 def owner_allocation_matches(allocation: Any, qualification: Any, selection: Any, notes: bytes,
                              *, qualification_id: str, qualification_attempt: int) -> bool:
@@ -509,7 +552,6 @@ def owner_allocation_matches(allocation: Any, qualification: Any, selection: Any
         and selection_matches(allocation, notes, source_sha=str(selection.get("source_sha", "")),
                               version=str(selection.get("version", "")), train_id=str(selection.get("train_run_id", "")))
     )
-
 
 def _assert_main_execution(repository: str, *executions: str) -> None:
     """Trust code by real main history, never by ambiguous run/ref labels."""
@@ -534,7 +576,6 @@ def _assert_main_execution(repository: str, *executions: str) -> None:
         if not _git_sha(execution) or not _is_ancestor(execution, tip):
             raise ValueError(f"execution code {execution} is outside actual refs/heads/main")
 
-
 def _read_qualification_run(repository: str, run_id: str, timeout: int = 30) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     failure: Exception | None = None
@@ -549,7 +590,6 @@ def _read_qualification_run(repository: str, run_id: str, timeout: int = 30) -> 
         if time.monotonic() >= deadline:
             raise ValueError(f"acknowledged qualification {run_id} has unavailable native metadata") from failure
         time.sleep(2)
-
 
 def _load_owner_authority(repository: str, train_id: str, attempt: str, *, timeout: int = 0) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     if not train_id.isascii() or not train_id.isdigit() or not attempt.isascii() or not attempt.isdigit() or int(attempt) < 1:
@@ -603,7 +643,6 @@ def _load_owner_authority(repository: str, train_id: str, attempt: str, *, timeo
     _assert_main_execution(repository, owner["head_sha"], qualification["qualification_head_sha"], allocation["source_sha"])
     return allocation, qualification, intent_files["release-notes.md"]
 
-
 def _require_allocation(args: argparse.Namespace) -> int:
     allocation, qualification, notes = _load_owner_authority(args.repository, args.train_id, args.train_attempt, timeout=args.timeout)
     producer = _api(args.repository, f"actions/runs/{args.qualification_id}")
@@ -627,8 +666,6 @@ def _require_allocation(args: argparse.Namespace) -> int:
     print(f"ALLOCATION=authorized owner={args.train_id}/{args.train_attempt} qualification={args.qualification_id}")
     return 0
 
-
-
 def _authorize_selection(repository: str, binding: dict[str, Any], notes: bytes, source: str, version: str,
                          train_id: str, qualified_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
     if not selection_matches(binding, notes, source_sha=source, version=version, train_id=train_id):
@@ -645,7 +682,6 @@ def _authorize_selection(repository: str, binding: dict[str, Any], notes: bytes,
                                              qualification_attempt=qualified.get("run_attempt", 0))):
         raise ValueError("candidate selection is not the owner-authorized latest successful native qualification attempt")
     return qualified
-
 
 def _require_native_staging(repository: str, run: dict[str, Any], artifacts: dict[str, Any],
                             index: dict[str, Any], source_sha: str, omp_versions: dict[str, str]) -> None:
@@ -676,7 +712,6 @@ def _require_native_staging(repository: str, run: dict[str, Any], artifacts: dic
                     or type(staging["producer"].get("run_attempt")) is not str):
                 raise ValueError(f"candidate staging is not bound to the authorized native producer: {platform}/{track}")
     _current_attempt(repository, run)
-
 
 def _require_signed_consumers(repository: str, run: dict[str, Any], artifacts: dict[str, Any],
                               index: dict[str, Any], index_bytes: bytes, source_sha: str) -> None:
@@ -709,7 +744,6 @@ def _require_signed_consumers(repository: str, run: dict[str, Any], artifacts: d
                 or tuple(map(int, previous.split("."))) >= tuple(map(int, version.split(".")))):
             raise ValueError(f"signed native consumer did not upgrade a genuine older published release: {platform}")
     _current_attempt(repository, run)
-
 
 def _verify_final(args: argparse.Namespace) -> int:
     proof, index = _read_json(args.proof), _read_json(args.index)
@@ -763,10 +797,8 @@ def _verify_final(args: argparse.Namespace) -> int:
     print(f"FINAL=verified source_sha={args.source_sha} version={args.version} phase={args.phase}")
     return 0
 
-
 class ApiNotFound(ValueError):
     """A `gh api` read answered 404; the caller decides whether that is terminal."""
-
 
 def _command(argv: list[str], *, cwd: str | None = None, timeout: int = 120) -> str:
     result = subprocess.run(argv, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # pysafe: short-lived git/gh leaf commands with no descendants; timeout bounds the wait, DEVNULL stdin
@@ -779,7 +811,6 @@ def _command(argv: list[str], *, cwd: str | None = None, timeout: int = 120) -> 
         raise ValueError(f"command failed ({result.returncode}): {argv!r}\n{result.stdout}{result.stderr}")
     return result.stdout.strip()
 
-
 def _api(repository: str, endpoint: str, *, paginate: bool = False) -> Any:
     argv = ["gh", "api", f"repos/{repository}/{endpoint}"]
     if paginate:
@@ -791,14 +822,12 @@ def _api(repository: str, endpoint: str, *, paginate: bool = False) -> Any:
             raise ApiNotFound(str(error)) from error
         raise
 
-
 # A fresh artifact can answer 404 to the step that created it while the read
 # replica catches up (measured: train run 50103835151 uploaded artifact
 # 17140376763, then the next step got 404 for that same id; the identical read
 # returned 200 minutes later with the same token).
 ARTIFACT_READ_DEADLINE_S = float(os.environ.get("RELEASE_REUSE_ARTIFACT_READ_DEADLINE_S", "60"))
 ARTIFACT_READ_POLL_S = float(os.environ.get("RELEASE_REUSE_ARTIFACT_READ_POLL_S", "3"))
-
 
 def _api_artifact(repository: str, artifact_id: str) -> dict[str, Any]:
     deadline = time.monotonic() + ARTIFACT_READ_DEADLINE_S
@@ -810,7 +839,6 @@ def _api_artifact(repository: str, artifact_id: str) -> dict[str, Any]:
                 raise
             time.sleep(ARTIFACT_READ_POLL_S)
 
-
 def _run_rows(repository: str, workflow: str, event: str = "workflow_dispatch", since: str = "") -> list[dict[str, Any]]:
     query = f"actions/workflows/{workflow}/runs?event={event}&per_page=100"
     if since:
@@ -818,7 +846,6 @@ def _run_rows(repository: str, workflow: str, event: str = "workflow_dispatch", 
         query += f"&created=%3E%3D{quote(since, safe='')}"
     pages = _api(repository, query, paginate=True)
     return [row for page in pages for row in page["workflow_runs"]]
-
 def _existing_publisher_id(repository: str, rows: list[dict[str, Any]], candidate: dict[str, Any]) -> str | None:
     """Discover coordination, never publication authority, before requesting another publisher."""
     titles = {"workflow_dispatch": f"Promote run {candidate['id']}",
@@ -845,24 +872,18 @@ def _existing_publisher_id(repository: str, rows: list[dict[str, Any]], candidat
             selected = row
     return str(selected["id"]) if selected is not None else None
 
-
-
 def _publication_inventory(repository: str) -> dict[str, bool]:
     """Public tags mapped to prerelease state; drafts remain recoverable."""
     pages = _api(repository, "releases?per_page=100", paginate=True)
     return {row["tag_name"]: row["prerelease"] for page in pages for row in page if not row["draft"]}
 
-
 def _published(repository: str) -> set[str]:
     return {tag for tag, prerelease in _publication_inventory(repository).items() if not prerelease}
 
-
 AUTHORITY_JOB_GROUPS = ("attest", "attest-index", "signed-consumers")
-
 
 def _sign_authority_state(repository: str, sign_run: dict[str, Any]) -> str:
     """Positively classify a canonical, terminal-green signing run's mandatory authority groups from its own attempt.
-
     Returns "executed" (every job of every group succeeded), "unexecuted" (every group present and terminal, none failed
     or cancelled, at least one skipped) or "unknown" (absent group, incomplete or foreign snapshot, failure, cancellation,
     or a changed attempt). Only "unexecuted" is a proved skipped DAG; "unknown" never classifies anything.
@@ -888,13 +909,10 @@ def _sign_authority_state(repository: str, sign_run: dict[str, Any]) -> str:
         skipped = skipped or any(job["conclusion"] == "skipped" for job in members)
     return "unexecuted" if skipped else "executed"
 
-
 TERMINAL_SIGNING_FAILURES = ("failure", "timed_out")
-
 
 def _signing_terminal_outcome(repository: str, rows: list[dict[str, Any]], allocation: dict[str, Any]) -> dict[str, Any] | None:
     """The positively established terminal outcome of an owner-authorized cut's canonical tag-ref signing run, if any.
-
     Returns {"outcome": "skipped-dag"|"failed", "run_id", "run_attempt"} or None. The identity comes from the immutable
     owner allocation, never from a title. The signing run is fetched natively and must satisfy final_run_matches
     (repository, tag-ref workflow, dispatch event, tag/source, version, train, phase) with either terminal success whose
@@ -922,8 +940,6 @@ def _signing_terminal_outcome(repository: str, rows: list[dict[str, Any]], alloc
                 and final_run_matches(after, **identity, conclusion=conclusion)):
             return {"outcome": "failed", "run_id": run["id"], "run_attempt": run["run_attempt"], "conclusion": conclusion}
     return None
-
-
 def pending_candidate(rows: list[dict[str, Any]], published: set[str], published_floor: str | None) -> dict[str, Any] | None:
     """Resume native qualification independently of unrelated tag reservations."""
     floor = tuple(map(int, published_floor.split("."))) if published_floor is not None else None
@@ -937,16 +953,28 @@ def pending_candidate(rows: list[dict[str, Any]], published: set[str], published
         if row.get("status") != "completed" or row.get("conclusion") in (None, "success"):
             return row
     return None
-
-
 def _store_plan(args: argparse.Namespace, plan: dict[str, Any]) -> int:
     Path(args.plan).write_text(json.dumps(plan, sort_keys=True) + "\n")
-    if getattr(args, "stage", "") == "prepare" and "GITHUB_OUTPUT" in os.environ:
+    stage = getattr(args, "stage", "")
+    if stage in ("prepare", "admit") and "GITHUB_OUTPUT" in os.environ:
+        long_ci = plan.get("long_ci") if isinstance(plan.get("long_ci"), dict) else {}
+        if stage == "admit":
+            lines = [f"proceed={'true' if plan.get('proceed') is True else 'false'}", f"admit={plan.get('verdict', 'missing')}",
+                     f"source_sha={plan.get('source_sha', '')}", f"provider_sha={plan.get('provider_sha', '')}",
+                     f"long_ci_run_id={long_ci.get('run_id', '')}", f"long_ci_conclusion={long_ci.get('conclusion', '')}",
+                     "release_train_active=not-held"]
+        else:
+            admit = plan.get("admit", plan.get("verdict", long_ci.get("verdict", "")))
+            lines = [f"go={'false' if plan.get('kind') == 'skip' else 'true'}",
+                     f"allocate={'true' if plan.get('kind') == 'allocate' else 'false'}", f"admit={admit}",
+                     f"source_sha={plan.get('source_sha', '')}", f"provider_sha={plan.get('provider_sha', '')}",
+                     f"long_ci_run_id={long_ci.get('run_id', '')}", f"long_ci_conclusion={long_ci.get('conclusion', '')}",
+                     "release_train_active=held"]
+        if any("\n" in line or "\r" in line for line in lines):
+            raise ValueError("unsafe workflow output")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            output.write(f"go={'true' if plan['kind'] != 'skip' else 'false'}\nallocate={'true' if plan['kind'] == 'allocate' else 'false'}\n")
+            output.write("\n".join(lines) + "\n")
     return 0
-
-
 def _terminal_unbound_failure(repository: str, run_id: str) -> bool:
     producer = _api(repository, f"actions/runs/{run_id}")
     return (
@@ -956,8 +984,6 @@ def _terminal_unbound_failure(repository: str, run_id: str) -> bool:
         and producer.get("status") == "completed"
         and producer.get("conclusion") in ("failure", "cancelled", "timed_out", "action_required", "neutral", "skipped")
     )
-
-
 def _find_owner_for_qualification(repository: str, train_id: str, run_id: str) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     pages = _api(repository, f"actions/runs/{train_id}/artifacts?per_page=100", paginate=True)
     for row in [row for page in pages for row in page["artifacts"]]:
@@ -970,8 +996,6 @@ def _find_owner_for_qualification(repository: str, train_id: str, run_id: str) -
             continue
         return _load_owner_authority(repository, train_id, attempt)
     raise UnboundQualification("pending candidate has no owner-authenticated native qualification binding")
-
-
 def _owned_failure(repository: str, run: dict[str, Any], source: str) -> bool:
     # A caller-authored failed title must not poison an eligible source. Only
     # a selection emitted AFTER native owner authorization blocks an automatic
@@ -1002,8 +1026,6 @@ def _owned_failure(repository: str, run: dict[str, Any], source: str) -> bool:
                                              qualification_id=str(run["id"]), qualification_attempt=int(attempt))):
             return True
     return False
-
-
 def _native_dispatch(repository: str, workflow: str, ref: str, inputs: dict[str, str | bool]) -> str:
     response = subprocess.run(["gh", "api", "--include", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
                                f"repos/{repository}/actions/workflows/{workflow}/dispatches", "--input", "-"],  # pysafe: single `gh api` POST leaf with no descendants; timeout bounds the wait, input= already closes stdin
@@ -1029,8 +1051,6 @@ def _native_dispatch(repository: str, workflow: str, ref: str, inputs: dict[str,
             or dispatched.get("html_url") != f"https://github.com/{repository}/actions/runs/{run_id}"):
         raise ValueError("native dispatch returned missing, malformed or ambiguous native run identity")
     return str(run_id)
-
-
 def _long_publication(args: argparse.Namespace) -> int:
     identifiers = (args.publisher_run_id, args.publisher_attempt, args.release_id)
     if (not stable_version(args.version) or not _git_sha(args.source_sha)
@@ -1045,7 +1065,6 @@ def _long_publication(args: argparse.Namespace) -> int:
             or not receipt.get("published_at") or args.release_id != str(release_id)
             or _api(repo, f"commits/{quote(f'refs/tags/{tag}', safe='')}").get("sha") != args.source_sha):
         raise ValueError("the exact release is not public at the certified source")
-
     attempt = f"actions/runs/{args.publisher_run_id}/attempts/{args.publisher_attempt}"
     run = _api(repo, attempt)
     if (str(run.get("id")) != args.publisher_run_id or str(run.get("run_attempt")) != args.publisher_attempt
@@ -1059,7 +1078,6 @@ def _long_publication(args: argparse.Namespace) -> int:
         names = ("publish", f"verify-published {tag} {args.source_sha}")
     else:
         raise ValueError("the run is not an admitted release publisher")
-
     # A tag also selects the workflow definition. Job names alone cannot make
     # an unmerged tagged workflow authoritative, even with the right release ID.
     execution_sha = run.get("head_sha")
@@ -1069,7 +1087,6 @@ def _long_publication(args: argparse.Namespace) -> int:
         history = _api(repo, f"compare/{sha}...refs%2Fheads%2Fmain?per_page=1")
         if history.get("status") not in ("ahead", "identical") or history.get("merge_base_commit", {}).get("sha") != sha:
             raise ValueError("the release and publisher execution must both belong to trusted main history")
-
     pages = _api(repo, f"{attempt}/jobs?per_page=100", paginate=True)
     jobs = [job for page in pages for job in page["jobs"]]
     for name in names:
@@ -1077,14 +1094,12 @@ def _long_publication(args: argparse.Namespace) -> int:
         if (len(matches) != 1 or str(matches[0].get("run_id")) != args.publisher_run_id
                 or matches[0].get("status") != "completed" or matches[0].get("conclusion") != "success"):
             raise ValueError(f"the exact publisher did not complete {name} successfully")
-
     # The job name is produced from the upstream verifier's ID output, not
     # from dispatch inputs. It may still be executing when the consumer starts.
     handoff = [job for job in jobs if job.get("name") == f"dispatch-long release {release_id}"]
     if (len(handoff) != 1 or str(handoff[0].get("run_id")) != args.publisher_run_id
             or handoff[0].get("status") not in ("in_progress", "completed")):
         raise ValueError("this exact publisher attempt did not verify the supplied release ID")
-
     if args.command == "verify-long-source":
         print(args.source_sha)
         return 0
@@ -1094,8 +1109,6 @@ def _long_publication(args: argparse.Namespace) -> int:
     })
     print(f"LONG_DISPATCH=accepted release_id={release_id} tag={tag} source_sha={args.source_sha} run_id={downstream}")
     return 0
-
-
 def _dispatch_allocation(args: argparse.Namespace) -> int:
     plan = _read_json(args.plan)
     if plan.get("kind") != "allocate" or plan.get("qualification_run_id"):
@@ -1130,13 +1143,9 @@ def _dispatch_allocation(args: argparse.Namespace) -> int:
                                    mode=0o644, durability="file")
     plan["qualification_run_id"] = str(run_id)
     return _store_plan(args, plan)
-
-
 def _published_ancestor_tags(tags: list[str], published: set[str], head: str) -> list[str]:
     return [tag for tag in tags if tag.startswith("v") and stable_version(tag[1:])
             and tag in published and _is_ancestor(tag, head)]
-
-
 def _notes_floor(args: argparse.Namespace) -> int:
     if not _git_sha(args.source_sha):
         raise ValueError("notes-floor requires a full source commit SHA")
@@ -1146,13 +1155,57 @@ def _notes_floor(args: argparse.Namespace) -> int:
         raise ValueError("no published ancestor notes floor exists for the selected source")
     print(max(floors, key=lambda tag: tuple(map(int, tag[1:].split(".")))))
     return 0
-
-
+def _admit(args: argparse.Namespace) -> int:
+    """Read the existing exact-source long-CI verdict before the train job takes release-train-active."""
+    repository = args.repository
+    inventory = _publication_inventory(repository)
+    published = {tag for tag, prerelease in inventory.items() if not prerelease}
+    terminal_publications = set(inventory)
+    tags = [tag for tag in _command(["git", "tag", "--list", "v*"]).splitlines() if tag.startswith("v") and stable_version(tag[1:])]
+    head = _command(["git", "rev-parse", "origin/main"])
+    published_floors = _published_ancestor_tags(tags, published, head)
+    recovery_floor = max(published_floors, key=lambda tag: tuple(map(int, tag[1:].split("."))))[1:] if published_floors else None
+    rows = _run_rows(repository, "release.yml")
+    unfinished = pending_candidate(rows, set(), recovery_floor)
+    recovery = unfinished is not None and unfinished.get("conclusion") == "success" and f"v{unfinished['display_title'].split()[1]}" not in terminal_publications
+    if recovery or pending_candidate(rows, terminal_publications, recovery_floor) is not None or any(row.get("status") != "completed" for row in rows):
+        return _store_plan(args, {"kind": "admit", "proceed": True, "verdict": "native-work", "source_sha": "", "provider_sha": "",
+                                  "long_ci": {}, "provider_long_ci": {}})
+    if not published_floors:
+        raise ValueError("no authenticated published ancestor release floor exists")
+    published_tag = max(published_floors, key=lambda tag: tuple(map(int, tag[1:].split("."))))
+    floor = _command(["git", "rev-parse", f"{published_tag}^{{commit}}"])
+    history = _command(["git", "rev-list", "--topo-order", head, f"^{floor}"]).splitlines()
+    since = _command(["git", "show", "-s", "--format=%cI", floor])
+    ci_rows = _release_ci_runs(repository, since)
+    provider_sha = os.environ.get("GITHUB_SHA", "")
+    sha = select_source({"workflow_runs": ci_rows}, history, args.requested)
+    if not sha:
+        print("TRAIN=skip REASON=no-qualified-unreleased-source release_train_active=not-held")
+        return _store_plan(args, {"kind": "admit", "proceed": False, "verdict": "no-source", "source_sha": "",
+                                  "provider_sha": provider_sha, "long_ci": {}, "provider_long_ci": {}})
+    admission = long_ci_admission(ci_rows, sha, provider_sha)
+    verdict = admission["long_ci"]["verdict"]
+    if verdict == "red":
+        raise ValueError(f"exact-source long CI failed; refusing allocation source_sha={sha} "
+                         f"long_ci_run_id={admission['long_ci']['run_id']} conclusion={admission['long_ci']['conclusion']}")
+    proceed = verdict == "green"
+    if proceed:
+        print(f"ADMIT=green source_sha={sha} provider_sha={provider_sha} long_ci_run_id={admission['long_ci']['run_id']} "
+              "conclusion=success release_train_active=not-held")
+    else:
+        print(f"TRAIN=skip REASON=long-ci-{verdict} source_sha={sha} provider_sha={provider_sha} "
+              f"long_ci_run_id={admission['long_ci']['run_id']} long_ci_status={admission['long_ci']['status']} release_train_active=not-held")
+    return _store_plan(args, {"kind": "admit", "proceed": proceed, "verdict": verdict, "source_sha": sha,
+                              "provider_sha": provider_sha, "long_ci": admission["long_ci"],
+                              "provider_long_ci": admission["provider_long_ci"]})
 def _drive(args: argparse.Namespace) -> int:
     if args.stage == "dispatch":
         return _dispatch_allocation(args)
     if args.stage == "watch":
         return _watch_plan(args)
+    if args.stage == "admit":
+        return _admit(args)
     repository = args.repository
     root = _command(["git", "rev-parse", "--show-toplevel"])
     tools = Path(__file__).resolve().parent
@@ -1291,13 +1344,30 @@ def _drive(args: argparse.Namespace) -> int:
         history = _command(["git", "rev-list", "--topo-order", head, f"^{floor}"]).splitlines()
         # Query only commits after the promoted floor; GitHub pagination is complete.
         since = _command(["git", "show", "-s", "--format=%cI", floor])
-        query = f"runs?branch=main&event=push&per_page=100&created=%3E%3D{quote(since, safe='')}"
-        pages = [page for workflow in (CI_WORKFLOW, LONG_CI_WORKFLOW)
-                 for page in _api(repository, f"actions/workflows/{Path(workflow).name}/{query}", paginate=True)]
-        sha = select_source({"workflow_runs": [row for page in pages for row in page["workflow_runs"]]}, history, args.requested)
+        ci_rows = _release_ci_runs(repository, since)
+        sha = select_source({"workflow_runs": ci_rows}, history, args.requested)
         if not sha:
             print("TRAIN=skip REASON=no-qualified-unreleased-source")
             return _store_plan(args, {"kind": "skip"})
+        admission = long_ci_admission(ci_rows, sha, os.environ.get("GITHUB_SHA", ""))
+        verdict = admission["long_ci"]["verdict"]
+        if verdict == "red":
+            raise ValueError(f"exact-source long CI failed; refusing allocation source_sha={sha} "
+                             f"long_ci_run_id={admission['long_ci']['run_id']} conclusion={admission['long_ci']['conclusion']}")
+        if verdict != "green":
+            print(f"TRAIN=skip REASON=long-ci-{verdict} source_sha={sha} provider_sha={admission['provider_sha']} "
+                  f"long_ci_run_id={admission['long_ci']['run_id']} long_ci_status={admission['long_ci']['status']} release_train_active=held")
+            return _store_plan(args, {"kind": "skip", "admit": verdict, "source_sha": sha, "provider_sha": admission["provider_sha"],
+                                      "long_ci": admission["long_ci"], "provider_long_ci": admission["provider_long_ci"]})
+        allocation_path = Path(args.plan).parent / "release-allocation" / "allocation.json"
+        if allocation_path.exists():
+            existing = _read_json(str(allocation_path))
+            if (not isinstance(existing, dict) or existing.get("train_run_id") != args.train_id
+                    or existing.get("train_attempt") != args.train_attempt or existing.get("source_sha") != sha):
+                raise ValueError("immutable owner allocation already exists for another owner or source; refusing to overwrite")
+            print(f"TRAIN=skip REASON=allocation-already-exists source_sha={sha} release_train_active=held")
+            return _store_plan(args, {"kind": "skip", "reason": "allocation-already-exists", "source_sha": sha,
+                                      "provider_sha": admission["provider_sha"]})
         if sha in unsignable_shas:
             # Its immutable tag-ref workflow cannot gain the fix; only a newer source carrying it can release.
             print(f"TRAIN=skip REASON=selected-source-signing-unrepairable source_sha={sha}")
@@ -1355,16 +1425,18 @@ def _drive(args: argparse.Namespace) -> int:
         directory.mkdir(parents=True, exist_ok=True)
         notes = preview.read_bytes()
         allocation = {"schema_version": 1, "protocol": ALLOCATION_PROTOCOL, "repository": repository,
-                      "owner_sha": os.environ["GITHUB_SHA"], "train_run_id": train_id, "train_attempt": args.train_attempt,
+                      "owner_sha": os.environ["GITHUB_SHA"], "provider_sha": admission["provider_sha"],
+                      "train_run_id": train_id, "train_attempt": args.train_attempt,
                       "source_sha": sha, "version": version, "base_tag": base_tag, "notes_sha256": hashlib.sha256(notes).hexdigest(),
-                      "rehearsal": args.rehearsal == "true", "qualification_attempt_policy": "same-native-run"}
+                      "rehearsal": args.rehearsal == "true", "qualification_attempt_policy": "same-native-run",
+                      "long_ci": admission["long_ci"], "provider_long_ci": admission["provider_long_ci"]}
         (directory / "allocation.json").write_text(json.dumps(allocation, sort_keys=True) + "\n")
         (directory / "release-notes.md").write_bytes(notes)
-        return _store_plan(args, {"kind": "allocate", "source_sha": sha, "version": version, "base_tag": base_tag,
+        return _store_plan(args, {"kind": "allocate", "source_sha": sha, "provider_sha": admission["provider_sha"],
+                                 "long_ci": admission["long_ci"], "provider_long_ci": admission["provider_long_ci"],
+                                 "version": version, "base_tag": base_tag,
                                  "train_id": train_id, "train_attempt": args.train_attempt, "rehearsal": args.rehearsal,
                                  "publisher_floor": 0, "recovery_ids": []})
-
-
 def _watch_plan(args: argparse.Namespace) -> int:
     plan = _read_json(args.plan)
     repository = args.repository
@@ -1374,6 +1446,12 @@ def _watch_plan(args: argparse.Namespace) -> int:
     publisher_floor = plan["publisher_floor"]
     recovery_ids = set(plan["recovery_ids"])
     publisher_runs = dict(plan.get("publisher_runs", {}))
+    prefetched: dict[str, dict[str, Any]] = {}
+    for publisher_id, phase in publisher_runs.items():
+        outcome = _api(repository, f"actions/runs/{publisher_id}")
+        if any((outcome.get("path") != OWNER_WORKFLOW, outcome.get("event") != "workflow_dispatch", outcome.get("head_branch") != "main", outcome.get("repository", {}).get("full_name") != repository)): raise ValueError("publication outcome came from a different native producer")
+        prefetched[publisher_id] = outcome
+        if phase != "sign" and outcome.get("status") == "completed" and outcome.get("conclusion") != "success": raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
     if rehearsal != "true":
         allocation, canonical, _ = _load_owner_authority(repository, train_id, plan["train_attempt"])
         if (canonical.get("qualification_run_id") != qualification_id
@@ -1388,7 +1466,7 @@ def _watch_plan(args: argparse.Namespace) -> int:
         # Observe the exact publisher returned by native dispatch, including
         # its latest attempt; its sign-phase job verifies every required byte.
         for publisher_id, phase in publisher_runs.items():
-            outcome = _api(repository, f"actions/runs/{publisher_id}")
+            outcome = prefetched.pop(publisher_id, None) or _api(repository, f"actions/runs/{publisher_id}")
             if (outcome.get("path") != OWNER_WORKFLOW or outcome.get("event") != "workflow_dispatch"
                     or outcome.get("head_branch") != "main" or outcome.get("repository", {}).get("full_name") != repository):
                 raise ValueError("publication outcome came from a different native producer")
@@ -1474,8 +1552,6 @@ def _watch_plan(args: argparse.Namespace) -> int:
             return 0
         time.sleep(15)
     raise ValueError("publication outcome deadline expired; no next version allocated")
-
-
 def _remote_tag_commit(repository: str, version: str) -> str | None:
     try:
         ref = _api(repository, f"git/ref/tags/v{version}")
@@ -1483,17 +1559,11 @@ def _remote_tag_commit(repository: str, version: str) -> str | None:
         return None
     target = ref.get("object", {}) if isinstance(ref, dict) else {}
     return target.get("sha") if target.get("type") == "commit" else None
-
-
 def _require_green(args: argparse.Namespace) -> int:
     if not has_green_main_ci(_read_json(args.ci_runs), args.source_sha):
         raise ValueError("selected source does not have completed successful main push CI")
     print(f"CI=qualified source_sha={args.source_sha}")
     return 0
-
-
-
-
 def _verify_index(args: argparse.Namespace) -> int:
     if not candidate_index_matches(_read_json(args.proof), _read_json(args.index),
                                    source_sha=args.source_sha, base_version=args.version.split("-")[0],
@@ -1501,8 +1571,6 @@ def _verify_index(args: argparse.Namespace) -> int:
         raise ValueError("candidate source/version/ship set/both pinned OMP tracks differ")
     print(f"INDEX=verified source_sha={args.source_sha} version={args.version}")
     return 0
-
-
 def _is_ancestor(base: str, head: str) -> bool:
     result = subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, head],  # pysafe(subprocess-orphan): `git merge-base` is a single-process leaf with no descendants; the timeout bounds it
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, stdin=subprocess.DEVNULL)
@@ -1511,8 +1579,6 @@ def _is_ancestor(base: str, head: str) -> bool:
     if result.returncode not in (0, 1):
         raise ValueError(f"cannot establish main ancestry for {base}..{head}")
     return result.returncode == 0
-
-
 def _promotion(args: argparse.Namespace) -> int:
     if not _git_sha(args.source_sha) or not stable_version(args.version):
         raise ValueError("invalid promotion identity")
@@ -1539,7 +1605,6 @@ def _promotion(args: argparse.Namespace) -> int:
             raise ValueError("version would regress an already-promoted version")
     print(f"PROMOTION=allowed source_sha={args.source_sha} version={args.version}")
     return 0
-
 def _latest_flag(args: argparse.Namespace) -> int:
     if not stable_version(args.version):
         raise ValueError("invalid publication version")
@@ -1550,16 +1615,11 @@ def _latest_flag(args: argparse.Namespace) -> int:
     )
     print("--latest=false" if newer_published else "--latest")
     return 0
-
-
-
 SPDX_PREDICATE = "https://spdx.dev/Document/v2.3"
 SPDX_BACKFILL_SCHEMA = 1
 SPDX_BACKFILL_KIND = "spdx-backfill-required"
 SPDX_RECEIPT_KIND = "spdx-backfill-receipt"
 _SPDX_MODULE: Any = None
-
-
 def _spdx_module() -> Any:
     """The canonical SPDX predicate helpers live in release-public-verify.py; import, never fork them."""
     global _SPDX_MODULE
@@ -1572,8 +1632,6 @@ def _spdx_module() -> Any:
         spec.loader.exec_module(module)
         _SPDX_MODULE = module
     return _SPDX_MODULE
-
-
 def _release_identity(repository: str, version: str) -> dict[str, Any]:
     raw = _command(["gh", "release", "view", f"v{version}", "--repo", repository,
                     "--json", "tagName,isDraft,isImmutable,databaseId,assets"])
@@ -1581,8 +1639,6 @@ def _release_identity(repository: str, version: str) -> dict[str, Any]:
     if not isinstance(document, dict):
         raise ValueError("release view did not return one object")
     return document
-
-
 def _spdx_subject(version: str, platform: str, archive: str, archive_digest: str, sbom: str,
                   sbom_digest: str | None, failure: str) -> dict[str, Any]:
     if platform not in SHIPPING_PLATFORMS:
@@ -1601,8 +1657,6 @@ def _spdx_subject(version: str, platform: str, archive: str, archive_digest: str
         raise ValueError("subject failure must be nonempty")
     return {"platform": platform, "archive": archive, "archive_digest": archive_digest,
             "sbom": sbom, "sbom_digest": sbom_digest, "failure": failure.strip()}
-
-
 def _spdx_obligation(args: argparse.Namespace) -> int:
     if not stable_version(args.version) or not _git_sha(args.source_sha) or args.release_id < 1:
         raise ValueError("SPDX obligation needs an exact version, source SHA and positive release ID")
@@ -1646,8 +1700,6 @@ def _spdx_obligation(args: argparse.Namespace) -> int:
                                    mode=0o644, durability="none")
     print("SPDX_BACKFILL_REQUIRED " + payload.strip())
     return 0
-
-
 def _spdx_backfill_plan(args: argparse.Namespace) -> int:
     if not stable_version(args.version) or not _git_sha(args.source_sha):
         raise ValueError("SPDX backfill plan needs an exact version and source SHA")
@@ -1702,8 +1754,6 @@ def _spdx_backfill_plan(args: argparse.Namespace) -> int:
                                    mode=0o644, durability="none")
     print(f"SPDX_BACKFILL_PLAN release_id={release_id} subjects={len(subjects)}")
     return 0
-
-
 def _spdx_backfill(args: argparse.Namespace) -> int:
     if not stable_version(args.version) or not _git_sha(args.source_sha) or args.release_id < 1:
         raise ValueError("SPDX backfill needs an exact version, source SHA and positive release ID")
@@ -1836,13 +1886,9 @@ def _spdx_backfill(args: argparse.Namespace) -> int:
                                    mode=0o644, durability="none")
     print("SPDX_BACKFILL_VERIFIED " + payload.strip())
     return 0
-
-
 def _release_asset_rows(repository: str, release_id: int) -> list[dict[str, Any]]:
     pages = _api(repository, f"releases/{release_id}/assets?per_page=100", paginate=True)
     return [row for page in pages for row in page]
-
-
 def _remote_asset_hash(repository: str, asset: dict[str, Any], directory: str) -> str:
     # Memory-capped run_bounded cannot serve here: the asset streams straight
     # to a temp file so arbitrarily large releases hash without bound.
@@ -1859,8 +1905,6 @@ def _remote_asset_hash(repository: str, asset: dict[str, Any], directory: str) -
         for chunk in iter(lambda: target.read(1024 * 1024), b""):
             digest.update(chunk)
         return digest.hexdigest()
-
-
 def _repair_release(args: argparse.Namespace) -> int:
     producer = _read_json(args.producer_run)
     _current_attempt(args.repository, producer)
@@ -1956,8 +2000,6 @@ def _repair_release(args: argparse.Namespace) -> int:
     _authorize_selection(args.repository, binding, notes, args.source_sha, args.version, binding["train_run_id"])
     print(f"RELEASE_ASSETS=complete source_sha={args.source_sha} version={args.version}")
     return 0
-
-
 def _validated_push_ack(args: argparse.Namespace) -> str:
     if not _git_sha(args.source_sha):
         raise ValueError("tag creation source is not an exact commit")
@@ -1967,18 +2009,12 @@ def _validated_push_ack(args: argparse.Namespace) -> str:
             or any(char in args.destination for char in "\r\n\t")):
         raise ValueError("tag creation destination is malformed")
     return read_creation_ack(args)
-
-
 def _require_created_ref(args: argparse.Namespace) -> int:
     _validated_push_ack(args)
     return 0
-
-
 def _require_attempt(args: argparse.Namespace) -> int:
     _current_attempt(args.repository, _read_json(args.run))
     return 0
-
-
 def _probe_source(args: argparse.Namespace) -> int:
     run, proof, index = _read_json(args.run), _read_json(args.proof), _read_json(args.index)
     artifacts = _read_json(args.artifacts)
@@ -2027,13 +2063,9 @@ def _probe_source(args: argparse.Namespace) -> int:
     _write_outputs({"source_sha": source, "version": version, "has_probe": str(bool(probes)).lower(),
                     "producer_attempt": str(run["run_attempt"])})
     return 0
-
-
 def _tag_creation_receipt(args: argparse.Namespace) -> int:
     ack = _validated_push_ack(args)
     return write_creation_receipt(args, _read_json(args.selection), ack)
-
-
 def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], titles: set[str],
                                 creators: dict[tuple[int, int], str], current: tuple[str, str]) -> None:
     """An empty run listing cannot authorize retry of an attempted remote effect."""
@@ -2081,8 +2113,6 @@ def _require_signing_unattempted(repository: str, rows: list[dict[str, Any]], ti
             keys = ("id", "path", "head_sha", "run_attempt", "run_started_at", "updated_at", "status", "conclusion")
             if any(after.get(key) != original.get(key) for key in keys):
                 raise ValueError("prior publisher changed during signing-attempt verification")
-
-
 def _recover_tag_creation(args: argparse.Namespace) -> int:
     """Recover only an immutable native publisher's previously acknowledged creation."""
     selection = _read_json(args.selection)
@@ -2165,8 +2195,6 @@ def _recover_tag_creation(args: argparse.Namespace) -> int:
     })
     print(f"TAG_RECOVERY=dispatched sign_run_id={run_id}")
     return 0
-
-
 def _existing_signing_run(repository: str, version: str, source: str, train_id: str) -> dict[str, Any] | None:
     """The cut's tag-ref signing run, if any was dispatched; a failed or foreign one is never redispatched."""
     signs = [row for row in _run_rows(repository, "release.yml")
@@ -2181,11 +2209,8 @@ def _existing_signing_run(repository: str, version: str, source: str, train_id: 
             or (sign["status"] == "completed" and sign.get("conclusion") != "success")):
         raise ValueError("existing signing run is failed or has different native authority; never redispatch")
     return sign
-
-
 def _dispatch_devid_sign(args: argparse.Namespace) -> int:
     """DEVID-SIGN-V1: the local signer's one non-idempotent effect, dispatched at most once per cut.
-
     A receipt is written before the POST and completed after it. A pending receipt whose run never appears
     is OUTCOME_UNKNOWN: the run may exist, so it is never replayed (dsr's crash-recovery receipt rule)."""
     selection = _read_json(args.selection)
@@ -2224,18 +2249,14 @@ def _dispatch_devid_sign(args: argparse.Namespace) -> int:
                                    mode=0o644, durability="none")
     print(f"DEVID_SIGN=dispatched sign_run_id={run_id} version={version} darwin_sha256={args.darwin_sha256}")
     return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-
     for command in ("dispatch-long", "verify-long-source"):
         long = commands.add_parser(command)
         for flag in ("repository", "version", "source-sha", "release-id", "publisher-run-id", "publisher-attempt"):
             long.add_argument(f"--{flag}", required=True)
         long.set_defaults(func=_long_publication)
-
     preflight = commands.add_parser("preflight")
     preflight.add_argument("--ci-runs", required=True)
     preflight.add_argument("--candidate-run", default="")
@@ -2246,7 +2267,6 @@ def main(argv: list[str] | None = None) -> int:
     preflight.add_argument("--repository", required=True)
     preflight.add_argument("--ci-sha", default="")
     preflight.set_defaults(func=_preflight)
-
     validate = commands.add_parser("validate-index")
     validate.add_argument("--proof", required=True)
     validate.add_argument("--index", required=True)
@@ -2255,7 +2275,6 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--base-version", required=True)
     validate.add_argument("--run-id", default="")
     validate.set_defaults(func=_validate_index)
-
     verify = commands.add_parser("verify-archive")
     verify.add_argument("--index", required=True)
     verify.add_argument("--platform", required=True)
@@ -2271,8 +2290,6 @@ def main(argv: list[str] | None = None) -> int:
     allocation.add_argument("--qualification-attempt", type=int, required=True)
     allocation.add_argument("--timeout", type=int, default=180)
     allocation.set_defaults(func=_require_allocation)
-
-
     promotion = commands.add_parser("promotion")
     promotion.add_argument("--repository", required=True)
     promotion.add_argument("--source-sha", required=True)
@@ -2282,8 +2299,6 @@ def main(argv: list[str] | None = None) -> int:
     latest.add_argument("--repository", required=True)
     latest.add_argument("--version", required=True)
     latest.set_defaults(func=_latest_flag)
-
-
     index = commands.add_parser("verify-index")
     for flag in ("proof", "index", "omp-config", "source-sha", "version"):
         index.add_argument(f"--{flag}", required=True)
@@ -2293,51 +2308,42 @@ def main(argv: list[str] | None = None) -> int:
         final.add_argument(f"--{flag}", required=True)
     final.add_argument("--phase", choices=("qualify", "sign"), required=True)
     final.set_defaults(func=_verify_final)
-
     repair = commands.add_parser("repair-release")
     for flag in ("repository", "version", "source-sha", "index", "archives", "sboms", "notes", "producer-run", "binding"):
         repair.add_argument(f"--{flag}", required=True)
     repair.set_defaults(func=_repair_release)
-
     created = commands.add_parser("require-created-ref")
     for flag in ("ack", "source-sha", "version", "destination"):
         created.add_argument(f"--{flag}", required=True)
     created.add_argument("--push-status", type=int, required=True)
     created.set_defaults(func=_require_created_ref)
-
     receipt = commands.add_parser("tag-creation-receipt")
     for flag in ("ack", "source-sha", "version", "destination", "selection", "repository",
                  "publisher-id", "publisher-attempt", "output"):
         receipt.add_argument(f"--{flag}", required=True)
     receipt.add_argument("--push-status", type=int, required=True)
     receipt.set_defaults(func=_tag_creation_receipt)
-
     recover = commands.add_parser("recover-tag-creation")
     for flag in ("repository", "selection", "notes", "publisher-id", "publisher-attempt"):
         recover.add_argument(f"--{flag}", required=True)
     recover.set_defaults(func=_recover_tag_creation)
-
     devid = commands.add_parser("dispatch-devid-sign")
     for flag in ("repository", "selection", "notes", "darwin-sha256", "receipt-dir"):
         devid.add_argument(f"--{flag}", required=True)
     devid.set_defaults(func=_dispatch_devid_sign)
-
     current = commands.add_parser("require-attempt")
     current.add_argument("--repository", required=True)
     current.add_argument("--run", required=True)
     current.set_defaults(func=_require_attempt)
-
     probe = commands.add_parser("probe-source")
     for flag in ("repository", "run", "proof", "index", "omp-config", "artifacts", "event-run-id", "event-sha"):
         probe.add_argument(f"--{flag}", required=True)
     probe.add_argument("--event-attempt", type=int, required=True)
     probe.set_defaults(func=_probe_source)
-
     notes_floor = commands.add_parser("notes-floor")
     notes_floor.add_argument("--repository", required=True)
     notes_floor.add_argument("--source-sha", required=True)
     notes_floor.set_defaults(func=_notes_floor)
-
     obligation = commands.add_parser("spdx-obligation")
     obligation.add_argument("--repository", required=True)
     obligation.add_argument("--version", required=True)
@@ -2348,7 +2354,6 @@ def main(argv: list[str] | None = None) -> int:
     obligation.add_argument("--subject", action="append", default=[])
     obligation.add_argument("--output", required=True)
     obligation.set_defaults(func=_spdx_obligation)
-
     plan = commands.add_parser("spdx-backfill-plan")
     plan.add_argument("--repository", required=True)
     plan.add_argument("--version", required=True)
@@ -2357,7 +2362,6 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--matrix-output", required=True)
     plan.add_argument("--failure", default="spdx attestation backfill")
     plan.set_defaults(func=_spdx_backfill_plan)
-
     backfill = commands.add_parser("spdx-backfill")
     backfill.add_argument("--repository", required=True)
     backfill.add_argument("--version", required=True)
@@ -2368,11 +2372,10 @@ def main(argv: list[str] | None = None) -> int:
     backfill.add_argument("--sboms", required=True)
     backfill.add_argument("--receipt", required=True)
     backfill.set_defaults(func=_spdx_backfill)
-
     drive = commands.add_parser("drive")
     drive.add_argument("--repository", required=True)
     drive.add_argument("--train-id", required=True)
-    drive.add_argument("--stage", choices=("prepare", "dispatch", "watch"), required=True)
+    drive.add_argument("--stage", choices=("admit", "prepare", "dispatch", "watch"), required=True)
     drive.add_argument("--plan", required=True)
     drive.add_argument("--train-attempt", required=True)
     drive.add_argument("--allocation-artifact-id", default="")
@@ -2381,11 +2384,8 @@ def main(argv: list[str] | None = None) -> int:
     drive.add_argument("--rehearsal", choices=("true", "false"), default="false")
     drive.add_argument("--timeout", type=int, default=7200)
     drive.set_defaults(func=_drive)
-
     args = parser.parse_args(argv)
     return args.func(args)
-
-
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
