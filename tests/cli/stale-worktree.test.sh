@@ -37,7 +37,7 @@ only_stale_member() {
 		[ -f "$member" ] || continue
 		case "$member" in
 			*/commit-msg/49-omp-kit-stale-worktree | */commit-msg/stale_worktree_hunks.py | */commit-msg/kitlib-tmp.sh | \
-			*/commit-msg/gate-event.sh | */commit-msg/gate_event_replay.py | */commit-msg/kitlib_jsonl.py | \
+			*/commit-msg/gate-event.sh | */commit-msg/gate_event_replay.py | */commit-msg/gate_registry.py | */commit-msg/kitlib_jsonl.py | \
 			*/commit-msg/kitlib_lock.py | */commit-msg/kitlib_run.py | */commit-msg/kitlib_tmp.py | */commit-msg/pysafe.py) ;;
 			*) rm -f "$member" ;;
 		esac

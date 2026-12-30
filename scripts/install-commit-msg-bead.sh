@@ -335,6 +335,7 @@ kitlib_tmp reference-transaction kitlib-tmp.sh scripts/kitlib-tmp.sh -x
 kitlib_tmp reference-transaction kitlib-findings.sh scripts/kitlib-findings.sh -x
 gate_event commit-msg gate-event.sh scripts/gate-event.sh +x
 gate_event commit-msg gate_event_replay.py scripts/gate_event_replay.py -x
+gate_event commit-msg gate_registry.py scripts/gate_registry.py -x
 gate_event commit-msg cc-credential-shapes.v1.json src/cc-credential-shapes.v1.json -x
 gate_event commit-msg secret-output-policy.v1.json src/secret-output-policy.v1.json -x
 gate_event commit-msg kitlib_run.py scripts/kitlib_run.py -x
@@ -452,7 +453,6 @@ tracked_helper_rows() {
 $(installation_manifest)
 EOF
 }
-
 # exclude_render REL FILE: FILE with the marked block replaced in place (or
 # appended); every other line is kept. Fails on a duplicated or unterminated block.
 exclude_render() {

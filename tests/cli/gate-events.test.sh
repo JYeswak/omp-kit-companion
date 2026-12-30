@@ -215,7 +215,7 @@ with owned_tmp('gate-event-replay') as scratch:
     assert zero['kind'] != 'refuse' and zero['rc'] == 0
     # Installed recorder retains the same context without any source checkout imports.
     installed = base / 'installed'; installed.mkdir()
-    for name in ('gate-event.sh', 'gate_event_replay.py', 'kitlib_jsonl.py', 'kitlib_lock.py', 'kitlib_run.py', 'pysafe.py'):
+    for name in ('gate-event.sh', 'gate_event_replay.py', 'gate_registry.py', 'kitlib_jsonl.py', 'kitlib_lock.py', 'kitlib_run.py', 'pysafe.py'):
         shutil.copyfile(root / 'scripts' / name, installed / name)
     shutil.copyfile(root / 'src' / 'cc-credential-shapes.v1.json', installed / 'cc-credential-shapes.v1.json')
     shutil.copyfile(root / 'src' / 'secret-output-policy.v1.json', installed / 'secret-output-policy.v1.json')
