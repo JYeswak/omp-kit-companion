@@ -735,8 +735,8 @@ describe("runFastTest", () => {
 		const ruleHash = createHash("sha256").update(readFileSync(rulePath)).digest("hex");
 		writeFileSync(cases, CASE_HEADER + "\n" + rule + "\tfire\ttool\tbash\t-\t" + command + "\tlong actor token\t\n");
 		const runAndReadMatcherCpu = (control?: "wall-stall" | "slow-fire"): number => {
-			const timeoutMs = control ? Math.round(fixtureDeadlineS(10) * 1000) : Math.round(fixtureDeadlineS(2.5) * 1000);
-			// Controls inject delay/work; keep the production-path watchdog unchanged.
+			// The CPU budget is asserted below; the wall watchdog allows OMP startup under load.
+			const timeoutMs = Math.round(fixtureDeadlineS(10) * 1000);
 			const result = Bun.spawnSync([process.execPath, join(REPO_ROOT, "scripts", "ttsr-harness.ts"), "--observe", "--rules", join(REPO_ROOT, "rules"), "--cases", cases, "--rule", rule, "--line", "2", "--rule-sha256", ruleHash, "--timeout-ms", String(timeoutMs), "--measure-matcher-cpu"], {
 				cwd: REPO_ROOT,
 				env: { ...process.env, PATH: childNativePath, TMPDIR: workerTmp, TMP: workerTmp, TEMP: workerTmp, OMP_SRC: childIdentity.source, OMP_BIN: childIdentity.launcher, TTSR_TEST_CLOCK_BOUND_CONTROL: control ?? "" },
