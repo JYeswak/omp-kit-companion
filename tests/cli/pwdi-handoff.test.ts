@@ -39,16 +39,17 @@ async function fixture() {
 	await git(["init", "-q", "-b", "main"]);
 	await git(["config", "user.name", "Fixture"]);
 	await git(["config", "user.email", "fixture@invalid.example"]);
-	await git(["commit", "--allow-empty", "-q", "-m", "owned native fixture", "-m", "Bead: pw-trailer", "-m", `Agent: ${AUTHOR}`]);
+	mkdirSync(join(repo, "tests"));
+	writeFileSync(join(repo, "payload.txt"), "preserved\n");
+	writeFileSync(join(repo, "tests/replay.sh"), "#!/bin/sh\n[ -f payload.txt ]\n", { mode: 0o755 });
+	await git(["add", "payload.txt", "tests/replay.sh"]);
+	await git(["commit", "-q", "-m", "owned native fixture", "-m", "Bead: pw-trailer", "-m", `Agent: ${AUTHOR}`]);
 	await git(["remote", "add", "origin", origin]);
 	await git(["push", "-q", "--set-upstream", "origin", "main"]);
 	const published = await git(["rev-parse", "HEAD"]);
 	const db = join(repo, ".beads/beads.db");
 	const br = (args: string[]) => checked([backend, "--db", join(repo, ".beads/beads.db"), "--no-auto-import", "--no-auto-flush", ...args]);
 	await br(["init", "--prefix", "pw", "--actor", AUTHOR]);
-	mkdirSync(join(repo, "tests"));
-	writeFileSync(join(repo, "payload.txt"), "preserved\n");
-	writeFileSync(join(repo, "tests/replay.sh"), "#!/bin/sh\n[ -f payload.txt ]\n", { mode: 0o755 });
 	// Most beads carry an optional lesson; the no-lesson controls must still hand off.
 	const assigneeOf = (name: string) => name === "trailer" || name === "other" ? "OtherBuilder" : AUTHOR;
 	const records = ["owned", "trailer", "other", "nolesson", "inline", "missing"].map((name, index) => ({
