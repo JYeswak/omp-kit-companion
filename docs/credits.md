@@ -54,6 +54,9 @@ whose work it is, and where to get it.
 | `docker` | Docker, Inc. | Contributors' pinned shellcheck container | <https://docs.docker.com> |
 | `omp` | can1357 / oh-my-pi | Runs the matcher, the rules and the models the kit addresses | <https://github.com/can1357/oh-my-pi> |
 | `tern` | Stencil (stencil-hq) | Terminal host; seats address as `tern:<id>` | <https://github.com/stencil-hq/tern-sdk> |
+| `node` | OpenJS Foundation | JavaScript runtime for contributor tooling and the TypeScript type floor | <https://nodejs.org> |
+| `tsc` | Microsoft (TypeScript) | TypeScript type check | <https://www.typescriptlang.org> |
+| `vb` | Vercel | Board tasks, messages and seat identity | <https://www.npmjs.com/package/@vercel/board> |
 
 Licenses stay with each project. Most of Jeffrey's public repositories carry `MIT License (with
 OpenAI/Anthropic Rider)` (SPDX `LicenseRef-MIT-OpenAI-Anthropic-Rider`), which permits our use and

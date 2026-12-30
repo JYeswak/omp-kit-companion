@@ -1,0 +1,1 @@
+- `doctor` and the new `doctor --scope tools` report installed/absent state and resolved path for `gh`, `git`, `python3`, `node`, `tsc`, `vb`/Board, documented external tools and the existing stack tools, and no longer treat shell builtins such as `fg` as installed executables.

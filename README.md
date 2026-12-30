@@ -502,7 +502,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml`; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
 | `omp-kit prior-art` | `prior-art search\|blind BEAD` | Receipt; blind second search | `omp-kit prior-art search x` |
-| `omp-kit verify` | `verify BEAD --export SHA` · `verify --record COMMAND [--expect-text TEXT]` · `verify --live-readback --all` | Non-author close after exact-export replay; another-bead export needs BEAD+export approval and close-gate pass. Active need `in_review`; open works. `--record` proposes a box; `--expect-text` requires output. `--live-readback --all` checks fleet repos with read-only allowlisted replays. | `omp-kit verify x` |
+| `omp-kit verify` | `verify BEAD --export SHA` · `verify --record COMMAND [--expect-text TEXT]` · `verify --live-readback --all` | Non-author close after exact-export replay; another-bead export needs approval and close-gate pass. `--record` proposes a box; `--expect-text` requires output; `--live-readback --all` checks fleet repos. | `omp-kit verify x` |
 | `omp-kit verify migration-count` | `verify migration-count --tracker PATH [--tracker PATH ...] [--json]` | Count active acceptance boxes needing an explicit outcome. Reads trackers without syncing or executing them; unreadable trackers count nothing. | `omp-kit verify migration-count --tracker ~/Developer/omp-kit --json` |
 | `omp-kit verify ledger` | `verify ledger rebind --reason volume-migration` | Rebind from Time Machine originals, or use `--new-epoch` to archive the old pages and mark earlier coverage unknown. | `omp-kit verify ledger rebind --help` |
 | `omp-kit slice-verify` | `slice-verify --overlay PATH [--test FILE...]` | Base-vs-overlay verdict | `omp-kit slice-verify --overlay src/next.ts --test tests/cli/next.test.ts` |
@@ -619,6 +619,7 @@ A load failure traced to a declared dependency outside the export reports
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
 | `--scope checkouts` | Checkout orphans, lost commits, growth and bytes | `omp-kit doctor --scope checkouts --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
+| `--scope tools` | Tool states and paths | `omp-kit doctor --scope tools --json` |
 | `--scope dicklesworthstone` | Installed agent tools (`ntm`, `br`, `caam`, ...) behind their latest release | |
 | `--scope beads` | Acceptance criteria kept in their dedicated field | `omp-kit doctor --scope beads --project PATH` |
 | `--scope reservations` | Exclusive Agent Mail holds past the age limit | `omp-kit doctor --scope reservations --project PATH` |
