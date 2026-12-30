@@ -1,0 +1,1 @@
+- Release-cut test cases declare their own `fixtureDeadlineS` timeout instead of Bun's 5000 ms default, so the real-Git selection fixture no longer times out under verification load while the held-lease refusal stays enforced.

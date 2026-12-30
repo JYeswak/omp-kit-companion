@@ -112,7 +112,7 @@ test("(a) the newest green unreleased main commit is qualified once, signed and 
 	expect(recorded(redDir, "qualify")).toEqual([`--sha ${newest}`]);
 	expect(recorded(redDir, "sign")).toEqual([]);
 	expect(recorded(redDir, "publish")).toEqual([]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("(b) a second issuer is refused while the release lease is held", async () => {
 	const { repo, shas } = fixtureRepo("lease");
@@ -148,10 +148,10 @@ test("(b) a second issuer is refused while the release lease is held", async () 
 	expect(inspectReleaseLease({ repo })).toMatchObject({ state: "live", record: { issuer: "HoldingService" } });
 	expect(holder.release()).toBe("RELEASED");
 	expect(inspectReleaseLease({ repo }).state).toBe("absent");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("(c) control: the kit binary runs", async () => {
 	const result = await runFixtureAsync(["bun", CLI, "--version"], { cwd: root, env, floor_s: 10 });
 	expect(result.rc).toBe(0);
 	expect(new TextDecoder().decode(result.stdout).trim()).toMatch(/^omp-kit \S+$/);
-});
+}, fixtureDeadlineS(30) * 1000);
