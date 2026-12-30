@@ -10,7 +10,7 @@ import { privateLock, tryPrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts"; import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
-import { ownedTmpRoot } from "./kitlib/tmp.ts";
+import { ownedTmpRoot } from "./kitlib/tmp.ts"; import { directoryContainsGitMarker, isCheckoutKitExportRoot, pathHasGitEntry } from "./scratch-move.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
 import { ensureStateRootDir, stateRefusalPatch, stateRefusalSuffix } from "./state-root.ts";
@@ -77,7 +77,7 @@ const SESSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z-]{7,63}$/;
 const PURPOSE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const EXPIRES_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z)?$/;
 const HOLD_MAX_MS = 14 * 86_400_000;
-const RELEASE_FILE = ".omp-kit-release";
+export const RELEASE_FILE = ".omp-kit-release";
 const QUARANTINE_IDLE_MS = 72 * 3600 * 1000;
 /** While the disk is at RECLAIM pressure (free <= 20%), an unowned dir idle this long with no open fds is
  * quarantined instead of waiting out the 72 h bound (J-2026-10-22-03: 26 GB of dead unowned exports and probe
@@ -1294,7 +1294,7 @@ export function defaultRunner(args: readonly string[], opts?: Parameters<Scratch
 	}
 }
 
-function readText(path: string): string | null {
+export function readText(path: string): string | null {
 	try {
 		return readFileSync(path, "utf8");
 	} catch {
@@ -1677,7 +1677,7 @@ function sourceStageMatches(dir: string, owner: ScratchOwner | null = null): boo
 }
 
 /** Bind repository scratch, or private runtime work to the native caller's release identity. */
-function ownerMatchesScratchRoot(owner: ScratchOwner, root: string, dir: string, deps: InspectDeps): boolean {
+export function ownerMatchesScratchRoot(owner: ScratchOwner, root: string, dir: string, deps: InspectDeps): boolean {
 	if (!isAbsolute(owner.repo)) return false;
 	if (isSourceStageRoot(root, deps.home)) return sourceStageMatches(dir, owner);
 	// WORKROOTLEAK1: a gate leftover binds to its canonical fallback root and its own structural record, before the
@@ -2473,7 +2473,7 @@ export function resolveScratchRootEntries(home: string, purpose: "discovery" | "
 export function resolveScratchRoots(home: string, purpose?: "discovery" | "retirement"): string[] {
 	return resolveScratchRootEntries(home, purpose).map(entry => entry.root);
 }
-function scratchRootForDirectory(dir: string, home: string): string | null {
+export function scratchRootForDirectory(dir: string, home: string): string | null {
 	const resolvedDir = resolve(dir);
 	for (const root of resolveScratchRoots(home, "retirement")) {
 		const candidate = resolve(root);
@@ -3883,7 +3883,7 @@ function verifyTransfer(dir: string, home: string, owner: ScratchOwner, ref: str
 }
 
 function releaseBinRefusal(dir: string, home: string, owner: ScratchOwner, opts: ScratchReleaseOptions, deps: InspectDeps): TransferRefusal | null {
-	if (owner.bin === "hold" || opts.bin === "hold") return { reason: "hold-is-declared-at-creation" };
+	if (owner.bin === "hold" || opts.bin === "hold") return { reason: "hold-is-declared-at-creation" }; if (opts.bin !== "evidence" && directoryContainsGitMarker(dir)) return transferRefusal("directory-contains-git-repo", "a directory containing .git is a repository/worktree; repositories stay with Joshua. Only --bin evidence with a committed and pushed reference may retire it");
 	if (isTransferBin(owner.bin) && owner.bin !== opts.bin)
 		return transferRefusal(`release with the owner-declared ${owner.bin} bin and a complete copy`);
 	if (opts.bin === undefined) return opts.ref === undefined ? null : { reason: "ref-without-bin" };
@@ -3897,7 +3897,7 @@ function releaseBinRefusal(dir: string, home: string, owner: ScratchOwner, opts:
 /** A drifted release marker can protect data, but cannot authorize its deletion. */
 function transferForRetirement(dir: string, home: string, owner: ScratchOwner | null,
 	released: ReleaseRecord | null, deps: InspectDeps): TransferResult | null {
-	if (owner?.bin === "hold" && released !== null) return transferRefusal("release cannot discharge an owner-declared hold");
+	if (owner?.bin === "hold" && released !== null) return transferRefusal("release cannot discharge an owner-declared hold"); if (released?.bin !== "evidence" && owner?.bin !== "evidence" && directoryContainsGitMarker(dir)) return transferRefusal("directory-contains-git-repo", "a directory containing .git is a repository/worktree; repositories stay with Joshua. Only --bin evidence with a committed and pushed reference may retire it");
 	if (!isTransferBin(released?.bin) && (released !== null ? !isTransferBin(owner?.bin) : !needsTransfer(dir, owner))) return null;
 	if (!released || !isTransferBin(released.bin) || (isTransferBin(owner?.bin) && owner.bin !== released.bin))
 		return transferRefusal("the retained evidence requires an inode-bound release with its declared bin");
@@ -3909,7 +3909,7 @@ function transferChanged(proof: TransferResult | null, dir: string): boolean {
 }
 
 function needsTransfer(dir: string, owner: ScratchOwner | null): boolean {
-	if (isTransferBin(owner?.bin)) return true;
+	if (isTransferBin(owner?.bin)) return true; if (owner?.bin !== "evidence" && pathHasGitEntry(dir)) return true;
 	const path = join(dir, RELEASE_FILE);
 	try {
 		const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -5725,7 +5725,7 @@ export function inspectOne(dir: string, root: string, deps: InspectDeps, nameReq
 	// inherited view), so a checkout-rooted dir is never a cleanup candidate here: the checkout's opener owns it,
 	// and `ovnfs rm` removes everything inside it, ignored files included. The SKIP names the owning checkout.
 	const checkoutName = scratchRootCheckoutName(root, deps);
-	if (checkoutName !== null) {
+	if (checkoutName !== null && !(readOwner(dir).owner !== null && isCheckoutKitExportRoot(dir, readOwner(dir).owner!))) {
 		// REAPTIMEOUT1: the verdict needs no size. A checkout view is not reaper-owned bytes (summarizeScratch never counts it
 		// per root) and no decision reads this row's bytes, yet walking it was the whole cost of a run: 11,458 such dirs
 		// (351 GB of logical bytes across 20+ NFS-served checkouts) took 690 s to plan and held the scheduled run past its
