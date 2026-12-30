@@ -1,0 +1,1 @@
+- `prior-art` help, schema, capabilities, quickstart and examples now show the placeholder bead `br-123` instead of an internal tracker id.

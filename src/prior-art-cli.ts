@@ -41,7 +41,7 @@ export const PRIOR_ART_SEARCH_SUBCOMMAND: Command = {
 		...commonFlags,
 		{ name: "--term", value: "TERM", repeatable: true, description: "Author-added search term; repeat for more terms" },
 	],
-	example: "omp-kit prior-art search ompkit-abc --actor Builder --json",
+	example: "omp-kit prior-art search br-123 --actor Builder --json",
 	runnable: false,
 	dataSchema: receiptData,
 };
@@ -55,7 +55,7 @@ export const PRIOR_ART_BLIND_SUBCOMMAND: Command = {
 		...commonFlags,
 		{ name: "--miss", value: "DECISION:CANDIDATE", repeatable: true, description: "A candidate the author missed: ADOPT:candidate or EXTEND:candidate; repeat for each" },
 	],
-	example: "omp-kit prior-art blind ompkit-abc --actor Reviewer --miss 'ADOPT:ovnfs prune --idle' --json",
+	example: "omp-kit prior-art blind br-123 --actor Reviewer --miss 'ADOPT:ovnfs prune --idle' --json",
 	runnable: false,
 	dataSchema: receiptData,
 };
@@ -65,7 +65,7 @@ export const PRIOR_ART_COMMAND: Command = {
 	description: "Prior-art search receipts: run the bounded battery from a bead's title/WHAT/WHY, post a sha256-sealed receipt, and run a non-author blind second search before BUILD or large EXTEND claims",
 	usage: "prior-art search|blind BEAD [FLAGS]",
 	flags: [],
-	example: "omp-kit prior-art search ompkit-abc --actor Builder --json",
+	example: "omp-kit prior-art search br-123 --actor Builder --json",
 	runnable: false,
 	subcommands: [PRIOR_ART_SEARCH_SUBCOMMAND, PRIOR_ART_BLIND_SUBCOMMAND],
 };
