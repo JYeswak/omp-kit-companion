@@ -168,6 +168,13 @@ test("CHECKOUTLIFECYCLE1 stamp roundtrip, path, and command matcher", () => {
 	expect(checkoutCreationCommand("env -C /isolated ovnfs ls --json")).toBeUndefined();
 	expect(checkoutCreationCommand("env -C /isolated echo new --name x")).toBeUndefined();
 	expect(checkoutCreationCommand("\"$editor\" --version")).toBeUndefined();
+	for (const command of [
+		`tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; omp-kit scratch new --label x --json`,
+		`tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; omp-kit scratch new --label x --json`,
+		`tmp=$(mktemp -d); trap "rm -rf $tmp" EXIT; mkdir -p "$tmp/new"; omp-kit scratch new --label x --json`,
+	]) expect(checkoutCreationCommand(command)).toBeUndefined();
+	expect(checkoutCreationCommand("trap 'ovnfs new --name x' EXIT")).toHaveProperty("refusal");
+	expect(checkoutCreationCommand("tmp=$(mktemp -d); trap \"rm -rf $tmp\" EXIT; ovnfs new --name x")).toHaveProperty("refusal");
 });
 
 test("CHECKOUTLIFECYCLE1 recordCreatedCheckout stamps only successful ovnfs new output", async () => {
@@ -244,6 +251,8 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 		expect((blocked as { reason?: string } | undefined)?.reason).toContain("oldest: c0");
 		const allowed = await toolCall?.({ toolName: "bash", input: { command: "ovnfs ls --json" } }, ctx);
 		expect(JSON.stringify(allowed ?? {})).not.toContain("OVNFSLEAK1 cap");
+		const scratch = await toolCall?.({ toolName: "bash", toolCallId: "scratch-trap", input: { command: "tmp=$(mktemp -d); trap \"rm -rf $tmp\" EXIT; omp-kit scratch new --label x --json" } }, ctx);
+		expect(JSON.stringify(scratch ?? {})).not.toContain("OVNFSLEAK1 cap");
 		for (const [index, childRows] of children.entries()) {
 			const childCtx = { cwd, sessionManager: { getSessionId: () => childRows[0]!.session! } };
 			if (index === 0) {
