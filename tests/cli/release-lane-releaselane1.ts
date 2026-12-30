@@ -6,7 +6,7 @@ import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { configure, fixture, invoke } from "./heavy-fixtures.ts";
 import { hostPreflight, releaseShellArg } from "./release-local-fixture.ts";
 
-afterAll(cleanupAllOwnedTmp);
+afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(30) * 1000);
 
 const ROOT = join(import.meta.dir, "..", "..");
 const HELPER = process.env.RELEASE_LOAD_WAIT ?? join(ROOT, "scripts/release-load-wait.sh");
