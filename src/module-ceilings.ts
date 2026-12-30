@@ -46,9 +46,9 @@ export function formatModuleCeilings(ceilings: readonly ModuleCeiling[], max: nu
 	return ceilings.map((ceiling) => ceilingSentence(ceiling, max));
 }
 
-/** Worst-case sentences for the pre-spend budget probe: every owned path over cap with a wide count. */
+/** Worst-case sentences for the pre-spend budget probe: every judged owned path over cap with a wide count. */
 export function worstCaseCeilingSentences(paths: readonly string[], max: number = MODULE_CEILING_MAX_LINES): string[] {
-	return paths.map((path) => ceilingSentence({ path, parentLines: 9999999 }, max));
+	return paths.filter(isCeilingJudged).map((path) => ceilingSentence({ path, parentLines: 9999999 }, max));
 }
 
 type LineCounts = ReadonlyMap<string, number | null> | Record<string, number | null>;

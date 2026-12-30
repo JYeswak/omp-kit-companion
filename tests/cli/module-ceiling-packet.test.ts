@@ -15,6 +15,7 @@ import {
 	moduleCeilingProblem,
 	moduleCeilingReworkReason,
 	MODULE_CEILING_MAX_LINES,
+	worstCaseCeilingSentences,
 } from "../../src/module-ceilings.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
@@ -73,6 +74,22 @@ test("ceiling in packet: the builder packet lists each owned over-cap file with 
 	expect(moduleCeilingProblem(ceilings, { "src/bead-pipeline.ts": 7894 })).toBeNull();
 	expect(moduleCeilingProblem(ceilings, { "src/bead-pipeline.ts": 7895 })).toContain("grew from 7894 to 7895 lines");
 	expect(moduleCeilingFindings(ceilings, {})).toEqual([]);
+});
+
+test("worst case ceiling: 53 owned paths with 1 judged produce one sentence and keep the packet in budget", () => {
+	const paths = ["src/only-judged.ts", ...Array.from({ length: 52 }, (_, i) => `docs/note-${i}.md`)];
+	expect(paths).toHaveLength(53);
+	const worst = worstCaseCeilingSentences(paths);
+	expect(worst).toHaveLength(1);
+	expect(worst[0]).toContain("src/only-judged.ts");
+	expect(worst[0]).toContain("9999999");
+	// Mapping every owned path would blow the 4096-byte builder packet budget before any spend.
+	const everyPath = paths.map((path) => ceilingSentence({ path, parentLines: 9999999 }));
+	expect(() => buildBeadPacket(packetInput({ moduleCeilings: everyPath }))).toThrow(/over the 4096 budget/);
+	const { packet, bytes } = buildBeadPacket(packetInput({ moduleCeilings: worst }));
+	expect(packet.moduleCeilings).toEqual(worst);
+	expect(bytes).toBeLessThanOrEqual(4096);
+	expect(bytes).toBeLessThan(new TextEncoder().encode(JSON.stringify(everyPath)).length);
 });
 
 function fixtureGit(h: Harness, dir: string, ...args: string[]): string {
