@@ -16,7 +16,7 @@ import { cpus, loadavg, tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts";
+import { COMMANDS as BASE_COMMANDS, GLOBAL_FLAGS, REFUSAL_DATA_SCHEMA, commandFlags, findCommand as findRegisteredCommand, type Command, type Flag } from "./commands.ts"; import { commitHelpTopic } from "./commit-help.ts";
 import { RELEASE_DATA } from "./release-assets.ts";
 import { siteCatalogCommand, siteCheckCommand, siteCreditsCommand, siteCommand, siteMetricsCommand, siteNewCommand, sitePublishCommand, siteRenderCommand, siteReviewCommand, siteScoreCommand, siteSelftestCommand, siteVisualCommand } from "./site.ts";
 import { integrationsWorkRoot, ownedTmp, type OwnedTmp } from "./kitlib/tmp.ts";
@@ -6517,9 +6517,9 @@ async function dispatch(request: ParsedCommand, version: string): Promise<CliRes
 	if (command.name === "help") {
 		const words = request.argument?.split(" ") ?? [];
 		const top = words.length ? findCommand(words[0] ?? "") : undefined;
-		const topic = words.length === 2 ? findCommand(words[1] ?? "", top?.subcommands) : top;
-		if (words.length && !topic) return refusal("UNKNOWN_TOPIC", `Unknown help topic: ${request.argument}`, "Run omp-kit --help for exact topics.");
-		return { code: 0, data: { text: help(topic, words.length === 2 ? top : undefined) }, verification: "PERFORMED" };
+		const topic = words.length === 2 ? findCommand(words[1] ?? "", top?.subcommands) : top; const commitTopic = commitHelpTopic(words);
+		if (words.length && !topic && !commitTopic) return refusal("UNKNOWN_TOPIC", `Unknown help topic: ${request.argument}`, "Run omp-kit --help for exact topics.");
+		return { code: 0, data: { text: commitTopic ?? help(topic, words.length === 2 ? top : undefined) }, verification: "PERFORMED" };
 	}
 	if (command.name === "doctor" && flags.has("--fleet") && flags.get("--scope") !== "work") return refusal("INVALID_FLAG", "--fleet is only valid for doctor --scope work", "Use omp-kit doctor --scope work --fleet.");
 	if (command.name === "doctor" && flags.has("--stranded-only") && flags.get("--scope") !== "work") return refusal("INVALID_FLAG", "--stranded-only is only valid for doctor --scope work", "Use omp-kit doctor --scope work --stranded-only.");
