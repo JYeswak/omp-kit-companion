@@ -61,7 +61,7 @@ function stopFile(dir: string, key: string): Record<string, unknown> {
 }
 
 function status(h: Harness, flags: Record<string, string | true> = {}): Promise<{ code: number; data: Record<string, unknown> }> {
-	return h.run("andon status", { "--result-dir": h.resultDir, ...flags });
+	return h.run("andon status", { "--result-dir": h.resultDir, "--repo": h.repo, ...flags });
 }
 
 function stop(h: Harness, flags: Record<string, string | true>): Promise<{ code: number; data: Record<string, unknown> }> {
@@ -268,6 +268,7 @@ test("status never borrows a countermeasure from a different stop or a duplicate
 test("tracker status only accepts an exact unambiguous countermeasure in the requested repo", async () => {
 	const h = await makeHarness();
 	const countermeasure = "kit-fix";
+	h.registerTracker(h.repo, [countermeasure]);
 	expect((await stop(h, { "--bead": "kit-b1", "--state": "BLOCKED:x", "--countermeasure": countermeasure })).code).toBe(0);
 	const report = async (repo: string) => asStatus((await status(h, { "--repo": repo })).data).stopped[0]?.countermeasure;
 	const row = { id: countermeasure, status: "closed" };

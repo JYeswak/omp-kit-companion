@@ -576,6 +576,11 @@ async function awaitCheckoutVisible(ledger: PipelineLedger, env: Env, checkoutPa
 	if (waited) event(ledger, `checkout ${checkoutPath} became visible after ${String(Date.now() - started)}ms`);
 }
 
+/** Run the tracker CLI in the run's repository: `br` locates its tracker from the process directory, so every driver call passes `--repo`'s directory as cwd. */
+function brRun(env: Env, repo: string | undefined, argv: readonly string[], timeoutS: number): Promise<ChildRun> {
+	return sh([bin(env, "PIPELINE_BR", "br"), ...argv], { env, timeoutS, cwd: repo });
+}
+
 /** `sh` for a process the driver starts in a role checkout: a spawn that fails ENOENT is a recorded BLOCKED:spawn-failed, never an unhandled exception. */
 async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promise<ChildRun> {
 	try {
@@ -1283,7 +1288,7 @@ async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: num
 		event(ledger, detail);
 		return { ok: false, detail };
 	}
-	const fields = await readBeadFields(env, ledger.bead, timeoutS);
+	const fields = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 	const evaluation = evaluatePlanGate({
 		repoRoot: ledger.repo, mission: planConfig.mission, planPath: planConfig.planPath,
 		beadExternalRef: fields.externalRef ?? null, beadId: ledger.bead, seat: ledger.seat, tuning,
@@ -1561,7 +1566,7 @@ async function removeCheckout(
 }
 
 async function postBeadComment(env: Env, ledger: PipelineLedger, text: string, timeoutS: number): Promise<void> {
-	const comment = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "add", ledger.bead, text, "--actor", ledger.seat], { env, timeoutS });
+	const comment = await brRun(env, ledger.repo, ["comments", "add", ledger.bead, text, "--actor", ledger.seat], timeoutS);
 	if (comment.rc !== 0) {
 		throw new PipelineRefusal("COMMENT_FAILED", `bead comment for ${ledger.bead} refused (rc ${String(comment.rc)}): ${comment.stderr.slice(0, 200)}`);
 	}
@@ -1630,13 +1635,12 @@ export function checkoutName(bead: string, role: "build" | "replay" | "verify" |
  */
 async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string }): Promise<GateVerdict> {
 	const kit = bin(env, "PIPELINE_KIT", "omp-kit");
-	const br = bin(env, "PIPELINE_BR", "br");
-	const { assignee } = await readBeadFields(env, ledger.bead, opts.timeoutS);
+	const { assignee } = await readBeadFields(env, ledger.bead, opts.timeoutS, ledger.repo);
 	if (assignee !== null && assignee !== ledger.labels.builder) {
 		if (assignee !== ledger.seat) {
 			return { ok: false, code: "admit:preflight", detail: `${ledger.bead} is assigned to ${assignee}: ask the holder` };
 		}
-		const reassign = await sh([br, "update", ledger.bead, "--assignee", ledger.labels.builder, "--actor", ledger.seat], { env, timeoutS: opts.timeoutS });
+		const reassign = await brRun(env, ledger.repo, ["update", ledger.bead, "--assignee", ledger.labels.builder, "--actor", ledger.seat], opts.timeoutS);
 		if (reassign.rc !== 0) {
 			return { ok: false, code: "admit:preflight", detail: `br reassign refused (rc ${String(reassign.rc)}): ${reassign.stderr.slice(0, 240)}` };
 		}
@@ -1646,7 +1650,7 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	if (preflight.rc !== 0) {
 		return { ok: false, code: "admit:preflight", detail: `preflight claim refused (rc ${String(preflight.rc)}): ${(preflight.stdout + preflight.stderr).slice(0, 240)}` };
 	}
-	const claim = await sh([br, "update", ledger.bead, "--claim", "--actor", ledger.labels.builder], { env, timeoutS: opts.timeoutS });
+	const claim = await brRun(env, ledger.repo, ["update", ledger.bead, "--claim", "--actor", ledger.labels.builder], opts.timeoutS);
 	if (claim.rc !== 0) {
 		return { ok: false, code: "admit:claim", detail: `br claim refused (rc ${String(claim.rc)}): ${claim.stderr.slice(0, 240)}` };
 	}
@@ -2894,17 +2898,18 @@ function beadRow(doc: unknown): Record<string, unknown> {
 }
 
 /** Read the bead's own fields (acceptance + description + labels) from the tracker. BEADREADNOLOCK1: the lock wait is bounded, the data source is unchanged, and the flag trails the subcommand because a fixture tracker dispatches on `$1`/`$2` (a leading flag broke the FRONTENDGATE1 control). */
-export async function readBeadFields(env: Env, bead: string, timeoutS: number, readonlyRepo?: string): Promise<BeadFields & { sizing: SizingBead }> {
-	const readonly = readonlyRepo === undefined ? [] : ["--no-auto-import", "--no-auto-flush"];
-	const show = await sh([bin(env, "PIPELINE_BR", "br"), "show", bead, "--format", "json", "--lock-timeout", "5000", ...readonly], { env, timeoutS, cwd: readonlyRepo });
+export async function readBeadFields(env: Env, bead: string, timeoutS: number, repo?: string, readonly = false): Promise<BeadFields & { sizing: SizingBead }> {
+	const readonlyFlags = readonly ? ["--no-auto-import", "--no-auto-flush"] : [];
+	const where = repo ?? process.cwd();
+	const show = await brRun(env, repo, ["show", bead, "--format", "json", "--lock-timeout", "5000", ...readonlyFlags], timeoutS);
 	if (show.rc !== 0) {
-		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
+		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} failed in ${where} (rc ${String(show.rc)}): ${show.stderr.slice(0, 200)}`);
 	}
 	let doc: unknown;
 	try {
 		doc = JSON.parse(show.stdout);
 	} catch {
-		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} returned invalid JSON`);
+		throw new PipelineRefusal("BEAD_UNREADABLE", `br show ${bead} in ${where} returned invalid JSON`);
 	}
 	const row = beadRow(doc);
 	const acceptanceText = asText(row["acceptance_criteria"]);
@@ -3069,11 +3074,10 @@ async function reviewerStation(
  * ompkit-os297j), so the refusal is recorded and the close precondition asks the workflow instead.
  */
 async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "verifier", note: string, timeoutS: number, provider?: string): Promise<void> {
-	const br = bin(env, "PIPELINE_BR", "br");
 	const name = provider ?? `reviewer:${ledger.labels[role]}`;
-	const reported = await sh([br, "gate", "report", ledger.bead, "--gate", "min_reviewers",
+	const reported = await brRun(env, ledger.repo, ["gate", "report", ledger.bead, "--gate", "min_reviewers",
 		"--provider", name, "--status", "pass", "--to", "closed",
-		"--note", note, "--actor", ledger.seat], { env, timeoutS });
+		"--note", note, "--actor", ledger.seat], timeoutS);
 	if (reported.rc !== 0 && notRequiredTransition(reported.stderr) === null) {
 		throw new PipelineRefusal(`BLOCKED:${role}-gate`, `gate report for ${name} refused (rc ${String(reported.rc)}): ${reported.stderr.slice(0, 200)}`);
 	}
@@ -3082,8 +3086,7 @@ async function reportGate(env: Env, ledger: PipelineLedger, role: "reviewer" | "
 
 /** Close precondition: `br gate list` must show a passed min_reviewers verdict for closed. */
 async function gateCloseSatisfied(env: Env, ledger: PipelineLedger, timeoutS: number): Promise<{ ok: boolean; detail: string }> {
-	const br = bin(env, "PIPELINE_BR", "br");
-	const listed = await sh([br, "gate", "list", ledger.bead, "--json"], { env, timeoutS });
+	const listed = await brRun(env, ledger.repo, ["gate", "list", ledger.bead, "--json"], timeoutS);
 	if (listed.rc === 0 && closeGateUndeclared(listed.stdout)) return { ok: true, detail: "this tracker's workflow declares no min_reviewers gate for its close, so there is no row to require; the run's own review verdict is the review record" };
 	if (listed.rc !== 0) {
 		return { ok: false, detail: `gate list refused (rc ${String(listed.rc)}): ${listed.stderr.slice(0, 160)}` };
@@ -3430,8 +3433,7 @@ async function inReviewComment(env: Env, ledger: PipelineLedger, timeoutS: numbe
 		commentBlock(ledger),
 	].join("\n");
 	await postBeadComment(env, ledger, text, timeoutS);
-	const br = bin(env, "PIPELINE_BR", "br");
-	const moved = await sh([br, "update", ledger.bead, "--status", "in_review", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	const moved = await brRun(env, ledger.repo, ["update", ledger.bead, "--status", "in_review", "--transition-comment", text, "--actor", ledger.seat], timeoutS);
 	if (moved.rc !== 0) {
 		throw new PipelineRefusal("IN_REVIEW_FAILED", `in_review transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 200)}`);
 	}
@@ -4579,7 +4581,7 @@ export async function reparentCandidate(ledger: PipelineLedger, env: Env, timeou
 async function reopenForReparentRework(env: Env, ledger: PipelineLedger, reason: string | undefined, timeoutS: number): Promise<void> {
 	ledger.roles.reviewer.outcome = "PENDING";
 	const text = `REWORK ${ledger.bead}: ${reason ?? "origin/main moved"}`.slice(0, 700);
-	const moved = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--status", "rework", "--transition-comment", text, "--actor", ledger.seat], { env, timeoutS });
+	const moved = await brRun(env, ledger.repo, ["update", ledger.bead, "--status", "rework", "--transition-comment", text, "--actor", ledger.seat], timeoutS);
 	event(ledger, moved.rc === 0 ? "moved to rework for the land rework" : `rework transition refused (rc ${String(moved.rc)}): ${moved.stderr.slice(0, 160)}; the rework continues`);
 }
 
@@ -4828,7 +4830,7 @@ export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<P
 	const probe = await installedReleaseProbe(ledger, env, timeoutS);
 	if (!probe.contains) return result(AWAITING_INSTALL, probe.detail);
 	try {
-		const fields = await readBeadFields(env, ledger.bead, timeoutS);
+		const fields = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 		const liveBoxes = fields.liveBoxes ?? [];
 		if ((fields.liveUnrunnable ?? []).length > 0) {
 			throw new PipelineRefusal("BLOCKED:needs-spec", `live acceptance boxes with no runnable command: ${(fields.liveUnrunnable ?? []).join("; ")}`);
@@ -4837,7 +4839,7 @@ export async function resumeAwaitingInstall(opts: PipelineRunOptions): Promise<P
 		await liveReplay(ledger, env, liveBoxes, timeoutS);
 		writeLedgerAtomic(path, ledger);
 		if (liveBoxes.length > 0) {
-			const ticked = await sh([bin(env, "PIPELINE_BR", "br"), "update", ledger.bead, "--check-acceptance", liveBoxes.map((box) => String(box.item)).join(","), "--actor", ledger.seat], { env, timeoutS });
+			const ticked = await brRun(env, ledger.repo, ["update", ledger.bead, "--check-acceptance", liveBoxes.map((box) => String(box.item)).join(","), "--actor", ledger.seat], timeoutS);
 			if (ticked.rc !== 0) {
 				throw new PipelineRefusal("BLOCKED:live-tick", `the live boxes passed but ticking them was refused (rc ${String(ticked.rc)}): ${ticked.stderr.slice(0, 200)}`);
 			}
@@ -4924,7 +4926,7 @@ async function handOffReworkExhausted(env: Env, ledger: PipelineLedger, handoff:
 	};
 	const read = async (): Promise<BeadFields | string> => {
 		try {
-			return await readBeadFields(env, ledger.bead, timeoutS);
+			return await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 		} catch (error) {
 			return `bead unreadable (${error instanceof Error ? error.message : String(error)})`;
 		}
@@ -4945,8 +4947,7 @@ async function handOffReworkExhausted(env: Env, ledger: PipelineLedger, handoff:
 		return null;
 	}
 	if ("refuse" in opened) return refuse(opened.refuse);
-	const br = bin(env, "PIPELINE_BR", "br");
-	const update = (stamp: string, ...args: string[]): Promise<ChildRun> => sh([br, "update", ledger.bead, ...args, "--if-unchanged", stamp, "--actor", ledger.seat], { env, timeoutS });
+	const update = (stamp: string, ...args: string[]): Promise<ChildRun> => brRun(env, ledger.repo, ["update", ledger.bead, ...args, "--if-unchanged", stamp, "--actor", ledger.seat], timeoutS);
 	const text = `${REWORK_EXHAUSTED} ${ledger.bead}: pipeline handed the bead to ${handoff.owner} (action ${handoff.action}) and parked it blocked. next=omp-kit pipeline run --bead ${ledger.bead} --new-attempt (with the same --repo and --result-dir) once it is re-specced`.slice(0, 700);
 	let stamp = opened.stamp;
 	if (opened.status === "rework") {
@@ -4997,7 +4998,7 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 	};
 	let fields: BeadFields;
 	try {
-		fields = await readBeadFields(env, ledger.bead, timeoutS);
+		fields = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 	} catch (error) {
 		return skip(`bead unreadable (${error instanceof Error ? error.message : String(error)})`);
 	}
@@ -5012,11 +5013,10 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 		return null;
 	}
 	const target = state.startsWith("DEFERRED:") || state.startsWith("CANCELLED:") ? "open" : "blocked";
-	const br = bin(env, "PIPELINE_BR", "br");
 	let stamp = fields.updatedAt;
 	if (requireStamp && stamp === undefined) return skip("tracker row has no updated_at");
 	const update = (...args: string[]): Promise<ChildRun> =>
-		sh([br, "update", ledger.bead, ...args, ...(requireStamp ? ["--if-unchanged", stamp!] : []), "--actor", ledger.seat], { env, timeoutS });
+		brRun(env, ledger.repo, ["update", ledger.bead, ...args, ...(requireStamp ? ["--if-unchanged", stamp!] : []), "--actor", ledger.seat], timeoutS);
 	const text = target === "open"
 		? `released by pipeline ${state}: claim returned so the next tick can admit`
 		: `${state} ${ledger.bead}: pipeline released its claim and parked the bead blocked. next=omp-kit pipeline run --bead ${ledger.bead} --new-attempt (with the same --repo and --result-dir) once the named condition is fixed`.slice(0, 700);
@@ -5030,7 +5030,7 @@ async function releaseClaim(env: Env, ledger: PipelineLedger, state: PipelineSta
 			from = via;
 			if (requireStamp) {
 				try {
-					const next = await readBeadFields(env, ledger.bead, timeoutS);
+					const next = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 					if (next.assignee !== assignee || next.status !== via) return skip(`tracker holder or status changed after moving to ${via}`);
 					if (next.updatedAt === undefined) return skip(`tracker row has no updated_at after moving to ${via}`);
 					stamp = next.updatedAt;
@@ -5172,7 +5172,7 @@ async function cancelLedger(env: Env, ledger: PipelineLedger, path: string, requ
 	if (claim !== null) problems.push(claim);
 	// releaseClaim leaves a claim it does not hold (another assignee, or a builder label a rework rotated): report one that is still active.
 	try {
-		const after = await readBeadFields(env, ledger.bead, timeoutS);
+		const after = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 		if (after.status === "in_progress" || after.status === "in_review" || after.status === "rework") problems.push(`${ledger.bead} is still ${after.status} under ${after.assignee ?? "no assignee"}`);
 	} catch (error) {
 		problems.push(`claim state unreadable after release: ${error instanceof Error ? error.message : String(error)}`);
@@ -5344,22 +5344,22 @@ async function retrySizing(env: Env, opts: PipelineRunOptions, timeoutS: number,
 		readChild: async id => {
 			try {
 				ledgerPathFor(opts.resultDir, id);
-				return (await readBeadFields(env, id, timeoutS)).sizing;
+				return (await readBeadFields(env, id, timeoutS, opts.repo)).sizing;
 			} catch (error) {
 				if (error instanceof PipelineRefusal) throw retryRefusal(opts.bead, error.message);
 				throw error;
 			}
 		},
 		readComments: async () => {
-			const comments = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "list", opts.bead, "--json"], { env, timeoutS });
+			const comments = await brRun(env, opts.repo, ["comments", "list", opts.bead, "--json"], timeoutS);
 			if (comments.rc !== 0) throw retryRefusal(opts.bead, `cannot read oversize-justified notes (tracker rc ${comments.rc}): ${comments.stderr.slice(0, 200)}`);
 			return comments.stdout;
 		},
 	});
 }
 
-async function recordSplit(env: Env, bead: string, text: string, seat: string, timeoutS: number): Promise<void> {
-	const comment = await sh([bin(env, "PIPELINE_BR", "br"), "comments", "add", bead, text, "--actor", seat], { env, timeoutS });
+async function recordSplit(env: Env, repo: string, bead: string, text: string, seat: string, timeoutS: number): Promise<void> {
+	const comment = await brRun(env, repo, ["comments", "add", bead, text, "--actor", seat], timeoutS);
 	if (comment.rc !== 0) throw retryRefusal(bead, `cannot record the split (tracker rc ${comment.rc}): ${comment.stderr.slice(0, 200)}`);
 }
 
@@ -5376,7 +5376,7 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 	const attempt = existing.attempt;
 	const archive = join(dirname(path), `${existing.bead}.attempt${String(attempt)}.json`);
 	if (existsSync(archive)) throw refuse(`${archive} already exists`);
-	const { status, paths: beadPaths, sizing } = await readBeadFields(env, existing.bead, timeoutS);
+	const { status, paths: beadPaths, sizing } = await readBeadFields(env, existing.bead, timeoutS, opts.repo);
 	if (status !== "open" && status !== "blocked") throw refuse(`the bead is ${status ?? "in an unknown status"}; only open or blocked beads are rerun`);
 	const decision = await retrySizing(env, opts, timeoutS, sizing, archives, existing);
 	const candidate = existing.shas.candidate;
@@ -5448,10 +5448,10 @@ async function prepareNewAttempt(env: Env, existing: PipelineLedger, path: strin
 		if (made.rc === 0) event(existing, `saved candidate ${candidate.slice(0, 12)} as ${ref}`);
 	}
 
-	if (decision?.split) await recordSplit(env, opts.bead, decision.text, seat, timeoutS);
+	if (decision?.split) await recordSplit(env, opts.repo, opts.bead, decision.text, seat, timeoutS);
 	if (decision !== null) event(existing, decision.text);
 	if (status === "blocked") {
-		const reopen = await sh([bin(env, "PIPELINE_BR", "br"), "update", existing.bead, "--status", "open", "--assignee", "", "--transition-comment", `pipeline run --new-attempt: attempt ${String(attempt + 1)} replaces ${existing.state}`, "--actor", seat], { env, timeoutS });
+		const reopen = await brRun(env, opts.repo, ["update", existing.bead, "--status", "open", "--assignee", "", "--transition-comment", `pipeline run --new-attempt: attempt ${String(attempt + 1)} replaces ${existing.state}`, "--actor", seat], timeoutS);
 		if (reopen.rc !== 0) throw refuse(`the tracker would not reopen the blocked bead (rc ${String(reopen.rc)}): ${reopen.stderr.slice(0, 200)}`);
 		event(existing, `reopened ${existing.bead} blocked -> open for attempt ${String(attempt + 1)}`);
 	}
@@ -5693,7 +5693,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		// A stop between archive and fresh ledger write cannot reset the dispatch count.
 		if (!opts.newAttempt) throw retryRefusal(opts.bead, "archived dispatches exist without a live ledger; use --new-attempt");
 		if (opts.reuseCandidate) throw retryRefusal(opts.bead, "candidate reuse needs a terminal live ledger");
-		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		const fields = await readBeadFields(env, opts.bead, timeoutS, opts.repo);
 		if (fields.status !== "open") throw retryRefusal(opts.bead, "recovery from archive needs an open bead");
 		recoveredSizing = await retrySizing(env, opts, timeoutS, fields.sizing, archives, null);
 		nextAttempt = archives.at(-1)!.number + 1;
@@ -5792,7 +5792,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		// Parent defaults to the repo's current origin/main; the packet is
 		// built from the bead's own fields only, never by a model.
 		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
-		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		const fields = await readBeadFields(env, opts.bead, timeoutS, opts.repo);
 		// DERIVEPATHS1: a bead with no `paths:` line owns the files its acceptance names at the parent.
 		if ((opts.paths ?? fields.paths).length === 0) {
 			const derivation = await acceptanceDerivation(env, opts.repo, fields.acceptance.boxes, parent, timeoutS);
@@ -5820,7 +5820,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		const admiss = admissibility(fields);
 		event(ledger, acceptanceBaseline(fields.sizing.acceptanceText));
 		if (pendingReuse !== null) ledger.reuseSource = pendingReuse; // A deferred run can still adopt the candidate.
-		if (recoveredSizing?.split) await recordSplit(env, opts.bead, recoveredSizing.text, seat, timeoutS);
+		if (recoveredSizing?.split) await recordSplit(env, opts.repo, opts.bead, recoveredSizing.text, seat, timeoutS);
 		if (recoveredSizing !== null) event(ledger, recoveredSizing.text);
 		const refusal: { state: PipelineState; detail: string } | null = admiss.ok
 			? packetBudgetProblem(ledger, fields.acceptance, opts.resultDir)
@@ -5915,7 +5915,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			await moveReservation(ledger, env, pending.holder, [...pending.paths], timeoutS, persist, pending.holder === ledger.seat ? (ledger.state === "LANDING" ? "LANDING" : "RESERVING") : null);
 			persist();
 		}
-		const fields = await readBeadFields(env, ledger.bead, timeoutS);
+		const fields = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 		ensureBoxes(ledger, fields.acceptance);
 		const acceptance: BeadAcceptance = fields.acceptance;
 		event(ledger, `acceptance: ${acceptance.boxes.map((box) => box.label).join(",")}`);
@@ -6537,7 +6537,7 @@ async function runCheck(request: ParsedCommand): Promise<CliOk> {
 	try {
 		const parent = await runGit(env, input.repo, ["rev-parse", "--verify", `${input.parent || "origin/main"}^{commit}`], timeoutS);
 		input.parent = parent.rc === 0 ? parent.stdout.trim() : "";
-		const fields = await readBeadFields(env, input.bead, timeoutS, input.repo);
+		const fields = await readBeadFields(env, input.bead, timeoutS, input.repo, true);
 		const paths = csvFlag(request, "--paths");
 		if (paths.length > 0) fields.paths = paths;
 		if (input.parent === "") return reply(admissibility(fields, input));
@@ -6938,7 +6938,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			for (const id of pending) {
 				let fields: BeadFields;
 				try {
-					fields = await readBeadFields(base.env, id, base.timeoutS);
+					fields = await readBeadFields(base.env, id, base.timeoutS, repo);
 				} catch (error) {
 					if (!(error instanceof PipelineRefusal)) throw error;
 					unreadable.set(id, serveError(id, `BLOCKED:${error.code}: ${error.message}`));

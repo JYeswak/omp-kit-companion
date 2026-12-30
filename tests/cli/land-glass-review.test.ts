@@ -40,6 +40,7 @@ function writeOvnfs(fakeBin: string): void {
 }
 
 interface GlassFixture {
+	bead: string;
 	work: string;
 	reviewed: string;
 	digest: string;
@@ -86,7 +87,7 @@ function setup(bead: string, kind: "high" | "low"): GlassFixture {
 	const copyRoot = join(scratch, `glass-co-${id}`);
 	mkdirSync(copyRoot);
 	const hold = [{ agent: "DarkFern", path, exclusive: true, remaining_seconds: 3600 }];
-	return { work, reviewed, digest, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot } };
+	return { bead, work, reviewed, digest, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot } };
 }
 
 async function landIn(cwd: string, env: NodeJS.ProcessEnv, flags: [string, string | true][]) {
@@ -108,6 +109,7 @@ async function landIn(cwd: string, env: NodeJS.ProcessEnv, flags: [string, strin
 }
 
 async function breakGlassLand(h: Harness, fixture: GlassFixture) {
+	h.registerTracker(fixture.work, [fixture.bead]);
 	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
 	env.PIPELINE_BR = join(h.bin, "br");
 	return landIn(fixture.work, env, [["--exact-parent", fixture.reviewed], ["--apply", true], ["--yes", true]]);
