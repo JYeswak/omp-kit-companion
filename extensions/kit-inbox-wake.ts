@@ -105,6 +105,8 @@ export interface InboxWakeDeps {
 	/** Hold the long-poll open for the session (default true); false polls on the 30 s interval instead. */
 	boardLoop?: boolean;
 	boardWaitS?: number;
+	/** Read-only wake-packet text for this seat; defaults to the native collector when the repo has a tracker. */
+	wakePacket?: (agent: string, repo: string) => Promise<string | null> | string | null;
 }
 
 /** The repo a registered Tern seat belongs to (the CC seat registry), else null. */
@@ -498,6 +500,14 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 	let project = "";
 	let path = "";
 	let cwd = "";
+	const packetText = async (seatName: string, repo: string): Promise<string> => {
+		try {
+			if (deps.wakePacket) return (await deps.wakePacket(seatName, repo)) ?? "";
+			if (!existsSync(join(repo, ".beads", "beads.db"))) return "";
+			const native = await import("../src/next-action.ts");
+			return (await native.collectWakePacketText({ repo, seat: seatName, env })) ?? "";
+		} catch { return ""; }
+	};
 
 	function wakeAllowed(): boolean {
 		const pane = env.TERN_PANE ? ternPaneId(env.TERN_PANE) : null;
@@ -653,7 +663,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				const batch = pending.splice(0);
 				pendingSince = null;
 				for (const e of batch) delivered.add(boardKey(e));
-				pi.sendMessage({ customType: "kit-inbox-wake", content: boardWakeText(agent!, batch), display: true },
+				const boardWake = boardWakeText(agent!, batch);
+				const boardPacket = await packetText(agent!, project);
+				pi.sendMessage({ customType: "kit-inbox-wake", content: boardPacket ? `${boardWake}\n${boardPacket}` : boardWake, display: true },
 					{ deliverAs: "followUp", triggerTurn: true });
 				const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");
 				mkdirSync(join(ledger, ".."), { recursive: true });
@@ -725,7 +737,9 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				// undelivered ids) so the pane can idle for the watcher; the next flush after the hold
 				// clears delivers the batch once.
 				if (restartHoldActive(home, env, { fleetWatchPath, sentinelDir: deps.sentinelDir, isDead: deps.restartDead, nowMs: now().getTime() })) return;
-				pi.sendMessage({ customType: "kit-inbox-wake", content: wakeText(agent!, fresh), display: true },
+				const mailWake = wakeText(agent!, fresh);
+				const mailPacket = await packetText(agent!, project);
+				pi.sendMessage({ customType: "kit-inbox-wake", content: mailPacket ? `${mailWake}\n${mailPacket}` : mailWake, display: true },
 					{ deliverAs: "followUp", triggerTurn: true });
 				const ledger = join(home, ".local", "state", "omp-kit", "mail-wake.jsonl");
 				mkdirSync(join(ledger, ".."), { recursive: true });
