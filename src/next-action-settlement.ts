@@ -114,11 +114,20 @@ export const observedAtOrBefore = (order: ObservationOrder, a: Cursor, b: Cursor
 	a.board === order.board && b.board === order.board && (a.token === b.token || beforeToken(a.token, b.token, order.tokens));
 export const observedBefore = (order: ObservationOrder, a: Cursor, b: Cursor): boolean =>
 	a.board === order.board && b.board === order.board && beforeToken(a.token, b.token, order.tokens);
+const scanEventKey = (event: PendingEvent): string => `${event.cursor.board}\u0000${event.cursor.token}\u0000${event.task}`;
 export function applyScan(order: ObservationOrder, state: ScoreState, complete: boolean, next: Cursor, events: readonly PendingEvent[]): ScoreState {
 	if (!(complete && observedAtOrBefore(order, state.cursor, next))) return state;
 	const prior = state.events.filter(event => event.ready);
-	const added = events.filter(event => (observedBefore(order, state.cursor, event.cursor)
-		|| observedBefore(order, next, event.cursor)) && event.ready);
+	const seen = new Set(prior.map(scanEventKey));
+	const added: PendingEvent[] = [];
+	for (const event of events) {
+		if (!event.ready) continue;
+		if (!(observedBefore(order, state.cursor, event.cursor) || observedBefore(order, next, event.cursor))) continue;
+		const key = scanEventKey(event);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		added.push(event);
+	}
 	return { ...state, cursor: next, events: [...prior, ...added] };
 }
 
@@ -314,9 +323,24 @@ export function trackerSettlementTasks(rows: readonly Row[], scope: Scope, curso
 }
 export function settleBoardSnapshot(normalized: NormalizedBoard, scope: Scope, tasks: WorkItem[], complete: boolean, ownerStop: boolean):
 	{ decision: Decision; state: ScoreState } {
-	const state: ScoreState = { scope, cursor: normalized.priorCursor ?? normalized.cursor, leases: normalized.leases, events: normalized.events };
-	const scanned = applyScan(normalized.order, state, complete, normalized.cursor, normalized.events);
-	if (complete && (scanned.cursor.board !== normalized.cursor.board || scanned.cursor.token !== normalized.cursor.token))
-		return { decision: { kind: "unknown", reason: "scan cursor rejected: regressed or foreign board" }, state: state };
+	const held: PendingEvent[] = [];
+	const heldKeys = new Set<string>();
+	for (const event of normalized.events) {
+		if (!event.ready) continue;
+		const key = scanEventKey(event);
+		if (heldKeys.has(key)) continue;
+		heldKeys.add(key);
+		held.push(event);
+	}
+	const state: ScoreState = { scope, cursor: normalized.priorCursor ?? normalized.cursor, leases: normalized.leases, events: held };
+	const cursorInOrder = normalized.cursor.board === normalized.order.board
+		&& normalized.order.tokens.includes(normalized.cursor.token);
+	const priorValid = normalized.priorCursor === undefined
+		? cursorInOrder
+		: observedAtOrBefore(normalized.order, normalized.priorCursor, normalized.cursor);
+	if (!complete) return { decision: classify({ complete, scope, cursor: normalized.cursor, tasks }, ownerStop), state };
+	if (!(cursorInOrder && priorValid))
+		return { decision: { kind: "unknown", reason: "scan cursor rejected: regressed or foreign board" }, state };
+	const scanned = applyScan(normalized.order, { ...state, events: [] }, true, normalized.cursor, normalized.events);
 	return { decision: classify({ complete, scope, cursor: normalized.cursor, tasks }, ownerStop), state: scanned };
 }
