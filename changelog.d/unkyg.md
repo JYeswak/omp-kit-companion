@@ -1,0 +1,1 @@
+- A pipeline role that hits a transient provider 5xx (`HTTP 500-504`, `type=server_error`, `overloaded`) now retries once on the same model, then defers the bead as `DEFERRED:provider-transient` with the provider's request id. It never blocks the bead or falls back to another model on a 5xx; non-transient role failures still end `BLOCKED:ROLE_FAILED`.

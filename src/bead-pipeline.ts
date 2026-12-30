@@ -32,6 +32,8 @@ export { acceptanceDerivation, acceptanceFilesAtParent, acceptanceNamedPaths, ac
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
+import { providerRefused, providerTransient, providerUnavailable, providerRequestId, providerRetryBackoff, roleDeferFrom } from "./provider-retry.ts";
+import { ensureVerifierCheckout } from "./verifier-checkout.ts";
 import { buildRolePrompt } from "./role-prompt.ts";
 import { loadCeilingSentences, moduleCeilingReworkReason, worstCaseCeilingSentences } from "./module-ceilings.ts"; import { builderPitfalls } from "./packet-skill-line.ts";
 import { buildRoleSpawnArgv, isRoleSchemaRefusal, ROLE_SCHEMA_PARK_STATE, ROLE_SCHEMA_REFUSAL_CODE, roleSchemaRefusalMessage, writeRoleSchemaFile, type RoleSpawnSpec } from "./role-output-schema.ts";
@@ -1945,16 +1947,6 @@ export function parseRoleUsage(stdout: string): RoleUsage {
 	return { calls, tokens, uncachedTokens: covered ? messages.uncached : null };
 }
 
-/** usage_limit_reached in the child's error output parks the bead; custody is released, partials kept. */
-function providerRefused(output: string): boolean {
-	return /usage_limit_reached|provider_refused|rate_limit_exceeded/i.test(output);
-}
-
-/** The child's error names a provider that is down or overloaded (5xx, unavailable, overloaded, retry budget exhausted), as opposed to a usage limit or a failure of the work itself. */
-function providerUnavailable(errorText: string): boolean {
-	return /\bunavailable\b|\boverloaded\b|\bbad gateway\b|\bgateway time-?out\b|\b5\d\d\b[^\n]{0,40}\b(?:error|server|gateway|service)\b|\bretr(?:y|ies)\b[^\n]{0,30}\b(?:exhausted|exceeded)\b|\b(?:exhausted|exceeded)\b[^\n]{0,30}\bretr(?:y|ies)\b/i.test(errorText);
-}
-
 /** Switch to the next model the run policy allows; the guard covers the actual fallback models too. */
 function advanceRoleModel(ledger: PipelineLedger, role: PacketRole, reason: "provider" | "lab" = "provider"): string | null {
 	const list = ledger.fallbackModels[role];
@@ -2095,7 +2087,7 @@ async function spawnRole(
 	env: Env,
 	timeoutS: number,
 	cwd: string,
-	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[]; changedPaths?: readonly string[] },
+	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[]; changedPaths?: readonly string[]; deferFrom?: DeferFrom },
 ): Promise<RoleSpawn> {
 	// Keep the second reviewer's model fallback cursor independent of the first reviewer.
 	let spawnModel = opts?.model;
@@ -2186,9 +2178,16 @@ async function spawnRole(
 			return file !== undefined && typeof file.verdict === "string"
 				&& (file.bead ?? ledger.bead) === ledger.bead && file.role === role && (file.agent ?? label) === label;
 		};
-		// A provider failure without a verdict may fall back; a timeout or clean exit never does.
+		let transientRetry = false, transientRequestId: string | null = null;
+		// Transient provider 5xx retries once on the same model, then defers; it never falls back. A timeout or clean exit never retries.
 		while (observed.result.rc !== 0 && !observed.result.timedOut && !hasVerdict()) {
-			const text = childErrorText(observed.result);
+			const text = childErrorText(observed.result), modelNow = spawnModel ?? ledger.models[role];
+			if (transientRetry) {
+				if (providerRefused(text)) break;
+				if (providerTransient(text) || providerUnavailable(text)) throw new PipelineDeferral({ code: "provider-transient", blocked: "BLOCKED:ROLE_FAILED", detail: `role ${role} (${label} on ${modelNow}) still failed on a provider transient error after one same-model retry (${providerRequestId(text) ?? transientRequestId ?? "no request id was reported"}): ${roleFailedReason(observed.result)}; ${roleRetryHint(role, modelNow, ledger.boardChannel)}`, from: opts?.deferFrom ?? roleDeferFrom(role) });
+				break;
+			}
+			if (providerTransient(text)) { transientRetry = true; transientRequestId = providerRequestId(text); event(ledger, `role ${role} (${label} on ${modelNow}) hit a transient provider server error; retrying once on the same model after a short backoff`); await providerRetryBackoff(env); observed = await runOnce(); continue; }
 			if ((!providerUnavailable(text) && !providerRefused(text)) || advanceSpawn() === null) break;
 			observed = await runOnce();
 		}
@@ -3171,7 +3170,7 @@ async function secondReviewerStation(
 	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
 	const packet = reviewerPacketInput(ledger, opts.acceptance, secondReviewerResultFile(opts.resultDir, ledger.bead), opts);
 	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)), ledger.repo, {
-		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed,
+		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed, deferFrom: "LANDING",
 	});
 	ledger.roles.reviewer.calls = usageBefore.calls;
 	ledger.roles.reviewer.tokens = usageBefore.tokens;
@@ -4593,14 +4592,15 @@ async function verifierStation(ledger: PipelineLedger, env: Env, opts: { timeout
 	const landed = ledger.shas.landed ?? "";
 	// Own checkout at the landed SHA; the verifier prompt receives the
 	// acceptance commands and the landed SHA only, never the builder result.
-	const verifyName = checkoutName(ledger.bead, "verify", ledger.attempt);
-	const ovnfs = bin(env, "PIPELINE_OVNFS", "ovnfs");
-	const created = await sh([ovnfs, "new", "--name", verifyName, "--rev", landed], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name: verifyName, role: "verifier", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: landed } });
-	const checkoutPath = created.stdout.trim().split("\n").pop() ?? "";
-	if (created.rc !== 0 || checkoutPath === "" || !checkoutPath.startsWith("/")) {
-		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout at landed ${landed} failed (rc ${String(created.rc)}): ${created.stderr.slice(0, 200)}`);
-	}
-	ledger.checkouts.push({ name: verifyName, path: checkoutPath, role: "verifier" });
+	const resolved = await ensureVerifierCheckout({
+		checkouts: () => ledger.checkouts, prune: (entry) => { ledger.checkouts = ledger.checkouts.filter((row) => row !== entry); }, push: (entry) => { ledger.checkouts.push(entry); },
+		landed, exists: existsSync, event: (line) => event(ledger, line), name: (serial) => checkoutName(ledger.bead, "verify", ledger.attempt, serial),
+		runGit: (cwd, args) => runGit(env, cwd, args, opts.timeoutS), keep: (entry) => keepBuilderWork(env, ledger, entry, opts.timeoutS),
+		remove: (entry, snapshot) => removeCheckout(env, ledger, ledgerPathFor(opts.resultDir, ledger.bead), entry, snapshot as SealedSnapshot | null, ledger.repo, opts.timeoutS),
+		create: (name) => sh([bin(env, "PIPELINE_OVNFS", "ovnfs"), "new", "--name", name, "--rev", landed], { cwd: ledger.repo, env, timeoutS: opts.timeoutS, finishCheckoutCreate: { name, role: "verifier", run: `${ledger.bead}#${String(ledger.attempt)}`, ticket: ledger.bead, seat: ledger.seat, repo: ledger.repo, base: landed } }),
+	});
+	if (resolved.error !== null) throw new PipelineRefusal("BLOCKED:verify-checkout", resolved.error);
+	const checkoutPath = resolved.checkoutPath;
 	await awaitCheckoutVisible(ledger, env, checkoutPath);
 	if (await wireCheckoutHooks(checkoutPath, ledger.repo, env, opts.timeoutS) === "failed") {
 		throw new PipelineRefusal("BLOCKED:verify-checkout", `verifier checkout ${checkoutPath} could not be wired to the source pre-push gate; a push from it would run no gate`);

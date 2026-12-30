@@ -18,7 +18,7 @@ type PipelineModule = typeof PipelineExports;
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module.
 const mod = (await import(process.env["PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts")) as PipelineModule;
 
-/** FAKE_UNAVAILABLE lists models whose role exits 1 with omp's --mode json terminal 503 error; FAKE_LIMITED lists models that exit 1 with a usage-limit terminal error. Every other model runs the harness's fake role. */
+/** FAKE_UNAVAILABLE lists models whose role exits 1 with omp's --mode json terminal provider-unavailable error (not a transient 5xx); FAKE_LIMITED lists models that exit 1 with a usage-limit terminal error. Every other model runs the harness's fake role. */
 function installModelShim(h: Harness): void {
 	const omp = join(h.bin, "omp");
 	renameSync(omp, join(h.bin, "omp.base"));
@@ -33,7 +33,7 @@ for m in \${FAKE_UNAVAILABLE:-}; do
 	if [ "$m" = "$model" ]; then
 		echo "omp $*" >> "${h.logPath("omp")}"
 		echo '{"type":"message_update","text":"working"}'
-		echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"503 Service temporarily unavailable"}}'
+		echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"provider temporarily unavailable"}}'
 		exit 1
 	fi
 done
