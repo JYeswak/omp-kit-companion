@@ -1286,7 +1286,7 @@ async function planAdmissionGate(ledger: PipelineLedger, env: Env, timeoutS: num
 	const fields = await readBeadFields(env, ledger.bead, timeoutS);
 	const evaluation = evaluatePlanGate({
 		repoRoot: ledger.repo, mission: planConfig.mission, planPath: planConfig.planPath,
-		beadExternalRef: fields.externalRef ?? null, seat: ledger.seat, tuning,
+		beadExternalRef: fields.externalRef ?? null, beadId: ledger.bead, seat: ledger.seat, tuning,
 	});
 	const shadow = env["PIPELINE_PLAN_GATE"] === "shadow";
 	ledger.planGate = {
