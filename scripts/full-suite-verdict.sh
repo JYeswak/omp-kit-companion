@@ -726,7 +726,7 @@ SUITE_OUT="${entry%.json}.running.$$.log"
 # Runner-owned summaries, never parsed from the combined log: nested tests print the same
 # markers, but cannot contribute to this invocation's counts (FULLSUITECOUNT1).
 SUITE_STATUS="$SUITE_OUT.status"
-# Runner-private shell stage state: per suite N (sorted order) a claim dir N.claim, its output N.out
+# Runner-private shell stage state: per suite N (sorted order) a claim file N.claim, its output N.out
 # and its exit code N.rc. The deadline watchdog touches the timed-out mark before it kills anything
 # and reads the runner subshell's own pid from RUNNER_PID.
 SHELL_DIR="$SUITE_OUT.shell"
@@ -762,7 +762,7 @@ finish_logs() {
 			fi
 			cat "$SHELL_DIR/$fl_i.out"
 		done >>"$SUITE_OUT"
-		rm -rf "$SHELL_DIR"
+		rm -rf "$SHELL_DIR" 2>/dev/null || :
 	fi
 	# Native bytes bypass the metric supervisor's pipes. Preserve their retained
 	# file even when a suite killed that supervisor before it could write its row.
@@ -776,8 +776,8 @@ finish_logs() {
 	[ ! -d "$1" ] || { echo "full-suite: cannot publish evidence log over a directory: $1" >&2; return 1; }
 	mv -f "$SUITE_OUT" "$1"
 	[ -z "${consumed_red_dir:-}" ] || clear_red_checkpoint "$consumed_red_dir"
-	rm -f "$SUITE_STATUS" "$RUNNER_PID"
-	rm -rf "$METRICS_DIR"
+	rm -f "$SUITE_STATUS" "$RUNNER_PID" 2>/dev/null || :
+	rm -rf "$METRICS_DIR" 2>/dev/null || :
 }
 # shell_unfinished: native file execution, not merely the logging supervisor's
 # exit status. The measurement survives removal of the shell worker claims.
@@ -911,10 +911,10 @@ PYQUEUE
 			export TMPDIR
 			while read -r kind index suite; do
 				[ ! -e "$timeout_mark" ] || return 0
-				mkdir "$METRICS_DIR/$kind-$index.claim" 2>/dev/null || continue
+				( set -C; : >"$METRICS_DIR/$kind-$index.claim" ) 2>/dev/null || continue
 				case "$kind" in
 					bun) runner='bun'; set -- bun "${bun_config:---config=/dev/null}" test --timeout=120000 "--timings=$worker_tmp/bun.timings" --update-timings "./$suite" ;;
-					shell) runner='sh'; set -- sh "$suite"; mkdir "$SHELL_DIR/$index.claim" ;;
+					shell) runner='sh'; set -- sh "$suite"; : >"$SHELL_DIR/$index.claim" ;;
 					python) runner='python3'; set -- python3 "$suite" ;;
 				esac
 				rc=0
@@ -950,7 +950,7 @@ PYQUEUE
 					if [ "$src" -eq 0 ]; then line="GREEN $label $suite"; else line="RED $label $suite rc=$src"; failed=1; fi
 					echo "$line"; append_suite_status "$line"
 				fi
-				if [ "$kind" = shell ]; then rm -f "$SHELL_DIR/$i.out" "$SHELL_DIR/$i.rc"; rmdir "$SHELL_DIR/$i.claim"; fi
+				if [ "$kind" = shell ]; then rm -f "$SHELL_DIR/$i.out" "$SHELL_DIR/$i.rc" "$SHELL_DIR/$i.claim"; fi
 				rm -f "$METRICS_DIR/$kind-$i.out"
 			done
 		done

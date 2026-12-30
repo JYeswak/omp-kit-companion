@@ -607,8 +607,7 @@ if [ "$helper_rc" -eq 0 ] && grep -F 'HERMETIC_HELPER_CONTROL' "$helper_out" >/d
 else
 	not_ok "shared helper environment control failed (rc=$helper_rc)"; cat "$helper_out"
 fi
-# HELPERWORKDIR1 ompkit-x0tjq: under the write fence the same call must REFUSE and say why, rather than
-# silently allocating somewhere it cannot prove an owner for. This is the honest half of the platform limit.
+# HELPERWORKDIR1 ompkit-x0tjq: the fence cannot exec setuid ps, so the adapter proves its owner via libproc.
 helper_fenced_out="$TMP/hermetic-helper-fenced-workdir.out"
 if (
 	cd "$helper_archive/work"
@@ -616,14 +615,26 @@ if (
 	env OMP_KIT_SUITE_FENCE_ENABLE=1 \
 		sh "$helper" --archive "$helper_archive" --scratch "$helper_scratch" \
 		--suite tests/cli/fixture_test.py --loopback-port "$helper_loopback_port" -- \
-		sh -c 'sh "$0/scripts/runtime-adapter.sh" --workdir; echo "FENCED_WORKDIR_RC=$?"' "$KITROOT_DIR"
+		sh -c '
+			workdir=$(sh "$0/scripts/runtime-adapter.sh" --workdir); workdir_rc=$?
+			echo "FENCED_WORKDIR=$workdir"
+			echo "FENCED_WORKDIR_RC=$workdir_rc"
+			sleep 30 & unrelated=$!
+			negative=$(sh "$0/scripts/runtime-adapter.sh" --workdir "$unrelated" 2>&1); negative_rc=$?
+			. "$0/scripts/kitlib-proc.sh"; kitlib_signal TERM "$unrelated" 2>/dev/null || :
+			wait "$unrelated" 2>/dev/null || :
+			echo "FENCED_NONANCESTOR_RC=$negative_rc"
+			echo "$negative"
+		' "$KITROOT_DIR"
 ) >"$helper_fenced_out" 2>&1; then helper_fenced_rc=0; else helper_fenced_rc=$?; fi
 if [ "$helper_fenced_rc" -eq 0 ] \
-	&& grep -F 'FENCED_WORKDIR_RC=2' "$helper_fenced_out" >/dev/null \
+	&& grep -F 'FENCED_WORKDIR_RC=0' "$helper_fenced_out" >/dev/null \
+	&& grep -F "FENCED_WORKDIR=$helper_scratch/omp-kit-work." "$helper_fenced_out" >/dev/null \
+	&& grep -F 'FENCED_NONANCESTOR_RC=2' "$helper_fenced_out" >/dev/null \
 	&& grep -F 'owner pid' "$helper_fenced_out" >/dev/null; then
-	ok "the fenced helper refuses --workdir instead of allocating a work root it cannot prove an owner for"
+	ok "the fenced helper allocates an owned work root through libproc and refuses a non-ancestor owner pid"
 else
-	not_ok "the fenced helper allocated or mis-explained --workdir (rc=$helper_fenced_rc)"; cat "$helper_fenced_out"
+	not_ok "the fenced helper workdir or non-ancestor refusal failed (rc=$helper_fenced_rc)"; cat "$helper_fenced_out"
 fi
 helper_inherited_out="$TMP/hermetic-helper-inherited-authority.out"
 if env OMP_KIT_SUITE_HERMETIC_ENABLE=0 HERMETIC_CONTROL=retained \
@@ -698,7 +709,6 @@ import shlex
 import socket
 import subprocess
 import sys
-import threading
 import time
 
 helper, archive, scratch, test_tmp = sys.argv[1:]
@@ -732,23 +742,8 @@ def run_probe(helper_path, mode, allow, deadline):
     port = int(os.environ.get("KIT_TEST_LOOPBACK_PORT", "0"))
     server.bind(("127.0.0.1", port))
     server.listen(1)
-    server.settimeout(0.2)
     port = server.getsockname()[1]
     seen = []
-    stop = threading.Event()
-
-    def accept_one():
-        while not stop.is_set():
-            try:
-                connection, _address = server.accept()
-            except socket.timeout:
-                continue
-            with connection:
-                seen.append(connection.recv(1))
-            return
-
-    thread = threading.Thread(target=accept_one, daemon=True)
-    thread.start()
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "TMPDIR": os.environ["TMPDIR"],
@@ -774,13 +769,18 @@ def run_probe(helper_path, mode, allow, deadline):
                                 text=True, capture_output=True, timeout=deadline)
     except subprocess.TimeoutExpired:
         timed_out = True
-    finally:
-        stop.set()
-        thread.join(deadline)
-        thread_stuck = thread.is_alive()
-        server.close()
-    if thread_stuck:
-        raise AssertionError(f"{mode}: accept thread did not stop within {deadline}s")
+    # The child has exited: a dial it made is already established in the listen backlog, so accept it
+    # now. A fixed accept deadline races suite startup under load and can miss a completed dial.
+    if not timed_out:
+        server.settimeout(1)
+        try:
+            connection, _address = server.accept()
+        except socket.timeout:
+            pass
+        else:
+            with connection:
+                seen.append(connection.recv(1))
+    server.close()
     return result, seen, timed_out
 
 def check_probe(helper_path, mode, allow, deadline):

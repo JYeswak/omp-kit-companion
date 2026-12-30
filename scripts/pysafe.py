@@ -828,22 +828,22 @@ def read_stdin(timeout: float, cap_bytes: int = DEFAULT_CAP_BYTES) -> Tuple[str,
     deadline = time.monotonic() + budget
     buf = bytearray()
     truncated = False
-    with selectors.DefaultSelector() as sel:
-        sel.register(fd, selectors.EVENT_READ)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return TIMEOUT, bytes(buf), truncated
-            if not sel.select(min(remaining, 0.25)):
-                continue
-            chunk = os.read(fd, _CHUNK)
-            if not chunk:
-                return OK, bytes(buf), truncated
-            room = cap_bytes - len(buf)
-            if room > 0:
-                buf += chunk[:room]
-            if len(chunk) > room:
-                truncated = True
+    # select(2), not kqueue: macOS kqueue can miss EOF on a pipe holding data before registration.
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return TIMEOUT, bytes(buf), truncated
+        readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+        if not readable:
+            continue
+        chunk = os.read(fd, _CHUNK)
+        if not chunk:
+            return OK, bytes(buf), truncated
+        room = cap_bytes - len(buf)
+        if room > 0:
+            buf += chunk[:room]
+        if len(chunk) > room:
+            truncated = True
 
 
 @contextmanager
