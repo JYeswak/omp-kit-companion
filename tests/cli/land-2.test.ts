@@ -1,12 +1,60 @@
-// Affected-test source dependencies: src/land.ts
+// Affected-test source dependencies: src/land.ts src/land-precheck.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { LAND_DEFAULT_TIMEOUT_MS, command, git, hunkSetup, patchHold, remoteHead, responseCode } from "./private-index-land.helpers.ts";
+import { LAND_DEFAULT_TIMEOUT_MS, command, git, hunkSetup, patchHold, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
 import { HOOK_MARKER, LAND_RUN_FLOOR_MS, expectPublished, landPatch } from "./land-deadline.helpers.ts";
+import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
+
+function conflictingCanonicalSetup() {
+	const setup = exactParentSetup();
+	const gateLog = join(scratch, `gate-precheck-${globalThis.fixtureNumber++}.log`);
+	writeExactParentGate(setup.work, `printf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`, gateLog);
+	// Canonical main adds its own reviewed.txt, so merging the reviewed candidate conflicts on that path.
+	writeFileSync(join(setup.work, "reviewed.txt"), "canonical checkout divergence\n");
+	git(setup.work, ["add", "--", "reviewed.txt"]);
+	git(setup.work, ["commit", "-m", "feat(canonical): conflicting local main commit [test]"]);
+	return { setup, gateLog };
+}
+
+test("refuses before the gate when the canonical catch-up conflicts", () => {
+	const { setup, gateLog } = conflictingCanonicalSetup();
+	const result = exactParentRun(setup, setup.reviewed);
+	expect(existsSync(gateLog), "PLANT_PRECHECK=off must let the planted conflict reach the fresh gate").toBe(false);
+	expect(result.status, JSON.stringify(result.body)).toBe(1);
+	expect(responseCode(result.body)).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+	expect(readFileSync(setup.calls, "utf8")).toBe("");
+});
+
+test("precheck refusal reports the canonical conflicts", () => {
+	const { setup, gateLog } = conflictingCanonicalSetup();
+	const result = exactParentRun(setup, setup.reviewed);
+	expect(responseCode(result.body)).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	const data = result.body.data as {
+		canonical_catch_up?: { state: string; conflicts: string[] };
+		checkout_divergence?: { ahead: number; behind: number; dirty_paths: string[] };
+		precheck_elapsed_ms?: number;
+		timing_ms?: { attempts: Record<string, number>[] };
+	};
+	expect(data.canonical_catch_up).toEqual({ state: "MERGED", conflicts: ["reviewed.txt"] });
+	expect(data.checkout_divergence).toEqual({ ahead: 3, behind: 0, dirty_paths: [] });
+	const message = String((result.body.errors as { message?: string }[])[0]?.message);
+	expect(message).toContain("reviewed.txt");
+	expect(message).toContain("3 ahead and 0 behind origin/main");
+	expect(message).toContain("the fresh gate did not run");
+	expect(typeof data.precheck_elapsed_ms).toBe("number");
+	expect(data.precheck_elapsed_ms!).toBeGreaterThanOrEqual(0);
+	const attempt = data.timing_ms?.attempts[0];
+	expect(attempt?.preflight).toBeGreaterThanOrEqual(0);
+	expect(attempt).not.toHaveProperty("admission");
+	expect(attempt).not.toHaveProperty("parent_export");
+	expect(existsSync(gateLog)).toBe(false);
+});
 
 test("land --message-file publishes the file's message and refuses empty or oversize files", () => {
 	const setup = hunkSetup("none");

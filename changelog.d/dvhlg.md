@@ -1,0 +1,1 @@
+- `land --exact-parent` now computes the canonical catch-up merge before the fresh gate and refuses `LAND_CANONICAL_MERGE_CONFLICT` with the conflicting paths, checkout divergence and elapsed time; the gate runs only when that precheck passes.

@@ -14,7 +14,8 @@ import type { CliResult, ParsedCommand } from "./cli.ts";
 import { resolvePaneForSessionFileSync, type SeatSessionDeps } from "./seat-from-session.ts";
 import { paneSeatName } from "../extensions/kit-seat-identity.ts";
 import { authorizeSourceAct } from "./source-authority.ts";
-import { preflightCatchUp, stagePatchNewPaths } from "./converge.ts";
+import { stagePatchNewPaths } from "./converge.ts";
+import { canonicalCatchUpAdvisory, canonicalCatchUpPrecheck } from "./land-precheck.ts";
 import { VERDICT_SCHEMA, appendGateVerdictReuse, gateVerdictDir, gateVerdictFromRun, judgeDigest, readGateVerdict as readLandGateVerdict,
 	runtimeDigest, selectionDigest, writeGateVerdict, type GateVerdictKey } from "./land-gate-verdict.ts";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
@@ -2045,17 +2046,7 @@ async function publishQualifiedCandidate(
 		};
 	}
 	// Report canonical catch-up conflicts, but never make local cleanup a publication condition.
-	let canonicalCatchUp: { state: string; conflicts: string[] } | null = null;
-	if (input.pushRepo !== undefined && input.pushRepo !== repo) {
-		try {
-			if (git(repo, ["cat-file", "-e", `${candidate}^{commit}`]).code !== 0)
-				git(repo, ["fetch", "--no-tags", "-q", input.pushRepo, candidate]);
-			const pre = preflightCatchUp(repo, candidate);
-			canonicalCatchUp = { state: pre.state, conflicts: pre.conflicts };
-		} catch {
-			canonicalCatchUp = null;
-		}
-	}
+	const canonicalCatchUp = input.pushRepo !== undefined && input.pushRepo !== repo ? canonicalCatchUpAdvisory(repo, candidate, input.pushRepo) : null;
 	let convergenceStarted = false;
 	let convergenceResult: ConvergeResult | undefined;
 	let checkResult = checkPreflight.kind === "skip"
@@ -3858,6 +3849,8 @@ async function prepareExactParentAttempt(
 			member.qualifiedBlobs[path] = entry;
 		}
 	}
+	const pre = process.env.PLANT_PRECHECK === "off" ? null : canonicalCatchUpPrecheck(repo, candidate, base, { owner: owner.owner, paths, check: pushCheckResult("UNRUN", "not_started"), phases: landPhaseEvidence(repo, candidate, false) });
+	if (pre !== null) { timing.preflight = performance.now() - attemptStarted; return pre; }
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
