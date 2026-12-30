@@ -15,6 +15,7 @@ import { DEFER_RESUME_STATE, deferMaxTicks, interruptActiveStation, INTERRUPTED,
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { appendPipelineEvent as event, normalizePipelineEventTimes, truncatePipelineEvents } from "./pipeline-event-times.ts";
 import { isRecord } from "./type-guards.ts";
+import { extractServeCandidateIds } from "./pipeline-serve-candidates.ts";
 import { readLocalArtifact, strictJson } from "./kitlib/artifact.ts";
 import { acquireDriverLease, releaseDriverLease, type DriverLease } from "./pipeline-active-run.ts";
 import { ANDON_ALL, ANDON_LOG, andonDir, andonStatus, recordStop, unsafeKeyReason, type StopOutcome } from "./pipeline-andon.ts";
@@ -6696,29 +6697,6 @@ export interface ServeNeedSpec {
 	reason: string;
 }
 
-function extractBeadIds(doc: unknown): string[] {
-	const ids: string[] = [];
-	const push = (value: unknown): void => {
-		if (typeof value === "string" && value.trim() !== "") ids.push(value.trim());
-		else if (value !== null && typeof value === "object") {
-			if ("id" in value && typeof value.id === "string" && value.id.trim() !== "") ids.push(value.id.trim());
-			else if ("bead" in value && typeof value.bead === "string" && value.bead.trim() !== "") ids.push(value.bead.trim());
-			else if ("issue_id" in value && typeof value.issue_id === "string" && value.issue_id.trim() !== "") ids.push(value.issue_id.trim());
-		}
-	};
-	if (Array.isArray(doc)) {
-		for (const item of doc) push(item);
-		return [...new Set(ids)];
-	}
-	if (doc !== null && typeof doc === "object") {
-		if ("beads" in doc && Array.isArray(doc.beads)) for (const item of doc.beads) push(item);
-		else if ("items" in doc && Array.isArray(doc.items)) for (const item of doc.items) push(item);
-		else if ("data" in doc && Array.isArray(doc.data)) for (const item of doc.data) push(item);
-		else push(doc);
-	}
-	return [...new Set(ids)];
-}
-
 /** Serve picks beads by code: `bv --robot-triage --json` order when bv answers, else `br ready --json` priority order. */
 export async function listServeCandidates(env: Env, repo: string, timeoutS: number): Promise<{ ids: string[]; source: string }> {
 	let bvProbe: ChildRun | null = null;
@@ -6729,7 +6707,7 @@ export async function listServeCandidates(env: Env, repo: string, timeoutS: numb
 	}
 	if (bvProbe !== null && bvProbe.rc === 0) {
 		try {
-			const ids = extractBeadIds(JSON.parse(bvProbe.stdout));
+			const ids = extractServeCandidateIds(JSON.parse(bvProbe.stdout));
 			if (ids.length > 0) return { ids, source: "bv --robot-triage" };
 		} catch {
 			/* fall through to br ready */
@@ -6745,7 +6723,7 @@ export async function listServeCandidates(env: Env, repo: string, timeoutS: numb
 		throw new PipelineRefusal("SERVE_CANDIDATES", `serve cannot list candidates: bv missed and br ready refused (rc ${String(ready.rc)}): ${ready.stderr.slice(0, 160)}`);
 	}
 	try {
-		return { ids: extractBeadIds(JSON.parse(ready.stdout)), source: "br ready" };
+		return { ids: extractServeCandidateIds(JSON.parse(ready.stdout)), source: "br ready" };
 	} catch {
 		throw new PipelineRefusal("SERVE_CANDIDATES", "serve cannot list candidates: br ready returned invalid JSON");
 	}

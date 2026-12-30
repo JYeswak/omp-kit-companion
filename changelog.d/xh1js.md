@@ -1,0 +1,1 @@
+- `omp-kit pipeline serve` no longer offers ready beads assigned to another seat; beads assigned to a conveyor role remain eligible.
