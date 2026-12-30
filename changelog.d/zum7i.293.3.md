@@ -1,0 +1,1 @@
+- Per-launch records now join verified close outcomes requiring a distinct non-author verifier, refusing author self-verification and missing or unverified evidence, and bucket only verified non-author closes into weekly UTC ISO-week rollups.
