@@ -12,7 +12,7 @@ import { planningFixture } from "../cli/planning-convert.helpers.ts";
 import { makeHarness } from "./harness.ts";
 import type { Harness } from "./harness.ts";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
-import { evaluatePlanGate, recordPlanVerdict } from "../../src/plan-gate.ts";
+import { evaluatePlanGate, planVerdictPath, recordPlanVerdict } from "../../src/plan-gate.ts";
 import { planSliceDigests } from "../../src/planning-convert.ts";
 // Plant-aware module binding: scripts/plant-parent.sh sets PLANNING_CONVERT_MODULE to the parent's copy,
 // so the DS-2 identity arms are proven red without this change (the round-1 self-admit oracle).
@@ -20,7 +20,7 @@ const { readPlanningAdmission } = (await import(
 	process.env["PLANNING_CONVERT_MODULE"] ?? "../../src/planning-convert.ts"
 )) as typeof import("../../src/planning-convert.ts");
 import { loadPlanningScoreConfig, runPlanningScore, type MissionScore, type PlanningScoreTuning } from "../../src/planning-score.ts";
-import { scorerIdentity } from "../../src/plan-verdict.ts";
+import { readScopedPlanGraph, scorerIdentity } from "../../src/plan-verdict.ts";
 import { sha256Hex } from "../../src/self-replay-receipt.ts";
 
 afterAll(cleanupAllOwnedTmp);
@@ -29,6 +29,12 @@ const KIT_ROOT = resolve(import.meta.dir, "../..");
 const SCRATCH = ownedTmp("admit-plan-test").path;
 const PLAN_FILE = "PLAN_demo.md";
 const SLICE = "slice-one";
+const graphFile = ".beads/issues.jsonl";
+const verdictFile = planVerdictPath("demo");
+const planned = {
+	id: "kit-plan1", title: "bead", external_ref: `demo:${SLICE}`, labels: ["plan:demo", "mission:demo"],
+	acceptance_criteria: "- [ ] [a] [build] control: `true` -> rc 0",
+};
 const PLAN_SOURCE = [
 	"# Demo plan",
 	"",
@@ -94,7 +100,7 @@ function writePlanRepo(h: Harness): void {
 	writeFileSync(join(h.repo, ".omp", "plan.toml"), `[plan]\nname = "demo"\npath = "${PLAN_FILE}"\n`);
 	writeFileSync(join(h.repo, PLAN_FILE), PLAN_SOURCE);
 	mkdirSync(join(h.repo, ".beads"), { recursive: true });
-	writeFileSync(join(h.repo, ".beads", "issues.jsonl"), '{"id":"kit-plan1","title":"bead"}\n');
+	writeFileSync(join(h.repo, graphFile), `${JSON.stringify(planned)}\n`);
 }
 function passScore(): MissionScore {
 	return {
@@ -288,11 +294,20 @@ test("plan-gate evaluate: self-review, stale slice, stale graph, invalid verdict
 	expect(staleSlice.reasons).toContain("REVIEW_STALE");
 
 	recordReview(h);
-	writeFileSync(join(h.repo, ".beads", "issues.jsonl"), '{"id":"kit-plan1","title":"changed"}\n');
+	writeFileSync(join(h.repo, graphFile), `${JSON.stringify({ ...planned, title: "changed", status: "in_progress", assignee: "Builder" })}\n`);
+	expect(evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` }).ok).toBe(true);
+	writeFileSync(join(h.repo, graphFile), `${JSON.stringify({ ...planned, acceptance_criteria: planned.acceptance_criteria.replace("true", "false") })}\n`);
 	const staleGraph = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
 	expect(staleGraph.reasons).toContain("STALE_GRAPH");
+	expect(staleGraph.detail).toContain("kit-plan1 acceptance_criteria changed");
+	planBead(h, planned.id);
+	const blocked = await h.run("run", flags(h, planned.id), controlledEnv(h));
+	expect(blocked.data["state"]).toBe("BLOCKED:plan-gate");
+	expect(ledgerOf(h, planned.id).events.join("\n")).toContain("kit-plan1 acceptance_criteria changed");
+	expect(claims(h, planned.id)).toBe(0);
+	expect(reserves(h)).toBe(0);
 
-	writeFileSync(join(h.repo, ".omp", "plan-verdict.json"), "{not json\n");
+	writeFileSync(join(h.repo, verdictFile), "{not json\n");
 	const invalidVerdict = evaluatePlanGate({ ...base, beadExternalRef: `demo:${SLICE}` });
 	expect(invalidVerdict.reasons).toContain("VERDICT_INVALID");
 
@@ -396,12 +411,12 @@ test("plan-gate record: planning score --record binds status, plan and graph rev
 		const result = runPlanningScore({ kitRoot: KIT_ROOT, repoPath: h.repo, cwd: h.repo, home, record: true });
 		const data = result.data as { record?: { mission: string; status: string; plan_revision: string; graph_revision: string; scorer_id: string } };
 		expect(data.record?.mission).toBe("demo");
-		const written = JSON.parse(readFileSync(join(h.repo, ".omp", "plan-verdict.json"), "utf8")) as Record<string, unknown>;
-		expect(written["schema"]).toBe(1);
+		const written = JSON.parse(readFileSync(join(h.repo, verdictFile), "utf8")) as Record<string, unknown>;
+		expect(written["schema"]).toBe(2);
 		expect(written["mission"]).toBe("demo");
 		expect(written["status"]).toBe(data.record?.status);
 		expect(written["plan_revision"]).toBe(sha256Hex(readFileSync(join(h.repo, PLAN_FILE))));
-		expect(written["graph_revision"]).toBe(sha256Hex(readFileSync(join(h.repo, ".beads", "issues.jsonl"))));
+		expect(written["graph_revision"]).toBe(readScopedPlanGraph(h.repo, graphFile, "demo", [SLICE]).revision);
 		expect(written["scorer_id"]).toBe(data.record?.scorer_id);
 		expect(written["scorer_id"]).toBe(scorerIdentity(loadPlanningScoreConfig(KIT_ROOT, h.repo, home).tuning));
 	} finally {
@@ -411,5 +426,5 @@ test("plan-gate record: planning score --record binds status, plan and graph rev
 	// --record with --fleet is refused as a usage error and writes nothing.
 	const refused = runPlanningScore({ kitRoot: KIT_ROOT, fleet: true, record: true, home, cwd: h.repo });
 	expect(refused.code).toBe(2);
-	rmSync(join(h.repo, ".omp", "plan-verdict.json"), { force: true });
+	rmSync(join(h.repo, verdictFile), { force: true });
 }, fixtureDeadlineS(180) * 1000);
