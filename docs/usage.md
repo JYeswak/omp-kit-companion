@@ -342,16 +342,37 @@ and names each such mount in `blockedMounts` of its result. Scratch on a
 blocked mount is reclaimed only by `omp-kit scratch apply --apply` run from
 a shell.
 
+## Register a project
+
+`omp-kit project add REPO --session NAME --plan` previews registration and
+`--apply --yes` writes it. `REPO` must be `.` (resolved from the current
+directory) or an absolute canonical path with no symlinks or `..` segments; a
+declared plan that scores `FAIL` refuses `PLAN_GATE_RED`.
+
+A managed fleet needs a turn-on script configured by an absolute canonical
+`OMP_KIT_RESPAWN_SEAT` path or a `respawnSeat` key in
+`~/.config/omp-kit/fleet-watch.json`. In that mode `project add` mints the
+director and `--workers N` seats, updates the fleet roster and fleet-watch
+sessions, starts the seats, and delivers the first goal.
+
+Without either setting, `project add` runs standalone instead of refusing: it
+writes only the repository opt-in `.omp/fleet.json` and a receipt, mints no
+seats (`agents: []`, census `0/0`), and skips the roster and fleet-watch stores.
+`project add REPO --session NAME --undo RECEIPT --yes` removes the opt-in.
+
 ## Update the kit, not OMP
 
-`update` resolves the newest published release through GitHub, verifies its
-index, tag and archive digest, and produces a plan; `--apply` still requires
-explicit `--yes` consent and verifies the release attestation before
-activation. To plan or apply explicit local artifacts instead, pass all three
-of `--version`, `--index` and `--archive`:
+`update --plan` and `update --apply` resolve and verify the newest published
+release through GitHub CLI (`gh`), checking its exact tag, release index and
+platform archive digest; `--apply` still requires explicit `--yes` consent and
+verifies the release attestation before activation. To use explicit local
+artifacts instead (the local-triple opt-out), pass all three of `--version`,
+`--index` and `--archive` with absolute index and archive paths; supplying only
+some of the three refuses `LOCAL_SOURCE_REQUIRED`:
 
 ```sh
 "$KIT" update --plan --json
+"$KIT" update --apply --yes --json
 "$KIT" update --plan --version "$KIT_VERSION" \
   --index "$KIT_INDEX_LOCAL" --archive "$KIT_ARCHIVE" --json
 ```

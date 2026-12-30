@@ -92,6 +92,27 @@ export PATH="$HOME/.local/opt/omp-kit/bin:$PATH"
 Or clone the tag (`git clone --depth 1 --branch "v$KIT_VERSION" https://github.com/JYeswak/omp-kit-companion.git`)
 and run `sh omp-kit-companion/installer/install.sh` with the same flags.
 
+### Verify published checksums
+
+Every release attaches `SHA256SUMS` over `release-index.json` and its platform
+archives. To verify a downloaded archive independently, set the exact published
+tag and target, fetch the checksum file and archive, and check them:
+
+```sh
+KIT_TAG=vX.Y.Z
+KIT_TARGET=darwin-arm64-none
+mkdir -p "$HOME/Downloads/omp-kit-$KIT_TAG" && cd "$HOME/Downloads/omp-kit-$KIT_TAG"
+curl -fsSL -O "https://github.com/JYeswak/omp-kit-companion/releases/download/$KIT_TAG/SHA256SUMS"
+curl -fsSL -O "https://github.com/JYeswak/omp-kit-companion/releases/download/$KIT_TAG/omp-kit-$KIT_TAG-$KIT_TARGET.tar.gz"
+grep -F "  omp-kit-$KIT_TAG-$KIT_TARGET.tar.gz" SHA256SUMS | shasum -a 256 -c -
+```
+
+Use `linux-arm64-gnu` or `linux-x64-gnu` for `KIT_TARGET` on Linux, and replace
+`shasum -a 256 -c -` with `sha256sum -c -` where `shasum` is unavailable. Success
+looks like `omp-kit-vX.Y.Z-<target>.tar.gz: OK`. This manual `SHA256SUMS` check
+supplements the installer's own release-index, archive digest and Sigstore/SLSA
+provenance verification; it does not replace them.
+
 For the first proof, use the [README's release-pinned example](../README.md#first-rule-check)
 with Bun and OMP on PATH. No pre-warmed [OMP source cache](omp-source-cache.md)
 or GitHub login is required.

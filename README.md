@@ -484,7 +484,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit audit` | `audit` | Receipt chronology | `omp-kit audit --json` |
 | `omp-kit why` | `why RUN_ID` | Explain a recorded run | `omp-kit why RUN_ID --json` |
 | `omp-kit explain` | `explain [--seat S] [--last N]` | Gate-event history and gate-contract forms from fleet roots or the current repository; other repo paths are skipped; DCG is not read without a verified seat join | `omp-kit explain --seat RoseSquirrel --json` |
-| `omp-kit update` | `update --plan\|--apply` or `update --reconcile RECEIPT --yes` | Published by default; local artifacts need `--version`, `--index` and `--archive`. | `omp-kit update status --json` |
+| `omp-kit update` | `update [--plan\|--apply] [--version X.Y.Z --index PATH --archive PATH]` or `update --reconcile RECEIPT --yes` | Published by default with `--apply --yes` consent; all three local flags opt out; `--retry-held` needs local artifacts. | `omp-kit update --plan --json` |
 | `omp-kit review` | `review rules\|reduce` | Compare rule versions on witness unions or minimize a reproduced false fire | `omp-kit review rules --incumbent-rules /old/rules --incumbent-cases /old/cases.tsv --candidate-rules /new/rules --candidate-cases /new/cases.tsv --json` |
 | `omp-kit corpus` | `corpus --sessions ABS_DIR [--out ABS_FILE] [--plan]` | Per-rule fire rates over transcripts; never uploads; `--sessions` must exist (fresh HOMEs have none) | `omp-kit corpus --sessions /abs/sessions --json` |
 | `omp-kit skill-mine` | `skill-mine [--apply] \| status \| coverage --backlog PATH` | Mine 4 sources; prove rules held | `omp-kit skill-mine --json` |
@@ -541,7 +541,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit tick`, `omp-kit loop` | `tick run\|report\|prove\|selftest`, `loop --check-prompts\|--contract` | Chief tick and learning loop from the installed kit | `omp-kit tick run --json` |
 | `omp-kit examples` | `examples [memory-off\|mnemopi-manual\|model-roles\|mcp\|omp-watch\|skill-set --from-history DAYS]` | Read-only profile recipes; never activates | `omp-kit examples skill-set --from-history 7 --json` |
 | `omp-kit quickstart` | `quickstart` | Safe first commands and limits | `omp-kit quickstart` |
-| `omp-kit help` | `help [TOPIC]` | Grammar for a command | `omp-kit help update` |
+| `omp-kit help` | `help [TOPIC]` | Grammar for a command or topic | `omp-kit help commit` |
 | `omp-kit completion` | `completion bash\|zsh\|fish` | Shell completion | `omp-kit completion zsh` |
 | `omp-kit capabilities` | `capabilities [--command NAME]...` | Runnable commands; narrow by name or quoted path | `omp-kit capabilities --json --command land` |
 | `omp-kit schema` | `schema` | Envelope, command data, exit codes, grammar | `omp-kit schema --json` |
@@ -694,9 +694,8 @@ Moved to [docs/troubleshooting.md](docs/troubleshooting.md).
 - **kit-callback config path:** the extension reads
   `~/.config/omp-kit/fleet-watch.json` directly and ignores
   `OMP_KIT_FLEET_WATCH_CONFIG`.
-- **`update` is manual-input only:** it needs an exact version plus local index
-  and archive; only the `kit-update` poll follows new releases, and it needs
-  `gh`.
+- **Published `update` needs `gh`:** pass `--version`, `--index` and `--archive`
+  to use local artifacts instead.
 - **Several doctor scopes need context:** `mcp`, `memory` and `context` need
   `--profile`; `reservations` and `fleet` need `AGENT_MAIL_STORAGE_ROOT`; and
   `flywheel` needs a tracker database.

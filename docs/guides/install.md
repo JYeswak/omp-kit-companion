@@ -44,9 +44,12 @@ places `omp` under `$HOME/.local/bin`; add that directory to `PATH` so the
 
 ## 3. Install omp-kit
 
+Resolve the newest published release tag at run time and pass that explicit tag
+to `get.sh`; replace `"${tag##*/}"` with an explicit `vX.Y.Z` when you want to
+reinstall that exact release:
+
 ```sh
-curl -fsSL \
-  https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh | sh
+sh -c 'command -v curl >/dev/null 2>&1 || { echo "install: curl is required" >&2; exit 127; }; tag=$(curl -fsSI -o /dev/null -w "%{redirect_url}" https://github.com/JYeswak/omp-kit-companion/releases/latest); bootstrap=$(curl -fsSL --proto "=https" --proto-redir "=https" --connect-timeout 10 --max-time 30 --max-filesize 1048576 https://raw.githubusercontent.com/JYeswak/omp-kit-companion/main/installer/get.sh) && test -n "$tag" && test -n "$bootstrap" && printf "%s\n" "$bootstrap" | sh -s -- "${tag##*/}"'
 export PATH="$HOME/.local/opt/omp-kit/bin:$PATH"
 omp-kit --version
 ```
@@ -54,6 +57,25 @@ omp-kit --version
 Success looks like `omp-kit` followed by a version number. The installer
 places one release under `$HOME/.local/opt/omp-kit/releases/` and a
 `bin/omp-kit` link beside it. It does not change your OMP profiles.
+
+### Verify the published release checksums
+
+The installer verifies the release index, archive digest and Sigstore/SLSA
+provenance itself. To verify a downloaded archive independently, fetch the
+published `SHA256SUMS` and check the asset for your target:
+
+```sh
+KIT_TAG=vX.Y.Z
+KIT_TARGET=darwin-arm64-none
+mkdir -p "$HOME/Downloads/omp-kit-$KIT_TAG" && cd "$HOME/Downloads/omp-kit-$KIT_TAG"
+curl -fsSL -O "https://github.com/JYeswak/omp-kit-companion/releases/download/$KIT_TAG/SHA256SUMS"
+curl -fsSL -O "https://github.com/JYeswak/omp-kit-companion/releases/download/$KIT_TAG/omp-kit-$KIT_TAG-$KIT_TARGET.tar.gz"
+grep -F "  omp-kit-$KIT_TAG-$KIT_TARGET.tar.gz" SHA256SUMS | shasum -a 256 -c -
+```
+
+Use `linux-arm64-gnu` or `linux-x64-gnu` on Linux, and `sha256sum -c -` where
+`shasum` is unavailable. Success looks like
+`omp-kit-vX.Y.Z-<target>.tar.gz: OK`.
 
 ## Extra tools for each job
 
