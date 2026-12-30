@@ -1,0 +1,25 @@
+{
+  "plants": [
+    {
+      "id": "sorry",
+      "source": "fixtures/plants/Sorry.lean",
+      "module": "OmpKit.Plants.Sorry",
+      "declaration": "plantedSorry",
+      "expected": {"unexpected": ["sorryAx"]}
+    },
+    {
+      "id": "native-decide",
+      "source": "fixtures/plants/NativeDecide.lean",
+      "module": "OmpKit.Plants.NativeDecide",
+      "declaration": "plantedNative",
+      "expected": {"unexpected_contains": "._native.native_decide."}
+    },
+    {
+      "id": "local-axiom",
+      "source": "fixtures/plants/LocalAxiom.lean",
+      "module": "OmpKit.Plants.LocalAxiom",
+      "declaration": "plantedLocal",
+      "expected": {"unexpected": ["plantedLocalAxiom"]}
+    }
+  ]
+}

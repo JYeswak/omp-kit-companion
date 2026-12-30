@@ -1,0 +1,8 @@
+{
+  "name": "omp-kit-wave1-lean",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wave1:check": "bun run check.ts"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "family": "bootstrap",
+  "spec": "OmpKit.Spec.Bootstrap",
+  "challenge": "OmpKit.Challenge.Bootstrap",
+  "proof": "OmpKit.Proof.Bootstrap",
+  "oracle": "OmpKit.Oracle.Bootstrap",
+  "bank": "tests/fixtures/lean/bootstrap.json",
+  "declarations": ["gate_bootstrap", "gate_bootstrap_witness"]
+}
