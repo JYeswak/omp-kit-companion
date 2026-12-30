@@ -1,8 +1,13 @@
 import { realpathSync } from "node:fs"; import { settleLandCheckout } from "./checkout-settle-wire.ts";
 import { basename, join, resolve } from "node:path";
+import { githubRepo } from "./ci-cache.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 import { privateLock, type PrivateLock } from "./kitlib/lock.ts";
-import { run } from "./kitlib/run.ts";
+import { run, runSync } from "./kitlib/run.ts";
+import { changedWorkflowPaths, judgeCandidateWorkflows, type RunnerPolicyVerdict } from "./runner-policy.ts";
+import { scanWorkflow, type WorkflowScan } from "./workflow-scan.ts";
+
+const MAX_REUSABLE_DEPTH = 4;
 
 export type CheckoutLanding = {
 	overall: "PUSHED" | "REFUSED";
@@ -26,6 +31,25 @@ function gitEnvironment(): Record<string, string> {
 		if (!key.startsWith("GIT_") && value !== undefined) env[key] = value;
 	}
 	return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+}
+
+function inheritedEnv(): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value !== undefined) env[key] = value;
+	}
+	return env;
+}
+
+function originSlugFromPushUrls(pushUrls: readonly string[]): string | null {
+	let slug: string | null = null;
+	for (const destination of pushUrls) {
+		const parsed = githubRepo(destination);
+		if (parsed === null) return null;
+		if (slug === null) slug = parsed;
+		else if (slug.toLowerCase() !== parsed.toLowerCase()) return null;
+	}
+	return slug;
 }
 
 /** Only committed worker changes are admitted: immutable Git objects are the captured delta.
@@ -115,6 +139,53 @@ export async function landCheckout(input: { repo: string; checkout: string; base
 			const remaining = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--", ...checkedPaths]);
 			if (remaining.length) throw new LandingError("TREE_MISMATCH", `Landed paths are not clean: ${names(remaining).join(", ")}`);
 		}
+		async function judgeRunnerPolicy(commit: string, upstream: string): Promise<RunnerPolicyVerdict> {
+			const changed = await git(repo, ["diff", "--name-status", "-z", upstream, commit, "--", ".github/workflows"]);
+			const paths = changedWorkflowPaths(changed.toString().split("\0"));
+			if (paths.length === 0) return judgeCandidateWorkflows([], { gh: null, repo: "" });
+			const workflows: { path: string; scan: WorkflowScan }[] = [];
+			const unjudged: string[] = [];
+			const visited = new Set<string>();
+			const queue = [...paths];
+			let depth = 0;
+			while (queue.length > 0 && depth < MAX_REUSABLE_DEPTH) {
+				const next: string[] = [];
+				for (const path of queue) {
+					if (visited.has(path)) continue;
+					visited.add(path);
+					let shown: string;
+					try {
+						shown = (await git(repo, ["show", `${commit}:${path}`])).toString();
+					} catch {
+						return { state: "refused", visibility: "unknown", owner: "organization", warnings: [],
+							code: "RUNNER_WORKFLOW_UNREADABLE", detail: `workflow ${path} could not be read at ${commit}`, findings: [] };
+					}
+					const scan = scanWorkflow(shown);
+					workflows.push({ path, scan });
+					for (const call of scan.calls) {
+						if (call.path === null) unjudged.push(`${path} job ${call.job} uses ${call.uses}, whose referenced revision was not judged`);
+						else if (!visited.has(call.path)) next.push(call.path);
+					}
+				}
+				queue.length = 0;
+				queue.push(...next);
+				depth++;
+			}
+			for (const leftover of queue) unjudged.push(`the reusable-workflow chain from ${leftover} is deeper than ${String(MAX_REUSABLE_DEPTH)} workflows`);
+			if (unjudged.length > 0)
+				return { state: "refused", visibility: "unknown", owner: "organization", warnings: [],
+					code: "RUNNER_REUSABLE_UNJUDGED", detail: unjudged.join("; "), findings: [] };
+			const pushUrls = (await git(repo, ["remote", "get-url", "--push", "--all", "origin"])).toString().split("\n").map((line) => line.trim()).filter((line) => line !== "");
+			const ghFor = (args: readonly string[]): { rc: number | null; stdout: string } | null => {
+				try {
+					const result = runSync([process.env.OMP_KIT_GH ?? "gh", ...args], { cwd: repo, deadline_s: 30, max_output_bytes: 8 * 1024 * 1024, env: inheritedEnv() });
+					return { rc: result.rc, stdout: new TextDecoder().decode(result.stdout) };
+				} catch {
+					return null;
+				}
+			};
+			return judgeCandidateWorkflows(workflows, { gh: ghFor, repo: originSlugFromPushUrls(pushUrls) ?? "" });
+		}
 		for (const step of steps) {
 			await git(repo, ["apply", "--check", "--index", "--binary", "-"], step.patch);
 			if (await text(repo, ["rev-parse", "HEAD"]) !== landedParent)
@@ -134,6 +205,9 @@ export async function landCheckout(input: { repo: string; checkout: string; base
 		}
 		const expected = await git(worker, ["ls-tree", "-z", tip, "--", ...paths]);
 		await assertAgreement(landedParent, paths, expected);
+		const policy = await judgeRunnerPolicy(landedParent, parent);
+		if (policy.state !== "admitted")
+			throw new LandingError(policy.code ?? "RUNNER_POLICY_REFUSED", `No push was attempted for ${landedParent}: ${policy.detail}`);
 		await git(repo, ["push", "origin", `${landedParent}:refs/heads/main`], undefined, true);
 		result.published = true;
 		const remote = (await text(repo, ["ls-remote", "--refs", "origin", "refs/heads/main"])).split("\t");
