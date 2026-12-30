@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { applyActivationManifest, recordOptOut, updatePostApplyEnvelope } from "../../src/activation.ts";
+const { applyActivationManifest, recordOptOut, updatePostApplyEnvelope } = await import(process.env.ACTIVATION_MODULE ?? "../../src/activation.ts");
 import { plistPath, serviceLabel } from "../../src/service.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { HookRefreshIo } from "../../src/hook-refresh.ts";

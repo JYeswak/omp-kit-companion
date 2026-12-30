@@ -1,0 +1,1 @@
+- The update manifest test now loads the activation module through `ACTIVATION_MODULE`, so the clean-home and kept-edited-rule checks can be replayed against the pre-fix parent to prove the SERVICESKIP1 fix. (`ompkit-hcqho`)
