@@ -66,6 +66,8 @@ import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
 import { witnessInvocation } from "./verify-witness-env.ts";
+import { discoverFleetLiveReadbacks, readOnlyReplayAllowed, runFleetLiveReadback, type FleetLiveReadbackTarget } from "./verify-live-fleet.ts";
+export { readOnlyReplayAllowed };
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const CMD = /`([^`]+)`/;
@@ -207,7 +209,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -2179,7 +2181,7 @@ async function showBead(id: string, repo: string, env: Record<string, string>): 
 	return parseBeadRow(id, show.stdout);
 }
 
-export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string; /** LESSONCLASS1: the typed failure class the close lesson records. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line the lesson changes, or `NONE: <reason>`. */ lessonTarget?: string }
+export interface LiveReadbackInput { bead: string; repo: string; trackerRepo?: string; actor: string; env?: Record<string, string>; dryRun?: boolean; family?: string; lesson?: string; /** LESSONCLASS1: the typed failure class the close lesson records. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line the lesson changes, or `NONE: <reason>`. */ lessonTarget?: string; /** LIVECLOSEFLEET1: refuse to run a box whose replay command is not on the read-only argv allowlist. */ readOnlyAllowlist?: boolean }
 
 type LiveTracker = { cwd: string; env: Record<string, string> } | string;
 
@@ -2233,6 +2235,7 @@ function unboundReadbackSource(row: BeadRow, trackerCwd: string): boolean {
 	return row.sourceRepo === null || !isAbsolute(row.sourceRepo) || realOrLexical(row.sourceRepo) !== trackerCwd;
 }
 
+
 /**
  * `omp-kit verify <child> --live-readback` (CLOSEPASS1 ompkit-774u.52 [b]). Runs an open LIVEREADBACK child's
  * unticked boxes on the installed kit (cwd = the project, no export), under the same per-run read-only br as an
@@ -2269,6 +2272,10 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	if (input.actor === parent.assignee || input.actor === child.assignee) return refuse("NON_AUTHOR_REQUIRED", `refused: ${input.actor} is the assignee of ${input.actor === parent.assignee ? parent.id : child.id}`);
 	const bad = toRun.filter(b => unreplayableReason(b) !== null);
 	if (bad.length > 0) return refuse("ACCEPTANCE_NOT_REPLAYABLE", `not replayable: ${bad.map(b => `${tag(b)} ${unreplayableReason(b)}`).join("; ")}`);
+	if (input.readOnlyAllowlist === true) {
+		const blocked = toRun.map(box => ({ box, command: commandOf(box.body)!, verdict: readOnlyReplayAllowed(commandOf(box.body)!) })).filter(item => !item.verdict.allowed);
+		if (blocked.length > 0) return refuse("NOT_ALLOWLISTED", `NOT_ALLOWLISTED ${child.id} owner=${child.assignee ?? parent.assignee ?? "unassigned"}: ${blocked.map(item => `${tag(item.box)} \`${item.command}\` (${item.verdict.reason})`).join("; ")}; no box was run`);
+	}
 	// An unchecked [v][build] judgement is required evidence, never replayable debt: refuse PENDING
 	// exactly as the export path does, before anything is replayed or ticked.
 	const buildJudgements = boxes.filter(b => !b.checked && b.letter === "v" && b.phase === "build");
@@ -2359,22 +2366,14 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 	return await finishReadbackClose({ env, trackerCwd, childId: child.id, childCreatedAt: child.createdAt ?? null, bead: input.bead, actor: input.actor, code, failed: failed.length > 0, replays, log, preparedLesson, lesson, acts, gate: MIN_REVIEWERS_GATE }, permit => executeActs(acts, trackerCwd, env, failed.length > 0 ? undefined : { bead: child, actor: input.actor }, permit), recordCloseLesson);
 }
 
-/** `omp-kit verify --live-readback --all` (CLOSEPASS1 [c]): liveReadback over every open LIVEREADBACK child, in id order. */
+/** Open LIVEREADBACK targets across the configured fleet (or just the given repository when it is not in the fleet). */
+export async function discoverLiveReadbacks(input: Omit<LiveReadbackInput, "bead">): Promise<{ ok: boolean; fleet: boolean; targets: FleetLiveReadbackTarget[]; log: string }> {
+	return discoverFleetLiveReadbacks(input, bindLiveTracker);
+}
+
+/** `omp-kit verify --live-readback --all` (CLOSEPASS1 [c]): liveReadback over every open LIVEREADBACK child, in id order, across the allowlisted fleet. */
 export async function liveReadbackAll(input: Omit<LiveReadbackInput, "bead">): Promise<{ ok: boolean; visited: string[]; results: VerifyResult[]; log: string }> {
-	const bound = await bindLiveTracker(input);
-	if (typeof bound === "string") return { ok: false, visited: [], results: [], log: `TRACKER_UNBOUND: ${bound}` };
-	// bound.cwd is the tracker's own root, so this is the same physical database the bind pinned.
-	const listed = await run(["br", "list", "--db", join(bound.cwd, ".beads", "beads.db"), "--status", "open", "--label", LIVE_READBACK_LABEL, "--limit", "0", "--json", "--no-auto-import", "--no-auto-flush"], { cwd: bound.cwd, deadline_s: 60, env: bound.env, max_output_bytes: 16 * 1024 * 1024 });
-	if (listed.timed_out || listed.killed || listed.truncated || listed.total_truncated)
-		return { ok: false, visited: [], results: [], log: "Incomplete native tracker listing; no live readback was attempted." };
-	let doc: unknown = null;
-	try { doc = JSON.parse(text(listed.stdout)); } catch { /* reported below */ }
-	const rows: unknown = doc !== null && typeof doc === "object" && "issues" in doc ? doc.issues : doc;
-	if (listed.rc !== 0 || !Array.isArray(rows)) return { ok: false, visited: [], results: [], log: `br list rc ${listed.rc}: ${text(listed.stderr).slice(0, 200)}; unmet prerequisite: readable tracker` };
-	const visited = rows.map(row => row !== null && typeof row === "object" && "id" in row && typeof row.id === "string" ? row.id : "").filter(id => id !== "").sort();
-	const results: VerifyResult[] = [];
-	for (const bead of visited) results.push(await readbackInTracker({ ...input, bead }, bound));
-	return { ok: results.every(r => r.ok), visited, results, log: results.map(r => `${r.bead} ${r.code}`).join("\n") };
+	return runFleetLiveReadback(input, { bind: bindLiveTracker, visit: readbackInTracker });
 }
 
 export function verifyProject(flag: unknown): string { return resolve(typeof flag === "string" && flag.trim() ? flag : process.cwd()); }

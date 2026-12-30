@@ -7,9 +7,9 @@ import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { RUN_TIME_CAPS_MS } from "../../src/service-run.ts";
 import type { LoopCloseBrResult } from "../../src/loop-close.ts";
-// Runtime-selected by LOOP_CLOSE_MODULE so scripts/plant-parent.sh can replay the parent module in a planted-negative run.
+// Runtime-selected by LOOPCLOSE_MOD / LOOP_CLOSE_MODULE so scripts/plant-parent.sh can replay the parent module in a planted-negative run.
 const { canonicalCode, duplicateMatchIds, isNonRefusalGate, parseGateTs, readLoopCloseConfig, runLoopClose } =
-	await import(process.env.LOOP_CLOSE_MODULE ?? "../../src/loop-close.ts");
+	await import(process.env.LOOPCLOSE_MOD ?? process.env.LOOP_CLOSE_MODULE ?? "../../src/loop-close.ts");
 import { LIFECYCLE_PHASES } from "../../src/lifecycle.ts";
 
 const NOW = Date.parse("2026-11-12T00:00:00Z");
@@ -649,6 +649,50 @@ test("LOOPCLOSEDESC1: a completed gap appends one closure note without rewriting
 	const repeated = await show();
 	expect(repeated.description).toBe(before.description);
 	expect(repeated.notes).toBe(after.notes);
+}, fixtureDeadlineS(60) * 1_000);
+
+test("LOOPCLOSEDESC2: refreshing a filed bead appends context to its description and never shrinks it", async () => {
+	const root = ownedTmp("loop-close-description-append").path;
+	const real = resolveRealBr(process.env.PATH);
+	if (!real.ok) throw new Error(real.reason);
+	const env = wireServiceEnv(root, join(root, "unused-config.json"));
+	mkdirSync(env.TMPDIR, { recursive: true });
+	const db = join(root, ".beads", "beads.db");
+	const runBr = async (argv: string[]): Promise<LoopCloseBrResult> => {
+		const result = await runFixtureAsync([real.path, ...argv, "--db", db], { cwd: root, env });
+		const text = new TextDecoder();
+		return { rc: result.rc, stdout: text.decode(result.stdout), stderr: text.decode(result.stderr) };
+	};
+	const br = async (argv: string[]): Promise<string> => {
+		const { rc, stdout, stderr } = await runBr(argv);
+		if (rc !== 0) throw new Error(`br ${argv[0]} rc ${rc}: ${stderr}`);
+		return stdout;
+	};
+	await br(["init"]);
+	const original = "Original human context: what changed, why it matters, and how to verify it.\n";
+	const bead = JSON.parse(await br(["create", "RED 24 h: cc failing", "--description", original, "--json"])).id;
+	const redSince = NOW - 25 * 60 * 60 * 1000;
+	const key = `red-service:cc:${new Date(redSince).toISOString().slice(0, 10)}`;
+	const ledgerPath = join(root, "gate-events.jsonl");
+	const statePath = join(root, "loop-close.json");
+	writeFileSync(ledgerPath, "");
+	writeFileSync(statePath, JSON.stringify({ version: 1, filed: { [key]: bead }, redSince: { cc: redSince } }));
+	const show = async () => JSON.parse(await br(["show", bead, "--json"]))[0];
+	const before = await show();
+	const deps = {
+		ledgerPath, statePath, home: root, repo: root, actor: "loop-close-test", nowMs: NOW,
+		runBr, readServiceStatus: async () => [{ name: "cc", red: true, redSinceMs: redSince }],
+		listLiveReadbacks: async () => [],
+	};
+	const refreshed = await runLoopClose(deps);
+	expect(refreshed.findings).toEqual([]);
+	const after = await show();
+	expect(after.description.startsWith(before.description)).toBe(true);
+	expect(after.description.length).toBeGreaterThan(before.description.length);
+	expect(after.description).toContain("WHAT: service `cc` has been red since");
+	await runLoopClose(deps);
+	const repeated = await show();
+	expect(repeated.description).toBe(after.description);
 }, fixtureDeadlineS(60) * 1_000);
 
 test("LOOPCLOSE1: a duplicate refusal naming only this job's own beads is retried as distinct; anyone else's match is not", () => {

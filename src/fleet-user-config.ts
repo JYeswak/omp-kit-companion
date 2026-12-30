@@ -14,10 +14,10 @@ export interface UserFleetRepo {
 }
 
 /** User fleet overlay path: explicit override, then XDG config, then ~/.config. Never inside the kit root. */
-export function userFleetConfigPath(home: string): string {
-	const override = process.env.OMP_KIT_FLEET_CONFIG;
+export function userFleetConfigPath(home: string, env: NodeJS.ProcessEnv = process.env): string {
+	const override = env.OMP_KIT_FLEET_CONFIG;
 	if (override !== undefined && override !== "") return override;
-	const base = process.env.XDG_CONFIG_HOME;
+	const base = env.XDG_CONFIG_HOME;
 	const dir = base !== undefined && base !== "" && isAbsolute(base) ? base : join(home, ".config");
 	return join(dir, "omp-kit", "fleet.toml");
 }
@@ -46,8 +46,8 @@ export function parseUserFleetRepos(reposValue: unknown[], home: string, kitRoot
 }
 
 /** Raw user overlay: validated repo rows plus unparsed fleet/classifier sections for caller-owned merging. */
-export function readUserFleetFile(home: string): { fleet: Record<string, unknown>; classifier?: Record<string, unknown> } | null {
-	const path = userFleetConfigPath(home);
+export function readUserFleetFile(home: string, env: NodeJS.ProcessEnv = process.env): { fleet: Record<string, unknown>; classifier?: Record<string, unknown> } | null {
+	const path = userFleetConfigPath(home, env);
 	let text: string;
 	try { text = readFileSync(path, "utf8"); }
 	catch (error) {
@@ -68,8 +68,8 @@ export function readUserFleetFile(home: string): { fleet: Record<string, unknown
 }
 
 /** Validated user repo rows, or [] when no overlay file exists. */
-export function readUserFleetRepos(home: string, kitRoot: string): UserFleetRepo[] {
-	const file = readUserFleetFile(home);
+export function readUserFleetRepos(home: string, kitRoot: string, env: NodeJS.ProcessEnv = process.env): UserFleetRepo[] {
+	const file = readUserFleetFile(home, env);
 	if (!file) return [];
 	const reposRaw = file.fleet.repos ?? [];
 	if (!Array.isArray(reposRaw)) throw new Error("LESSONS_CONFIG_REPOS_INVALID");
