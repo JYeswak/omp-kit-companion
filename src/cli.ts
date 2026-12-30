@@ -99,14 +99,14 @@ import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPa
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
 import { ledgerRetentionMountRefusal, retainStateLedgers, type LedgerRetentionReport } from "./ledger-retain.ts";
-import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
+import { applyScratch, callerSeat, createScratch, defaultLiveness, defaultRunner as scratchRunner, disposalGate, exportCommitToScratch, fileGapReports, fleetWatchRepos, isApplyFailure, isInspectionUnknown, logOwedFlag, OWED_FLAG_POINTS, owesRelease, ownedScratch, planScratch, releaseScratch, SCRATCH_BINS, type ScratchApplyResult } from "./scratch.ts";
 import { admitLargeByteWork, admitTrackedTree } from "./disk-admission.ts"; import { runScratchMoveCommand } from "./scratch-move-command.ts";
 import { admitScratchWrite, auditScratchBudgets, defaultBudgetLedgerPath, releaseBudgetEntry, SCRATCH_EXPORT_DIRECTORY, SCRATCH_REAPER_ENTRY_BUDGET, SCRATCH_REAPER_HEADROOM_MS, selfOpenProbe, updateScratchUsers } from "./scratch.ts";
 import { applyCheckoutReap, CHECKOUT_IDLE_DAYS_DEFAULT, checkoutArchiveRoot, diffCheckoutEmpty, listIdleEmptyCheckouts, planCheckoutReap, sizeCheckoutBytes } from "./checkout-reap.ts"; import { checkoutBrokerCommand, checkoutNewCommand } from "./checkout-broker.ts";
 import { checkoutsCommand } from "./checkout-reap-command.ts"; import { censusCommand } from "./checkout-census-probe.ts"; import { hooksWhereCommand } from "./hooks-where.ts";
 import { appendLog, type ScratchReleaseOptions } from "./scratch.ts";
 import { registerTernHandlers } from "./tern/omp-adapter.ts";
-import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts";
+import { hasInheritedHeavyLease, runHeavy } from "./heavy.ts"; import { runClosePassService } from "./close-pass.ts";
 import { runPlanningScore } from "./planning-score.ts"; import { planningSkillsCommand } from "./planning-skills-cli.ts";
 import { runPlanningProcessCompareCli } from "./planning-version.ts";
 import { runPlanningKickoff } from "./planning-kickoff.ts"; import { runPlanningAdoptCommand } from "./planning-adopt.ts";
@@ -4120,7 +4120,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 					"Retry the ordinary service run; no cache work was performed.");
 				return await runCacheRetainJob(home, jobsDir, bodyVersion, capMs, childEnv, runLoad);
 			} finally { lock.release(); }
-		}
+		} if (job.name === "close-pass") return await runClosePassService(home, jobsDir, job, lock, runLoad, recordJobReceipt);
 		if (job.name === "loop-close") {
 			// LOOPCLOSEWIRE1: without an explicitly configured repo the job refuses
 			// instead of filing into $HOME.

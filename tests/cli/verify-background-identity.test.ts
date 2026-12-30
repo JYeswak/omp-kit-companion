@@ -94,6 +94,27 @@ test("VERIFYBG1-early-refusal: with no AGENT_NAME and a valid background label t
 	expect(br.state("kit-1").status).toBe("closed");
 });
 
+test("AUTOVERIFY1-planted: creator identity collision refuses before replay and a bead with no landed Bead trailer reports NO_LANDED_BEAD_COMMIT", async () => {
+	const mod = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts") as typeof import("../../src/verify.ts");
+	const { dir, sha } = await repo("autoverify-collision", {}, true);
+	const collisionAcceptance = "- [ ] [a] [build] creator collision control `sh scripts/t.sh` -> 16 pass 0 fail";
+	const br = fakeBr({
+		id: "kit-1", status: "in_review", assignee: "Builder", created_by: PARENT,
+		updated_at: "2026-12-30T00:00:00Z", labels: [], acceptance_criteria: collisionAcceptance,
+	});
+	const res = await mod.verifyBead({
+		bead: "kit-1", exportSha: sha, repo: dir, actor: PARENT, env: br.env,
+		verifier: { label: LABEL, parent: PARENT, session: SESSION },
+	});
+	expect(res.code).toBe("PARENT_IS_AUTHOR");
+	expect(br.acts()).toEqual([]);
+	expect(br.state("kit-1").status).toBe("in_review");
+
+	const landed = await mod.findLandedBeadCommit(dir, "kit-1", br.env as Record<string, string>);
+	expect(landed).toMatchObject({ ok: false, code: "NO_LANDED_BEAD_COMMIT" });
+	expect(br.state("kit-1").status).toBe("in_review");
+});
+
 const LIVE = process.env.OMP_KIT_VERIFY_LIVE === "1";
 
 test("VERIFYBG1-live: a real background-task-shaped CLI invocation verifies and closes under its label", async () => {

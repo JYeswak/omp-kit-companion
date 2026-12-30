@@ -9,6 +9,7 @@ import { acquireDaemonLock, DAEMON_HELD_EXIT, readRunClaim } from "../../src/ser
 import { run, runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { approveFixture, fakeBr, installFixtureIdentity, repo, restoreFixtureIdentity, sh } from "./verify-fixture.ts";
 
 const AGENT_TMP = join(import.meta.dir, "../../var/agent-tmp");
 
@@ -371,7 +372,7 @@ test("NATIVESESSION1: the kit cannot install a seat-rearming daemon", () => {
 	expect(KNOWN_JOBS.cc?.kind).toBe("daemon");
 });
 
-// CLOSEPASS1b (ompkit-774u.52.1): a close-pass tick while a pass holds the job lock starts no second pass.
+// CLOSEPASS1b lock invariant: a lockedRun tick while another pass holds the job lock starts no second pass.
 const CLOSE_PASS_FIXTURE = `#!/bin/sh
 state="$1"
 trap 'echo TERM >> "$state/signalled"; exit 143' TERM INT
@@ -397,7 +398,7 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
 	return check();
 }
 
-test("CLOSEPASS1b: an overlapping close-pass tick starts no second pass, logs the holder pid, and the bead gets one close comment", async () => {
+test("CLOSEPASS1b: an overlapping lockedRun tick starts no second pass and logs the holder pid", async () => {
 	if (process.platform !== "darwin" && process.platform !== "linux") return;
 	sanitizedEnv();
 	const home = fixtureHome();
@@ -406,13 +407,13 @@ test("CLOSEPASS1b: an overlapping close-pass tick starts no second pass, logs th
 	const script = join(home, "close_pass.sh");
 	writeFileSync(script, CLOSE_PASS_FIXTURE, { mode: 0o755 });
 	const env: Record<string, string> = { HOME: home, XDG_STATE_HOME: join(home, ".local", "state"), OMP_KIT_TEST_LABEL_NAMESPACE: namespace(),
-		OMP_KIT_FLEET_WATCH_CONFIG: fleetConfig(home, { sessions: [], closePass: { argv: ["/bin/sh", script, state], cwd: state } }) };
+		OMP_KIT_FLEET_WATCH_CONFIG: fleetConfig(home, { sessions: [], ccCompress: { argv: ["/bin/sh", script, state], cwd: state } }) };
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string" && !(key in env)) env[key] = value;
-	const tick = () => run([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "close-pass", "--json"],
+	const tick = () => run([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "cc-compress", "--json"],
 		{ deadline_s: fixtureDeadlineS(20), cwd: home, env });
 	const first = tick();
 	expect(await until(() => lines(join(state, "started")).length === 1, 20_000)).toBe(true);
-	const holder = readRunClaim(join(home, ".local", "state", "omp-kit", "jobs"), "close-pass");
+	const holder = readRunClaim(join(home, ".local", "state", "omp-kit", "jobs"), "cc-compress");
 	const second = tick();
 	// A second pass would show up as a second start; wait for either that or the overlapping tick's exit.
 	let secondExited = false;
@@ -430,7 +431,7 @@ test("CLOSEPASS1b: an overlapping close-pass tick starts no second pass, logs th
 	expect(holder).not.toBeNull();
 	expect(secondOut.data).toMatchObject({ status: "SKIPPED-OVERLAP", holder_pid: holder!.pid });
 	expect(secondRun.rc).not.toBe(0);
-	expect(decode.decode(secondRun.stderr)).toContain(`close-pass SKIPPED-OVERLAP holder_pid=${holder!.pid}`);
+	expect(decode.decode(secondRun.stderr)).toContain(`cc-compress SKIPPED-OVERLAP holder_pid=${holder!.pid}`);
 }, fixtureDeadlineS(60) * 1000);
 
 test("operator jobs: no definition or render carries a hard-coded /Users/ path", () => {
@@ -529,5 +530,86 @@ test("NATIVESESSION1: retired systemd sentinel is disabled/stopped and removed; 
 		expect(existsSync(oldFile)).toBe(stuck);
 		expect(calls.some(args => args.includes("disable") && args.includes("--now"))).toBe(true);
 		if (stuck) expect(result.error).toBe("RETIRED_JOB_STILL_LOADED");
+	}
+});
+
+test("AUTOVERIFY1-control: a landed in_review bead is replayed under runHeavy admission by close-pass and closed under the independent verifier identity", async () => {
+	if (process.platform !== "darwin" && process.platform !== "linux") return;
+	installFixtureIdentity();
+	try {
+	const home = fixtureHome();
+	const stateHome = join(home, ".local", "state");
+	mkdirSync(stateHome, { recursive: true });
+	const { dir } = await repo(`autoverify-control-${process.pid}-${Date.now()}`, {}, true);
+	writeFileSync(join(dir, "scripts", "control.txt"), "AUTOVERIFY1 control\n");
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "add", "scripts/control.txt"], dir);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-m", "AUTOVERIFY1 control [test]\n\nBead: kit-1"], dir);
+	const sha = (await sh(["git", "rev-parse", "HEAD"], dir)).trim();
+	await sh(["git", "push", "-q", "origin", "HEAD:main"], dir);
+	const acceptance = "- [ ] [a] [build] control: landed in_review fixture `sh scripts/t.sh` -> 16 pass 0 fail";
+	const br = fakeBr({ id: "kit-1", status: "in_review", assignee: "Builder", created_by: "Creator",
+		updated_at: "2026-12-30T00:00:00Z", labels: [], acceptance_criteria: acceptance });
+	const savedXdg = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = stateHome;
+	try { approveFixture("kit-1", acceptance, dir, sha, "Reviewer"); } finally {
+		if (savedXdg === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = savedXdg;
+	}
+	const bogus = join(home, "not-a-tracker");
+	mkdirSync(bogus, { recursive: true });
+	const wrapper = join(home, "wrap-bin");
+	mkdirSync(wrapper, { recursive: true });
+	const fakeBrBin = (br.env.PATH ?? "").split(":")[0] ?? "";
+	writeFileSync(join(wrapper, "br"), `#!/bin/sh\ncase "$PWD" in *"/not-a-tracker"*) exit 7;; esac\nexec "${fakeBrBin}/br" "$@"\n`, { mode: 0o755 });
+	const configPath = fleetConfig(home, { sessions: [{ session: "bogus", repo: bogus }, { session: "autoverify", repo: dir }] });
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
+	for (const key of ["BEADS_DIR", "BEADS_DB", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT"]) delete env[key];
+	Object.assign(env, br.env, { HOME: home, XDG_STATE_HOME: stateHome, OMP_KIT_TEST_LABEL_NAMESPACE: namespace(), OMP_KIT_FLEET_WATCH_CONFIG: configPath,
+		OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_FAKE_LOAD1: "0" });
+	env.PATH = `${wrapper}:${br.env.PATH ?? ""}`;
+	const result = await run([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "close-pass", "--json"], {
+		deadline_s: fixtureDeadlineS(120), cwd: home, env });
+	const stdout = new TextDecoder().decode(result.stdout);
+	const stderr = new TextDecoder().decode(result.stderr);
+	const parsed = JSON.parse(stdout) as { ok?: boolean; data?: { summary?: { closed?: number; no_landed?: number; deferred?: number }; results?: { bead: string; outcome: string }[] } };
+	expect(result.rc, `${stderr}\n${JSON.stringify(parsed.data?.results ?? stdout)}`).toBe(0);
+	expect(parsed.data?.summary?.closed).toBe(1);
+	expect((parsed.data?.summary as { unreadable_trackers?: number } | undefined)?.unreadable_trackers).toBe(1);
+	expect(parsed.data?.results?.find(entry => entry.bead === "kit-1")?.outcome).toBe("CLOSED");
+	expect(br.state("kit-1").status).toBe("closed");
+	const acts = br.acts();
+	expect(acts.some(act => act.startsWith("close kit-1 ") && act.includes("--actor omp-kit") && act.includes("verified by close-pass "))).toBe(true);
+	expect(stderr).toContain('"event":"close-pass.summary"');
+	} finally {
+		restoreFixtureIdentity();
+	}
+}, fixtureDeadlineS(60) * 1000);
+
+test("AUTOVERIFY1-no-landed: an in_review bead whose Bead trailer is not reachable from origin/main is reported and left in_review", async () => {
+	if (process.platform !== "darwin" && process.platform !== "linux") return;
+	installFixtureIdentity();
+	try {
+		const home = fixtureHome();
+		const stateHome = join(home, ".local", "state");
+		mkdirSync(stateHome, { recursive: true });
+		const { dir } = await repo(`autoverify-no-landed-${process.pid}-${Date.now()}`, {}, true);
+		const acceptance = "- [ ] [a] [build] unlanded fixture `sh scripts/t.sh` -> 16 pass 0 fail";
+		const br = fakeBr({ id: "kit-2", status: "in_review", assignee: "Builder", created_by: "Creator",
+			updated_at: "2026-12-30T00:00:00Z", labels: [], acceptance_criteria: acceptance });
+		const configPath = fleetConfig(home, { sessions: [{ session: "autoverify", repo: dir }] });
+		const env: Record<string, string> = {};
+		for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
+		for (const key of ["BEADS_DIR", "BEADS_DB", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT"]) delete env[key];
+		Object.assign(env, br.env, { HOME: home, XDG_STATE_HOME: stateHome, OMP_KIT_TEST_LABEL_NAMESPACE: namespace(), OMP_KIT_FLEET_WATCH_CONFIG: configPath,
+			OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_FAKE_LOAD1: "0" });
+		const result = await run([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "close-pass", "--json"], {
+			deadline_s: fixtureDeadlineS(120), cwd: home, env });
+		const parsed = JSON.parse(new TextDecoder().decode(result.stdout)) as { data?: { summary?: { no_landed?: number }; results?: { bead: string; outcome: string }[] } };
+		expect(result.rc).toBe(0);
+		expect(parsed.data?.summary?.no_landed).toBe(1);
+		expect(parsed.data?.results?.find(entry => entry.bead === "kit-2")?.outcome).toBe("NO_LANDED_BEAD_COMMIT");
+		expect(br.state("kit-2").status).toBe("in_review");
+	} finally {
+		restoreFixtureIdentity();
 	}
 });
