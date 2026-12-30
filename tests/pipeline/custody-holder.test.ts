@@ -125,14 +125,22 @@ test("declared paths: the builder holds them during the build, the seat holds th
 	expect(holdLog(h).filter((line) => /AGENT_NAME=TestSeat-(reviewer|verifier)-/.test(line))).toEqual([]);
 }, fixtureDeadlineS(120) * 1000);
 
-test("no declared paths: the builder holds nothing and the seat reserves the candidate paths for land", async () => {
-	const h = await makeHarness();
+test("derived paths: the builder holds the derived path during the build and the seat reserves the candidate paths for land", async () => {
+	const h = await makeHarness({ files: { "src/keep.txt": "one\n", "tests/keep.txt": "one\n" }, landed: { "src/keep.txt": "one\npipeline build\n", "tests/keep.txt": "one\npipeline build\n" } });
 	installHoldTable(h);
-	h.mkBead("kit-hold2", { paths: null });
+	h.mkBead("kit-hold2", {
+		paths: null,
+		boxes: [
+			"- [ ] [a] [build] control: the derived files are built: `grep -q 'pipeline build' src/keep.txt && grep -q 'pipeline build' tests/keep.txt` -> rc 0",
+			"- [ ] [b] [build] planted: it fails: `false` -> rc 1",
+		],
+	});
 	const out = await runPipeline(h, "kit-hold2");
 	expect(out.data["state"]).toBe("CLOSED");
-	expect(table(h, `holds-at-${builderOf("kit-hold2")}`)).toEqual({});
-	expect(table(h, "holds-at-land")).toEqual(held(["changelog.d/hold2.md", "src/work-kit-hold2.txt", "tests/work-kit-hold2.txt"], SEAT));
+	const ledger = JSON.parse(readFileSync(join(h.resultDir, "kit-hold2.json"), "utf8")) as { derivedPaths?: { path: string; basis: string }[] };
+	expect(ledger.derivedPaths).toEqual([{ path: "src/keep.txt", basis: "exists" }, { path: "tests/keep.txt", basis: "exists" }]);
+	expect(table(h, `holds-at-${builderOf("kit-hold2")}`)).toEqual(held(["src/keep.txt", "tests/keep.txt"], builderOf("kit-hold2")));
+	expect(table(h, "holds-at-land")).toEqual(held(["src/keep.txt", "tests/keep.txt"], SEAT));
 	expect(table(h, "holds")).toEqual({});
 }, fixtureDeadlineS(120) * 1000);
 

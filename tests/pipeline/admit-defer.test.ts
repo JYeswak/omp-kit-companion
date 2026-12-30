@@ -147,7 +147,8 @@ test("admit gates (load, disk, concurrency) defer and the next tick admits the s
 test("six-deferred beads are admitted in cap-sized batches, none refused admit:concurrency by another's deferred ledger", async () => {
 	const h = await makeHarness();
 	const beads = ["kit-sd1", "kit-sd2", "kit-sd3", "kit-sd4", "kit-sd5", "kit-sd6"];
-	for (const bead of beads) h.mkBead(bead, { paths: null });
+	// Distinct owned paths per bead so serve's in-flight path disjointness never serializes the cap-sized batch.
+	for (const bead of beads) h.mkBead(bead, { paths: `src/work-${bead}.txt tests/work-${bead}.txt changelog.d/${bead.split("-").at(-1)}.md` });
 	for (const bead of beads) {
 		const out = await h.run("run", flags(h, bead), LOAD);
 		expect(out.data["state"]).toBe("DEFERRED:admit:load");
