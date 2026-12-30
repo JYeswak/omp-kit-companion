@@ -18,6 +18,8 @@ export interface BoardEvent {
 	channel: string;
 	/** The message the event concerns (string id). */
 	messageId: string;
+	/** Board's `re`: the thread root for a reply; empty for a root or non-message event. */
+	threadRoot?: string;
 	/** Who did it: actor id and handle. */
 	by: string;
 	byHandle: string;
@@ -155,6 +157,7 @@ function parseEvents(doc: unknown): BoardRead | null {
 			type: str(raw.type),
 			channel: str(raw.message?.channel ?? payload.channel),
 			messageId: str(raw.message?.id ?? payload.id),
+			threadRoot: str(payload.re ?? raw.message?.re),
 			by: str(raw.actor?.id),
 			byHandle: str(raw.actor?.handle) || str(raw.actor?.name),
 			text: str(raw.message?.text ?? payload.text),
@@ -214,8 +217,8 @@ async function readExactTask(client: BoardClient, agent: string, id: string, sig
  *  horizon) and every observed resolution key (unblock/ready/completion/failure). */
 export async function boardEventsAfter(
 	client: BoardClient, agent: string, actor: string, after: string, waitS: number, signal?: AbortSignal,
-	opts: { owned?: readonly string[]; created?: readonly string[]; awaiting?: readonly string[]; chief?: boolean } = {},
-): Promise<(BoardRead & { learned: string[]; learnedCreated: string[]; awaiting: string[]; sawEvents: boolean; blocked: BoardEvent[]; resolved: string[] }) | null> {
+	opts: { owned?: readonly string[]; created?: readonly string[]; awaiting?: readonly string[]; threads?: readonly string[]; chief?: boolean } = {},
+): Promise<(BoardRead & { learned: string[]; learnedCreated: string[]; awaiting: string[]; threads: string[]; sawEvents: boolean; blocked: BoardEvent[]; resolved: string[] }) | null> {
 	const position = `after=${encodeURIComponent(after)}`;
 	const q = `${position}&wait=${Math.max(0, Math.min(300, Math.floor(waitS)))}`;
 	const read = parseEvents(await getJson(client, `/events?${q}`, agent, waitS + REQUEST_MARGIN_S, signal));
@@ -223,13 +226,20 @@ export async function boardEventsAfter(
 	// A reconnecting feed can re-emit the checkpoint with its prefix. Drop that prefix without ordering opaque cursors.
 	const checkpoint = read.events.findLastIndex(e => e.cursor === after);
 	const fresh = read.events.filter((_e, index) => index > checkpoint);
-	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], learnedCreated: [], awaiting: [...(opts.awaiting ?? [])], sawEvents: false, blocked: [], resolved: [] };
+	if (fresh.length === 0) return { events: [], cursor: read.cursor, learned: [], learnedCreated: [], awaiting: [...(opts.awaiting ?? [])], threads: [...(opts.threads ?? [])], sawEvents: false, blocked: [], resolved: [] };
 
 	// Keep Board's exact direct-mention matcher; only take results in this batch, never advance on a side read.
 	const who = encodeURIComponent(actor);
 	const direct = parseEvents(await getJson(client, `/events?mentions=${who}&${position}&wait=0`, agent, 10, signal));
 	if (direct === null) return null;
 	const addressed = new Set(direct.events.map(e => e.cursor));
+	// Threads this seat is addressed in: a direct mention (including an edit that adds one)
+	// addresses its thread root, so later replies without a repeated mention wake the seat once.
+	const threads = new Set(opts.threads ?? []);
+	for (const e of direct.events) {
+		const root = e.threadRoot || e.messageId;
+		if (root !== "") threads.add(root);
+	}
 
 		const owned = new Set(opts.owned ?? []);
 		// Keys that already produced an assigned-ready wake in this batch: a task that
@@ -256,6 +266,7 @@ export async function boardEventsAfter(
 		if (e.type === "message.posted") {
 			if (e.by === actor || e.messageId === "") continue;
 			if (addressed.has(e.cursor)) wake.push(e); // class 1: a direct mention of this seat
+			else if (e.threadRoot && threads.has(e.threadRoot)) wake.push(e); // class 1b: a reply in a thread addressed to this seat
 			else if (chief && isJoshuaPost(e.by) && isDecisionsChannel(e.channel)) wake.push(e); // class 2: Joshua in decisions wakes the chief
 		} else if (e.type === "task.created" || e.type === "task.assigned" || e.type === "task.reopened") {
 			const key = e.taskId !== "" ? e.taskId : e.messageId;
@@ -370,7 +381,7 @@ export async function boardEventsAfter(
 		}
 		// Everything else (edits, deletes, reactions, ...) is consumed silently.
 	}
-	return { events: wake, cursor: read.cursor, learned, learnedCreated, awaiting: [...awaiting], sawEvents: true, blocked, resolved };
+	return { events: wake, cursor: read.cursor, learned, learnedCreated, awaiting: [...awaiting], threads: [...threads], sawEvents: true, blocked, resolved };
 }
 
 /** One bounded page of task ids from the Board's task list; null when unreadable. No pagination: a seed, not a sync. */

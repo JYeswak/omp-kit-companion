@@ -21,6 +21,8 @@ export const BOARD_COALESCE_MS = 20_000;
 export const BOARD_MAX_HOLD_MS = 60_000;
 /** Owned task ids remembered per seat; bounds the owner-routing memory. */
 export const MAX_OWNED_TASKS = 500;
+/** Thread roots this seat was addressed in; bounds the addressed-thread follow memory. */
+const MAX_ADDRESSED_THREADS = 500;
 /** Held-back wakes remembered per seat; delivery fires long before this fills. */
 const MAX_PENDING_WAKES = 200;
 
@@ -240,7 +242,7 @@ export function boardCursorPath(home: string, agent: string): string {
 
 /** Blocked-task snapshots awaiting the stale horizon, keyed like BoardState.blockedAt. */
 const MAX_BLOCKED_TRACKED = 500;
-interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; created: string[]; awaiting: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null; blockedAt: Record<string, number>; blockedSnap: Record<string, BoardEvent>; staleWoken: string[] }
+interface BoardState { agent: string; actor: string; cursor: string; delivered: string[]; owned: string[]; created: string[]; awaiting: string[]; threads: string[]; seeded: boolean; pending: BoardEvent[]; pendingSince: number | null; blockedAt: Record<string, number>; blockedSnap: Record<string, BoardEvent>; staleWoken: string[] }
 
 function readBoardStrings(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((id: unknown): id is string => typeof id === "string") : [];
@@ -282,6 +284,7 @@ function readBoardState(path: string): BoardState | null {
 			owned: readBoardStrings(r.owned).slice(-MAX_OWNED_TASKS),
 			created: readBoardStrings(r.created).slice(-MAX_OWNED_TASKS),
 			awaiting: readBoardStrings(r.awaiting).slice(-MAX_OWNED_TASKS),
+			threads: readBoardStrings(r.threads).slice(-MAX_ADDRESSED_THREADS),
 			seeded: r.seeded === true,
 			pending: pending.slice(-MAX_PENDING_WAKES),
 			pendingSince: Number.isSafeInteger(r.pendingSince) && (r.pendingSince as number) >= 0
@@ -298,7 +301,7 @@ function readBoardState(path: string): BoardState | null {
 function writeBoardState(path: string, state: BoardState, at: Date): void {
 	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), created: state.created.slice(-MAX_OWNED_TASKS), awaiting: state.awaiting.slice(-MAX_OWNED_TASKS), pending: state.pending.slice(-MAX_PENDING_WAKES), blockedAt: state.blockedAt, blockedSnap: state.blockedSnap, staleWoken: state.staleWoken.slice(-MAX_BLOCKED_TRACKED), at: at.toISOString() }));
+	writeFileSync(tmp, JSON.stringify({ schema: 1, ...state, delivered: state.delivered.slice(-MAX_DELIVERED), owned: state.owned.slice(-MAX_OWNED_TASKS), created: state.created.slice(-MAX_OWNED_TASKS), awaiting: state.awaiting.slice(-MAX_OWNED_TASKS), threads: state.threads.slice(-MAX_ADDRESSED_THREADS), pending: state.pending.slice(-MAX_PENDING_WAKES), blockedAt: state.blockedAt, blockedSnap: state.blockedSnap, staleWoken: state.staleWoken.slice(-MAX_BLOCKED_TRACKED), at: at.toISOString() }));
 	renameSync(tmp, path);
 }
 /**
@@ -555,7 +558,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				if (head === null) return false;
 				const seeded = await boardSeedOwned(client, agent!, actor, abort.signal);
 				writeBoardState(boardPath, { agent: agent!, actor, cursor: head, delivered: [],
-				owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), created: [], awaiting: [], seeded: seeded !== null,
+				owned: (seeded ?? []).slice(-MAX_OWNED_TASKS), created: [], awaiting: [], threads: [], seeded: seeded !== null,
 				pending: [], pendingSince: null, blockedAt: {}, blockedSnap: {}, staleWoken: [] }, now());
 				return true;
 			}
@@ -569,12 +572,13 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				}
 			}
 			const got = await boardEventsAfter(client, agent!, actor, saved.cursor, waitS, abort.signal,
-				{ owned, created: saved.created, awaiting: saved.awaiting, chief: isChiefSeat(agent!, actor) });
+				{ owned, created: saved.created, awaiting: saved.awaiting, threads: saved.threads, chief: isChiefSeat(agent!, actor) });
 			if (got === null) return false;
 			if (stopped) return false;
 			owned = [...owned, ...got.learned.filter(id => !owned.includes(id))].slice(-MAX_OWNED_TASKS);
 			const created = [...saved.created, ...got.learnedCreated.filter(id => !saved.created.includes(id))].slice(-MAX_OWNED_TASKS);
 			const awaiting = got.awaiting.slice(-MAX_OWNED_TASKS);
+			const threads = got.threads.slice(-MAX_ADDRESSED_THREADS);
 			// TASKWAKE1 stale-blocked chief wake (J-2026-12-02-50): the chief tracks tasks
 			// blocked anywhere that did not wake it at block time. Own transitions are never
 			// tracked: the seat is already engaged with its own acts.
@@ -669,11 +673,12 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 				}
 			}
 			const awaitingChanged = awaiting.length !== saved.awaiting.length || awaiting.some((id, i) => id !== saved.awaiting[i]);
+			const threadsChanged = threads.length !== saved.threads.length || threads.some((id, i) => id !== saved.threads[i]);
 			const blockedChanged = Object.keys(blockedAt).length !== Object.keys(saved.blockedAt).length
 				|| Object.keys(blockedAt).some(k => saved.blockedAt[k] !== blockedAt[k])
 				|| staleWoken.length !== saved.staleWoken.length;
-			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || blockedChanged || staleFired || (due && pending.length === 0) || seeded !== saved.seeded) {
-				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, seeded, pending, pendingSince, blockedAt, blockedSnap, staleWoken }, now());
+			if (got.cursor !== saved.cursor || fresh.length > 0 || got.learned.length > 0 || got.learnedCreated.length > 0 || awaitingChanged || threadsChanged || blockedChanged || staleFired || (due && pending.length === 0) || seeded !== saved.seeded) {
+				writeBoardState(boardPath, { agent: agent!, actor, cursor: got.cursor, delivered: [...delivered], owned, created, awaiting, threads, seeded, pending, pendingSince, blockedAt, blockedSnap, staleWoken }, now());
 			}
 			return true;
 		} catch {

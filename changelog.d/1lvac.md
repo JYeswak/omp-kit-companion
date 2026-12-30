@@ -1,0 +1,1 @@
+- Seats now follow threads they are addressed in: an unmentioned reply in a thread that mentioned the seat wakes it once, while unrelated replies and re-emitted events stay quiet.

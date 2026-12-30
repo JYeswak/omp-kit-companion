@@ -65,9 +65,7 @@ export function fakeBoard(events: FakeEvent[], opts: { honorAfter?: boolean } = 
 			}
 			if (req.method === "POST" && url.pathname === "/api/board/messages") {
 				const body = await req.json() as { re?: string; text: string; channel?: string; noSync?: boolean };
-				const validPost = body.re ? body.text.startsWith(`@[${ACTOR}] `)
-					: body.channel === "board-wake-probe" && !body.text.includes("@");
-				if (body.noSync !== true || !validPost) {
+				if (body.noSync !== true || (!body.re && body.channel !== "board-wake-probe") || body.text.includes("@")) {
 					return Response.json({ error: "bad probe post" }, { status: 400 });
 				}
 				const cursor = (events.at(-1)?.cursor ?? 0) + 1;
@@ -76,11 +74,12 @@ export function fakeBoard(events: FakeEvent[], opts: { honorAfter?: boolean } = 
 				push({ cursor, id, by: "local:user:josh+board-wake-probe", text: body.text, re: body.re });
 				return Response.json({ message: { id, createdAt } }, { status: 201 });
 			}
-			const write = /^\/api\/board\/messages\/(\d+)\/delete$/.exec(url.pathname);
+			const write = /^\/api\/board\/messages\/(\d+)\/(edit|delete)$/.exec(url.pathname);
 			if (req.method === "POST" && write) {
 				const original = events.find(e => e.id === write[1]);
 				if (!original || req.headers.get("x-board-profile") !== "board-wake-probe") return new Response(null, { status: 403 });
-				deleted.push(original.id);
+				if (write[2] === "delete") deleted.push(original.id);
+				else push({ ...original, text: ((await req.json()) as { text: string }).text, cursor: (events.at(-1)?.cursor ?? 0) + 1, type: "message.edited" });
 				return Response.json({ ok: true });
 			}
 			const readback = /^\/api\/board\/messages\/([^/]+)$/.exec(url.pathname);
