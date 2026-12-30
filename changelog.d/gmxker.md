@@ -1,0 +1,1 @@
+- A pipeline builder intent interrupted after its result checkpoint now records the checkpoint digest and a typed next safe action, so a replacement recovers the existing result instead of spawning a second builder. Legacy pending rows also return the structured recovery action and fail closed rather than respawning; unknown fields are still refused with `CAS_MISMATCH`.

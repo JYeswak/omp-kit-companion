@@ -15,11 +15,22 @@ const encoder = new TextEncoder();
 
 type Unavailable = { kind: "absent" } | { kind: "corrupt" | "unknown"; reason: string };
 export type IntentBinding = Readonly<{ operationKey: string; proofDigest: string }>;
+export const NEXT_SAFE_ACTIONS = ["verify-checkpoint-then-recover"] as const;
+export type NextSafeAction = (typeof NEXT_SAFE_ACTIONS)[number];
+export type PendingIntent = IntentBinding & Readonly<{
+	state: "pending"; resultDigest?: string; next_safe_action?: NextSafeAction;
+}>;
 export type AppliedIntent = Readonly<{
 	state: "applied"; candidate: string; diff: string; resultDigest: string;
 	calls: number | null; tokens: number | null; uncachedTokens: number | null;
 }>;
-export type Intent = IntentBinding & (AppliedIntent | Readonly<{ state: "pending" | "no-effect" }>);
+export type Intent = PendingIntent | AppliedIntent | (IntentBinding & Readonly<{ state: "no-effect" }>);
+export type PendingRecoveryReceipt = PendingIntent & Readonly<{ next_safe_action: NextSafeAction }>;
+export type ReconcileDecision =
+	| { kind: "start"; revision: string | null }
+	| { kind: "recover"; receipt: AppliedIntent }
+	| { kind: "recover"; receipt: PendingRecoveryReceipt; revision: string; next_safe_action: NextSafeAction }
+	| { kind: "hold"; reason: string };
 type ReadyJournal = { kind: "ready"; revision: string; current: ReadonlyMap<string, Intent> };
 export type IntentJournal = Unavailable | ReadyJournal;
 
@@ -41,10 +52,25 @@ export function readCheckpointArtifact(path: string, maxBytes: number): Unavaila
 	}
 }
 
+function isNextSafeAction(value: unknown): value is NextSafeAction {
+	return typeof value === "string" && (NEXT_SAFE_ACTIONS as readonly string[]).includes(value);
+}
+
+function validPending(value: Record<string, unknown>): boolean {
+	const allowed = new Set(["schema", "operationKey", "proofDigest", "state", "resultDigest", "next_safe_action"]);
+	if (!Object.keys(value).every(key => allowed.has(key))) return false;
+	const hasDigest = Object.prototype.hasOwnProperty.call(value, "resultDigest");
+	const hasAction = Object.prototype.hasOwnProperty.call(value, "next_safe_action");
+	if (hasDigest && (typeof value.resultDigest !== "string" || !digest.test(value.resultDigest))) return false;
+	if (hasAction && !isNextSafeAction(value.next_safe_action)) return false;
+	return !hasDigest || hasAction;
+}
+
 function validRow(value: unknown): value is Intent & { schema: 1 } {
 	if (!isRecord(value) || value.schema !== 1 || typeof value.operationKey !== "string" || !digest.test(value.operationKey)
 		|| typeof value.proofDigest !== "string" || !digest.test(value.proofDigest)) return false;
-	if (value.state === "pending" || value.state === "no-effect") return Object.keys(value).length === 4;
+	if (value.state === "pending") return validPending(value);
+	if (value.state === "no-effect") return Object.keys(value).length === 4;
 	return value.state === "applied" && Object.keys(value).length === 10
 		&& [value.calls, value.tokens, value.uncachedTokens].every(count => count === null || typeof count === "number" && Number.isFinite(count))
 		&& typeof value.candidate === "string" && commitSha.test(value.candidate)
@@ -55,7 +81,13 @@ function validRow(value: unknown): value is Intent & { schema: 1 } {
 function follows(row: Intent, prior: Intent | undefined): boolean {
 	if (prior === undefined) return row.state === "pending";
 	if (row.proofDigest !== prior.proofDigest) return false;
-	return prior.state === "pending" ? row.state !== "pending" : prior.state === "no-effect" && row.state === "pending";
+	if (prior.state === "pending") {
+		if (row.state !== "pending") return true;
+		// A pending row may be enriched once with the returned checkpoint digest and next safe action.
+		return prior.resultDigest === undefined && row.resultDigest !== undefined
+			&& (prior.next_safe_action === undefined || prior.next_safe_action === row.next_safe_action);
+	}
+	return prior.state === "no-effect" && row.state === "pending";
 }
 
 function loadIntentJournal(path: string): Unavailable | (ReadyJournal & { bytes: Uint8Array; rows: number }) {
@@ -114,15 +146,19 @@ export function appendIntent(path: string, revision: string | null, intent: Inte
 	}
 }
 
-/** A missing operation or proved non-effect may start; a pending write always holds. */
-export function reconcileIntent(journal: IntentJournal, binding: IntentBinding):
-	{ kind: "start"; revision: string | null } | { kind: "recover"; receipt: AppliedIntent } | { kind: "hold"; reason: string } {
+function pendingRecovery(intent: PendingIntent, revision: string): ReconcileDecision {
+	const nextSafeAction = intent.next_safe_action ?? "verify-checkpoint-then-recover";
+	return { kind: "recover", receipt: { ...intent, next_safe_action: nextSafeAction }, revision, next_safe_action: nextSafeAction };
+}
+
+/** A missing operation or proved non-effect may start; a pending write recovers its checkpoint and never respawns. */
+export function reconcileIntent(journal: IntentJournal, binding: IntentBinding): ReconcileDecision {
 	if (journal.kind === "absent") return { kind: "start", revision: null };
 	if (journal.kind !== "ready") return { kind: "hold", reason: `${journal.kind}:${journal.reason}` };
 	const intent = journal.current.get(binding.operationKey);
 	if (intent === undefined) return { kind: "start", revision: journal.revision };
 	if (intent.proofDigest !== binding.proofDigest) return { kind: "hold", reason: "PROOF_MISMATCH" };
-	if (intent.state === "pending") return { kind: "hold", reason: "PENDING" };
+	if (intent.state === "pending") return pendingRecovery(intent, journal.revision);
 	if (intent.state === "applied") return { kind: "recover", receipt: intent };
 	return { kind: "start", revision: journal.revision };
 }
