@@ -251,6 +251,28 @@ test("a land with an inherited main ref lock publishes and leaves the canonical 
 	expect(readFileSync(sourceLock, "utf8")).toBe("canonical lock\n");
 });
 
+test("a preconstructed exact-parent checkout at the candidate is reused", () => {
+	const setup = exactParentSetup();
+	const name = `exact-parent-${setup.reviewed.slice(0, 12)}`;
+	const env = {
+		...stringEnvironment(setup.env), PWD: setup.work,
+		PATH: `${setup.fakeBin}:${process.env.PATH ?? ""}`,
+	};
+	const preconstructed = runFixture([join(setup.fakeBin, "ovnfs"), "new", "--name", name, "--rev", setup.reviewed], {
+		cwd: setup.work, env, floor_s: 120, label: "preconstruct exact-parent checkout",
+	});
+	expect(preconstructed.rc).toBe(0);
+	const before = readFileSync(setup.calls, "utf8").trim().split("\n").filter((line) => line.length > 0);
+	const run = landThroughOverlay(setup, landOverlayCli());
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	expect(run.data.overall).toBe("PUSHED");
+	expect(git(setup.bare, ["rev-parse", "refs/heads/main"]).trim()).toBe(setup.reviewed);
+	const calls = readFileSync(setup.calls, "utf8").trim().split("\n").filter((line) => line.length > 0).slice(before.length);
+	expect(calls).toContain("ls --json");
+	expect(calls).not.toContain(`snap ${name}`);
+	expect(existsSync(join(setup.copyRoot, name))).toBe(false);
+});
+
 test("refused land with a post-creation refusal removes the exact-parent checkout", () => {
 	const setup = exactParentSetup("reviewed");
 	const run = landThroughOverlay(setup, landOverlayCli());
