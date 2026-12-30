@@ -3421,6 +3421,7 @@ interface ClosePassSummary {
 	deferred: number;
 	no_landed: number;
 	refused_identity: number;
+	unreadable_trackers: number;
 	failed: number;
 	unreplayable: Record<string, number>;
 }
@@ -3454,7 +3455,7 @@ function parseInReviewRows(stdout: Uint8Array): { id: string; assignee: string |
 
 async function runClosePassService(home: string, jobsDir: string, job: ServiceJobDef, lock: { release: () => void }, runLoad: { load1: number; ncpu: number }): Promise<CliResult> {
 	const started = new Date().toISOString();
-	const summary: ClosePassSummary = { closed: 0, rework: 0, deferred: 0, no_landed: 0, refused_identity: 0, failed: 0, unreplayable: {} };
+	const summary: ClosePassSummary = { closed: 0, rework: 0, deferred: 0, no_landed: 0, refused_identity: 0, unreadable_trackers: 0, failed: 0, unreplayable: {} };
 	const results: { bead: string; outcome: string; detail?: string }[] = [];
 	const error = (code: string, message: string, remediation: string): CliResult => {
 		return { code: 1, data: { overall: "FINDINGS", job: job.name, summary, results }, errors: [{ code, message, remediation }], verification: "UNVERIFIED" };
@@ -3469,8 +3470,11 @@ async function runClosePassService(home: string, jobsDir: string, job: ServiceJo
 		const parent = "omp-kit";
 		for (const tracker of trackers) {
 			const listed = await runBounded(["br", "list", "--status", "in_review", "--json"], { cwd: tracker, deadline_s: 60, env: childEnv, max_output_bytes: 16 * 1024 * 1024 });
-			if (listed.rc !== 0) return error("CLOSE_PASS_TRACKER_UNREADABLE", `br list failed in ${tracker}: ${new TextDecoder().decode(listed.stderr).trim().slice(0, 300)}`,
-				"Repair the tracker read; no bead was replayed.");
+			if (listed.rc !== 0) {
+				summary.unreadable_trackers += 1;
+				results.push({ bead: tracker, outcome: "CLOSE_PASS_TRACKER_UNREADABLE", detail: `br list failed in ${tracker}: ${new TextDecoder().decode(listed.stderr).trim().slice(0, 300)}` });
+				continue;
+			}
 			const rows = parseInReviewRows(listed.stdout);
 			if (rows.length === 0) continue;
 			const landed = await landedBeadCommitMap(tracker, childEnv);

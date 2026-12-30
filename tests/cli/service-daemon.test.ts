@@ -554,12 +554,19 @@ test("AUTOVERIFY1-control: a landed in_review bead is replayed under runHeavy ad
 	try { approveFixture("kit-1", acceptance, dir, sha, "Reviewer"); } finally {
 		if (savedXdg === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = savedXdg;
 	}
-	const configPath = fleetConfig(home, { sessions: [{ session: "autoverify", repo: dir }] });
+	const bogus = join(home, "not-a-tracker");
+	mkdirSync(bogus, { recursive: true });
+	const wrapper = join(home, "wrap-bin");
+	mkdirSync(wrapper, { recursive: true });
+	const fakeBrBin = (br.env.PATH ?? "").split(":")[0] ?? "";
+	writeFileSync(join(wrapper, "br"), `#!/bin/sh\ncase "$PWD" in *"/not-a-tracker"*) exit 7;; esac\nexec "${fakeBrBin}/br" "$@"\n`, { mode: 0o755 });
+	const configPath = fleetConfig(home, { sessions: [{ session: "bogus", repo: bogus }, { session: "autoverify", repo: dir }] });
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
 	for (const key of ["BEADS_DIR", "BEADS_DB", "BEADS_JSONL", "BEADS_CACHE_DIR", "BD_DB", "BD_DATABASE", "BR_REAL", "BR_BIN", "BR_ACTOR", "BR_AGENT_NAME", "BR_OUTPUT_FORMAT"]) delete env[key];
 	Object.assign(env, br.env, { HOME: home, XDG_STATE_HOME: stateHome, OMP_KIT_TEST_LABEL_NAMESPACE: namespace(), OMP_KIT_FLEET_WATCH_CONFIG: configPath,
 		OMP_KIT_DISK_OBSERVER: "statfs", OMP_KIT_HEAVY_FAKE_LOAD1: "0" });
+	env.PATH = `${wrapper}:${br.env.PATH ?? ""}`;
 	const result = await run([process.execPath, resolve(import.meta.dir, "../../src/cli.ts"), "service", "run", "close-pass", "--json"], {
 		deadline_s: fixtureDeadlineS(120), cwd: home, env });
 	const stdout = new TextDecoder().decode(result.stdout);
@@ -567,6 +574,7 @@ test("AUTOVERIFY1-control: a landed in_review bead is replayed under runHeavy ad
 	const parsed = JSON.parse(stdout) as { ok?: boolean; data?: { summary?: { closed?: number; no_landed?: number; deferred?: number }; results?: { bead: string; outcome: string }[] } };
 	expect(result.rc, `${stderr}\n${JSON.stringify(parsed.data?.results ?? stdout)}`).toBe(0);
 	expect(parsed.data?.summary?.closed).toBe(1);
+	expect((parsed.data?.summary as { unreadable_trackers?: number } | undefined)?.unreadable_trackers).toBe(1);
 	expect(parsed.data?.results?.find(entry => entry.bead === "kit-1")?.outcome).toBe("CLOSED");
 	expect(br.state("kit-1").status).toBe("closed");
 	const acts = br.acts();
@@ -575,7 +583,7 @@ test("AUTOVERIFY1-control: a landed in_review bead is replayed under runHeavy ad
 	} finally {
 		restoreFixtureIdentity();
 	}
-});
+}, fixtureDeadlineS(60) * 1000);
 
 test("AUTOVERIFY1-no-landed: an in_review bead whose Bead trailer is not reachable from origin/main is reported and left in_review", async () => {
 	if (process.platform !== "darwin" && process.platform !== "linux") return;
