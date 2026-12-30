@@ -69,6 +69,7 @@ import { auditMemoryAtRest } from "./memory-audit.ts";
 import { inspectMemoryReadiness } from "./memory-readiness.ts";
 import { applyKitUpdate, KitUpdateHoldError, kitUpdateEnvelope, planKitUpdate, reconcilePendingUpdate, undoKitUpdate, type KitUpdateInput } from "./kit-update.ts";
 import { KIT_UPDATE_REPO_PATTERN, kitUpdateJobOverall, kitUpdateStatus, relinkKitPlugin, retainReleases, runKitUpdateJob, runningReleaseVersion } from "./kit-update-job.ts";
+import { resolveUpdateSource } from "./published-release.ts";
 import { runStartProbe } from "./start-probe.ts";
 import { claudeSaveServiceConfig, claudeSaveUserConfigPath, runClaudeSaveJob, runGitleaksScan, type GitleaksScanRequest } from "./claude-save-job.ts";
 import { ensureMutationStateRoot, writePrivate, type PendingInspection } from "./mutations.ts";
@@ -5720,16 +5721,12 @@ async function updateCommand(request: ParsedCommand): Promise<CliResult> {
 	if (retryHeld !== undefined && (!applying || typeof reconcileId === "string" || typeof retryHeld !== "string" || retryHeld !== version))
 		return updateHoldRefusal(new KitUpdateHoldError("KIT_RETRY_HELD_MISMATCH", null));
 	if (typeof reconcileId === "string") return reconcileUpdateCommand(stateRoot, reconcileId, request.flags.has("--yes"), request.flags.get("--prefix"));
-	if (typeof version !== "string" || typeof indexPath !== "string" || typeof archivePath !== "string" ||
-		![indexPath, archivePath].every(path => isAbsolute(path) && resolve(path) === path))
-		return refusal("LOCAL_SOURCE_REQUIRED", "Kit update requires an exact version and matching absolute local index/archive paths",
-			"Pass --version X.Y.Z --index ABSOLUTE_INDEX --archive ABSOLUTE_ARCHIVE; no public latest endpoint is assumed.");
-	if ((process.platform !== "darwin" && process.platform !== "linux") || (process.arch !== "arm64" && process.arch !== "x64"))
-		return refusal("UNSUPPORTED_PLATFORM", "No native kit archive target is available for this operating system or architecture",
-			"Use a supported macOS or GNU/Linux arm64/x64 target.");
-	const input: KitUpdateInput = { prefix: dirname(dirname(release)), stateRoot, home, platform: {
+	const platform: KitUpdateInput["platform"] = {
 		os: process.platform, arch: process.arch, libc: process.platform === "darwin" ? "none" : "gnu",
-	}, version, sourceTag: `v${version}`, indexPath, archivePath };
+	};
+	const source = await resolveUpdateSource({ version, indexPath, archivePath, stateRoot, platform });
+	if (!source.ok) return refusal(source.code, source.message, source.remediation);
+	const input: KitUpdateInput = { prefix: dirname(dirname(release)), stateRoot, home, platform, ...source.tuple };
 	const plan = await planKitUpdate(input);
 	if (!("current" in plan))
 		return { code: plan.exitCode, data: { overall: "UNVERIFIED", scope, action: "REFUSED", reason: plan.reason },

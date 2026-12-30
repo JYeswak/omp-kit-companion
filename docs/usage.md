@@ -344,10 +344,14 @@ a shell.
 
 ## Update the kit, not OMP
 
-`update` needs an explicit newer version with absolute local index and
-archive paths; it never fetches an inferred latest:
+`update` resolves the newest published release through GitHub, verifies its
+index, tag and archive digest, and produces a plan; `--apply` still requires
+explicit `--yes` consent and verifies the release attestation before
+activation. To plan or apply explicit local artifacts instead, pass all three
+of `--version`, `--index` and `--archive`:
 
 ```sh
+"$KIT" update --plan --json
 "$KIT" update --plan --version "$KIT_VERSION" \
   --index "$KIT_INDEX_LOCAL" --archive "$KIT_ARCHIVE" --json
 ```
