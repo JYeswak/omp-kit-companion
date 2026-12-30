@@ -424,6 +424,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one small dedup map per state root, rewritten in place; nothing accumulates to count", ownerBead: "ompkit-v4bvp",
 	},
 	{
+		id: "pipeline-driver-lease", title: "Conveyor driver lease <result-dir>/.role-locks/conveyor-driver/<sha256>.lock and its .lock.owner record (pid, start, bead, resultDir, startedAt)",
+		rows: [], class: "RELEASE", ownerKey: "pid+start", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/pipeline-active-run.ts"],
+		cancel: "releaseDriverLease unlinks the .owner record while the lock is still held, then releases the kitlib private lock in runBeadPipeline's finally",
+		crash: "the kernel releases the flock when the driver and its inherited role processes exit; the next acquire overwrites the stale .owner record, whose dead pid is named in a ROLE_IN_FLIGHT refusal",
+		respawn: "the lease is keyed by the bead's ledger path under the result dir, not by a seat; a new process cannot take it while a live driver or inherited role holds the lock",
+		terminal: { outcome: "released", producer: "src/pipeline-active-run.ts releaseDriverLease at the end of runBeadPipeline" },
+		census: null, noCensus: "transient per-bead lease and owner record under each result dir's .role-locks; one live holder per run and the next acquire overwrites a stale record", ownerBead: "ompkit-px3z5",
+	},
+	{
 		id: "ovnfs-census-state", title: "OVNFS checkout census state $XDG_STATE_HOME/omp-kit/ovnfs-census.json (scoped baselines) and chief signal checkout-census.json",
 		rows: [], class: "REHOME", ownerKey: "pid", scope: "service", survivesRespawn: true,
 		writers: ["src/checkout-census.ts"],
