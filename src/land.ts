@@ -68,7 +68,6 @@ export function git(repo: string, args: string[], reflogAction?: string, timeout
 export function hookfreeSwitchSync(checkout: string, candidate: string, timeoutMs = 30_000): GitResult {
 	return git(checkout, ["-c", "core.hooksPath=/dev/null", "switch", "-q", "-C", "main", candidate], undefined, timeoutMs);
 }
-
 /** Git's own first stderr line for a refusal, scrubbed then bounded (previewText scrubs first, so a token
  * crossing the bound never leaks its prefix); "no git output" when it printed nothing. */
 export function landGitDetail(result: GitResult): string {
@@ -76,7 +75,6 @@ export function landGitDetail(result: GitResult): string {
 	const line = result.err.split("\n").map(text => text.trim()).find(text => text !== "") ?? "";
 	return line === "" ? `git exited ${String(result.code)} with no output` : previewText(line, 300);
 }
-
 /**
  * LANDLOCKREAP1: move a stale empty unheld `.git/index.lock` aside before land writes the index, with the
  * guarded reaper (`reapStaleIndexLock`: empty, older than the stale age, no open fd, no live index writer,
@@ -141,7 +139,6 @@ function discardLandWorktree(repo: string, work: string, scratch: OwnedTmp): voi
 }
 
 const LAND_COMMIT_DEADLINE_ENV = "OMP_KIT_LAND_COMMIT_DEADLINE_S";
-
 /** The candidate commit deadline in seconds: OMP_KIT_LAND_COMMIT_DEADLINE_S (integer, clamped to 1..7200) or 2400. */
 function landCommitDeadlineSeconds(): number {
 	const raw = process.env[LAND_COMMIT_DEADLINE_ENV];
@@ -150,7 +147,6 @@ function landCommitDeadlineSeconds(): number {
 }
 
 const LAND_COMMIT_FLOCK_TIMEOUT_ENV = "OMP_KIT_LAND_COMMIT_FLOCK_TIMEOUT_S";
-
 /** How long the candidate commit waits for the per-checkout commit lock (GITLOCK1, ompkit-fp72.19.1.9):
  * OMP_KIT_LAND_COMMIT_FLOCK_TIMEOUT_S (integer, clamped to 1..1200) or 120, the wrapper default. */
 function landCommitFlockTimeoutSeconds(): number {
@@ -158,7 +154,6 @@ function landCommitFlockTimeoutSeconds(): number {
 	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
 	return Number.isSafeInteger(value) ? Math.min(1200, Math.max(1, value)) : 120;
 }
-
 /** GITLOCK1FIX (ompkit-fp72.19.1.9): resolve the serializer trampoline to a
  * real path. A compiled binary cannot posix_spawn from its bunfs image
  * (/$bunfs/... is not executable), so prefer an explicit scripts dir, then
@@ -181,7 +176,6 @@ export function kitCommitSh(executablePath: string = process.execPath): string {
 	if (existsSync(fallback)) return fallback;
 	throw new Error("KIT_COMMIT_TRAMPOLINE_UNAVAILABLE: no kit-commit.sh in OMP_KIT_SCRIPTS_DIR, the release layout, or the source tree");
 }
-
 /** GITLOCK1 (ompkit-fp72.19.1.9): run the candidate commit through the per-checkout
  * serializer scripts/kit-commit.py instead of a bare `git commit`, so concurrent
  * lands queue on <gitdir>/omp-kit-commit.lock instead of colliding on index.lock.
@@ -200,10 +194,8 @@ function commitSerialized(repo: string, commitArgs: string[], reflogAction: stri
 		{ cwd: repo, env, deadline_s: commitDeadlineS, max_output_bytes: 8 * 1024 * 1024 });
 	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out };
 }
-
 // LANDPATCH1: patch mode publishes through commitOwnedPathsAndPublish, the same
 // local-main publisher path mode uses; no second (private-index) publisher remains.
-
 function gitBytes(repo: string, args: string[], timeoutMs = 30_000): Omit<GitResult, "out"> & { out: Buffer } {
 	const run = kitlibRunSync(["git", ...args], {
 		cwd: repo, env: gitEnvironment(), deadline_s: Math.max(1, timeoutMs) / 1000,
@@ -217,7 +209,6 @@ function gitBytes(repo: string, args: string[], timeoutMs = 30_000): Omit<GitRes
 		timedOut: run.timed_out,
 	};
 }
-
 type PhaseState = "APPLIED" | "NOT_APPLIED" | "UNKNOWN";
 type LandPhaseEvidence = {
 	candidate_sha: string | null;
@@ -277,7 +268,6 @@ function landPhaseEvidence(
 	else if (convergence?.state === "REFUSED" && !convergence.applied && candidateOnRemote === false)
 		publication = "NOT_APPLIED";
 	else publication = "UNKNOWN";
-
 	let localCatchUp: PhaseState;
 	if (!convergenceStarted) localCatchUp = "NOT_APPLIED";
 	else if (!convergence) localCatchUp = "UNKNOWN";
@@ -288,7 +278,6 @@ function landPhaseEvidence(
 		const includesCatchUp = isAncestor(repo, convergence.new_head, localMain);
 		localCatchUp = includesCatchUp === true ? "APPLIED" : "UNKNOWN";
 	} else localCatchUp = "UNKNOWN";
-
 	return {
 		candidate_sha: candidate,
 		actual_parents: actualParents,
@@ -326,6 +315,8 @@ export type PushCheckResult = {
 	stderr_truncated?: boolean;
 	/** Durable owned diagnostic file naming the failed candidate; null when unwritable. */
 	diagnostic_path?: string | null;
+	/** Whether the pushed sha was verified by a registered .omp/push-check. */
+	post_push_verification?: "verified" | "unverified post-push";
 };
 type TreeBlob =
 	| { kind: "blob"; mode: string; oid: string }
@@ -336,23 +327,19 @@ type PushCheckPlan =
 	| { kind: "ready"; result: PushCheckResult; script: Buffer; executable: string; version: string }
 	| { kind: "skip"; result: PushCheckResult }
 	| { kind: "unrun"; result: PushCheckResult };
-
 const PUSH_CHECK_DEADLINE_ENV = "OMP_KIT_PUSH_CHECK_DEADLINE_S";
-
 /** The push-check execution deadline in seconds: OMP_KIT_PUSH_CHECK_DEADLINE_S (integer, clamped to 1..3600) or 600. */
 export function pushCheckDeadlineSeconds(): number {
 	const raw = process.env[PUSH_CHECK_DEADLINE_ENV];
 	const value = raw === undefined || raw.trim() === "" ? Number.NaN : Number(raw);
 	return Number.isSafeInteger(value) ? Math.min(3600, Math.max(1, value)) : 600;
 }
-
 // LANDDIAG1 (ompkit-1ra0d.165): a failing push-check keeps bounded redacted
 // diagnostics. The owned run root is cleaned when the check ends, so the
 // durable diagnostic lives under the git dir's omp-kit/push-check-diagnostics
 // (the same durable home as the land-push hook logs), and the refusal names it.
 const PUSH_CHECK_DIAG_CHARS = 4 * 1024;
 const PUSH_CHECK_DIAG_DIR = "push-check-diagnostics";
-
 /** Redact first (so no credential shape survives the bound), then keep the last 4 KiB with an explicit marker. Byte slicing only; no patterns. */
 function boundedPushCheckTail(raw: Uint8Array): { tail: string; truncated: boolean } {
 	const redacted = scrubText(new TextDecoder().decode(raw));
@@ -362,7 +349,6 @@ function boundedPushCheckTail(raw: Uint8Array): { tail: string; truncated: boole
 		truncated: true,
 	};
 }
-
 /** Persist the redacted bounded failure record outside the cleaned run root; null when the git dir is unreadable or unwritable (best-effort, never throws). */
 function persistPushCheckDiagnostic(repo: string, candidateSha: string, exitCode: number | null, stdout: { tail: string; truncated: boolean }, stderr: { tail: string; truncated: boolean }): string | null {
 	const gitDir = git(repo, ["rev-parse", "--absolute-git-dir"]);
@@ -377,13 +363,11 @@ function persistPushCheckDiagnostic(repo: string, candidateSha: string, exitCode
 		return null;
 	}
 }
-
 /** Stream the Git export without buffering a second copy; pipefail preserves a failed archive. */
 export function streamPushCheckSource(repo: string, commit: string, dest: string, deadlineS: number, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
 	return kitlibRun(["bash", "-c", "set -o pipefail; git -C \"$REPO\" archive \"$COMMIT\" | tar -xf - -C \"$DESTDIR\""],
 		{ cwd: repo, deadline_s: deadlineS, max_output_bytes: 8 << 20, env: { ...env, REPO: repo, COMMIT: commit, DESTDIR: dest } });
 }
-
 /** Shared push-check execution (HANDOFFPUSHCHECK1): one runner for land and the push-check verb, bounded by kitlib run(). */
 export async function executePushCheckScript(repo: string, script: Buffer, executable: string, version: string, checkSha256: string, candidateSha: string, cwd: string, deadlineS: number): Promise<PushCheckResult> {
 	const base = pushCheckResult("UNRUN", "not_run", checkSha256);
@@ -426,7 +410,6 @@ export async function executePushCheckScript(repo: string, script: Buffer, execu
 		try { scratch.cleanup(); } catch { /* the owned-temp exit hook retries */ }
 	}
 }
-
 /** Raw .omp/push-check bytes at a revision for the push-check verb (never throws). */
 export function pushCheckHeadBytes(repo: string, revision = "HEAD"): { bytes: Buffer; sha256: string; oid: string } | { kind: "missing" } | { kind: "unavailable"; reason: string } {
 	const entry = pushCheckTreeBlob(repo, revision);
@@ -437,10 +420,8 @@ export function pushCheckHeadBytes(repo: string, revision = "HEAD"): { bytes: Bu
 	if ("reason" in blob) return { kind: "unavailable", reason: blob.reason };
 	return { bytes: blob.bytes, sha256: createHash("sha256").update(blob.bytes).digest("hex"), oid: entry.oid };
 }
-
 /** The recorded push-check version: the file itself runs, so no interpreter probe answers it. */
 const UNKNOWN_PUSH_CHECK_VERSION = "unknown";
-
 /** One executable file that resolves on this machine, or null. Cheap and synchronous: realpath plus an exec-bit read, never a probe run. */
 function resolvedExecutable(path: string): string | null {
 	try {
@@ -525,6 +506,14 @@ type PublishedLandTip = LandTipEvent & { event: "PUBLISHED" };
  * `<git-dir>/omp-kit/land-tip-events.jsonl`. Same-lifecycle storage lives in
  * `./land-published-receipt.ts` (imported at the top); this seam stays stable.
  */
+
+const PUSH_CHECK_UNVERIFIED_POST_PUSH = "unverified post-push";
+/** An unregistered (or changed) push-check ran nothing, so the pushed sha is unverified post-push. */
+function unverifiedPostPushText(check: PushCheckResult): string | null {
+	if (check.status !== "SKIP" || check.checked_sha !== null) return null;
+	const why = check.reason === "unregistered" ? `${PUSH_CHECK_PATH} is not registered` : check.reason === "hash_changed" ? `${PUSH_CHECK_PATH} changed in this land` : check.reason ? `no registered check ran (${check.reason})` : "no registered check ran";
+	return `${PUSH_CHECK_UNVERIFIED_POST_PUSH}: ${why}, so the pushed sha was not verified`;
+}
 
 export function pushCheckResult(status: PushCheckStatus, reason?: string, sha256: string | null = null, candidateSha256?: string | null): PushCheckResult {
 	return {
@@ -2108,7 +2097,9 @@ async function publishQualifiedCandidate(
 		convergenceResult = convergence;
 		const candidateSha = input.pushRepo !== undefined ? candidate : checkResult.candidate_sha ?? checkedCandidateSha ?? convergence.new_head ?? candidate;
 		const pushedSha = convergence.pushed ? convergence.remote_after ?? null : null;
-		checkResult = { ...checkResult, pushed_sha: pushedSha };
+		const postPushText = unverifiedPostPushText(checkResult);
+		const postPushVerified = postPushText === null && checkResult.status === "PASS" && checkResult.checked_sha !== null && checkResult.checked_sha === pushedSha;
+		checkResult = { ...checkResult, pushed_sha: pushedSha, ...(postPushText !== null ? { post_push_verification: "unverified post-push" as const } : postPushVerified ? { post_push_verification: "verified" as const } : {}) };
 		// HANDOFFPUSHCHECK1: every completed push-check verdict lands in the
 		// <git-dir>/omp-kit/push-check-runs.jsonl ledger the handoff gate reads.
 		recordLandPushCheck(repo, checkResult);
@@ -2121,7 +2112,12 @@ async function publishQualifiedCandidate(
 		// LOCKAFTERPUSH1: exact receipt after verified readback; write failure preserves PUSHED truth and both locks.
 		let receiptStatus: { status: "DURABLE" | "PUBLISHED_WITH_MISSING_RECEIPT"; verify: string } | null = null;
 		if (published && pushedSha !== null) {
-			const event: PublishedLandTip = { event: "PUBLISHED", candidate: pushedSha, base, mode: input.pushRepo === undefined ? "patch" : "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt) };
+			// Every published land records whether a registered check verified the pushed sha; an unregistered check states unverified post-push, never a bare SKIP row.
+			const event = {
+				event: "PUBLISHED" as const, candidate: pushedSha, base, mode: (input.pushRepo === undefined ? "patch" : "exact-parent") as "patch" | "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt),
+				post_push_verification: postPushText !== null ? PUSH_CHECK_UNVERIFIED_POST_PUSH : postPushVerified ? "verified" : checkResult.status,
+				post_push_check: { status: checkResult.status, reason: checkResult.reason ?? null, checked_sha: checkResult.checked_sha, pushed_sha: pushedSha, ...(postPushText !== null ? { detail: postPushText } : {}) },
+			};
 			if (deferTipEvent === undefined) recordLandTipEvent(repo, event);
 			else deferTipEvent({ ...event, transport_ms: convergence.transport_ms });
 			const boundIdentity = readBoundIdentity(repo, candidate, LAND_PUBLICATION_REF);
@@ -2154,11 +2150,13 @@ async function publishQualifiedCandidate(
 						: { code: "LAND_PUBLICATION_REFUSED", message: `The exact checked candidate was not published: ${convergence.reason ?? "publication was not verified"}`, remediation: "Preserve the candidate and resolve the typed refusal before another landing." });
 		let checkoutFields: Record<string, unknown> = {};
 		if (published && pushedSha !== null) {
+			const withPostPush = (checkoutText: string) => postPushText === null ? checkoutText : `${postPushText} ${checkoutText}`;
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: reap.checkout_text, ...probeReleaseOrNull(repo, pushedSha, repo) };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: withPostPush(reap.checkout_text), ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
-				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: "Checkout scan unavailable; land published, nothing removed.", text: "Checkout scan unavailable; land published, nothing removed.", ...probeReleaseOrNull(repo, pushedSha, repo) };
+				const unavailableCheckoutText = withPostPush("Checkout scan unavailable; land published, nothing removed.");
+				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: unavailableCheckoutText, text: unavailableCheckoutText, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}
 		}
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.
@@ -2176,7 +2174,7 @@ async function publishQualifiedCandidate(
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(published && postPushText !== null ? { text: postPushText } : {}), ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
@@ -3957,8 +3955,10 @@ async function publishExactParentAttempt(
 	if (early !== null) return finish(early.result, `${early.head} ${released}.`);
 	const out = result as CliResult;
 	const caughtUp = reconcile !== null && reconcile.applied && (reconcile.state === "MERGED" || reconcile.state === "FAST_FORWARD");
+	const landedCheck = (out.data as { check?: PushCheckResult } | null)?.check;
+	const unverifiedNotice = published && landedCheck !== undefined ? unverifiedPostPushText(landedCheck) : null;
 	const text = published
-		? `Published ${candidate} on origin/main from the private checkout ${name}; ${released}; ${caughtUp ? `the canonical main now holds it by ${reconcile?.state}, with its held commits untouched` : `the canonical main did not take it (${reconcile?.reason ?? reconcile?.state ?? "unknown"}); run converge --apply on the canonical repository`}.`
+		? `Published ${candidate} on origin/main from the private checkout ${name}; ${released}; ${caughtUp ? `the canonical main now holds it by ${reconcile?.state}, with its held commits untouched` : `the canonical main did not take it (${reconcile?.reason ?? reconcile?.state ?? "unknown"}); run converge --apply on the canonical repository`}${unverifiedNotice === null ? "" : `; ${unverifiedNotice}`}.`
 		: `Nothing was published; ${released}.`;
 	return finish({ ...out, data: { ...data, ...(reconcile !== null ? { local_reconcile: reconcile } : {}) } }, text);
 }

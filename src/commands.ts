@@ -336,7 +336,6 @@ export type Command = {
 	readonly runnable: boolean;
 	readonly mutation?: boolean;
 };
-
 export const GLOBAL_FLAGS: readonly Flag[] = [
 	{ name: "--json", description: "Return machine-readable JSON (see command help for the result shape)" },
 	{ name: "--robot", description: "JSON output without interaction" },
@@ -562,6 +561,7 @@ const landCheckData = { type: "object", required: ["status", "path", "sha256", "
 	status: { enum: ["PASS", "FAIL", "SKIP", "UNRUN"] }, path: { type: "string" }, sha256: { type: ["string", "null"] }, candidate_sha256: { type: ["string", "null"] },
 	reason: { type: "string" }, selected_executable: { type: ["string", "null"] }, selected_version: { type: ["string", "null"] },
 	candidate_sha: { type: ["string", "null"] }, checked_sha: { type: ["string", "null"] }, pushed_sha: { type: ["string", "null"] }, exit_code: { type: ["number", "null"] },
+	post_push_verification: { enum: ["verified", "unverified post-push"] },
 } } as const;
 // A refusal before anything was committed carries only overall and check; the rest appears once the land got that far.
 const landData: DataSchema = { type: "object", required: ["overall", "check"], properties: {
