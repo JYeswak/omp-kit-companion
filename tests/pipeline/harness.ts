@@ -31,6 +31,7 @@ export interface Harness {
 	env: Record<string, string>;
 	logPath: (name: string) => string;
 	beadFile: (bead: string) => string;
+	registerTracker: (dir: string, ids?: string[]) => void;
 	mkBead: (bead: string, opts?: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string; plantParent?: string | null }) => void;
 	setReady: (ids: string[]) => void;
 	request: (sub: string, flags: Record<string, string | true>) => ParsedCommand;
@@ -116,8 +117,24 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 
 	const logPath = (name: string): string => join(dir, `${name}.log`);
 	const beadFile = (bead: string): string => join(dir, `br-${bead}.json`);
+	// Per-fixture tracker identity: the br stub walks up from its working directory for `.beads/ids`
+	// and refuses (rc 3) when no tracker is found or the bead id is not listed in that tracker.
+	const trackerIds = new Map<string, Set<string>>();
+	const writeTrackerRegistry = (dir: string): void => {
+		const ids = trackerIds.get(dir) ?? new Set<string>();
+		mkdirSync(join(dir, ".beads"), { recursive: true });
+		writeFileSync(join(dir, ".beads", "ids"), ids.size === 0 ? "" : `${[...ids].join("\n")}\n`);
+	};
+	const registerTracker = (dir: string, ids: string[] = []): void => {
+		const set = trackerIds.get(dir) ?? new Set<string>();
+		for (const id of ids) set.add(id);
+		trackerIds.set(dir, set);
+		writeTrackerRegistry(dir);
+	};
+	registerTracker(repo);
 
 	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string; plantParent?: string | null } = {}): void => {
+		registerTracker(repo, [bead]);
 		const boxes = opts.boxes ?? HOUSE_BOXES;
 		const pathsLine = opts.paths === null ? "" : `\npaths: ${opts.paths ?? `work.txt src/work.txt tests/work.test.txt changelog.d/${bead.split("-").at(-1)}.md`}\n`;
 		// ADMITPLANT1: a build bead declares its parent module and symbol; the parent c1 holds work.txt with `one`.
@@ -221,7 +238,23 @@ elif verb == "gate" and args[1] == "list":
 
 	writeFileSync(join(bin, "br"), sh(`
 BR_LOG="${dir}/br.log"
-{ echo "br $*"; echo; } | tr '\\n' '~' | sed 's/~~$/~/' >> "$BR_LOG"; echo >> "$BR_LOG"
+ARGLINE=$(printf 'br %s\\tcwd=%s' "$*" "$PWD" | tr '\\n' '~')
+printf '%s~\\n' "$ARGLINE" >> "$BR_LOG"
+find_ids() {
+	d="$PWD"
+	while :; do
+		if [ -f "$d/.beads/ids" ]; then printf '%s\\n' "$d/.beads/ids"; return 0; fi
+		[ "$d" = "/" ] && return 1
+		d=$(dirname "$d")
+	done
+}
+IDS_FILE=$(find_ids) || { echo "no beads tracker at or above $PWD" >&2; exit 3; }
+case "$1" in
+	show|update) bead="$2";;
+	comments|gate) bead="$3";;
+	*) bead="";;
+esac
+if [ -n "$bead" ] && ! grep -Fxq "$bead" "$IDS_FILE"; then echo "Issue not found: $bead" >&2; exit 3; fi
 case "$1" in
 	show) f="${dir}/br-$2.json"; if [ -f "$f" ]; then cat "$f"; else echo "Issue not found: $2" >&2; exit 1; fi;;
 	ready) cat "${dir}/br-ready.json";;
@@ -530,5 +563,5 @@ exit 0
 		}
 	};
 
-	return { mode, dir, bin, repo, parent, landed, resultDir, env, logPath, beadFile, mkBead, setReady, request, run, calls };
+	return { mode, dir, bin, repo, parent, landed, resultDir, env, logPath, beadFile, registerTracker, mkBead, setReady, request, run, calls };
 }

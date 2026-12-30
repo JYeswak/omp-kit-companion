@@ -85,6 +85,7 @@ const SCOPED_PAIR = [
 
 function writeScopedBead(h: Harness, boxes: readonly string[], description = "WHAT:\n(a) prove the check.\n\nWHY:\nVerify only the declared work."): string {
 	const id = "ompkit-spec-parser";
+	h.registerTracker(h.repo, [id]);
 	writeFileSync(h.beadFile(id), JSON.stringify([{
 		id,
 		status: "open",
@@ -101,7 +102,7 @@ test("conveyor spec_parser P_SPEC_PARSER", async () => {
 		"- [ ] [z] [build] extra check: `true` -> rc 0",
 		"- [ ] [z] [build] planted: its witness fails: `false` -> rc 1",
 	]);
-	const fields = await mod.readBeadFields(h.env, id, fixtureDeadlineS(5));
+	const fields = await mod.readBeadFields(h.env, id, fixtureDeadlineS(5), h.repo);
 	const admission = mod.admissibility(fields);
 	if (admission.ok && fields.acceptance.boxes.filter(box => box.label === "z").length === 2)
 		throw new Error("not ok P_SPEC_PARSER: admission accepted two runnable boxes for undeclared WHAT scope z");
@@ -187,7 +188,7 @@ test("conveyor spec_parser CONTROL", async () => {
 	}
 
 	const h = await makeHarness();
-	const read = (reader: PipelineModule, id: string) => reader.readBeadFields(h.env, id, fixtureDeadlineS(5));
+	const read = (reader: PipelineModule, id: string) => reader.readBeadFields(h.env, id, fixtureDeadlineS(5), h.repo);
 	const malformed = writeScopedBead(h, [
 		...SCOPED_PAIR,
 		"- [ ] [a] [build] no outcome: `true` ->",

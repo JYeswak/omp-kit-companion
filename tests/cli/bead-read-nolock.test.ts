@@ -42,7 +42,7 @@ test("BEADREADNOLOCK1 planted: the bead reader bounds its lock wait and asks for
 	const fixture = ownedTmp("bead-read-nolock");
 	try {
 		const { tracker, argvLog } = shim(fixture.path);
-		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-read-1", 5);
+		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-read-1", 5, fixture.path);
 		const argv = (await Bun.file(argvLog).text()).trim().split("\n");
 		// Planted: the bounded wait must reach br, and it must come after the subcommand so a fixture tracker
 		// that switches on $1/$2 still finds its bead file (the front-of-command form broke that).

@@ -81,7 +81,7 @@ test("PACKETCTX1 native bead reader retains the implementation and safety contex
 			acceptance_criteria: "- [ ] [a] [build] control: verify the mounted input: `bun test ./tests/mounted.test.ts` -> rc 0",
 		};
 		writeFileSync(tracker, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify([row])}'\n`, { mode: 0o700 });
-		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-1", 5);
+		const fields = await readBeadFields({ ...process.env, PIPELINE_BR: tracker }, "kit-1", 5, fixture.path);
 		expect(fields.acceptance).toMatchObject({
 			what: "Call the mounted dry-run only when the prepared manifest exists.",
 			why: "A green fixture does not establish production readiness.",

@@ -42,6 +42,7 @@ function writeOvnfs(fakeBin: string): void {
 }
 
 interface LandFixture {
+	bead: string;
 	work: string;
 	reviewed: string;
 	fakeBin: string;
@@ -77,7 +78,7 @@ function setup(bead: string): LandFixture {
 	const copyRoot = join(scratch, `tracker-move-co-${id}`);
 	mkdirSync(copyRoot);
 	const hold = [{ agent: "DarkFern", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }];
-	return { work, reviewed, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot } };
+	return { bead, work, reviewed, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot } };
 }
 
 /** Run landCommand in this process from `cwd` under exactly `env`, restoring cwd and every variable afterwards. */
@@ -103,6 +104,7 @@ type Tracker = { beads: string[]; moved: { bead: string; from: string; to: strin
 
 /** Land the fixture's reviewed commit as a break-glass land against the harness tracker, optionally as the pipeline's own land. */
 async function breakGlassLand(h: Harness, fixture: LandFixture, extra: Record<string, string> = {}) {
+	h.registerTracker(fixture.work, [fixture.bead]);
 	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
 	env.PIPELINE_BR = join(h.bin, "br");
 	Object.assign(env, extra);

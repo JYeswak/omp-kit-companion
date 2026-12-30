@@ -75,9 +75,9 @@ test("a refused reviewer gate report ends BLOCKED:reviewer-gate after the in_rev
 test("the policy stub refuses a gate report from in_progress, as br does", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-gord3");
-	const claimed = await run([brStub(h), "update", "kit-gord3", "--claim", "--actor", "TestSeat"], { env: { ...h.env }, deadline_s: fixtureDeadlineS(30) });
+	const claimed = await run([brStub(h), "update", "kit-gord3", "--claim", "--actor", "TestSeat"], { cwd: h.repo, env: { ...h.env }, deadline_s: fixtureDeadlineS(30) });
 	expect(claimed.rc).toBe(0);
-	const reported = await run([brStub(h), "gate", "report", "kit-gord3", "--gate", "min_reviewers", "--provider", "reviewer:x", "--status", "pass", "--to", "closed", "--actor", "TestSeat"], { env: { ...h.env }, deadline_s: fixtureDeadlineS(30) });
+	const reported = await run([brStub(h), "gate", "report", "kit-gord3", "--gate", "min_reviewers", "--provider", "reviewer:x", "--status", "pass", "--to", "closed", "--actor", "TestSeat"], { cwd: h.repo, env: { ...h.env }, deadline_s: fixtureDeadlineS(30) });
 	expect(reported.rc).not.toBe(0);
 	expect(new TextDecoder().decode(reported.stderr)).toContain("workflow does not require gate 'min_reviewers' for transition 'in_progress -> closed'");
 }, fixtureDeadlineS(60) * 1000);
