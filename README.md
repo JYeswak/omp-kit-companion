@@ -246,9 +246,7 @@ omp-kit service install kit-update --dry-run --json
 ```
 
 `service install` refuses `LAUNCHER_UNAVAILABLE` without the stable launcher.
-Manual `update` needs the matching local index and archive (`LOCAL_SOURCE_REQUIRED`);
-`kit-update` follows releases. A `PARTIAL` update keeps receipt-bound `undo` and
-`postcheck_detail`; an empty report does not establish success.
+Manual `update` resolves the published release by default, or takes all three local artifact flags. A `PARTIAL` update keeps `undo` and `postcheck_detail`; an empty report is not success.
 
 OMP source cache details (fetch, verify, disable) live in [docs/omp-source-cache.md](docs/omp-source-cache.md).
 
@@ -491,7 +489,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit audit` | `audit` | Receipt chronology | `omp-kit audit --json` |
 | `omp-kit why` | `why RUN_ID` | Explain a recorded run | `omp-kit why RUN_ID --json` |
 | `omp-kit explain` | `explain [--seat S] [--last N]` | Gate-event history and gate-contract forms from fleet roots or the current repository; other repo paths are skipped; DCG is not read without a verified seat join | `omp-kit explain --seat RoseSquirrel --json` |
-| `omp-kit update` | `update --plan\|--apply` or `update --reconcile RECEIPT --yes` | Retry a held version with `--apply --retry-held V --version V` and its certified `--index` and `--archive`. | `omp-kit update status --json` |
+| `omp-kit update` | `update --plan\|--apply` or `update --reconcile RECEIPT --yes` | Published by default; local artifacts need `--version`, `--index` and `--archive`. | `omp-kit update status --json` |
 | `omp-kit review` | `review rules\|reduce` | Compare rule versions on witness unions or minimize a reproduced false fire | `omp-kit review rules --incumbent-rules /old/rules --incumbent-cases /old/cases.tsv --candidate-rules /new/rules --candidate-cases /new/cases.tsv --json` |
 | `omp-kit corpus` | `corpus --sessions ABS_DIR [--out ABS_FILE] [--plan]` | Per-rule fire rates over transcripts; never uploads; `--sessions` must exist (fresh HOMEs have none) | `omp-kit corpus --sessions /abs/sessions --json` |
 | `omp-kit skill-mine` | `skill-mine [--apply] \| status \| coverage --backlog PATH` | Mine 4 sources; prove rules held | `omp-kit skill-mine --json` |
