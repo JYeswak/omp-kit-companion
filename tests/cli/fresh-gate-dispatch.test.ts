@@ -75,7 +75,7 @@ test("CIGATE1 deletion-importer (ompkit-1ra0d.66): deleting a module its suite s
 		expect(ledger(fx).map((row) => [row.selected_files, row.tests_ran, row.rc])).toEqual([[1, 1, 1]]);
 		// Planted negative: without importer expansion the same push runs nothing
 		// and passes as DOCS_ONLY.
-		const old = source.replace("\texpand_changed_with_importers || return $?\n", "");
+		const old = source.replace("expand_changed_with_importers || return $?", "true");
 		expect(old).not.toBe(source);
 		const gone = affectedArchive(fx, 42, 42);
 		rmSync(join(gone, "lib/mod.ts"));
@@ -108,7 +108,7 @@ test("CIGATE1 deletion-importer-sh (ompkit-1ra0d.66): deleting a sourced shell l
 		expect(red.out).toContain("FRESH-GATE: RED: affected tests did not pass");
 		// Planted negative: without importer expansion the same push runs nothing
 		// and passes as DOCS_ONLY.
-		const old = source.replace("\texpand_changed_with_importers || return $?\n", "");
+		const old = source.replace("expand_changed_with_importers || return $?", "true");
 		expect(old).not.toBe(source);
 		const gone = affectedArchive(fx, 42, 42);
 		const passed = runFocused(fx, old, gone, "scripts/lib.sh");
