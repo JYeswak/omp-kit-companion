@@ -12,6 +12,7 @@ const ruleNames = [
 	["rules", "bash-pipe-exit"],
 	["rules", "kit-close-reason-no-evidence"],
 	["rules-fleet", "kit-no-pattern-kill"],
+	["rules-fleet", "kit-no-mount-walk"],
 	["rules", "kit-no-verify"],
 	["rules", "kit-settings-mutation"],
 ] as const;
@@ -27,6 +28,8 @@ const cases: [string, "fire" | "quiet", string, string][] = [
 	["kit-close-reason-no-evidence", "quiet", "tool", "br close issue-123 --reason 'bun test tests/cli/ttsr-harness.test.ts -> 23 passed'"],
 	["kit-no-pattern-kill", "fire", "tool", "pwd\\n\\tpkill node"],
 	["kit-no-pattern-kill", "quiet", "tool", "echo 'never pkill node'"],
+	["kit-no-mount-walk", "fire", "tool", "pwd\\n\\tfd -HI x /Users/josh/checkouts"],
+	["kit-no-mount-walk", "quiet", "tool", "printf '%s' 'fd -HI x /Users/josh/checkouts'"],
 ];
 
 function makeFixture(): string {
