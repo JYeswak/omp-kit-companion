@@ -10,14 +10,12 @@ import { callerScratchRoot } from "../../src/runtime.ts";
 import { readJsonl } from "../../src/kitlib/jsonl.ts";
 import { fixtureDeadlineS, mutableFixtureRoot } from "./fixture-process.ts";
 import { fixturePycachePrefix } from "./lib/fixture-pycache.ts";
-
 // Each scenario owns its scratch, tracker, authority and environment. No case
 // observes another case's mutations, so native subprocess waits may overlap.
 const test = bunTest.concurrent;
 // Native serial cases below are barriers between batches of at most three
 // concurrent claim cases. Queue at the test runner, before a case's clock starts,
 // not inside claim(): that made later cases spend their 40 s bound waiting.
-
 const root = resolve(import.meta.dir, "../..");
 const shimSource = readFileSync(join(root, "scripts/br-shim.sh"), "utf8");
 const decoder = new TextDecoder();
@@ -81,6 +79,7 @@ async function claim(options: Scenario = {}) {
 			...["k-1", "k-2"].map(id => ["show", id, "--json", ...readFlags]),
 			...["k-1", "k-2"].flatMap(first => ["k-1", "k-2"].map(second => ["show", first, second, "--json", ...readFlags])),
 			["list", "--status", "all", "--fields", "id,status,assignee,labels", "--json", "--limit", "0", ...readFlags],
+			...["k-1", "k-2"].map(id => ["dep", "list", id, "--type", "blocks", "--json", ...readFlags]),
 			["blocked", "--json", "--limit", "0", ...readFlags],
 			["list", "--assignee", "CutClaimShellFixture", "--status", "in_progress", "--status", "rework", "--json", ...readFlags],
 			["where"],
@@ -124,7 +123,7 @@ if [ "$database" != "$CUTCLAIM_TRACKER_DB" ]; then
   exit 9
 fi
 case "$verb" in
-  show|list|blocked|where) [ "$db_count" = 1 ] || unexpected_argv "$@" ;;
+  show|list|blocked|where|dep) [ "$db_count" = 1 ] || unexpected_argv "$@" ;;
   update) [ "$db_count" = "$CUTCLAIM_EXPLICIT_DB" ] || unexpected_argv "$@" ;;
 esac
 known=0
@@ -150,6 +149,7 @@ case "$verb" in
   list)
     if [ "$assignee" = 1 ]; then printf '[]\\n'; else printf '[%s,%s]\\n' "$row1" "$row2"; fi ;;
   blocked) printf '{"issues":[],"has_more":false}\\n' ;;
+  dep) printf '[]\\n' ;;
   where) printf 'database: %s\\n' "$database" ;;
   update)
     [ "$claim" = 1 ] || exit 8

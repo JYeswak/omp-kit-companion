@@ -10,9 +10,7 @@ import { callerSeat, defaultRunner } from "../../src/scratch.ts";
 import { nativeBr } from "./lib/native-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { makeWorldRepo, worldBase } from "./scratch-world.ts";
-
 const base = ownedTmp("preflight-test").path;
-
 async function sh(cmd: string[], cwd: string, env?: Record<string, string>): Promise<string> {
 	const r = await run(cmd, { cwd, deadline_s: 60, env: { ...process.env, ...env } });
 	const out = new TextDecoder().decode(r.stdout);
@@ -96,7 +94,7 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	// list holds five beads so the sixth claim is still refused with SEAT_BUSY naming all five.
 	// The old assertion (SEAT_BUSY with three held) pinned the retired limit of 1; the defect this
 	// guards is a sixth distinct claim admitted, so the boundary is pinned from both sides below.
-	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"},{"id":"kit-11"}]' ;; esac\n`);
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"},{"id":"kit-11"}]' ;; dep) printf '[]' ;; esac\n`);
 	chmodSync(join(bin, "br"), 0o755);
 	const config = join(base, "empty-fleet-watch.json");
 	writeFileSync(config, JSON.stringify({ sessions: [] }));
@@ -115,7 +113,7 @@ test("preflight close|in-review|claim: every tracker predicate in one envelope, 
 	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-7");
 	expect(claim.findings.find(f => f.code === "SEAT_BUSY")?.detail).toContain("kit-11");
 	// Boundary control: four held beads admit the fifth claim (no SEAT_BUSY; the other findings stay).
-	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"}]' ;; esac\n`);
+	writeFileSync(join(bin, "br"), `#!/bin/sh\ncase "$1" in show) printf '%s' '${JSON.stringify([bead])}' ;; list) printf '[{"id":"kit-7"},{"id":"kit-8"},{"id":"kit-9"},{"id":"kit-10"}]' ;; dep) printf '[]' ;; esac\n`);
 	const fifth = await preflightBead("claim", base, "kit-1", { actor: "Peer", env });
 	expect(fifth.findings.filter(f => f.blocking).map(f => f.code).sort()).toEqual(["ASSIGNED", "GATED_LABEL", "NOT_OPEN"]);
 	// planted: a br that cannot answer is UNJUDGED, never ok
@@ -178,6 +176,7 @@ test("CLAIMSELF1: claim by the current assignee is admitted; claim by another ac
 	const read = async (args: string[]): Promise<unknown> => {
 		if (args[0] === "show") return [bead];
 		if (args[0] === "list") return [];
+		if (args[0] === "dep") return [];
 		throw new Error(`unexpected tracker read: ${args.join(" ")}`);
 	};
 	const self = await preflightBead("claim", base, bead.id, { actor: "FoggyValley", env: {}, read });
@@ -187,6 +186,8 @@ test("CLAIMSELF1: claim by the current assignee is admitted; claim by another ac
 	expect(other.findings.filter(finding => finding.blocking).map(finding => finding.code)).toContain("ASSIGNED");
 	expect(other.ok).toBe(false);
 });
+
+test("CLAIMDEP1 claim preview names an unresolved blocking prerequisite before dispatch", async () => { const bead = { id: "kit-blocked", status: "open", assignee: null, updated_at: "2026-12-29T00:00:00Z", labels: [], acceptance_criteria: "- [ ] [a] [build] x\n" }; const depRead = (depStatus: string) => async (args: string[]): Promise<unknown> => args[0] === "show" ? [bead] : args[0] === "dep" ? [{ issue_id: bead.id, depends_on_id: "kit-prereq", type: "blocks", status: depStatus }] : []; const blocked = await preflightBead("claim", base, bead.id, { actor: "Peer", env: {}, read: depRead("open") }); expect(blocked.ok).toBe(false); const finding = blocked.findings.find(f => f.code === "BLOCKED_BY_DEPENDENCY"); expect(finding?.blocking).toBe(true); expect(finding?.detail).toContain(bead.id); expect(finding?.detail).toContain("kit-prereq"); expect(finding?.detail).toContain("open"); const resolved = await preflightBead("claim", base, bead.id, { actor: "Peer", env: {}, read: depRead("closed") }); expect(resolved.ok, renderEnvelope(resolved)).toBe(true); });
 
 test("REWORKCLAIM1: released feedback reaches the claim caller; custody and terminal states still refuse", async () => {
 	const feedback = "REWORK kit-released: preserve the original failed acceptance and repair it.";
@@ -783,7 +784,7 @@ esac
 test("RETIREGUARD1 flat claims ignore train configuration, retain actual custody and human gates", async () => {
 	const env = { OMP_KIT_FLEET_WATCH_CONFIG: join(base, "unreadable-cut.json") };
 	let row = { id: "repair", status: "open", assignee: null as string | null, labels: [] as string[] };
-	const read = async () => [row];
+	const read = async (args: string[]) => args[0] === "dep" ? [] : [row];
 	expect((await preflightBead("claim", base, "repair", { actor: "", env, read })).ok).toBe(true);
 	row.assignee = "Peer";
 	expect((await preflightBead("claim", base, "repair", { actor: "", env, read })).findings.map(f => f.code)).toContain("ASSIGNED");
