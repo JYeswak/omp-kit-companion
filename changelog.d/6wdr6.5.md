@@ -1,0 +1,1 @@
+- `omp-kit update --plan` and `update --apply` now resolve and verify the newest published release (exact tag, release index, platform asset and archive digest) when `--version`, `--index` and `--archive` are omitted; `--apply` still requires explicit `--yes` consent and the release attestation gate, and matching current versions report `CURRENT`.
