@@ -8,7 +8,7 @@ run-name: ${{ inputs.candidate_run_id != '' && format('Promote run {0}', inputs.
 # archives, and publish after the signing workflow succeeds.
 on:
   workflow_run:
-    workflows: ["CI", "Unpublished release candidate"]
+    workflows: ["CI", "CI long tier", "Unpublished release candidate"]
     types: [completed]
   # UTC fallback for missed completions and newly provisioned release identity.
   # CI and candidate events remain the primary wakeups.
@@ -42,16 +42,51 @@ permissions:
   actions: read
 
 jobs:
-  train:
+  admit:
     if: >-
       github.event.repository.private == false && !inputs.tag_rehearsal &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '') ||
-       (github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main') ||
+       ((github.event.workflow_run.path == '.github/workflows/ci.yml' || github.event.workflow_run.path == '.github/workflows/ci-long.yml') &&
+        github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main') ||
        (github.event.workflow_run.path == '.github/workflows/release.yml' &&
         github.event.workflow_run.event == 'workflow_dispatch' &&
         github.event.workflow_run.head_branch == 'main' &&
         startsWith(github.event.workflow_run.display_title, 'rehearse ')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proceed: ${{ steps.admit.outputs.proceed }}
+      admit: ${{ steps.admit.outputs.admit }}
+      source_sha: ${{ steps.admit.outputs.source_sha }}
+      provider_sha: ${{ steps.admit.outputs.provider_sha }}
+      long_ci_run_id: ${{ steps.admit.outputs.long_ci_run_id }}
+      long_ci_conclusion: ${{ steps.admit.outputs.long_ci_conclusion }}
+      release_train_active: ${{ steps.admit.outputs.release_train_active }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Admit exact-source long CI before taking release-train-active
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.sha }}
+          REHEARSAL: ${{ inputs.rehearsal || 'false' }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          python3 scripts/release_reuse.py drive --stage admit --repository "$GITHUB_REPOSITORY" \
+            --train-id "$GITHUB_RUN_ID" --train-attempt "$GITHUB_RUN_ATTEMPT" --requested "$REQUESTED_SHA" \
+            --rehearsal "$REHEARSAL" --plan "$RUNNER_TEMP/rolling-admission-plan.json"
+  train:
+    needs: admit
+    if: needs.admit.result == 'success' && needs.admit.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     concurrency:

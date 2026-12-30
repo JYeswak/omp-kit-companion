@@ -1,1 +1,2 @@
 - The release train creates the exact CI-qualified tag with a short-lived GitHub Actions token instead of a separate deploy key. Both CI tiers and the producer attempt must pass before tagging. The hosted rehearsal verifies tag permission and removes its isolated test ref without publishing a release.
+- Release train now refuses a published red exact-source long-CI verdict before allocating a version; terminal green allocates once, and running/missing/stale verdicts skip without holding the release-train lock.
