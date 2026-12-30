@@ -28,13 +28,13 @@ export interface FleetGuardContext {
 	isTrackedPath?: (absolutePath: string, repoRoot: string) => Promise<boolean> | boolean;
 	lookupReservations?: (input: { projectKey: string; agentName: string; path: string }) => Promise<{ covered: boolean; conflicts: readonly unknown[] }>;
 	warn?: (message: string) => void;
+	/** Observation seam for fleet policy evaluations. */
+	onPolicyProbe?: () => void;
 }
-
 export interface FleetGuardBlock {
 	block: true;
 	reason: string;
 }
-
 export type ScratchCheck = (event: FleetGuardEvent, context: FleetGuardContext) => FleetGuardBlock | undefined;
 
 const AGENTS_STORING = "This repository's enabled .omp/fleet.json policy keeps scratch in repo-local var/agent-tmp; system temp and home-root writes are refused. Next: run `omp-kit scratch new --label refusal-output --json` inside your repository, then write disposable output under the returned data.dir.";
