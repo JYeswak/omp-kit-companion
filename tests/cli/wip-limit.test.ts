@@ -55,6 +55,7 @@ test("WIPLIMIT1 a seat holds 5 beads and the 6th is refused naming the five; rew
 	const readFor = (shown: Record<string, unknown>, heldIds: [string, string][]) => async (args: string[]): Promise<unknown> => {
 		if (args[0] === "show") return [shown];
 		if (args[0] === "list") return heldIds.map(([id, status]) => heldRow(id, status));
+		if (args[0] === "dep") return [];
 		throw new Error(`unexpected tracker read: ${args.join(" ")}`);
 	};
 	// Four held (three in_progress plus one rework): the 5th claim is admitted.

@@ -394,6 +394,24 @@ async function reviewerGateForClose(read: TrackerRead, id: string): Promise<"nee
 	}
 }
 
+interface BlockingDependency { issue_id: string; depends_on_id: string; type: string; status: string }
+
+/** CLAIMDEP1: judge `br dep list <id> --type blocks --json` evidence; any unreadable shape refuses the claim. */
+function decodeBlockingDependencies(value: unknown, id: string): { dependencies: BlockingDependency[]; error: string | null } {
+	if (!Array.isArray(value)) return { dependencies: [], error: "br dep list returned a non-list" };
+	const dependencies: BlockingDependency[] = [];
+	for (let index = 0; index < value.length; index++) {
+		const row = value[index];
+		if (!isRecord(row)) return { dependencies: [], error: `br dep list row ${index} is not an object` };
+		if (typeof row.issue_id !== "string" || row.issue_id !== id) return { dependencies: [], error: `br dep list row ${index} names a different issue` };
+		if (typeof row.depends_on_id !== "string" || row.depends_on_id === "") return { dependencies: [], error: `br dep list row ${index} has no prerequisite id` };
+		if (typeof row.type !== "string" || row.type === "") return { dependencies: [], error: `br dep list row ${index} has no dependency type` };
+		if (typeof row.status !== "string" || row.status === "") return { dependencies: [], error: `br dep list row ${index} has no status` };
+		dependencies.push({ issue_id: row.issue_id, depends_on_id: row.depends_on_id, type: row.type, status: row.status });
+	}
+	return { dependencies, error: null };
+}
+
 /** The tracker transition predicates, every one judged, none applied. */
 
 export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead } = {}): Promise<Envelope> {
@@ -428,6 +446,22 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 	}
 	const gated = bead.labels.filter(l => ["human-gate", "owner-decision", "kind:process"].includes(l));
 	if (act === "claim") {
+		// CLAIMDEP1 (ompkit-1ra0d.254.9.1): the native blocks edges are a prerequisite of the claim.
+		// A resolved prerequisite is closed or tombstone (native activeStatus); any other status is
+		// unresolved, an informational edge is not a hard prerequisite, and unreadable evidence is UNJUDGED.
+		try {
+			const dependencyValue = await read(["dep", "list", id, "--type", "blocks", "--json"]);
+			const decoded = decodeBlockingDependencies(dependencyValue, id);
+			if (decoded.error !== null) f.push(unjudged("br", null, `the blocking dependencies of ${id} could not be judged: ${decoded.error}`));
+			else for (const dep of decoded.dependencies) {
+				if (dep.type !== "blocks") continue;
+				if (dep.status === "closed" || dep.status === "tombstone") continue;
+				push("BLOCKED_BY_DEPENDENCY", `${id} has unresolved blocking prerequisite ${dep.depends_on_id} (status ${dep.status})`,
+					"finish or resolve the prerequisite before claiming this bead; native br still reports an unresolved blocks edge");
+			}
+		} catch (error) {
+			f.push(unjudged("br", null, `the blocking dependencies of ${id} could not be read: ${error instanceof Error ? error.message : String(error)}`));
+		}
 		if (bead.status === "rework" && bead.reworkFeedback) f.unshift({
 			gate: "br-policy", code: "REWORK_FEEDBACK", detail: bead.reworkFeedback,
 			remedy: "Resume the existing review feedback without replacing its original acceptance.", fix: null, blocking: false,
