@@ -315,6 +315,83 @@ class ReleaseAdmission(unittest.TestCase):
             self.assertIn("--stage dispatch", workflow)
 
 
+    def test_watch(self) -> None:
+        source, version, qualification_id = CROSSED_SOURCE, "0.2.20", "12345"
+        owner = ({"source_sha": source, "version": version, "train_run_id": "810", "train_attempt": "1"},
+                 {"qualification_run_id": qualification_id}, b"")
+        with owned_tmp("release-admission-watch") as directory:
+            root = Path(directory)
+            plan_path = root / "plan.json"
+            args = argparse.Namespace(repository=REPOSITORY, plan=str(plan_path), stage="watch", timeout=60)
+            def plan_file(publisher_runs: dict[str, str] | None = None) -> None:
+                plan = {"kind": "resume", "source_sha": source, "version": version, "train_id": "810",
+                        "train_attempt": "1", "qualification_run_id": qualification_id, "rehearsal": "false",
+                        "publisher_floor": 0, "recovery_ids": []}
+                if publisher_runs is not None:
+                    plan["publisher_runs"] = publisher_runs
+                plan_path.write_text(json.dumps(plan))
+            failed = {"id": 9001, "path": train.OWNER_WORKFLOW, "event": "workflow_dispatch",
+                      "head_branch": "main", "repository": {"full_name": REPOSITORY},
+                      "status": "completed", "conclusion": "failure"}
+            # A terminal failed known publisher refuses before owner authority or any sleep.
+            calls: list[str] = []
+            def failed_api(repo: str, endpoint: str, **_kwargs: Any) -> dict[str, Any]:
+                calls.append(endpoint)
+                if endpoint == "actions/runs/9001":
+                    return failed
+                raise AssertionError(endpoint)
+            plan_file({"9001": "qualify"})
+            with patch.object(train, "_api", side_effect=failed_api), \
+                 patch.object(train, "_load_owner_authority", side_effect=AssertionError("authority loaded before precheck")), \
+                 patch.object(train.time, "sleep", side_effect=AssertionError("slept before precheck")):
+                start = time.perf_counter()
+                with self.assertRaisesRegex(ValueError, "exact native publisher failed; preserve artifacts for bounded recovery"):
+                    train._watch_plan(args)
+                elapsed = time.perf_counter() - start
+            self.assertLess(elapsed, 1, "terminal publisher precheck must refuse under one second")
+            self.assertEqual(calls, ["actions/runs/9001"])
+            # A mismatched native publisher identity refuses immediately too.
+            plan_file({"9001": "qualify"})
+            with patch.object(train, "_api", return_value=dict(failed, event="workflow_run")), \
+                 patch.object(train, "_load_owner_authority", side_effect=AssertionError("authority loaded before precheck")):
+                with self.assertRaisesRegex(ValueError, "different native producer"):
+                    train._watch_plan(args)
+            # A running known publisher continues into normal watch with one precheck read.
+            running = dict(failed, status="in_progress", conclusion=None)
+            calls.clear()
+            authority_calls: list[Any] = []
+            def running_api(repo: str, endpoint: str, **_kwargs: Any) -> dict[str, Any]:
+                calls.append(endpoint)
+                if endpoint == "actions/runs/9001":
+                    return running
+                if endpoint == f"actions/runs/{qualification_id}":
+                    return {"status": "completed", "conclusion": "failure"}
+                raise AssertionError(endpoint)
+            plan_file({"9001": "qualify"})
+            with patch.object(train, "_api", side_effect=running_api), \
+                 patch.object(train, "_load_owner_authority", side_effect=lambda *a, **k: authority_calls.append(a) or owner), \
+                 patch.object(train.time, "sleep", side_effect=AssertionError("slept")):
+                with self.assertRaisesRegex(ValueError, "qualification's latest native attempt failed"):
+                    train._watch_plan(args)
+            self.assertEqual(len(authority_calls), 1)
+            self.assertEqual(calls, ["actions/runs/9001", f"actions/runs/{qualification_id}"])
+            # No known publisher_runs: no invented full scan; only the normal qualification read runs.
+            calls.clear()
+            authority_calls.clear()
+            plan_file()
+            def empty_api(repo: str, endpoint: str, **_kwargs: Any) -> dict[str, Any]:
+                calls.append(endpoint)
+                if endpoint == f"actions/runs/{qualification_id}":
+                    return {"status": "completed", "conclusion": "failure"}
+                raise AssertionError(endpoint)
+            with patch.object(train, "_api", side_effect=empty_api), \
+                 patch.object(train, "_load_owner_authority", side_effect=lambda *a, **k: authority_calls.append(a) or owner):
+                with self.assertRaisesRegex(ValueError, "qualification's latest native attempt failed"):
+                    train._watch_plan(args)
+            self.assertEqual(len(authority_calls), 1)
+            self.assertEqual(calls, [f"actions/runs/{qualification_id}"])
+
+
 if __name__ == "__main__":
     cases = sys.argv[1:] or ["red", "green"]
     unittest.main(argv=[sys.argv[0], *(f"ReleaseAdmission.test_{case}" for case in cases)])

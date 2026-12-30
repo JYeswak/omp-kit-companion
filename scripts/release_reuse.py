@@ -940,7 +940,6 @@ def _signing_terminal_outcome(repository: str, rows: list[dict[str, Any]], alloc
                 and final_run_matches(after, **identity, conclusion=conclusion)):
             return {"outcome": "failed", "run_id": run["id"], "run_attempt": run["run_attempt"], "conclusion": conclusion}
     return None
-
 def pending_candidate(rows: list[dict[str, Any]], published: set[str], published_floor: str | None) -> dict[str, Any] | None:
     """Resume native qualification independently of unrelated tag reservations."""
     floor = tuple(map(int, published_floor.split("."))) if published_floor is not None else None
@@ -954,7 +953,6 @@ def pending_candidate(rows: list[dict[str, Any]], published: set[str], published
         if row.get("status") != "completed" or row.get("conclusion") in (None, "success"):
             return row
     return None
-
 def _store_plan(args: argparse.Namespace, plan: dict[str, Any]) -> int:
     Path(args.plan).write_text(json.dumps(plan, sort_keys=True) + "\n")
     stage = getattr(args, "stage", "")
@@ -977,7 +975,6 @@ def _store_plan(args: argparse.Namespace, plan: dict[str, Any]) -> int:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write("\n".join(lines) + "\n")
     return 0
-
 def _terminal_unbound_failure(repository: str, run_id: str) -> bool:
     producer = _api(repository, f"actions/runs/{run_id}")
     return (
@@ -987,7 +984,6 @@ def _terminal_unbound_failure(repository: str, run_id: str) -> bool:
         and producer.get("status") == "completed"
         and producer.get("conclusion") in ("failure", "cancelled", "timed_out", "action_required", "neutral", "skipped")
     )
-
 def _find_owner_for_qualification(repository: str, train_id: str, run_id: str) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     pages = _api(repository, f"actions/runs/{train_id}/artifacts?per_page=100", paginate=True)
     for row in [row for page in pages for row in page["artifacts"]]:
@@ -1450,6 +1446,12 @@ def _watch_plan(args: argparse.Namespace) -> int:
     publisher_floor = plan["publisher_floor"]
     recovery_ids = set(plan["recovery_ids"])
     publisher_runs = dict(plan.get("publisher_runs", {}))
+    prefetched: dict[str, dict[str, Any]] = {}
+    for publisher_id, phase in publisher_runs.items():
+        outcome = _api(repository, f"actions/runs/{publisher_id}")
+        if any((outcome.get("path") != OWNER_WORKFLOW, outcome.get("event") != "workflow_dispatch", outcome.get("head_branch") != "main", outcome.get("repository", {}).get("full_name") != repository)): raise ValueError("publication outcome came from a different native producer")
+        prefetched[publisher_id] = outcome
+        if phase != "sign" and outcome.get("status") == "completed" and outcome.get("conclusion") != "success": raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
     if rehearsal != "true":
         allocation, canonical, _ = _load_owner_authority(repository, train_id, plan["train_attempt"])
         if (canonical.get("qualification_run_id") != qualification_id
@@ -1464,7 +1466,7 @@ def _watch_plan(args: argparse.Namespace) -> int:
         # Observe the exact publisher returned by native dispatch, including
         # its latest attempt; its sign-phase job verifies every required byte.
         for publisher_id, phase in publisher_runs.items():
-            outcome = _api(repository, f"actions/runs/{publisher_id}")
+            outcome = prefetched.pop(publisher_id, None) or _api(repository, f"actions/runs/{publisher_id}")
             if (outcome.get("path") != OWNER_WORKFLOW or outcome.get("event") != "workflow_dispatch"
                     or outcome.get("head_branch") != "main" or outcome.get("repository", {}).get("full_name") != repository):
                 raise ValueError("publication outcome came from a different native producer")
@@ -2193,7 +2195,6 @@ def _recover_tag_creation(args: argparse.Namespace) -> int:
     })
     print(f"TAG_RECOVERY=dispatched sign_run_id={run_id}")
     return 0
-
 def _existing_signing_run(repository: str, version: str, source: str, train_id: str) -> dict[str, Any] | None:
     """The cut's tag-ref signing run, if any was dispatched; a failed or foreign one is never redispatched."""
     signs = [row for row in _run_rows(repository, "release.yml")
@@ -2208,7 +2209,6 @@ def _existing_signing_run(repository: str, version: str, source: str, train_id: 
             or (sign["status"] == "completed" and sign.get("conclusion") != "success")):
         raise ValueError("existing signing run is failed or has different native authority; never redispatch")
     return sign
-
 def _dispatch_devid_sign(args: argparse.Namespace) -> int:
     """DEVID-SIGN-V1: the local signer's one non-idempotent effect, dispatched at most once per cut.
     A receipt is written before the POST and completed after it. A pending receipt whose run never appears
