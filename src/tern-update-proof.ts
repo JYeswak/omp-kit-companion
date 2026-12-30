@@ -5,6 +5,7 @@
 // or changed session named. A malformed or vacuous fixture is refused too, so
 // a broken snapshot can never report preservation.
 import { readFileSync } from "node:fs";
+import { runSync } from "./kitlib/run.ts";
 
 export interface RetainedSession {
 	id: string;
@@ -218,4 +219,146 @@ export function proveRetainedSessions(fixturePath: string): TernUpdateProofResul
 		reasons,
 		diff,
 	};
+}
+
+// TERNUPD2 (ompkit-zum7i.268.2): rollback command with user-visible state
+// check. A rollback is applied through the tern binary and only accepted when
+// the command succeeds and the user-visible state readback shows the expected
+// version with an accepted transition. A rejected transition or a missing or
+// malformed state readback is a typed refusal, never success.
+export interface RollbackCommand {
+	ternBinary: string;
+	args: string[];
+	statePath: string;
+	expectedVersion: string;
+	env?: Record<string, string>;
+	cwd?: string;
+	timeoutS?: number;
+}
+
+export interface VisibleRollbackState {
+	version: string;
+	transition: "accepted" | "rejected";
+	reason: string | null;
+}
+
+export interface TernRollbackResult {
+	status: "ACCEPTED" | "REFUSED";
+	accepted: boolean;
+	command: { binary: string; args: string[]; exitCode: number | null };
+	state: VisibleRollbackState | null;
+	reasons: string[];
+}
+
+function parseVisibleRollbackState(
+	value: unknown,
+	path: string,
+	reasons: string[],
+): VisibleRollbackState | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		reasons.push(`rollback visible state must be a JSON object: ${path}`);
+		return null;
+	}
+	const record = value as Record<string, unknown>;
+	const version = record.version;
+	if (typeof version !== "string" || version.trim().length === 0) {
+		reasons.push(`rollback visible state version must be a non-empty string: ${path}`);
+		return null;
+	}
+	const transition = record.transition;
+	if (transition !== "accepted" && transition !== "rejected") {
+		reasons.push(`rollback visible state transition must be accepted or rejected: ${path}`);
+		return null;
+	}
+	const reason = record.reason;
+	if (reason !== undefined && reason !== null && typeof reason !== "string") {
+		reasons.push(`rollback visible state reason must be a string or null: ${path}`);
+		return null;
+	}
+	return { version, transition, reason: reason ?? null };
+}
+
+/**
+ * Apply a rollback through the tern binary and verify the user-visible state
+ * it left behind. Missing, malformed, mismatched or rejected state is refused
+ * with typed reasons so a rejected transition can never read as success.
+ */
+export function proveRollback(command: RollbackCommand): TernRollbackResult {
+	const reasons: string[] = [];
+	const result: TernRollbackResult = {
+		status: "REFUSED",
+		accepted: false,
+		command: { binary: command.ternBinary, args: [...command.args], exitCode: null },
+		state: null,
+		reasons,
+	};
+	if (command.ternBinary.trim().length === 0) {
+		reasons.push("rollback command binary must be a non-empty path");
+	}
+	if (command.statePath.trim().length === 0) {
+		reasons.push("rollback command state path must be a non-empty path");
+	}
+	if (command.expectedVersion.trim().length === 0) {
+		reasons.push("rollback command expected version must be a non-empty string");
+	}
+	if (reasons.length > 0) return result;
+
+	const timeoutS = command.timeoutS ?? 30;
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (value !== undefined) env[key] = value;
+	}
+	Object.assign(env, command.env);
+	try {
+		const child = runSync([command.ternBinary, ...command.args], {
+			cwd: command.cwd,
+			env,
+			deadline_s: Math.max(1, timeoutS),
+		});
+		result.command.exitCode = child.rc;
+		if (child.timed_out) {
+			reasons.push(`rollback command failed to run: timed out after ${timeoutS}s`);
+		} else if (child.rc !== 0) {
+			reasons.push(`rollback command exited with status ${child.rc}`);
+		}
+	} catch (error) {
+		reasons.push(
+			`rollback command failed to run: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(command.statePath, "utf8"));
+	} catch (error) {
+		const code = (error as { code?: string } | undefined)?.code;
+		reasons.push(
+			code === "ENOENT"
+				? `rollback visible state is missing: ${command.statePath}`
+				: `rollback visible state is unreadable or not valid JSON: ${command.statePath}`,
+		);
+		parsed = undefined;
+	}
+	if (parsed !== undefined) {
+		const state = parseVisibleRollbackState(parsed, command.statePath, reasons);
+		result.state = state;
+		if (state) {
+			if (state.transition === "rejected") {
+				reasons.push(
+					state.reason
+						? `rollback transition rejected: ${state.reason}`
+						: "rollback transition rejected",
+				);
+			} else if (state.version !== command.expectedVersion) {
+				reasons.push(
+					`rollback visible state version mismatch: expected ${command.expectedVersion}, got ${state.version}`,
+				);
+			}
+		}
+	}
+
+	const accepted = reasons.length === 0;
+	result.accepted = accepted;
+	result.status = accepted ? "ACCEPTED" : "REFUSED";
+	return result;
 }
