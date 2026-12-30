@@ -44,7 +44,7 @@ import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts"
 import { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, PR_CI_UNAVAILABLE_RETRIES, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus } from "./pipeline-pr-ci.ts";
 export { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus };
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
-import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openChain, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
+import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openSecondReviewPlan, recordRequestedReviewer, requestedSecondReviewer, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";
 import { observeNativeLandPublication, type LandPublicationObservation, type LandReviewReady } from "./pipeline-land-observation.ts";
 import { makeLedgerLocator, originalProofMatches } from "./pipeline-effect-key.ts";
 import { appendIntent, readCheckpointArtifact, readIntentJournal, reconcileIntent, type IntentBinding } from "./pipeline-intent.ts";
@@ -345,7 +345,7 @@ export interface PipelineRunOptions extends RoleModelChoice, RoleBudgetChoice {
 	requireDistinctReviewModel?: boolean;
 	requireDistinctReviewLab?: boolean;
 	/** GATEAPPROVE1: arm the second review for this run. On by default; PIPELINE_REQUIRE_SECOND_REVIEW=0 is the recorded opt-out. */
-	requireSecondReview?: boolean;
+	requireSecondReview?: boolean; secondReviewer?: string;
 	builderMaxTokens?: number;
 	reviewerMaxTokens?: number;
 	verifierMaxTokens?: number;
@@ -877,7 +877,7 @@ function newLedger(opts: PipelineRunOptions & { parent: string; derived?: readon
 			mode: opts.requireSecondReview === false || env["PIPELINE_REQUIRE_SECOND_REVIEW"] === "0" ? "off" : "flag",
 			flag: false,
 			reviewedBy: null,
-			checkedBy: null,
+			checkedBy: null, ...((opts.secondReviewer ?? env["PIPELINE_SECOND_REVIEWER"] ?? "").trim() === "" ? {} : { requestedReviewer: (opts.secondReviewer ?? env["PIPELINE_SECOND_REVIEWER"] ?? "").trim() }),
 		}),
 		state: "ADMITTED",
 		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
@@ -1794,8 +1794,8 @@ function roleResultFile(resultDir: string, bead: string, role: PacketRole): stri
 }
 
 /** The second reviewer's agent label: a reviewer spawn, but never the first reviewer's label. */
-export function secondReviewerLabel(ledger: Pick<PipelineLedger, "seat" | "bead">): string {
-	return `${ledger.seat}-second-reviewer-${ledger.bead}`;
+export function secondReviewerLabel(ledger: Pick<PipelineLedger, "seat" | "bead"> & { secondReview?: string }): string {
+	return (ledger.secondReview === undefined ? null : requestedSecondReviewer(ledger.secondReview)) ?? `${ledger.seat}-second-reviewer-${ledger.bead}`;
 }
 
 /** The second reviewer's result file: beside the first reviewer's, never overwriting it. */
@@ -4252,11 +4252,10 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 		if (existsSync(configPath)) {
 			const { gates, authority } = highRiskPatterns(readFileSync(configPath, "utf8"));
 			const high = classifyPaths([...gates, ...authority], changed);
-			if (high.hit) {
-				highRisk = true;
-				const opened = openChain(ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null }), {
-					mode: "off", flag: true, now: new Date().toISOString(), reviewer: ledger.labels.reviewer,
-				});
+			if (high.hit) { highRisk = true;
+				const baseChain = ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null });
+				const { opened, supplied } = openSecondReviewPlan(baseChain, { envLabel: env["PIPELINE_SECOND_REVIEWER"] ?? null, now: new Date().toISOString(), reviewer: ledger.labels.reviewer, candidate, highPaths: high.matched, seat: ledger.seat, bead: ledger.bead, labels: ledger.labels });
+				ledger.secondReview = opened; // Record the supplied label before acceptSecondReview validates it.
 				// A recorded approval that still binds this candidate is
 				// re-validated without a new spawn; any other state spawns one
 				// fresh second review below, never reusing an old verdict.
@@ -4275,7 +4274,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 						approvedSha: approval.sha,
 						model: approval.model,
 					});
-				} else {
+				} else { acceptSecondReview(opened, { reviewedBy: supplied, builder: ledger.labels.builder, firstReviewer: ledger.labels.reviewer, seat: ledger.seat });
 					let diffHash = ledger.shas.diff ?? "";
 					if (diffHash === "" && candidate !== "") {
 						diffHash = await bindDiffHash(env, diffCwd, ledger.parent, candidate, timeoutS);
@@ -5803,6 +5802,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		// RESUMEMODEL1: explicit resume flags move pending roles onto the named
 		// models before the run continues; recorded models survive otherwise.
 		applyResumeModels(ledger, opts);
+		const explicitSecondReviewer = (opts.secondReviewer ?? env["PIPELINE_SECOND_REVIEWER"] ?? "").trim(); if (explicitSecondReviewer !== "") ledger.secondReview = recordRequestedReviewer(ledger.secondReview ?? secondReviewChain({ mode: "off", flag: false, reviewedBy: null, checkedBy: null }), explicitSecondReviewer);
 		if (opts.requireDistinctReviewLab && ledger.reviewLabRules === undefined) {
 			ledger.reviewLabRules = modelLabsFor(env)?.labs ?? {};
 		}
@@ -6666,7 +6666,7 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			reviewerModel: flag(request, "--reviewer-model"),
 			verifierModel: flag(request, "--verifier-model"),
 			requireDistinctReviewModel: boolFlag(request, "--require-distinct-review-model"),
-			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"),
+			requireDistinctReviewLab: boolFlag(request, "--require-distinct-review-lab"), ...(flag(request, "--second-reviewer") === undefined ? {} : { secondReviewer: flag(request, "--second-reviewer") }),
 			newAttempt, splitInto, planningMiss,
 			reuseCandidate,
 			...(reuseSha === undefined ? {} : { reuseSha }),
