@@ -8,9 +8,18 @@ export type PlanMustFinding = {
 };
 export type PlanMustReport = { status: "PASS" | "FAIL"; normative_sentences: number; findings: PlanMustFinding[] };
 
-const NORMATIVE = /\b(?:must|never|always|only|required)\b/i;
+const NORMATIVE_WORD = /\b(?:must|never|always|only|required)\b/gi;
 const JUDGMENT = /\b(?:appropriate|adequate|robust|simple|fast|secure|clean|reasonable|sufficient|independent|clear|good|efficient|reliable|maintainable|comprehensive|timely|minimal|correct|proper|meaningful|significant|scalable|safe|user[- ]friendly)\b/i;
 const CODE_FENCE = /^\s*(```+|~~~+)/;
+const hasNormative = (words: string): boolean => {
+	for (const match of words.matchAll(NORMATIVE_WORD)) {
+		if (match[0].toLowerCase() !== "only") return true;
+		const before = words[match.index! - 1] ?? "";
+		const after = words[match.index! + match[0].length] ?? "";
+		if (before !== "-" && after !== "-") return true;
+	}
+	return false;
+};
 const ENFORCER = /\b(?:enforcer|enforcement mechanism|enforced by|enforcing mechanism)\s*[:—-]?\s*(\S.{1,})/i;
 const NEGATIVE_TEST = /\b(?:negative[ -]test|test that fails without|fails without)\s*[:—-]?\s*(\S.{1,})/i;
 const CONVENTION_TAG = /\bconvention\s*[:—-]/i;
@@ -98,7 +107,7 @@ export function checkPlanMustEnforcers(text: string): PlanMustReport {
 			(part) => ({ line: entry.line, sentence: part.segment.trim() })).filter((part) => part.sentence));
 		for (const entry of sentencesInParagraph) {
 			const words = proseWords(entry.sentence);
-			const normative = NORMATIVE.test(words);
+			const normative = hasNormative(words);
 			if (ruleCovered) {
 				if (normative) normativeSentences++;
 				continue;
