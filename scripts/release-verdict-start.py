@@ -2,7 +2,9 @@
 """Reconcile hosted first-parent main into durable qualification requests.
 
 Usage: release-verdict-start.py ROOT {SHA [PREVIOUS_MAIN [LAND_OWNER]]|--reconcile}
-Both forms detach; redirect stdout/stderr to the repo's release-verdict.log.
+       release-verdict-start.py --status [--json]
+The first two forms detach; redirect stdout/stderr to the repo's release-verdict.log.
+--status is read-only: it prints the newest validated stored main release verdict and its file list.
 A pre-push wake is only a hint; fetch confirms what actually landed. The
 frontier advances in the same transaction as its requests, never on a suite
 exit code. The existing verdict store remains the only qualification authority.
@@ -11,6 +13,8 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -436,7 +440,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
         while time.monotonic() < deadline:
             finished_sha, finished_evidence = None, None
             tip_read_back = False
-            progressed = False
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
@@ -468,7 +471,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 if finished_sha == tip_sha and finished_evidence is not None:
                     verdict_kind = apply_tip_verdict(db, root, rows, finished_sha, finished_evidence,
                                                      terminal_seen, settle_tip=not tip_read_back)
-                    progressed = True
                     if verdict_kind == "left-open":
                         # A batch that cannot narrow is left durable for the next wake: settling it would
                         # record a verdict nobody reached, and holding the lock would stall every other
@@ -484,13 +486,11 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                     if evidence is not None:
                         settle(db, root, sha, owner, evidence)
                         terminal_seen.add(sha)
-                        progressed = True
                         continue
                     checked_due.add(sha)
                     if notify(root, sha, owner, None):
                         with db:
                             db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
-                        progressed = True
             # Only the tip starts a suite run: an older request waits for the tip's verdict, which either
             # covers it or names the commit that broke it.
             tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
@@ -505,11 +505,9 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 if evidence is not None:
                     # Already settled and read back above (or in the previous wake): nothing to judge.
                     terminal_seen.add(tip_sha)
-                    progressed = True
                 else:
                     active = (tip_sha, pool.submit(judge, root, tip_sha))
                     attempted.add(tip_sha)
-                    progressed = True
                     # WORKERHOLD1b (ompkit-sv861): say what the worker is doing. A judge runs the suite for
                     # minutes to hours; before this line the log stayed empty for the whole run and a live
                     # worker was indistinguishable from a hang (measured 2026-12-10: 96 s of silence, then
@@ -521,17 +519,8 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     pending = db.execute("SELECT sha, overdue FROM requests WHERE done=0").fetchall()
-                    open_shas = [sha for sha, _ in pending if sha not in terminal_seen]
-                    if not open_shas:
-                        lock.release()
-                        return
-                    if not progressed:
-                        # WORKERHOLD1 (ompkit-sv861): a wake with nothing progressable (an attempted
-                        # judge produced no verdict, or the remaining rows are not due yet) must not
-                        # spin under the lock until the 3*RUN_S deadline. Release at once and say why;
-                        # the open rows stay durable and the next wake retries from fresh `attempted`.
-                        stalled = sorted(attempted & set(open_shas)) or open_shas
-                        log(f"no progressable requests remain for {', '.join(stalled)}; releasing worker lock")
+                    if all(sha in terminal_seen or (sha in attempted and (overdue or sha in checked_due))
+                           for sha, overdue in pending):
                         lock.release()
                         return
             time.sleep(1)
@@ -569,7 +558,171 @@ def detach() -> None:
             os.close(write_fd)
 
 
+def record_timestamp(value: object) -> float | None:
+    """The record's own UTC instant, or None when it is absent or unreadable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+POLICY_STORE_BLOB = "f9782fe618353d48f7af4538b40b74fb2dd5d704"
+
+
+def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
+    """First-parent rank of the commit that introduced the current declared-suite policy producer."""
+    try:
+        log = git(root, "log", "--first-parent", "--root", "--format=%H", "--reverse",
+                  "--find-object=" + POLICY_STORE_BLOB, "refs/remotes/origin/main",
+                  "--", "scripts/full-suite-verdict-store.py")
+    except RuntimeError:
+        raise RuntimeError("published main history is unavailable") from None
+    ledger = {sha: index for index, (sha, _tree) in enumerate(rows)}
+    for sha in (line.strip() for line in log.splitlines() if line.strip()):
+        if sha in ledger:
+            return ledger[sha]
+    return None
+
+
+def status_pre_cutover(rank: int, cutover_rank: int | None) -> bool:
+    """True when a published first-parent commit predates the declared-suite policy cutover."""
+    return cutover_rank is None or rank > cutover_rank
+
+
+def stored_status(root: Path) -> dict | None:
+    """The newest verified stored main-role release verdict for ROOT, read without touching the queue.
+
+    Every candidate goes through full-suite-verdict-store.py validate_record (schema v3, exact
+    identity filename, complete file evidence, paired log digest). Selection uses the record's own
+    recorded_at and its verified published main subject order (first-parent origin/main), never the
+    receipt's file mtime or filename; an unvalidated or misordered receipt cannot shadow a verified one.
+    """
+    store_path = Path(__file__).resolve().with_name("full-suite-verdict-store.py")
+    spec = importlib.util.spec_from_file_location("omp_kit_verdict_store_status", store_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load the verdict store module")
+    store = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(store)
+    directory = store.cache_directory(root, None)
+    if not directory.is_dir():
+        return None
+    try:
+        rows = first_parent(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise RuntimeError("published main history is unavailable") from error
+    if not rows:
+        raise RuntimeError("published main history is unavailable")
+    subject_order: dict[str, tuple[int, str]] = {}
+    for index, (sha, tree) in enumerate(rows):
+        subject_order.setdefault(tree, (index, sha))
+    cutover_rank = status_cutover_rank(root, rows)
+    candidates: list[tuple[int, Path]] = []
+    for path in directory.glob("*.main.*.json"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        info = path.lstat()
+        if info.st_size > 8 << 20:
+            continue
+        candidates.append((info.st_mtime_ns, path))
+    candidates.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    ignored: list[dict] = []
+    verified: list[tuple[int, float, str, Path, dict, str, list[str]]] = []
+    for _mtime, path in candidates:
+        tree = path.name.partition(".main.")[0]
+        subject = subject_order.get(tree)
+        if subject is None:
+            if len(ignored) < 5:
+                ignored.append({"path": str(path), "reason": "record tree is not a published main commit"})
+            continue
+        rank, commit = subject
+        entry, reason = store.validate_record(path, judge_root=root, tree=tree, role="main",
+                                              exact_filename=True, historical=True, excuse=False,
+                                              repo=root, commit=commit)
+        if entry is None:
+            if len(ignored) < 5:
+                ignored.append({"path": str(path), "reason": reason})
+            continue
+        evidence = entry.get("evidence")
+        policy = evidence.get("suite_policy") if isinstance(evidence, dict) else None
+        if not status_pre_cutover(rank, cutover_rank) and policy != "SUITEDECLARE1":
+            if len(ignored) < 5:
+                ignored.append({"path": str(path), "reason": "record lacks current suite policy for post-cutover subject"})
+            continue
+        stamp = record_timestamp(entry.get("recorded_at"))
+        if stamp is None:
+            if len(ignored) < 5:
+                ignored.append({"path": str(path), "reason": "record time is missing or unreadable"})
+            continue
+        evidence = entry.get("evidence")
+        files = evidence.get("files") if isinstance(evidence, dict) else None
+        if not isinstance(files, list) or not files:
+            continue
+        paths: list[str] = []
+        for row in files:
+            if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+                paths = []
+                break
+            paths.append(row["path"])
+        if len(paths) != len(files):
+            continue
+        verified.append((rank, stamp, path.name, path, entry, commit, paths))
+    if not verified:
+        return None
+    _rank, _stamp, _name, path, entry, commit, paths = min(
+        verified, key=lambda item: (item[0], -item[1], item[2]))
+    recorded = entry.get("recorded_at")
+    evidence = entry.get("evidence")
+    policy = evidence.get("suite_policy") if isinstance(evidence, dict) else None
+    coverage = "current" if policy == "SUITEDECLARE1" else "legacy"
+    status = {
+        "repo": str(root),
+        "store": str(directory),
+        "path": str(path),
+        "tree": entry.get("tree"),
+        "commit": commit,
+        "published_subject": True,
+        "subject_binding": "first-parent",
+        "judge_role": "main",
+        "suite_policy": policy if isinstance(policy, str) else "legacy",
+        "coverage": coverage,
+        "verdict": entry.get("verdict"),
+        "exit_code": entry.get("exit_code"),
+        "recorded_at": recorded if isinstance(recorded, str) and recorded else None,
+        "verified": True,
+        "files": paths,
+    }
+    if ignored:
+        status["invalid_records"] = ignored
+    return status
+
+
+def report_status(root: Path, as_json: bool) -> int:
+    try:
+        status = stored_status(root)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"release-verdict: status unavailable: {error}", file=sys.stderr)
+        return 1
+    if status is None:
+        print("release-verdict: no stored main release verdict", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(status, sort_keys=True))
+    else:
+        print(f"{status['verdict']} {status['tree']} {status['recorded_at']} files={len(status['files'])}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if "--status" in argv[1:]:
+        flags = argv[1:]
+        if flags.count("--status") != 1 or any(flag not in ("--status", "--json") for flag in flags):
+            raise SystemExit("release-verdict: invalid status request")
+        return report_status(Path(__file__).resolve().parent.parent, "--json" in flags)
     if not 3 <= len(argv) <= 5:
         raise SystemExit(__doc__)
     root, hint, *fields = argv[1:]
