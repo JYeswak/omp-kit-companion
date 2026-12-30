@@ -1297,7 +1297,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	publication ??= (await checkPublishedCommits(input.repo, [input.exportSha]))[0]!;
 	if (publication.status !== "PUBLISHED") {
 		const code = publication.status === "NOT_PUBLISHED" ? "NOT_PUBLISHED" : "UNKNOWN";
-		log.push(`${code}: export ${publication.sha || input.exportSha} ${publication.detail}; publish with git_converge.py --push`);
+		log.push(`${code}: export ${publication.sha || input.exportSha} ${publication.detail}; publish with omp-kit pr open and omp-kit land`);
 		return { ok: false, code, bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts };
 	}
 	const row = await showBead(input.bead, trackerCwd, env);

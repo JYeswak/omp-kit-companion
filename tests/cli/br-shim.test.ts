@@ -360,7 +360,7 @@ esac
 		expect(unpublishedClose.rc, unpublishedClose.output).toBe(4);
 		expect(unpublishedClose.output).toContain("NOT_PUBLISHED");
 		expect(unpublishedClose.output).toContain(sha);
-		expect(unpublishedClose.output).toContain("git_converge.py --push");
+		expect(unpublishedClose.output).toContain("omp-kit pr open and omp-kit land");
 		// Only the admitted handoff reached the real tracker: the refused close wrote nothing.
 		expect(readFileSync(mutations, "utf8").split("\n").filter(line => line !== "")).toHaveLength(1);
 		for (const reason of ["export 0000000000000000000000000000000000000000"]) {

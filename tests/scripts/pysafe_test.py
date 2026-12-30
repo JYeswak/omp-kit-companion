@@ -213,7 +213,7 @@ def setpgid_tree(leader_file: Path, grandchild_file: Path, leader_exits: bool = 
 class ParentDeath(Scratch):
     """GROUPREAP1 (ompkit-fp72.120.16.193): the 2026-11-04 CFS publish incident.
 
-    git_converge.py called run_bounded without run_main; the OMP bash tool sent
+    the converge helper called run_bounded without run_main; the OMP bash tool sent
     SIGTERM then SIGKILL about 1 s later, Python died before any cleanup ran,
     and git's own session (pre-push hook, node) lived ~50 min under pid 1. The
     callers below have no run_main and no signal handler. In each test an
