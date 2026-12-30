@@ -6,7 +6,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
-const preloadPath = resolve(repoRoot, "tests/test-preload.ts");
+const preloadPath = process.env.TEST_PRELOAD ?? resolve(repoRoot, "tests/test-preload.ts");
 const wrapperPath = resolve(repoRoot, "tests/fixtures/bin/launchctl");
 const scratchRoots: string[] = [];
 
