@@ -262,7 +262,7 @@ export function cleanupSessionCheckouts(args: CheckoutLifecycleDeps & { seat: st
 const GLOBAL_VALUES = { "-state": true, "-mount": true, "-color": true };
 const NEW_VALUES = { "-name": true, "-n": true, "-from": true, "-base": true, "-rev": true, "-take": true, "-rule": true };
 const GLOBAL_FLAGS = { "-json": true, "-q": true, "-quiet": true };
-const READ_ONLY_OVNFS = { ls: true, status: true, diff: true, version: true };
+const READ_ONLY_OVNFS = { ls: true, status: true, diff: true, version: true, help: true };
 const OPAQUE_LAUNCHERS = {
 	xargs: true, parallel: true, find: true, sudo: true, env: true, eval: true, builtin: true,
 	trap: true, alias: true, nice: true, nohup: true, timeout: true, time: true,
@@ -293,6 +293,12 @@ type CheckoutInvocation = { name: string | undefined; alternateStore: boolean; c
 const COMPLEX_CREATION = { refusal: "run one standalone `ovnfs new --name <name>` per Bash call" };
 const SHELL_CONTROL = /[;&|(){}<>$`\\\r\n]/;
 const CREATION_HINT = /(?:^|[\s='"`({;|&,])(?:new|--?name|-n|--?state|--?mount)(?=$|[\s='"`)};|&,])/;
+
+function commandHasCreationHint(words: readonly string[], executable: string): boolean {
+	// `[ -n value ]` and `test -n value` are shell predicates, not checkout creation.
+	if (executable === "[" || executable === "test") return false;
+	return CREATION_HINT.test(words.join(" "));
+}
 
 function namedCreation(words: readonly string[], sub: number): CheckoutInvocation | typeof COMPLEX_CREATION {
 	let name: string | undefined;
@@ -362,7 +368,7 @@ function envChdirCreation(parsed: ShellInspection | { refusal: string }): Checko
 export function checkoutCreationCommand(command: string): CheckoutInvocation | typeof COMPLEX_CREATION | undefined {
 	const parsed = executedShellCommands(command);
 	const hasCreationHint = CREATION_HINT.test(command);
-	const mentionsOvnfs = command.includes("ovnfs");
+	const mentionsOvnfs = command.includes("ovnfs") || /ovnf[?{]|ovn\{fs/.test(command);
 	if ("refusal" in parsed) return mentionsOvnfs && hasCreationHint ? COMPLEX_CREATION : undefined;
 	const cd = cdCreation(parsed);
 	if (cd) return cd;
@@ -388,20 +394,25 @@ export function checkoutCreationCommand(command: string): CheckoutInvocation | t
 		if (direct && parsed.writes.length === 0 && (executable === "echo" || executable === "printf")) return undefined;
 	}
 
-	// Literal ovnfs + a creation hint is refused outside the standalone path,
-	// regardless of which launcher would consume the command.
-	if (mentionsOvnfs && hasCreationHint) return COMPLEX_CREATION;
+	// Refuse only an actual parsed creation or an execution-capable launcher that carries one;
+	// inert mentions in data or dynamic commands without ovnfs stay not-applicable.
 	for (const { words, argv } of parsed.commands) {
 		const binary = argv[0]!;
 		const executable = basename(binary.text);
 		if (executable === "ovnfs") {
 			const sub = ovnfsSubcommand(argv);
 			if (sub === undefined || words[sub] === "new") return COMPLEX_CREATION;
+			continue;
 		}
 		const dynamic = binary.expanded || (binary.text.includes("{") && binary.text.includes("}"));
-		const opaque = binary.text.startsWith("-") || Object.hasOwn(OPAQUE_LAUNCHERS, executable);
-		if (dynamic && (hasCreationHint || mentionsOvnfs)) return COMPLEX_CREATION;
-		if (opaque && hasCreationHint && argv.some((word) => word.expanded)) return COMPLEX_CREATION;
+		const launcher = Object.hasOwn(OPAQUE_LAUNCHERS, executable);
+		const flagLauncher = binary.text.startsWith("-");
+		const perCommandHint = commandHasCreationHint(words, executable);
+		if (dynamic && (perCommandHint || (mentionsOvnfs && hasCreationHint))) return COMPLEX_CREATION;
+		if (launcher && (perCommandHint || (mentionsOvnfs && hasCreationHint))) return COMPLEX_CREATION;
+		if (flagLauncher && mentionsOvnfs && hasCreationHint &&
+			(argv.some((word) => word.expanded) || argv.some((word) => word.text.includes("ovnfs"))))
+			return COMPLEX_CREATION;
 	}
 	return undefined;
 }

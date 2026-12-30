@@ -1,8 +1,8 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import fleetGuard from "../../extensions/fleet-guard.ts";
 import { defaultPreserveCheckout, recordCreatedCheckout } from "../../src/fleet-guard/checkout-hooks.ts";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { OvnfsCheckoutRow } from "../../src/ovnfs-checkouts.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
@@ -168,6 +168,22 @@ test("CHECKOUTLIFECYCLE1 stamp roundtrip, path, and command matcher", () => {
 	expect(checkoutCreationCommand("env -C /isolated ovnfs ls --json")).toBeUndefined();
 	expect(checkoutCreationCommand("env -C /isolated echo new --name x")).toBeUndefined();
 	expect(checkoutCreationCommand("\"$editor\" --version")).toBeUndefined();
+	expect(checkoutCreationCommand("for c in a b; do \"$c\" --help | rg -i 'skill|foo|new'; done")).toBeUndefined();
+	expect(checkoutCreationCommand("for v in A B; do if [ -n \"${!v:-}\" ]; then echo \"$v=set\"; fi; done")).toBeUndefined();
+	expect(checkoutCreationCommand("vb tasks create omp-kit 'ovnfs new --name x'")).toBeUndefined();
+	expect(checkoutCreationCommand("vb reply 123 'documentation example: ovnfs new --name x'")).toBeUndefined();
+	expect(checkoutCreationCommand("rg -n 'ovnfs' docs/plans/ovnfsleak/PLAN_OVNFSLEAK_v1.md")).toBeUndefined();
+	expect(checkoutCreationCommand("ovnfs help new")).toBeUndefined();
+	for (const command of [
+		`a=ovn; "$a"fs new --name x`,
+		`a=ovn; b=ne; "$a"fs "\${b}w" --name x`,
+		`a=ovn; s=$(printf 'ne'); "$a"fs "\${s}w" --name x`,
+		`a=ovn; b=ne; "$a"fs "\${b}w" -n x`,
+		`sh -c 'a=ovn; b=ne; "$a"fs "\${b}w" --name x'`,
+		`ovnf{s} new --name x`,
+		`ovnf{s,oo} new --name x`,
+		`"$(printf 'ovn\\x66s')" new --name x`,
+	]) expect(checkoutCreationCommand(command)).toHaveProperty("refusal");
 });
 
 test("CHECKOUTLIFECYCLE1 recordCreatedCheckout stamps only successful ovnfs new output", async () => {
@@ -186,6 +202,12 @@ test("CHECKOUTLIFECYCLE1 recordCreatedCheckout stamps only successful ovnfs new 
 		}, session: "s1", seat: "TealPuma", cwd: "/repo", pid: 1, list };
 		expect(recordCreatedCheckout({ ...own, result: { ...own.result, isError: true } })).toBeUndefined();
 		expect(recordCreatedCheckout({ ...own, session: "foreign" })).toBeUndefined();
+		for (const command of [
+			"for c in a b; do \"$c\" --help | rg -i 'skill|foo|new'; done",
+			"for v in A B; do if [ -n \"${!v:-}\" ]; then echo \"$v=set\"; fi; done",
+			"vb tasks create omp-kit 'ovnfs new --name x'",
+			"ovnfs help new",
+		]) expect(recordCreatedCheckout({ ...own, command })).toBeUndefined();
 		const yes = recordCreatedCheckout(own);
 		expect(yes?.name).toBe("created-by-new");
 		expect(readCheckoutStamp("created-by-new", e)?.session).toBe("s1");
@@ -240,6 +262,17 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 		for (const h of handlers.session_start ?? []) await h({}, { cwd, sessionManager: { getSessionId: () => SESSION } });
 		const ctx = { cwd, sessionManager: { getSessionId: () => SESSION } };
 		const toolCall = handlers.tool_call?.[0];
+		const beforeInert = listCwds.length;
+		const stampDir = dirname(checkoutStampPath("c0", e));
+		const beforeStamps = readdirSync(stampDir).sort();
+		for (const command of [
+			"for c in a b; do \"$c\" --help | rg -i 'skill|foo|new'; done",
+			"for v in A B; do if [ -n \"${!v:-}\" ]; then echo \"$v=set\"; fi; done",
+			"vb tasks create omp-kit 'ovnfs new --name x'",
+			"ovnfs help new",
+		]) expect(await toolCall?.({ toolName: "bash", toolCallId: `inert-${command}`, input: { command } }, ctx)).toBeUndefined();
+		expect(listCwds.length).toBe(beforeInert);
+		expect(readdirSync(stampDir).sort()).toEqual(beforeStamps);
 		const blocked = await toolCall?.({ toolName: "bash", toolCallId: "full", input: { command: "ovnfs --state=/other new --name x --rev HEAD" } }, ctx);
 		expect((blocked as { reason?: string } | undefined)?.reason).toContain("oldest: c0");
 		const allowed = await toolCall?.({ toolName: "bash", input: { command: "ovnfs ls --json" } }, ctx);
@@ -287,6 +320,14 @@ test("CHECKOUTLIFECYCLE1 pod and child shutdowns clean each of five sessions imm
 					"\"$(command -v ovnfs)\" new --name x",
 					"/opt/homebrew/bin/ovnf? new --name x",
 					"ovn{fs,foo} new --name x",
+					`a=ovn; "$a"fs new --name x`,
+					`a=ovn; b=ne; "$a"fs "\${b}w" --name x`,
+					`a=ovn; s=$(printf 'ne'); "$a"fs "\${s}w" --name x`,
+					`a=ovn; b=ne; "$a"fs "\${b}w" -n x`,
+					`sh -c 'a=ovn; b=ne; "$a"fs "\${b}w" --name x'`,
+					`ovnf{s} new --name x`,
+					`ovnf{s,oo} new --name x`,
+					`"$(printf 'ovn\\x66s')" new --name x`,
 					"printf '%s\\n' first second | xargs -n1 /opt/homebrew/bin/ovnf? new --name",
 					"$(command -v ovnfs) --state=/isolated new --name first; $(command -v ovnfs) --mount /isolated new --name second",
 					"for name in first second; do \"$(command -v ovnfs)\" new --name \"$name\"; done",

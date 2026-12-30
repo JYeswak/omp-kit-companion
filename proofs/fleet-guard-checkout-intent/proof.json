@@ -1,0 +1,10 @@
+{
+  "claim": "Fleet guard treats an invocation as managed creation only when it is one supported named checkout creation and every admission fact holds; inert commands are not creation and unsupported or unresolved creation is refused.",
+  "source": "src/fleet-guard/checkout-lifecycle.ts",
+  "theorems": ["Rule.admitted_iff", "Rule.notNew_not_admitted", "Rule.unsupported_not_admitted", "Rule.accepted_branch", "Rule.admitted_class"],
+  "run": ["bun", "{here}/driver.ts"],
+  "plants": [
+    ["Rule.lean", "| .managedNew _ _ => \"managed\"", "| .managedNew _ _ => \"refused\""],
+    ["src/fleet-guard/checkout-lifecycle.ts", "if (dynamic && (perCommandHint || (mentionsOvnfs && hasCreationHint))) return COMPLEX_CREATION;", "if (false) return COMPLEX_CREATION;"]
+  ]
+}
