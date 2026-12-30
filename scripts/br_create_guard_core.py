@@ -328,7 +328,7 @@ def lint_prospective(
     failures = lint_bead_failures(bead, byid) + priorart_failure(bead)
     baseline = readback_baseline(parsed, issues)
     try:
-        replay_failures, notices = replayable_findings(bead, baseline, authoring=False)
+        replay_failures, notices = replayable_findings(bead, baseline, authoring=False, repo=project)
     except BoxGrammarUnavailable as exc:
         replay_failures, notices = [], [f"REPLAYABLE_UNVERIFIED {exc}"]
     if baseline is not None:
