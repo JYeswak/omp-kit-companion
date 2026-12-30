@@ -1,14 +1,12 @@
 id	class	subject	role	entry	proof	owner	expires
 # scope:launchd=com.omp-kit.*,ai.zeststream.*
-M-tests-extensions-goal-continue-test-ts	tests	tests/extensions/goal-continue.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-kitlib-machine-test-ts	tests	tests/kitlib/machine.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
-M-tests-live-lib-test-ts	tests	tests/live/lib.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-regex-engineering-test-ts	tests	tests/regex-engineering.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
-M-tests-rules-kit-no-gh-poll-equivalence-test-ts	tests	tests/rules/kit-no-gh-poll-equivalence.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
-M-tests-rules-kit-probe-readable-facts-test-ts	tests	tests/rules/kit-probe-readable-facts.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
-M-tests-rules-name-kill-test-ts	tests	tests/rules/name-kill.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
-M-tests-rules-tool-route-test-ts	tests	tests/rules/tool-route.test.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-scripts-agent-fix-beads-test-sh	tests	tests/scripts/agent-fix-beads.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-tests-scripts-gate-registry-test-sh	tests	tests/scripts/gate-registry.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-tests-scripts-gate-review-test-sh	tests	tests/scripts/gate-review.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-tests-scripts-gate-rollup-test-sh	tests	tests/scripts/gate-rollup.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-tests-scripts-lint-hardcoded-identity-test-sh	tests	tests/scripts/lint-hardcoded-identity.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-scripts-plant-parent-test-sh	tests	tests/scripts/plant-parent.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-scripts-run-isolation-matrix-test-sh	tests	tests/scripts/run-isolation-matrix.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-tests-scripts-task-blocked-wake-test-sh	tests	tests/scripts/task-blocked-wake.test.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
@@ -20,8 +18,10 @@ M-scripts-beadstory-bounded-py	scripts	scripts/beadstory/bounded.py	manual	none	
 M-scripts-beadstory-tune-py	scripts	scripts/beadstory/tune.py	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-cc-make-spool-golden-py	scripts	scripts/cc/make_spool_golden.py	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-check-default-pack-neutral-sh	scripts	scripts/check-default-pack-neutral.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-scripts-check-rustport-docs-py	scripts	scripts/check-rustport-docs.py	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-check-staged-acceptance-sh	scripts	scripts/check-staged-acceptance.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-coordinator-observation-e2e-sh	scripts	scripts/coordinator-observation-e2e.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
+M-scripts-full-suite-verdict-selftest-py	scripts	scripts/full_suite_verdict_selftest.py	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-install-rch-reclaim-schedule-sh	scripts	scripts/install-rch-reclaim-schedule.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-plugin-lifecycle-sh	scripts	scripts/plugin-lifecycle.sh	manual	none	none	ompkit-xe0m7.2	2027-01-31
 M-scripts-policy-plan-proof-ts	scripts	scripts/policy-plan-proof.ts	manual	none	none	ompkit-xe0m7.2	2027-01-31
