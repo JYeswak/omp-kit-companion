@@ -57,16 +57,20 @@ test("planted: packet over 4096 bytes fails closed", () => {
 	expect(code).not.toBe("");
 });
 
-test("planted: overlapping reservation is BLOCKED with custody released and one mention", async () => {
-	// No declared paths: the builder works in its own checkout, so the
-	// overlapping reservation hits the deferred post-review path while two
-	// checkouts exist. Custody release then removes them via ovnfs rm.
-	const h = await makeHarness();
-	h.mkBead("kit-neg5", { paths: null });
+test("planted: overlapping reservation at admit is BLOCKED:reservation with one mention", async () => {
+	// No declared paths: DERIVEPATHS1 derives src/keep.txt from the acceptance, so the admit reserve is attempted
+	// before any builder checkout exists; the refused reserve is BLOCKED:reservation with nothing to release.
+	const h = await makeHarness({ files: { "src/keep.txt": "one\n" } });
+	h.mkBead("kit-neg5", {
+		paths: null,
+		boxes: [
+			"- [ ] [a] [build] control: the derived file is built: `grep -q 'pipeline build' src/keep.txt` -> rc 0",
+			"- [ ] [b] [build] planted: it fails: `false` -> rc 1",
+		],
+	});
 	const out = await h.run("run", flags(h, "kit-neg5"), { KIT_RESERVE_RC: "1" });
 	expect(out.data["state"]).toBe("BLOCKED:reservation");
-	// Custody released: checkout removed via ovnfs rm.
-	expect(h.calls("ovnfs").filter((line) => line.includes(" rm ")).length).toBeGreaterThan(0);
+	expect(h.calls("ovnfs").filter((line) => line.includes(" rm ")).length).toBe(0);
 	// One Board blocker post mentioning the lead.
 	const posts = h.calls("vb");
 	expect(posts.length).toBe(1);
