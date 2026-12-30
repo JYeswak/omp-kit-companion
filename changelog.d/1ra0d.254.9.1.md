@@ -1,0 +1,1 @@
+- `omp-kit preflight claim` now reads the native `br dep list <id> --type blocks --json` edges and refuses a bead with an unresolved blocking prerequisite, naming the bead, prerequisite and status; closed/tombstone prerequisites admit it, informational links do not refuse, and unavailable or malformed dependency evidence stays UNJUDGED.
