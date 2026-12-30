@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import "./board-wake-1lvac";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { boardActor, boardClientFromEnv } from "../../src/board-events.ts";
@@ -8,7 +9,6 @@ import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { ACTOR, AGENT, BUILDER, JOSHUA, LEAD, OTHER, TOKEN, cleanups, mention, seat, seedCursor, setup, taskSeat, taskState, tev } from "./board-wake-fixture.ts";
 
 afterEach(() => { for (const c of cleanups.splice(0)) c(); });
-
 test("BOARDLIVE1-S6 an unset backend wakes once on a new Board mention", async () => {
 	const { home, board } = setup([mention(1, "old")]);
 	const s = seat(home, board, {}, { FLEET_MAIL_BACKEND: undefined });
@@ -254,7 +254,7 @@ test.each([
 		.toMatchObject([{ message_id: "4", cursor: "4", status: "WOKEN_INPROCESS" }]);
 });
 
-test("live wake probe reports the exact directly mentioning reply and deletes both synthetic posts", async () => {
+test("live wake probe reports the exact mention-free reply and deletes both synthetic posts", async () => {
 	const { home, board } = setup([]);
 	const s = seat(home, board, { boardLoop: true, boardWaitS: 2 });
 	try {
@@ -268,12 +268,12 @@ test("live wake probe reports the exact directly mentioning reply and deletes bo
 		expect(decoder.decode(stderr)).toBe("");
 		expect(rc).toBe(0);
 		const result = JSON.parse(decoder.decode(stdout));
-		expect(result).toMatchObject({ observed: true, cursor: "2" });
+		expect(result).toMatchObject({ observed: true, cursor: "3" });
 		expect(result.latency_ms).toBeGreaterThanOrEqual(0);
 		expect(result.latency_ms).toBeLessThan(5_000);
 		expect(s.sent).toHaveLength(1);
-		expect(s.sent[0]!.content).toContain("#2 ");
-		expect(board.deleted).toEqual(["2", "1"]);
+		expect(s.sent[0]!.content).toContain("#3 ");
+		expect(board.deleted).toEqual(["3", "1"]);
 	} finally {
 		s.stop();
 	}
