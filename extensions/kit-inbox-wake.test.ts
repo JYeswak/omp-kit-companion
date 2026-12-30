@@ -208,6 +208,28 @@ describe("kit-inbox-wake", () => {
 		expect(text).toContain("acknowledge each one after acting on it");
 	});
 
+	test("boardWakeText triggers the next authorized reversible action and preserves event formatting", async () => {
+		const mod = await import(process.env.INBOX_WAKE_MODULE ?? "./kit-inbox-wake") as typeof import("./kit-inbox-wake");
+		const boardEvent = (over: Record<string, string> = {}) => ({
+			cursor: "1", type: "message.posted", channel: "omp-kit", messageId: "77",
+			by: "local:user:josh+RusticPine", byHandle: "RusticPine", text: "- [ ] take next step\nbody",
+			taskId: "", taskFor: "", taskBy: "", taskMsgBy: "", taskMsgFor: "", taskKind: "", taskReason: "", taskMsgState: "",
+			...over,
+		});
+		const text = mod.boardWakeText("RoseSquirrel", [
+			boardEvent(),
+			boardEvent({ type: "task.blocked", messageId: "78", taskKind: "needs_input", taskReason: "which branch" }),
+		]);
+		const lines = text.split("\n");
+		expect(lines[0]).toBe("BOARD WAKE for RoseSquirrel: 2 new Board message(s).");
+		expect(lines[1]).toBe("#77 in omp-kit from RusticPine: - [ ] take next step");
+		expect(lines[2]).toBe("#78 task.blocked [needs_input]: which branch in omp-kit from RusticPine");
+		const instruction = lines.slice(3).join("\n");
+		expect(instruction).toContain("next authorized reversible action under your standing goal and AGENTS.md rule 1");
+		expect(instruction).toContain("select the next eligible authoritative ready/in_review item");
+		expect(text).not.toContain("A wake is not authorization to act");
+	});
+
 	// WAKEPENDING1 (ompkit-774u.99): the two skillgrowth seats sit on blocks past 2^53. A JS number
 	// cannot carry them (String(Number("9374096836001793")) is ...792), so the pane stays an exact
 	// decimal string; anything else is not a pane.

@@ -1,0 +1,1 @@
+- Board wakes now direct the seat to take the next authorized reversible action under its standing goal and AGENTS.md rule 1 instead of saying a wake is not authorization to act.
