@@ -1,0 +1,1 @@
+- The stack map now records every remaining unrun test under `tests/scripts` and the two unreferenced operator scripts (`check-rustport-docs.py`, `full_suite_verdict_selftest.py`) as owned exemptions with the `ompkit-xe0m7.2` bead and expiry, and drops the six test rows that `tests/rules`, `tests/live` and `tests/extensions` already supersede in the declared suite.
