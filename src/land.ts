@@ -34,7 +34,9 @@ import { landAndonGuard } from "./land-andon.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
-import { checkoutSwitchRemediation, formatSwitchTimeout } from "./land-checkout-detail.ts";
+import { formatSwitchTimeout } from "./land-checkout-detail.ts";
+import { landCheckoutDeadlineSeconds, releaseExactParentCheckout, reusableExactParentCheckout, settleExactParentCheckout } from "./land-large-repo.ts";
+export { releaseExactParentCheckout };
 import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
@@ -3213,20 +3215,12 @@ export async function exactParentCandidateGate(
 	return refused("LAND_PUBLICATION_REFUSED", `The exact candidate ${candidate} did not pass scripts/fresh-gate.sh: ${verdictText}${named}`, "Fix the failing check in the commit (scripts/fresh-gate.sh --commit SHA shows it) and rebuild the reviewed commit; nothing was created or published.");
 }
 export type ExactParentCheckoutRelease = { removed: boolean; reason: string | null; snapshot: string | null };
-type ExactParentGitRun = { rc: number; out: string; interrupted?: boolean };
+type ExactParentGitRun = { rc: number; out: string; err?: string; interrupted?: boolean; timedOut?: boolean; deadlineMs?: number };
 type ExactParentOvnfsRun = { rc: number; out?: string; timed_out?: boolean; killed?: boolean };
 export type ExactParentReleaseRunners = {
-	git: (cwd: string, args: string[]) => ExactParentGitRun;
+	git: (cwd: string, args: string[], timeoutMs?: number) => ExactParentGitRun;
 	ovnfs: (args: string[]) => ExactParentOvnfsRun | Promise<ExactParentOvnfsRun>;
 };
-/**
- * LANDLEAK1 (ompkit-6nwl2): release the private exact-parent checkout a land run created, or keep it and say
- * why. Removal fires only on positive evidence that the candidate survives elsewhere: a canonical ref still
- * contains it (`for-each-ref --contains`, not `cat-file -e`, which an unreferenced object passes until a gc
- * prunes it), the checkout's main is still exactly the candidate, and its working tree is either clean or
- * snapshotted first. A snapshot refusal, a diverged main or a failed `ovnfs rm` keeps the checkout: custody
- * never discards unique bytes. `ovnfs rm` is retried once, and only when it timed out or was killed.
- */
 /**
  * LANDLEAK2: a pin exists so a refused land can still remove its checkout. Once origin/main reaches the
  * candidate, main is the proof, so the pin is deleted; until then deleting it would destroy the only
@@ -3236,40 +3230,6 @@ export function pruneCandidatePin(repo: string, candidate: string): boolean {
 	const pin = "refs/omp-kit/land-candidates/" + candidate;
 	if (git(repo, ["merge-base", "--is-ancestor", candidate, "refs/remotes/origin/main"]).code !== 0) return false;
 	return git(repo, ["update-ref", "-d", pin]).code === 0;
-}
-export async function releaseExactParentCheckout(input: {
-	repo: string; candidate: string; name: string; checkout: string; runners: ExactParentReleaseRunners;
-}): Promise<ExactParentCheckoutRelease> {
-	const keep = (reason: string, snapshot: string | null = null): ExactParentCheckoutRelease => ({ removed: false, reason, snapshot });
-	try {
-		const refs = input.runners.git(input.repo, ["for-each-ref", "--format=%(refname)", "--contains", input.candidate]);
-		if (refs.interrupted === true || refs.rc !== 0)
-			return keep(`the candidate's reachability could not be proven (git for-each-ref exited ${String(refs.rc)})`);
-		if (refs.out.trim().length === 0)
-			return keep(`no canonical ref reaches ${input.candidate}, so the checkout may be the only copy of that commit`);
-		const mainRef = input.runners.git(input.checkout, ["rev-parse", "--verify", "refs/heads/main"]);
-		const mainTip = mainRef.rc === 0 && mainRef.interrupted !== true ? mainRef.out.trim() : "";
-		if (mainTip !== input.candidate)
-			return keep(`the checkout's main is ${mainTip === "" ? "unreadable" : previewText(mainTip, 80)} rather than ${input.candidate}, so it holds commits the canonical repository does not`);
-		const status = input.runners.git(input.checkout, ["status", "--porcelain", "--untracked-files=all"]);
-		if (status.interrupted === true || status.rc !== 0)
-			return keep(`the checkout's working tree could not be read (git status exited ${String(status.rc)})`);
-		let snapshot: string | null = null;
-		if (status.out.trim().length > 0) {
-			const snap = await input.runners.ovnfs(["snap", input.name, "-m", `land ${input.candidate}`]);
-			const lines = (snap.out ?? "").split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
-			const id = snap.rc === 0 && snap.timed_out !== true && snap.killed !== true && lines.length > 0 ? lines[lines.length - 1]! : "";
-			if (id === "") return keep("the checkout holds uncommitted work that could not be snapshotted");
-			snapshot = id;
-		}
-		let removed = await input.runners.ovnfs(["rm", input.name]);
-		if (removed.rc !== 0 && (removed.timed_out === true || removed.killed === true)) removed = await input.runners.ovnfs(["rm", input.name]);
-		if (removed.rc !== 0 || removed.timed_out === true || removed.killed === true)
-			return keep(`ovnfs rm ${input.name} exited ${String(removed.rc)}`, snapshot);
-		return { removed: true, reason: null, snapshot };
-	} catch (error) {
-		return keep(`the checkout could not be released: ${error instanceof Error ? error.message : String(error)}`);
-	}
 }
 /**
  * Exact-parent callers serialize publication and ref custody after their first immutable admission.
@@ -3889,20 +3849,29 @@ async function publishExactParentAttempt(
 	const checkoutAdmission = admitTrackedTree(repo, candidate);
 	if (!checkoutAdmission.allowed)
 		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
-	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: 120, max_output_bytes: 64 * 1024 });
+	const ovnfsDeadlineS = landCheckoutDeadlineSeconds();
+	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: ovnfsDeadlineS, max_output_bytes: 64 * 1024 });
 	let checkout: string;
 	try {
 		const created = await ovnfs(["new", "--name", name, "--rev", candidate]);
 		checkout = new TextDecoder().decode(created.stdout).trim();
-		if (created.rc !== 0 || created.timed_out || created.killed || !isAbsolute(checkout) || !existsSync(checkout))
-			return refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be created: ${previewText(new TextDecoder().decode(created.stderr).trim() || `ovnfs exited ${String(created.rc)}`, 300)}`, `Resolve the ovnfs refusal (a stale ${name} is removed with ovnfs rm ${name} after you inspect it); nothing was published.`);
+		if (created.rc !== 0 || created.timed_out || created.killed || !isAbsolute(checkout) || !existsSync(checkout)) {
+			const listed = listOvnfsCheckouts(repo);
+			const reusable = "rows" in listed ? reusableExactParentCheckout({ rows: listed.rows, repo, name, candidate, git: (cwd, args, ms) => git(cwd, args, undefined, ms) }) : null;
+			if (reusable !== null && "path" in reusable) checkout = reusable.path;
+			else {
+				const ovnfsDetail = created.timed_out ? `ovnfs new timed out after ${String(ovnfsDeadlineS)} s` : previewText(new TextDecoder().decode(created.stderr).trim() || `ovnfs exited ${String(created.rc)}`, 300);
+				const existing = reusable !== null && "refusal" in reusable ? `; ${reusable.refusal}` : "";
+				return refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be created: ${ovnfsDetail}${existing}`, `Resolve the ovnfs refusal (a stale ${name} is removed with ovnfs rm ${name} after you inspect it); nothing was published.`);
+			}
+		}
 	} catch (error) {
 		return refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be created: ${error instanceof Error ? error.message : String(error)}`, "Install or repair ovnfs; nothing was published.");
 	}
 	const runners: ExactParentReleaseRunners = {
-		git: (cwd, args) => {
-			const run = git(cwd, args);
-			return { rc: run.code, out: run.out, interrupted: run.interrupted };
+		git: (cwd, args, timeoutMs) => {
+			const run = timeoutMs === undefined ? git(cwd, args) : git(cwd, args, undefined, timeoutMs);
+			return { rc: run.code, out: run.out, err: run.err, interrupted: run.interrupted, timedOut: run.timedOut, deadlineMs: run.deadlineMs };
 		},
 		ovnfs: async (args) => {
 			const run = await ovnfs(args);
@@ -3918,13 +3887,13 @@ async function publishExactParentAttempt(
 	try {
 		// Check inherited Git locks before the checkout's first write.
 		const inherited = detachInheritedOvnfsRefLocks({ repo, sourceGit: gitDir, checkout, name, git: runners.git });
-		const switched = inherited.ok ? hookfreeSwitchSync(checkout, candidate) : null;
-		const checkoutMain = switched?.code === 0 && !switched.interrupted ? git(checkout, ["rev-parse", "--verify", "refs/heads/main^{commit}"]) : null;
+		const settled = settleExactParentCheckout({ checkout, candidate, inheritedOk: inherited.ok, inheritedLock: inherited.lock,
+			switchCheckout: hookfreeSwitchSync, git: (cwd, args, ms) => git(cwd, args, undefined, ms), load: loadFactor() });
 		timing.checkout_construct = performance.now() - checkoutStarted;
-		if (checkoutMain === null || checkoutMain.code !== 0 || checkoutMain.out.trim() !== candidate) {
-			const detail = !inherited.ok ? `could not verify the provenance of ${inherited.lock}` : switched !== null ? landGitDetail(switched) : "private Git directory unavailable";
+		if (!settled.ok) {
+			const detail = settled.detail;
 			early = { head: `Nothing was published; the private checkout ${name} could not be set to the commit: ${detail}`,
-				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${detail}`, checkoutSwitchRemediation(inherited.ok, switched)) };
+				result: refused("LAND_EXACT_PARENT_CHECKOUT_UNAVAILABLE", `The private checkout ${name} could not be set to the commit: ${detail}`, settled.remediation) };
 		} else {
 			const publicationStarted = performance.now();
 			try {
@@ -3966,7 +3935,7 @@ async function publishExactParentAttempt(
 		}
 	} finally {
 		const releaseStarted = performance.now();
-		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners });
+		release = await releaseExactParentCheckout({ repo, candidate, name, checkout, runners, load: loadFactor() });
 		timing.checkout_release = performance.now() - releaseStarted;
 	}
 	if (published) pruneCandidatePin(repo, candidate);

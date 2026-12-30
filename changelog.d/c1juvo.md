@@ -1,0 +1,3 @@
+- Exact-parent land on large repositories reuses a preconstructed private checkout already at the candidate instead of rebuilding it, and gives the checkout switch and status reads a load-scaled, env-overridable bounded deadline (`OMP_KIT_LAND_CHECKOUT_DEADLINE_S`, `OMP_KIT_LAND_CHECKOUT_STATUS_DEADLINE_S`).
+- A failed exact-parent checkout status read now retries once with a raised bounded deadline and refuses with git's actual rc and stderr (or the timeout deadline) instead of an empty `git exited 1 with no output`.
+- A checkout switch that exits nonzero after updating `refs/heads/main` to the candidate no longer refuses the land when the ref already matches the candidate.

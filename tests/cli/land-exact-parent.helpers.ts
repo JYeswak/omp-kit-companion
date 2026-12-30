@@ -22,6 +22,8 @@ function writeExactParentOvnfs(fakeBin: string): void {
 		"  snap)",
 		'    if [ "${SNAP_FAIL:-0}" = 1 ]; then printf "snap refused\\n" >&2; exit 1; fi',
 		'    printf "snap-%s\\n" "$2" ;;',
+		"  ls)",
+		'    printf "["; sep=""; for d in "$OVNFS_COPY_ROOT"/*; do [ -d "$d" ] || continue; name=$(basename "$d"); printf \'%s{"name":"%s","path":"%s","source":"%s","dirty":false}\' "$sep" "$name" "$d" "$PWD"; sep=","; done; printf "]\\n" ;;',
 		"  rm)",
 		'    rm -rf "$OVNFS_COPY_ROOT/$2" ;;',
 		"  *) exit 2 ;;",
