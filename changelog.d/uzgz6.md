@@ -1,0 +1,1 @@
+- CI now runs the default-pack-neutral and negative-evidence checks (with their selftests) on the core shards, so a fleet-protocol leak in the stock rules or an invalid NEGATIVE_EVIDENCE.md row fails CI instead of going unreferenced.
