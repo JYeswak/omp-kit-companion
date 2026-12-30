@@ -42,6 +42,7 @@ import type { ParsedCommand } from "./cli.ts";
 import { admitLargeByteWork, trackedTreeBytes } from "./disk-admission.ts";
 import { capacityOwnerNotice, resourceFitAdmission } from "./pipeline-resource-fit.ts";
 import { PIPELINE_LAND_ENV, readBreakGlassRows, type BreakGlassRow } from "./land.ts";
+import { digestBeadRows, listCurrentLedgers } from "./pipeline-digest.ts";
 import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, PR_CI_UNAVAILABLE_RETRIES, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus } from "./pipeline-pr-ci.ts";
@@ -6183,7 +6184,6 @@ export interface DigestExtras {
 }
 
 const BREAK_GLASS_WINDOW_DAYS = 7;
-
 function listLedgers(resultDir: string): PipelineLedger[] | null {
 	let entries: string[];
 	try {
@@ -6222,7 +6222,7 @@ async function handTrackerWrites(ledger: PipelineLedger, env: Env, timeoutS: num
 }
 
 export async function digestExtras(resultDir: string, env: Env, timeoutS: number): Promise<DigestExtras> {
-	const ledgers = listLedgers(resultDir) ?? [];
+	const ledgers = listCurrentLedgers(resultDir, readLedger) ?? [];
 	const handWrites = new Map<string, number | null>();
 	for (let at = 0; at < ledgers.length; at += 8) {
 		const chunk = ledgers.slice(at, at + 8);
@@ -7045,8 +7045,8 @@ async function runDigest(request: ParsedCommand): Promise<CliOk> {
 	const breakGlass = { window_days: extras.breakGlass.windowDays, count: extras.breakGlass.rows.length, rows: extras.breakGlass.rows };
 	// Consecutive deferred ticks per bead, read from the DEFERRED:* ledgers themselves so the count survives any result-dir layout.
 	const deferredTicks = Object.fromEntries((listLedgers(base.resultDir) ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => [ledger.bead, ledger.deferredTicks ?? 0]));
-	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, deferred_ticks: deferredTicks }, verification: "PERFORMED" };
-	return { code: 0, data: { overall: "OK", text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, deferred_ticks: deferredTicks }, verification: "PERFORMED" };
+	if (request.json || request.robot) return { code: 0, data: { overall: "OK", digest: text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(base.resultDir, extras.handWrites, readLedger), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
+	return { code: 0, data: { overall: "OK", text, posted: false, break_glass: breakGlass, hand_tracker_writes: handWrites, beads: digestBeadRows(base.resultDir, extras.handWrites, readLedger), deferred_ticks: deferredTicks }, verification: "PERFORMED" };
 }
 
 async function runResume(request: ParsedCommand): Promise<CliOk> {
