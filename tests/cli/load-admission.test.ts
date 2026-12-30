@@ -56,7 +56,10 @@ test("an occupied slot at high load diagnoses before deferring; the same load ad
 	expect(refused.stderr).toContain('"owner_kind":');
 	expect(refused.stderr).not.toContain('"command":');
 	expect(refused.stderr).not.toContain('"cwd":');
-	expect(refused.stderr).not.toContain('"owner":');
+	const consumers = refused.stderr.split("\n").filter(line => line.startsWith("LOAD_CONSUMER ")).map(line => JSON.parse(line.slice("LOAD_CONSUMER ".length)));
+	expect(consumers.length).toBeGreaterThan(0);
+	const safeOwner = /^(?:cron|kit-job(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?|com\.omp-kit\.[a-z0-9-]{1,40}|(?:claude|codex|gemini|grok|omp|shell)(?:@[%A-Za-z0-9._:@-]{1,32})?|pane:[%A-Za-z0-9._:@-]{1,32}|unattributed|session|other)$/;
+	expect(consumers.every(row => safeOwner.test(row.owner))).toBe(true);
 	expect(existsSync(marker)).toBe(false);
 	expect(refused.stderr.indexOf("LOAD_DIAGNOSIS")).toBeLessThan(refused.stderr.indexOf("RESOURCE_DEFERRED"));
 	const census = JSON.parse(readFileSync(join(root, "state/omp-kit/load/census.json"), "utf8"));

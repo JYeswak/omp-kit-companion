@@ -8,7 +8,7 @@ import { run } from "../../src/kitlib/run";
 import { inheritedSlot, parentLendsSlot, reclaimStaleLock, type LockVerdict } from "../../src/heavy.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 import { entry, fixture, configure, heavyEnv, invoke, seedJob, QUIET_LOAD, waitForFile, waitForLedgerState, waitForRowGone, waitForRunningRow, forgeHealthyStatfs, countingSbh, observerRefusals } from "./heavy-fixtures.ts";
-import "./release-lane-releaselane1.ts";
+import "./release-lane-releaselane1.ts"; import "./heavy-logbound-rework.ts";
 
 // HEAVYLOCK1 (ompkit-gkkx3): older releases published the heavy mutex by creating the directory and only then writing
 // its owner.json, so a writer killed in that window stranded a directory with no owner.json that no admission could ever
@@ -644,7 +644,7 @@ esac
 	const diagnostic = result.stderr.split("\n").filter(line => line.startsWith("LOAD_DIAGNOSIS ") || line.startsWith("LOAD_CONSUMER "));
 	const [summary, ...consumers] = diagnostic;
 	expect(summary).toContain("zombie:160");
-	expect(consumers.length).toBeGreaterThan(0);
+	expect(consumers.length).toBeGreaterThan(0); expect(consumers.every(line => JSON.parse(line.slice("LOAD_CONSUMER ".length)).owner === "cron")).toBe(true);
 	expect(summary).toContain(`omitted=${160 - consumers.length}`);
 	expect(Buffer.byteLength(diagnostic.join("\n") + "\n")).toBeLessThanOrEqual(4096);
 	expect(result.stderr).not.toContain(marker);
