@@ -33,7 +33,7 @@ export function ownerLabels(owner: Incarnation | null, grantedMs: number): Recor
 }
 
 /** The hold facts a Board label set carries: when it was granted and which process took it. */
-export function holdFacts(labels: Record<string, unknown>): Pick<Hold, "granted_ms" | "owner"> {
+export function holdFacts(labels: Record<string, unknown>): Pick<Hold, "granted_ms" | "owner" | "created"> {
 	const granted = Number(labels[GRANTED_MS_LABEL]);
 	const pid = Number(labels[OWNER_PID_LABEL]);
 	const start = labels[OWNER_START_LABEL];
@@ -41,6 +41,7 @@ export function holdFacts(labels: Record<string, unknown>): Pick<Hold, "granted_
 		...(Number.isSafeInteger(granted) && granted > 0 ? { granted_ms: granted } : {}),
 		...(Number.isSafeInteger(pid) && pid > 1 && typeof start === "string" && start.trim() !== ""
 			? { owner: { pid, start } } : {}),
+		...(labels.created === "1" || labels.created === "true" ? { created: true as const } : {}),
 	};
 }
 

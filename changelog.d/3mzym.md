@@ -1,0 +1,1 @@
+- `omp-kit reserve --create` reserves a path the commit will create without writing a placeholder: the hold records `created: true`, and existing paths or calls without `--create` behave as before.

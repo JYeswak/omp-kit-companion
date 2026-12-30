@@ -190,7 +190,7 @@ export interface BoardResConfig {
 }
 
 /** `renewed` is set on a granted hold that reserve found already held by the same holder and extended in place; `granted_ms` and `owner` are the grant time and owning process its Board labels record (RESLEASE1); `bead` is the bead the hold belongs to (WIPLIMIT1). */
-export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; granted_ms?: number; owner?: Incarnation; bead: string }
+export interface Hold { id: string; path: string; holder: string; exclusive: boolean; until: number; renewed?: true; granted_ms?: number; owner?: Incarnation; bead: string; created?: true }
 export interface Grant { granted: Hold[]; conflicts: Hold[] }
 export interface LandGrant extends Grant {
 	/** Single settlement (safe to await again): ends only this call's epoch/token claims. TTL bounds abandoned ones. */
@@ -250,8 +250,8 @@ function decodeTask(value: unknown, state: TaskState, now: number): { row: TaskR
 	// That row is a lapse to cancel or skip, not a corrupt inventory; a claimed row with a live lease is not ready.
 	const lapsed = state === "ready" && task.state === "claimed" && claimExpiry(object(task.claim)?.until) <= now;
 	if (task.state !== state && !lapsed) return undefined;
-	const { path, holder, exclusive, bead } = labels;
-	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1") || (bead !== undefined && typeof bead !== "string")) return undefined;
+	const { path, holder, exclusive, bead, created } = labels;
+	if (typeof path !== "string" || !path || typeof holder !== "string" || !holder || (exclusive !== "0" && exclusive !== "1") || (bead !== undefined && typeof bead !== "string") || (created !== undefined && created !== "1" && created !== "true")) return undefined;
 	return { row: { id, path, holder, exclusive: exclusive === "1", bead: typeof bead === "string" ? bead : "" }, task, labels };
 }
 
@@ -500,17 +500,17 @@ export class BoardReservations {
 	 * created hold that an overlapping lower task id beat backs off. A call that fails part-way still
 	 * arbitrates the claims it created; if the rescan itself fails, every claim created in the call is ended.
 	 */
-	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = ""): Promise<Grant> {
-		const { granted, conflicts } = await this.reserveClaims(project, holder, paths, ttlS, reason, false);
+	async reserve(project: ReservationProject, holder: string, paths: readonly string[], ttlS = 3600, reason = "", opts: { create?: boolean } = {}): Promise<Grant> {
+		const { granted, conflicts } = await this.reserveClaims(project, holder, paths, ttlS, reason, false, opts.create === true);
 		return { granted, conflicts };
 	}
 
 	/** A land borrows existing coverage without renewing it and retains no new claims on refusal. */
 	async reserveForLand(project: ReservationProject, holder: string, paths: readonly string[], reason: string): Promise<LandGrant> {
-		return this.reserveClaims(project, holder, paths, LEASE_MAX_S, reason, true);
+		return this.reserveClaims(project, holder, paths, LEASE_MAX_S, reason, true, false);
 	}
 
-	private async reserveClaims(project: ReservationProject, holder: string, paths: readonly string[], ttlS: number, reason: string, atomic: boolean): Promise<LandGrant> {
+	private async reserveClaims(project: ReservationProject, holder: string, paths: readonly string[], ttlS: number, reason: string, atomic: boolean, create = false): Promise<LandGrant> {
 		const scope = await resolveBoardScope(project);
 		const channel = scope.channel;
 		const profile = boardProfile(holder); const owner = reservingOwner();
@@ -607,7 +607,7 @@ export class BoardReservations {
 		let failure: { error: unknown } | undefined;
 		try {
 			for (const slot of work) {
-				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1", ...ownerLabels(owner, this.now()), ...(bead ? { bead } : {}) };
+				const labels = { path: slot.labelPath, holder: holderLabel, exclusive: "1", ...ownerLabels(owner, this.now()), ...(bead ? { bead } : {}), ...(create ? { created: "true" } : {}) };
 				const own = slot.own;
 				if (own) {
 					const saved = tokens[own.id]!;

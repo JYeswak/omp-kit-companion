@@ -15,6 +15,8 @@ export interface ReservationRequest {
 	reason?: string;
 	ttl?: number;
 	checkStaged?: boolean;
+	/** `--create`: the caller creates these paths; record `created: true` and write nothing. */
+	create?: boolean;
 	holder?: string;
 	/** `--stale MINUTES`: also list every open hold older than this. `true` is the flag with no value. */
 	stale?: string | true;
@@ -156,7 +158,7 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 		const project = await resolveBoardScope(root);
 		channel = project.channel;
 		if (req.verb === "reserve") {
-			const grant = await board.reserve(project, holder, req.globs, req.ttl ?? 3600, req.reason);
+			const grant = await board.reserve(project, holder, req.globs, req.ttl ?? 3600, req.reason, { create: req.create === true });
 			const refused = grant.conflicts.length > 0 && grant.granted.length < req.globs.length;
 			return { code: refused ? 1 : 0, data: { overall: refused ? "REFUSED" : "CHANGED", channel, granted: grant.granted, conflicts: grant.conflicts },
 				...(refused ? { error: { code: "RESERVATION_CONFLICT", message: grant.conflicts.map((h) => `${h.path} is held by ${h.holder}${h.bead ? ` (bead ${h.bead})` : ""}`).join("; "), remediation: "Wait, or ask the holder to release; granted paths (if any) stay held until released." } } : {}) };
