@@ -55,7 +55,7 @@ function sh(body: string): string {
 	// (e.g. a commit-msg verification gate) that would refuse the fixture's
 	// throwaway commits. An explicit empty hooks path rides every git call the
 	// harness and its shims make, so fixtures never depend on machine config.
-export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<string, string>; policy?: "strict" | "gateless" } = {}): Promise<Harness> {
+export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<string, string>; landed?: Record<string, string>; policy?: "strict" | "gateless" } = {}): Promise<Harness> {
 	const mode = resolveIsolationMode(opts.mode);
 	const dir = ownedTmp("pipeline-test").path;
 	const bin = join(dir, "bin");
@@ -102,6 +102,12 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 	mkdirSync(join(repo, "src"), { recursive: true });
 	writeFileSync(join(repo, "src/work.txt"), "pipeline build\n");
 	writeFileSync(join(repo, "work.txt"), "one\npipeline build\n");
+	// Files the fake land's target carries beyond the parent (c2): a candidate that CREATES a file needs the landed tree
+	// to hold it, exactly as a real land does, or the post-land replay cannot see it.
+	for (const [path, body] of Object.entries(opts.landed ?? {})) {
+		mkdirSync(join(repo, dirname(path)), { recursive: true });
+		writeFileSync(join(repo, path), body);
+	}
 	await gx("-C", repo, "add", ".");
 	await gx("-C", repo, "commit", "-qm", "c2");
 	const landed = await g("rev-parse", "HEAD");

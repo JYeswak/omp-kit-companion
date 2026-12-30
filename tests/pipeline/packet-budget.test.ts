@@ -161,7 +161,7 @@ test("PACKETCTX1 the dispatched builder sees the bead contract within its packet
 test("a normal bead with ~300-byte control and planted commands and a large diff reaches review inside the budget", async () => {
 	const h = await makeReviewHarness("ompkit-pb1");
 	installPromptCopy(h);
-	h.mkBead("ompkit-pb1", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0", `- [ ] [b] [build] control: the build is present: \`${padded(CONTROL_CMD)}\` -> rc 0`, `- [ ] [c] [build] planted: it fails: \`${padded("false")}\` -> rc 1`], paths: null });
+	h.mkBead("ompkit-pb1", { paths: "src/work.txt tests/work.test.txt generated/", boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0", `- [ ] [b] [build] control: the build is present: \`${padded(CONTROL_CMD)}\` -> rc 0`, `- [ ] [c] [build] planted: it fails: \`${padded("false")}\` -> rc 1`] });
 	const data = await runPipeline(h, "ompkit-pb1", { PIPELINE_TEST_GEN: "60" });
 	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
 	const { json, packet } = expectReviewPacket(h, "ompkit-pb1", 63);
@@ -177,7 +177,7 @@ test("a normal bead with ~300-byte control and planted commands and a large diff
 test("a changed-path list that cannot fit is trimmed and counted, and the reviewer still gets a packet", async () => {
 	const h = await makeReviewHarness("ompkit-pb2");
 	installPromptCopy(h);
-	h.mkBead("ompkit-pb2", { paths: null });
+	h.mkBead("ompkit-pb2", { paths: "src/work.txt tests/work.test.txt generated/" });
 	const data = await runPipeline(h, "ompkit-pb2", { PIPELINE_TEST_GEN: "200" });
 	expect(`${String(data["state"])} ${String(data["detail"])}`).toMatch(/^CLOSED/);
 	expectReviewPacket(h, "ompkit-pb2", 203);

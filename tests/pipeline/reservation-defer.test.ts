@@ -136,21 +136,39 @@ test("builder admit: a path another run holds defers the bead naming the holder,
 }, fixtureDeadlineS(240) * 1000);
 
 test("custody move: a path another run took while the build ran defers after the review, holds nothing, and the next tick reserves and lands without a second review", async () => {
-	const h = await makeHarness();
+	const h = await makeHarness({ files: { "src/work-kit-rv3.txt": "base\n", "tests/work-kit-rv3.txt": "base\n" }, landed: { "src/work-kit-rv3.txt": "base\npipeline build\n", "tests/work-kit-rv3.txt": "base\npipeline build\n" } });
 	installBoard(h);
-	// No declared paths: the builder holds nothing, so OtherSeat can take a path the candidate will touch.
-	h.mkBead("kit-rv3", { paths: null });
-	seed(h, { "src/work-kit-rv3.txt": "OtherSeat" });
-	const candidatePaths = ["changelog.d/rv3.md", "src/work-kit-rv3.txt", "tests/work-kit-rv3.txt"];
+	// No declared paths: DERIVEPATHS1 derives the two acceptance files, which the builder holds; the release-note
+	// fragment is added to the packet paths but not held during the build, so OtherSeat can take it.
+	h.mkBead("kit-rv3", {
+		paths: null,
+		boxes: [
+			"- [ ] [a] [build] control: the derived files are built: `grep -q 'pipeline build' src/work-kit-rv3.txt && grep -q 'pipeline build' tests/work-kit-rv3.txt` -> rc 0",
+			"- [ ] [b] [build] planted: it fails: `false` -> rc 1",
+		],
+	});
+	// OtherSeat takes the derived src path at the reviewer spawn, as a racing run can between the builder's release
+	// and the seat's reserve; the rest of the derived set is free and must be released with the deferral.
+	const omp = join(h.bin, "omp");
+	renameSync(omp, join(h.bin, "omp.base"));
+	writeFileSync(omp, `#!/bin/sh
+label=""; prev=""
+for a in "$@"; do if [ "$prev" = "--agent-name" ]; then label="$a"; fi; prev="$a"; done
+case "$label" in *-reviewer-*) printf '{"src/work-kit-rv3.txt":"OtherSeat"}' > "${h.dir}/holds.json";; esac
+exec "${h.bin}/omp.base" "$@"
+`);
+	chmodSync(omp, 0o755);
+	const candidatePaths = ["src/work-kit-rv3.txt", "tests/work-kit-rv3.txt"];
 
 	const first = await h.run("run", flags(h, "kit-rv3"));
 	expect(first.data["state"]).toBe("DEFERRED:reservation");
 	expect(String(first.data["detail"])).toContain("OtherSeat");
 	const held = ledgerOf(h, "kit-rv3");
+	expect(held.derivedPaths).toEqual([{ path: "src/work-kit-rv3.txt", basis: "exists" }, { path: "tests/work-kit-rv3.txt", basis: "exists" }]);
 	expect(held.deferredFrom).toBe("RESERVING");
 	expect(held.roles.reviewer.outcome).toBe("APPROVE");
 	expect(held.shas.candidate).toMatch(/^[0-9a-f]{40}$/);
-	// The two free paths the refused reserve granted were released with the deferral.
+	// The free derived path the refused reserve granted was released with the deferral.
 	expect(table(h)).toEqual({ "src/work-kit-rv3.txt": "OtherSeat" });
 	expect(h.calls("vb").length).toBe(0);
 

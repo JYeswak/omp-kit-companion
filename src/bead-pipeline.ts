@@ -25,6 +25,9 @@ import { localScratchRoot, ownedTmp, ownedTmpRoot } from "./kitlib/tmp.ts";
 import { judge, notRequiredTransition } from "./verify.ts";
 import { closeGateUndeclared } from "./tracker-gate.ts";
 import { admissionCorrection, checkPipelineSpec, packetBlock, packetPreview, previewLocationIssues, previewRefusal, specIssues, type PreviewContext, type PreviewDecision, type SpecIssue } from "./pipeline-preview.ts";
+import { acceptanceDerivation, acceptanceUncoveredAtParent, declaredCovers, derivationRefusal, fragmentPathFor, parseDeclaredPaths } from "./admit-derive.ts";
+import type { DerivedPath, PathDerivation } from "./admit-derive.ts";
+export { acceptanceDerivation, acceptanceFilesAtParent, acceptanceNamedPaths, acceptanceObjectsAtParent, acceptancePathsUncovered, acceptanceScratchPaths, censusNoPathsAcceptance, declaredCovers, fragmentPathFor, parseDeclaredPaths } from "./admit-derive.ts";
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
 import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
@@ -186,6 +189,8 @@ export interface PipelineLedger {
 	parent: string;
 	/** Declared owned paths; empty means none declared (diff paths reserved post-review). */
 	paths: string[];
+	/** DERIVEPATHS1: the acceptance-derived owned paths and each path's basis when the bead declared no `paths:` line; absent otherwise. */
+	derivedPaths?: DerivedPath[];
 	seat: string;
 	lead: string;
 	boardChannel: string | null;
@@ -827,7 +832,7 @@ export function reviewExtensionOutcome(input: { verdict: "APPROVE" | "REWORK"; r
 	return { extra: [...input.requested] };
 }
 
-function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat: string, lead: string, modelLists: Record<PacketRole, string[]>, reviewLabRules?: LabRules): PipelineLedger {
+function newLedger(opts: PipelineRunOptions & { parent: string; derived?: readonly DerivedPath[] }, env: Env, seat: string, lead: string, modelLists: Record<PacketRole, string[]>, reviewLabRules?: LabRules): PipelineLedger {
 	const models = { builder: modelLists.builder[0] as string, reviewer: modelLists.reviewer[0] as string, verifier: modelLists.verifier[0] as string };
 	// Default role labels carry the bead id: the tracker admits one in_progress
 	// bead per label, so concurrent beads under one seat must not share them.
@@ -837,6 +842,11 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		verifier: opts.verifierLabel?.trim() || `${seat}-verifier-${opts.bead}`,
 	};
 	const declared = [...(opts.paths ?? [])];
+	// DERIVEPATHS1: a bead with no declared line owns the paths its acceptance derived, and the ledger says so. The
+	// reservation is taken on them like any declared hold; the event is the audit trail of the derivation.
+	const derived = [...(opts.derived ?? [])];
+	const owned = declared.length > 0 ? declared : derived.map((entry) => entry.path);
+	const derivedShown = derived.map((entry) => `${entry.path} (${entry.basis})`).join(", ");
 	const budgets = resolveBudgets(opts, env);
 	const builderRecord = blankRole(labels.builder, models.builder);
 	const reviewerRecord = blankRole(labels.reviewer, models.reviewer);
@@ -850,7 +860,8 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		bead: opts.bead,
 		repo: opts.repo,
 		parent: opts.parent,
-		paths: declared,
+		paths: owned,
+		...(derived.length === 0 ? {} : { derivedPaths: derived }),
 		seat,
 		lead,
 		boardChannel: opts.boardChannel?.trim() || env["PIPELINE_BOARD_CHANNEL"]?.trim() || null,
@@ -871,11 +882,15 @@ function newLedger(opts: PipelineRunOptions & { parent: string }, env: Env, seat
 		roles: { builder: builderRecord, reviewer: reviewerRecord, verifier: verifierRecord },
 		activeRoles: [],
 		shas: { candidate: null, landed: null, diff: null },
-		reservation: { paths: declared, released: declared.length === 0, holder: labels.builder },
+		reservation: { paths: owned, released: owned.length === 0, holder: labels.builder },
 		checkouts: [],
 		snapshots: [],
 		reparents: [],
-		events: declared.length === 0 ? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`] : [`admitted by ${seat} for lead ${lead}`], eventTimes: [seedTime], eventWallTimes: [seedTime],
+		events: derived.length > 0
+			? [`admitted by ${seat} for lead ${lead}; paths derived from the acceptance (no \`paths:\` line): ${derivedShown}`]
+			: owned.length === 0
+				? [`admitted by ${seat} for lead ${lead}; no declared paths, reservation deferred to post-review diff paths`]
+				: [`admitted by ${seat} for lead ${lead}`], eventTimes: [seedTime], eventWallTimes: [seedTime],
 		tokensTotal: null,
 		boxes: [],
 		evidence: [],
@@ -2350,11 +2365,6 @@ export function packetPaths(ledger: PacketLedger): string[] {
 	return ledger.fragmentKept !== false && !ledger.paths.includes(fragment) ? [...ledger.paths, fragment] : [...ledger.paths];
 }
 
-/** The bead's release-note fragment as the land's notes gate credits it: changelog.d/<last hyphen segment of the bead id>.md (scripts/release-notes.ts resolveBeadFragment). */
-export function fragmentPathFor(bead: string): string {
-	return `changelog.d/${bead.split("-").at(-1)!}.md`;
-}
-
 /** Require notes when the immutable parent uses changelog.d/ or its tree is unreadable; memoize only for that parent. */
 export async function fragmentRequired(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<boolean> {
 	if (ledger.fragmentKept !== undefined) return ledger.fragmentKept;
@@ -2898,6 +2908,8 @@ export interface BeadFields {
 	 * ADMITDEFECT1. ADMITPLANT1 adds plantParentDecl (null = none declared, undefined = not judged) and plantParentProblem.
 	 */
 	newPaths?: string[]; plantParentDecl?: PlantParentDecl | null; plantParentProblem?: string | null;
+	/** DERIVEPATHS1: acceptance-derived owned paths when the bead declares no `paths:` line; `admissibility` refuses a missing token or no named file. */
+	derivation?: PathDerivation;
 }
 function asText(value: unknown): string {
 	if (typeof value === "string") return value;
@@ -2918,183 +2930,6 @@ export function parseLiveBoxes(text: string): { boxes: LiveBox[]; unrunnable: st
 export function statedRc(expected: string): number | null {
 	const m = /^(?:rc|exit)\s+(\d+)/i.exec(expected.trim());
 	return m === null ? null : Number(m[1]);
-}
-
-/** Owned paths from a `paths:` line in the description or `path:` labels. Declared paths are optional. */
-export function parseDeclaredPaths(description: string, labels: unknown): string[] {
-	const found: string[] = [];
-	for (const line of description.split("\n")) {
-		const match = /^\s*paths:\s*(.+)$/im.exec(line);
-		if (match !== null) {
-			for (const part of (match[1] ?? "").split(/[,;\s]+/)) {
-				const trimmed = part.trim();
-				if (trimmed !== "" && !found.includes(trimmed)) found.push(trimmed);
-			}
-		}
-	}
-	const labelList: unknown[] = Array.isArray(labels) ? labels : typeof labels === "string" ? [labels] : [];
-	for (const entry of labelList) {
-		if (typeof entry !== "string") continue;
-		const match = /^path:(.+)$/.exec(entry.trim());
-		if (match !== null) {
-			const trimmed = (match[1] ?? "").trim();
-			if (trimmed !== "" && !found.includes(trimmed)) found.push(trimmed);
-		}
-	}
-	return found;
-}
-
-/**
- * Repo-relative files an acceptance box's command names: a test file it runs, a fixture it reads, a changelog
- * fragment, the product file it plants. Only files under the repo's own source roots count, so an absolute path,
- * a URL, an env value or a scratch file under `var/` is never read as something the bead owns. `./tests/x.test.ts`
- * and `tests/x.test.ts` name the same file.
- */
-const ACCEPTANCE_ROOT = /(?<![\w.@\/-])(?:\.\/)?((?:src|tests?|scripts|extensions|policy|rules|changelog\.d|docs|bin|assets|fixtures|e2e|skills?)\/)/g;
-const ACCEPTANCE_FILE_TAIL = /^[A-Za-z0-9_@+.\/-]+/;
-const ACCEPTANCE_PATH_EXT = /\.(?:ts|tsx|js|mjs|cjs|py|sh|json|md|txt|snap|ya?ml)$/;
-/** A shell redirection and the token it writes; a box that `rm`s that token in the same command never commits it. */
-const ACCEPTANCE_REDIRECT = /(?:^|[\s;|&(])\d?>{1,2}\s*/g;
-const ACCEPTANCE_RM = /(?:^|[\s;|&(])rm\s+(?:-[A-Za-z-]+\s+)*([^;|&\n]*)/g;
-/** The scratch copies scripts/plant-parent.sh makes and removes on exit (scripts/plant-parent.sh:18-24). */
-const ACCEPTANCE_SCRATCH = /\.plant-(?:parent|absent)\.[A-Za-z0-9]+$/;
-/**
- * Flags whose value is a test-name filter: a path token inside one is prose, not a file. Only `bun test`'s own flags,
- * with the separator they accept (`-t x`, `-t=x`, `--test-name-pattern x`, `--grep=x`).
- */
-const ACCEPTANCE_NAME_FLAG = /(?:^|[\s;|&(])(?:-t|--test-name-pattern|--testNamePattern|--grep)(?:=|\s+)(["']?)/g;
-/** The same flag pattern without `g`: `exec` here never carries `lastIndex` between calls (B4). */
-const ACCEPTANCE_NAME_FLAG_ONE = /(?:^|[\s;|&(])(?:-t|--test-name-pattern|--testNamePattern|--grep)(?:=|\s+)(["']?)/;
-
-/**
- * Whether the token spanning [start, start+length) lies inside a `-t`/`--test-name-pattern`/`--grep` value. The value
- * runs to its closing quote, or (unquoted) to the next whitespace or shell separator, and ends at the next such flag.
- */
-function acceptanceInNameFilter(cmd: string, start: number, length: number): boolean {
-	const flag = [...cmd.matchAll(ACCEPTANCE_NAME_FLAG)].filter((candidate) => (candidate.index ?? 0) + candidate[0].length <= start).at(-1);
-	if (flag === undefined) return false;
-	const from = (flag.index ?? 0) + flag[0].length;
-	const body = cmd.slice(from);
-	const quote = flag[1] ?? "";
-	const closes = quote === "" ? (/[\s;|&)]/.exec(body)?.index ?? body.length) : (body.indexOf(quote) < 0 ? body.length : body.indexOf(quote));
-	const next = ACCEPTANCE_NAME_FLAG_ONE.exec(body);
-	const end = next === null ? from + closes : Math.min(from + closes, from + (next.index ?? 0));
-	return start + length <= end;
-}
-
-export function acceptanceNamedPaths(cmd: string): string[] {
-	const found: string[] = [];
-	for (const match of cmd.matchAll(ACCEPTANCE_ROOT)) {
-		const body = match.index + match[0].length;
-		// `<rev>:<path>` is a read from another commit (or, after `git -C <dir>`, another repo): never a file this bead writes.
-		if (cmd[(match.index ?? 0) - 1] === ":") continue;
-		// The path body runs to the first character a path cannot contain (a space, a quote, a `;`). Only the runs
-		// that name a file are walked, so a command built from repetition costs one pass, never a backtracking walk.
-		const token = ACCEPTANCE_FILE_TAIL.exec(cmd.slice(body))?.[0] ?? "";
-		if (!ACCEPTANCE_PATH_EXT.test(token) || acceptanceInNameFilter(cmd, body, token.length)) continue;
-		const path = `${match[1] ?? ""}${token}`.replace(/\/{2,}/g, "/");
-		if (!found.includes(path)) found.push(path);
-	}
-	return found;
-}
-
-/** Files one command writes through a shell redirection and removes again, any path it `rm`s, or a plant-parent scratch copy: never committed. */
-export function acceptanceScratchPaths(cmd: string): Set<string> {
-	const removed = new Set<string>();
-	for (const rm of cmd.matchAll(ACCEPTANCE_RM)) {
-		for (const token of (rm[1] ?? "").split(/[\s"']+/)) {
-			const path = token.replace(/^\.\//, "").replace(/\/{2,}/g, "/");
-			if (ACCEPTANCE_PATH_EXT.test(path)) removed.add(path);
-		}
-	}
-	// A path the command removes in the same run is a copy (`cp src/a.ts src/tmp.ts … rm src/tmp.ts`), not a shipped file.
-	const scratch = new Set<string>(removed);
-	for (const redirect of cmd.matchAll(ACCEPTANCE_REDIRECT)) {
-		const start = redirect.index + redirect[0].length;
-		const token = ACCEPTANCE_FILE_TAIL.exec(cmd.slice(start))?.[0] ?? "";
-		if (!ACCEPTANCE_PATH_EXT.test(token)) continue;
-		const path = token.replace(/^\.\//, "").replace(/\/{2,}/g, "/");
-		if (removed.has(path) || ACCEPTANCE_SCRATCH.test(path)) scratch.add(path);
-	}
-	return scratch;
-}
-
-/** Repo files a box names that no builder has to touch: the planted-run helper, the scratch and preflight helpers, and the shared test harness another box runs against its own module. */
-const ACCEPTANCE_HELPER = /^(?:scripts\/plant-parent\.sh|scripts\/kitlib-tmp\.sh|scripts\/commit-preflight\.sh|tests\/cli\/fixture-process\.ts|tests\/cli\/fixture-deadline\.ts)$/;
-
-/**
- * Whether one declared path covers a file, by land's own rule: a `*` anywhere means a prefix up to the star
- * (`prompts/pipeline-builder*.md` covers `prompts/pipeline-builder@v1.md`), otherwise the same path, or a declared
- * directory written with a trailing `/`. Land decides what the candidate may touch, so admit reads paths through this
- * same function or the two disagree.
- */
-export function declaredCovers(declared: string, named: string): boolean {
-	const star = declared.indexOf("*");
-	if (star >= 0) return named.startsWith(declared.slice(0, star));
-	return named === declared || (declared.endsWith("/") && named.startsWith(declared));
-}
-
-const ACCEPTANCE_PATH_CHARS = /^[A-Za-z0-9_@+.\/-]+$/;
-
-/**
- * Files an acceptance box names that the declared paths do not cover AND the bead must write. A named file that does
- * not exist at the parent is created by the build (a new test, a fixture, its changelog fragment), so it must be
- * declared; a file that already exists at the parent is only read by the box (a neighbouring control running existing
- * tests it does not change), so an undeclared one is admitted. A bead whose own fragment (fragmentPathFor, the same
- * file land credits) a box names declares it even if an earlier build already wrote it. Beads that declare no paths
- * are exempt: their diff paths are reserved after review. ADMITDEFECT1.
- */
-export function acceptancePathsUncovered(paths: string[], boxes: readonly AcceptanceBox[], bead: string, existsAtParent: (path: string) => boolean): string[] {
-	if (paths.length === 0) return [];
-	const fragment = fragmentPathFor(bead);
-	const missing: string[] = [];
-	for (const box of boxes) {
-		const scratch = acceptanceScratchPaths(box.cmd);
-		for (const named of acceptanceNamedPaths(box.cmd)) {
-			if (ACCEPTANCE_HELPER.test(named) || ACCEPTANCE_SCRATCH.test(named) || scratch.has(named)) continue;
-			if (paths.some((declared) => declaredCovers(declared, named))) continue;
-			if (named !== fragment && existsAtParent(named)) continue;
-			if (!missing.includes(named)) missing.push(named);
-		}
-	}
-	return missing;
-}
-
-/** Named files no box-command argument can smuggle a flag or a shell word into: a plain repo-relative path. */
-function acceptancePathSafe(path: string): boolean {
-	return ACCEPTANCE_PATH_CHARS.test(path) && !path.split("/").some((part) => part === "" || part === "." || part === "..");
-}
-
-/**
- * Which named files exist at the parent commit, in ONE `git cat-file --batch-check` (one spawn per bead, not one per
- * file: serve re-checks every pending bead each round). A path that is not plain repo-relative, or a git failure, fails
- * closed: the file counts as new, so such a bead is refused rather than admitted unproven.
- */
-export async function acceptanceFilesAtParent(env: Env, repo: string, parent: string, paths: string[], timeoutS: number): Promise<(path: string) => boolean> {
-	const exists = new Map<string, boolean>();
-	const safe = paths.filter((path) => acceptancePathSafe(path));
-	if (safe.length > 0) {
-		// argv only, never a shell: each requested name is one line of stdin.
-		const batch = await sh([bin(env, "PIPELINE_GIT", "git"), "cat-file", "--batch-check"], { cwd: repo, env: noReplaceEnv(env), timeoutS, stdin: `${safe.map((path) => `${parent}:${path}`).join("\n")}\n` });
-		const lines = batch.stdout.split("\n");
-		safe.forEach((path, index) => {
-			// `<oid> blob <size>` for a file at that path; `<parent>:<path> missing` (or a git error) otherwise.
-			exists.set(path, batch.rc === 0 && /^\S+ \S+ \d+$/.test((lines[index] ?? "").trim()));
-		});
-	}
-	return (path: string) => exists.get(path) === true;
-}
-
-/**
- * The coverage check against the resolved parent commit and the run's own owned paths (a `run --paths` override
- * applies, exactly as it does at land). With no parent, every named file counts as new (fail closed).
- */
-export async function acceptanceUncoveredAtParent(env: Env, repo: string, bead: string, paths: string[], boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string[]> {
-	if (paths.length === 0) return [];
-	if (parent === null) return acceptancePathsUncovered(paths, boxes, bead, () => false);
-	const named = new Set<string>();
-	for (const box of boxes) for (const path of acceptanceNamedPaths(box.cmd)) named.add(path);
-	return acceptancePathsUncovered(paths, boxes, bead, await acceptanceFilesAtParent(env, repo, parent, [...named], timeoutS));
 }
 
 function beadRow(doc: unknown): Record<string, unknown> {
@@ -3165,6 +3000,8 @@ export function admissibility(fields: BeadFields, preview?: PreviewContext): Leg
 			+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
 	if (preview !== undefined) return checkPipelineSpec(fields, preview, control);
+	const derivedProblem = derivationRefusal(fields.paths, fields.derivation);
+	if (derivedProblem !== null) return { ok: false, reason: derivedProblem };
 	const [first] = specIssues(fields, control);
 	return first === undefined ? { ok: true } : { ok: false, reason: first.detail };
 }
@@ -6006,6 +5843,12 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 		// built from the bead's own fields only, never by a model.
 		const parent = opts.parent ?? await resolveParent(env, opts.repo, timeoutS);
 		const fields = await readBeadFields(env, opts.bead, timeoutS);
+		// DERIVEPATHS1: a bead with no `paths:` line owns the files its acceptance names at the parent.
+		if ((opts.paths ?? fields.paths).length === 0) {
+			const derivation = await acceptanceDerivation(env, opts.repo, fields.acceptance.boxes, parent, timeoutS);
+			fields.derivation = derivation;
+			if (derivation.missing.length === 0 && derivation.named > 0) fields.paths = derivation.paths;
+		}
 		const roles = ["builder", "reviewer", "verifier"] as const;
 		const config = opts.requireDistinctReviewLab || roles.some(role => roleModelOverride(role, opts, env) === undefined)
 			? modelLabsFor(env) : null;
@@ -6020,7 +5863,7 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			const selected = selectDistinctReviewerModel(models.builder[0] as string, models.reviewer, reviewLabRules);
 			if (selected.index > 0) models.reviewer.unshift(...models.reviewer.splice(selected.index, 1));
 		}
-		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, attempt: nextAttempt ?? opts.attempt }, env, seat, lead, models, reviewLabRules);
+		ledger = newLedger({ ...opts, parent, paths: opts.paths ?? fields.paths, derived: fields.derivation?.entries, attempt: nextAttempt ?? opts.attempt }, env, seat, lead, models, reviewLabRules);
 		armSeatLedger(ledger);
 		// `--paths` widens what the run owns, exactly as it does for the ledger and at land.
 		fields.newPaths = await acceptanceUncoveredAtParent(env, opts.repo, opts.bead, opts.paths ?? fields.paths, fields.acceptance.boxes, parent, timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(env, opts.repo, fields.plantParentDecl, fields.acceptance.boxes, parent, timeoutS);
@@ -6753,6 +6596,13 @@ async function runCheck(request: ParsedCommand): Promise<CliOk> {
 		const paths = csvFlag(request, "--paths");
 		if (paths.length > 0) fields.paths = paths;
 		if (input.parent === "") return reply(admissibility(fields, input));
+		if (fields.paths.length === 0) {
+			const derivation = await acceptanceDerivation(env, input.repo, fields.acceptance.boxes, input.parent, timeoutS);
+			fields.derivation = derivation;
+			const problem = derivationRefusal(fields.paths, derivation);
+			if (problem !== null) return reply(previewRefusal([{ code: "OWNED_PATHS", field: "paths", detail: problem }], input));
+			fields.paths = derivation.paths;
+		}
 		fields.newPaths = await acceptanceUncoveredAtParent(env, input.repo, input.bead, fields.paths, fields.acceptance.boxes, input.parent, timeoutS);
 		fields.plantParentProblem = await plantedParentProblemAtParent(env, input.repo, fields.plantParentDecl, fields.acceptance.boxes, input.parent, timeoutS);
 		return reply(admissibility(fields, { ...input, packets: packetProbes({ ...input, paths: fields.paths }, fields.acceptance, input.resultDir) }));
@@ -6834,7 +6684,8 @@ async function runOne(request: ParsedCommand): Promise<CliOk> {
 			boardChannel: base.boardChannel,
 			env: base.env,
 		});
-		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
+		const derived = readLedger(result.ledgerPath)?.derivedPaths ?? [];
+		return { code: 0, data: { overall: result.state, bead: result.bead, state: result.state, landed: result.landedSha, verifier: result.verifierOutcome, tokens: result.tokensTotal, detail: result.detail, ledger: result.ledgerPath, ...(derived.length === 0 ? {} : { paths_derived: derived }), ...(result.deferred === undefined ? {} : { deferred: result.deferred }) }, verification: "PERFORMED" };
 	} catch (error) {
 		if (error instanceof PipelineRefusal) {
 			if (error.code === "OMP_NOT_FOUND" || error.code === "MODEL_REQUIRED" || error.code === "MODEL_LABS_INVALID" || error.code === "NO_SEAT_IDENTITY" || error.code === "MISSING_FLAG" || error.code === "INVALID_FLAG" || error.code === "INVALID_BEAD" || error.code === "INVALID_BUDGET" || error.code === "PARENT_UNRESOLVED" || error.code === "NEW_ATTEMPT_REFUSED") {
@@ -7170,6 +7021,11 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 					continue;
 				}
 				unreadable.delete(id);
+				if (fields.paths.length === 0) {
+					const derivation = await acceptanceDerivation(base.env, repo, fields.acceptance.boxes, parent, base.timeoutS);
+					fields.derivation = derivation;
+					if (derivation.missing.length === 0 && derivation.named > 0) fields.paths = derivation.paths;
+				}
 				fields.newPaths = await acceptanceUncoveredAtParent(base.env, repo, id, fields.paths, fields.acceptance.boxes, parent, base.timeoutS); fields.plantParentProblem = await plantedParentProblemAtParent(base.env, repo, fields.plantParentDecl, fields.acceptance.boxes, parent, base.timeoutS);
 				const admiss = admissibility(fields);
 				if (!admiss.ok) {

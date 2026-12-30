@@ -110,18 +110,33 @@ test("a bead whose box names its own changelog fragment must declare the fragmen
 	expect(spawns(h, "ompkit-vq5", "builder")).toBe(0);
 }, fixtureDeadlineS(240) * 1000);
 
-test("admittance preserves existing shapes: a bead with no declared paths is exempt, and a box that names no file is exempt", async () => {
+test("admittance: a no-paths bead is admitted or refused by what its acceptance names, never exempt", async () => {
 	const h = await makeHarness();
-	// No declared paths: the diff paths are reserved post-review, so no escape is possible.
+	// No declared paths: DERIVEPATHS1 derives them from the acceptance. This acceptance names tests/x.test.ts, src/x.ts
+	// and the src/work.txt its test probes; the fixture's parent has no tests/ or src/ directory, so the names are typos
+	// by the derivation's rule and the bead is refused naming them — never admitted on a partial match.
 	h.mkBead("kit-vq3", { boxes: MISSING, paths: null });
-	await h.run("run", flags(h, "kit-vq3"));
-	expect(ledgerOf(h, "kit-vq3").events.join("\n")).not.toContain("not admissible");
+	expect((await h.run("run", flags(h, "kit-vq3"))).data["state"]).toBe("BLOCKED:needs-spec");
+	const events = ledgerOf(h, "kit-vq3").events.join("\n");
+	expect(events).toContain("not admissible");
+	expect(events).toContain("tests/x.test.ts");
+	expect(events).toContain("directories that do not exist");
+	expect(spawns(h, "kit-vq3", "builder")).toBe(0);
 
-	expect(mod.admissibility(fieldsOf(["- [ ] [a] [build] control: it runs: `true` -> rc 0", "- [ ] [b] [build] planted: it fails: `false` -> rc 1"], [])).ok).toBe(true);
-	expect(mod.admissibility(fieldsOf([
+	// The path SOURCE is what admits: a declaration, or a derivation that names files. Fields with neither (an older
+	// caller, a declared line, a `--paths` override) keep today's shape, and a derivation that names a typo is refused.
+	const noFiles = fieldsOf([
 		"- [ ] [a] [build] control: it runs: `true` -> rc 0",
 		"- [ ] [b] [build] planted: it fails: `false` -> rc 1",
-	], ["src/x.ts"])).ok).toBe(true);
+	], []);
+	expect(mod.admissibility(noFiles).ok).toBe(true);
+	expect(mod.admissibility({ ...noFiles, derivation: { paths: ["tests/x.test.ts"], entries: [{ path: "tests/x.test.ts", basis: "creates" }], creates: ["tests/x.test.ts"], missing: [], named: 1 } }).ok).toBe(true);
+	expect(mod.admissibility({ ...noFiles, derivation: { paths: [], entries: [], creates: [], missing: ["src/x.ts"], named: 1 } })).toEqual({ ok: false, reason: expect.stringContaining("src/x.ts") });
+	// A declared line is a source on its own, even for a file the build creates.
+	expect(mod.admissibility(fieldsOf([
+		"- [ ] [a] [build] control: the new test passes: `bun test ./tests/x.test.ts` -> rc 0",
+		"- [ ] [b] [build] planted: it fails: `false` -> rc 1",
+	], ["tests/x.test.ts"])).ok).toBe(true);
 }, fixtureDeadlineS(240) * 1000);
 
 test("declared-path coverage: a directory declared with a trailing `/` covers its files, a bare path is a file, and a recorded new path is refused naming it", () => {

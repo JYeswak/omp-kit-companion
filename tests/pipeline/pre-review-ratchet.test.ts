@@ -134,7 +134,7 @@ function closed(data: Record<string, unknown>): string {
 test("the builder packet requires commit-preflight rc 0 before committing", async () => {
 	const h = await makeHarness();
 	installWrapper(h);
-	h.mkBead("ompkit-rt1", { paths: null });
+	h.mkBead("ompkit-rt1");
 	const data = await runPipeline(h, "ompkit-rt1", h.parent);
 	expect(closed(data)).toMatch(/^CLOSED/);
 	const text = readFileSync(join(h.dir, "prompt-TestSeat-builder-ompkit-rt1.md"), "utf8");
@@ -156,7 +156,7 @@ test("a candidate the parent's ratchet refuses goes back to the builder with the
 	const h = await makeHarness();
 	installWrapper(h);
 	const { parent, argvLog } = parentWithRatchet(h);
-	h.mkBead("ompkit-rt2", { paths: null });
+	h.mkBead("ompkit-rt2");
 	const data = await runPipeline(h, "ompkit-rt2", parent);
 	expect(closed(data)).toMatch(/^CLOSED/);
 	const ledger = JSON.parse(readFileSync(join(h.resultDir, "ompkit-rt2.json"), "utf8")) as PipelineLedger;
