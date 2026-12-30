@@ -21,6 +21,11 @@
 # against and the blob id of the gate file itself. pre-push-gate.sh reuses a record only when the
 # pushed tip matches every one of them, so committing and then publishing runs the gate once.
 #
+# COMMITADMISSION1 (ompkit-commit-admission-t1qyz): an exact sole-parent advance on main whose
+# parent/base is enrolled in the bounded admission policy runs the parent-owned bounded source
+# admission instead of the test-bearing mirror. Its typed record is mode-discriminated; it is
+# neither the legacy commit-gate PASS nor a release PASS.
+#
 # OVNFSCOMMIT1: an ovnfs checkout is pinned detached at its base commit. Admit only a
 # checkout whose local ovnfs binding names a source and whose pinned base is its local
 # refs/remotes/origin/main; an unbound or stale-base checkout gets a typed refusal. A
@@ -263,9 +268,36 @@ message_id=$(git stripspace < "$msg" | git hash-object --stdin) || exit 1
 key=$(printf 'commit-gate-v1\n%s\n%s\n%s\n%s\n%s\n' "$tree" "$head" "$base" "$message_id" "$gate_id" | git hash-object --stdin) || exit 1
 records="$(git rev-parse --absolute-git-dir)/omp-kit/commit-gate-pass"
 diagnostic=$(printf 'commit-gate-prepared-v1\n%s\n' "$message_id" | git hash-object --stdin) || exit 1
+# Enrolled bounded admission: exact parent/base, main advance, parent-owned policy marker, installed
+# mirror. Bind the record to every verdict input and discriminate its mode from the legacy record.
+policy_id=$(git rev-parse -q --verify "$base:scripts/fresh-gate.sh" 2>/dev/null) || policy_id=
+admission_eligible=0
+if [ "$head" = "$base" ] && [ -n "$policy_id" ] && [ "${PRE_PUSH_FULL_SUITE:-release}" != push ] \
+	&& git cat-file blob "$policy_id" 2>/dev/null | grep -Fxq '# omp-kit land-admission v1'; then
+	admission_eligible=1
+fi
+admission_key=
+if [ "$admission_eligible" = 1 ]; then
+	admission_key=$(printf 'commit-gate-admission-v1\nmode=admission\n%s\n%s\n%s\n%s\n%s\n%s\n' "$tree" "$head" "$base" "$message_id" "$gate_id" "$policy_id" | git hash-object --stdin) || admission_key=
+	[ -n "$admission_key" ] || admission_eligible=0
+fi
+admission_record() {
+	[ -f "$1" ] || return 1
+	grep -Fxq 'mode=admission' "$1" 2>/dev/null || return 1
+	grep -Fxq "tree=$tree" "$1" 2>/dev/null || return 1
+	grep -Fxq "parent=$head" "$1" 2>/dev/null || return 1
+	grep -Fxq "base=$base" "$1" 2>/dev/null || return 1
+	grep -Fxq "message=$message_id" "$1" 2>/dev/null || return 1
+	grep -Fxq "mirror=$gate_id" "$1" 2>/dev/null || return 1
+	grep -Fxq "policy=$policy_id" "$1" 2>/dev/null || return 1
+}
 if [ "$prepare" -eq 0 ]; then
 	if [ -f "$records/$key" ]; then
 		echo "commit-gate: VERIFIED prepared tree $tree" >&2
+		exit 0
+	fi
+	if [ "$admission_eligible" = 1 ] && [ -n "$admission_key" ] && admission_record "$records/admission-$admission_key"; then
+		echo "commit-gate: VERIFIED prepared tree $tree (bounded admission)" >&2
 		exit 0
 	fi
 	if [ -f "$records/prepared-$diagnostic" ]; then
@@ -288,16 +320,50 @@ candidate=$(git commit-tree "$tree" -p "$head" -F "$msg") || { echo "commit-gate
 url=$(git remote get-url origin 2>/dev/null) || url=
 started=$(date +%s)
 rc=0
+admission_request=0
+[ "$admission_eligible" = 1 ] && admission_request=1
 # OMP_KIT_RELEASE_VERDICT=0: a green push gate starts the release's full suite for the pushed sha;
 # the candidate here is an unreferenced object that may never ship, so no suite starts for it.
 # Fast-only commit path: test selection belongs to GitHub Actions; older
 # installed gates ignore the env form and keep running the full gate.
-printf 'refs/heads/main %s refs/heads/main %s\n' "$candidate" "$base" | OMP_KIT_RELEASE_VERDICT=0 FRESH_GATE_FAST_ONLY=1 "$gate" origin "$url" || rc=$?
+printf 'refs/heads/main %s refs/heads/main %s\n' "$candidate" "$base" | \
+	OMP_KIT_RELEASE_VERDICT=0 FRESH_GATE_FAST_ONLY=1 OMP_KIT_COMMIT_ADMISSION="$admission_request" "$gate" origin "$url" \
+	>"$work/gate.out" 2>"$work/gate.err" || rc=$?
+cat "$work/gate.out"
+cat "$work/gate.err" >&2
 took=$(( $(date +%s) - started ))
+if [ "$admission_request" = 1 ] && [ "$rc" -eq 0 ]; then
+	expected_admission="FRESH-GATE: ADMISSION PASS commit=$candidate base=$base"
+	admission_passes=$(grep -Fxc "$expected_admission" "$work/gate.out" 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+	if [ "$admission_passes" != 1 ] \
+		|| grep -Eq '^FRESH-GATE: (GREEN|COMPLETION|VERDICT REUSED)\b' "$work/gate.out"; then
+		printf 'commit-gate: REFUSED enrolled admission did not return an authentic bounded ADMISSION PASS for %s against origin/main %s; no legacy or release PASS is substituted\n' "$candidate" "$(printf '%s' "$base" | cut -c1-10)" >&2
+		rc=1
+	fi
+fi
 if [ "$rc" -ne 0 ] || [ "$agg_failed" -ne 0 ]; then
 	if [ "$agg_failed" -ne 0 ]; then rc=1; fi
 	printf 'commit-gate: REFUSED in %ss: the push gate refuses this commit against origin/main %s, so it would block every later commit on main. Fix the finding above and commit again.\n' "$took" "$(printf '%s' "$base" | cut -c1-10)" >&2
 	exit "$rc"
+fi
+if [ "$admission_request" = 1 ]; then
+	printf 'commit-gate: ADMITTED in %ss (bounded parent admission on the staged commit against origin/main %s)\n' "$took" "$(printf '%s' "$base" | cut -c1-10)" >&2
+	mkdir -p "$records" || exit 1
+	find "$records" -type f -mtime +1 -delete 2>/dev/null || :
+	{
+		printf 'mode=admission\n'
+		printf 'tree=%s\n' "$tree"
+		printf 'parent=%s\n' "$head"
+		printf 'base=%s\n' "$base"
+		printf 'message=%s\n' "$message_id"
+		printf 'mirror=%s\n' "$gate_id"
+		printf 'policy=%s\n' "$policy_id"
+		printf 'recorded=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	} > "$work/pass" || exit 1
+	mv "$work/pass" "$records/admission-$admission_key" || exit 1
+	printf '%s %s %s\n' "$tree" "$head" "$base" > "$work/prepared" || exit 1
+	mv "$work/prepared" "$records/prepared-$diagnostic" || exit 1
+	exit 0
 fi
 printf 'commit-gate: GREEN in %ss (push gate on the staged commit against origin/main %s)\n' "$took" "$(printf '%s' "$base" | cut -c1-10)" >&2
 # Same push-reuse key as before. Publish atomically only after a complete PASS;

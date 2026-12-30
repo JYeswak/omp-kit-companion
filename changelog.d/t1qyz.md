@@ -1,0 +1,1 @@
+- Exact sole-parent main commits whose base is enrolled in bounded admission now share one authenticated parent-owned admission across commit and push, while other commits keep the full range and test guards and short admission is never treated as a legacy or release pass.

@@ -13,23 +13,13 @@ done
 IFS=' '
 read -r local_ref local_sha remote_ref remote_sha || exit 0
 : "${remote_ref:-}"
-# GATESCR1 (ompkit-fp72.40): the ref line above is the only stdin the gate reads. Every step after
-# it, every checker contract and every suite fresh-gate runs, gets /dev/null: a test that reads
-# stdin (omp -p's readPipedInput, a prompt, a credential helper) then sees EOF instead of blocking
-# forever on a pipe whose writer never closes (a harness with pty off, a hand-fed hook).
+# GATESCR1: the ref line is the only stdin; every checker and suite gets /dev/null instead of a writerless pipe.
 exec </dev/null
-# An inherited FRESH_GATE_SKIP_REGEX must never leak into a main judgment: a
-# caller-side export would otherwise skip the regex budget on main. Clear it
-# first, then set it only for scratch measurement refs.
+# An inherited FRESH_GATE_SKIP_REGEX must never skip the regex budget on main; only scratch refs set it below.
 unset FRESH_GATE_SKIP_REGEX
-# ttsr-harness resolves repo-relative case paths against OMP_KIT_CASE_CWD (76a722f2). The
-# archive below lives under var/agent-tmp or, inside an ovnfs checkout, the local gate-work
-# fallback (OVNFSARCHIVE1), so without this every case path looks like scratch
-# and scratch-is-not-a-home fires on real repo files (cases 375/376 RED, 2026-10-08).
+# ttsr-harness resolves repo-relative case paths against OMP_KIT_CASE_CWD (76a722f2), not the archive root.
 export OMP_KIT_CASE_CWD="$ROOT"
-# Scratch measurement refs skip ONLY the regex-budget judgment (the budget is
-# judged on CI for the release candidate); every other check still runs, and
-# main pushes are still fully judged.
+# Scratch measurement refs skip only the regex-budget judgment; every other check and all main pushes are judged.
 case "${remote_ref:-}" in
 	refs/heads/scratch/*) export FRESH_GATE_SKIP_REGEX="scratch measurement ref; main pushes still judged" ;;
 esac
@@ -39,14 +29,8 @@ esac
 case "${local_sha:-}" in
 	''|0000000000000000000000000000000000000000) exit 0 ;;
 esac
-# Each extract lives inside a reaper-owned dir (ompkit-fp72.40): the name carries this shell's pid
-# and .owner records it, so a gate killed by SIGKILL (which skips the trap) leaves a dir the scratch
-# reaper takes once this pid is dead, instead of an ownerless tree held for 72 h.
-# OVNFSARCHIVE1 (ompkit-z0ck6): an ovnfs checkout has a .git FILE and its var/agent-tmp is on the
-# ovnfs mount (no exclusive rename), so a suite exported there fails every mount-sensitive test
-# (extensions/fleet-guard.test.ts 27/11 vs 38/0 on a local copy). Such a checkout stages its
-# archive on the local gate-work fallback; local main and clean exports keep ROOT/var/agent-tmp.
-# Git worktrees and submodules also carry a .git file and relocate too - harmless, and swept below.
+# Each extract is a reaper-owned dir (ompkit-fp72.40); .owner records this pid so the reaper can take it.
+# OVNFSARCHIVE1: a checkout with a .git FILE stages on the local gate-work fallback, not the ovnfs mount.
 archive_base() {
 	if [ -f "$ROOT/.git" ]; then
 		printf '%s\n' "${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}"
@@ -79,10 +63,7 @@ owned_dir() {
 archive_root=""
 base_root=""
 gate_red=0
-# Every non-directory goes (files, symlinks, sockets): a symlink left by a test fixture kept
-# its parents non-empty, so the whole extract survived (pre-push-gate.vx9qma, 2026-10-12).
-# A red gate keeps its log: archive_root/gate.log and .owner survive, everything else goes, so the
-# failure can be read after the push is refused and the reaper still owns the dir (ompkit-fp72.40).
+# Cleanup removes files, symlinks and sockets; a red gate keeps only gate.log and .owner for reading.
 cleanup() {
 	for dir in ${archive_root:+"$archive_root"} ${base_root:+"$base_root"}; do
 		[ -d "$dir" ] || continue
@@ -156,12 +137,7 @@ case "${remote_ref:-}:${remote_sha:-}" in
 		fi
 		main_tip=$(printf '%s\n' "$main_advertisement" |
 			awk -F '\t' 'NF == 2 && $2 == "refs/heads/main" && length($1) == 40 && $1 ~ /^[0-9a-f]+$/ { print $1 }')
-		# WIPBEHIND1: a merge queue accepts a candidate that is BEHIND the tip and
-		# refuses only a DIVERGED one. The old predicate required the live tip to be
-		# an ancestor of the candidate, which a fleet landing faster than a gate can
-		# run can never satisfy: main moved three times in the twenty minutes it took
-		# to observe one. Land still re-parents and re-gates the successor, so a
-		# behind-but-clean candidate is retested on the composed tip either way.
+		# WIPBEHIND1: a merge queue accepts a BEHIND candidate; land re-parents and re-gates the successor.
 		if [ -z "$main_tip" ]; then
 			printf 'pre-push-gate: WIP_BASE_UNAVAILABLE: destination main advertisement had no main ref; nothing was pushed\n' >&2
 			exit 1
@@ -169,10 +145,7 @@ case "${remote_ref:-}:${remote_sha:-}" in
 		if git -C "$ROOT" merge-base --is-ancestor "$main_tip" "$local_sha" 2>/dev/null; then
 			base_ref=$main_tip # the candidate already contains the live tip
 		elif git -C "$ROOT" merge-base "$main_tip" "$local_sha" >/dev/null 2>&1; then
-			# PUSHBEHIND1: a behind candidate's patch is merge-base..candidate, not
-			# destination-main..candidate (that is main's landed changes reversed).
-			# Keep destination main as the trusted checker archive, but judge the
-			# candidate's own range against the merge-base.
+			# PUSHBEHIND1: judge the behind candidate's merge-base..candidate range; destination main stays the trusted archive.
 			trusted_ref=$main_tip
 			base_ref=$(git -C "$ROOT" merge-base "$main_tip" "$local_sha") || { printf 'pre-push-gate: cannot find merge base with destination main\n' >&2; exit 1; }
 		else
@@ -186,9 +159,7 @@ case "${remote_ref:-}:${remote_sha:-}" in
 		;;
 	*) base_ref=$remote_sha ;;
 esac
-# Pre-push only wakes the reconciler. It confirms first-parent origin/main
-# after transport and durably requests every landed commit, not just this tip.
-# OMP_KIT_RELEASE_VERDICT=0 opts out. Output stays in the repository's gate log.
+# Pre-push wakes the reconciler to confirm origin/main and request every landed commit; OMP_KIT_RELEASE_VERDICT=0 opts out.
 start_release_verdict() {
 	if [ "${OMP_KIT_RELEASE_VERDICT:-1}" != 0 ] && [ "${remote_ref:-}" = refs/heads/main ] \
 		&& [ -n "$log_git" ] && [ -n "${local_sha:-}" ] && [ -f "$ROOT/scripts/release-verdict.sh" ] \
@@ -203,13 +174,7 @@ start_release_verdict() {
 		fi
 	fi
 }
-# COMMITPARITY1 (ompkit-9d9fx): the commit-msg member check-commit-gate.sh runs this same file on the
-# commit being made and records a green run under a key binding the tree, the single parent, the
-# message as stored (git stripspace), the origin/main it was judged against and this file's blob id.
-# A pushed tip that matches a record on every one of them was already judged by this gate against this
-# remote main, so the push reuses that verdict instead of judging the same commit twice. Any miss (a
-# moved remote, another message, an edited gate, a merge or root commit, PRE_PUSH_FULL_SUITE=push)
-# runs the full gate below.
+# COMMITPARITY1 (ompkit-9d9fx): the commit gate records tree, parent, normalized message, base and mirror blob; any mismatch runs the full gate.
 if [ -n "${base_ref:-}" ] && [ "$base_ref" = "${remote_sha:-}" ] && [ "${PRE_PUSH_FULL_SUITE:-release}" != push ]; then
 	reuse_parents=$(git -C "$ROOT" rev-list --parents -n 1 "$local_sha" 2>/dev/null) || reuse_parents=
 	reuse_parent=${reuse_parents#* }
@@ -227,15 +192,42 @@ if [ -n "${base_ref:-}" ] && [ "$base_ref" = "${remote_sha:-}" ] && [ "${PRE_PUS
 		fi
 	fi
 fi
-# GATESCR1 (ompkit-fp72.40): an interrupted run is red, not clean. The HUP/INT/TERM handler marks
-# the run red BEFORE cleanup, so the failed parent keeps exactly .owner + gate.log while the
-# extract tree is removed. Every descendant (fresh-gate, omp-kit heavy, bun and their children,
-# including any that lead their own process group) is stopped first, so nothing recreates or holds
-# the tree after cleanup and the handler finishes instead of waiting on a hung suite.
-# stop_descendants: TERM the whole tree under this shell, snapshotted before any signal (a parent
-# that dies first reparents its children to init, out of reach), plus every separate process group
-# one of them leads; after a 5 s grace, KILL what is still running. Only processes this gate
-# started are touched: the tree is rooted at $$ and the shell's own group (git's) is never signaled.
+# COMMITADMISSION1 (ompkit-commit-admission-t1qyz): exact sole-parent enrolled main advances
+# reuse a mode-discriminated parent-owned admission record only after all range checks.
+log_git=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || log_git=
+admission_mode=0 admission_reuse=0 admission_eligible=0 admission_key='' admission_tree='' admission_message='' admission_mirror='' admission_policy=''
+admission_record_valid() {
+	[ -f "$1" ] || return 1
+	for admission_field in "mode=admission" "tree=$admission_tree" "parent=$base_ref" "base=$base_ref" "message=$admission_message" "mirror=$admission_mirror" "policy=$admission_policy"; do
+		grep -Fxq "$admission_field" "$1" 2>/dev/null || return 1
+	done
+}
+if [ -n "${base_ref:-}" ] && [ "$base_ref" = "${remote_sha:-}" ] && [ "${PRE_PUSH_FULL_SUITE:-release}" != push ] && [ "${local_ref:-}" = refs/heads/main ] && [ "${remote_ref:-}" = refs/heads/main ]; then
+	admission_parents=$(git -C "$ROOT" rev-list --parents -n 1 "$local_sha" 2>/dev/null) || admission_parents=
+	admission_parent=${admission_parents#* }
+	case "$admission_parent" in *' '*|"$admission_parents") admission_parent= ;; esac
+	if [ "$admission_parent" = "$base_ref" ]; then
+		admission_tree=$(git -C "$ROOT" rev-parse -q --verify "$local_sha^{tree}" 2>/dev/null) || admission_tree=
+		admission_message=$(git -C "$ROOT" cat-file commit "$local_sha" 2>/dev/null | sed '1,/^$/d' | git -C "$ROOT" stripspace | git -C "$ROOT" hash-object --stdin) || admission_message=
+		admission_mirror=$(git -C "$ROOT" hash-object -- "$0" 2>/dev/null) || admission_mirror=
+		admission_policy=$(git -C "$ROOT" rev-parse -q --verify "$base_ref:scripts/fresh-gate.sh" 2>/dev/null) || admission_policy=
+		if [ -n "$admission_tree" ] && [ -n "$admission_message" ] && [ -n "$admission_mirror" ] && [ -n "$admission_policy" ] && git -C "$ROOT" cat-file blob "$admission_policy" 2>/dev/null | grep -Fxq '# omp-kit land-admission v1'; then
+			admission_key=$(printf 'commit-gate-admission-v1\nmode=admission\n%s\n%s\n%s\n%s\n%s\n%s\n' "$admission_tree" "$base_ref" "$base_ref" "$admission_message" "$admission_mirror" "$admission_policy" | git -C "$ROOT" hash-object --stdin) || admission_key=
+			[ -n "$admission_key" ] && admission_eligible=1
+		fi
+	fi
+fi
+if [ "${OMP_KIT_COMMIT_ADMISSION:-0}" = 1 ]; then
+	if [ "$admission_eligible" != 1 ]; then
+		printf 'pre-push-gate: REFUSED stale or ineligible commit admission request: exact sole-parent enrolled main advance required (base %s)\n' "${base_ref:-none}" >&2
+		exit 1
+	fi
+	admission_mode=1
+elif [ "$admission_eligible" = 1 ] && [ -n "$admission_key" ] && [ -n "$log_git" ] && admission_record_valid "$log_git/omp-kit/commit-gate-pass/admission-$admission_key"; then
+	admission_reuse=1 admission_mode=1
+fi
+# GATESCR1: an interrupted run is red; stop_descendants TERMs every descendant and group this gate started,
+# then KILLs survivors after a 5 s grace, so cleanup never waits on a hung suite and keeps only .owner + gate.log.
 # shellcheck disable=SC2329,SC2317
 stop_descendants() {
 	tree=$(ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$$" '
@@ -276,15 +268,7 @@ on_signal() {
 	cleanup
 	exit "$1"
 }
-# GATESCR1 start-up sweep: a gate killed by SIGKILL (or by its parent before the handler finished)
-# leaves its extract behind. Each run first removes the extracts in this repo's var/agent-tmp - or in
-# the local gate-work fallback when the checkout's .git is a file (OVNFSARCHIVE1) - whose
-# recorded gate pid is no longer that process AND that no process holds open (lsof +D, bounded),
-# logging each removal. Only the gate's own naming class is considered (pre-push-gate.<pid>.*,
-# pre-push-gate-base.<pid>.*, fresh-gate.*), with the pid from .owner, or from the name when a run
-# died before writing .owner; ownerless dirs without a pid stay with the scratch reaper. A pid
-# recorded before this boot is not trusted as alive (pid reuse): such a dir goes only on the
-# no-holder test plus the naming class. A red record (.owner + gate.log, no extract) is kept.
+# GATESCR1 start-up sweep: remove dead gate extracts in this gate's naming class when no process holds them (bounded lsof +D); keep red records (.owner + gate.log).
 SWEEP_LSOF_TICKS=${OMP_KIT_GATE_SWEEP_LSOF_TICKS:-300}
 # shellcheck disable=SC2329,SC2317
 epoch_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0\n'; }
@@ -384,12 +368,7 @@ while IFS= read -r path; do
 done <<EOF
 $changed
 EOF
-# GATE1-B: only a change to executable judging inputs needs a second fresh
-# gate. This set comes from fresh-gate's phases, the adapter's policy/contract
-# runners and suite-metrics.py's JUDGING_FILES, not the candidate's selector.
-# src is compiled into the CLI (including heavy); tests are dynamically selected
-# and may source helpers/fixtures. Keep their whole input trees authoritative.
-# Data under rules/cases is judged by the unchanged candidate gate, not executed.
+# GATE1-B: only executable judging-input changes need the second fresh gate; rules/cases data is judged, never executed.
 base_gate_changed=0
 while IFS= read -r gate_path; do
 	case "$gate_path" in
@@ -422,11 +401,7 @@ if [ -n "${base_ref:-}" ]; then
 	git -C "$ROOT" archive "$trusted_base" | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
 	gate_scripts="$base_archive"
 fi
- # PUSHIDENTITY1 (ompkit-fp72.135.3.75): the push hook resolves the pushing
- # seat FIRST, before any judging stage. An unidentified push is refused here,
- # with its remedy, instead of failing deep in the gate. The checker comes
- # from the base archive like every other range checker, so a candidate cannot
- # weaken it; skipped until the base archive carries it (first landing).
+ # PUSHIDENTITY1: resolve the pushing seat first from the base archive; refuse an unidentified push before judging.
  if [ ! -f "$gate_scripts/scripts/check-push-identity.sh" ]; then
  	printf 'SKIP push-identity: checker absent from base archive\n' >&2
  else
@@ -467,9 +442,7 @@ if [ -n "${base_ref:-}" ]; then
 		fi
 	fi
 fi
-# TEMPGATE1 (ompkit-dhmzg): the pushed range adds no temp creation outside kitlib (range ratchet:
-# untouched sites never block, new ones always do). Bounded by pysafe.py run; the checker comes
-# from the base archive like regexploit below. Skipped until the base archive carries it (first landing).
+# TEMPGATE1 (ompkit-dhmzg): the pushed range adds no temp creation outside kitlib; bounded by pysafe.py from the base archive.
 if [ ! -f "$gate_scripts/scripts/tempsafe_check.py" ]; then
 	printf 'SKIP tempsafe-range: checker absent from base archive\n' >&2
 else
@@ -482,9 +455,7 @@ else
 		exit "$rc"
 	fi
 fi
-# KITLIB-RATCHET (ompkit-qwqh1): the pushed range adds no hand-rolled copy of a kitlib primitive
-# (raw-spawn: a spawn outside kitlib_run.run / run(), a call-site `timeout N`). Same range ratchet,
-# bound and base-archive source as tempsafe-range; skipped until the base archive carries it.
+# KITLIB-RATCHET (ompkit-qwqh1): the pushed range adds no hand-rolled kitlib primitive (raw-spawn/timeout).
 if [ ! -f "$gate_scripts/scripts/kitlib_ratchet.py" ]; then
 	printf 'SKIP kitlib-range: checker absent from base archive\n' >&2
 else
@@ -497,9 +468,7 @@ else
 		exit "$rc"
 	fi
 fi
-# BRINITPIN1: new pushed-range br init sites must bind to the fixture's own
-# tracker, because an unpinned init walks upward and locks an ancestor database.
-# Run the base-archive checker so its policy cannot be changed by the candidate.
+# BRINITPIN1: new pushed-range br init sites must bind the fixture's own tracker; the base-archive checker owns policy.
 if [ ! -f "$gate_scripts/scripts/br_init_check.py" ]; then
 	printf 'SKIP br-init-range: checker absent from base archive\n' >&2
 else
@@ -543,11 +512,7 @@ checker_contracts() {
 		printf 'pre-push-gate: missing trusted bounded suite executor\n' >&2
 		exit 1
 	fi
-	# GATESPEED1 (ompkit-774u.71, J-2026-10-31-09): a candidate contract runs only when the pushed
-	# paths reach it. Measured 2026-10-31: the twelve contracts took 366 s serially on every push
-	# (pre-push-gate.test.sh 243 s, full-suite-verdict-incomplete.test.sh 73 s) whatever changed.
-	# Selection uses the base archive's affected-tests.ts, which the candidate cannot change; when
-	# there is no base or the selection fails, every contract runs, as before.
+	# GATESPEED1: run only contracts reached by pushed paths via the base archive's affected-tests.ts; selection failure runs all.
 	contract_select=""
 	contract_selected=0
 	contract_run=""
@@ -592,10 +557,7 @@ do
 	fi
 	contract_run="$contract_run $checker_test"
 done
-# GATESPEED1 (J-2026-10-31-09, under 1 minute): reached contracts are planned against what is left
-# of the push budget, like the focused tests, and the rest are deferred by name to the release's full
-# suite. Mandatory, whatever the budget: a contract whose own test file changed, and the gate's own
-# two contracts when a gate script changed, so a broken gate can never judge the pushes after it.
+# GATESPEED1: plan reached contracts against the push budget; changed-test and gate-own contracts are mandatory.
 if [ "$contract_selected" = 1 ] && [ -n "$contract_run" ]; then
 	contract_mandatory=""
 	contract_optional=""
@@ -670,7 +632,7 @@ for checker_test in $contract_run; do
 done
 [ "$contract_red" = 0 ] || exit "$contract_red"
 }
-if [ "$gate_scripts" != "$archive" ]; then
+if [ "$gate_scripts" != "$archive" ] && [ "${admission_mode:-0}" != 1 ]; then
 	checker_contracts "$gate_scripts" base
 fi
 # COMMIT1: every pushed non-merge commit names a bead id that exists in the
@@ -722,6 +684,34 @@ elif [ -n "${base_ref:-}" ]; then
 	fi
 else
 	printf 'SKIP doc-drift: no base to range against\n' >&2
+fi
+if [ "${admission_mode:-0}" = 1 ]; then
+	if [ "${admission_reuse:-0}" = 1 ]; then
+		printf 'FRESH-GATE: VERDICT REUSED commit-admission PASS commit=%s tree=%s base=%s record=%s\n' "$local_sha" "$admission_tree" "$base_ref" "$admission_key"
+		exit 0
+	fi
+	admission_script="$base_archive/scripts/fresh-gate.sh"
+	admission_runner="$base_archive/scripts/pysafe.py"
+	if [ ! -f "$admission_script" ] || [ ! -f "$admission_runner" ] || [ "$(git -C "$ROOT" hash-object -- "$admission_script" 2>/dev/null)" != "$admission_policy" ]; then
+		printf 'RED commit-admission: parent policy gate or bounded runner missing or does not match %s\n' "$admission_policy" >&2
+		exit 1
+	fi
+	admission_timeout=${OMP_KIT_COMMIT_ADMISSION_TIMEOUT_S:-60}
+	case "$admission_timeout" in ''|*[!0-9]*|0) admission_timeout=60 ;; esac
+	admission_log="$archive_root/commit-admission.log"
+	admission_rc=0
+	(cd "$base_archive" && FRESH_GATE_REPO="$ROOT" FRESH_GATE_LEDGER="" OMP_KIT_CASE_CWD="$ROOT" \
+		python3 -B "$admission_runner" run --timeout "$admission_timeout" -- \
+		sh "$admission_script" --admission --commit "$local_sha" --base "$base_ref") >"$admission_log" 2>&1 || admission_rc=$?
+	cat "$admission_log"
+	admission_passes=$(grep -Fxc "FRESH-GATE: ADMISSION PASS commit=$local_sha base=$base_ref" "$admission_log" 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+	if [ "$admission_rc" != 0 ] || [ "$admission_passes" != 1 ] || grep -Eq '^FRESH-GATE: (GREEN|COMPLETION|VERDICT REUSED)\b' "$admission_log"; then
+		printf 'RED commit-admission: bounded parent admission did not return an authentic PASS for %s against %s (rc=%s)\n' "$local_sha" "$base_ref" "$admission_rc" >&2
+		[ "$admission_rc" != 0 ] || admission_rc=1
+		exit "$admission_rc"
+	fi
+	printf '== commit-admission\nGREEN commit-admission parent=%s base=%s\n' "$admission_policy" "$base_ref"
+	exit 0
 fi
 # Not `exec`: exec replaces this shell, so the EXIT trap above never ran and every push leaked
 # its archive extracts into var/agent-tmp (ompkit-fp72.40). The gate runs as a child.
