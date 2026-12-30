@@ -53,6 +53,10 @@ class Refused(Exception):
     pass
 
 
+class NotRestorable(Exception):
+    pass
+
+
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -359,6 +363,253 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
             "signed": checks or sorted(digests)}
 
 
+def _state_dir(state_home: str, kind: str, version: str, source: str) -> Path:
+    return Path(state_home) / "omp-kit" / f"omp-kit-release-{kind}" / f"v{version}-{source}"
+
+
+def _file_sha(path: Path) -> str:
+    hashed = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            hashed.update(chunk)
+    return hashed.hexdigest()
+
+
+def prepared_write(args: argparse.Namespace) -> dict[str, Any]:
+    work = Path(args.work)
+    directory = _state_dir(args.state_home, "prepared", args.version, args.source)
+    directory.mkdir(parents=True, exist_ok=True)
+    build: dict[str, dict[str, str]] = {}
+    for platform in args.platforms:
+        asset = json.loads((work / "build" / platform / "asset.json").read_text())
+        filename = asset["filename"]
+        archive = work / "build" / platform / filename
+        target_dir = directory / "unsigned" / "build" / platform
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive, target_dir / filename)
+        build[platform] = {"filename": filename, "sha256": _file_sha(target_dir / filename)}
+    index = work / "unsigned" / "release-index.json"
+    target_index = directory / "unsigned" / "release-index.json"
+    target_index.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(index, target_index)
+    (directory / ".source").write_text(args.source + "\n")
+    doc = {"schema_version": 1, "version": args.version, "source_sha": args.source,
+           "build": build, "index": {"sha256": _file_sha(target_index)}}
+    (directory / "prepared.json").write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+    return {"dir": str(directory)}
+
+
+def prepared_restore(args: argparse.Namespace) -> dict[str, Any]:
+    work = Path(args.work)
+    directory = _state_dir(args.state_home, "prepared", args.version, args.source)
+    try:
+        prepared = json.loads((directory / "prepared.json").read_text())
+    except (OSError, ValueError) as error:
+        raise NotRestorable() from error
+    if prepared.get("version") != args.version or prepared.get("source_sha") != args.source:
+        raise NotRestorable()
+    try:
+        if (directory / ".source").read_text().strip() != args.source:
+            raise NotRestorable()
+        for platform in args.platforms:
+            row = prepared["build"][platform]
+            filename, want = row["filename"], row["sha256"]
+            archive = directory / "unsigned" / "build" / platform / filename
+            if _file_sha(archive) != want:
+                raise NotRestorable()
+            target = work / "build" / platform
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(archive, target / filename)
+            (target / "asset.json").write_text(json.dumps({"filename": filename, "sha256": want}) + "\n")
+        want_index = prepared["index"]["sha256"]
+        source_index = directory / "unsigned" / "release-index.json"
+        if _file_sha(source_index) != want_index:
+            raise NotRestorable()
+        target_index = work / "unsigned" / "release-index.json"
+        target_index.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_index, target_index)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise NotRestorable() from error
+    return {"dir": str(directory)}
+
+
+def signature_write(args: argparse.Namespace) -> dict[str, Any]:
+    work = Path(args.work)
+    directory = _state_dir(args.state_home, "signature", args.version, args.source)
+    signed_dir = directory / "signed"
+    signed_dir.mkdir(parents=True, exist_ok=True)
+    unsigned_archive = _file_sha(Path(args.unsigned_archive))
+    unsigned_index = _file_sha(Path(args.unsigned_index))
+    signed_archive_path = work / "out" / args.darwin
+    signed_index_path = work / "out" / "release-index.json"
+    signed_archive = _file_sha(signed_archive_path)
+    signed_index = _file_sha(signed_index_path)
+    verified = json.loads(Path(args.verify_json).read_text())
+    if signed_archive != verified.get("archive_sha256") or signed_index != verified.get("index_sha256"):
+        raise Refused("signed digests do not match the verify readback")
+    shutil.copyfile(signed_archive_path, signed_dir / args.darwin)
+    shutil.copyfile(signed_index_path, signed_dir / "release-index.json")
+    (directory / ".source").write_text(args.source + "\n")
+    doc = {"schema_version": 1, "version": args.version, "source_sha": args.source,
+           "identity_sha1": args.identity_sha1, "authority": args.authority,
+           "notarization": {"submission": args.notary_id, "status": args.notary_status},
+           "unsigned": {args.darwin: unsigned_archive, "release-index.json": unsigned_index},
+           "signed": {args.darwin: signed_archive, "release-index.json": signed_index},
+           "verified": {"archive_sha256": signed_archive, "index_sha256": signed_index}}
+    (directory / "signed.json").write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+    return {"dir": str(directory)}
+
+
+def signature_restore(args: argparse.Namespace) -> dict[str, Any]:
+    work = Path(args.work)
+    directory = _state_dir(args.state_home, "signature", args.version, args.source)
+    try:
+        record = json.loads((directory / "signed.json").read_text())
+        if record.get("version") != args.version or record.get("source_sha") != args.source:
+            raise NotRestorable()
+        notarization = record.get("notarization", {})
+        submission = notarization.get("submission", "")
+        if notarization.get("status") != "Accepted" or not submission:
+            raise NotRestorable()
+        if record.get("unsigned", {}).get(args.darwin) != _file_sha(Path(args.unsigned_archive)):
+            raise NotRestorable()
+        if record.get("unsigned", {}).get("release-index.json") != _file_sha(Path(args.unsigned_index)):
+            raise NotRestorable()
+        for name in (args.darwin, "release-index.json"):
+            want = record.get("signed", {}).get(name, "")
+            if not want or _file_sha(directory / "signed" / name) != want:
+                raise NotRestorable()
+        verify(argparse.Namespace(
+            qualified_archive=args.unsigned_archive, qualified_index=args.unsigned_index,
+            signed_archive=str(directory / "signed" / args.darwin), signed_sha256=None,
+            version=args.version, entitlements=args.entitlements, index_out=None,
+            structural_only=False, no_notarization=True))
+        out = work / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(directory / "signed" / args.darwin, out / args.darwin)
+        shutil.copyfile(directory / "signed" / "release-index.json", out / "release-index.json")
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise NotRestorable() from error
+    return {"dir": str(directory), "submission": submission}
+
+
+def signature_gate(args: argparse.Namespace) -> dict[str, Any]:
+    dist = Path(args.dist)
+    directory = _state_dir(args.state_home, "signature", args.version, args.source)
+    record_path = directory / "signed.json"
+    if not record_path.is_file():
+        raise Refused(f"SIGNATURE_RECORD_MISSING: no signed record at {record_path}, so no sign stage recorded a signature for this artifact")
+    try:
+        record = json.loads(record_path.read_text())
+    except (OSError, ValueError) as error:
+        raise Refused(f"SIGNATURE_RECORD_MISSING: signed record at {record_path} is unreadable: {error}") from error
+    if record.get("version") != args.version or record.get("source_sha") != args.source:
+        raise Refused(f"SIGNATURE_RECORD_FOREIGN: {record_path} names another version or source; refusing to publish bytes it does not cover")
+    darwin = f"omp-kit-v{args.version}-darwin-arm64-none.tar.gz"
+    for name in (darwin, "release-index.json"):
+        path = dist / name
+        if not path.is_file():
+            raise Refused(f"SIGNATURE_RECORD_MISMATCH: {path} is missing; the sign stage recorded a different artifact")
+        want = record.get("signed", {}).get(name, "")
+        got = _file_sha(path)
+        if not want or got != want:
+            raise Refused(f"SIGNATURE_RECORD_MISMATCH: {name} is sha256:{got} but the sign stage recorded {want or 'nothing'}; refusing to publish bytes no signature covers")
+    notarization = record.get("notarization", {})
+    status, submission = notarization.get("status", ""), notarization.get("submission", "")
+    if status != "Accepted" or not submission:
+        raise Refused(f"SIGNATURE_RECORD_NOT_NOTARIZED: notarization status '{status or 'none'}' submission '{submission or 'none'}' for this digest; refusing to publish")
+    verified = record.get("verified", {})
+    if verified.get("archive_sha256") != _file_sha(dist / darwin) or verified.get("index_sha256") != _file_sha(dist / "release-index.json"):
+        raise Refused(f"SIGNATURE_RECORD_UNVERIFIED: the record's verified digests do not equal {dist}; refusing to publish")
+    return {"verified": True}
+
+
+def signing_identity(args: argparse.Namespace) -> dict[str, Any]:
+    keychain_path = Path(args.keychain)
+    if not keychain_path.is_file():
+        raise Refused(f"signing keychain {args.keychain} not found")
+    secret = Path(args.password_file)
+    if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
+        raise Refused(f"{secret} must be a regular file readable only by its owner")
+    password = secret.read_bytes().rstrip(b"\n")
+    if not password:
+        raise Refused(f"{secret} is empty")
+    import ctypes
+    security_lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Security.framework/Security")
+    corefoundation = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    security_lib.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    security_lib.SecKeychainUnlock.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_bool]
+    corefoundation.CFRelease.argtypes = [ctypes.c_void_p]
+    keychain = ctypes.c_void_p()
+    status = security_lib.SecKeychainOpen(args.keychain.encode(), ctypes.byref(keychain))
+    if status or not keychain.value:
+        raise Refused(f"cannot open keychain {args.keychain} (OSStatus {status})")
+    try:
+        status = security_lib.SecKeychainUnlock(keychain, len(password), password, True)
+    finally:
+        corefoundation.CFRelease(keychain)
+    if status:
+        raise Refused(f"could not unlock {args.keychain} (OSStatus {status})")
+    try:
+        result = run_bounded(["security", "find-identity", "-v", "-p", "codesigning", args.keychain], timeout=60)
+        if result.outcome != "OK" or result.returncode:
+            raise Refused(f"security find-identity failed for {args.keychain}: {result.text('stderr').strip()}")
+        identities = result.text("stdout")
+        matches: list[str] = []
+        for line in identities.splitlines():
+            if f'"{args.authority}"' not in line:
+                continue
+            for token in line.split():
+                if len(token) == 40 and all(c in "0123456789ABCDEF" for c in token) and token not in matches:
+                    matches.append(token)
+        if args.identity:
+            if len(args.identity) != 40 or any(c not in "0123456789ABCDEF" for c in args.identity):
+                raise Refused("OMP_KIT_DEVID_SHA1 must be 40 upper-case hex digits")
+            if args.identity not in matches:
+                raise Refused(f"identity {args.identity} is not a valid '{args.authority}'")
+            selected = args.identity
+        else:
+            if not matches:
+                raise Refused(f"no valid '{args.authority}' codesigning identity in {args.keychain}")
+            if len(matches) != 1:
+                raise Refused(f"several '{args.authority}' identities; select one with OMP_KIT_DEVID_SHA1")
+            selected = matches[0]
+        certs = run_bounded(["security", "find-certificate", "-a", "-Z", "-p", "-c", args.authority, args.keychain], timeout=60)
+        if certs.outcome != "OK" or certs.returncode:
+            raise Refused(f"security find-certificate failed for {args.keychain}: {certs.text('stderr').strip()}")
+        pem: list[str] = []
+        keep = False
+        for line in certs.text("stdout").splitlines():
+            if line.startswith("SHA-1 hash:"):
+                keep = line.split()[-1] == selected
+                continue
+            if keep and line.strip() == "-----BEGIN CERTIFICATE-----":
+                pem = [line]
+            elif pem:
+                pem.append(line)
+                if line.strip() == "-----END CERTIFICATE-----":
+                    break
+        if not pem:
+            raise Refused(f"certificate {selected} not found")
+        identity_path = Path(args.work) / "identity.pem"
+        identity_path.write_text("\n".join(pem) + "\n")
+        expiry = run_bounded(["openssl", "x509", "-noout", "-checkend", "0", "-in", str(identity_path)], timeout=60)
+        if expiry.outcome != "OK" or expiry.returncode:
+            raise Refused(f"'{args.authority}' ({selected}) has expired")
+        soon = run_bounded(["openssl", "x509", "-noout", "-checkend", str(30 * 24 * 60 * 60), "-in", str(identity_path)], timeout=60)
+        if soon.outcome != "OK" or soon.returncode:
+            print("release-local: WARNING: the signing certificate expires within 30 days", file=sys.stderr)
+        history = run_bounded(["xcrun", "notarytool", "history", "--keychain-profile", args.notary_profile,
+                               "--keychain", args.keychain, "--output-format", "json"], timeout=120)
+        if history.outcome != "OK" or history.returncode:
+            raise Refused(f"notarytool history failed for keychain profile '{args.notary_profile}'")
+        (Path(args.work) / "notary-history.json").write_text(history.text("stdout"))
+    except Exception:
+        run_bounded(["security", "lock-keychain", args.keychain], timeout=30)
+        raise
+    return {"identity": selected}
+
+
 def keychain_unlock(args: argparse.Namespace) -> dict[str, Any]:
     """Unlock the dedicated signing keychain in-process (Security.framework), so its password never reaches argv,
     stdout or a log. The password source is the operator's existing file (mode 0600), read like `$(cat file)`."""
@@ -413,9 +664,40 @@ def main(argv: list[str] | None = None) -> int:
     unlock = commands.add_parser("keychain-unlock")
     unlock.add_argument("--keychain", required=True)
     unlock.add_argument("--password-file", required=True)
+    identity = commands.add_parser("signing-identity")
+    identity.add_argument("--keychain", required=True)
+    identity.add_argument("--password-file", required=True)
+    identity.add_argument("--identity", default="")
+    identity.add_argument("--authority", required=True)
+    identity.add_argument("--notary-profile", required=True)
+    identity.add_argument("--work", required=True)
+    for name in ("prepared-write", "prepared-restore"):
+        prepared = commands.add_parser(name)
+        prepared.add_argument("--state-home", required=True)
+        prepared.add_argument("--version", required=True)
+        prepared.add_argument("--source", required=True)
+        prepared.add_argument("--work", required=True)
+        prepared.add_argument("--platforms", nargs="+", required=True)
+    write = commands.add_parser("signature-write")
+    for name in ("--state-home", "--version", "--source", "--work", "--darwin", "--unsigned-archive",
+                 "--unsigned-index", "--verify-json", "--identity-sha1", "--authority", "--notary-id", "--notary-status"):
+        write.add_argument(name, required=True)
+    restore = commands.add_parser("signature-restore")
+    for name in ("--state-home", "--version", "--source", "--work", "--darwin", "--unsigned-archive",
+                 "--unsigned-index", "--entitlements"):
+        restore.add_argument(name, required=True)
+    gate = commands.add_parser("signature-gate")
+    for name in ("--state-home", "--version", "--source", "--dist"):
+        gate.add_argument(name, required=True)
     args = parser.parse_args(argv)
+    dispatch = {"prepare": prepare, "repack": repack, "verify": verify, "keychain-unlock": keychain_unlock,
+                "signing-identity": signing_identity, "prepared-write": prepared_write,
+                "prepared-restore": prepared_restore, "signature-write": signature_write,
+                "signature-restore": signature_restore, "signature-gate": signature_gate}
     try:
-        result = {"prepare": prepare, "repack": repack, "verify": verify, "keychain-unlock": keychain_unlock}[args.command](args)
+        result = dispatch[args.command](args)
+    except NotRestorable:
+        return 2
     except (Refused, FileExistsError, FileNotFoundError, KeyError, ValueError, UnicodeDecodeError, struct.error) as error:
         print(f"devid-release: refused: {error}", file=sys.stderr)
         return 4

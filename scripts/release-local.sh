@@ -947,43 +947,17 @@ bounded 30 bun run --no-env-file --config=/dev/null "$ROOT/src/cli.ts" \
 	disk-admit --bytes "$((1073741824 * ${#SHIP[@]}))" --path "$WORK" || die "disk admission refused for unsigned packages"
 substep ''
 substep verdict.signing-preflight
-if [ "${PREPARE_ONLY:-0}" = 1 ]; then
-	say "prepare-only: skipping the signing preflight and the keychain; a stage never unlocks the signing keychain"
-else
-
-[ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
-# The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
-bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
-	die "could not unlock $KEYCHAIN"
-UNLOCKED=1
-identities="$(bounded 60 security find-identity -v -p codesigning "$KEYCHAIN")"
-if [ -n "${OMP_KIT_DEVID_SHA1:-}" ]; then
-	SHA1="$OMP_KIT_DEVID_SHA1"
-	[[ "$SHA1" =~ ^[0-9A-F]{40}$ ]] || die "OMP_KIT_DEVID_SHA1 must be 40 upper-case hex digits"
-	grep -Fq "$SHA1 \"$AUTHORITY\"" <<<"$identities" || die "identity $SHA1 is not a valid '$AUTHORITY'"
-else
-	matches="$(grep -F "\"$AUTHORITY\"" <<<"$identities" | awk '{print $2}' | sort -u)"
-	[ -n "$matches" ] || die "no valid '$AUTHORITY' codesigning identity in $KEYCHAIN"
-	[ "$(wc -l <<<"$matches" | tr -d ' ')" = 1 ] || die "several '$AUTHORITY' identities; select one with OMP_KIT_DEVID_SHA1"
-	SHA1="$matches"
-fi
-bounded 60 security find-certificate -a -Z -p -c "$AUTHORITY" "$KEYCHAIN" | awk -v want="$SHA1" '
-	/^SHA-1 hash:/ { keep = ($3 == want); next }
-	keep && /-----BEGIN CERTIFICATE-----/ { pem = 1 }
-	pem { print }
-	pem && /-----END CERTIFICATE-----/ { exit }' >"$WORK/identity.pem"
-[ -s "$WORK/identity.pem" ] || die "certificate $SHA1 not found"
-openssl x509 -noout -checkend 0 -in "$WORK/identity.pem" >/dev/null || die "'$AUTHORITY' ($SHA1) has expired"
-openssl x509 -noout -checkend $((30 * 24 * 60 * 60)) -in "$WORK/identity.pem" >/dev/null ||
-	echo "release-local: WARNING: the signing certificate expires within 30 days" >&2
-bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" --output-format json >"$WORK/notary-history.json" ||
-	die "notarytool history failed for keychain profile '$NOTARY_PROFILE'"
-say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
+say "signing deferred to the sign stage: the keychain stays locked until the prepared artifact exists"
 substep ''
-fi
 
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
+PREPARED_REUSED=0
+if prepared_json="$(bounded 60 python3 "$SRC/scripts/devid_release.py" prepared-restore --state-home "${XDG_STATE_HOME:-${HOME:-}/.local/state}" --version "$VERSION" --source "$SOURCE" --work "$WORK" --platforms "${SHIP[@]}" 2>/dev/null)"; then
+	PREPARED_REUSED=1
+	say "prepared artifact reused: $(printf '%s' "$prepared_json" | jq -r .dir) (unsigned artifact restored, no rebuild)"
+fi
+if [ "$PREPARED_REUSED" = 0 ]; then
 if [ -n "${HANDOFF_DIR:-}" ] && [ "${PREPARE_ONLY:-0}" = 0 ]; then
 	if handoff_check "$HANDOFF_DIR"; then
 		handoff_materialize
@@ -1028,6 +1002,7 @@ with open(work / "unsigned" / "release-index.json", "x", encoding="utf-8") as ou
                          sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
 PY
 fi
+fi
 for platform in "${SHIP[@]}"; do
 	python3 -I "$SRC/installer/install.py" inspect "$WORK/unsigned/release-index.json" "$VERSION" "$platform" >/dev/null ||
 		die "installer parser refuses the unsigned $platform index entry"
@@ -1052,12 +1027,30 @@ if [ "$PREPARE_ONLY" = 1 ]; then
 	exit 0
 fi
 
+stage prepare
+if [ "${PREPARED_REUSED:-0}" = 1 ]; then
+	prepared_dir="$(printf '%s' "$prepared_json" | jq -r .dir)"; prepared_label="reused "
+else
+	prepared_dir="$(bounded 60 python3 "$SRC/scripts/devid_release.py" prepared-write --state-home "${XDG_STATE_HOME:-${HOME:-}/.local/state}" --version "$VERSION" --source "$SOURCE" --work "$WORK" --platforms "${SHIP[@]}" | jq -r .dir)" ||
+		die "cannot record the prepared artifact; nothing was signed and nothing was published"
+	prepared_label=""
+fi
+say "PREPARED: ${prepared_label}$prepared_dir (unsigned index sha256:$(jq -r '.index.sha256' "$prepared_dir/prepared.json"))"
 # --------------------------------------------------------------------------------------------------- 3. sign
 stage sign
 DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 UNSIGNED_DARWIN="$WORK/build/darwin-arm64-none/$DARWIN"
 ENTITLEMENTS="$SRC/packaging/macos/omp-kit.entitlements.plist"
 plutil -lint "$ENTITLEMENTS" >/dev/null || die "the source's entitlements plist is invalid"
+# SIGNSEPARATE1: reuse a verified signature and Accepted notarization readback only after proving its bytes again.
+if NOTARY_ID="$(bounded 300 python3 "$SRC/scripts/devid_release.py" signature-restore --state-home "${XDG_STATE_HOME:-${HOME:-}/.local/state}" --version "$VERSION" --source "$SOURCE" --work "$WORK" --darwin "$DARWIN" --unsigned-archive "$UNSIGNED_DARWIN" --unsigned-index "$WORK/unsigned/release-index.json" --entitlements "$ENTITLEMENTS" 2>/dev/null | jq -r .submission)" && [ -n "$NOTARY_ID" ]; then
+	NOTARY_STATUS=Accepted; NOTARY_ROUNDTRIP_SECONDS=0
+	say "sign reused: recorded signature and notarization $NOTARY_ID match sha256:$(sha_of "$WORK/out/$DARWIN")"
+else
+SHA1="$(bounded 60 python3 "$SRC/scripts/devid_release.py" signing-identity --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" --identity "${OMP_KIT_DEVID_SHA1:-}" --authority "$AUTHORITY" --notary-profile "$NOTARY_PROFILE" --work "$WORK" | jq -r .identity)" ||
+	die "could not unlock or prove signing identity for $KEYCHAIN"
+UNLOCKED=1
+say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
 bounded 300 python3 "$SRC/scripts/devid_release.py" prepare --archive "$UNSIGNED_DARWIN" \
 	--index "$WORK/unsigned/release-index.json" --version "$VERSION" --out "$WORK/signed" >"$WORK/prepare.json" || die "devid prepare failed"; jq -r '.members[] | "\(.path) \(.identifier)"' "$WORK/prepare.json" >"$WORK/members.txt" || die "devid prepare members are unreadable (jq failed on $WORK/prepare.json)"
 while read -r path identifier; do
@@ -1066,7 +1059,7 @@ while read -r path identifier; do
 	bounded 120 codesign --verify --strict "$WORK/signed/$path" || die "codesign --verify failed for $path"
 	say "signed $path as $identifier"
 done < "$WORK/members.txt"
-mkdir "$WORK/out"
+mkdir -p "$WORK/out"
 bounded 300 python3 "$SRC/scripts/devid_release.py" repack --archive "$UNSIGNED_DARWIN" --index "$WORK/unsigned/release-index.json" \
 	--version "$VERSION" --signed-dir "$WORK/signed" --out-archive "$WORK/out/$DARWIN" --out-index "$WORK/out/release-index.json" >"$WORK/repack.json" ||
 	die "devid repack failed"
@@ -1098,6 +1091,10 @@ cmp -s "$WORK/out/release-index.json" "$WORK/out/release-index.verified.json" ||
 say "verified: $(jq -c '.signed' "$WORK/verify.json")"
 security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2
 UNLOCKED=0
+bounded 60 python3 "$SRC/scripts/devid_release.py" signature-write --state-home "${XDG_STATE_HOME:-${HOME:-}/.local/state}" --version "$VERSION" --source "$SOURCE" --work "$WORK" --darwin "$DARWIN" --unsigned-archive "$UNSIGNED_DARWIN" --unsigned-index "$WORK/unsigned/release-index.json" --verify-json "$WORK/verify.json" --identity-sha1 "$SHA1" --authority "$AUTHORITY" --notary-id "$NOTARY_ID" --notary-status "$NOTARY_STATUS" >/dev/null ||
+	die "cannot record the verified signature and notarization readback; refusing to let an unrecorded artifact reach publication"
+say "recorded signature and notarization $NOTARY_ID for sha256:$(sha_of "$WORK/out/$DARWIN")"
+fi
 
 # ----------------------------------------------------------------------------------------------- 4. checksum
 stage checksum
@@ -1847,6 +1844,8 @@ if [ -n "$EMERGENCY_MARKER" ]; then
 	sh "${OMP_KIT_RELEASE_CONTROL_SCRIPTS:-$ROOT/scripts}/release-preflight.sh" emergency_draft "$FLOOR_OUT" "$WORK/draft-body.json" ||
 		die "the draft no longer records its emergency permit; draft stays unpublished"
 fi
+# SIGNSEPARATE1: dispatch publishes, so gate it on a verified signature and Accepted notarization readback for DIST.
+bounded 60 python3 "$SRC/scripts/devid_release.py" signature-gate --state-home "${XDG_STATE_HOME:-${HOME:-}/.local/state}" --version "$VERSION" --source "$SOURCE" --dist "$DIST" >/dev/null
 stage attest
 dispatched_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 substep attest.dispatch
