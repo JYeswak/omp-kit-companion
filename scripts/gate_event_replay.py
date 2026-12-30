@@ -457,6 +457,51 @@ def write_event(argv, screen, env, repo):
     kitlib_jsonl.append_jsonl(ledger, lambda _state: row, deadline_s=2, torn_tail='newline', state_dir=os.path.dirname(ledger))
 
 
+GATE_ROLLUP_SCHEMA = 'omp-kit.gate-rollup.v1'
+
+
+def rollup_ledger(path):
+    """Aggregate gate-events rows per gate: fires, refusals and duration cost."""
+    gates = {}
+    total = {'fires': 0, 'refusals': 0, 'cost_s': 0.0}
+    try:
+        handle = open(path, 'r', encoding='utf-8', errors='replace')
+    except OSError as error:
+        raise ValueError(f'ledger unreadable: {path}: {error}') from error
+    with handle:
+        for number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(f'line {number}: invalid JSON: {error}') from error
+            if not isinstance(row, dict):
+                raise ValueError(f'line {number}: row is not an object')
+            gate = row.get('gate')
+            if not isinstance(gate, str) or not gate:
+                raise ValueError(f'line {number}: missing gate')
+            duration = row.get('duration_s', 0.0)
+            if isinstance(duration, bool) or not isinstance(duration, (int, float)) \
+                    or not math.isfinite(duration) or duration < 0:
+                raise ValueError(f'line {number}: invalid duration_s')
+            entry = gates.setdefault(gate, {'fires': 0, 'refusals': 0, 'cost_s': 0.0})
+            entry['fires'] += 1
+            if row.get('kind') == 'refuse':
+                entry['refusals'] += 1
+            entry['cost_s'] += float(duration)
+            total['fires'] += 1
+            if row.get('kind') == 'refuse':
+                total['refusals'] += 1
+            total['cost_s'] += float(duration)
+    for entry in gates.values():
+        entry['cost_s'] = round(entry['cost_s'], 6)
+    total['cost_s'] = round(total['cost_s'], 6)
+    return {'schema': GATE_ROLLUP_SCHEMA,
+            'gates': {gate: gates[gate] for gate in sorted(gates)},
+            'total': total}
+
+
 EVENT_ERRORS = (OSError, ValueError, TypeError, KeyError, re.error, kitlib_jsonl.JsonlError)
 FINDING = b'FINDING\t'
 STDIN_HOOKS = ('pre-push', 'reference-transaction', 'post-rewrite')
@@ -704,6 +749,16 @@ if __name__ == '__main__':
     mode, *argv = sys.argv[1:]
     if mode == '--chain':
         sys.exit(run_chain(*argv[:2], argv[2:]))
+    if mode == '--rollup-ledger':
+        if len(argv) != 1:
+            print('GATE_ROLLUP_REFUSED: usage: --rollup-ledger PATH', file=sys.stderr)
+            sys.exit(1)
+        try:
+            print(json.dumps(rollup_ledger(argv[0]), sort_keys=True, separators=(',', ':')))
+        except (OSError, ValueError) as error:
+            print(f'GATE_ROLLUP_REFUSED: {error}', file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if mode in REGISTRY_MODES:
         run_registry_mode(mode, argv)
     # Standalone recorder is advisory; never print secrets, even on failure.
