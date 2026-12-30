@@ -7,6 +7,7 @@ import { beadOfReason } from "./fleet-guard/bead-holds.ts";
 import type { Hold } from "./fleet-guard/board-reservations.ts";
 import { staleHolds, type EndedHold } from "./fleet-guard/reservation-owner.ts";
 import { storedSessionSeatName } from "../extensions/kit-seat-identity.ts";
+import { resolveSeatNameFromSessionFileSync } from "./seat-from-session.ts";
 
 export interface ReservationRequest {
 	verb: "reserve" | "release" | "reservations";
@@ -145,12 +146,20 @@ export async function runReservation(req: ReservationRequest, board: BoardReserv
 			return { code: 1, data: { overall: "REFUSED" }, error: { code: "SUBAGENT_HOLDER_REFUSED", message: `A task subagent acts only as ${actor.holder}, never as ${requested}`, remediation: `Let the parent seat ${actor.parent} run the command itself, or act as ${actor.holder}; nothing was changed.` } };
 		}
 		holder = actor.holder;
+	} else if (req.holder !== undefined) {
+		holder = req.holder;
 	} else {
-		holder = req.holder ?? (env.AGENT_NAME?.trim() || storedSessionSeatName(env) || "");
+		const explicit = env.AGENT_NAME?.trim() || "";
+		if (explicit !== "") holder = explicit;
+		else if (req.checkStaged) holder = resolveSeatNameFromSessionFileSync({ env })?.name ?? storedSessionSeatName(env) ?? "";
+		else holder = storedSessionSeatName(env) || "";
 	}
 	const root = projectRoot(req.project);
 	if (needHolder && !holder) {
-		return { code: 1, data: { overall: "REFUSED" }, error: { code: "AGENT_NAME_REQUIRED", message: "AGENT_NAME names the holder", remediation: "Run from a seat with AGENT_NAME set; nothing was changed." } };
+		const remediation = req.checkStaged
+			? "Name the holder with --holder or AGENT_NAME, or commit from a live OMP session whose session file is uniquely bound to a Tern pane with a seat identity; nothing was changed."
+			: "Run from a seat with AGENT_NAME set; nothing was changed.";
+		return { code: 1, data: { overall: "REFUSED" }, error: { code: "AGENT_NAME_REQUIRED", message: "AGENT_NAME names the holder", remediation } };
 	}
 	if (req.verb === "reserve" && !req.reason) return { code: 1, data: { overall: "REFUSED" }, error: { code: "REASON_REQUIRED", message: "reserve needs --reason BEAD", remediation: "Pass --reason with the bead id; nothing was reserved." } };
 	let channel: string | null = null;
