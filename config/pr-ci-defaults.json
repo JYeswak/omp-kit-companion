@@ -1,1 +1,1 @@
-{"schema":"omp-kit.pr-ci-defaults.v1","repos":{}}
+{"schema":"omp-kit.pr-ci-defaults.v1","repos":{"skill-library-growth":{"workflows":["kit-gates"]}}}

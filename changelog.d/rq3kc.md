@@ -1,0 +1,1 @@
+- `omp-kit land` now admits repositories whose PR gate is named `kit-gates` through the kit's shipped `config/pr-ci-defaults.json` entry for `skill-library-growth`.
