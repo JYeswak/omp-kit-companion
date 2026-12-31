@@ -8,7 +8,7 @@ import type * as VerifyModule from "../../src/verify.ts";
 // verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
 // without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
 const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes, verifyBead } =
-	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule;
+	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule; const { preflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
@@ -301,8 +301,6 @@ if (a[0] === "update" && a.includes("--json") && row) process.stdout.write(JSON.
 const inReview = (ac: string) => ({ id: "kit-1", status: "in_review", assignee: "Author", updated_at: "2026-10-26T00:00:00Z", labels: [], acceptance_criteria: ac });
 const fixtureEpic = { id: "kit-epic", status: "open", assignee: null, labels: [], acceptance_criteria: "" };
 
-
-
 test("withdraw: unproven parent restoration leaves its live child active and preserves peer acceptance", async () => {
 	const { dir, sha } = await repo("withdraw-unproven-parent");
 	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail\n- [ ] [c] [live] `sh scripts/t.sh` -> 0 fail";
@@ -330,7 +328,6 @@ test("withdraw: the atomic creation receipt cannot adopt a later peer change as 
 	expect(br.state(result.child).notes).toBe("peer adopted the child immediately");
 	expect(br.state().acceptance_criteria).toBe(acceptance);
 });
-
 
 test("verify closes a bead whose boxes name commands with expected outcomes: replays on the export, ticks, gate, close with the command log; family disclosed", async () => {
 	const { dir, sha } = await repo("good");
@@ -487,7 +484,6 @@ test("VERIFYDEDUP1: runs each distinct replay command once and judges every box 
 	expect(progress[2]).toContain("verdict=PASS");
 	expect(progress[3]).toContain("final_verdict=PASS");
 });
-
 
 test("planted: a dotted bead id proceeds past scratch allocation with the exact bead identity preserved (constant label, unchanged metadata)", async () => {
 	const { dir, sha } = await repo("dotted");
@@ -706,11 +702,9 @@ test("planted: an unknown export sha fails closed as UNKNOWN with no replays and
 	expect(br.acts()).toEqual([]);
 });
 
-
 /* REPLAYBR1 (ompkit-t7cn7.21): real-tracker fixtures for the per-run read-only
    replay barrier. These use the production br binary and real trackers in
    owned scratch, never the fake br above and never the shared K tracker. */
-
 
 /** A second tracker bound inside the code repo itself (the same-repo control). */
 async function trackerInRepo(cdir: string): Promise<{ dir: string; db: string }> {
@@ -761,7 +755,6 @@ async function readyBead(t: { dir: string; db: string }, id: string, ac: string)
 function snap(t: { dir: string }): string {
 	return readFileSync(join(t.dir, ".beads", "issues.jsonl"), "utf8");
 }
-
 
 test("REPLAYBR1 AC1: intended tracker reads admitted while exact code export replays its probe; explicitly bound and same-repo reads admitted", async () => {
 	const { dir: cdir, sha } = await repo("barrier-pos", {}, true);
@@ -826,7 +819,6 @@ test("REPLAYBR1 owned tracker init leaves its nearest ancestor tracker unchanged
 	}
 });
 
-
 test("VERIFYENV1: missing linked OMP identity preserves review state and acceptance; an assertion failure still becomes REWORK", async () => {
 	const { dir: cdir, sha } = await repo("verifyenv-runtime");
 	const runtimeTest = join(import.meta.dir, "kit-flywheel-guard-runtime.test.ts").replaceAll("'", "'\\''");
@@ -865,7 +857,6 @@ test("VERIFYENV1: missing linked OMP identity preserves review state and accepta
 	expect((await row(t, mixed)).status).toBe("rework");
 	expect(mixedFailure.log).toContain("AssertionError");
 }, fixtureDeadlineS(120) * 1_000);
-
 
 test("VERIFYSCRATCH1: a replay's fixture tracker under $GRADE_WAVE_SCRATCH is admitted by the read-only br; outside the verify root it is still refused; planted: without the variable the same fixture is refused", async () => {
 	const outside = testBase("verifyscratch-outside");
@@ -942,7 +933,6 @@ async function reviewBead(t: { dir: string; db: string }, title: string, ac: str
 	}
 	return id;
 }
-
 
 const BUILD_BOXES = "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail\n- [ ] [b] [build] `sh scripts/t.sh` -> prints 0 fail";
 
@@ -1076,7 +1066,6 @@ test("VERIFYHANDOFFSTATE1: active work on an unpublished export is refused befor
 	expect(after.acceptance_criteria).toBe(acceptance.replace("- [ ]", "- [x]"));
 }, fixtureDeadlineS(90) * 1_000);
 
-
 for (const ambient of ["", "WrongVerifier"]) {
 	test(`VERIFYDEPS1 explicit live actor reaches the nested native self-close guard with ambient ${JSON.stringify(ambient)}`, async () => {
 		const { dir, sha } = await repo(`live-actor-${ambient || "unset"}`);
@@ -1109,6 +1098,17 @@ assert.equal(body.data.overall, "DRY_RUN", JSON.stringify(body));
 		expect(await row(t, nested)).toEqual(nestedBefore);
 	}, fixtureDeadlineS(90) * 1000);
 }
+test("CLOSEAUTHOR1: preflight close and verify refuse a verifier, parent seat, session or closer matching the writers of bead-trailer commits; another seat passes", async () => {
+	const repoDir = join(base, "closeauthor1"); mkdirSync(repoDir, { recursive: true }); await sh(["git", "init", "-q"], repoDir);
+	await sh(["git", "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-q", "--allow-empty", "-m", "fixture [test]", "-m", "Bead: kit-1", "-m", "Agent: AuthorSeat", "-m", "Builder-Session: sess-1"], repoDir);
+	const sha = (await sh(["git", "rev-parse", "HEAD"], repoDir)).trim(); const bead = { id: "kit-1", status: "in_review", assignee: "Assignee", created_by: "Creator", updated_at: "2026-12-30T00:00:00Z", labels: [], acceptance_criteria: "- [x] [a] [build] `true` -> rc 0" };
+	const codes = async (actor: string, verifier?: { label: string; parent: string; session?: string }) => (await preflightBead("close", repoDir, "kit-1", { actor, env: {}, verifier, read: async (args: string[]) => args[0] === "show" ? [bead] : args[0] === "gate" ? { issue_id: "kit-1", current_status: "in_review", gated_transitions: [] } : [] })).findings.filter((f: { blocking: boolean }) => f.blocking).map((f: { code: string }) => f.code);
+	expect(await codes("Recorder", { label: "Bg", parent: "AuthorSeat", session: "sess-other" })).toContain("PARENT_IS_AUTHOR"); expect(await codes("Recorder", { label: "AuthorSeat", parent: "Other", session: "sess-other" })).toContain("LABEL_IS_AUTHOR");
+	expect(await codes("Recorder", { label: "Bg", parent: "Other", session: "sess-1" })).toContain("SESSION_IS_AUTHOR"); expect(await codes("AuthorSeat")).toContain("ACTOR_IS_AUTHOR");
+	expect(await codes("Recorder", { label: "Bg", parent: "Other", session: "sess-other" })).toEqual([]);
+	const br = fakeBr({ ...bead, acceptance_criteria: "- [ ] [a] [build] `sh scripts/t.sh` -> 16 pass 0 fail" });
+	const res = await verifyBead({ bead: "kit-1", exportSha: sha, repo: repoDir, actor: "Recorder", env: br.env, verifier: { label: "Bg", parent: "AuthorSeat", session: "sess-other" } }); expect(res.code).toBe("PARENT_IS_AUTHOR"); expect(res.acts).toEqual([]); expect(res.replays).toEqual([]);
+});
 
 // LIVEREADBACKBIND1 (ompkit-livereadbackbind1-brp0u): the canonical checkout links its .beads at the tracker it
 // uses, and the bind refused every link, so no live readback could run from the repository everyone works in.

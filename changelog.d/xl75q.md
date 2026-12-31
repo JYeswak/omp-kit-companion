@@ -1,0 +1,2 @@
+### Fixed
+- `omp-kit preflight close`, `omp-kit verify`, native close and `scripts/close-guard.sh` now bind close admission to the change author named by commits carrying the bead's `Bead:` trailer (identity trailers, author, and builder sessions when present). A closer, background verifier label, parent seat or session matching that author is refused (`ACTOR_IS_AUTHOR`, `LABEL_IS_AUTHOR`, `PARENT_IS_AUTHOR`, `SESSION_IS_AUTHOR`, or `NATIVE_SELF_REFUSED`), while a non-author close still passes and the existing assignee self-close checks remain.

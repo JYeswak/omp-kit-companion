@@ -210,7 +210,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "ACTOR_IS_AUTHOR" | "SESSION_IS_AUTHOR" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -1275,13 +1275,15 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const prover = bg === undefined ? input.actor : bg.label;
 	// VERIFYXREPO1: the tracker cwd names where the bead resolves; the export repo (input.repo) names where the fix commit resolves. Absent, both are the export repo, exactly as before.
 	const trackerCwd = input.trackerRepo ?? input.repo;
-	const blocking = selfReplay ? [] : (await preflightBead("close", trackerCwd, input.bead, { actor: input.actor, env })).findings.filter(f => f.blocking);
+	const blocking = selfReplay ? [] : (await preflightBead("close", trackerCwd, input.bead, { actor: input.actor, env, commitRepo: input.repo, ...(bg === undefined ? {} : { verifier: { label: bg.label, parent: bg.parent, session: bg.session } }) })).findings.filter(f => f.blocking);
 	// VERIFYOPEN1 keeps open beads eligible for a non-author replay. Active work must
 	// complete its author's in_review handoff first; replay cannot bypass that transition.
 	// VERIFYBLOCKED1 (ompkit-id3dl): status is process evidence; ancestry plus a green replay is the work. A blocked or
 	// in_progress bead whose export is already an ancestor of origin/main is admitted as an open one is; an unlanded
 	// sha keeps the in_review requirement.
 	// Unticked boxes are judged and ticked below, not refused before replay.
+	const authorRefusal = blocking.find(f => f.code === "LABEL_IS_AUTHOR" || f.code === "PARENT_IS_AUTHOR" || f.code === "ACTOR_IS_AUTHOR" || f.code === "SESSION_IS_AUTHOR");
+	if (authorRefusal !== undefined) return { ok: false, code: authorRefusal.code as VerifyResult["code"], bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${authorRefusal.detail}; no replay or tracker act ran`).join("\n"), acts };
 	const unlanded = blocking.filter(f => f.code === "NOT_IN_REVIEW" && !f.detail.endsWith(" is open"));
 	const unjudged = blocking.some(f => f.code === "UNJUDGED"); const activeChildren = !dry && blocking.some(f => f.code === CLOSE_CHILDREN_CODE);
 	let publication: PublishedCommitCheck | undefined;
@@ -1312,11 +1314,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	if (row === null) return { ok: false, code: "NOT_IN_REVIEW", bead: input.bead, export: input.exportSha, replays: [], log: log.concat("UNJUDGED: bead became unreadable").join("\n"), acts };
 	if (selfReplay && row.assignee !== input.actor) return { ok: false, code: "AUTHOR_REQUIRED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: --self-replay is the assignee's own pre-handover replay; ${row.assignee ?? "nobody"} is the assignee and ${input.actor} is not (a non-author runs verify --dry-run); no replay ran`).join("\n"), acts };
 	if (selfReplay) log.push("self-replay: the author's own replay; it closes nothing, ticks nothing and records no verification attempt");
-	if (bg !== undefined) {
-		const authorCheck = validateBackgroundVerifierAuthor(bg, row.assignee, row.createdBy, input.actor);
-		if (!authorCheck.ok) return { ok: false, code: authorCheck.code, bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`refused: ${authorCheck.detail}; no replay or tracker act ran`).join("\n"), acts };
-		log.push(`background verifier ${bg.label} of parent seat ${bg.parent} session ${bg.session} records under its label; tracker writes stay with ${input.actor}`);
-	}
+	if (bg !== undefined) log.push(`background verifier ${bg.label} of parent seat ${bg.parent} session ${bg.session} records under its label; tracker writes stay with ${input.actor}`);
 	const lesson = selfReplay ? "Lesson: self-replay closes nothing" : await closeLesson(input.lesson, row, trackerCwd, env);
 	if (lesson === null) log.push("WARNING: no author Lesson: comment or --lesson supplied; continuing without a lesson");
 	// LESSONCLASS1 (ompkit-oomwx): a close lesson is recorded only with a failure class from

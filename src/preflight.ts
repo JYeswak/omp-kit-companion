@@ -325,7 +325,7 @@ export async function preflightCommit(repo: string, options: { message?: string;
 	return envelope("commit", null, snapshot, findings);
 }
 
-interface BeadView { id: string; status: string; assignee: string | null; updated_at: string; createdAt: string; acceptance: AcceptanceItem[]; labels: string[]; reworkFeedback: string | null;
+interface BeadView { id: string; status: string; assignee: string | null; createdBy: string | null; updated_at: string; createdAt: string; acceptance: AcceptanceItem[]; labels: string[]; reworkFeedback: string | null;
 	/** Raw acceptance, description and comment bodies: the Supersedes: lines and the recorded original acceptance live there. */
 	acceptanceText: string; description: string; commentTexts: string[]; comments: PriorArtCommentInput[];
 	/** CLOSECHILD1: ids of direct parent-child dependents whose status is not terminal (closed/tombstone). */
@@ -333,6 +333,94 @@ interface BeadView { id: string; status: string; assignee: string | null; update
 	/** CLOSECHILD1: why br show's dependent list could not be judged, or null when it was complete. */
 	childEvidence: string | null }
 
+/** CLOSEAUTHOR1: a background verifier closing under an actor (label, parent seat and session). */
+export interface CloseVerifierIdentity { label: string; parent: string; session?: string }
+export interface ChangeAuthorSet { names: string[]; sessions: string[] }
+const sameCloseIdentity = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+function addCloseIdentity(list: string[], value: string): void {
+	const v = value.trim();
+	if (v !== "" && !list.some(x => sameCloseIdentity(x, v))) list.push(v);
+}
+function closeIdentityTokens(value: string): string[] {
+	const head = value.split(/\.\s|\(|;/, 1)[0]?.trim() ?? "";
+	return head.split(",").map(part => part.trim().split(/\s+/)[0] ?? "").filter(token => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(token));
+}
+function closeSessionTokens(value: string): string[] {
+	const out: string[] = [], raw = value.trim();
+	if (raw === "") return out;
+	const fromUrl = /session_([A-Za-z0-9_-]+)/.exec(raw);
+	if (fromUrl?.[1]) out.push(fromUrl[1]);
+	const last = raw.replace(/\/+$/, "").split("/").pop() ?? "";
+	if (last !== "" && !/\s/.test(last) && last.length <= 128) out.push(last);
+	if (raw.length <= 128 && !/\s/.test(raw)) out.push(raw);
+	return out;
+}
+const CLOSE_IDENTITY_KEYS = new Set(["agent", "agent-seat", "author", "author-seat", "authored-by", "builder", "builders", "builder-seat"]);
+const CLOSE_SESSION_KEYS = new Set(["builder-session", "authored-session", "session", "claude-session"]);
+const CLOSE_SHA_OR_DATE = /^(?:[0-9a-f]{7,64}(?:\s+[0-9a-f]{7,64})*|\d{4}-\d{2}-\d{2}.*)$/i;
+/** CLOSEAUTHOR1: whether a commit message carries a `Bead:` trailer naming this bead (exact token). */
+export function messageNamesBeadTrailer(message: string, bead: string): boolean {
+	for (const line of message.split("\n")) {
+		const m = /^Bead:[ \t]*(.+)$/i.exec(line);
+		if (m && m[1]!.split(/[\s,]+/).some(id => sameCloseIdentity(id, bead))) return true;
+	}
+	return false;
+}
+/** CLOSEAUTHOR1: builder seats and builder sessions named by a commit message's identity trailers. */
+export function changeAuthorsFromMessage(message: string): ChangeAuthorSet {
+	const result: ChangeAuthorSet = { names: [], sessions: [] };
+	for (const line of message.split("\n")) {
+		const m = /^([A-Za-z][A-Za-z0-9-]*):[ \t]*(.*)$/.exec(line);
+		if (!m) continue;
+		const key = m[1]!.toLowerCase(), value = m[2]!.trim();
+		if (value === "") continue;
+		if (CLOSE_IDENTITY_KEYS.has(key)) for (const token of closeIdentityTokens(value)) addCloseIdentity(result.names, token);
+		else if (CLOSE_SESSION_KEYS.has(key)) for (const token of closeSessionTokens(value)) addCloseIdentity(result.sessions, token);
+		else if (key === "authored-on" && !CLOSE_SHA_OR_DATE.test(value)) for (const token of closeIdentityTokens(value)) addCloseIdentity(result.names, token);
+	}
+	return result;
+}
+/** CLOSEAUTHOR1: every seat/session named by commits carrying this bead's `Bead:` trailer, plus their git author. */
+export async function changeAuthorsForBead(repo: string, bead: string, env: Record<string, string> = {}): Promise<ChangeAuthorSet> {
+	const result: ChangeAuthorSet = { names: [], sessions: [] };
+	try {
+		const r = await run(["git", "-C", repo, "log", "--all", "--fixed-strings", `--grep=${bead}`, "--max-count=500", "--format=%H%x1f%an%x1f%B%x1e"], { deadline_s: 30, env, max_output_bytes: 4 * 1024 * 1024 });
+		if (r.rc !== 0) return result;
+		for (const record of text(r.stdout).split("\x1e")) {
+			const [sha, author, ...rest] = record.replace(/^\n+/, "").split("\x1f");
+			const message = rest.join("\x1f");
+			if (sha === undefined || !messageNamesBeadTrailer(message, bead)) continue;
+			if (author !== undefined) addCloseIdentity(result.names, author);
+			const found = changeAuthorsFromMessage(message);
+			for (const name of found.names) addCloseIdentity(result.names, name);
+			for (const session of found.sessions) addCloseIdentity(result.sessions, session);
+		}
+	} catch { /* unreadable history has no commit authors; the bead's own self-close checks stand */ }
+	return result;
+}
+/** CLOSEAUTHOR1: the one author-binding check shared by close preflight, verify, native close and the native guard. */
+export function changeAuthorFindings(input: { actor: string | null; verifier?: CloseVerifierIdentity; bead: { assignee: string | null; createdBy: string | null }; change: ChangeAuthorSet }): { code: string; detail: string; remedy: string }[] {
+	const out: { code: string; detail: string; remedy: string }[] = [];
+	const remedy = "close under an identity that did not author the change; another seat holds the close";
+	const actor = input.actor?.trim() ?? "", verifier = input.verifier;
+	const authors = [...input.change.names];
+	if (verifier !== undefined) {
+		if (input.bead.assignee) addCloseIdentity(authors, input.bead.assignee);
+		if (input.bead.createdBy) addCloseIdentity(authors, input.bead.createdBy);
+	}
+	if (actor !== "" && input.change.names.some(name => sameCloseIdentity(name, actor))) out.push({ code: "ACTOR_IS_AUTHOR", detail: `closer actor ${JSON.stringify(actor)} authored the bead-trailer change commits`, remedy });
+	if (verifier !== undefined) {
+		const label = verifier.label?.trim() ?? "", parent = verifier.parent?.trim() ?? "", session = verifier.session?.trim() ?? "";
+		const match = (value: string) => authors.find(name => value !== "" && sameCloseIdentity(name, value));
+		const labelWho = match(label); if (labelWho !== undefined) out.push({ code: "LABEL_IS_AUTHOR", detail: `background label ${JSON.stringify(label)} must differ from the author ${JSON.stringify(labelWho)}`, remedy });
+		const parentWho = match(parent); if (parentWho !== undefined) out.push({ code: "PARENT_IS_AUTHOR", detail: `parent seat ${JSON.stringify(parent)} must differ from the author ${JSON.stringify(parentWho)}`, remedy });
+		const actorWho = match(actor); if (actorWho !== undefined && !out.some(f => f.code === "ACTOR_IS_AUTHOR")) out.push({ code: "ACTOR_IS_AUTHOR", detail: `recorder ${JSON.stringify(actor)} must differ from the author ${JSON.stringify(actorWho)}`, remedy });
+		if (session !== "" && input.change.sessions.some(value => sameCloseIdentity(value, session))) out.push({ code: "SESSION_IS_AUTHOR", detail: `background verifier session ${JSON.stringify(session)} must differ from the builder session`, remedy });
+	}
+	return out;
+}
+
+/** PREFLIGHTGAP1: the deadline for the in_review admission child. */
 /** PREFLIGHTGAP1: the deadline for the in_review admission child. */
 const AC_PHASE_DEADLINE_S = 20;
 
@@ -530,7 +618,7 @@ async function readBead(repo: string, id: string, env: Record<string, string>, r
 			if (dep.status !== "closed" && dep.status !== "tombstone") activeChildren.push(dep.id);
 		}
 	}
-	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null,
+	return { id: String(b.id), status: String(b.status), assignee: typeof b.assignee === "string" && b.assignee ? b.assignee : null, createdBy: typeof b.created_by === "string" && b.created_by ? b.created_by : null,
 		updated_at: String(b.updated_at ?? ""), createdAt: String(b.created_at ?? ""), acceptance, labels: Array.isArray(b.labels) ? b.labels.map(String) : [], reworkFeedback,
 		acceptanceText: acText, description: typeof b.description === "string" ? b.description : "", commentTexts, comments, activeChildren, childEvidence };
 }
@@ -577,7 +665,7 @@ function decodeBlockingDependencies(value: unknown, id: string): { dependencies:
 
 /** The tracker transition predicates, every one judged, none applied. */
 
-export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead; fetch?: PriorArtFetcher; now?: Date; transcripts?: string[] } = {}): Promise<Envelope> {
+export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead; fetch?: PriorArtFetcher; now?: Date; transcripts?: string[]; commitRepo?: string; verifier?: CloseVerifierIdentity } = {}): Promise<Envelope> {
 	const env = { ...process.env, ...(options.env ?? {}) } as Record<string, string>;
 	const claim = act === "claim";
 	const read = options.read ?? ((args: string[]) => readTracker(repo, env, act === "claim" ? args : [...args, "--no-auto-import", "--no-auto-flush"], claim));
@@ -681,6 +769,8 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 			"close or resolve every direct child first; native br refuses the parent close while a child is not closed or tombstone");
 		if (bead.status !== "in_review") push("NOT_IN_REVIEW", `${id} is ${bead.status}`, "a bead closes from in_review only");
 		if (actor && bead.assignee && bead.assignee === actor) push("SELF_CLOSE", `${id} is assigned to ${actor}`, "a non-author closes; spawn a background verifier and hand the verdict to a peer");
+		const change = await changeAuthorsForBead(options.commitRepo ?? repo, id, env);
+		for (const found of changeAuthorFindings({ actor, verifier: options.verifier, bead, change })) push(found.code, found.detail, found.remedy);
 		const unticked = bead.acceptance.filter(a => !a.checked);
 		if (unticked.length) push("AC_UNTICKED", `${unticked.length} box(es) unticked: ${unticked.map(a => a.index).join(",")}`, "replay each, then tick with --check-acceptance", ["br", "update", id, "--check-acceptance", unticked.map(a => a.index).join(",")]);
 		const reviewerGate = bead.status === "in_review" ? await reviewerGateForClose(read, id) : "unknown";

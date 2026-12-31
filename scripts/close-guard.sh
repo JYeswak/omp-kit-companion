@@ -70,12 +70,27 @@ function names(line,   rest, p, before, after) {
 	}
 	return 0
 }
+function authored(line,   low, val, n, parts, i, tok) {
+	low = tolower(line)
+	if (low ~ /^[ \t]*authored-on:/) {
+		val = trim(substr(line, index(line, ":") + 1))
+		if (val ~ /^[0-9a-fA-F[:space:]]+$/ || val ~ /^[0-9][0-9][0-9][0-9]-/) return 0
+	} else if (low !~ /^[ \t]*(agent|agent-seat|author|author-seat|authored-by|builder|builders|builder-seat):/) return 0
+	val = substr(line, index(line, ":") + 1)
+	sub(/\. .*$/, "", val); sub(/\(.*$/, "", val); sub(/;.*$/, "", val)
+	n = split(val, parts, ",")
+	for (i = 1; i <= n; i++) {
+		tok = tolower(trim(parts[i]))
+		sub(/[ \t].*$/, "", tok)
+		if (tok != "" && tok == want) return 1
+	}
+	return 0
+}
 BEGIN { want = tolower(trim(me)) }
 /^@@sha [0-9a-f]+$/ { flush(); sha = substr($0, 7); next }
 {
 	if (names($0)) named = 1
-	l = $0
-	if (tolower(l) ~ /^[ \t]*agent:/) { sub(/^[ \t]*[Aa][Gg][Ee][Nn][Tt]:/, "", l); if (tolower(trim(l)) == want) mine = 1 }
+	if (authored($0)) mine = 1
 }
 END { flush(); print out }') || hit=""
 if [ -n "$hit" ]; then
