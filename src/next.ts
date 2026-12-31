@@ -10,15 +10,15 @@ import { sameSeatIdentity } from "./planning-convert.ts";
 import { isRecord } from "./type-guards.ts";
 import { parseDeclaredPaths } from "./bead-pipeline.ts";
 import { action, detectNextStage, isRow, planningAction, quote, scopeSummary, sha256, shell, STAGES, STATIONS,
-	type Action, type Fact, type LandRoute, type Row, type Scope, type Stage, type StageDecision, type StageFact } from "./next-stage.ts";
+	type Action as StageAction, type Fact, type LandRoute, type Row, type Scope, type Stage, type StageDecision, type StageFact, type Station as StageStation } from "./next-stage.ts";
 import { FactUnavailable, note, readCommand, readStage, type NextRuntime, type StageRead } from "./next-substrate.ts";
 import { readLiveBoxes, type LiveBoxFact, type Waiting } from "./next-live.ts";
 import * as settlement from "./next-action-settlement.ts";
 import { acceptance, hasLabel, replayable } from "./next-action-settlement.ts";
 export { classify, classifyComplete, claimLease, applyScan, bestEligible, bestWait, hasHeld, prunedHeld, eligibleIn, heldIn, firstWaitIn, leaseFor, pickBest, listenReason, classifyNoEligible } from "./next-action-settlement.ts";
 export type { Decision as SettlementDecision, Scope as SettlementScope, Cursor as SettlementCursor, Lease as SettlementLease, WaitKey as SettlementWaitKey, WorkItem as SettlementWorkItem, Evidence as SettlementEvidence, PendingEvent as SettlementPendingEvent, ScoreState as SettlementScoreState } from "./next-action-settlement.ts";
-
-export type { Action, Station } from "./next-stage.ts";
+export type Station = StageStation | "sweep";
+export type Action = Omit<StageAction, "station" | "commands"> & { station: Station; commands: [string, ...string[]] };
 export type Observation = { status: "KNOWN"; value: unknown; source: string } | { status: "UNKNOWN"; value: null; source: string; reason: string };
 export type AdapterName = "issues" | "cycles" | "blocked" | "ready" | "triage" | "git" | "changes" | "acks" | "scratch" | "pulse" | "sitrep";
 export type NextOptions = { role: string; repo?: string; agent?: string; fullFacts?: boolean; kitVersion?: string; resultDir?: string };
@@ -27,7 +27,12 @@ export type Adapter = (context: Context) => Promise<Observation>;
 export type BoardAdapter = (context: Context) => Promise<Observation>;
 export type Adapters = Record<AdapterName, Adapter> & { board?: BoardAdapter };
 const unknown = (source: string, reason: string): Observation => ({ status: "UNKNOWN", value: null, source, reason });
-
+export const isolationMode = (env: NodeJS.ProcessEnv = process.env): "ovnfs" | "shared" => env.OMP_KIT_ISOLATION === "shared" ? "shared" : "ovnfs";
+function sweepAction(required: Fact[]): Action {
+	const isolation = isolationMode() === "shared" ? ["omp-kit reservations --json", "omp-kit drain stale-claims --project . --json"] : ["omp-kit checkouts plan --json"];
+	const commands: [string, ...string[]] = ["omp-kit doctor --scope work --json", ...isolation, "omp-kit planning score --repo . --json", "omp-kit doctor --scope dicklesworthstone --json", "omp-kit tools update ovnfs --plan --json", "omp-kit doctor --scope isolation --json"];
+	return { station: "sweep", why: "queue dry: sweep for janitorial work; no ready work in the queue", commands, completion: "Run the read-only reality and janitor checks; file any drift as a bead.", required_facts: [...required, "ready"], live_box: null };
+}
 const records = (v: unknown): v is Record<string, unknown>[] => Array.isArray(v) && v.every(isRecord);
 const brFlags = ["--no-auto-import", "--no-auto-flush", "--json"];
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -37,7 +42,6 @@ const MAX_SHOW_IDS = 5;
 const MAX_SKIP_WARNINGS = 25;
 const MAX_INVENTORY_PAGES = 4;
 const MAX_FRESH_READY = 50;
-
 /** All subprocesses are bounded, noninteractive, captured and read-only. */
 export function command(tool: string, args: (c: Context) => string[], parse: (text: string) => unknown = JSON.parse,
 	runtime: { which: (tool: string) => string | null; run: typeof run } = { which: tool => Bun.which(tool), run }): Adapter {
@@ -138,7 +142,6 @@ function nativeBr() {
 	if (!found.ok) throw Error(found.reason);
 	return found.path;
 }
-
 export function realNextAdapters(): Adapters {
 	const br = (args: string[], parse: (text: string) => unknown = list): Adapter => c => {
 		const db = join(c.repo, ".beads", "beads.db");
@@ -239,8 +242,8 @@ export function realNextAdapters(): Adapters {
 }
 
 const actionSchema = { type: "object", required: ["station", "why", "commands", "completion", "required_facts", "live_box"], properties: {
-	station: { enum: STATIONS },
-	why: { type: "string" }, commands: { type: "array", minItems: 1, maxItems: 1, items: { type: "string" } },
+	station: { enum: [...STATIONS, "sweep"] },
+	why: { type: "string" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
 	completion: { type: "string" }, required_facts: { type: "array", items: { type: "string" } },
 	live_box: { type: ["number", "null"] }, bead: { type: "string" },
 } };
@@ -285,7 +288,6 @@ function summarizeFact(fact: Observation): Observation {
 	return { status: "KNOWN", source: fact.source.slice(0, 1024),
 		value: { count: rows?.length ?? (isRecord(value) ? Object.keys(value).length : null), ids, ids_omitted: idCount - ids.length } };
 }
-
 type GitReadback = { head: string; parent: string | null };
 type Pick = { row: Row; station: "plan-build" | "dag-repair" | "finish" | "grade" | "rework" | "claim" | "research"; why: string; cycle?: true };
 type Observations = Partial<Record<AdapterName, Observation>>;
@@ -455,7 +457,6 @@ async function validateBead(pick: Pick, read: StageRead, stage: StageDecision, a
 		throw error instanceof FactUnavailable ? error : new FactUnavailable(fact, source, error);
 	}
 }
-
 const scopeFallbackNotice = (missions: readonly string[]) =>
 	`mission scope '${missions.join(",")}' matches 0 beads; showing all ready work`;
 
@@ -598,7 +599,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	let settlementTasks: settlement.WorkItem[] = [];
 	const settlementWarnings: string[] = [];
 	let stage = detectNextStage(input);
-	let candidate = planningAction(input, stage, context.agent, read.files);
+	let candidate: Action | null = planningAction(input, stage, context.agent, read.files);
 	let workerValid: boolean | null = null, waiting: Waiting | null = null;
 	let live: LiveBoxFact[] = [];
 	const skippedWarnings: string[] = [];
@@ -744,6 +745,9 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 			}
 		}
 	}
+	if (!candidate && workerValid !== false && !waiting && stage.stage !== "UNKNOWN" && settlementDecision === null) { const ready = await observe("ready");
+		if (ready.status === "KNOWN" && Array.isArray(ready.value) && ready.value.length === 0) { candidate = sweepAction(required); required = candidate.required_facts; }
+	}
 	await optional;
 	const presented: Observations = {};
 	const warnings: string[] = [];
@@ -790,7 +794,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 
 export function formatNext(data: NextData): string {
 	const top = data.next_action;
-	return [top ? `NEXT ${top.station} [${data.stage}]: ${top.why} → ${top.commands[0]}`
+	return [top ? `${top.station === "sweep" ? "NEXT sweep" : `NEXT ${top.station} [${data.stage}]`}: ${top.why} → ${top.commands.join(" ; ")}`
 		: `${data.waiting ?? data.stage}: ${data.stage_fact.source}${data.stage === "UNKNOWN" ? ` — ${data.stage_fact.value}` : ""}`,
 		...data.applicable_skills.map(row => `skill ${row.skill} [${row.station}${row.mandatory ? ", mandatory" : ""}]: ${row.trigger} — ${row.why}`)].join("\n");
 }

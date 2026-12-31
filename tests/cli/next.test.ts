@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { changeSetAdapter, command, formatNext, next, NEXT_DATA_SCHEMA, type Adapters, type Observation } from "../../src/next.ts";
-import type { RunResult } from "../../src/kitlib/run.ts";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { RunResult } from "../../src/kitlib/run.ts";
+import type { Row } from "../../src/next-stage.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixtureAsync } from "./fixture-process.ts";
+import type { Adapters, Observation } from "../../src/next.ts";
+const nextMod = await import(process.env.NEXT_MODULE ?? "../../src/next.ts") as typeof import("../../src/next.ts");
+const { changeSetAdapter, command, formatNext, next, NEXT_DATA_SCHEMA } = nextMod;
 
 const known = (value: unknown): Observation => ({ status: "KNOWN", source: "fixture snapshot", value });
 function fixtures(values: Partial<Record<keyof Adapters, unknown>> = {}): Adapters {
@@ -77,4 +80,90 @@ test("missing git baseline leaves skill applicability UNKNOWN, not healthy empty
 	const result = await next({ role: "worker" }, adapters);
 	expect(result.data.applicable_skills).toEqual([]);
 	expect(result.code === 0 && result.warnings).toContain("changes: change set incomplete: missing origin/main");
+});
+
+const sweepBuild = "- [ ] [a] [build] control: behavior holds `bun test ./control.test.ts` -> rc 0";
+const sweepSha = "a".repeat(40), sweepDigest = "a".repeat(64);
+const sweepRow = (id: string, fields: Record<string, unknown> = {}): Row => ({
+	id, status: "open", assignee: null, labels: ["mission:demo"], external_ref: `demo:${id}`,
+	priority: 2, acceptance_criteria: sweepBuild, updated_at: "2020-01-01T00:00:00Z", ...fields,
+});
+function dryQueueFixture(readyIds: string[]) {
+	const tmp = ownedTmp("next-sweep");
+	const repo = join(tmp.path, "repo");
+	mkdirSync(join(repo, "plan"), { recursive: true });
+	mkdirSync(join(repo, ".omp"), { recursive: true });
+	writeFileSync(join(repo, "plan", "PLAN.md"), "# Work plan\n");
+	writeFileSync(join(repo, ".omp", "plan.toml"),
+		'[plan]\nname = "demo"\npath = "plan/PLAN.md"\nreviews = "plan/reviews"\nmissions = ["demo"]\nscope_labels = []\n' +
+		'[land]\nci_mode = "none"\nland_route = "exact-parent-no-ci"\ndecision_path = "plan/decision.md"\n');
+	writeFileSync(join(repo, "plan", "decision.md"), "decision_id: J-2020-01-01-01\n");
+	const planSha = new Bun.CryptoHasher("sha256").update(readFileSync(join(repo, "plan", "PLAN.md"))).digest("hex");
+	writeFileSync(join(repo, ".omp", "adoption.json"), JSON.stringify({ schema: 1, plan_name: "demo",
+		plan_path: "plan/PLAN.md", plan_sha256: planSha, mission: "demo", missions: ["demo"], scope_labels: [],
+		legacy_acceptance: true, legacy_rows: 2,
+		land: { ci_mode: "none", land_route: "exact-parent-no-ci", decision_path: "plan/decision.md", decision_id: "J-2020-01-01-01" } }));
+	const rows: Row[] = [sweepRow("demo-active", { status: "in_progress", assignee: "OtherSeat" }), sweepRow("demo-ready", { priority: 0 })];
+	const ready = rows.filter(row => readyIds.includes(row.id));
+	const adapters: Adapters = {
+		issues: async () => known(rows), ready: async () => known(ready), cycles: async () => known([]), blocked: async () => known([]),
+		triage: async () => known({ triage: { quick_wins: [], recommendations: rows } }), git: async () => known({ ahead: 0, head: sweepSha, parent: sweepSha }),
+		changes: async () => known({ paths: [], diffText: "" }), acks: async () => known([]), scratch: async () => known({ data: { sessions: [] } }),
+		pulse: async () => known({}), sitrep: async () => known({}),
+	};
+	const run = async (argv: readonly string[]): Promise<RunResult> => {
+		let payload: unknown;
+		if (argv[0] === "git") payload = repo;
+		else if (argv[0] === "br") payload = [rows.find(row => row.id === argv[2])].filter(Boolean);
+		else if (argv.includes("--admit")) payload = { data: { admission: { verdict: "PASS", diagnostics: [],
+			binding: { receipt_sha256: sweepDigest, plan_sha256: planSha, projection: rows.map(row => ({ id: row.id })) } } } };
+		else throw Error(`unexpected producer ${argv.join(" ")}`);
+		const stdout = new TextEncoder().encode(typeof payload === "string" ? `${payload}\n` : JSON.stringify(payload));
+		return { rc: 0, stdout, stderr: new Uint8Array(), timed_out: false, truncated: false, elapsed_s: 0,
+			killed: false, total_truncated: false, captured_bytes: stdout.length, streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null };
+	};
+	const read = () => next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" }, adapters,
+		{ run, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
+	return { tmp, read };
+}
+
+test("empty ready set prints NEXT sweep with the mode-aware cleanup commands", async () => {
+	const fixture = dryQueueFixture([]);
+	const previous = process.env.OMP_KIT_ISOLATION;
+	try {
+		for (const [value, expected, absent] of [[undefined, "omp-kit checkouts plan --json", "stale-claims"],
+			["ovnfs", "omp-kit checkouts plan --json", "stale-claims"], ["shared", "omp-kit reservations --json", "checkouts plan"],
+			["other", "omp-kit checkouts plan --json", "stale-claims"]] as const) {
+			if (value === undefined) delete process.env.OMP_KIT_ISOLATION; else process.env.OMP_KIT_ISOLATION = value;
+			const result = await fixture.read();
+			expect(result.code).toBe(0);
+			if (result.code !== 0) throw Error("next failed");
+			expect(result.data.next_action?.station).toBe("sweep");
+			const rendered = formatNext(result.data);
+			expect(rendered).toContain("NEXT sweep:");
+			expect(rendered).toContain(expected);
+			expect(rendered).not.toContain(absent);
+			expect(rendered).toContain("omp-kit doctor --scope dicklesworthstone --json");
+			expect(rendered).toContain("omp-kit tools update ovnfs --plan --json");
+			expect(rendered).toContain("omp-kit doctor --scope isolation --json");
+			if (value === "shared") expect(rendered).toContain("stale-claims");
+			expect(JSON.stringify(NEXT_DATA_SCHEMA)).toContain('"sweep"');
+		}
+	} finally {
+		if (previous === undefined) delete process.env.OMP_KIT_ISOLATION; else process.env.OMP_KIT_ISOLATION = previous;
+		fixture.tmp.cleanup();
+	}
+});
+
+test("one ready bead prints claim, never sweep", async () => {
+	const fixture = dryQueueFixture(["demo-ready"]);
+	try {
+		const result = await fixture.read();
+		expect(result.code).toBe(0);
+		if (result.code !== 0) throw Error("next failed");
+		expect(result.data.next_action?.station).toBe("claim");
+		expect(result.data.next_action?.bead).toBe("demo-ready");
+		expect(formatNext(result.data)).toContain("NEXT claim [building]:");
+		expect(formatNext(result.data)).not.toContain("NEXT sweep:");
+	} finally { fixture.tmp.cleanup(); }
 });
