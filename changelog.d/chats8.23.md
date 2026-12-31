@@ -1,0 +1,1 @@
+- Planning commands now dispatch through a dedicated seam with identical argv handling, results and mutation envelopes; no planning behavior changed.
