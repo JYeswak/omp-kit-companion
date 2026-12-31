@@ -140,9 +140,9 @@ def long_ci_verdict(runs: Any, source_sha: str) -> dict[str, Any]:
         return result("partial", top, "status-incomplete")
     if not isinstance(conclusion, str) or not conclusion:
         return result("partial", top, "conclusion-missing")
-    if conclusion != "success":
+    if conclusion not in ("success", "cancelled", "canceled"):
         return result("red", top, "long-ci-failed")
-    return result("green", top, "long-ci-green")
+    return result("green" if conclusion == "success" else "cancelled", top, "long-ci-green" if conclusion == "success" else "long-ci-cancelled")
 
 def long_ci_admission(rows: Any, source_sha: str, provider_sha: str) -> dict[str, Any]:
     """Source admission reads only the exact source; provider evidence is recorded separately."""

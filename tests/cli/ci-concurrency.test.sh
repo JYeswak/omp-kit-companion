@@ -152,6 +152,36 @@ function ceiling(workflow, caller, scenario, resolved = outputs) {
 let pass = 0;
 function check(name, run) { run(); console.log(`ok ${++pass} - ${name}`); }
 const qualification = { mode: "ci-pipeline", reuse: true, signing: false };
+const ciLong = Bun.YAML.parse(readFileSync(join(root, ".github/workflows/ci-long.yml"), "utf8"));
+function longConcurrencyContext(sha, eventName = "push", inputs = {}) {
+  return { github: { workflow: ciLong.name, event_name: eventName, ref: "refs/heads/main", sha }, inputs };
+}
+function renderConcurrency(value, context) {
+  return value.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression) => String(evaluate(`\${{ ${expression} }}`, context)));
+}
+check("LONGCONC1: three quick main pushes give at most two long runs, branch-grouped, newest waiting", () => {
+  const pushes = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
+  const keys = pushes.map(sha => renderConcurrency(ciLong.concurrency.group, longConcurrencyContext(sha)));
+  assert.equal(new Set(keys).size, 1, "main pushes must share one branch concurrency group");
+  assert.equal(evaluate(ciLong.concurrency["cancel-in-progress"], longConcurrencyContext(pushes[0])), false,
+    "main long runs must never cancel the running run");
+  assert.notEqual(new Set([
+    renderConcurrency(ciLong.concurrency.group, longConcurrencyContext(pushes[0], "workflow_dispatch", { release_id: "r1" })),
+    renderConcurrency(ciLong.concurrency.group, longConcurrencyContext(pushes[0], "workflow_dispatch", { release_id: "r2" })),
+  ]).size, 1, "release handoffs keep distinct release_id groups");
+  const active = [];
+  for (const sha of pushes) {
+    if (!active.some(run => run.state === "running")) active.push({ sha, state: "running" });
+    else {
+      const pending = active.findIndex(run => run.state === "pending");
+      if (pending >= 0) active[pending] = { sha, state: "pending" };
+      else active.push({ sha, state: "pending" });
+    }
+  }
+  assert.equal(active.length, 2);
+  assert.deepEqual(active.map(run => run.state), ["running", "pending"]);
+  assert.equal(active[1].sha, pushes[2]);
+});
 check("release qualification fits five slots with and without reused fast CI", () => {
   for (const reuse of [true, false]) {
     const bound = ceiling(ci, release, { ...qualification, reuse });

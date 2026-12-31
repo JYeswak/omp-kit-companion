@@ -37,10 +37,12 @@ env:
   # SLOPPYTRACK1: an isolated specimen runtime, not an upgrade to the certified OMP track.
   SLOPPYTRACK1_CAPABLE_VERSION: '19.8.6'
 
-# Same queueing rule as ci.yml: a newer push cancels the older run on other
-# refs, but every landed commit keeps its own verdict.
+# On main, one long run stays in flight and only the newest push waits:
+# group by branch (github.ref), not commit SHA, and never cancel the running
+# main run. Other refs cancel older runs; release handoffs keep unique
+# release_id groups so qualification never replaces a main push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.release_id || (github.ref == 'refs/heads/main' && github.sha || github.ref) }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.release_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:

@@ -166,6 +166,43 @@ class ReleaseAdmission(unittest.TestCase):
             self.assertEqual(allocation["provider_long_ci"]["run_id"], "51241697792")
             self.assertEqual(failed_owner.read_bytes(), failed_bytes)
 
+    def test_cancelled_long_ci_waits_not_refuses(self) -> None:
+        # With branch-level long concurrency, a previous push's pending run can be
+        # cancelled when the next push arrives. That is not a failure of this source:
+        # wait for its exact run or a newer qualified source; never allocate on it.
+        fast = verdict(CROSSED_SOURCE, train.CI_WORKFLOW, 11)
+        cancelled = dict(verdict(CROSSED_SOURCE, CI_LONG, 51238123558), conclusion="cancelled")
+        with owned_tmp("release-admission-cancelled") as directory:
+            root = Path(directory)
+            result = self.replay([fast, cancelled], source=CROSSED_SOURCE, root=root)
+            self.assertIsNone(result["error"])
+            self.assertEqual(result["plan"]["kind"], "skip")
+            self.assertEqual(result["plan"]["long_ci"]["verdict"], "cancelled")
+            self.assertEqual(result["plan"]["long_ci"]["reason"], "long-ci-cancelled")
+            self.assertFalse((root / "release-allocation").exists())
+            admitted = self.replay([fast, cancelled], source=CROSSED_SOURCE, stage="admit", root=root)
+            self.assertEqual(admitted["plan"]["kind"], "admit")
+            self.assertIs(admitted["plan"]["proceed"], False)
+            self.assertEqual(admitted["plan"]["verdict"], "cancelled")
+
+    def test_three_quick_pushes_keep_exact_long_source(self) -> None:
+        first = "1111111111111111111111111111111111111111"
+        second = "2222222222222222222222222222222222222222"
+        third = "3333333333333333333333333333333333333333"
+        rows = [
+            verdict(first, CI_LONG, 31, status="in_progress", conclusion=None),
+            verdict(second, CI_LONG, 32, conclusion="cancelled"),
+            verdict(third, CI_LONG, 33, status="queued", conclusion=None),
+            verdict(first, train.CI_WORKFLOW, 41),
+            verdict(second, train.CI_WORKFLOW, 42),
+            verdict(third, train.CI_WORKFLOW, 43),
+        ]
+        picked = train.select_source({"workflow_runs": rows}, [third, second, first])
+        self.assertEqual(picked, third)
+        self.assertEqual(train.long_ci_verdict(rows, picked)["run_id"], "33")
+        self.assertEqual(train.long_ci_verdict(rows, picked)["verdict"], "running")
+        self.assertEqual(train.long_ci_verdict(rows, second)["verdict"], "cancelled")
+
     def test_green(self) -> None:
         fast = verdict(CROSSED_SOURCE, train.CI_WORKFLOW, 11)
         green = verdict(CROSSED_SOURCE, CI_LONG, 51238123558)
@@ -393,5 +430,6 @@ class ReleaseAdmission(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    cases = sys.argv[1:] or ["red", "green"]
+    cases = sys.argv[1:] or ["red", "cancelled_long_ci_waits_not_refuses",
+                             "three_quick_pushes_keep_exact_long_source", "green"]
     unittest.main(argv=[sys.argv[0], *(f"ReleaseAdmission.test_{case}" for case in cases)])

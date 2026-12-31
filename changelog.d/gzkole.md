@@ -1,0 +1,1 @@
+- On main, the long CI tier now shares one concurrency group per branch (one run in flight, only the newest push waiting) and treats a cancelled pending exact-source run as waiting rather than a failed release candidate, while release handoffs keep their own groups and exact-source verdicts.
