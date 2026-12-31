@@ -1,0 +1,1 @@
+- Bound heavy admission diagnostics to 4096 UTF-8 bytes per snapshot, reporting cause totals, allowlisted safe owner identifiers and an omitted count, while retaining the full private load census.
