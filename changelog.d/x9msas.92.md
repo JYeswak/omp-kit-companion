@@ -1,0 +1,1 @@
+- Autocut now pages the chief on the local `releases` Board thread for live run-mode `FAILED`, `REFUSED`, and overdue `WAIT` decisions, without delaying or changing release execution.
