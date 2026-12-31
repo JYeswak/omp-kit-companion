@@ -20,6 +20,13 @@ owns that file; this tool only reads it). Read-only modes:
   timings  aggregate every JUnit XML under --junit-dir to per-file
            {ms, rc} and write --out (the long-lane timing artifact a file
            graduates back on).
+  timing-audit
+           compare this run's JUnit file times with the tier manifest and
+           report files with no measured time or times off by more than
+           double; --fail-on-unmeasured blocks a new unseen file on a PR.
+  refresh-timings
+           merge this green main run's JUnit file times into the manifest,
+           recompute the long classification, and record the source run.
   check    require every `.long` entry that is a TypeScript test under
            tests/cli or tests/fleet-guard and still exists on disk to appear
            in the JUnit files (shell/python lanes and other roots have no
@@ -30,6 +37,7 @@ owns that file; this tool only reads it). Read-only modes:
 from __future__ import annotations
 import argparse
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -243,6 +251,107 @@ def cmd_timings(tiers_path: Path, junit_dir: Path, out: Path) -> int:
     return 0
 
 
+LONG_AFTER_MS = 10_000
+
+
+def timing_findings(junit_dir: Path, tiers: dict) -> tuple[list[tuple[str, str, int | None, int]], dict[str, dict[str, int]]]:
+    files = parse_junit_files(junit_dir)
+    measured = tiers.get("measured_ms", {})
+    findings: list[tuple[str, str, int | None, int]] = []
+    for path, entry in sorted(files.items()):
+        actual = int(entry["ms"])
+        recorded = measured.get(path)
+        if recorded is None:
+            findings.append(("UNMEASURED", path, None, actual))
+            continue
+        recorded = int(recorded)
+        if recorded == 0 and actual == 0:
+            continue
+        if recorded == 0 or actual == 0 or actual > 2 * recorded or recorded > 2 * actual:
+            findings.append(("DRIFT", path, recorded, actual))
+    return findings, files
+
+
+def format_timing_findings(findings: list[tuple[str, str, int | None, int]]) -> list[str]:
+    lines: list[str] = []
+    for kind, path, recorded, actual in findings:
+        if kind == "UNMEASURED":
+            lines.append(f"UNMEASURED {path} actual_ms={actual}")
+        else:
+            lines.append(f"DRIFT {path} measured_ms={recorded} actual_ms={actual}")
+    return lines
+
+
+def cmd_timing_audit(tiers_path: Path, junit_dir: Path, summary: Path | None,
+                     fail_on_unmeasured: bool, fail_on_drift: bool) -> int:
+    tiers = load_tiers(tiers_path)
+    findings, files = timing_findings(junit_dir, tiers)
+    unmeasured = [row for row in findings if row[0] == "UNMEASURED"]
+    drifted = [row for row in findings if row[0] == "DRIFT"]
+    for line in format_timing_findings(findings):
+        print(line)
+    summary_lines = []
+    if findings:
+        summary_lines.append("### Tier timing audit findings\n")
+        summary_lines.extend(f"- {line}" for line in format_timing_findings(findings))
+    else:
+        summary_lines.append(f"Tier timing audit: OK ({len(files)} files measured within 2x drift).\n")
+    if summary is not None:
+        with summary.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(summary_lines) + "\n")
+    print(f"timing audit: {len(files)} files, {len(unmeasured)} unmeasured, {len(drifted)} drift")
+    if (fail_on_unmeasured and unmeasured) or (fail_on_drift and drifted):
+        return 1
+    return 0
+
+
+def junit_digest(junit_dir: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(junit_dir.rglob("*.xml")):
+        digest.update(path.relative_to(junit_dir).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def tier_bytes(document: dict) -> bytes:
+    return (json.dumps(document, sort_keys=True, indent=2, ensure_ascii=True) + "\n").encode()
+
+
+def cmd_refresh_timings(tiers_path: Path, junit_dir: Path, source_commit: str, source_tree: str, force: bool) -> int:
+    if not re.fullmatch(r"[0-9a-f]{40,64}", source_commit) or not re.fullmatch(r"[0-9a-f]{40,64}", source_tree):
+        print("refresh-timings: --source-commit and --source-tree must be full commit/tree ids", file=sys.stderr)
+        return 2
+    tiers = load_tiers(tiers_path)
+    findings, files = timing_findings(junit_dir, tiers)
+    if not findings and not force:
+        print(f"timing refresh: current ({len(files)} files, no drift)")
+        return 0
+    measured = {path: int(value) for path, value in tiers.get("measured_ms", {}).items()}
+    updated = 0
+    for path, entry in sorted(files.items()):
+        if int(entry["rc"]) != 0:
+            continue
+        elapsed = int(entry["ms"])
+        if measured.get(path) != elapsed:
+            updated += 1
+        measured[path] = elapsed
+    document = {
+        "version": 1,
+        "threshold_ms": LONG_AFTER_MS,
+        "source": {
+            "commit": source_commit,
+            "tree": source_tree,
+            "verdict_sha256": junit_digest(junit_dir),
+        },
+        "measured_ms": measured,
+        "long": sorted(path for path, elapsed in measured.items() if elapsed > LONG_AFTER_MS),
+    }
+    tiers_path.write_bytes(tier_bytes(document))
+    print(f"timing refresh: {len(files)} files, {updated} updated, {len(document['long'])} long, findings={len(findings)}")
+    return 0
+
+
 def excluded(tiers: dict) -> dict[str, str]:
     """Tracked test files deliberately outside every hosted lane: glob -> reason.
 
@@ -357,6 +466,16 @@ def main(argv: list[str] | None = None) -> int:
     timings_cmd = sub.add_parser("timings", parents=[tier_parent])
     timings_cmd.add_argument("--junit-dir", type=Path, required=True)
     timings_cmd.add_argument("--out", type=Path, required=True)
+    audit_cmd = sub.add_parser("timing-audit", parents=[tier_parent])
+    audit_cmd.add_argument("--junit-dir", type=Path, required=True)
+    audit_cmd.add_argument("--summary", type=Path)
+    audit_cmd.add_argument("--fail-on-unmeasured", action="store_true")
+    audit_cmd.add_argument("--fail-on-drift", action="store_true")
+    refresh_cmd = sub.add_parser("refresh-timings", parents=[tier_parent])
+    refresh_cmd.add_argument("--junit-dir", type=Path, required=True)
+    refresh_cmd.add_argument("--source-commit", required=True)
+    refresh_cmd.add_argument("--source-tree", required=True)
+    refresh_cmd.add_argument("--force", action="store_true")
     check_cmd = sub.add_parser("check", parents=[tier_parent])
     check_cmd.add_argument("--junit-dir", type=Path, required=True)
     sub.add_parser("lane-roots", help="print the roots the long lane runs")
@@ -371,6 +490,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fast_cover(args.tiers, args.shards, args.roots, args.strict_coverage, args.pipeline_junit_dir)
     if args.mode == "timings":
         return cmd_timings(args.tiers, args.junit_dir, args.out)
+    if args.mode == "timing-audit":
+        return cmd_timing_audit(args.tiers, args.junit_dir, args.summary, args.fail_on_unmeasured, args.fail_on_drift)
+    if args.mode == "refresh-timings":
+        return cmd_refresh_timings(args.tiers, args.junit_dir, args.source_commit, args.source_tree, args.force)
     return cmd_check(args.tiers, args.junit_dir)
 
 
