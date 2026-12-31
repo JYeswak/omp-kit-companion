@@ -338,5 +338,35 @@ class RetiredControlTests(unittest.TestCase):
         self.assertEqual(bead_lint.lint_bead_failures(bead, graph=[bead, goal]), [])
 
 
+class PipelineAdmissible(unittest.TestCase):
+    ACC = "- [ ] [a] [build] control: the widget passes `true` -> rc 0"
+
+    def bead(self, labels) -> dict:
+        return {"id": "fixture-pipeline", "status": "open", "issue_type": "task",
+                "created_at": bead_lint.PITFALLS_CUTOVER, "labels": labels,
+                "description": LP_DESC, "acceptance_criteria": self.ACC, "dependencies": []}
+
+    def test_inadmissible_bead_warns_at_create(self):
+        failures, notices = bead_lint.replayable_findings(self.bead(["kind:fix"]), None)
+        self.assertEqual(failures, [])
+        self.assertTrue(any("s-pipeline-admissible" in notice for notice in notices), notices)
+
+    def test_inadmissible_bead_refused_when_lane_pipeline(self):
+        failures, _ = bead_lint.replayable_findings(self.bead(["kind:fix", "lane:pipeline"]), None)
+        self.assertTrue(any(failures_item.startswith("s-pipeline-admissible:") for failures_item in failures), failures)
+
+    def test_create_guard_refuses_lane_pipeline_and_warns_without_it(self):
+        def create(labels: str) -> list[str]:
+            parsed = br_create_guard_core.parse_create_args([
+                "create", "Pipeline admissible", "-t", "task", "-l", labels,
+                "--description", LP_DESC, "--acceptance", self.ACC,
+            ])
+            root = str(Path(__file__).resolve().parents[2])
+            return br_create_guard_core.lint_prospective(parsed, [], root)
+        self.assertEqual([item for item in create("kind:fix") if item.startswith("s-pipeline-admissible")], [])
+        refused = [item for item in create("kind:fix,lane:pipeline") if item.startswith("s-pipeline-admissible")]
+        self.assertEqual(len(refused), 1, refused)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

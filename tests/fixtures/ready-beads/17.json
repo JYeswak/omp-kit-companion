@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] A successful final retry verdict wins over an earlier red verdict: `bun test tests/cli/land-verdict.test.ts -t \"first-attempt RED followed by a GREEN\"` -> rc 0\n- [ ] [b] [build] A single candidate-matched green is accepted: `bun test tests/cli/land-verdict.test.ts -t \"single GREEN for this candidate\"` -> rc 0\n- [ ] [c] [build] Removing the final green refuses with the failed attempt named: `bun test tests/cli/land-verdict.test.ts -t \"the same log with the GREEN removed\"` -> rc 0\n- [ ] [d] [build] An approved truncation contract has an exact-candidate replay receipt: `br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush comments list ompkit-eqtl3 --json | jq -es 'length == 1 and (.[0] | any(.[]; ((.text | fromjson?) // {}) | .kind == \"LANDVERDICT1_TRUNCATION\" and (.sha // \"\" | test(\"^[0-9a-f]{40}$\")) and (.decision // \"\" | type == \"string\" and length > 0) and (.command // \"\" | type == \"string\" and length > 0) and (.log // \"\" | type == \"string\" and length > 0) and .candidate_bound == true and .verdict == .expected_verdict))'` -> rc 0",
+    "description": "WHAT: `exactParentCandidateGate` (src/land.ts:2410-2426) reads the gate's verdict in a way that can report a failure that did not happen, or a success as a failure.\n\nThree checkable shapes, all in the code today:\n\n(1) `green` requires `run.rc === 0 && !run.timed_out && !run.killed && !run.truncated && lines.some(l => l.startsWith(`FRESH-GATE: GREEN commit=${candidate}`))`. When the gate's output exceeds `max_output_bytes` (8 MiB) the run is `truncated`, so a GREEN verdict is discarded and the candidate is refused.\n\n(2) When the gate re-execs itself in a quiet window (`FRESH_GATE_QUIET_WAIT_S`, which land sets to `deadlineS - 600` = 1800 s by default), the combined stdout+stderr holds BOTH attempts. The verdict is `lines.findLast(/^FRESH-GATE: (RED|REFUSED|UNQUALIFIED|UNJUDGED)/)`, so a RED line from the first attempt becomes the refusal even when a later attempt or a later member explains the real state.\n\n(3) `lines.findLast(/^FRESH-GATE: (RED|...)/)` does not check that the line belongs to THIS candidate: any earlier attempt's line wins.\n\nMEASURED, 2026-12-09 18:44Z, census candidate cb8d072b16 (parent 295c95e9af):\n- the gate run by hand with the land's exact environment (`git archive 295c95e9af | tar -x`, `FRESH_GATE_REPO`, `FRESH_GATE_QUIET_WAIT_S=1800`, `AGENT_NAME`) -> rc 0, `FRESH-GATE: GREEN commit=cb8d072b16 elapsed=35s`\n- the same commit through `bun src/cli.ts land --exact-parent cb8d072b16` -> `LAND_PUBLICATION_REFUSED: FRESH-GATE: RED: affected tests did not pass (exit 1); refused by focused`\nNo input difference remains: env copied by `gitEnvironment()`, argv, cwd, deadline and quiet wait all matched.\n\nWHY: four land attempts tonight spent 145-421 s each and none could be reproduced by hand. Every author who retries loses the same time, and the refusal's advice (\"fix the failing check in the commit\") is wrong when the check passed.\n\nCHANGE: (a) keep only the attempt that produced the final verdict - the gate already prints one final `FRESH-GATE: GREEN|RED|UNJUDGED` line per attempt, so read the LAST attempt's block, not the whole log; (b) treat `truncated` as UNJUDGED, not RED, and name it; (c) in the message, quote the line with its attempt index and the candidate's full sha so a reader can see which attempt failed.\n",
+    "id": "ompkit-eqtl3",
+    "issue_type": "bug",
+    "labels": [
+      "factory-floor",
+      "line"
+    ],
+    "status": "open",
+    "title": "LANDVERDICT1: the land reads a retried gate log as one verdict, so a first-attempt RED or a truncated GREEN refuses a candidate that passed"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

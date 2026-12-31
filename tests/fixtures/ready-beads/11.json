@@ -1,0 +1,17 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: the reclaimer removes a checkout whose work is landed by content and one unreferenced base, and reports the bytes: `python3 -B tests/scripts/ovnfs_reclaim_test.py` -> rc 0\n- [ ] [b] [build] planted: with the landed-by-content check disabled the same fixture refuses to remove a checkout whose content differs from main: `python3 -B tests/scripts/ovnfs_reclaim_test.py --plant-ignore-content` -> rc 1\n",
+    "description": "WHAT: sbh reports `idle_reason: nothing_to_reclaim` while ~19 GB of ovnfs state sits outside its reclaim model, so a disk-floor refusal has no automated path to clear even when the ovnfs store is the first thing J-2026-12-11-36 says to measure.\n\nMEASURED 2026-12-14 on this Studio, admission refused at free 143.5-143.9 GB against floor 144.46 GB (574-960 MB short):\n- ~/.local/state/ovnfs/bases: 16.0 GB, 266 bases, 263 referenced, 3 orphans (3.9 MB) - bases are reference-counted and not the leak.\n- ~/.local/state/ovnfs/layers: 3.0 GB, 77 layer dirs.\n- 273 live checkouts; 39 carry the amber prefix, and only 20 could be removed with a named landed commit; the other 19 differ from main because `omp-kit land` replays the diff as a new commit, so the checkout's own HEAD is never an ancestor.\n- `sbh check --need 10G` -> free 143.8 GB; `sbh status` -> daemon idle_reason `nothing_to_reclaim`; ballast 5 GiB releasable but releasing it to pass admission is refused by policy.\n- `sbh` estimates 13.43 GB reclaimable by snapshot thinning, which it does not perform here.\n\nWHY: the floor blocks every land fleet-wide. The controller's model has no reclaimer for ovnfs state, so the only paths are a human one-off deletion (J-2026-12-13-03) or waiting for churn - exactly the \"agents' emergency reclaim\" that J-2026-12-12-16 forbids and that Joshua has asked to end.\n\nGOAL: a scheduled, code-owned reclaimer that shrinks the ovnfs store by the rules already agreed (a checkout whose work is landed by content is removable; an unreferenced base is removable), reports bytes reclaimed, and lets admission pass without a human.\n\nNATIVE: ovnfs rm / ovnfs prune --idle/--no-diff; sbh daemon reclaim hooks; scripts/ovnfs-checkout-sweep.py and scripts/ovnfs-landed-check.py (this seat's read-only classifiers, personal repo).\nEXISTING: ai.zeststream.ovnfs-reaper and ai.zeststream.ovnfs-prune-nodiff (scheduled, but they cannot attribute an ownerless checkout - see OVNFSOWNER1 ompkit-pef0a); OVNFSOWNER1 stamps owners.\nDECISION: after OVNFSOWNER1 lands, extend the existing reaper rather than adding a second one: landed-by-content removal plus base GC, with a per-run receipt and a refusal when a checkout holds content that differs from main.\n",
+    "id": "ompkit-a85ps",
+    "issue_type": "bug",
+    "labels": [
+      "line",
+      "storage"
+    ],
+    "status": "open",
+    "title": "OVNFSSBH1: no automated reclaimer for the ovnfs store, so a disk-floor refusal has no code path to clear"
+  },
+  "expected": {
+    "codes": []
+  }
+}

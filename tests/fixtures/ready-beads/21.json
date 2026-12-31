@@ -1,0 +1,22 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [build] Exact hosted preview is advisory: the locally runnable receipt verifier proves one BOUND_ACTION_MATCH only for the actual same-version exact pair f31bb6b2\u21928fa44848 with all nine inputs and unchanged judge, and refuses changed input, wrong or missing hosted authority, wrong run/attempt, no trace or undeclared read, failed action, and a Contabo-role receipt. The proof command and named expected outcomes must be supplied with the implementation, independently reviewed before using this box.\n- [ ] [live] A standard free GitHub-hosted job runs the trusted proof: actual same-role prior action passes, exact candidate would reuse once, digest-changing and undeclared-path plants require a run, publication_authority remains false, and the existing exact CI still runs. Bind workflow, run, attempt, two SHAs, runner and toolchain identities; capture queued, startup, execute, and job-spill times separately. No claim of 60s overall from this pilot.",
+    "description": "GOAL: Standard-hosted CI settles the exact candidate inside 60s without test waivers; first prove one hosted action without replacing the existing gate.\nNATIVE: Current CI ci.yml:174-239 already provisions Bun and bubblewrap on standard ubuntu-24.04; :511-578 joins the full current roster. Native land src/land.ts:3693-3710 still blocks on the exact CI conclusion even though GitHub branch protection does not require that check.\nEXISTING: Gap's RELEASEDELTA1 scripts/gate_profile.py:632-647,816-898 contains a reviewed nine-input Linux output test capsule. Its action-key namespace at :704-708 and authority at :1039-1057 belong to main-role Contabo. Read-only same-version f31bb6b2\u21928fa44848: all 9 file modes and Git blob IDs match and both judge sources/workflow are identical; actual previous main CI 48994057555 and candidate main CI 48995261915 PASS. That is input evidence, not hosted execution authority. Existing #208 hosted PR 48994507534 wall 159s, slowest short test job 138s, next independent lint job 67s.\nDECISION: EXTEND the current observer/receipt shape into one non-authoritative hosted-role pilot. Use both exact authority-bound exports in the same isolated standard Linux proof job first; require actual rc0 named output, trusted job/run/attempt, phase, runner/toolchain identities and complete zero-undeclared trace. Never infer a pass from a digest of submitted bytes/JUnit or accept PR-authored JSON as prior authority. Candidate tests stay unprivileged/credential-free; no pull_request_target execution, no publication authority, no cache restoration from PR into protected jobs. Every malformed, stale, changed, expanded, noisy, or no-prior row RUN_REQUIRED. No package version projection; same-version twin for the positive. No workflows added to branch/Kit requirements; preserve all existing test rosters, aggregate semantics, OMP certification and releases. Stop after same-image same-role output.test.ts proof and quantify first cold queue/setup/exec timing; no promotion proposed here.\nBEST: Competing approaches: more shards already modeled at 60.7s optimistic before lint + tail; accepting existing Contabo proof would mix roles and environments. Same hosted job, same capsule, no new independent cache or deployment provider. Ship as the future portable CI shadow lane for ZestStream-managed repos, with stock fallback full CI. Candidate sources become exact paths after lease; gate_profile.py authority stays Gap-owned. No signer, CI billing, hosted repo settings, policy changes, or product test waivers.",
+    "id": "ompkit-hosted-select-slqoy",
+    "issue_type": "feature",
+    "labels": [
+      "hosted-ci",
+      "shadow",
+      "testing"
+    ],
+    "status": "open",
+    "title": "HOSTEDSELECT1: prove one exact hosted-PR action in shadow without changing the required CI decision"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "LIVE_ARGV"
+    ]
+  }
+}

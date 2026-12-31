@@ -216,7 +216,7 @@ def check_l_legacy(beads: list[dict]) -> list[str]:
 # admission lint and the verify verb cannot disagree about a box.
 BOX_LINT = Path(__file__).resolve().parent / "box-lint.ts"
 BOX_LINT_TIMEOUT_S = 15
-REPLAYABLE_CHECK = "r-verify-replayable"
+REPLAYABLE_CHECK = "r-verify-replayable"; PIPELINE_ADMISSIBLE_CHECK = "s-pipeline-admissible"
 
 # OUTCOMEGRAMMAR1 (ompkit-hybr0): an acceptance outcome after `-> rc N` is a rc, `and prints <text>` or
 # `and contains <text>`. Anything else is free prose the box grammar reads as literal output, so a green
@@ -357,9 +357,9 @@ def replayable_findings(bead: dict, baseline: str | None, *, authoring: bool = F
         failures.append(
             f"{REPLAYABLE_CHECK}:ACCEPTANCE_NOT_REPLAYABLE "
             + " ; ".join(f["detail"] for f in refused))
-    notices = []
-    # BOXLINTADMIT1: the conveyor's own words, printed, never a refusal unless --admission.
-    notices.extend(finding["detail"] for finding in row.get("advisory") or [])
+    # BOXLINTADMIT1: the conveyor's own words, printed, never a refusal unless --admission; s-pipeline-admissible warns, and refuses lane:pipeline.
+    notices = [f"{PIPELINE_ADMISSIBLE_CHECK}: {f['detail']} (warning; refused at create when the bead carries lane:pipeline)" if f.get("reason") == "not-admissible" else f["detail"] for f in row.get("advisory") or [] if f.get("reason") != "not-admissible" or not any(str(label).strip() == "lane:pipeline" for label in ([bead.get("labels")] if isinstance(bead.get("labels"), str) else (bead.get("labels") or [])))]
+    failures.extend(f"{PIPELINE_ADMISSIBLE_CHECK}: {f['detail']}" for f in row.get("advisory") or [] if f.get("reason") == "not-admissible" and any(str(label).strip() == "lane:pipeline" for label in ([bead.get("labels")] if isinstance(bead.get("labels"), str) else (bead.get("labels") or []))))
     if authoring:
         notices.extend(f["detail"] for f in row["refused"] if f["reason"] == suffix)
         notices.extend(f["detail"] for f in stored_suffixes)

@@ -1,0 +1,21 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] Scratch creation records its caller\u2019s durable identity: `bun test tests/cli/scratch-seat-owner.test.ts -t \"createScratch records the caller\"` -> rc 0\n- [ ] [b] [build] A respawned seat keeps the same owned scratch live: `bun test tests/cli/scratch-seat-owner.test.ts -t \"respawned seat:\"` -> rc 0\n- [ ] [c] [build] Seat-owned release enforces the successor-session boundary: `bun test tests/cli/scratch-seat-owner.test.ts -t \"release: the successor seat\"` -> rc 0\n- [ ] [d] [build] A sibling incarnation cannot dispose of its lead\u2019s live directory: `bun test tests/cli/scratch-seat-owner.test.ts -t \"SCRATCHSIBLING1 planted\"` -> rc 0\n- [ ] [e] [build] Invalid process IDs cannot enter an owner record: `bun test tests/cli/scratch-owner-pid.test.ts -t \"LINUXPID1 planted\"` -> rc 0",
+    "description": "## WHAT\nEvery scratch owner record names its durable owner: agent name + omp session id + repo. The pid is only an attribute of the current process. Today all writers key on a pid alone, so ownership is wrong from birth:\n- the seat TMPDIR `var/agent-tmp/omp.<pid>` (extensions/fleet-guard.ts:39-45 -> src/fleet-guard/scratch.ts:51,66-70; pid only, no process_start);\n- agent `<label>.<pid>` dirs written per rules/kit-scratch-tmp.md:9; agents use the tool shell's `$$`, which exits with the command;\n- one dir carries a Tern block suffix as its 'pid' (`qb-pressure.4077`).\nConsumers that judge by pid: src/scratch.ts probeOwner (:133-143, :375), the own-release ancestor check (:798-849 callerIsOwnedBy), and the dir-suffix couplings (:846, :967, :1378). Also scripts/scratch_finished_reclaim.py (chief skill).\n\n## WHY\nJ-2026-10-18-07/-08. Measured 2026-10-18 19:58Z: about 6,800 dead-owner dirs in 9 repos, and 195 dead-owner dirs written in the last 6 h, i.e. live work a loaded reaper would take. Inventory: docs/evidence/pid-keyed-state-inventory-20261018.md (282f630), rows 1-3.\n\n## HOW (decided)\n- The owner record gains `agent=` and `session=`.\n- `omp-kit scratch create` and the fleet-guard seat TMPDIR fill them from the host identity (AGENT_NAME, else BR_ACTOR/pane identity) and the omp session file id.\n- Liveness: LIVE if the pid+process_start is live OR the named agent has a live seat whose session matches. A legacy pid-only owner keeps today's rule.\n- Own release accepts a caller with the same agent and session.\n- The parser accepts the new fields; old records stay valid.\n",
+    "id": "ompkit-774u.9.3",
+    "issue_type": "bug",
+    "labels": [
+      "J-2026-10-18-08",
+      "area:ownership",
+      "area:scratch"
+    ],
+    "status": "open",
+    "title": "OWNERKEY1: a scratch owner is the agent and its session, never a bare pid"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

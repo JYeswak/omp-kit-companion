@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: a census that reaches the cap returns truncated true with the cap and the scanned count, and the receipt prints the figure as a lower bound naming the cap. `bun test tests/cli/disk-scan-cap.test.ts -t truncated` -> 0 fail\n- [ ] [b] [build] planted negative: a complete census is never labelled truncated, and a capped census never prints an exact total, so the flag cannot be hardcoded either way. `bun test tests/cli/disk-scan-cap.test.ts -t planted` -> 0 fail\n- [ ] [c] [build] an unreadable entry leaves a named signal in the receipt instead of silence, or is shown to be DISKSTAGEREAD1 ompkit-774u.9.8.2 and dropped from this bead. `bun test tests/cli/disk-scan-cap.test.ts -t unreadable` -> 0 fail",
+    "description": "GOAL: the 5% disk stage interrupts the real top writer, so a census figure must never be a silent lower bound (measured by: a capped census prints truncated true with the cap and scanned count, and a complete one never prints truncated).\nNATIVE: no platform tool reports this; the census is the kit own walk in src/disk-stage.ts, so the fix is in the walk and its receipt, not in `df` or `du`.\nEXISTING: the landed DISKSTAGE1 attribution (main 4abfae9159, PR #427) records unmeasurable top-level entries; DISKSTAGEREAD1 ompkit-774u.9.8.2 owns the unreadable-directory half; no bead owns the cap.\nDECISION: EXTEND the existing census and its receipt with cap, scanned count and a truncation flag, because the shortfall is measured (FoggyTower, comment 37159) and raising the cap only moves the cliff.\nBEST: a streaming census that never needs a cap would be better, but it is a rewrite of the walk; marking the truncation is the honest minimum that makes every figure either exact or labelled.\n\nWHAT: the disk census stops at 100,000 directories and returns the partial total as if it were complete, so a writer attribution or growth figure on a large volume can be computed from a truncated census and read as exact. The census must record the cap, the number of directories it scanned, and `truncated: true` when it stops early; any figure computed from a truncated census must print as a lower bound with the cap named, and the receipt must carry the same three fields.\n\nWHY: measured 2026-12-14 by FoggyTower on the landed DISKSTAGE1 attribution change (origin/main 4abfae9159, PR #427, comment 37159): the 100,000-directory scan cap is a silent lower bound. On a volume large enough to hit the cap, the top-writer figure is the number a seat acts on at the 5% stage, so an unmarked truncation is a wrong number in a stop decision.\n\nScope: report the truncation; do not raise the cap and do not change the 20/10/5 thresholds, the reaper or the pressure actions. DISKSTAGE1 ompkit-774u.9.8 keeps the staging behaviour.",
+    "id": "ompkit-l3xq8",
+    "issue_type": "task",
+    "labels": [
+      "disk",
+      "kit"
+    ],
+    "status": "open",
+    "title": "DISKSCANCAP1: the 100k-directory disk census cap must report itself as a lower bound instead of silently truncating"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

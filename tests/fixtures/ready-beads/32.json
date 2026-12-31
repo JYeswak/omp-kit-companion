@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [test] `bun test tests/cli/kitlib-run.test.ts` passes, and three Mac runs at load below 2.5x cores have a median wall time under 10 s (report all three)\n- [ ] [b] [test] every assertion present at the parent commit is still asserted in this file, or is named as covered by another test at file:line in the commit body",
+    "description": "Child of TESTSPEED1 ompkit-qctqh (J-2026-12-11-21). File tests/cli/kitlib-run.test.ts: 16.0 s measured (30-day runs/fails 6/0).\nWhat it tests: run.ts conformance: index readers, RSS observation, CPU soft/hard limits, SIGXCPU.\nWhy it is slow: Real processes for each corpus row (shared with the Python runner).\nCatches in 30 days: 0 named failures; 2 product commits.\nOverlap: Unique cross-language parity.\nProposed action (from the audit, adjust if evidence says otherwise): Only the CPU-limit rows need real processes.\nRules: keep every unique assertion (or name the covering test at file:line); no new sleeps or literal deadlines (fixtureDeadlineS); timing claims are measured, not estimated.",
+    "id": "ompkit-qctqh.29",
+    "issue_type": "task",
+    "labels": [
+      "speed",
+      "tests"
+    ],
+    "status": "open",
+    "title": "TESTSPEED kitlib-run: 16.0 s to under 10 s"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] planted negative: chief_tick reads the seat record instead of scanning a session journal `python3 -m pytest tests/test_chief_tick_record.py -q` -> rc 0\n- [ ] [a] [build] this file opens no session journal itself `sh -c 'test -e chief_tick.py && rg -q \"session.*jsonl\" chief_tick.py; [ $? -eq 1 ]'` -> rc 0",
+    "description": "Source item: native:pyjournal1h (/Users/example/Developer/omp-kit-companion/var/agent-tmp/planfirst.12683/native/GAPMAP-v2-plan.md:711)\n\nWHAT:\n(a) chief_tick.py: `chief_tick.py` journal hunks\n\nWHY:\nImplements GAPMAP-v2 \u00a73 entry PYJOURNAL1h (repo H). Native surface, existing-code and decision evidence are recorded on the plan entry; full text in native/GAPMAP-v2.md.\n\nNO-CLAIM:\nThis item covers the single product file `chief_tick.py` only (repo H); it makes no claim about other files, other beads, the installed release, or unrelated tracker state.\n\nSource metadata:\nexisting: (new)\ndiscovered-from: GAPMAP-v2",
+    "id": "ompkit-5197gm.45",
+    "issue_type": "task",
+    "labels": [
+      "goal:native",
+      "mission:native",
+      "plan:native"
+    ],
+    "status": "open",
+    "title": "`chief_tick.py` journal hunks"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

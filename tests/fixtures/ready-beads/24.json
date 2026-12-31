@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [c] [live] the gate wave is green for the file it refused: `sh scripts/fresh-gate.sh --commit ce666cd700` -> 0 fail",
+    "description": "WHAT: read back, on the installed kit, the boxes omp-kit verify deferred when it closed ompkit-kfk0g on export b299e45095d119838ef04ba2364390fabb39d92c: `omp-kit verify <this bead> --live-readback`. A pass ticks them and closes this bead; a failure reopens ompkit-kfk0g with REWORK naming the box.\n\nWHY: ompkit-kfk0g's executed boxes passed, and br closes a bead only with every box ticked (CLOSEPASS1 ompkit-774u.52, J-2026-10-29-20), so these boxes stay open, visible debt until they are read back.\n\nVerified bead: ompkit-kfk0g (related link)\nVerified title: PRELOADSHIMRACE1: the ovnfs shim link is installed with rm-then-symlink, so the K-copy wave races to EEXIST and refuses the file before any test runs\n\nGOAL: prove on the installed kit the live boxes verify could not run at close, so the verified bead's behavior is read back after install (CLOSEPASS1 ompkit-774u.52); measured by this bead closing through `omp-kit verify --live-readback`.\nNATIVE: none applies: this bead is filed by `omp-kit verify` from the verified bead's unticked live boxes; the box commands are the checks.\nEXISTING: `omp-kit verify <this bead> --live-readback` already replays and closes it; no other tool does.\nDECISION: EXTEND that verb; no new tool.\nBEST: run live boxes at close on a disposable installed copy instead of deferring them; not chosen: a close would then need a second install per bead, and the deferral keeps the debt visible.",
+    "id": "ompkit-kup44.50",
+    "issue_type": "task",
+    "labels": [
+      "live-readback"
+    ],
+    "status": "open",
+    "title": "LIVEREADBACK: 77ac5c50bc586fe9d56a19c4942655a86629b02b646a0499526a018ab6494378"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "LIVE_ARGV"
+    ]
+  }
+}

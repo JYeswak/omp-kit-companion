@@ -1,0 +1,16 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: a planted file with a known UBS rule appears in the reviewer findings[]; the verdict is never changed by UBS: `bun test ./tests/pipeline/review-ubs.test.ts` -> rc 0\n- [ ] [b] [build] planted: a UBS timeout yields UNKNOWN, never a pass; against the parent module the findings are absent and the test fails: `sh scripts/plant-parent.sh src/bead-pipeline.ts PIPELINE_MODULE -- bun test ./tests/pipeline/review-ubs.test.ts` -> rc 1\n",
+    "description": "GOAL: Sheet 4: noise is welcome when the reader is an agent; D11.\nNATIVE: checked at filing: rg -n 'reviewer|findings|advisory' src docs scripts matched 135 files\nEXISTING: UBS runs only if an agent chooses to; no pipeline role names it (`prompts/pipeline-reviewer@v1.md`); Joshua's 2026-10-04 decision: no pre-commit hook for kit repos.\nDECISION: BUILD the reviewer lists UBS findings (advisory, never a gate) because UBS runs only if an agent chooses to\nBEST: Sheet 4: noise is welcome when the reader is an agent; D11.\nWHAT: the reviewer lists UBS findings (advisory, never a gate)\nWHY: Sheet 4: noise is welcome when the reader is an agent; D11.\nFIX: UBS runs only if an agent chooses to; no pipeline role names it (`prompts/pipeline-reviewer@v1.md`); Joshua's 2026-10-04 decision: no pre-commit hook for kit repos. `scripts/ubs-single-file-verdict.sh` is the typed single-file wrapper (120 s default).\nPitfalls: unit: finding passthrough, timeout, no ubs binary (UNKNOWN). The unit test drives a stub `ubs`; UNVERIFIED that the stub's JSON equals real `ubs --format=json` output: run `ubs --no-auto-update --only=js --format=json --files <planted.js> .` once and check that output in as the stub fixture. e2e: none (R1-S5).\npaths: src/bead-pipeline.ts prompts/pipeline-reviewer@v2.md scripts/ubs-single-file-verdict.sh tests/pipeline/review-ubs.test.ts changelog.d/4mi9i.md\nTEST SEAM: the new test loads the module under test with `await import(process.env.PIPELINE_MODULE ?? \"../../src/bead-pipeline.ts\")`, so the planted box can point it at the parent commit's src/bead-pipeline.ts; at the parent the test must fail on its assertion, never on import.\n\n- **Context.** UBS runs only if an agent chooses to; no pipeline role names it (`prompts/pipeline-reviewer@v1.md`); Joshua's 2026-10-04 decision: no pre-commit hook for kit repos. `scripts/ubs-single-file-verdict.sh` is the typed single-file wrapper (120 s default).\n- **Rationale.** Sheet 4: noise is welcome when the reader is an agent; D11.\n- **paths:** src/bead-pipeline.ts prompts/pipeline-reviewer@v2.md scripts/ubs-single-file-verdict.sh tests/pipeline/review-ubs.test.ts changelog.d/4mi9i.md\n- **Tests.** unit: finding passthrough, timeout, no ubs binary (UNKNOWN). The unit test drives a stub `ubs`; UNVERIFIED that the stub's JSON equals real `ubs --format=json` output: run `ubs --no-auto-update --only=js --format=json --files <planted.js> .` once and check that output in as the stub fixture. e2e: none (R1-S5).\n- **Blocked-by:** PACKETCTX1, PLANTHELPER1, BUILDERV2. **Blocks:** none. **Relieves:** truth.\n",
+    "id": "ompkit-4mi9i",
+    "issue_type": "task",
+    "labels": [
+      "plan:flywheel"
+    ],
+    "status": "open",
+    "title": "UBSREV1: the reviewer lists UBS findings (advisory, never a gate)"
+  },
+  "expected": {
+    "codes": []
+  }
+}
