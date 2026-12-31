@@ -74,16 +74,48 @@ test("imports are followed transitively; a test that names a file runs only when
 	}
 });
 
-test("a docs path in source is a pointer, not a dependency; a test reading the doc still runs", () => {
+test("SELECTRECALL1 a named .md path in source is an edge; a test reading the doc runs; unnamed docs select nothing", () => {
 	const dir = tree(FILES);
 	try {
-		expect(select(dir, ["docs/guide.md"]).tests).toEqual(["tests/cli/docs.test.ts"]);
+		// SELECTRECALL1 (ompkit-rrxut): .md is in the closed NAMED_DATA_EXT list, so src/mid.ts naming
+		// docs/guide.md selects the test importing mid.ts too.
+		expect(select(dir, ["docs/guide.md"]).tests).toEqual(["tests/cli/docs.test.ts", "tests/cli/via-cli.test.ts"]);
 		expect(select(dir, ["CHANGELOG.md", "changelog.d/x.md"]).tests).toEqual([]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
+
+test("toolchain-and-named-data: a toolchain pin selects every test; a named data file selects its direct and source-naming tests only", () => {
+	const allTests = ["tests/cli/direct-data.test.ts", "tests/cli/named-data.test.ts", "tests/cli/unrelated.test.ts"];
+	const dir = tree({
+		".bun-version": "1.4.5\n",
+		"bun.lock": "{}\n",
+		".rch/config.toml": "[workers]\n",
+		"cases/cases.tsv": "id\tname\n1\talpha\n",
+		"src/reads-cases.ts": 'export const cases = readFileSync("cases/cases.tsv", "utf8");\ncases;\n',
+		"src/unrelated.ts": "export const unrelated = 1;\n",
+		"tests/cli/direct-data.test.ts": 'readFileSync("cases/cases.tsv");\n',
+		"tests/cli/named-data.test.ts": 'import { cases } from "../../src/reads-cases.ts";\ncases;\n',
+		"tests/cli/unrelated.test.ts": 'import { unrelated } from "../../src/unrelated.ts";\nunrelated;\n',
+	});
+	try {
+		for (const pin of [".bun-version", "bun.lock", ".rch/config.toml"]) {
+			const full = selectWithStatus(dir, [pin]);
+			expect(full.code, full.err).toBe(0);
+			expect(full.tests).toEqual(allTests);
+			expect(full.status).toBe(`FULL ${pin}\n`);
+		}
+		const data = select(dir, ["cases/cases.tsv"]);
+		expect(data.code, data.err).toBe(0);
+		expect(data.tests).toContain("tests/cli/direct-data.test.ts");
+		expect(data.tests).toContain("tests/cli/named-data.test.ts");
+		expect(data.tests).not.toContain("tests/cli/unrelated.test.ts");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 test("changed tests run themselves; deleted paths and fixture trees select nothing", () => {
 	const dir = tree(FILES);
 	try {
@@ -308,8 +340,8 @@ test("EMBEDDEP1 a planted shared-runtime change (scripts/pysafe.py) is a FULL pl
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	// The live tree: each declared shared runtime is FULL.
-	for (const trigger of ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts"]) {
+	// The live tree: each declared shared runtime and toolchain pin is FULL.
+	for (const trigger of ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts", ".bun-version", "bun.lock", ".rch/config.toml"]) {
 		expect(selectWithStatus(root, [trigger]).status).toBe(`FULL ${trigger}\n`);
 	}
 }, fixtureDeadlineS(120) * 1000);

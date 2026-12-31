@@ -47,6 +47,9 @@ const SOURCE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
 const TEST_SUFFIX = [".test.ts", ".test.tsx", ".test.mts", ".test.js", ".test.mjs", ".test.sh", "_test.py"];
 // Text scanned for literal path references: sources plus the shell and python that run them.
 const SCANNED_EXT = [...SOURCE_EXT, ".sh", ".py"];
+// SELECTRECALL1 (ompkit-rrxut): a literal data path in non-test source is a first-hop naming edge
+// when it names a file in this closed extension list.
+const NAMED_DATA_EXT = [".tsv", ".json", ".toml", ".yml", ".yaml", ".md", ".csv"];
 // Never source: VCS state, dependencies, peers' scratch (var/agent-tmp) and build output.
 const SKIP_DIR: Record<string, true> = { ".git": true, node_modules: true, var: true, dist: true };
 const FIXTURE_DIR = "tests/fixtures/";
@@ -54,7 +57,9 @@ const FIXTURE_DIR = "tests/fixtures/";
 // 441 test files reach one of these through imports, spawned paths or a compiled binary, so a subset
 // saves nothing, and the GROUPREAP1 push (5aa8569fd9) ran 4 files while the 55 s wall budget deferred
 // the rest to a paused CI. Like an Nx sharedGlobals input, a change to one affects every test.
-export const FULL_SUITE_TRIGGERS: readonly string[] = ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts"];
+// SELECTRECALL1 (ompkit-rrxut): a toolchain pin or lockfile change affects every test; package.json is
+// not a pin trigger because the selector sees only changed paths and every advance bumps its version.
+export const FULL_SUITE_TRIGGERS: readonly string[] = ["scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/run.ts", ".bun-version", "bun.lock", ".rch/config.toml"];
 // cli is the collecting folder (779 test files), not a subject; a composite src name carrying it never selects tests/cli/**.
 const SUITE_SUBJECT_EXCLUDE: Record<string, true> = { cli: true };
 // CLIGUARDPIN1 (ompkit-rrxut.1): the command registry (cli.ts, commands.ts) decides which verbs a
@@ -106,9 +111,8 @@ function isPathChar(code: number): boolean {
 		code === 95 || code === 46 || code === 45 || code === 47;
 }
 
-// A literal path in non-test source is a dependency only when it names code (SCANNED_EXT): a script
-// the source spawns or runs. A doc or data path in a source string (a help pointer, a docs link) is
-// not one, so a docs-only diff selects only tests that themselves name the changed file.
+// A literal path in non-test source is a dependency when it names code (SCANNED_EXT) or a named data
+// file (NAMED_DATA_EXT). Any other literal path in a source string (an image, a log) is ignored.
 
 /**
  * Literal paths a source names: repo-relative ("src/cli.ts", "scripts/fresh-gate.sh"), relative to
@@ -521,7 +525,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 			}
 		}
 		for (const target of referencedPaths(text, files, rel)) {
-			if (isTestFile(rel) || SCANNED_EXT.some((ext) => target.endsWith(ext))) edge(namers, rel, target);
+			if (isTestFile(rel) || SCANNED_EXT.some((ext) => target.endsWith(ext)) || NAMED_DATA_EXT.some((ext) => target.endsWith(ext))) edge(namers, rel, target);
 		}
 		if (isTestFile(rel)) {
 			const globs = declaredScanGlobs(text);

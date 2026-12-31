@@ -1,0 +1,2 @@
+- Fix: a change to a toolchain pin or lockfile (`.bun-version`, `bun.lock`, `.rch/config.toml`) now selects every test file as a FULL plan; `package.json` keeps its existing rules and is not a pin trigger.
+- Fix: a literal data path (`.tsv`, `.json`, `.toml`, `.yml`, `.yaml`, `.md`, `.csv`) in non-test source is now a first-hop naming edge, so a test importing a source that names `cases/cases.tsv` runs when it changes; over the real tree the selector's selected-file count for `cases/cases.tsv` is 16 before and 293 after, and for `package.json` is 20 before and 21 after.
