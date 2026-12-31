@@ -1,0 +1,1 @@
+- The land path's internal `git` helper no longer takes an unused `extraEnv` parameter; it has no callers, so behavior is unchanged.
