@@ -51,7 +51,7 @@ import { auditHandTrackerWrites, digestBeadRows, snapshotLedgers, type LedgerSna
 import { cleanMergeQueueReparent, reparentReceiptSummary, type CleanReparentProof } from "./land-reparent.ts";
 import { prCiForCommit, prPushDeadlineSeconds, type PrCiVerdict } from "./pr.ts";
 import { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, PR_CI_UNAVAILABLE_RETRIES, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus } from "./pipeline-pr-ci.ts";
-export { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus };
+export { ABSENT_PR_CI_POLICY_PATH, LOCAL_CI_LEDGER_PATH, absentPrCiStatus, landArgvFor, localCiPass, parseAbsentPrCiDecision, queueRouteFor, readAbsentPrCiDecision, retryableUnavailablePrCi, type AbsentPrCiStatus }; export { runLandTrain, type LandTrainCandidate, type LandTrainDeps, type LandTrainResult } from "./land-train.ts";
 import { recordLocalCiEvidence } from "./pipeline-local-ci.ts";
 import { globsOverlap } from "./fleet-guard/board-reservations.ts";
 import { acceptSecondReview, chain as secondReviewChain, classifyPaths, highRiskPatterns, openSecondReviewPlan, recordRequestedReviewer, requestedSecondReviewer, secondReviewGateProblem, type SecondReviewChain } from "./high-risk-review.ts";

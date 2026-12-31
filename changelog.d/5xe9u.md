@@ -1,0 +1,1 @@
+- LANDTRAIN1 (ompkit-5xe9u): `runLandTrain` stacks up to four approved candidates onto the current tip, runs one fresh gate for the stack, lands all on GREEN, and on RED bisects to land the longest green prefix, rework the culprit, and defer the remaining tail to the next train; each candidate records its train id and position.
