@@ -56,6 +56,8 @@ export interface BeadPacketInput extends PacketContext {
 	role: PacketRole;
 	/** Absolute repo path the checkout was made from. */
 	repo: string;
+	/** Absolute builder checkout path; absent from reviewer and verifier packets. */
+	workspace?: string;
 	parentSha: string;
 	/** Reviewer/verifier only: the candidate or landed SHA under judgment. */
 	targetSha?: string;
@@ -201,6 +203,7 @@ export function packetContextFromDescription(description: string): PacketContext
 export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; bytes: number } {
 	if (!input.bead.trim()) failInvalid("packet needs a non-empty bead id");
 	if (!input.repo.trim() || !input.repo.startsWith("/")) failInvalid("packet needs an absolute repo path");
+	if (input.workspace !== undefined && (!input.workspace.trim() || !input.workspace.startsWith("/"))) failInvalid("packet workspace must be an absolute path");
 	if (!isHexSha(input.parentSha)) failInvalid("packet needs a hex parent SHA");
 	if (input.targetSha !== undefined && !isHexSha(input.targetSha)) failInvalid("packet target SHA must be hex");
 	if (input.ownedPaths.length === 0) failInvalid("packet needs at least one owned path");
@@ -230,6 +233,7 @@ export function buildBeadPacket(input: BeadPacketInput): { packet: BeadPacket; b
 		repo: input.repo,
 		parentSha: input.parentSha,
 		...(input.targetSha === undefined ? {} : { targetSha: input.targetSha }),
+		...(input.workspace === undefined ? {} : { workspace: input.workspace }),
 		ownedPaths: [...input.ownedPaths],
 		excluded: [...input.excluded],
 		acceptance: [...input.acceptance],

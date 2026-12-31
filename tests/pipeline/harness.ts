@@ -477,6 +477,39 @@ if role == "builder":
         alias = file["candidateSha"][:12]
         subprocess.run(["git", "update-ref", "refs/heads/" + alias, packet["parentSha"]], cwd=cwd, check=True)
         file["candidateSha"] = alias
+    workspace_mode = os.environ.get("OMP_BUILDER_WORKSPACE", "")
+    repo = packet.get("repo", "")
+    def cgit(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True, capture_output=True, text=True)
+    if workspace_mode in ("canonical-commit", "canonical-dirty"):
+        target = next((t for t in targets if t != "."), owned[0])
+        d = os.path.dirname(target)
+        if d: os.makedirs(os.path.join(repo, d), exist_ok=True)
+        if workspace_mode == "canonical-commit":
+            with open(os.path.join(repo, target), "a") as fh: fh.write("pipeline canonical\\n")
+            cgit("add", "--", target)
+            cgit("commit", "-q", "-m", "canonical")
+            if os.environ.get("OMP_BUILDER_CANDIDATE_SOURCE", "canonical") == "canonical":
+                file["candidateSha"] = cgit("rev-parse", "HEAD").stdout.strip()
+        else:
+            with open(os.path.join(repo, target), "a") as fh: fh.write("pipeline canonical dirty\\n")
+    elif workspace_mode == "clean" and os.environ.get("OMP_BUILDER_BENIGN"):
+        os.makedirs(os.path.join(repo, ".git", "info"), exist_ok=True)
+        with open(os.path.join(repo, ".git", "info", "exclude"), "a") as fh: fh.write("var/\\n")
+        os.makedirs(os.path.join(repo, "var"), exist_ok=True)
+        with open(os.path.join(repo, "var", "x"), "a") as fh: fh.write("ignored\\n")
+        cgit("checkout", "-q", "-b", "seat-land")
+        with open(os.path.join(repo, "notes.txt"), "a") as fh: fh.write("seat\\n")
+        cgit("add", "--", "notes.txt")
+        cgit("commit", "-q", "-m", "seat land")
+        cgit("checkout", "-q", "main")
+        cgit("checkout", "-q", "-b", "farm")
+        with open(os.path.join(repo, "remote-note.txt"), "a") as fh: fh.write("remote\\n")
+        cgit("add", "--", "remote-note.txt")
+        cgit("commit", "-q", "-m", "remote land")
+        cgit("update-ref", "refs/remotes/origin/main", "HEAD")
+        cgit("checkout", "-q", "main")
+        cgit("merge", "-q", "--ff-only", "origin/main")
     malformed = os.environ.get("OMP_BUILDER_NULL_EVIDENCE")
     if malformed in ("control", "planted"): file[malformed] = None
     field = os.environ.get("OMP_BUILDER_OBJECT_EVIDENCE")

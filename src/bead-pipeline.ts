@@ -1369,6 +1369,7 @@ async function releaseCustody(env: Env, ledger: PipelineLedger, path: string, ti
 		// Scoped to BLOCKED:ROLE_TIMEOUT with nothing recorded: that is the state where the builder had no
 		// result file at all (ompkit-jyrsu). Every other blocked path keeps its existing cleanup — the
 		// keep-partial PIPELINESNAPKEEP1 tests require a clean committed checkout to be removed there.
+		if (checkout.role === "builder" && (ledger.state === "BLOCKED:BUILDER_CANDIDATE_NOT_HEAD" || ledger.state === "BLOCKED:BUILDER_TOUCHED_REPO")) { event(ledger, `kept checkout ${checkout.name}: the builder result was refused (${ledger.state}), not removed`); continue; }
 		if (checkout.role === "builder" && ledger.state === "BLOCKED:ROLE_TIMEOUT" && ledger.shas.candidate === null) {
 			const head = existsSync(checkout.path) ? await runGit(env, checkout.path, ["rev-parse", "HEAD"], timeoutS) : null;
 			const sha = head !== null && head.rc === 0 ? head.stdout.trim() : "";
@@ -1691,7 +1692,6 @@ async function admit(ledger: PipelineLedger, env: Env, opts: { timeoutS: number;
 	}
 	return { ok: true, code: "admit:ok", detail: "claim, reservation and builder checkout hold" };
 }
-
 const ROLE_EFFECTS = ["read-file", "write-file", "network", "tracker"] as const;
 export type RoleCapability = Readonly<{ effect: typeof ROLE_EFFECTS[number]; target: string }>;
 type RoleInputSource = "request" | "model-output";
@@ -2325,17 +2325,14 @@ export async function fragmentRequired(ledger: PipelineLedger, env: Env, timeout
 	ledger.fragmentKept = tree.rc !== 0 || tree.stdout.split("\n").some((line) => line.trim() === "changelog.d");
 	return ledger.fragmentKept;
 }
-
 /** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
 const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
-
 /** A test root: everything beneath one (tests, fixtures, data) is test material. */
 const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
 /** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
 const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.).|^test_.+\.py$/;
 /** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
 const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
-
 /**
  * Whether a repo-relative path is a test or test data, in any layout: under a test root (`test/`, `tests/`, `spec/`,
  * `__tests__/`, `Tests/`, which also holds its fixtures), or a file named `*.test.*`, `*.spec.*`, `*_test.*`, `*Tests.*` or
@@ -2532,28 +2529,25 @@ export async function commitFormatProblem(ledger: PipelineLedger, env: Env, time
 	}
 	return problems.length === 0 ? null : problems.join("; ");
 }
-
 /** Longest rework reason the builder packet carries; the pre-admit budget check sizes the builder packet with a reason of exactly this length. */
 const REWORK_REASON_MAX = 500;
 /** Longest checkout path the reviewer packet is sized for before its checkout exists. */
 const CHECKOUT_PATH_ALLOWANCE = 160;
-
 /** What a role is told about the planted box when its stated rc is 0 (a mutation test that passes); empty for the usual failing planted command. */
 function plantedNote(acceptance: BeadAcceptance): string {
 	return acceptance.boxes.some((box) => box.role === "planted" && statedRc(box.expected) === 0) ? "; the planted command is a mutation test whose stated rc is 0: its planted.rc must be 0" : "";
 }
 const HEX64_WORST_CASE = "0".repeat(64);
-
 /** Byte bound on the owned-path list the reviewer and verifier packets carry. */
 const OWNED_PATHS_READONLY_MAX_BYTES = 600;
 type RolePacketInput = Omit<BeadPacketInput, "role" | "output"> & { output: { resultFile: string; candidateSha: string } };
-
-export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = [], skillInstalled?: boolean): RolePacketInput {
+export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, reworkReason?: string, moduleCeilings: readonly string[] = [], skillInstalled?: boolean, workspace?: string): RolePacketInput {
 	const rework = reworkReason === undefined ? "" : `; REWORK REQUIRED, fix exactly this by amending your one commit: ${reworkReason.slice(0, REWORK_REASON_MAX)}`;
 	return {
 		bead: ledger.bead,
 		repo: ledger.repo,
 		parentSha: ledger.parent,
+		...(workspace === undefined ? {} : { workspace }),
 		ownedPaths: packetPaths(ledger),
 		excluded: [],
 		acceptance: acceptance.commands,
@@ -2566,7 +2560,6 @@ export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAccepta
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "builder"), candidateSha: "" },
 	};
 }
-
 /** Reviewers and verifiers get a counted prefix; only builders need the full owned-path list. */
 function summarizedPaths(ledger: PacketLedger): string[] {
 	const all = packetPaths(ledger);
@@ -2579,7 +2572,6 @@ function summarizedPaths(ledger: PacketLedger): string[] {
 	}
 	return shown.length === all.length ? shown : [...shown, `+${String(all.length - shown.length)} more`];
 }
-
 function verifierPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string, landed: string): RolePacketInput {
 	return {
 		bead: ledger.bead,
@@ -2596,7 +2588,6 @@ function verifierPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 		output: { resultFile: roleResultFile(resultDir, ledger.bead, "verifier"), candidateSha: "" },
 	};
 }
-
 /** A reviewer reads the digest-bound diff in the checkout, not from the packet. */
 function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, resultFile: string, view: { candidate: string; diffHash: string; checkoutPath: string }): RolePacketInput {
 	return {
@@ -2614,13 +2605,11 @@ function reviewerPacketInput(ledger: PacketLedger, acceptance: BeadAcceptance, r
 		output: { resultFile, candidateSha: view.candidate },
 	};
 }
-
 function changedPathsEntry(paths: readonly string[], shown: number): string {
 	const rest = paths.length - shown;
 	const more = rest > 0 ? `${shown > 0 ? "," : ""}+${String(rest)} more (git diff --name-only)` : "";
 	return `CHANGED_PATHS:${paths.slice(0, shown).join(",")}${more}`;
 }
-
 /** Fit against the wire destination, retaining the largest packet already built. */
 function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[]) {
 	const make = (shown: number) => buildBeadPacket({ ...wire, acceptance: [...wire.acceptance, changedPathsEntry(paths, shown)] });
@@ -2642,22 +2631,19 @@ function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[]) {
 	}
 	return best;
 }
-
 function reviewerPacketProbe(ledger: PacketLedger, acceptance: BeadAcceptance, checkoutPath = `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`): BeadPacketInput {
 	// Same root and widths as ownedTmp's reviewer directory and the UUID result file, without allocating either.
 	const resultFile = join(localScratchRoot(ownedTmpRoot()).root, `pipeline-reviewer.${process.pid}.xxxxxx`, `${"0".repeat(36)}.result.json`);
 	const input = reviewerPacketInput(ledger, acceptance, resultFile, { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath });
 	return { ...input, role: "reviewer", acceptance: [...input.acceptance, "CHANGED_PATHS:+99999 more (git diff --name-only)"] };
 }
-
 function packetProbes(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string): BeadPacketInput[] {
 	return [
-		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger))), role: "builder" },
+		{ ...builderPacketInput(ledger, acceptance, resultDir, "x".repeat(REWORK_REASON_MAX), worstCaseCeilingSentences(packetPaths(ledger)), undefined, `/${"x".repeat(CHECKOUT_PATH_ALLOWANCE - 1)}`), role: "builder" },
 		reviewerPacketProbe(ledger, acceptance),
 		{ ...verifierPacketInput(ledger, acceptance, resultDir, HEX64_WORST_CASE), role: "verifier" },
 	];
 }
-
 export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcceptance, resultDir: string): { state: PipelineState; detail: string } | null {
 	for (const packet of packetProbes(ledger, acceptance, resultDir)) {
 		const checked = packetPreview(packet);
@@ -2665,7 +2651,6 @@ export function packetBudgetProblem(ledger: PipelineLedger, acceptance: BeadAcce
 	}
 	return null;
 }
-
 /** BEVIDENCE1 (ompkit-acceptance-oracle-eb263): a DONE submit must carry at least one executed command.
  * Measured on the 83 beads that have both a builder and a verifier record: 11 builders (0.13) recorded any
  * command at all, and zero of those 11 were contradicted by the verifier - so the defect is absent
@@ -2682,7 +2667,6 @@ export function builderEvidenceProblem(commands: readonly { cmd?: unknown; rc?: 
 	if (!green.some(mentionsTouchedOrRunner)) return `no recorded command names a changed path (${touched.slice(0, 3).join(", ")}) or the test runner`;
 	return null;
 }
-
 async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworkReason?: string }): Promise<void> {
 	ledger.state = "BUILDING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
@@ -2699,7 +2683,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	const prior = reconcileIntent(readIntentJournal(path), binding);
 	if (prior.kind === "hold") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot start builder from ${path}: ${prior.reason}`);
 	const resultPath = roleResultFile(opts.resultDir, ledger.bead, "builder");
-	let spawn: RoleSpawn;
+	let spawn: RoleSpawn, repoBefore: RepoOwnedSnapshot | null = null;
 	if (prior.kind === "recover") {
 		const found = readCheckpointArtifact(resultPath, 4 << 20), expected = prior.receipt.resultDigest;
 		if (found.kind !== "ready" || (expected !== undefined && found.artifact.sha256 !== expected)) {
@@ -2717,12 +2701,13 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		const moduleCeilings = await loadCeilingSentences(ledger.paths, readParent);
 		const intent = appendIntent(path, prior.revision, { ...binding, state: "pending" });
 		if (intent.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot record builder intent at ${path}: ${intent.reason}`);
-		spawn = await spawnRole(ledger, "builder", builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings), env, opts.timeoutS, checkout.path);
+		repoBefore = await repoOwnedSnapshot(ledger, env, opts.timeoutS);
+		spawn = await spawnRole(ledger, "builder", builderPacketInput(ledger, opts.acceptance, opts.resultDir, opts.reworkReason, moduleCeilings, undefined, checkout.path), env, opts.timeoutS, checkout.path);
 		if (spawn.budgetError === undefined) { const checkpoint = appendIntent(path, intent.revision, { ...binding, state: "pending", resultDigest: spawn.resultDigest, next_safe_action: "verify-checkpoint-then-recover" }); if (checkpoint.kind !== "written") throw new PipelineRefusal("INTENT_JOURNAL_HELD", `cannot record builder checkpoint at ${path}: ${checkpoint.reason}`); builderIntent.set(ledger, { path, binding, revision: checkpoint.revision, resultDigest: spawn.resultDigest }); }
 	}
 	if (spawn.budgetError !== undefined) {
 		try {
-			const candidate = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file, true);
+			const candidate = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file, true, repoBefore);
 			const head = await runGit(env, checkout.path, ["rev-parse", "--verify", "HEAD"], opts.timeoutS);
 			const { role, bead, parentSha, model, attempt } = spawn.file;
 			const sha = head.stdout.trim();
@@ -2737,7 +2722,7 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 		}
 		throw spawn.budgetError;
 	}
-	const { sha: candidate, diff: diffHash } = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file);
+	const { sha: candidate, diff: diffHash } = await checkBuilderOutput(ledger, env, opts, checkout.path, spawn.file, false, repoBefore);
 	if (prior.kind === "recover" && prior.receipt.state === "applied" && (prior.receipt.candidate !== candidate || prior.receipt.diff !== diffHash)) {
 		throw new PipelineRefusal("INTENT_RESULT_UNPROVEN", "recovered builder result differs from its settled commit or diff");
 	}
@@ -2748,9 +2733,25 @@ async function builderStation(ledger: PipelineLedger, env: Env, opts: { timeoutS
 	ledger.roles.builder.attempt = ledger.attempt;
 	event(ledger, `builder DONE ${candidate} diff ${diffHash.slice(0, 12)} control PASS planted FAIL`);
 }
-
+interface RepoOwnedSnapshot { commits: Set<string>; status: Set<string>; }
+async function repoOwnedSnapshot(ledger: PipelineLedger, env: Env, timeoutS: number): Promise<RepoOwnedSnapshot | null> {
+	if (ledger.paths.length === 0) return null;
+	const commits = await runGit(env, ledger.repo, ["rev-list", "--branches", "--not", "--remotes", "--", ...ledger.paths], timeoutS);
+	const status = await runGit(env, ledger.repo, ["status", "--porcelain", "--untracked-files=all", "--", ...ledger.paths], timeoutS);
+	if (commits.rc !== 0 || status.rc !== 0) throw new PipelineRefusal("BUILDER_TOUCHED_REPO", `could not read the canonical repository at owned paths in ${ledger.repo}: ${(commits.stderr + status.stderr).slice(0, 200)}`);
+	return { commits: new Set(commits.stdout.split("\n").map((line) => line.trim()).filter(Boolean)), status: new Set(status.stdout.split("\n").map((line) => line.trim()).filter(Boolean)) };
+}
+async function assertRepoUntouched(ledger: PipelineLedger, env: Env, before: RepoOwnedSnapshot | null, timeoutS: number): Promise<void> {
+	if (before === null) return;
+	const after = await repoOwnedSnapshot(ledger, env, timeoutS);
+	if (after === null) return;
+	const newCommits = [...after.commits].filter((sha) => !before.commits.has(sha)), newStatus = [...after.status].filter((line) => !before.status.has(line));
+	if (newCommits.length === 0 && newStatus.length === 0) return;
+	const parts = [newCommits.length > 0 ? `new unpublished commit(s) at owned paths: ${newCommits.join(", ")}` : "", newStatus.length > 0 ? `changed owned path(s) in the canonical tree: ${newStatus.join("; ")}` : ""].filter(Boolean);
+	throw new PipelineRefusal("BUILDER_TOUCHED_REPO", `the builder changed ${ledger.repo} at the bead's owned paths: ${parts.join("; ")}`);
+}
 async function checkBuilderOutput(
-	ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance }, cwd: string, file: RoleFile, canonicalize = false,
+	ledger: PipelineLedger, env: Env, opts: { timeoutS: number; acceptance: BeadAcceptance }, cwd: string, file: RoleFile, canonicalize = false, repoBefore: RepoOwnedSnapshot | null = null,
 ): Promise<{ sha: string; diff: string }> {
 	if (file.verdict !== "DONE") throw new PipelineRefusal("BUILDER_NOT_DONE", `builder verdict is ${JSON.stringify(file.verdict)}, not DONE`);
 	if (file.agent !== ledger.labels.builder) throw new PipelineRefusal("BUILDER_LABEL_MISMATCH", `builder result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.builder)}`);
@@ -2759,11 +2760,12 @@ async function checkBuilderOutput(
 	}
 	let candidate = typeof file.candidateSha === "string" ? file.candidateSha.trim() : "";
 	if (!/^[0-9a-f]{7,64}$/i.test(candidate)) throw new PipelineRefusal("BUILDER_BAD_SHA", "builder result carries no hex candidate SHA");
-	if (canonicalize) {
-		const resolved = await runGit(env, cwd, ["rev-parse", "--verify", `${candidate}^{commit}`], opts.timeoutS);
-		if (resolved.rc !== 0) throw new PipelineRefusal("BUILDER_BAD_SHA", "parked candidate did not resolve to an exact commit");
-		candidate = resolved.stdout.trim();
-	}
+	const head = await runGit(env, cwd, ["rev-parse", "--verify", "HEAD"], opts.timeoutS);
+	const resolved = await runGit(env, cwd, ["rev-parse", "--verify", `${candidate}^{commit}`], opts.timeoutS);
+	const headSha = head.rc === 0 ? head.stdout.trim() : "", resolvedSha = resolved.rc === 0 ? resolved.stdout.trim() : "";
+	if (headSha === "" || resolvedSha === "" || resolvedSha !== headSha) throw new PipelineRefusal("BUILDER_CANDIDATE_NOT_HEAD", `builder candidate ${candidate} does not resolve to the checkout HEAD ${headSha || "(unresolvable)"} in ${cwd}`);
+	if (canonicalize) candidate = resolvedSha;
+	await assertRepoUntouched(ledger, env, repoBefore, opts.timeoutS);
 	const ancestor = await runGit(env, cwd, ["merge-base", "--is-ancestor", ledger.parent, candidate], opts.timeoutS);
 	if (ancestor.rc !== 0) throw new PipelineRefusal("CANDIDATE_NOT_DESCENDANT", `candidate ${candidate} is not a descendant of parent ${ledger.parent}`);
 	// --no-renames: a rename is a deletion of the old path plus an addition, so moving an unowned file never hides behind an allowed new path.
@@ -2873,12 +2875,10 @@ function asText(value: unknown): string {
 export function parseAcceptanceBoxes(text: string): { boxes: AcceptanceBox[]; live: boolean; unreplayable: string[] } {
 	return parseAcceptanceSpec(text, undefined, "build").build;
 }
-
 /** Live-box projection for callers reading acceptance text without bead WHAT context. */
 export function parseLiveBoxes(text: string): { boxes: LiveBox[]; unrunnable: string[] } {
 	return parseAcceptanceSpec(text, undefined, "live").installed;
 }
-
 /** The exit status a box's stated outcome names (`rc N` or `exit N`), or null when it states its outcome by output instead. */
 export function statedRc(expected: string): number | null {
 	const m = /^(?:rc|exit)\s+(\d+)/i.exec(expected.trim());
