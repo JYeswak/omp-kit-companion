@@ -391,6 +391,7 @@ Existing parent anchor: `src/bead-pipeline.ts` / `isTerminal`. Selected parent c
 
 * P-H26 — Drop the normalized reason map arm for unknown raw stop marker, leaving a default open. Exact new native terminal literal produces an unknown nonwriting decision, preserving source text and no permission.
 * P-H33 — State drift. Introduce a new terminal state to fixture source. Full production reason inventory reports the unknown literal, preserves raw text, and refuses any new write.
+* P-NEXT-COMPLETENESS — Incomplete or truncated next producer read. Drop the completeness arm so total_truncated output or a partial list envelope (has_more present but non-boolean or true) reads as complete empty. The truncated or partial producer read returns exit 3 with overall and stage UNKNOWN, named stage_fact, next_action null, no actions key, empty commands, and errors[0].code UNKNOWN naming source and reason; the complete-empty control keeps exit 0 with actions []. A live Board GET /tasks page with tasks and cursor but absent has_more (Board #284950) is accepted as complete page-end, while present non-boolean has_more stays UNKNOWN.
 
 ## board-route
 
