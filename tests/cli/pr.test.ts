@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import { fixture, git } from "./private-index-land.helpers.ts";
+import { fixture, git } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
 // PLANTWIRE1 (ompkit-pr-reopen-edvhm): a static import cannot see PR_MODULE, so the planted-negative
 // box passed against the fixed module and proved nothing. The dynamic form below is the same shape
 // tests/cli/slice-verify-docker.test.ts:16 already uses, so the plant exercises the parent module.
@@ -15,7 +15,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and the gh seam for the process; a later file in the same Bun
 // process (the guard's reservation tests, which read AGENT_NAME) must see the caller's values.
-const SEAM_KEYS = ["AGENT_NAME","OMP_KIT_GH","GH_LOG","GH_SEARCH","GH_HEAD","GH_REFHEAD","GH_SEARCH_RC","GH_VIEW","GH_CHECKS","GH_CREATE_RC","GH_RUNS","GH_CHECKRUNS"] as const;
+initLiveReviewer(); const SEAM_KEYS = ["AGENT_NAME","OMP_KIT_GH","GH_LOG","GH_SEARCH","GH_HEAD","GH_REFHEAD","GH_SEARCH_RC","GH_VIEW","GH_CHECKS","GH_CREATE_RC","GH_RUNS","GH_CHECKRUNS","OMP_KIT_SEAT_NAMES_DIR","TERN_PANE"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {

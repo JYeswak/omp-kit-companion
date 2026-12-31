@@ -1,0 +1,1 @@
+- Green pull requests with a recorded reviewer now get one assigned-ready Board wake naming the PR, bead and head; after 10 minutes with no answer the next live seat is woken. `omp-kit next` offers a waiting review before new work, and `omp-kit pr open --reviewer NAME` resolves the name through seat-names plus `tern inspect` and refuses a name with no live seat.
