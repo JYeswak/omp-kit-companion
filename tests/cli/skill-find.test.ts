@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type * as skillFind from "../../src/skill-find.ts";
@@ -329,6 +329,70 @@ test("omp-kit skills find answers through the registered command, in plain text 
 	expect(refused.rc).toBe(2);
 	const bad = await runFixtureAsync([process.execPath, entry, "skills", "find", "abc", "--limit", "99", "--root", skills, "--cache", cache, "--json"], { cwd: base, env });
 	expect(bad.rc).toBe(2);
+});
+
+function plantSkill(root: string, name: string, description: string, frontmatterExtra = ""): void {
+	const dir = join(root, name);
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${frontmatterExtra}---\n`);
+}
+
+test("control: distinct physical roots index independently and unavailable roots behave as before", async () => {
+	const east = join(base, "control-east");
+	const west = join(base, "control-west");
+	const missing = join(base, "control-missing");
+	plantSkill(east, "shared-name", "Reconcile orchard inventory east ledger.");
+	plantSkill(west, "shared-name", "Reconcile orchard inventory west ledger.");
+	plantSkill(west, "west-only", "Reconcile orchard inventory west ledger.");
+	const lone = scanRoots([east]);
+	expect(lone.map(item => item.name)).toEqual(["shared-name"]);
+	const both = scanRoots([east, west]);
+	expect(both.map(item => item.filePath)).toEqual([
+		join(east, "shared-name", "SKILL.md"),
+		join(west, "shared-name", "SKILL.md"),
+		join(west, "west-only", "SKILL.md"),
+	]);
+	expect(scanRoots([missing, east])).toEqual(lone);
+	await expect(loadIndex({ roots: [missing], cachePath: join(base, "control-missing.json") }))
+		.rejects.toMatchObject({ code: "NO_SKILLS" });
+	const single = await loadIndex({ roots: [east], cachePath: join(base, "control-single.json") });
+	const withMissing = await loadIndex({ roots: [east, missing], cachePath: join(base, "control-east-missing.json") });
+	expect(withMissing.status.skills).toBe(single.status.skills);
+	expect(withMissing.index.search("orchard inventory", 5).hits).toEqual(single.index.search("orchard inventory", 5).hits);
+	const distinct = await loadIndex({ roots: [east, west], cachePath: join(base, "control-both.json") });
+	expect(distinct.status.skills).toBe(3);
+	expect(distinct.index.entries.map(entry => entry.name)).toEqual(["shared-name", "shared-name", "west-only"]);
+});
+
+test("aliased physical skill roots index and rank as the single-root control", async () => {
+	const real = join(base, "alias-real");
+	const alias = join(base, "alias-link");
+	for (const name of ["alpha", "bravo", "charlie", "delta", "echo"]) {
+		plantSkill(real, name, "Reconcile orchard inventory ledger.");
+	}
+	symlinkSync(real, alias, "dir");
+	const query = "orchard inventory ledger";
+	const single = await loadIndex({ roots: [real], cachePath: join(base, "alias-single.json") });
+	const paired = await loadIndex({ roots: [real, alias], cachePath: join(base, "alias-pair.json") });
+	const singleResult = single.index.search(query, 5);
+	const pairedResult = paired.index.search(query, 5);
+	expect(single.status.skills).toBe(5);
+	expect(paired.status.skills).toBe(single.status.skills);
+	expect(pairedResult.hits).toEqual(singleResult.hits);
+	expect(pairedResult.hits.map(hit => hit.name)).toEqual(["alpha", "bravo", "charlie", "delta", "echo"]);
+	expect(new Set(pairedResult.hits.map(hit => hit.name)).size).toBe(pairedResult.hits.length);
+	expect(paired.index.entries.map(entry => entry.file)).toEqual(single.index.entries.map(entry => entry.file));
+	const cli = async (roots: string[], index: string) => {
+		const result = await runFixtureAsync([process.execPath, entry, "skills", "find", query,
+			...roots.flatMap(root => ["--root", root]), "--cache", index, "--bm25", "--json"], {
+			cwd: base, env: { PATH: process.env.PATH, HOME: base, TMPDIR: base },
+		});
+		const reply = JSON.parse(Buffer.from(result.stdout).toString());
+		return [result.rc, reply.data?.index?.skills, reply.data?.hits?.map((item: { name: string }) => item.name)];
+	};
+	const expected = [0, 5, ["alpha", "bravo", "charlie", "delta", "echo"]];
+	expect(await cli([real], join(base, "alias-cli-single.json"))).toEqual(expected);
+	expect(await cli([real, alias], join(base, "alias-cli-pair.json"))).toEqual(expected);
 });
 
 test("six-arm CLI control isolates disjoint and empty explicit roots", async () => {

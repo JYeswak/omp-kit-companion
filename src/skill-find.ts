@@ -240,7 +240,15 @@ export async function discoverViaOmp(env: NodeJS.ProcessEnv = process.env, cwd: 
 /** Directory roots of `<root>/<skill>/SKILL.md`, the layout OMP discovers; for fixtures and `--root`. */
 export function scanRoots(roots: readonly string[]): Listed[] {
 	const out: Listed[] = [];
+	const seen = new Set<string>();
 	for (const root of roots) {
+		let identity: string;
+		try {
+			const stat = statSync(root, { bigint: true });
+			identity = `${stat.dev}:${stat.ino}`;
+		} catch { continue; }
+		if (seen.has(identity)) continue;
+		seen.add(identity);
 		let names: string[];
 		try { names = readdirSync(root).sort(); } catch { continue; }
 		for (const dir of names) {
