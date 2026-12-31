@@ -1,5 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { showByDigest, showReceipts, sha256 } from "../../scripts/site/review.mjs";
+import { describe, expect, jest, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
+
+// Exception to ts-no-dynamic-import: plant-parent runs this suite with SITE_REVIEW_MODULE
+// pointed at the parent commit's copy of review.mjs.
+const modPath = process.env.SITE_REVIEW_MODULE ?? "../../scripts/site/review.mjs";
+const { recordReceipt, showByDigest, showReceipts, sha256 } = await import(modPath);
+
+jest.setTimeout(fixtureDeadlineS(60) * 1_000);
 
 const page = '<!doctype html><html><body><h1>Identity-free page</h1></body></html>';
 const digest = sha256(page);
@@ -112,4 +122,83 @@ describe("session-bound review receipts", () => {
 		expect(r.ok).toBe(false);
 		expect(r.valid).toBe(1);
 	});
+});
+
+const withReviewer = async (fn) => {
+	const saved = { name: process.env.AGENT_NAME, omp: process.env.OMP_SESSION_ID, claude: process.env.CLAUDE_SESSION_ID };
+	process.env.AGENT_NAME = "seat-b";
+	process.env.OMP_SESSION_ID = "sess-b";
+	delete process.env.CLAUDE_SESSION_ID;
+	try {
+		return await fn();
+	} finally {
+		if (saved.name === undefined) delete process.env.AGENT_NAME; else process.env.AGENT_NAME = saved.name;
+		if (saved.omp === undefined) delete process.env.OMP_SESSION_ID; else process.env.OMP_SESSION_ID = saved.omp;
+		if (saved.claude === undefined) delete process.env.CLAUDE_SESSION_ID; else process.env.CLAUDE_SESSION_ID = saved.claude;
+	}
+};
+
+const reviewedPage = '<!doctype html><html><head><meta name="rendered-by" content="seat-a"></head><body><h1>Identity-free page</h1><p>Review&nbsp; this   statement</p><div hidden>Not on the page</div></body></html>';
+
+test("SITECUE1 visible cue records on the reviewed page", async () => {
+	const tmp = ownedTmp("sitecue1-visible");
+	try {
+		const dir = join(tmp.path, "store");
+		const out = await withReviewer(() => recordReceipt(reviewedPage, {
+			verdict: "pass",
+			cues: ["Review this statement"],
+			viewports: ["1440x900"],
+		}, dir));
+		expect(out.ok).toBe(true);
+		expect(out.receipt.page_sha256).toBe(sha256(reviewedPage));
+		expect(out.receipt.reviewer_id).toBe("seat-b");
+		expect(out.receipt.author_id).toBe("seat-a");
+		expect(out.receipt.cues).toEqual(["Review this statement"]);
+		expect(out.receipt.viewports).toEqual(["1440x900"]);
+		const persisted = JSON.parse(readFileSync(join(dir, "receipts.json"), "utf8"));
+		expect(persisted.length).toBe(1);
+		expect(persisted[0].page_sha256).toBe(sha256(reviewedPage));
+		expect(persisted[0].cues).toEqual(["Review this statement"]);
+	} finally {
+		tmp.cleanup();
+	}
+});
+
+test("SITECUE1 absent or hidden cue refuses with CUE_NOT_RENDERED", async () => {
+	const tmp = ownedTmp("sitecue1-hidden");
+	try {
+		const hiddenPage = `<!doctype html><html><head><meta name="rendered-by" content="seat-a"></head><body>
+			<h1>Visible heading</h1><p>This paragraph is visible.</p>
+			<div hidden>Hidden attribute cue</div>
+			<p style="display:none">Display none cue</p>
+			<p style="visibility:hidden">Visibility hidden cue</p>
+			<p style="opacity:0">Opacity zero cue</p>
+			<script>const cue = "Script text cue";</script>
+			<!-- Comment cue -->
+			<div title="Attribute cue" data-cue="Attribute cue"></div>
+		</body></html>`;
+		const refused = [
+			"Absent cue",
+			"Hidden attribute cue",
+			"Display none cue",
+			"Visibility hidden cue",
+			"Opacity zero cue",
+			"Script text cue",
+			"Comment cue",
+			"Attribute cue",
+		];
+		const dir = join(tmp.path, "store");
+		for (const cue of refused) {
+			const out = await withReviewer(() => recordReceipt(hiddenPage, {
+				verdict: "pass",
+				cues: [cue],
+				viewports: ["1440x900"],
+			}, dir));
+			expect(out.ok).toBe(false);
+			expect(out.code).toBe("CUE_NOT_RENDERED");
+		}
+		expect(existsSync(join(dir, "receipts.json"))).toBe(false);
+	} finally {
+		tmp.cleanup();
+	}
 });

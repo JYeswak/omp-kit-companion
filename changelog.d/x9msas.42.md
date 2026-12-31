@@ -1,0 +1,2 @@
+- Site review receipts now require every nonblank cue to appear in the rendered visible text of the exact reviewed page at the judged viewport; absent or hidden-only cues refuse with `CUE_NOT_RENDERED` without writing a receipt, and an unavailable rendering observation stays unqualified.
+- Digest-only site review lookup is reported as an index (`visual_proof: false`), not visual proof.
