@@ -45,6 +45,13 @@ async function freshClone(name: string): Promise<{ repo: string; script: string 
 	const repo = join(scratch.path, name);
 	const clone = await sh(["git", "clone", "-q", "--depth", "1", pathToFileURL(source).href, repo], scratch.path, 120);
 	expect(clone.rc, clone.out).toBe(0);
+	// A PR checkout is a detached merge commit: a clone of it has neither refs/heads/main nor
+	// refs/remotes/origin/main, so check-commit-gate.sh exits before judging the message. Exercise
+	// the push layout (main branch plus remote main pin) on every event so PR CI catches push-only refusals.
+	const branch = await sh(["git", "checkout", "-q", "-B", "main"], repo);
+	expect(branch.rc, branch.out).toBe(0);
+	const pin = await sh(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], repo);
+	expect(pin.rc, pin.out).toBe(0);
 	const script = readFileSync(join(source, "scripts", "commit-preflight.py"), "utf8");
 	writeFileSync(join(repo, "scripts", "commit-preflight.py"), script);
 	// The advisory typecheck reads the working tree, and a fresh clone has no installed dependencies, so a
