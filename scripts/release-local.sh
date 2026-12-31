@@ -1861,6 +1861,7 @@ while :; do
 done
 substep attest.log-download
 # The existing bounded readback also captures the optional hosted publication timestamp; both misses are ignored.
+# shellcheck disable=SC2016 # single-quoted script expands its own positional args
 bounded 5 sh -c '
 	gh run view "$1" --repo "$2" --job "$3" --log >"$4" 2>/dev/null || true
 	gh release view "v$5" --repo "$2" --json tagName,isDraft,publishedAt >"$6" 2>/dev/null || true
