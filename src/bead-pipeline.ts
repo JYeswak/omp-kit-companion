@@ -827,7 +827,7 @@ export function reviewExtensionOutcome(input: { verdict: "APPROVE" | "REWORK"; r
 const DIAGNOSTIC_EXACT = new Set(["OMP_KIT_BOARD_CLI", "PIPELINE_PLAN_GATE", "PIPELINE_OMP", "PIPELINE_BR", "PIPELINE_KIT", "PIPELINE_OVNFS", "PIPELINE_VB", "PIPELINE_GIT", "PIPELINE_BV", "PIPELINE_SBH", "PIPELINE_BUN", "PIPELINE_KIT_ROOT"]);
 /** PLANADOPT1: an installed binary or explicitly marked run is live; an isolated diagnostic never credits. */
 export const invocationIsLive = (env: Env, moduleDir: string = import.meta.dir): boolean =>
-	env["PIPELINE_DIAGNOSTIC"] === "1" ? false : env["PIPELINE_LIVE"] === "1" || moduleDir.includes("$bunfs") || !Bun.main.endsWith(".ts");
+	env["PIPELINE_DIAGNOSTIC"] === "1" ? false : env["PIPELINE_LIVE"] === "1" || moduleDir.includes("$bunfs") || (!Bun.main.endsWith(".ts") && !Bun.main.endsWith("[eval]"));
 /** The first diagnostic gate/command/resource/tool override present, named without its value. */
 export const liveDiagnosticOverride = (env: Env): string | null =>
 	env["PIPELINE_CALLER_OVERRIDE"] !== undefined ? env["PIPELINE_CALLER_OVERRIDE"] || null : (Object.keys(env).sort().find(key => (env[key] ?? "").trim() !== "" && (DIAGNOSTIC_EXACT.has(key) || key.startsWith("PIPELINE_FAKE_") || key.startsWith("PIPELINE_MEASURED_"))) ?? null);
@@ -2941,10 +2941,10 @@ export function admissibility(fields: BeadFields, preview?: PreviewContext): Leg
 			+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
 	}
 	if (preview !== undefined) return checkPipelineSpec(fields, preview, control);
-	const derivedProblem = derivationRefusal(fields.paths, fields.derivation);
-	if (derivedProblem !== null) return { ok: false, reason: derivedProblem };
 	const [first] = specIssues(fields, control);
-	return first === undefined ? { ok: true } : { ok: false, reason: first.detail };
+	if (first !== undefined) return { ok: false, reason: first.detail };
+	const derivedProblem = derivationRefusal(fields.paths, fields.derivation);
+	return derivedProblem === null ? { ok: true } : { ok: false, reason: derivedProblem };
 }
 
 export async function plantedParentProblemAtParent(env: Env, repo: string, declaration: PlantParentDecl | null | undefined, boxes: readonly AcceptanceBox[], parent: string | null, timeoutS: number): Promise<string | null> {
@@ -5620,7 +5620,7 @@ export async function runBeadPipeline(opts: PipelineRunOptions): Promise<Pipelin
 		const captured = liveDiagnosticOverride(env);
 		if (captured !== null && invocationIsLive(env)) throw new PipelineRefusal("admit:diagnostic-override", `live invocation refuses diagnostic override ${captured}; remove ${captured} and run the installed release without diagnostic overrides`);
 		env["PIPELINE_CALLER_OVERRIDE"] = captured ?? "";
-		if (captured === null) env["PIPELINE_OMP"] = resolveOmpBin(env);
+		env["PIPELINE_OMP"] = resolveOmpBin(env);
 		const path = ledgerPathFor(opts.resultDir, opts.bead);
 		mkdirSync(opts.resultDir, { recursive: true });
 		if (driver === undefined) {
@@ -6651,7 +6651,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 		const captured = liveDiagnosticOverride(base.env);
 		if (captured !== null && invocationIsLive(base.env)) throw new PipelineRefusal("admit:diagnostic-override", `live invocation refuses diagnostic override ${captured}; remove ${captured} and run the installed release without diagnostic overrides`);
 		base.env["PIPELINE_CALLER_OVERRIDE"] = captured ?? "";
-		if (captured === null) base.env["PIPELINE_OMP"] = resolveOmpBin(base.env);
+		base.env["PIPELINE_OMP"] = resolveOmpBin(base.env);
 	} catch (error) {
 		if (error instanceof PipelineRefusal) return refusal(error.code, error.message, "Set PIPELINE_OMP to the omp binary; nothing ran.");
 		throw error;
