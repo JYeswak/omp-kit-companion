@@ -1,0 +1,2 @@
+### Fixed
+- The fresh gate refuses a candidate that omits an original required case ID from the base commit's changed bun test files. The judge reads the base cases from git objects and requires the same IDs in test files that actually executed on the exact candidate (or were named as deferred), so a deleted, skipped, commented-out or renamed case is refused by ID while the same case executed in another changed file still qualifies; `FRESH_GATE_ALLOW_CASE_REMOVAL` accepts a named removal and prints it in the verdict.
