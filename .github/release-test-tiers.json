@@ -1009,6 +1009,7 @@
     "tests/cli/review-state-refuse.test.ts": 50,
     "tests/cli/review-state-seam.test.ts": 74,
     "tests/cli/review-state.test.ts": 186,
+    "tests/cli/review-wake.test.ts": 600,
     "tests/cli/ripsend-sweep.test.ts": 18,
     "tests/cli/route-distinct-family.test.ts": 710,
     "tests/cli/rule-calibration.test.ts": 635,

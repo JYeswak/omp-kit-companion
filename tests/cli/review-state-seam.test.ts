@@ -9,14 +9,14 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fixture, git } from "./private-index-land.helpers.ts";
+import { fixture, git } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
 import { prOpenCommand } from "../../src/pr.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // These tests set seat identity and both seams for the process; restore every key afterwards so a
 // later file in the same Bun process sees the caller's values (house form: tests/cli/pr.test.ts).
-const SEAM_KEYS = ["AGENT_NAME","OMP_KIT_GH","GH_LOG","GH_SEARCH","GH_HEAD","GH_REFHEAD","GH_SEARCH_RC","GH_VIEW","GH_CHECKS","GH_CREATE_RC","GH_RUNS","GH_CHECKRUNS","PIPELINE_BR","FAKE_BR_DIR","BR_LOG"] as const;
+initLiveReviewer(); const SEAM_KEYS = ["AGENT_NAME","OMP_KIT_GH","GH_LOG","GH_SEARCH","GH_HEAD","GH_REFHEAD","GH_SEARCH_RC","GH_VIEW","GH_CHECKS","GH_CREATE_RC","GH_RUNS","GH_CHECKRUNS","PIPELINE_BR","FAKE_BR_DIR","BR_LOG","OMP_KIT_SEAT_NAMES_DIR","TERN_PANE"] as const;
 const saved = new Map(SEAM_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of SEAM_KEYS) {
