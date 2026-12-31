@@ -31,7 +31,7 @@ test("installed launcher execs target through taskpolicy -a, preserves pid and e
 		expect(again.rc, text(again.stderr)).toBe(0);
 		const run = await runFixtureAsync(
 			["sh", "-c", 'printf "shell=%s\\n" "$$"; exec "$1" one two', "sh", f.wrapper],
-			{ cwd: f.scratch.path, floor_s: 20, env: { ...process.env, OMP_KIT_TASKPOLICY: f.tp } },
+			{ cwd: f.scratch.path, floor_s: 20, env: { ...process.env, OMP_KIT_TASKPOLICY: f.tp, OMP_KIT_TASKPOLICY_ACTIVE: "" } },
 		);
 		expect(run.rc, `${text(run.stdout)}\n${text(run.stderr)}`).toBe(7);
 		const out = text(run.stdout);
@@ -58,7 +58,7 @@ test("planted: the active marker avoids double wrapping and a missing taskpolicy
 		expect(existsSync(f.tpLog)).toBe(false);
 		const plain = await runFixtureAsync(["sh", f.wrapper, "y"], {
 			cwd: f.scratch.path, floor_s: 20,
-			env: { ...process.env, OMP_KIT_TASKPOLICY: join(f.scratch.path, "absent") },
+			env: { ...process.env, OMP_KIT_TASKPOLICY: join(f.scratch.path, "absent"), OMP_KIT_TASKPOLICY_ACTIVE: "" },
 		});
 		expect(plain.rc).toBe(7);
 		expect(text(plain.stdout)).toContain("marker= args=y");
