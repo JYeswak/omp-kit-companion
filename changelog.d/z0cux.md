@@ -1,0 +1,1 @@
+- `omp-kit pipeline resume` re-reserves the run's owned paths under the ledger's recorded holder before any role starts when the resumed ledger's hold was released, and ends `BLOCKED:reservation` without starting a role when another holder now owns one of those paths.

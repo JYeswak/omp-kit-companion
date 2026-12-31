@@ -418,7 +418,6 @@ function bin(env: Env, key: string, fallback: string): string {
 	const value = env[key];
 	return value !== undefined && value.trim() !== "" ? value : fallback;
 }
-
 function isExecutableFile(path: string): boolean {
 	try {
 		const st = statSync(path);
@@ -427,7 +426,6 @@ function isExecutableFile(path: string): boolean {
 		return false;
 	}
 }
-
 /**
  * PIPEOMPPATH1: resolve the role binary once, before any side effect. The pipeline spawns its roles with
  * `omp -p`, so when omp is not runnable (a supervised service, launchd or cron whose PATH lacks it) the run used to
@@ -449,7 +447,6 @@ export function resolveOmpBin(env: Env): string {
 	}
 	return candidate;
 }
-
 function findOnPath(env: Env, name: string): string | null {
 	for (const dir of (env["PATH"] ?? "").split(":")) {
 		if (dir.trim() === "") continue;
@@ -5903,6 +5900,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 			await moveReservation(ledger, env, pending.holder, [...pending.paths], timeoutS, persist, pending.holder === ledger.seat ? (ledger.state === "LANDING" ? "LANDING" : "RESERVING") : null);
 			persist();
 		}
+		// RESUMEHOLD1 (ompkit-z0cux): a continued builder round re-takes a released hold under its holder, or refuses as a fresh admit would.
+		if (existing !== null && (resumedDeferral === null || resumedDeferral.from === "BUILDING" || resumedDeferral.from === "REVIEWING") && (ledger.state === "BUILDING" || ledger.state === "REVIEWING") && ledger.reservation.released && ledger.reservation.paths.length > 0) { await moveReservation(ledger, env, ledger.reservation.holder, [...ledger.reservation.paths], timeoutS, persist); persist(); }
 		const fields = await readBeadFields(env, ledger.bead, timeoutS, ledger.repo);
 		ensureBoxes(ledger, fields.acceptance);
 		const acceptance: BeadAcceptance = fields.acceptance;
