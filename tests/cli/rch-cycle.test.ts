@@ -709,3 +709,70 @@ test("RCHADMISSIONFAILCLOSED1_MUTANT: isolated omissions admit exactly the wrong
 	expect(outputHealth).toContain("3 pass");
 	expect(outputHealth).toContain("3 fail");
 }, fixtureDeadlineS(85) * 1000);
+
+const rchCapacityModule = process.env.RCH_CAPACITY_MODULE ?? join(kitRoot, "scripts/chief/rch-capacity.py");
+async function runRchCapacity(payload: Record<string, unknown>) {
+	if (!existsSync(rchCapacityModule)) {
+		return { result: { outcome: "ABSENT_MODULE", reason: "module_unavailable", worker: payload.worker as string, free_bytes: null, needed_bytes: null, reclaimed_bytes: 0, reclaim_attempted: false }, probe_calls: [] as string[][], reclaim_calls: [] as string[][] };
+	}
+	const scratch = ownedTmp("rch-capacity");
+	try {
+		const outcome = await run(["python3", "-I", "-B", "-c", `import importlib.util, json, os, sys
+path, payload, lock = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+if not os.path.isfile(path):
+    print(json.dumps({"result": {"outcome": "ABSENT_MODULE", "reason": "module_unavailable"}, "probe_calls": [], "reclaim_calls": []})); sys.exit(0)
+spec = importlib.util.spec_from_file_location("rch_capacity", path)
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+probes, probe_calls, reclaim_calls = list(payload["probes"]), [], []
+def probe(worker, fresh):
+    probe_calls.append([worker, bool(fresh)])
+    return probes.pop(0)
+def reclaim(args, deadline):
+    key = ("apply" if "--apply" in args else "preview") if args and args[0] == "gc" else (args[1] if args and args[0] == "workers" else "")
+    reclaim_calls.append(list(args))
+    return payload["reclaim"][key]
+result = mod.admit_named_worker(payload["worker"], required_slots=2, command=["cargo", "test", "-j", "2"], transfer_bytes=0, probe=probe, reclaim=reclaim, exclusion_path=lock)
+print(json.dumps({"result": result, "probe_calls": probe_calls, "reclaim_calls": reclaim_calls}))`, rchCapacityModule, JSON.stringify(payload), join(scratch.path, "maintenance.lock")],
+			{ cwd: kitRoot, deadline_s: fixtureDeadlineS(30) });
+		const stdout = new TextDecoder().decode(outcome.stdout);
+		if (outcome.rc !== 0 || outcome.timed_out || outcome.killed || outcome.truncated)
+			throw new Error(`RCHCAPHELPER driver failed rc=${outcome.rc}: ${stdout} ${new TextDecoder().decode(outcome.stderr)}`);
+		return JSON.parse(stdout) as { result: { outcome: string; reason: string; worker: string | null; free_bytes: number | null; needed_bytes: number | null; reclaimed_bytes: number; reclaim_attempted: boolean }; probe_calls: string[][]; reclaim_calls: string[][] };
+	} finally {
+		scratch.cleanup();
+	}
+}
+const gib = 1024 ** 3;
+function rchCapProbe(overrides: Record<string, unknown>) {
+	return { worker: "contabo-1", configured: true, status: "healthy", pressure_telemetry_fresh: true, pressure_confidence: "high", pressure_state: "healthy",
+		used_slots: 0, total_slots: 4, active_builds: 0, queued_builds: 0, free_bytes: 32 * gib, floor_bytes: 30 * gib, reserved_bytes: 0, workload_bytes: 0,
+		native_required_bytes: 30 * gib, native_admission_ok: true, native_admission_open: true, maintenance_owner: null, memory_pressure: 10, ...overrides };
+}
+function rchCapGc(fields: Record<string, unknown>) {
+	return { exit: 0, timedOut: false, stdout: JSON.stringify({ success: true, data: { workers: [{ id: "contabo-1", ok: true, phase: "complete", timed_out: false, error: null, ...fields }] } }) };
+}
+
+test("RCHCAPHELPER above floor admits with no reclaim", async () => {
+	const outcome = await runRchCapacity({ worker: "contabo-1", probes: [rchCapProbe({})], reclaim: {} });
+	expect(outcome.reclaim_calls).toEqual([]);
+	expect(outcome.result).toMatchObject({ outcome: "ADMIT", worker: "contabo-1", free_bytes: 32 * gib, needed_bytes: 30 * gib, reclaimed_bytes: 0, reclaim_attempted: false, reason: "above_floor_no_reclaim" });
+});
+
+test("RCHCAPHELPER low disk reclaims then re-probes that worker", async () => {
+	const drained = rchCapProbe({ status: "drained", pressure_state: "warning", native_admission_ok: false });
+	const recovered = rchCapProbe({ free_bytes: 34 * gib });
+	const outcome = await runRchCapacity({ worker: "contabo-1", probes: [rchCapProbe({ free_bytes: 21 * gib }), drained, recovered], reclaim: {
+		drain: { exit: 0, timedOut: false, stdout: JSON.stringify({ success: true, data: { id: "contabo-1", status: "drained" } }) },
+		preview: rchCapGc({ would_remove: 1, would_free_kb: 13 * 1024 * 1024, dirs: [{ path: "/data/tmp/.rch-target-contabo-1-pool-deadbeef", verdict: "collect", class: "AUTO", kb: 13 * 1024 * 1024 }] }),
+		apply: rchCapGc({ freed_kb: 13 * 1024 * 1024 }),
+		enable: { exit: 0, timedOut: false, stdout: JSON.stringify({ success: true, data: { id: "contabo-1" } }) },
+	} });
+	expect(outcome.result).toMatchObject({ outcome: "ADMIT", worker: "contabo-1", free_bytes: 34 * gib, needed_bytes: 30 * gib, reclaimed_bytes: 13 * gib, reclaim_attempted: true, reason: "admitted_after_reclaim" });
+	expect(outcome.probe_calls).toEqual([["contabo-1", false], ["contabo-1", true], ["contabo-1", true]]);
+	expect(outcome.reclaim_calls).toEqual([
+		["workers", "drain", "contabo-1", "--yes", "--json"],
+		["gc", "--workers", "contabo-1", "--json"],
+		["gc", "--workers", "contabo-1", "--apply", "--json"],
+		["workers", "enable", "contabo-1", "--json"],
+	]);
+});
