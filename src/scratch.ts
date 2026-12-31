@@ -10,7 +10,7 @@ import { privateLock, tryPrivateLock } from "./kitlib/lock.ts";
 import { loadFactor } from "./kitlib/load.ts";
 import { runSync } from "./kitlib/run.ts"; import { readOnlyBrArgs } from "./kitlib/br-read.ts";
 import { runSyncToFile } from "./kitlib/run-file-sink.ts";
-import { ownedTmpRoot } from "./kitlib/tmp.ts"; import { directoryContainsGitMarker, isCheckoutKitExportRoot, pathHasGitEntry } from "./scratch-move.ts";
+import { rawTmpdir } from "./kitlib/tmp.ts"; import { directoryContainsGitMarker, isCheckoutKitExportRoot, pathHasGitEntry } from "./scratch-move.ts";
 import { OMP_SOURCE_STAGE_LABEL, ompSourceCacheRoot, ompSourceStagingRoot } from "./omp-source-cache.ts";
 import { isRealDirectoryNoFollow } from "./scratch-symlink-guards.ts";
 import { ensureStateRootDir, stateRefusalPatch, stateRefusalSuffix } from "./state-root.ts";
@@ -978,7 +978,7 @@ const LSOF_FILE_CAP_BYTES = 64 * 1024 * 1024;
 // TMPDIR may be the dir being retired, or a descendant that vanished at rename.
 // Use the nearest existing ancestor outside every known target.
 function lsofSpoolRoot(excluded: ReadonlySet<string>, otherTargets?: ReadonlySet<string>): string | undefined {
-	for (let base = resolve(ownedTmpRoot());;) {
+	for (let base = resolve(rawTmpdir());;) {
 		try {
 			const canonical = realpathSync(base);
 			let inside = false;
