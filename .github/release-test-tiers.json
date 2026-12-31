@@ -604,6 +604,7 @@
     "tests/cli/imessage-bridge.test.ts": 4213,
     "tests/cli/imessage-restore-notice.test.ts": 88,
     "tests/cli/inbox-wake-child.test.ts": 26,
+    "tests/cli/index-integrity.test.ts": 280,
     "tests/cli/index-lock.test.ts": 11091,
     "tests/cli/infra.test.ts": 4,
     "tests/cli/inreview-file-check.test.ts": 2471,

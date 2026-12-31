@@ -612,8 +612,9 @@ A load failure traced to a declared dependency outside the export reports
 | `--scope browsers` | Browser processes and leftover automation clones | |
 | `--scope services` | launchd jobs: running, idle, failing, path mismatch; `--services FILE` checks a required-jobs list | |
 | `--scope regex-tools` | Regex engineering tools on PATH | |
-| `--scope mail_backend` | Board answers as `BOARD_PROFILE` or, if unset or empty, `AGENT_NAME`; explicit `FLEET_MAIL_BACKEND=am` skips the Board check | |
+| `--scope mail_backend` | Board answer identity; `FLEET_MAIL_BACKEND=am` skips the Board check | |
 | `--scope test-scope` | Runner scratch exclusions; `OMP_KIT_FLEET_WATCH_CONFIG` selects input | `omp-kit doctor --scope test-scope --json` |
+| `--scope repo-index` | Missing Git index blobs | |
 | `--scope checkouts` | Checkout orphans, lost commits, growth and bytes | `omp-kit doctor --scope checkouts --json` |
 | `--scope gates` | Python `br` admission on owned fixtures; no live writes | |
 | `--scope tools` | Tool states and paths | `omp-kit doctor --scope tools --json` |
