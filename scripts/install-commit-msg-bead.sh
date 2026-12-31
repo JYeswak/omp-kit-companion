@@ -169,7 +169,7 @@ fi
 # modules or activate a hook that cannot parse. --check instead inspects the
 # installed checker below, even when this source checkout is incomplete.
 if [ "$MODE" = install ]; then
-	if ! sh "$KITROOT/scripts/check-commit-imports.sh" --parser-info --repo "$TARGET"; then
+	if ! /bin/sh "$KITROOT/scripts/check-commit-imports.sh" --parser-info --repo "$TARGET"; then
 		echo 'install-commit-msg-bead: REFUSED import parser unavailable; host Node and TypeScript are required' >&2
 		exit 2
 	fi
@@ -722,7 +722,6 @@ has_line_with() {
 	done < "$1"
 	return 1
 }
-
 # runner_body: the chain runner's exact bytes. Hook types fed on stdin (pre-push,
 # reference-transaction) replay one buffered copy to every member, so a
 # member that reads stdin cannot starve the ones after it.
@@ -731,9 +730,11 @@ runner_body() {
 #!/bin/sh
 # chain runner: run every executable numeric member in hooks.d/<type>.
 # Stdin-fed hooks (pre-push and reference-transaction) replay one buffered copy.
-# GATEEVENTS1 runner v11: reuse one driver and screened receipt writer per hook.
+# GATEEVENTS1 runner v12: reuse one driver and screened receipt writer per hook.
 set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+gate_driver="$here/hooks.d/commit-msg/gate_event_replay.py"
+[ -f "$gate_driver" ] || { gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || gitdir=${GIT_DIR:-}; [ -n "$gitdir" ] && gate_driver="$gitdir/omp-kit-hooks/hooks.d/commit-msg/gate_event_replay.py"; }
 kind=${0##*/} main=0
 if [ "$kind" = reference-transaction ]; then
 	input=$(cat) || { printf '%s: REFUSED at step input-capture of the %s chain runner: could not read stdin\n' "$kind" "$kind" >&2; exit 4; }
@@ -741,14 +742,13 @@ if [ "$kind" = reference-transaction ]; then
 $input
 REFTXN_INPUT
 	[ "$main" = 1 ] || exit 0
-	exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "$kind" "$@" <<REFTXN_INPUT
+	exec python3 -B "$gate_driver" --chain "$here" "$kind" "$@" <<REFTXN_INPUT
 $input
 REFTXN_INPUT
 fi
-exec python3 -B "$here/hooks.d/commit-msg/gate_event_replay.py" --chain "$here" "$kind" "$@"
+exec python3 -B "$gate_driver" --chain "$here" "$kind" "$@"
 EOF
 }
-
 # The runner generation is read from runner_body itself, so installer upgrades and
 # --check judge staleness by one source; bump the marker in runner_body with every change.
 runner_generation() {
@@ -1202,7 +1202,7 @@ EOF
 $(installation_manifest)
 EOF
 	parser="$(chain_dir pre-commit)/check-commit-imports.sh"
-	if [ ! -f "$parser" ] || ! sh "$parser" --parser-info --repo "$TARGET"; then
+	if [ ! -f "$parser" ] || ! /bin/sh "$parser" --parser-info --repo "$TARGET"; then
 		printf 'install-commit-msg-bead: MISSING or STALE installed import parser in %s\n' "$TARGET" >&2
 		stale=1
 	fi
