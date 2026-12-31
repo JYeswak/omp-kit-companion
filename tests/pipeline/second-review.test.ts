@@ -279,6 +279,7 @@ async function highHarness(bead: string): Promise<Harness> {
 	const toml = readFileSync(fileURLToPath(new URL("../../config/high-risk-paths.toml", import.meta.url)), "utf8");
 	const h = await makeHarness({ files: { "config/high-risk-paths.toml": toml } });
 	h.mkBead(bead, { paths: `scripts/fresh-gate.sh work.txt src/work.txt tests/work.test.txt changelog.d/${bead.split("-").at(-1)}.md` });
+	h.env["PIPELINE_SECOND_REVIEWER"] = `TestSeat-second-reviewer-${bead}`;
 	return h;
 }
 

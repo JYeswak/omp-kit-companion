@@ -111,7 +111,7 @@ test("seat-assigned bead is reassigned to the builder label before claim, then c
 	const updates = h.calls("br").filter((line) => line.includes("update kit-seat"));
 	const reassignIdx = updates.findIndex((line) => line.includes("--assignee TestSeat-builder"));
 	expect(reassignIdx).toBeGreaterThanOrEqual(0);
-	expect(updates[reassignIdx]).toMatch(/--actor TestSeat~/);
+	expect(updates[reassignIdx]).toMatch(/--actor TestSeat(?:\t|$|~)/);
 	const claimIdx = updates.findIndex((line) => line.includes("--claim") && line.includes("--actor TestSeat-builder"));
 	expect(claimIdx).toBeGreaterThanOrEqual(0);
 	expect(claimIdx).toBeGreaterThan(reassignIdx);
