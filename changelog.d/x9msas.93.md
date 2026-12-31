@@ -1,0 +1,1 @@
+- Autocut now pages the chief on the local `releases` Board thread when three consecutive verdicts time out or a live run remains active past one cycle, without changing release decisions.

@@ -68,6 +68,44 @@ page_decision() { # ROW
 	unset OMP_KIT_AUTOCUT_PAGE_ROW
 }
 
+# AUTOCUTSTALL1: one per-run claim and one origin/main source/version fingerprint for both
+# detectors; a disposable watchdog pages if a live run is still active after one cycle.
+run_pid=$$
+run_start=$(ps -p "$run_pid" -o lstart= 2>/dev/null | tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
+run_key=$(printf '%s|%s' "$run_pid" "$run_start" | shasum -a 256 | awk '{print $1}')
+stall_root="$git_dir/omp-kit/autocut-stall"
+stall_claims="$stall_root/claims"
+mkdir -p "$stall_claims" 2>/dev/null || :
+stage=startup last_candidate=''
+main=$(git -C "$ROOT" rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>/dev/null) || main=''
+origin_version() { # SHA -> version or explicit unknown
+	[ -n "${1:-}" ] || { printf 'unknown'; return 0; }
+	v=$(git -C "$ROOT" show "$1:package.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null) || v=
+	case "$v" in ''|null) v=unknown ;; esac
+	printf '%s' "$v"
+}
+main_version=$(origin_version "$main")
+run_state="$stall_root/run.$run_key.state"
+state_update() {
+	printf '%s\t%s\t%s\t%s\t%s\n' "${stage:-startup}" "${last_candidate:-}" "${main:-}" "${main_version:-}" "${base_tag:-}" > "$run_state.tmp.$$" 2>/dev/null &&
+		mv "$run_state.tmp.$$" "$run_state" 2>/dev/null || :
+}
+stall_observe() { # REASON
+	[ "$mode" = run ] && [ "$dry_run" = 0 ] || return 0
+	[ -n "${run_key:-}" ] || return 0
+	mkdir -p "$stall_claims" 2>/dev/null || :
+	mkdir "$stall_claims/$run_key.claim" 2>/dev/null || return 0
+	decide STALLED "$1" "${main:-unknown}" "${main_version:-unknown}"
+}
+if [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+	state_update
+	if [ -n "$run_start" ]; then
+		watch_cycle=${AUTOCUT_WATCH_CYCLE_S:-3600}
+		run_bounded --timeout 2 -- python3 -B "$scripts/release-verdict-start.py" \
+			--autocut-stall-watch "$ROOT" "$log" "$run_state" "$stall_claims" "$run_key" "$run_pid" "$run_start" "$watch_cycle" >/dev/null 2>&1 || :
+	fi
+fi
+
 # LANDORWAIT1: a bot-created next-version advance PR used to wait for a human forever.
 # Land a clean one; wait only when it conflicts, is off-main, or the repository is absent.
 advance_land_pr() { # URL VERSION SOURCE -- 0 landed, 3 wait (reason on stderr)
@@ -171,12 +209,14 @@ decide() { # ACTION REASON [SOURCE VERSION]: one JSON line to stdout and the log
 		'{at:$at, mode:$mode, action:$action, reason:$reason, source:$source, version:$version, base:$base, dry_run:($dry==1)} | with_entries(select(.value != ""))')
 	printf '%s\n' "$line" | tee -a "$log"
 	case "${mode}:${dry_run}:$1" in
-		run:0:FAILED|run:0:REFUSED|run:0:WAIT) page_decision "$line" ;;
+		run:0:FAILED|run:0:REFUSED|run:0:WAIT|run:0:STALLED) page_decision "$line" ;;
 	esac
 }
 
 [ "${AUTOCUT_NO_FETCH:-0}" = 1 ] || git -C "$ROOT" fetch -q origin '+refs/heads/main:refs/remotes/origin/main' || die "git fetch origin main failed"
 main=$(git -C "$ROOT" rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || die "no refs/remotes/origin/main"
+main_version=$(origin_version "$main")
+stage=selecting state_update
 
 if [ -n "${AUTOCUT_RELEASES_JSON:-}" ]; then
 	cp "$AUTOCUT_RELEASES_JSON" "$WORK/releases.json" || die "cannot read AUTOCUT_RELEASES_JSON"
@@ -190,6 +230,7 @@ base_tag=$(printf '%s' "$base" | jq -r .tag_name)
 base_at=$(printf '%s' "$base" | jq -r '.published_at // .created_at')
 base_epoch=$(jq -rn --arg t "$base_at" '$t | fromdateiso8601') || die "unreadable release date $base_at"
 base_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$base_tag^{commit}" 2>/dev/null) || base_sha=
+state_update
 # AUTOCUTPREFLIGHTBOUND1 (ompkit-z6l1s6): the 20:16Z 2026-12-18 launchd run hung 50 minutes inside
 # release-notes.ts product-beads, which ran as a raw command substitution with no timeout while
 # verdict and ci already ran under run_bounded. Every external preflight call is time-bounded now:
@@ -200,6 +241,7 @@ base_sha=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$base_tag^{commit}" 2
 # pathological hang without skipping slow legitimate candidates; tests override
 # AUTOCUT_PREFLIGHT_TIMEOUT_S to 2-3s.
 preflight_timeout=${AUTOCUT_PREFLIGHT_TIMEOUT_S:-1800}
+stage=cadence last_candidate='' state_update
 cadence=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" cadence "$hotfix" "$WORK/releases.json" 2>&1) || {
 	cadence_rc=$?
 	if [ "$cadence_rc" = 124 ]; then
@@ -214,7 +256,8 @@ newer() { # A B: status 0 when version A > B
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ] && [ "$1" != "$2" ]
 }
 
-source_sha='' version='' skipped='' resume=0 miss_sha='' miss_version=''
+source_sha='' version='' skipped='' resume=0 miss_sha='' miss_version='' verdict_timeout_streak=0
+stage=selecting state_update
 # AUTOCUTRESUME1 (ompkit-sx22n): v0.2.174 was tagged as a draft, attest failed twice on a GitHub 502, and every later
 # run skipped its commit as "tagged" while newer main commits still stated 0.2.174, so the release line stopped until a
 # hand resume. A kept draft is therefore resumed here before any candidate is considered. release-local's resume stage
@@ -271,6 +314,7 @@ for sha in $candidates; do
 	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
 	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
 	if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$candidate_version" >/dev/null; then skipped="$skipped ${sha%"${sha#??????????}"}:tagged"; continue; fi
+	stage=product_beads last_candidate=$sha state_update
 	floor=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
 		floor_rc=$?
 		if [ "$floor_rc" = 124 ]; then
@@ -286,6 +330,7 @@ for sha in $candidates; do
 	# FAIL or an unreadable store keeps today's WAIT below. A tree that predates the store
 	# stays on hosted CI alone.
 	if git -C "$ROOT" cat-file -e "$sha:scripts/full-suite-verdict-store.py" 2>/dev/null; then
+		stage=export last_candidate=$sha state_update
 		export_dir="$WORK/export.$sha"
 		mkdir -p "$export_dir"
 		if ! git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir"; then
@@ -294,18 +339,28 @@ for sha in $candidates; do
 		fi
 		tree=$(git -C "$ROOT" rev-parse "$sha^{tree}")
 		verdict_rc=0
+		stage=verdict last_candidate=$sha state_update
 		# shellcheck disable=SC2016 # literal inner script: $1-$3 are expanded by the candidate-tree sh, not here
 		verdict=$(run_bounded --timeout 30 -- sh -c '
 			cd "$1/scripts" || exit 1
 			[ ! -f ./fixed-env.sh ] || . ./fixed-env.sh
 			exec python3 -B -m full-suite-verdict-store require-pass --repo "$2" --tree "$3" --role main --judge-root "$1" --suite-root "$1"
 		' sh "$export_dir" "$ROOT" "$tree" 2>/dev/null) || verdict_rc=$?
+		if [ "$verdict_rc" -eq 124 ]; then
+			verdict_timeout_streak=$((verdict_timeout_streak + 1))
+			if [ "$verdict_timeout_streak" -eq 3 ]; then
+				stall_observe "3 consecutive verdict timeouts (rc 124); stage=verdict; last candidate=$sha"
+			fi
+		else
+			verdict_timeout_streak=0
+		fi
 		if [ "$verdict_rc" -ne 0 ] || [ "$verdict" != PASS ]; then
 			if [ -z "$miss_sha" ] && [ "$verdict" = MISS ]; then miss_sha=$sha miss_version=$candidate_version; fi
 			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(${verdict:-unavailable})"
 			continue
 		fi
 	fi
+	stage=ci last_candidate=$sha state_update
 	ci=$(run_bounded --timeout 40 -- \
 		sh "$scripts/release-preflight.sh" ci "$REPO_SLUG" "$sha") || {
 		skipped="$skipped ${sha%"${sha#??????????}"}:${ci:-CI_NOT_GREEN lookup-failed}"
@@ -322,8 +377,9 @@ if [ -z "$source_sha" ]; then
 	# mode only, never plan or --dry-run) and log QUALIFYING with its sha instead of WAIT. A
 	# request already recorded for that sha logs QUALIFYING without a second starter call; any
 	# other verdict state (FAIL, unavailable) keeps today's WAIT.
-	if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
-		qualify_db=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || qualify_db=''
+		if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+			stage=qualifying last_candidate=$miss_sha state_update
+			qualify_db=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || qualify_db=''
 		[ -n "$qualify_db" ] && qualify_db="$qualify_db/omp-kit/release-qualification/requests-v1.sqlite3"
 		qualify_inflight=0
 		if [ -f "${qualify_db:-/nonexistent}" ]; then
@@ -368,6 +424,7 @@ except Exception:
 		published_installed=$(readlink "$HOME/.local/opt/omp-kit/bin/omp-kit" 2>/dev/null | sed -n 's#.*/releases/\([0-9][0-9.]*\)/.*#\1#p')
 		case "$published_installed" in ''|*[!0-9.]*|.*|*.) published_installed='' ;; esac
 		if [ -n "$published_installed" ] && newer "${base_tag#v}" "$published_installed"; then
+			stage=install last_candidate=${base_sha:-$main} state_update
 			install_release "${base_tag#v}" "${base_sha:-$main}"
 			decide INSTALLED_PUBLISHED "published $base_tag is newer than the installed $published_installed and no newer candidate exists; installed the published release" "${base_sha:-$main}" "${base_tag#v}"
 			exit 0
@@ -401,6 +458,7 @@ except Exception:
 					heal_pending=$(jq -r --arg next "$heal_next" '[.. | objects | select(has("url"))] | map(select((.url // "" | contains($next)) or (.title // "" | contains($next)) or (.headRefName // "" | contains($next)))) | .[0].url // empty' "$heal_prs" 2>"$WORK/heal-pending.err") || heal_pending=''
 				fi
 				heal_source=${base_sha:-$main}
+				stage=advance last_candidate=$heal_source state_update
 				if [ -n "$heal_pending" ]; then
 					if advance_land_pr "$heal_pending" "$heal_base_version" "$heal_source"; then
 						decide ADVANCE_OK "v$heal_base_version next-version advance PR $heal_pending landed; qualification follows normal post-land checks" "$heal_source" "$heal_base_version"
@@ -438,6 +496,7 @@ except Exception:
 			fi
 		fi
 	fi
+	stage=waiting state_update
 	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version and green hosted qualification;${skipped:- no candidates}"
 	exit 0
 fi
@@ -451,6 +510,7 @@ if [ "$mode" = plan ]; then
 	exit 0
 fi
 
+stage=cut last_candidate=$source_sha state_update
 if [ "$resume" = 1 ]; then
 	decide RESUMING "kept draft v$version has its tag on origin/main; release-local.sh --resume-from-draft --version $version" "$source_sha" "$version" >/dev/null
 else
@@ -508,12 +568,13 @@ if [ "$dry_run" = 1 ]; then
 fi
 # A successful cut is the publication boundary. Start the same guarded worker
 # as a manual cut; its eventual result cannot gate verified-tag installation.
-if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
-	# shellcheck disable=SC2086 # fixture command may carry its interpreter
-	set -- $AUTOCUT_ADVANCE
-else
-	set -- /bin/bash "$controller"
-fi
+	stage=advance last_candidate=$source_sha state_update
+	if [ -n "${AUTOCUT_ADVANCE:-}" ]; then
+		# shellcheck disable=SC2086 # fixture command may carry its interpreter
+		set -- $AUTOCUT_ADVANCE
+	else
+		set -- /bin/bash "$controller"
+	fi
 # ADVANCEIDENT1 (ompkit-zxrgx): the launchd job has neither AGENT_NAME nor a Tern pane.
 AGENT_NAME="${AGENT_NAME:-omp-kit-autocut}" OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_LOCAL_COPIED=1 \
 	OMP_KIT_RELEASE_LOCAL_ROOT="$ROOT" TMPDIR="$WORK" \
@@ -537,6 +598,7 @@ finish_advance() {
 }
 kitlib_tmp_atexit finish_advance
 
+stage=install last_candidate=$source_sha state_update
 if ! install_release "$version" "$source_sha"; then
 	exit 4
 fi

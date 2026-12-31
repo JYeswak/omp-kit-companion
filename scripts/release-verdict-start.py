@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Reconcile hosted main into durable qualification requests; --status is read-only."""
 from __future__ import annotations
-
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -15,7 +14,6 @@ import re
 import sqlite3
 import sys
 import time
-
 QUIET_S = 0
 OVERDUE_S = 3600
 RUN_S = 7200  # Existing heavy admission + suite bound.
@@ -24,7 +22,6 @@ BOARD_URL = "http://127.0.0.1:4178/api/board"
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 PROFILE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,31}")
 BEAD = re.compile(r"ompkit-[a-z0-9][a-z0-9.]{0,63}")
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frontier (id INTEGER PRIMARY KEY CHECK (id = 1), sha TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests (
@@ -34,38 +31,24 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;
 """
-
-
 def log(message: str) -> None:
     print(f"release-verdict: {message}", flush=True)
-
-
 def successful(result: RunResult) -> bool:
     return result.rc == 0 and not result.timed_out and not result.killed and not result.truncated
-
-
 def git(root: Path, *args: str, deadline: int = 30) -> str:
     result = run(["git", "-C", str(root), *args], deadline_s=deadline, max_output_bytes=8 << 20)
     if not successful(result):
         sys.stderr.buffer.write(result.stderr)
         raise RuntimeError(f"git {args[0]} failed (rc={result.rc}, timeout={result.timed_out})")
     return result.stdout.decode().strip()
-
-
 def producer(*args: str) -> list[str]:
     return ["sh", str(Path(__file__).resolve().with_name("release-verdict.sh")), *args]
-
-
 def state_dir(root: Path) -> Path:
     return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
-
-
 def scratch_dir(root: Path) -> Path:
     scratch = state_dir(root) / "tmp"
     scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     return scratch
-
-
 def producer_env(root: Path) -> dict[str, str]:
     env = dict(os.environ)
     env.pop("TMP", None)
@@ -75,8 +58,6 @@ def producer_env(root: Path) -> dict[str, str]:
     env.pop("RELEASE_VERDICT_COPY", None)
     env["RELEASE_VERDICT_REPO"] = str(root)
     return env
-
-
 def readback(root: Path, sha: str) -> dict | None:
     result = run(producer("--commit", sha, "--no-fetch", "--readback"),
                  cwd=root, env=producer_env(root), deadline_s=30)
@@ -90,26 +71,16 @@ def readback(root: Path, sha: str) -> dict | None:
     sys.stderr.buffer.write(result.stderr)
     log(f"readback unavailable for {sha} (rc={result.rc}, timeout={result.timed_out})")
     return None
-
-
 def trailer(root: Path, sha: str, key: str, pattern: re.Pattern[str]) -> str | None:
     value = git(root, "show", "-s", f"--format=%(trailers:key={key},valueonly,unfold)", sha)
     return value if pattern.fullmatch(value) else None
-
-
 BOARD_POST_LIMIT = 600  # Fleet rule J-2026-12-02-37: Kit refuses longer Board posts.
 STORE_NOTE = "in the release-verdict store"
-
-
 def board_sanitize(value: str | None) -> str:
     return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
-
-
 def board_text(value: str | None, limit: int) -> str:
     return board_sanitize(value)[:limit]
-
-
-AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT"})
+AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT", "STALLED"})
 def page_reason(v: object, n: int) -> str: return board_sanitize(" ".join(str(v or "").split()))[:max(1, n)]
 def page_read(path: Path, limit: int = 4 << 20) -> list[dict]:
     try: raw = path.read_text(encoding="utf-8", errors="replace")[-limit:]
@@ -190,15 +161,7 @@ def page_dispatch(root: Path, log_path: Path, row: dict, env: dict[str, str]) ->
     finally:
         try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
         finally: os.close(lock_fd)
-def autocut_page_main(root: Path, log_arg: str | None) -> int:
-    raw = os.environ.pop("OMP_KIT_AUTOCUT_PAGE_ROW", None)
-    if raw is None:
-        if sys.stdin.isatty(): return 0
-        raw = sys.stdin.read(65536)
-    try: row = json.loads(raw[:65536])
-    except ValueError: return 0
-    if not isinstance(row, dict) or row.get("mode") != "run" or row.get("dry_run") is True or row.get("action") not in AUTOCUT_ACTIONS: return 0
-    log_path = Path(log_arg).resolve() if log_arg else Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "autocut.log"
+def detach_closed() -> None:
     detach()
     try:
         devnull = os.open(os.devnull, os.O_RDWR)
@@ -208,8 +171,64 @@ def autocut_page_main(root: Path, log_arg: str | None) -> int:
         except (AttributeError, ValueError, OSError): max_fd = 256
         os.closerange(3, max_fd)
     except OSError: pass
+def autocut_page_main(root: Path, log_arg: str | None) -> int:
+    raw = os.environ.pop("OMP_KIT_AUTOCUT_PAGE_ROW", None)
+    if raw is None:
+        if sys.stdin.isatty(): return 0
+        raw = sys.stdin.read(65536)
+    try: row = json.loads(raw[:65536])
+    except ValueError: return 0
+    if not isinstance(row, dict) or row.get("mode") != "run" or row.get("dry_run") is True or row.get("action") not in AUTOCUT_ACTIONS: return 0
+    log_path = Path(log_arg).resolve() if log_arg else Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "autocut.log"
+    detach_closed()
     try: page_dispatch(root, log_path, row, dict(os.environ))
     except (OSError, RuntimeError, ValueError, sqlite3.Error): pass
+    return 0
+def stall_claim(claim_dir: Path, run_key: str) -> bool:
+    try: claim_dir.mkdir(parents=True, exist_ok=True, mode=0o700); (claim_dir / f"{run_key}.claim").mkdir(mode=0o700)
+    except OSError: return False
+    return True
+def stall_state(path: Path) -> tuple[str, str, str, str, str]:
+    try: line = path.read_text(encoding="utf-8", errors="replace").splitlines()[-1]
+    except (OSError, IndexError): line = ""
+    parts = (line.split("\t") if line else []) + [""] * 5
+    return parts[0], parts[1], parts[2], parts[3], parts[4]
+def stall_record(root: Path, log_path: Path, state_path: Path, claim_dir: Path, run_key: str, cycle: float, env: dict[str, str]) -> bool:
+    if not stall_claim(claim_dir, run_key): return False
+    stage, candidate, source, version, base = stall_state(state_path)
+    source_text = board_text(source, 80) if source and source != "unknown" else "unknown"; version_text = board_text(version, 40) if version and version != "unknown" else "unknown"
+    stage_text = board_text(stage, 80) if stage else "unavailable"; candidate_text = board_text(candidate, 80) if candidate else "unavailable"
+    reason = f"run active after {cycle:g}s; stage={stage_text}; last candidate={candidate_text}"
+    row = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "run", "action": "STALLED", "reason": reason, "source": source_text, "version": version_text, "dry_run": False}
+    if base and base != "unknown": row["base"] = board_text(base, 80)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(log_path, "a", encoding="utf-8") as h: h.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError: pass
+    try: page_dispatch(root, log_path, row, env)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error): pass
+    return True
+def stall_identity(pid: int) -> str:
+    try: result = run(["ps", "-p", str(pid), "-o", "lstart="], deadline_s=1.0, max_output_bytes=2048)
+    except Exception: return ""
+    return " ".join(result.stdout.decode("utf-8", "replace").split()) if successful(result) else ""
+def stall_alive(pid: int) -> bool:
+    try: os.kill(pid, 0); return True
+    except PermissionError: return True
+    except OSError: return False
+def autocut_stall_watch_main(root: Path, log_arg: str, state_arg: str, claims_arg: str, run_key: str, pid_arg: str, start: str, cycle_arg: str) -> int:
+    try: pid = int(pid_arg); cycle = float(cycle_arg)
+    except ValueError: return 0
+    if pid <= 1 or not start or not (0 < cycle < 1000000000) or cycle != cycle: return 0
+    detach_closed()
+    if stall_identity(pid) != start: return 0
+    deadline = time.monotonic() + cycle
+    while stall_alive(pid):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if stall_identity(pid) == start: stall_record(root, Path(log_arg).resolve(), Path(state_arg).resolve(), Path(claims_arg).resolve(), run_key, cycle, dict(os.environ))
+            return 0
+        time.sleep(min(remaining, 0.05 if cycle <= 5 else 0.5))
     return 0
 def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bool:
     author = trailer(root, sha, "Agent", PROFILE) or owner
@@ -239,14 +258,10 @@ def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bo
         return False
     log(f"Board delivered {sha} {status}")
     return True
-
-
 def first_parent(root: Path) -> list[tuple[str, str]]:
     history = git(root, "log", "--first-parent", "--no-notes", "--no-show-signature",
                   "--format=%H %T", "refs/remotes/origin/main")
     return [(sha, tree) for sha, tree in (line.split() for line in history.splitlines())]
-
-
 def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
     until = time.monotonic() + PUBLICATION_S
     while True:
@@ -262,8 +277,6 @@ def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
             log(f"{expected} not observed on hosted first-parent main")
             return []
         time.sleep(min(2, max(0, until - time.monotonic())))
-
-
 def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
             expected: str | None, base: str | None, owner: str | None) -> None:
     with db:
@@ -303,12 +316,9 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
         if owner is not None:
             db.execute("UPDATE requests SET owner=COALESCE(owner, ?) WHERE sha=?", (owner, expected))
         db.execute("INSERT OR REPLACE INTO frontier(id, sha) VALUES (1, ?)", (rows[0][0],))
-
-
 def judge(root: Path, sha: str) -> dict | None:
     cap = 16 << 20
     remaining = {"stdout": cap, "stderr": cap}
-
     def relay(stream: str, chunk: bytes) -> None:
         kept = min(remaining[stream], len(chunk))
         if kept == 0:
@@ -317,7 +327,6 @@ def judge(root: Path, sha: str) -> dict | None:
         output = sys.stdout.buffer if stream == "stdout" else sys.stderr.buffer
         output.write(chunk if kept == len(chunk) else chunk[:kept])
         output.flush()
-
     result = run(["omp-kit", "heavy", "--label", "release-verdict", "--lane", "remote-verdict", "--max-runtime", str(RUN_S), "--",
                   *producer("--commit", sha, "--no-fetch")],
                  cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=cap,
@@ -332,16 +341,12 @@ def judge(root: Path, sha: str) -> dict | None:
         sys.stdout.buffer.write(ready.stdout)
         sys.stderr.buffer.write(ready.stderr)
     return evidence
-
-
 def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict,
            notify_fail: bool = True) -> None:
     if evidence["result"] == "PASS" or not notify_fail or notify(root, sha, owner, evidence):
         with db:
             db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
         log(f"qualification finished for {sha} {evidence['result']}")
-
-
 def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
     for sha in shas:
         if sha == tip:
@@ -349,8 +354,6 @@ def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
         with db:
             db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
         log(f"covered by {tip}: {sha}")
-
-
 def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
     files = culprit_files(root, evidence)
     if not files:
@@ -369,8 +372,6 @@ def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
         return False
     log(f"culprit {sha} recorded")
     return True
-
-
 def culprit_files(root: Path, evidence: dict | None) -> list[str]:
     path = (evidence or {}).get("log")
     if not isinstance(path, str) or not path:
@@ -389,16 +390,12 @@ def culprit_files(root: Path, evidence: dict | None) -> list[str]:
         if token.endswith((".ts", ".tsx", ".py", ".sh")) and token not in names:
             names.append(token)
     return names[:20]
-
-
 def newest_pass(root: Path, order: list[str]) -> int | None:
     for index in range(len(order) - 1, -1, -1):
         evidence = readback(root, order[index])
         if evidence is not None and evidence["result"] == "PASS":
             return index
     return None
-
-
 def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[str, str | None],
            tip: str, tip_evidence: dict) -> str | None:
     full = [*order, tip]
@@ -437,8 +434,6 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
     else:
         log(f"culprit {culprit} not settled: its verdict was not delivered")
     return culprit
-
-
 def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: str, evidence: dict,
                       terminal_seen: set, *, settle_tip: bool) -> str:
     owners = dict((row[0], row[2]) for row in rows)
@@ -473,8 +468,6 @@ def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: s
         terminal_seen.add(sha)
         log(f"settled after bisect: {sha}")
     return "handled"
-
-
 def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     attempted: set[str] = set()
     checked_due: set[str] = set()
@@ -559,8 +552,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         return
             time.sleep(1)
     log("worker deadline reached; unresolved requests remain durable")
-
-
 def detach() -> None:
     read_fd, write_fd = os.pipe()
     pid = os.fork()
@@ -582,8 +573,6 @@ def detach() -> None:
             os.write(write_fd, b"1")
         finally:
             os.close(write_fd)
-
-
 def record_timestamp(value: object) -> float | None:
     if not isinstance(value, str) or not value:
         return None
@@ -594,11 +583,7 @@ def record_timestamp(value: object) -> float | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
-
-
 POLICY_STORE_BLOB = "f9782fe618353d48f7af4538b40b74fb2dd5d704"
-
-
 def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
     try:
         log = git(root, "log", "--first-parent", "--root", "--format=%H", "--reverse",
@@ -611,12 +596,8 @@ def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
         if sha in ledger:
             return ledger[sha]
     return None
-
-
 def status_pre_cutover(rank: int, cutover_rank: int | None) -> bool:
     return cutover_rank is None or rank > cutover_rank
-
-
 def stored_status(root: Path) -> dict | None:
     store_path = Path(__file__).resolve().with_name("full-suite-verdict-store.py")
     spec = importlib.util.spec_from_file_location("omp_kit_verdict_store_status", store_path)
@@ -715,8 +696,6 @@ def stored_status(root: Path) -> dict | None:
     if ignored:
         status["invalid_records"] = ignored
     return status
-
-
 def report_status(root: Path, as_json: bool) -> int:
     try:
         status = stored_status(root)
@@ -731,11 +710,11 @@ def report_status(root: Path, as_json: bool) -> int:
     else:
         print(f"{status['verdict']} {status['tree']} {status['recorded_at']} files={len(status['files'])}")
     return 0
-
-
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "--autocut-page":
         return autocut_page_main(Path(argv[2]).resolve(), argv[3] if len(argv) > 3 else None)
+    if len(argv) >= 10 and argv[1] == "--autocut-stall-watch":
+        return autocut_stall_watch_main(Path(argv[2]).resolve(), argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9])
     if "--status" in argv[1:]:
         flags = argv[1:]
         if flags.count("--status") != 1 or any(flag not in ("--status", "--json") for flag in flags):
@@ -787,12 +766,9 @@ def main(argv: list[str]) -> int:
             drain(db, root, lock)
     log("reconciliation finished")
     return 0
-
-
 if __name__ == "__main__":
     from kitlib_lock import PrivateLock, PrivateLockError, private_lock
     from kitlib_run import RunResult, run
-
     try:
         raise SystemExit(main(sys.argv))
     except (OSError, RuntimeError, sqlite3.Error) as error:
