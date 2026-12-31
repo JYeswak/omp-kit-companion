@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { launchdCrashLooping, launchdReloadRequired, parseLaunchctlPrint } from "../../src/service.ts";
+import { installService, KNOWN_JOBS, launchdCrashLooping, launchdReloadRequired, parseLaunchctlPrint, renderLaunchdPlist, type ServiceRunner } from "../../src/service.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, mutableFixtureRoot } from "./fixture-process.ts";
@@ -89,7 +89,7 @@ test("launchdReloadRequired reloads on changed launcher or crash loop, not an un
 	expect(launchdReloadRequired(false, crashing)).toBe(true);
 });
 
-test("changed launcher bytes reload an otherwise identical healthy loaded kit-update job", () => {
+test.skipIf(process.platform !== "darwin")("changed launcher bytes reload an otherwise identical healthy loaded kit-update job", () => {
 	const f = fixture();
 	const first = cli(["service", "install", "kit-update", "--apply", "--yes"], f.home, UPDATE_ENV);
 	expect(first.code, JSON.stringify(first.envelope.errors)).toBe(0);
@@ -105,9 +105,9 @@ test("changed launcher bytes reload an otherwise identical healthy loaded kit-up
 	expect(calls).toContain("bootout");
 	expect(calls).toContain("bootstrap");
 	expect(calls.indexOf("bootout")).toBeLessThan(calls.lastIndexOf("bootstrap"));
-});
+}, fixtureDeadlineS(20) * 1000);
 
-test("service doctor --fix reloads a crash-looping loaded kit-update job despite an identical plist", () => {
+test.skipIf(process.platform !== "darwin")("service doctor --fix reloads a crash-looping loaded kit-update job despite an identical plist", () => {
 	const f = fixture();
 	const first = cli(["service", "install", "kit-update", "--apply", "--yes"], f.home, UPDATE_ENV);
 	expect(first.code, JSON.stringify(first.envelope.errors)).toBe(0);
@@ -122,9 +122,9 @@ test("service doctor --fix reloads a crash-looping loaded kit-update job despite
 	expect(calls).toContain("bootout");
 	expect(calls).toContain("bootstrap");
 	expect(readFileSync(join(state, "state"), "utf8").trim()).toBe("running");
-});
+}, fixtureDeadlineS(20) * 1000);
 
-test("unchanged healthy loaded kit-update job stays a no-op for install and doctor --fix", () => {
+test.skipIf(process.platform !== "darwin")("unchanged healthy loaded kit-update job stays a no-op for install and doctor --fix", () => {
 	const f = fixture();
 	const first = cli(["service", "install", "kit-update", "--apply", "--yes"], f.home, UPDATE_ENV);
 	expect(first.code, JSON.stringify(first.envelope.errors)).toBe(0);
@@ -136,4 +136,43 @@ test("unchanged healthy loaded kit-update job stays a no-op for install and doct
 	const doctor = cli(["service", "doctor", "kit-update", "--fix", "--apply", "--yes"], f.home, UPDATE_ENV);
 	expect(doctor.envelope.data.fixed).toBe(0);
 	expect(readCalls(f.home)).toEqual([]);
+}, fixtureDeadlineS(20) * 1000);
+
+test("portable installService reloads on changed launcher or crash loop and stays no-op when healthy", () => {
+	const home = ownedTmp("reload-direct", { root: AGENT_TMP }).path;
+	roots.push(home);
+	const savedXdg = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = join(home, ".local", "state");
+	try {
+		const job = KNOWN_JOBS["kit-update"]!;
+		const launcher = join(home, ".local", "bin", "omp-kit");
+		const dest = join(home, "Library", "LaunchAgents", `${job.label}.plist`);
+		const rendered = renderLaunchdPlist(home, job, launcher, null).text;
+		const healthy = parseLaunchctlPrint(`path = ${dest}\nstate = running\npid = 7\nruns = 1\nlast exit code = 0\n`);
+		const crashed = parseLaunchctlPrint(`path = ${dest}\nstate = spawn scheduled\nruns = 391\nlast exit code = 78\n`);
+		const runner = (calls: string[][]): ServiceRunner => args => {
+			calls.push([...args]);
+			if (args[0] === "launchctl" && args[1] === "print")
+				return { code: 0, stdout: `path = ${dest}\nstate = running\npid = 7\nruns = 1\nlast exit code = 0\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const noopCalls: string[][] = [];
+		const noop = installService(home, job, launcher, null, { path: dest, text: rendered }, healthy,
+			runner(noopCalls), false, false, launchdReloadRequired(false, healthy));
+		expect(noop).toMatchObject({ ok: true, changed: false, detail: "Identical bytes and loaded; no-op." });
+		expect(noopCalls.some(args => args[1] === "bootout" || args[1] === "bootstrap")).toBe(false);
+		const cases: readonly [string, typeof healthy, boolean][] = [["changed launcher", healthy, true], ["crash loop", crashed, false]];
+		for (const [label, print, launcherChanged] of cases) {
+			const calls: string[][] = [];
+			const reloaded = installService(home, job, launcher, null, { path: dest, text: rendered }, print,
+				runner(calls), false, false, launchdReloadRequired(launcherChanged, print));
+			expect(reloaded, label).toMatchObject({ ok: true, changed: true });
+			const verbs = calls.filter(args => args[0] === "launchctl").map(args => args[1]);
+			expect(verbs, label).toContain("bootout");
+			expect(verbs, label).toContain("bootstrap");
+		}
+	} finally {
+		if (savedXdg === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = savedXdg;
+	}
 });
