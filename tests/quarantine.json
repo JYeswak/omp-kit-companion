@@ -77,6 +77,22 @@
       "repro": "bun test tests/cli/land-queue.test.ts -t 'LANDQUEUELEGACY1 waits behind a live legacy holder and reports its pid and candidate' under load",
       "reason": "Flake-ledger reported count=2 owner=NONE on PR #1875/#1877/#1878 runs 52738708475, 52740571473 and 52740571611; the live-holder wait/poll test is intermittent under host load while local and prior CI runs pass.",
       "remove_when": "the live legacy holder timing race is named and fixed in ompkit-x9msas.51, and 50 consecutive local runs pass"
+    },
+    {
+      "test": "tests/cli/pipeline-candidate-fetch.test.ts::a candidate that exists only in the builder checkout is fetched home, replays green and lands",
+      "category": "FLAKE-TIMING",
+      "owner": "AmberHeron",
+      "bead": "ompkit-x8i16",
+      "quarantined": "2026-12-31",
+      "expires": "2027-01-07",
+      "evidence": [
+        "53015028560",
+        "53015745206",
+        "53015860884"
+      ],
+      "repro": "bun test tests/cli/pipeline-candidate-fetch.test.ts -t 'a candidate that exists only in the builder checkout is fetched home, replays green and lands' under load",
+      "reason": "Flake-ledger reported count=3 owner=NONE on runs 53015028560, 53015745206 and 53015860884; fast-tests quarantine reran and passed while local runs pass, so this is an intermittent CI-load flake blocking every PR.",
+      "remove_when": "the flake in pipeline-candidate-fetch is named and fixed in ompkit-x8i16, and 50 consecutive local runs pass"
     }
   ]
 }
