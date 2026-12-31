@@ -275,7 +275,6 @@ export function registerCommandHandler(path: string, handler: CommandHandler): v
 
 /** oq1h.6: grammar paths whose handler shells out to a native binary, with the binaries probed on PATH. Drain verbs read a beads tracker and emit br reclaim commands, so they gate on the tracker CLI. */
 const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
-	"save": ["am"],
 	"send": ["ntm", "tmux"],
 	"rch lease": ["rch"],
 	"fleet flush-pending": ["tmux"], "fleet respawn": ["tmux"],
