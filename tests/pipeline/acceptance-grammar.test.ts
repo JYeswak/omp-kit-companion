@@ -208,7 +208,7 @@ test("conveyor spec_parser CONTROL", async () => {
 
 	const noControl = writeScopedBead(h, [SCOPED_PAIR[0]!.replace("control: ", ""), SCOPED_PAIR[1]!]);
 	expect(mod.admissibility(await read(mod, noControl))).toMatchObject({ ok: false, reason: expect.stringContaining("no control box:") });
-	await withParserMutant(driverPath, 'if (!fields.acceptance.boxes.some((box) => box.role === "control")) {', "if (false) {", async mutant => {
+	await withParserMutant(driverPath, 'if (!fields.acceptance.boxes.some((box) => roleWord(box, "control"))) {', "if (false) {", async mutant => {
 		expect(mutant.admissibility(await read(mutant, noControl))).toEqual({ ok: true });
 	});
 

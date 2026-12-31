@@ -207,6 +207,7 @@ test("the lease is repo-wide across worktrees: a land from a linked worktree wai
 	await withOrigin(h);
 	const wt = join(h.dir, "wt");
 	await git(h, h.repo, "worktree", "add", "--detach", wt);
+	h.registerTracker(wt, ["kit-llw1", "kit-llw2"]);
 	const { log, entered, overlap, release } = installLand(h, [wt]);
 	h.mkBead("kit-llw1", { paths: "src/llw1.txt tests/llw1.test.txt" });
 	h.mkBead("kit-llw2", { paths: "src/llw2.txt tests/llw2.test.txt" });
