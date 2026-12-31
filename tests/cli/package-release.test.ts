@@ -757,13 +757,13 @@ test("installer boundary excludes operator credentials and tool configuration fr
 // fast proof and the other stages so the real claim-selftest oracle remains reachable.
 test("native full-test retains a real named failing case without counting later stages as skips", async () => {
 	const { home, installedBinary } = await installCandidate("named-failure-home");
-	const identity = resolveOmpIdentity(process.env);
-	const faultBin = join(output, "archived-source", "tests", "fixtures", "full-test-claim-failure");
+	const candidatePath = [join(output, "archived-source", "tests", "fixtures", "full-test-claim-failure"), join(home, ".local", "opt", "omp-kit", "bin"), process.env.PATH ?? ""].join(delimiter);
+	const identity = resolveOmpIdentity({ ...process.env, PATH: candidatePath, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" });
 	const failed = Bun.spawnSync([installedBinary, "test", "--full", "--json"], {
 		cwd: home, env: { ...process.env, ...nativeCacheEnv, HOME: home, TMPDIR: output,
 			XDG_STATE_HOME: join(home, "xdg-state"), XDG_CACHE_HOME: join(home, "xdg-cache"),
 			OMP_KIT_CASE_CWD: caseCwd, GITHUB_WORKSPACE: caseCwd, OMP_KIT_TEST_WORK_ROOT: output,
-			PATH: [faultBin, join(home, ".local", "opt", "omp-kit", "bin"), process.env.PATH ?? ""].join(delimiter),
+			PATH: candidatePath,
 			OMP: identity.launcher, OMP_BIN: identity.launcher, OMP_PATH: identity.launcher, OMP_SRC: identity.source,
 			// RELFLAKE1 ladder isolation: this fixture plants a claim-selftest failure and asserts on
 			// it and on later stages; the load-sensitive earlier gates are not under test, so the
