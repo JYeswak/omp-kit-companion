@@ -20,8 +20,8 @@ unset FRESH_GATE_SKIP_REGEX
 # ttsr-harness resolves repo-relative case paths against OMP_KIT_CASE_CWD (76a722f2), not the archive root.
 export OMP_KIT_CASE_CWD="$ROOT"
 # Scratch measurement refs skip only the regex-budget judgment; every other check and all main pushes are judged.
-case "${remote_ref:-}" in
-	refs/heads/scratch/*) export FRESH_GATE_SKIP_REGEX="scratch measurement ref; main pushes still judged" ;;
+case "${remote_ref:-}" in refs/heads/scratch/*) export FRESH_GATE_SKIP_REGEX="scratch measurement ref; main pushes still judged" ;;
+	refs/heads/wip/*) [ ! -f "$ROOT/scripts/pre-push-wip-fast.sh" ] || exec sh "$ROOT/scripts/pre-push-wip-fast.sh" "$ROOT" "$local_ref" "$local_sha" "$remote_sha" "$remote_ref" ;;
 esac
 case "${local_ref:-}" in
 	''|delete|*:delete) exit 0 ;;
