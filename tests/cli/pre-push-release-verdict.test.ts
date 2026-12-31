@@ -17,6 +17,41 @@ type Wake = { rc: number | null; read: () => string };
 // The worker under test: scripts/release-verdict-start.py unless RELEASE_VERDICT_START_SCRIPT names another copy.
 const startScript = process.env.RELEASE_VERDICT_START_SCRIPT ?? "scripts/release-verdict-start.py";
 
+// The qualification role probe compares the host's tools with scripts/test-role.json. Owned fixture
+// homes get wrappers reporting the repository pins and forwarding every real invocation, so a host
+// tool update (rch moved past its pin on 2026-12-30) cannot turn the reconciler suite red.
+type RoleToolPins = { tools: Record<string, { version: string }> };
+const rolePins = (JSON.parse(readFileSync(join(kit, "scripts", "test-role.json"), "utf8")) as RoleToolPins).tools;
+const shellSingleQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+function roleToolHome(dir: string): string {
+	const home = join(dir, "role-home");
+	const bin = join(home, ".local/share/omp-kit/test-role/active/bin");
+	mkdirSync(bin, { recursive: true });
+	const writeShim = (name: string, versionOutput: string | null, options: { help?: boolean; exec?: string } = {}) => {
+		const target = Bun.which(options.exec ?? name);
+		const lines = ["#!/bin/sh"];
+		if (versionOutput !== null) lines.push(`if [ "\${1:-}" = "--version" ]; then printf '%s\\n' ${shellSingleQuote(versionOutput)}; exit 0; fi`);
+		if (options.help) lines.push(`if [ "\${1:-}" = "--help" ]; then printf '%s\\n' ${shellSingleQuote(`fixture ${name}`)}; exit 0; fi`);
+		lines.push(target ? `exec ${shellSingleQuote(target)} "$@"` : "exit 0");
+		writeFileSync(join(bin, name), lines.join("\n") + "\n", { mode: 0o755 });
+	};
+	writeShim("node", `v${rolePins.node.version}`);
+	writeShim("npm", rolePins.npm.version);
+	writeShim("bun", rolePins.bun.version, { exec: process.execPath });
+	writeShim("tsc", `Version ${rolePins.typescript.version}`);
+	writeShim("typescript-language-server", rolePins["typescript-language-server"].version);
+	writeShim("br", `br ${rolePins.br.version}`);
+	writeShim("python3.11", `Python ${rolePins.python311.version}`);
+	writeShim("uv", `uv ${rolePins.uv.version}`);
+	writeShim("rch", `rch ${rolePins.rch.version} (fixture)`);
+	writeShim("shellcheck", `version: ${rolePins.shellcheck.version.replace(/^koalaman\/shellcheck:v/, "")}`);
+	writeShim("regexploit", null, { help: true });
+	writeShim("regexploit-js", null, { help: true });
+	// The regexploit probe reads package metadata from the console script's sibling python.
+	writeFileSync(join(bin, "python"), `#!/bin/sh\nprintf '%s\\n' ${shellSingleQuote(rolePins.regexploit.version)}\n`, { mode: 0o755 });
+	return home;
+}
+
 // `plant` rewrites one copied producer file before the base commit so a test can reinstate a removed branch.
 function fixture(plant?: { path: string; from: string; to: string }) {
 	const dir = ownedTmp("land-qualification").path;
@@ -24,6 +59,7 @@ function fixture(plant?: { path: string; from: string; to: string }) {
 	mkdirSync(work); mkdirSync(bin); mkdirSync(store);
 	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dir,
+		HOME: roleToolHome(dir),
 		XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state"), TMPDIR: dir,
 		PATH: `${bin}:${process.env.PATH}`, FULL_SUITE_VERDICT_CACHE_DIR: store, FULL_SUITE_REMOTE: "0",
 		OMP_KIT_RELEASE_VERDICT_QUIET_S: "0", OMP_KIT_RELEASE_VERDICT: "1",
@@ -341,6 +377,7 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 function qualificationFixture(mode: "pass" | "red" | "missing", inline = false) {
 	const f = exactParentSetup(null, quickAdmission);
+	const roleHome = roleToolHome(join(dirname(f.work), "role"));
 	const state = join(f.work, ".git", "omp-kit");
 	const journal = join(state, "release-qualification", "requests-v1.sqlite3");
 	const log = join(state, "release-verdict.log");
@@ -405,7 +442,7 @@ exit 75
 	for (const path of launcher) copyFileSync(join(repoRoot, path), join(f.work, path));
 	appendFileSync(join(f.work, ".git", "info", "exclude"), `\n${launcher.join("\n")}\n`);
 	const env = {
-		...f.env, PRE_PUSH_FULL_SUITE: "release", OMP_KIT_RELEASE_VERDICT: "1", OMP_KIT_RELEASE_VERDICT_QUIET_S: "0",
+		...f.env, HOME: roleHome, PRE_PUSH_FULL_SUITE: "release", OMP_KIT_RELEASE_VERDICT: "1", OMP_KIT_RELEASE_VERDICT_QUIET_S: "0",
 		OMP_KIT_OMP_SRC_FETCH: "0", FULL_SUITE_LEASE_DIR: join(state, "suite-lease"),
 		FULL_SUITE_JOBS: "2", FULL_SUITE_REMOTE: mode === "missing" ? "1" : "0",
 		FULL_SUITE_REMOTE_WORKERS: "omp-suite@fixture-unreachable", FULL_SUITE_REMOTE_SSH: absentWorker,
@@ -554,10 +591,10 @@ Bun.plugin({ name: "inline-suite-plant", setup(build) {
 	build.onLoad({ filter: /land\\.ts$/ }, ({ path }) => {
 		const source = readFileSync(path, "utf8");
 		if (path !== ${JSON.stringify(join(repoRoot, "src", "land.ts"))}) return { contents: source, loader: "ts" };
-		const old = 'input.admissionDeadlineAt !== undefined && process.env.PRE_PUSH_FULL_SUITE === "push"';
+		const old = 'fullSuiteVerdict = await publicationFullSuiteVerdict({ admissionDeadlineAt: input.admissionDeadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, precomputed: input.precomputedFullSuite, candidate: candidateSha, base: baseSha, recompute: () => runFullSuiteVerdict(repo, baseSha, candidateSha) });';
 		if (source.split(old).length !== 2) throw new Error("inline mutation anchor is not unique");
 		process.stderr.write("INLINE_PLANT_SELECTED\\n");
-		return { contents: source.replace(old, "false"), loader: "ts" };
+		return { contents: source.replace(old, () => "fullSuiteVerdict = await runFullSuiteVerdict(repo, baseSha, candidateSha);"), loader: "ts" };
 	});
 } });`);
 	const fd = openSync(q.fifo, "r+");
