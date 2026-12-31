@@ -1,0 +1,1 @@
+- commit-preflight names each member's private index copy by its check slot (collision-free per run) and reports a copy failure as `UNJUDGED <member>` naming the OSError instead of ever falling back to the shared index.

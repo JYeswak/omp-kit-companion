@@ -743,16 +743,16 @@ def main():
             slot, name, argv = item
             chunks = []
             refused = 0
-            # Several members create index.lock; use slot-local copies. A failed
-            # copy cannot fall back: write-tree on a missing index can falsely pass.
-            check_env = dict(env)
-            index_copy = scratch / ('index.' + str(slot))
             try:
-                shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
-                check_env['GIT_INDEX_FILE'] = str(index_copy)
-            except OSError as error:
-                raise RuntimeError('cannot isolate the private index: ' + str(error))
-            try:
+                # Several members create index.lock; use slot-local copies. A failed
+                # copy cannot fall back: write-tree on a missing index can falsely pass.
+                check_env = dict(env)
+                index_copy = scratch / ('index.' + str(slot))
+                try:
+                    shutil.copyfile(env['GIT_INDEX_FILE'], index_copy)
+                    check_env['GIT_INDEX_FILE'] = str(index_copy)
+                except OSError as error:
+                    raise RuntimeError('cannot isolate the private index: ' + str(error))
                 if name.startswith('shellcheck:'):
                     with probe_lock:
                         if check_probe['result'] is None:
