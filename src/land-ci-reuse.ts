@@ -62,3 +62,29 @@ export function exactCandidateGreenPrCiNotice(verdict: PrCiVerdict): string {
 	const pr = verdict.pr === null ? "unknown" : `#${String(verdict.pr)}`;
 	return `omp-kit land: reusing green hosted PR CI for ${verdict.sha} (PR ${pr}${verdict.url === null ? "" : `, ${verdict.url}`}); local land fresh gate skipped`;
 }
+
+/** FS8VO: the reviewed PR verdict and the exact IDENTICAL re-parent pair that lets a successor inherit it. */
+export type InheritedPrCi = {
+	reviewed: string; successor: string; base: string; range_diff: "IDENTICAL"; patch_id: string;
+	verdict: PrCiVerdict; reason: string;
+};
+
+/** Build the inheritance proof only from a green verdict for the reviewed SHA and a proven patch identity. */
+export function inheritedPrCi(reviewed: string, verdict: PrCiVerdict | undefined, successor: string, base: string, patchId: string): InheritedPrCi | undefined {
+	if (verdict?.state !== "green" || verdict.sha !== reviewed || patchId === "") return undefined;
+	return { reviewed, successor, base, range_diff: "IDENTICAL", patch_id: patchId, verdict, reason: `reviewed ${reviewed.slice(0, 12)} carries range-diff IDENTICAL patch ${patchId.slice(0, 12)}` };
+}
+
+/** CI-first gate decision: a same-run re-parent inherits only with an exact binding proof, and still runs the gate. */
+export function exactParentCiGate(repo: string, candidate: string, base: string, ci: PrCiVerdict | undefined, inherited: InheritedPrCi | undefined): { skip: boolean; notice: string | null; refusal: string | null } {
+	if (inherited !== undefined) {
+		if (inherited.successor !== candidate || inherited.base !== base || inherited.range_diff !== "IDENTICAL"
+			|| inherited.verdict.state !== "green" || inherited.verdict.sha !== inherited.reviewed || inherited.patch_id === "")
+			return { skip: false, notice: null, refusal: `No green pull-request CI could be read for ${candidate.slice(0, 12)}: the re-parent CI inheritance proof does not bind this successor and base` };
+		return { skip: false, notice: `omp-kit land: inheriting green hosted PR CI from reviewed ${inherited.reviewed} (PR #${String(inherited.verdict.pr ?? "unknown")}) for re-parented ${candidate} (range-diff IDENTICAL); running the local gate on the merged tree.`, refusal: null };
+	}
+	const reusedCi = exactCandidateGreenPrCi(repo, candidate, ci, base);
+	if (reusedCi.kind === "eligible") return { skip: true, notice: exactCandidateGreenPrCiNotice(reusedCi.verdict), refusal: null };
+	if (reusedCi.kind === "unbound") return { skip: false, notice: null, refusal: `Hosted PR CI for ${candidate.slice(0, 12)} is green but is not bound to its exact parent: ${reusedCi.reason}` };
+	return { skip: false, notice: null, refusal: null };
+}

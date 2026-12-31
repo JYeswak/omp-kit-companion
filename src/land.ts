@@ -38,7 +38,7 @@ import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, reco
 import { formatSwitchTimeout } from "./land-checkout-detail.ts";
 import { landCheckoutDeadlineSeconds, releaseExactParentCheckout, reusableExactParentCheckout, settleExactParentCheckout } from "./land-large-repo.ts";
 export { releaseExactParentCheckout };
-import { prCiForCommit, prCiWorkflows, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts"; import { closureMismatch, dispatchGate, priorPolicyVerdict, type GateRoute } from "./pr-dispatch.ts";
+import { prCiForCommit, prCiWorkflows, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice, exactParentCiGate, inheritedPrCi, type InheritedPrCi } from "./land-ci-reuse.ts"; import { closureMismatch, dispatchGate, priorPolicyVerdict, type GateRoute } from "./pr-dispatch.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
@@ -2961,7 +2961,7 @@ type ExactLandAttemptTiming = Partial<Record<
 type ExactLandTiming = { total: number; tip_lock: number; tip_lock_held: number; attempts: ExactLandAttemptTiming[] };
 
 export function parentAdmission(repo: string, base: string, startedAt: number): {
-	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming; ci?: PrCiVerdict;
+	deadlineAt?: number; readable: boolean; timing?: ExactLandAttemptTiming; ci?: PrCiVerdict; ciInherited?: InheritedPrCi;
 } {
 	const limit = startedAt + LAND_ADMISSION_LIMIT_MS;
 	const result = kitlibRunSync(["git", "show", `${base}:scripts/fresh-gate.sh`], {
@@ -3118,7 +3118,7 @@ export async function exactParentCandidateGate(
 	repo: string, candidate: string, base: string, policy = parentAdmission(repo, base, performance.now()),
 ): Promise<CliResult | null> {
 	if (!policy.readable) return admissionDeadlineRefused(candidate, { step: "parent_policy" });
-	const deadlineAt = policy.deadlineAt; const reusedCi = exactCandidateGreenPrCi(repo, candidate, policy.ci, base); if (reusedCi.kind === "eligible") { console.error(exactCandidateGreenPrCiNotice(reusedCi.verdict)); return null; } if (reusedCi.kind === "unbound") return refused("LAND_PR_CI_UNAVAILABLE", `Hosted PR CI for ${candidate.slice(0, 12)} is green but is not bound to its exact parent: ${reusedCi.reason}`, "Push a candidate rebased on the fresh origin/main tip with green exact-parent hosted CI and rerun land; the local fresh gate is not a substitute for unproven hosted CI binding, and nothing was created or published.");
+	const deadlineAt = policy.deadlineAt; const gateCi = exactParentCiGate(repo, candidate, base, policy.ci, policy.ciInherited); if (gateCi.notice !== null) console.error(gateCi.notice); if (gateCi.refusal !== null) return refused("LAND_PR_CI_UNAVAILABLE", gateCi.refusal, "Push a candidate rebased on the fresh origin/main tip with green exact-parent hosted CI and rerun land; the local fresh gate is not a substitute for unproven hosted CI binding, and nothing was created or published."); if (gateCi.skip) return null;
 	// GATEVERDICT1: reuse requires the same judging closure, candidate and base.
 	const cacheDir = deadlineAt === undefined ? landGateVerdictStore(repo) : null;
 	const cacheKey = deadlineAt === undefined && process.env.OMP_KIT_LAND_GATE_VERDICT === "on" ? landGateVerdictKey(repo, candidate, base) : null;
@@ -3385,12 +3385,12 @@ async function landExactParentBody(
 	let rebaseRefusal: CliResult | null = null;
 	let gatedCandidate: string | null = "code" in first ? null : first.candidate;
 	let carriedGate: { candidate: string; base: string; patch_id: string } | undefined;
-	let gateWasCarried = false;
+	let gateWasCarried = false; let inheritedCi: InheritedPrCi | undefined;
 	for (let retries = 0; ;) {
 		const code = result.errors?.[0]?.code;
 		if (retries >= LAND_REBASE_MAX_RETRIES) break;
 		if (code !== "LAND_EXACT_PARENT_NOT_TIP" && code !== "LAND_EXACT_PARENT_CHANGED") break;
-		carriedGate = undefined;
+		carriedGate = undefined; inheritedCi = undefined;
 		const named = flags.get("--exact-parent");
 		if (typeof named === "string" && named.includes("..")) {
 			const checkout = (result.data as { exact_parent?: { checkout_removed?: boolean } } | null)?.exact_parent;
@@ -3446,7 +3446,7 @@ async function landExactParentBody(
 					approved_diff_sha256: approved, reviewed_diff_sha256: reviewedDigest,
 					root_candidate: candidate, candidate: rebased.candidate, base: rebased.record.base,
 				};
-				queueRecord = { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths };
+				queueRecord = { ...queueRecord, candidate: rebased.candidate, base: rebased.record.base, patch_id: rebased.record.patch_id, inherited_trunk_paths: inheritedPaths }; inheritedCi = inheritedPrCi(candidate, ci, rebased.candidate, rebased.record.base, rebased.record.patch_id);
 			} else if (ciScoped) {
 				const parent = git(repo, ["show", "-s", "--format=%P", candidate]).out.trim();
 				const identity = { candidate: rebased.candidate, parent: rebased.record.base,
@@ -3470,7 +3470,7 @@ async function landExactParentBody(
 					const held = refused("LAND_EXACT_PARENT_REBASED_NEEDS_REVIEW", `The tip moved under ${candidate.slice(0, 12)}, so that reviewed commit was re-parented onto ${rebased.record.base.slice(0, 12)} as a NEW commit ${rebased.candidate} (parent ${identity.parent ?? "unreadable"}, tree ${identity.tree ?? "unreadable"}), and it cannot inherit that approval: ${why}. Nothing was published and no remote read was made for it.`, `The successor is held at refs/omp-kit/land-candidates/${rebased.candidate}. Land it explicitly, and only after a non-author has approved THIS sha and CI has run on it: \`omp-kit pr open\` for ${rebased.candidate.slice(0, 12)}, then \`omp-kit land --exact-parent ${rebased.candidate}\`. The original approval and the range-diff identity do not cover trunk content that changed under it.`);
 					return { ...held, data: { ...held.data, exact_parent_rebase_successor: identity } };
 				}
-				process.stderr.write(`LAND_REPARENT_REUSED_APPROVAL: ${rebased.candidate.slice(0, 12)} carries verbatim patch ${rebased.record.patch_id} unchanged onto ${rebased.record.base.slice(0, 12)}; none of the ${touchedPaths.length} reviewed path(s) changed on trunk since ${parent.slice(0, 12)}, so the approval on ${candidate.slice(0, 12)} stands.\n`);
+				process.stderr.write(`LAND_REPARENT_REUSED_APPROVAL: ${rebased.candidate.slice(0, 12)} carries verbatim patch ${rebased.record.patch_id} unchanged onto ${rebased.record.base.slice(0, 12)}; none of the ${touchedPaths.length} reviewed path(s) changed on trunk since ${parent.slice(0, 12)}, so the approval on ${candidate.slice(0, 12)} stands.\n`); inheritedCi = inheritedPrCi(candidate, ci, rebased.candidate, rebased.record.base, rebased.record.patch_id);
 			} else {
 				const reviewedParent = git(repo, ["show", "-s", "--format=%P", candidate]);
 				const parent = reviewedParent.code === 0 && !reviewedParent.interrupted ? reviewedParent.out.trim() : "";
@@ -3498,7 +3498,7 @@ async function landExactParentBody(
 		}
 		const timing: ExactLandAttemptTiming = {};
 		attempts.push(timing);
-		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate, ci);
+		const retry = await prepareExactParentAttempt(repo, { ...request, flags }, timing, holds, service, carriedGate, ci, inheritedCi);
 		attempted = "code" in retry ? null : retry.candidate;
 		if (attempted !== null) gatedCandidate = attempted;
 		result = "code" in retry ? retry :
@@ -3530,7 +3530,7 @@ async function landExactParentBody(
 	const rootParentRead = git(repo, ["show", "-s", "--format=%P", root]);
 	const rootParent = rootParentRead.code === 0 && !rootParentRead.interrupted ? rootParentRead.out.trim().split(" ")[0] ?? null : null;
 	const inheritedTrunkPaths = last.inherited_trunk_paths ?? [];
-	const dataOverall = "overall" in data && typeof data.overall === "string" ? data.overall : "";
+	const dataOverall = "overall" in data && typeof data.overall === "string" ? data.overall : ""; if (inheritedCi !== undefined && dataOverall === "PUSHED") recordPrCi(repo, { ...inheritedCi.verdict, sha: inheritedCi.successor, baseRefOid: inheritedCi.base, detail: `${inheritedCi.reason}; inherited for the re-parented successor` }, "land-dispatch-exact-parent-inherited");
 	const gatePassed = dataOverall === "PUSHED";
 	const gateVerdict = gatePassed ? "PASS" : "REFUSED";
 	const receipt = {
@@ -3560,7 +3560,7 @@ async function landExactParentBody(
 				inherited_trunk_paths: inheritedTrunkPaths, retest: last.retest ?? null,
 			},
 			exact_parent_receipt: receipt,
-			...(queueRecord === null ? {} : { exact_parent_queue: { ...queueRecord, candidate: last.to, base: last.base } }),
+			...(queueRecord === null ? {} : { exact_parent_queue: { ...queueRecord, candidate: last.to, base: last.base } }), ...(inheritedCi === undefined ? {} : { pr_ci_inherited: { reviewed: inheritedCi.reviewed, successor: inheritedCi.successor, range_diff: inheritedCi.range_diff, patch_id: inheritedCi.patch_id, reason: inheritedCi.reason } }),
 			...(typeof data.text === "string" ? { text: `${data.text} ${note}${queueNote}` } : {}),
 		},
 	});
@@ -3722,7 +3722,7 @@ type PreparedExactParent = LandCommitBytes & {
 };
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
-	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string }, ci?: PrCiVerdict,
+	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string }, ci?: PrCiVerdict, inheritedCi?: InheritedPrCi,
 ): Promise<PreparedExactParent | CliResult> {
 	const attemptStarted = performance.now();
 	const value = request.flags.get("--exact-parent");
@@ -3815,7 +3815,7 @@ async function prepareExactParentAttempt(
 	const gateStartedAt = performance.now();
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
-	admission.timing = timing; admission.ci = ci; // CI-first: hosted PR CI is read by default; unbound or inapplicable verdicts are typed at the gate
+	admission.timing = timing; admission.ci = ci; if (inheritedCi !== undefined) admission.ciInherited = inheritedCi; // CI-first: hosted PR CI is read by default; unbound or inapplicable verdicts are typed at the gate
 	const localOrigin = ci?.state === "unavailable" && ci.pr === null ? localOriginAuthorization(repo, request) : null; let checkPreflight = localOrigin === null ? preparePushCheck(repo, base, undefined, admission.deadlineAt) : preparePushCheck(repo, base, candidate, admission.deadlineAt);
 	if (localOrigin !== null && checkPreflight.kind === "skip") return refused("LAND_LOCAL_CHECK_UNREGISTERED", `The local bare origin ${localOrigin.origin} has no trusted ${PUSH_CHECK_PATH} registration for ${candidate.slice(0, 12)}${checkPreflight.result.reason === "hash_changed" ? " (the candidate changes or removes it)" : checkPreflight.result.reason ? ` (${checkPreflight.result.reason})` : ""}`, `Register a runnable ${PUSH_CHECK_PATH} at the trusted landing base and keep it identical in the candidate; nothing was published.`);
 	if (localOrigin === null && checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
