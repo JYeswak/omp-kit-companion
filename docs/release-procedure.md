@@ -557,3 +557,32 @@ pushes must publish without a human command, commit-to-published must be measure
 under 20 minutes, and the actual Mac update/plugin receipt must arrive within
 10 minutes with the prior version preserved on failed postcheck. Local fixture
 success is neither a deployed train outcome nor installed-fleet proof.
+
+## Auto release and auto install (no agent owner)
+
+The release loop runs without a named agent or a person typing an update:
+
+- **Automatic publication:** `.github/workflows/release-train.yml` publishes a
+  qualified `main` push automatically. No agent holds a release slot or polls
+  GitHub to decide when to publish.
+- **Local installed scheduler:** the launchd job `com.omp-kit.kit-update`
+  (rendered from the `kit-update` service definition, every 300 seconds) polls
+  the published release, verifies the tuple and attestation bundle, installs it,
+  and reports CURRENT/UPDATED/REFUSED with a job receipt.
+- **Verified, Lean-proved admission:** before planning or applying a published
+  release, `src/kit-auto-update-gate.ts` admits it only when all six facts hold:
+  tag matches version, version is strictly newer, platform target is supported,
+  index/archive tuple verifies, attestation bundle is a regular file, and index
+  and archive share one directory. Each false fact refuses with a named reason.
+  The rule is proved in Lean and compared with the real TypeScript gate over all
+  64 combinations in `proofs/kit-auto-update/`.
+- **Recovery already owns failures:** existing `planKitUpdate` /
+  `applyKitUpdate` postchecks, rollback/compensation, pending-update reconcile,
+  and receipts remain the recovery path. The admission gate only adds a refusal
+  obligation; it does not weaken verification, postcheck, or rollback. Service
+  install and `service doctor --fix` force a launchd reload when launcher bytes
+  changed or a loaded job is spawn-looping, so a refreshed launcher cannot leave
+  launchd wedged on the old binary.
+- **Ownership:** the GitHub release train, the local launchd scheduler, and the
+  receipts own the loop. No single agent is the updater, the release trigger, or
+  the reason an install happens.

@@ -14,6 +14,7 @@ import { runStartProbe, type StartProbeResult } from "./start-probe.ts";
 import { makeDirsWritable } from "./kitlib/tmp.ts";
 import { ensureStateRootDir } from "./state-root.ts";
 import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
+import { autoUpdateAdmission, type AutoUpdateAdmission, type AutoUpdateFacts } from "./kit-auto-update-gate.ts";
 import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
 export { KIT_UPDATE_REPO_PATTERN };
 import { observeKitCanary, writeCanaryPass, type KitCanaryInput, type KitCanaryObservation } from "./kit-release-canary.ts";
@@ -42,6 +43,8 @@ export type KitUpdateJobDependencies = {
 	 * existing index/archive poll behaviour unchanged.
 	 */
 	releaseReceiptPath?: string;
+	/** Test seam for the pure admission gate; production uses autoUpdateAdmission over the verified published tuple. */
+	admission?: (facts: AutoUpdateFacts) => AutoUpdateAdmission;
 	relink?: (binary: string, store: string) => Promise<PluginRelinkResult>;
 	/** Test seam for the attestation-bundle fetch; production runs the installer's anonymous fetch (fetchAttestationBundleFor). */
 	fetchBundle?: (archivePath: string, version: string, home: string, tmpdir: string) => Promise<Buffer>;
@@ -117,11 +120,7 @@ export function kitUpdateJobOverall(result: KitUpdateJobResult): "OK" | "FINDING
 
 /** owner/repo slug for OMP_KIT_UPDATE_REPO; shared by the service renderer and the CLI gate. */
 const SEMVER = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
-const PLATFORMS: Record<string, string> = {
-	"darwin/arm64/none": "darwin-arm64-none",
-	"linux/arm64/gnu": "linux-arm64-gnu",
-	"linux/x64/gnu": "linux-x64-gnu",
-};
+const PLATFORMS: Record<string, string> = { "darwin/arm64/none": "darwin-arm64-none", "linux/arm64/gnu": "linux-arm64-gnu", "linux/x64/gnu": "linux-x64-gnu" };
 
 function compareSemver(a: string, b: string): number {
 	const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
@@ -136,9 +135,7 @@ function defaultExec(argv: readonly string[]): Promise<{ exit: number; stdout: s
 type JsonObject = Record<string, unknown>;
 
 function asJsonObject(value: unknown): JsonObject | null {
-	return value !== null && typeof value === "object" && !Array.isArray(value)
-		? value as JsonObject
-		: null;
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : null;
 }
 
 function pluginSnapshotTargetsStore(value: unknown, store: string, packageHash: string): boolean {
@@ -149,13 +146,9 @@ function pluginSnapshotTargetsStore(value: unknown, store: string, packageHash: 
 }
 
 /** Apply the installed release to every discovered OMP profile and validate its durable receipt. */
-export async function relinkKitPlugin(
-	binary: string,
-	store: string,
-	exec: (argv: readonly string[]) => Promise<{ exit: number; stdout: string; stderr: string }> = defaultExec,
-): Promise<PluginRelinkResult> {
-	if (resolve(store) !== store)
-		return { ok: false, detail: "plugin store path is not absolute and canonical" };
+export async function relinkKitPlugin(binary: string, store: string,
+	exec: (argv: readonly string[]) => Promise<{ exit: number; stdout: string; stderr: string }> = defaultExec): Promise<PluginRelinkResult> {
+	if (resolve(store) !== store) return { ok: false, detail: "plugin store path is not absolute and canonical" };
 	let ran: { exit: number; stdout: string; stderr: string };
 	try {
 		ran = await exec([binary, "apply", "plugin", "--apply", "--yes", "--store", store, "--profiles", "all", "--include-default", "--json"]);
@@ -168,11 +161,7 @@ export async function relinkKitPlugin(
 	const data = asJsonObject(envelope?.data);
 	const receiptId = typeof data?.receipt_id === "string" && data.receipt_id.length > 0 ? data.receipt_id : undefined;
 	const undoCommand = receiptId ? `omp-kit undo ${receiptId} --yes` : undefined;
-	const failure = (detail: string): PluginRelinkResult => ({
-		ok: false,
-		detail: output ? `${detail}: ${output}` : detail,
-		...(receiptId && undoCommand ? { receiptId, undoCommand } : {}),
-	});
+	const failure = (detail: string): PluginRelinkResult => ({ ok: false, detail: output ? `${detail}: ${output}` : detail, ...(receiptId && undoCommand ? { receiptId, undoCommand } : {}) });
 	if (ran.exit !== 0 || ran.stderr.trim() !== "" || envelope?.ok !== true)
 		return failure(`plugin apply exited ${ran.exit}`);
 	if (!data || data.action !== "APPLIED" || data.store !== store || !receiptId || !undoCommand)
@@ -204,10 +193,8 @@ function installedVersion(prefix: string): string | null {
 	try {
 		const link = join(prefix, "bin", "omp-kit");
 		if (!lstatSync(link).isSymbolicLink()) return null;
-		const target = readlinkSync(link);
-		const match = /^\.\.\/releases\/([^/]+)\/bin\/omp-kit$/.exec(target);
-		if (!match || !SEMVER.test(match[1]!)) return null;
-		return match[1]!;
+		const match = /^\.\.\/releases\/([^/]+)\/bin\/omp-kit$/.exec(readlinkSync(link));
+		return match && SEMVER.test(match[1]!) ? match[1]! : null;
 	} catch { return null; }
 }
 
@@ -319,6 +306,19 @@ export async function pollPublishedRelease(prefix: string, stateRoot: string, pl
 		atomicReplaceBytes(`${archivePath}.sigstore.json`, bundle, { mode: 0o600, durability: "none" });
 		return { indexPath, archivePath, version, sourceTag: `v${version}` };
 	} finally { lock.release(); }
+}
+
+/** Admission facts measured from the verified published tuple before any planning or apply. */
+function publishedAdmissionFacts(source: PublishedTuple, prefix: string, platform: KitUpdateInput["platform"]): AutoUpdateFacts {
+	const target = PLATFORMS[`${platform.os}/${platform.arch}/${platform.libc}`];
+	const installed = installedVersion(prefix);
+	let attestationBundleRegular = false;
+	try { attestationBundleRegular = lstatSync(`${source.archivePath}.sigstore.json`).isFile(); } catch { /* absent bundle refuses */ }
+	return { tagMatchesVersion: source.sourceTag === `v${source.version}`,
+		versionNewer: installed === null || compareSemver(source.version, installed) > 0,
+		platformSupported: target !== undefined,
+		tupleVerified: target !== undefined && pollTupleVerified(source.indexPath, source.archivePath, source.version, target),
+		attestationBundleRegular, sameDirectory: dirname(source.indexPath) === dirname(source.archivePath) };
 }
 
 function retentionVersion(value: string): boolean {
@@ -799,6 +799,10 @@ export async function runKitUpdateJob(config: KitUpdateJobConfig, dependencies: 
 		const published = await pollPublishedRelease(config.prefix, config.stateRoot, config.platform,
 			releaseReceiptPath === undefined ? dependencies : { ...dependencies, releaseReceiptPath });
 		const source = published ?? await config.pollRelease();
+		if (published) {
+			const admission = (dependencies.admission ?? autoUpdateAdmission)(publishedAdmissionFacts(published, config.prefix, config.platform));
+			if (!admission.allowed) return record(config, runId, { status: "REFUSED", receiptId: null, activeVersion: installedVersion(config.prefix), notification: false, reason: admission.reason ?? "AUTO_UPDATE_ADMISSION_REFUSED", targetVersion: published.version, relink: "NOT_RUN", service: "NOT_RUN" });
+		}
 		// STATERETAIN1: a CURRENT tick changes and fails nothing, so it writes no
 		// per-run record; records exist for runs that change or fail something.
 		// Nothing reads kit-update-job-*.json except this post-mortem scan, so
@@ -935,12 +939,8 @@ export function pruneKitUpdateRunRecords(stateRoot: string): void {
  * different fact from a measured failure and must stay that way in the receipt. A failure is caught and reported, never
  * propagated: the release is already active and an update that succeeded must not be relabelled by a canary.
  */
-async function recordActivationCanary(
-	config: { stateRoot: string; prefix: string },
-	version: string | null,
-	launcher: string | null,
-	dependencies: KitUpdateJobDependencies,
-): Promise<{ status: "PASS" | "FAILED"; reason?: string } | undefined> {
+async function recordActivationCanary(config: { stateRoot: string; prefix: string }, version: string | null,
+	launcher: string | null, dependencies: KitUpdateJobDependencies): Promise<{ status: "PASS" | "FAILED"; reason?: string } | undefined> {
 	if (version === null || launcher === null || launcher === "") return undefined;
 	try {
 		const input: KitCanaryInput = { prefix: config.prefix, stateRoot: config.stateRoot, version, launcher };
