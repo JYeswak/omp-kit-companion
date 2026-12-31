@@ -8,7 +8,8 @@
  *   2. a close_reason that names an export sha, a command with its exit code, or a ledger row;
  *   3. a recorded reviewer/verifier gate pass by an actor that is not the assignee;
  *   4. a declared planted-parent command, and recorded evidence of a test that MATCHED and FAILED at the
- *      parent (a `(fail)` line with at least one test run) - never a bare non-zero exit, because
+ *      parent (a `(fail)` line with at least one test run, or a bun import failure naming a
+ *      `plant-absent` module with a nonzero fail count) - never a bare non-zero exit, because
  *      `bun test -t NAME` also exits non-zero when the filter matches nothing (its own VACUOUS bucket);
  *   5. no reopen after the close.
  *
@@ -153,13 +154,15 @@ export function verifiedPlantedOutcome(acceptance: string, closeReason: string):
 
 /**
  * The recorded evidence shows a test that MATCHED and FAILED at the parent, in a runner's own output:
- * bun (`(fail)` line + a failing count), pytest (`FAILED <nodeid>` + `N failed`), unittest (`FAIL: name`
+ * bun (`(fail)` line + a failing count, or a new-module `Cannot find module ...plant-absent` import
+ * failure + a failing count), pytest (`FAILED <nodeid>` + `N failed`), unittest (`FAIL: name`
  * + `Ran N tests` + `FAILED`), TAP (`not ok` + a failing count), or a summary line that is only `N fail`
  * / `N failed` or carries both a pass count and a failing count. Free prose ("2 failed attempts
  * earlier") and a zero-match filter (`0 fail`, `matched no test`) never count.
  */
 export function showsPlantedFailure(text: string): boolean {
 	if (/^\s*\(fail\)/m.test(text) && /(?:^|\n)\s*[1-9]\d*\s+fail\b/.test(text)) return true;
+	if (/Cannot find module\b[^\n]*\bplant-absent\b/.test(text) && /(?:^|\n)\s*[1-9]\d*\s+fail\b/.test(text)) return true;
 	if (/^FAILED\s+\S/m.test(text) && /\b[1-9]\d* failed\b/.test(text)) return true;
 	if (/^FAIL: /m.test(text) && /\bRan [1-9]\d* tests?\b/.test(text) && /^FAILED\b/m.test(text)) return true;
 	if (/^not ok\b/m.test(text) && /(?:^|\n)\s*[1-9]\d*\s+fail\b/.test(text)) return true;
@@ -331,8 +334,7 @@ export async function cleanClosesCommand(request: ParsedCommand): Promise<CliRes
 	const text = `clean ${String(clean.length)} of ${String(counted)} closed since ${since.iso}` + (parts.length > 0 ? `: ${parts.join(", ")}` : "");
 	return {
 		code: 0,
-		data: { overall: "OK", since: since.iso, counted, clean: clean.length, clean_beads: clean, buckets },
+		data: { overall: "OK", since: since.iso, counted, clean: clean.length, clean_beads: clean, buckets, text },
 		verification: "PERFORMED",
-		text,
 	};
 }
