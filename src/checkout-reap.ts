@@ -383,11 +383,20 @@ export interface RemoveFence {
 	touched: string | null;
 }
 
+/** Result of the one deleter: false/failed carries the first refused path and errno so row isolation is observable. */
+export interface CheckoutRemoveResult {
+	ok: boolean;
+	path?: string;
+	errno?: string;
+}
+
+export type CheckoutRemove = (name: string, fence?: RemoveFence) => boolean | CheckoutRemoveResult;
+
 export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 	archiveRoot: string;
 	maxReaps?: number;
 	/** The one deleter. `fence.id` and `fence.touched` are re-checked by `ovnfs rm --if-id --if-touched`. */
-	rm?: (name: string, fence?: RemoveFence) => boolean;
+	rm?: CheckoutRemove;
 	/** Test seam: the patch to archive for one row, bypassing `ovnfs diff -p --binary`. Production never passes one. */
 	patchText?: (row: CheckoutPlanRow) => string | null;
 	/** Owned scratch root for the archive verify tree; defaults to the OS temp dir. */
@@ -410,7 +419,7 @@ export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 
 export interface CheckoutApplyResult {
 	reaped: string[];
-	kept: { name: string; reason: string }[];
+	kept: { name: string; reason: string; path?: string; errno?: string }[];
 	archives: string[];
 	/** Logical bytes no longer pinned by the reaped checkouts (du estimates, not physical reclamation). */
 	freedBytes: number;
@@ -448,7 +457,7 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 	const freeBytesBefore = probeFree(measure);
 	const ownerProbe = deps.ownerState;
 	const plan = planCheckoutReap({ ...deps, ownerState: ownerProbe ?? makeDefaultOwnerState(), sizeLimit: Math.min(deps.sizeLimit ?? Number.POSITIVE_INFINITY, deps.maxReaps ?? Number.POSITIVE_INFINITY) });
-	const kept: { name: string; reason: string }[] = plan.rows.filter((row) => row.reason === "owner-live" || row.reason === "owner-unknown").map((row) => ({ name: row.name, reason: row.reason }));
+	const kept: { name: string; reason: string; path?: string; errno?: string }[] = plan.rows.filter((row) => row.reason === "owner-live" || row.reason === "owner-unknown").map((row) => ({ name: row.name, reason: row.reason }));
 	const reaped: string[] = [];
 	const archives: string[] = [];
 	let freedBytes = 0;
@@ -502,15 +511,17 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 			kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
 			continue;
 		}
-		const remove = deps.rm ?? removeCheckout;
-		let ok = false;
+		const remove = deps.rm ?? removeCheckoutOutcome;
+		let outcome: CheckoutRemoveResult;
 		try {
-			ok = remove(row.name, { touched: row.touched });
-		} catch {
-			ok = false;
+			const result = remove(row.name, { touched: row.touched });
+			outcome = typeof result === "boolean" ? { ok: result } : result;
+		} catch (error) {
+			const code = rowErrorCode(error);
+			outcome = { ok: false, errno: /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? code : "EIO" };
 		}
-		if (!ok) {
-			kept.push({ name: row.name, reason: "rm-failed" });
+		if (!outcome.ok) {
+			kept.push({ name: row.name, reason: "rm-failed", path: outcome.path ?? row.path, errno: outcome.errno ?? "EIO" });
 			continue;
 		}
 		reaped.push(row.name);
@@ -542,16 +553,43 @@ function sourceHeadOf(source: string): string {
  * The one deleter. Both daemon predicates ride along: the instance id refuses a checkout that was replaced
  * under the same name (name reuse) and the touched time refuses one written since the plan read it.
  */
-export function removeCheckout(name: string, fence?: RemoveFence): boolean {
+const REMOVE_ERRNO_TEXT: [RegExp, string][] = [
+	[/permission denied/i, "EACCES"],
+	[/operation not permitted/i, "EPERM"],
+	[/no such file or directory/i, "ENOENT"],
+	[/directory not empty/i, "ENOTEMPTY"],
+	[/device or resource busy/i, "EBUSY"],
+	[/read-only file system/i, "EROFS"],
+];
+
+/** First refused path and errno from `ovnfs rm` output (`unlinkat <path>: permission denied`). */
+export function parseRemoveFailure(output: string): { path?: string; errno: string } {
+	const unlink = /unlinkat ([^:\n]+): ([^\n]+)/.exec(output);
+	const message = unlink?.[2] ?? output;
+	const code = /\b(EACCES|EPERM|ENOTEMPTY|EBUSY|ENOENT|EROFS|EIO)\b/.exec(message)?.[1]
+		?? REMOVE_ERRNO_TEXT.find(([pattern]) => pattern.test(message))?.[1]
+		?? "EIO";
+	const path = unlink?.[1]?.trim();
+	return { ...(path === undefined || path === "" ? {} : { path }), errno: code };
+}
+
+export function removeCheckoutOutcome(name: string, fence?: RemoveFence): CheckoutRemoveResult {
 	try {
 		const args = ["ovnfs", "rm", name,
 			...(fence?.id ? ["--if-id", fence.id] : []),
 			...(fence?.touched ? ["--if-touched", fence.touched] : [])];
 		const run = runSync(args, { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
-		return run.rc === 0;
-	} catch {
-		return false;
+		if (run.rc === 0) return { ok: true };
+		const text = `${new TextDecoder().decode(run.stderr)}\n${new TextDecoder().decode(run.stdout)}`;
+		return { ok: false, ...parseRemoveFailure(text) };
+	} catch (error) {
+		const code = rowErrorCode(error);
+		return { ok: false, errno: /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? code : "EIO" };
 	}
+}
+
+export function removeCheckout(name: string, fence?: RemoveFence): boolean {
+	return removeCheckoutOutcome(name, fence).ok;
 }
 
 /** Production lister: every checkout. Idleness is judged from the write clock, not the server-side `--idle` filter, because

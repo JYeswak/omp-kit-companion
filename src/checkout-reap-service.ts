@@ -22,7 +22,7 @@ import { preserveCheckout } from "./checkout-preservation.ts";
 import type { PreserveCheckoutResult } from "./checkout-preservation.ts";
 import type { PreservedManifest } from "./checkout-reap-schema.ts";
 import * as reaperModule from "./checkout-reap.ts";
-import type { AllocatedSize, CheckoutApplyResult, CheckoutDiffInput, CheckoutListRow, CheckoutPlanDeps, CheckoutPlanRow, OwnerState, RemoveFence } from "./checkout-reap.ts";
+import type { AllocatedSize, CheckoutApplyResult, CheckoutDiffInput, CheckoutListRow, CheckoutPlanDeps, CheckoutPlanRow, CheckoutRemove, CheckoutRemoveResult, OwnerState, RemoveFence } from "./checkout-reap.ts";
 import { REAP_BATCH_SIZE_DEFAULT, REAP_BATCH_SIZE_MAX } from "./release-assets.ts";
 import { runSync } from "./kitlib/run.ts";
 import { REAP_IDLE_DAYS_FLOOR, REAP_IDLE_DAYS_MAX, REAP_RECEIPT_KIND, REAP_RECEIPT_SCHEMA, validateReapReceipt } from "./checkout-reap-receipt.ts";
@@ -306,6 +306,7 @@ export type ReaperModule = {
 	applyCheckoutReap: typeof reaperModule.applyCheckoutReap;
 	allocatedCheckoutBytes?: typeof reaperModule.allocatedCheckoutBytes;
 	removeCheckout?: typeof reaperModule.removeCheckout;
+	removeCheckoutOutcome?: typeof reaperModule.removeCheckoutOutcome;
 	makeDefaultOwnerState?: typeof reaperModule.makeDefaultOwnerState;
 };
 
@@ -334,7 +335,7 @@ export interface ReapServiceInput {
 	freeBytes?: () => number | null;
 	size?: (path: string) => AllocatedSize;
 	preserve?: (row: CheckoutPlanRow) => PreserveCheckoutResult;
-	remove?: (name: string, fence: RemoveFence) => boolean;
+	remove?: CheckoutRemove;
 	lastWriteMs?: CheckoutPlanDeps["lastWriteMs"];
 	ownerState?: (row: CheckoutListRow) => OwnerState;
 	probe?: (row: CheckoutListRow) => OwnerState;
@@ -485,7 +486,7 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 	const emptyReceipt = (stopped: ReapReceipt["stopped"], exitCode: 0 | 3): ReapReceipt => ({
 		schema_version: 1, kind: REAP_RECEIPT_KIND, run_id: runId, release_id: releaseId, instance_id: instanceId,
 		started_at: startedAt, finished_at: new Date(nowFn()).toISOString(), duration_ms: Math.max(0, nowFn() - t0),
-		scan_scope: { checkouts: 0, idle_days: idleDays, batch_size: batchSize, cursor: null },
+		scan_scope: { scope: "checkouts", checkouts: 0, deferred: 0, idle_days: idleDays, batch_size: batchSize, cursor: null },
 		candidates: [], removed: [], kept: [], own_work_list: [], refusals: [], preserved_oids: [], archives: [], archive_bytes: 0,
 		measured_bytes: 0, unmeasured_rows: 0, cursor: null, completed: [], pending: [], stopped, exit_code: exitCode,
 		installed_services: input.installedServices ?? 0, row_errors: [],
@@ -637,12 +638,14 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 				...(input.lastWriteMs === undefined ? {} : { lastWriteMs: input.lastWriteMs }),
 				ownerState: () => probeState,
 				preserve: wrappedPreserve,
-				rm: (target: string, rmFence?: RemoveFence) => {
+				rm: (target: string, rmFence?: RemoveFence): boolean | CheckoutRemoveResult => {
 					const fenced: RemoveFence = {
 						id: __testing.skipFenceIdOnRemove ? null : (fence.id ?? stamp?.instance ?? null),
 						touched: rmFence?.touched ?? row.touched,
 					};
-					return input.remove ? input.remove(target, fenced) : module.removeCheckout!(target, fenced);
+					if (input.remove) return input.remove(target, fenced);
+					const removeOutcome: typeof reaperModule.removeCheckoutOutcome | undefined = module.removeCheckoutOutcome;
+					return removeOutcome ? removeOutcome(target, fenced) : module.removeCheckout!(target, fenced);
 				},
 				maxReaps: 1, sizeLimit: 1,
 				...(input.authoritativeTip === undefined ? {} : { authoritativeTip: input.authoritativeTip }),
@@ -667,9 +670,14 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 			cursor = name;
 			persistCursor();
 		} else {
-			const reason = one.kept[0]?.reason ?? "not-reaped";
-			kept.push({ name, reason });
-			refusals.push({ name, reason });
+			const rowKept = one.kept[0];
+			const refusal: ReapRefusal = rowKept === undefined
+				? { name, reason: "not-reaped" }
+				: { name: rowKept.name, reason: rowKept.reason,
+					...(rowKept.path === undefined ? {} : { path: rowKept.path }),
+					...(rowKept.errno === undefined ? {} : { errno: rowKept.errno }) };
+			kept.push(refusal);
+			refusals.push({ ...refusal });
 		}
 	}
 
@@ -681,7 +689,7 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 	const receipt: ReapReceipt = {
 		schema_version: 1, kind: REAP_RECEIPT_KIND, run_id: runId, release_id: releaseId, instance_id: instanceId,
 		started_at: startedAt, finished_at: new Date(nowFn()).toISOString(), duration_ms: Math.max(0, nowFn() - t0),
-		scan_scope: { checkouts: candidateNames.length, idle_days: idleDays, batch_size: batchSize, cursor },
+		scan_scope: { scope: "checkouts", checkouts: candidateNames.length, deferred: pending.length, idle_days: idleDays, batch_size: batchSize, cursor },
 		candidates: candidateNames, removed, kept, own_work_list: ownWorkRows, refusals, preserved_oids: [...preservedOids].sort(), archives,
 		archive_bytes: archiveBytes, measured_bytes: measuredBytes, unmeasured_rows: unmeasuredRows,
 		cursor, completed, pending, stopped, exit_code: exitCode,
