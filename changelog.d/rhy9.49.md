@@ -1,0 +1,1 @@
+- A push to a `refs/heads/wip/*` branch now takes a fast path in `scripts/pre-push-gate.sh`: it runs only the push-identity check and the secret scan of the pushed content, reports the fast path, and exits 0 without the full gate contracts, fresh-gate judging, or focused tests. Main and other branch pushes keep the existing full gate path.
