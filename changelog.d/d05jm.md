@@ -1,0 +1,1 @@
+- **GATETMPBIRTH1 (ompkit-d05jm):** `ownedTmpRoot()` now ignores a TMPDIR whose real path reports birthtime 0 and falls back to a temp root that reports one, so the fresh gate cache's repo-local TMPDIR no longer collapses the fixture fallback and breaks activation/migrate-history tests.

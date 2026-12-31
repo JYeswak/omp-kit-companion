@@ -269,10 +269,12 @@ export function planMigrationMutation(plan: MigratePlan, input: MigrateInput): v
 	const mutations: FileMutation[] = [];
 	for (const row of plan.rows) {
 		if (!isRemovable(row)) continue;
-		const bytes = readBytesNoFollow(join(input.home, row.file));
+		const path = join(input.home, row.file);
+		const bytes = readBytesNoFollow(path);
 		if (bytes === null || hex(bytes) !== row.legacySha256) fail("FRESH_PLAN");
+		const info = lstatSync(path);
 		mutations.push({ root: "home", relativePath: row.file,
-			expectedBefore: { sha256: row.legacySha256, size: bytes.length, mode: 0o644, uid: process.getuid!(), gid: process.getgid!() },
+			expectedBefore: { sha256: row.legacySha256, size: bytes.length, mode: info.mode & 0o7777, uid: info.uid, gid: info.gid },
 			after: null });
 	}
 	if (mutations.length === 0) return;
